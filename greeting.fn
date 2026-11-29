@@ -1,0 +1,44 @@
+package greeting
+
+import foundation.di
+import foundation.web
+
+@di.Scope(.Singleton)
+service Greeter {
+    ctor New() { Greeter {} }
+    fn Hello(self) String {
+        "Hello, Foundation"
+    }
+}
+
+@web.Route(.GET, "/hello")
+fn Hello(
+    @web.Inject() greeter Greeter
+) web.Response {
+    web.Text(200, greeter.Hello())
+}
+
+fn main() i32 {
+    const app = BuildFoundationApplication()
+    const listener = web.NewServer<FoundationWebError>("127.0.0.1", 8080, $app) else error {
+        discard error
+        panic("could not listen on 127.0.0.1:8080")
+    }
+    var server = listener
+    print("Listening on http://127.0.0.1:8080")
+
+    while true {
+        const serving = server.ServeOne()
+        const outcome = $serving.wait()
+        const web.ServeOutcome { Server Value } = outcome
+        server = Server
+        match Value {
+            Ok: {}
+            Err(error): {
+                discard error
+                return 1
+            }
+        }
+    }
+    0
+}

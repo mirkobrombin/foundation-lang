@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Install the Foundation SDK and run your first HTTP server.">
+<title>Getting started | Foundation Lang</title>
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header>
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html" aria-current="page">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.0.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.0/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.0.0/docs/compatibility.md">Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+
+<main>
+    <div class="intro">
+        <h1>Getting started</h1>
+        <p>Run a Foundation server and send a request to <code>/hello</code>. The route receives a <code>Greeter</code> service whose dependency is checked at compile time.</p>
+    </div>
+
+    <h2 id="install">Install the SDK</h2>
+    <p><a class="sdk-link" href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.0"><span aria-hidden="true">↓</span> Foundation SDK 1.0.0</a></p>
+    <p>Extract the archive for your OS and CPU, then add its <code>bin</code> directory to <code>PATH</code>. Building an executable also requires the host C toolchain. Use GCC on Linux, the Xcode Command Line Tools on macOS, or a Visual Studio developer shell with the C++ build tools on Windows.</p>
+    <p>Check that the SDK is on your path:</p>
+    <div class="snippet"><pre><code>foundationc version</code></pre></div>
+    <p>The command should print <code>foundationc 1.0.0</code>.</p>
+
+    <h2 id="run">Run your first HTTP server</h2>
+    <p>Download <a href="greeting.fn" download><code>greeting.fn</code></a>, open a terminal in the directory containing the file, and run:</p>
+    <div class="snippet"><pre><code>foundationc run greeting.fn</code></pre></div>
+    <p>Keep the server running. In a second terminal, send a request. In Windows PowerShell, use <code>curl.exe</code>.</p>
+    <div class="snippet"><pre><code>curl http://127.0.0.1:8080/hello</code></pre></div>
+    <p>The response body is <code>Hello, Foundation</code>. Change the string returned by <code>Greeter.Hello</code> and restart the server to see it change. Press <kbd>Ctrl+C</kbd> in the server terminal to stop it.</p>
+
+    <h2>A service and an HTTP route</h2>
+    <p>This route uses the <code>Greeter</code> service. The compiler checks the injected dependency and the method call.</p>
+    <figure class="snippet">
+        <figcaption>greeting.fn</figcaption>
+        <pre><code><span class="attribute">@di.Scope</span>(.Singleton)
+<span class="keyword">service</span> Greeter {
+    <span class="keyword">ctor</span> New() { Greeter {} }
+
+    <span class="keyword">fn</span> Hello(self) String {
+        <span class="string">"Hello, Foundation"</span>
+    }
+}
+
+<span class="attribute">@web.Route</span>(.GET, <span class="string">"/hello"</span>)
+<span class="keyword">fn</span> Hello(
+    <span class="attribute">@web.Inject</span>() greeter Greeter
+) web.Response {
+    web.Text(200, greeter.Hello())
+}</code></pre>
+    </figure>
+
+    <h2 id="check">See the compiler catch a missing service</h2>
+    <p>In the route handler, add a second injected parameter named <code>prefix</code>:</p>
+    <div class="snippet"><pre><code>fn Hello(
+    @web.Inject() greeter Greeter,
+    @web.Inject() prefix String
+) web.Response {</code></pre></div>
+    <p>Leave the body as it is and check the file:</p>
+    <div class="snippet"><pre><code>foundationc check greeting.fn</code></pre></div>
+    <p>The compiler reports <code>FDN2357</code> because no service provides <code>String</code> for <code>prefix</code>. Remove that parameter to restore the working route.</p>
+
+    <h2>Next steps</h2>
+    <ul>
+        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.0.0/docs/framework/web.md">HTTP package guide</a></li>
+        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.0/examples/web-app">Web application example</a> with request binding and middleware</li>
+    </ul>
+</main>
+</body>
+</html>
