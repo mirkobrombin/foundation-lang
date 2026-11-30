@@ -6,7 +6,7 @@
 <meta name="description" content="Search packages published in the Foundation registry.">
 <title>Packages | Foundation Lang</title>
 <link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=packages-2">
 </head>
 <body>
 <header>
@@ -37,7 +37,7 @@
 <main>
     <div class="intro">
         <h1>Packages</h1>
-        <p>Search published Foundation packages and browse their source and documentation.</p>
+        <p>Search published Foundation packages and explore their release history.</p>
     </div>
 
     <search id="package-search" hidden>
@@ -45,7 +45,7 @@
         <input id="package-query" type="search" placeholder="Name, description, or version" autocomplete="off">
     </search>
     <p id="package-status" role="status"></p>
-    <ul id="package-results" role="list" aria-label="Package results"></ul>
+    <ul id="package-results" class="package-list" role="list" aria-label="Package results"></ul>
 
     <section aria-labelledby="publish-title">
         <h2 id="publish-title">Publish a package</h2>
@@ -54,81 +54,6 @@
         <p><a href="https://github.com/mirkobrombin/foundation-build#publish-with-github">Publishing guide</a> · <a href="https://github.com/mirkobrombin/foundation-registry/tree/catalog">Browse the catalog on GitHub</a></p>
     </section>
 </main>
-<script>
-const catalog = 'https://github.com/mirkobrombin/foundation-registry/blob/catalog';
-const indexUrl = 'https://raw.githubusercontent.com/mirkobrombin/foundation-registry/catalog/index.json';
-const search = document.querySelector('#package-search');
-const query = document.querySelector('#package-query');
-const status = document.querySelector('#package-status');
-const results = document.querySelector('#package-results');
-
-function element(tag, content) {
-    const node = document.createElement(tag);
-    node.textContent = content;
-    return node;
-}
-
-function link(label, href) {
-    const anchor = element('a', label);
-    anchor.href = href;
-    return anchor;
-}
-
-function packageRow(release) {
-    const row = document.createElement('li');
-    const title = element('h2', release.name);
-    const description = element('p', release.description);
-    const details = element('p', release.version + ' · ' + release.license + ' · ');
-    const path = [release.name, release.version].map(encodeURIComponent).join('/');
-    const source = 'https://github.com/' + release.repository + '/tree/' + release.commit;
-    const directory = release.directory === '.' ? '' : '/' + release.directory.split('/').map(encodeURIComponent).join('/');
-    details.className = 'package-details';
-    details.append(link('Documentation', catalog + '/packages/' + path + '/documentation.md'),
-        ' · ', link('Source', source + directory));
-    row.append(title, description, details);
-    return row;
-}
-
-function catalogRelease(release) {
-    const fields = ['name', 'version', 'repository', 'commit', 'directory', 'description', 'license'];
-    if (release?.schema !== 'foundation.github.catalog-release/v1' ||
-        !fields.every(key => typeof release[key] === 'string')) return false;
-    const component = part => /^[\w.-]+$/.test(part) && part !== '.' && part !== '..';
-    const repository = release.repository.split('/');
-    return component(release.name) && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(release.version) &&
-        repository.length === 2 && repository.every(component) && /^[a-f0-9]{40}$/.test(release.commit) &&
-        (release.directory === '.' || release.directory.split('/').every(component));
-}
-
-async function loadCatalog() {
-    status.textContent = 'Loading packages...';
-    try {
-        const response = await fetch(indexUrl);
-        if (!response.ok) throw new Error('Catalog unavailable');
-        const releases = await response.json();
-        if (!Array.isArray(releases) || !releases.every(catalogRelease)) throw new Error('Invalid catalog');
-
-        const entries = releases.filter(release => !release.yanked);
-        const render = () => {
-            const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-            const matches = entries.filter(release => {
-                const text = [release.name, release.description, release.version].join(' ').toLowerCase();
-                return terms.every(term => text.includes(term));
-            });
-            results.replaceChildren(...matches.map(packageRow));
-            status.textContent = !entries.length ? 'No packages have been published yet.' :
-                !matches.length ? 'No packages match your search.' :
-                    matches.length + (matches.length === 1 ? ' release' : ' releases');
-        };
-        search.hidden = false;
-        query.addEventListener('input', render);
-        render();
-    } catch {
-        status.textContent = 'The catalog could not be loaded. Browse it on GitHub below.';
-    }
-}
-
-loadCatalog();
-</script>
+<script src="packages.js"></script>
 </body>
 </html>
