@@ -2035,6 +2035,7 @@ class FunctionEmitter {
                 } else {
                     internalError("empty test has an unsupported argument");
                 }
+                dropInspectedTemporary(unary->operand, operand, depth);
             }
             return {temporary, false};
         }

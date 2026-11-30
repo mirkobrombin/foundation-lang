@@ -254,6 +254,8 @@ foreach(backend IN ITEMS llvm c)
        NOT command_output MATCHES "2 passed; 0 failed")
         message(FATAL_ERROR "${backend} test summary is incomplete:\n${command_output}")
     endif()
+    run_checked("${backend} temporary cleanup test" "${COMPILER}" test
+        "${ROOT}/tests/cases/accept/temporary-field-cleanup.fn" --backend "${backend}")
 endforeach()
 
 run_checked("package inspect" "${COMPILER}" package inspect "${PROJECT}")

@@ -132,6 +132,8 @@ fn llvmEmitUnaryExpression(
     if cUnaryEmpty(unary.operation) {
         var operandType = llvmExpressionTypeAt(&function, unary.operand)
         if operandType.kind.Matches("Array") {
+            llvmEmitDropInspectedTemporary(&builder, &module, &program,
+                &function, &state, unary.operand, &operand)
             return llvmEmitted(
                 if operandType.declaration == 0 { "1" } else { "0" },
                 copySemanticType(&valueType), false, false)
@@ -149,6 +151,8 @@ fn llvmEmitUnaryExpression(
             const result = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, result + " = icmp eq i64 " +
                 length + ", 0")
+            llvmEmitDropInspectedTemporary(&builder, &module, &program,
+                &function, &state, unary.operand, &operand)
             return llvmEmitted(
                 result, copySemanticType(&valueType), false, false)
         }

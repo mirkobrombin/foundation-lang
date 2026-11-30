@@ -354,7 +354,7 @@ fn cEmitUnaryExpression(
     span sourceSpan,
     depth u64
 ) cEmittedExpression {
-    const operand = cEmitExpression(
+    var operand = cEmitExpression(
         &builder, &program, &function, &state, unary.operand, depth)
     if operand.diverges return operand
     if cUnaryDereference(unary.operation) {
@@ -408,6 +408,10 @@ fn cEmitUnaryExpression(
     }
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
         " = " + result + ";\n")
+    if cUnaryEmpty(unary.operation) {
+        cEmitDropInspectedTemporary(&builder, &program, &function,
+            unary.operand, &operand, depth)
+    }
     cEmitted($temporary, false)
 }
 

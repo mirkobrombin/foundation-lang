@@ -4672,8 +4672,9 @@ class LlvmEmitter {
         case FirUnaryOperator::Empty:
             if (type == boolType && function_->expressions[unary.operand].type == stringType) {
                 auto *length = builder_.CreateExtractValue(operand.value, 1);
-                return {builder_.CreateICmpEQ(length, llvm::ConstantInt::get(sizeType(), 0)),
-                        false};
+                auto *empty = builder_.CreateICmpEQ(length, llvm::ConstantInt::get(sizeType(), 0));
+                dropInspectedTemporary(unary.operand, operand);
+                return {empty, false};
             }
             break;
         case FirUnaryOperator::Dereference:
