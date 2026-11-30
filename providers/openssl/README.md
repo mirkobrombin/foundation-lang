@@ -5,12 +5,19 @@ link it explicitly, so the Foundation runtime base has no OpenSSL dependency.
 
 ## Build and link
 
-Configure with `-DFOUNDATION_BUILD_OPENSSL_PROVIDER=ON` to build the provider library. A Foundation
-project can also compile the adapter directly:
+Configure with `-DFOUNDATION_BUILD_OPENSSL_PROVIDER=ON` to build both provider libraries. Link
+`foundation_openssl_bindings` for Foundation imports or `foundation_openssl_provider` for the C API
+declared in `foundation_openssl.h`. Each library supplies its own implementation of the provider
+symbols. Choose one per executable.
+
+The SDK includes the provider sources under `providers/openssl`. With OpenSSL 3.5.6 development
+headers and libraries available to the native toolchain, a Foundation project can compile its
+bindings directly:
 
 ```sh
 foundationc build <project> \
-    --native providers/openssl/foundation_openssl.c \
+    --native <sdk>/providers/openssl/foundation_openssl_bindings.c \
+    --native <sdk>/providers/openssl/foundation_openssl_quic.c \
     --native-link ssl \
     --native-link crypto
 ```

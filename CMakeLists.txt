@@ -209,31 +209,37 @@ if(FOUNDATION_BUILD_OPENSSL_PROVIDER)
         providers/openssl/foundation_openssl.c
         providers/openssl/foundation_openssl_quic.c
     )
-    target_include_directories(foundation_openssl_provider
-        PUBLIC providers/openssl
-        PRIVATE runtime/include
+    add_library(foundation_openssl_bindings STATIC
+        providers/openssl/foundation_openssl_bindings.c
+        providers/openssl/foundation_openssl_quic.c
     )
-    target_link_libraries(foundation_openssl_provider
-        PUBLIC foundation_runtime OpenSSL::SSL OpenSSL::Crypto
-    )
-    if(MSVC)
-        target_compile_options(foundation_openssl_provider PRIVATE /W4)
-        if(FOUNDATION_WARNINGS_AS_ERRORS)
-            target_compile_options(foundation_openssl_provider PRIVATE /WX)
+    foreach(target IN ITEMS foundation_openssl_provider foundation_openssl_bindings)
+        target_include_directories(${target}
+            PUBLIC providers/openssl
+            PRIVATE runtime/include
+        )
+        target_link_libraries(${target}
+            PUBLIC foundation_runtime OpenSSL::SSL OpenSSL::Crypto
+        )
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /W4)
+            if(FOUNDATION_WARNINGS_AS_ERRORS)
+                target_compile_options(${target} PRIVATE /WX)
+            endif()
+        else()
+            target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+            if(FOUNDATION_WARNINGS_AS_ERRORS)
+                target_compile_options(${target} PRIVATE -Werror)
+            endif()
         endif()
-    else()
-        target_compile_options(foundation_openssl_provider PRIVATE -Wall -Wextra -Wpedantic)
-        if(FOUNDATION_WARNINGS_AS_ERRORS)
-            target_compile_options(foundation_openssl_provider PRIVATE -Werror)
+        if(FOUNDATION_BUILD_FUZZERS)
+            target_compile_options(${target} PRIVATE -fsanitize=address,undefined)
+            target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+        elseif(FOUNDATION_OPENSSL_TSAN)
+            target_compile_options(${target} PRIVATE -fsanitize=thread)
+            target_link_options(${target} PRIVATE -fsanitize=thread)
         endif()
-    endif()
-    if(FOUNDATION_BUILD_FUZZERS)
-        target_compile_options(foundation_openssl_provider PRIVATE -fsanitize=address,undefined)
-        target_link_options(foundation_openssl_provider PRIVATE -fsanitize=address,undefined)
-    elseif(FOUNDATION_OPENSSL_TSAN)
-        target_compile_options(foundation_openssl_provider PRIVATE -fsanitize=thread)
-        target_link_options(foundation_openssl_provider PRIVATE -fsanitize=thread)
-    endif()
+    endforeach()
 endif()
 
 if(FOUNDATION_BUILD_SDL_PROVIDER)
@@ -517,7 +523,8 @@ install(TARGETS foundationc foundation-ls RUNTIME DESTINATION ${CMAKE_INSTALL_BI
 install(TARGETS foundationc_selfhost
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} OPTIONAL)
 if(TARGET foundation_openssl_provider)
-    install(TARGETS foundation_openssl_provider ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(TARGETS foundation_openssl_provider foundation_openssl_bindings
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(FILES providers/openssl/foundation_openssl.h DESTINATION include/foundation)
 endif()
 if(TARGET foundation_sdl_provider)
@@ -535,6 +542,13 @@ install(DIRECTORY runtime/src/ DESTINATION runtime/src
         FILES_MATCHING PATTERN "*.c" PATTERN "*.h")
 install(DIRECTORY std/ DESTINATION std FILES_MATCHING PATTERN "*.fn")
 install(DIRECTORY foundation/ DESTINATION foundation FILES_MATCHING PATTERN "*.fn")
+install(FILES
+        providers/openssl/foundation_openssl.c
+        providers/openssl/foundation_openssl.h
+        providers/openssl/foundation_openssl_bindings.c
+        providers/openssl/foundation_openssl_quic.c
+        providers/openssl/README.md
+        DESTINATION providers/openssl)
 install(DIRECTORY providers/sdl/ DESTINATION providers/sdl)
 install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(DIRECTORY examples/ DESTINATION examples
@@ -856,7 +870,7 @@ if(BUILD_TESTING)
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/providers-openssl.fn
                 -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/providers-openssl.out
-                "-DNATIVE_INPUTS=$<TARGET_FILE:foundation_openssl_provider>;$<TARGET_FILE:OpenSSL::SSL>;$<TARGET_FILE:OpenSSL::Crypto>"
+                "-DNATIVE_INPUTS=$<TARGET_FILE:foundation_openssl_bindings>;$<TARGET_FILE:OpenSSL::SSL>;$<TARGET_FILE:OpenSSL::Crypto>"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
         )
         set_tests_properties(providers.openssl.foundation PROPERTIES

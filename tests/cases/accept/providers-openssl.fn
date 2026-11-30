@@ -102,6 +102,27 @@ fn invalidServerCertificate() bool {
     }
 }
 
+fn validServerCertificate() bool {
+    const generated = auth.GenerateOpenSSLEd25519() else { return false }
+    const auth.OpenSSLEd25519KeyPair { PrivateKeyPEM PublicKeyPEM RawPublicKey } = generated
+    discard PublicKeyPEM
+    discard RawPublicKey
+    const certificate = auth.OpenSSLEd25519Certificate(PrivateKeyPEM) else { return false }
+    var certificates = collections.NewList<own web.OpenSSLCertificate>()
+    certificates.PushFront(own web.OpenSSLCertificate {
+        ServerName = "foundation-test"
+        CertificatePEM = certificate
+        PrivateKeyPEM = PrivateKeyPEM
+    })
+    const server = web.NewOpenSSLServer<WebFailure>(
+        "127.0.0.1",
+        0,
+        $certificates,
+        own rejectingApplication {}
+    ) else { return false }
+    server.Port() != 0
+}
+
 fn generatedEd25519Works() bool {
     const generated = auth.GenerateOpenSSLEd25519() else {
         return false
@@ -550,6 +571,7 @@ fn main() i32 {
     if !connectedTLSWorks() return 6
     if !controlledListenerStopsAccept() return 7
     if !controlledQUICWorks() return 8
+    if !validServerCertificate() return 9
 
     print("OpenSSL providers ok")
     0
