@@ -220,7 +220,7 @@ set(llvm_binary "${OUTPUT_DIRECTORY}/hello-llvm${EXECUTABLE_SUFFIX}")
 set(c_binary "${OUTPUT_DIRECTORY}/hello-c${EXECUTABLE_SUFFIX}")
 
 run_checked("version" "${COMPILER}" version)
-if(NOT command_output STREQUAL "foundationc 1.0.0\n")
+if(NOT command_output STREQUAL "foundationc 1.0.1\n")
     message(FATAL_ERROR "version output mismatch:\n${command_output}")
 endif()
 
@@ -273,7 +273,7 @@ if(NOT initialized_manifest MATCHES "language 1")
 endif()
 run_checked("package resolve" "${COMPILER}" package resolve "${initialized}")
 
-foreach(version IN ITEMS 0.1.0 1.0.0 2.0.0)
+foreach(version IN ITEMS 0.1.0 1.0.0 1.0.1 2.0.0)
     set(sdk_project "${OUTPUT_DIRECTORY}/package-sdk-${version}")
     file(MAKE_DIRECTORY "${sdk_project}/src")
     file(WRITE "${sdk_project}/foundation.package"
@@ -281,7 +281,7 @@ foreach(version IN ITEMS 0.1.0 1.0.0 2.0.0)
     file(WRITE "${sdk_project}/src/main.fn"
         "package selfhost.sdk\n\nfn main() i32 {\n    0\n}\n")
     if(version STREQUAL "2.0.0")
-        require_rejected_parity("future SDK requirement" 1 "SDK 1\\.0\\.0 does not satisfy"
+        require_rejected_parity("future SDK requirement" 1 "SDK 1\\.0\\.1 does not satisfy"
             package resolve "${sdk_project}")
     else()
         run_checked("stage0 SDK ${version}" "${STAGE0}" package resolve "${sdk_project}")
