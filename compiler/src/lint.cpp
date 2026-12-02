@@ -648,7 +648,7 @@ Diagnostics lintProject(const ProjectAnalysis &analysis, CodeStandardProfile pro
         findComplexity(analysis, profile, projectSources, findings);
         findExportedDocumentation(analysis, projectSources, findings);
     }
-    std::sort(findings.begin(), findings.end(), [](const auto &left, const auto &right) {
+    std::stable_sort(findings.begin(), findings.end(), [](const auto &left, const auto &right) {
         return std::tie(left.span.source, left.span.offset, left.code) < std::tie(right.span.source, right.span.offset, right.code);
     });
     for (auto &finding : findings) {
