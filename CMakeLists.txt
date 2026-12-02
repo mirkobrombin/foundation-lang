@@ -571,6 +571,11 @@ if(MSVC)
     target_compile_options(foundation_compiler PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundationc PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls PRIVATE /W4 /permissive- /EHsc)
+    set_source_files_properties(
+        compiler/src/driver.cpp
+        compiler/src/llvm_codegen.cpp
+        PROPERTIES COMPILE_OPTIONS /wd4702
+    )
     target_compile_options(foundationc_selfhost_stage1 PRIVATE
         /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>
     )
