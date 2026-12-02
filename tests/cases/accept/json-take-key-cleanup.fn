@@ -1,0 +1,14 @@
+import std.json
+
+test "taking a JSON value drops its key" {
+    const parsed = json.Parse("{\"keep\":true,\"selected\":[]}") else { fail("expected JSON") }
+    match parsed {
+        Object(object): {
+            var fields = object
+            const selected = fields.Take("selected")
+            expect(fields.Len() == 1)
+            discard selected
+        }
+        _: { fail("expected object") }
+    }
+}

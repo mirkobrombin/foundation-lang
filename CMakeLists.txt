@@ -2541,6 +2541,12 @@ if(BUILD_TESTING)
     )
     foreach(backend IN ITEMS llvm c)
         add_test(
+            NAME compiler.test.json-take-key-cleanup.${backend}
+            COMMAND $<TARGET_FILE:foundationc> test
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/json-take-key-cleanup.fn
+                --backend ${backend}
+        )
+        add_test(
             NAME compiler.test.temporary-field-cleanup.${backend}
             COMMAND $<TARGET_FILE:foundationc> test
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/temporary-field-cleanup.fn
