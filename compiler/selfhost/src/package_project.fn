@@ -6,11 +6,8 @@ import std.text
 
 fn discoverPackageManifest(input String) Option<String> {
     var current = path.Normalize(input)
-    match fs.Kind(current) {
-        Ok(Directory): {}
-        _: {
-            current = path.Parent(current)
-        }
+    if !isRealDirectory(current) {
+        current = path.Parent(current)
     }
     while !text.IsEmpty(current) {
         const candidate = path.Join(current, "foundation.package")
@@ -363,13 +360,10 @@ fn loadLockedPackageProject(
         }
         Some(value): value
     }
-    match fs.Kind(manifestPath) {
-        Ok(File): {}
-        _: {
-            addPackageError(&result.errors, manifestPath, 1, 1, "FDN4110",
-                "package manifest must be a regular file")
-            return result
-        }
+    if !isRegularFile(manifestPath) {
+        addPackageError(&result.errors, manifestPath, 1, 1, "FDN4110",
+            "package manifest must be a regular file")
+        return result
     }
     var manifestResult = readPackageManifest(manifestPath)
     var manifest = match replace manifestResult.value with .None {
@@ -385,13 +379,10 @@ fn loadLockedPackageProject(
         return result
     }
     const lockPath = path.Join(projectRoot, "foundation.lock")
-    match fs.Kind(lockPath) {
-        Ok(File): {}
-        _: {
-            addPackageError(&result.errors, lockPath, 1, 1, "FDN4111",
-                "package lock must be a regular file")
-            return result
-        }
+    if !isRegularFile(lockPath) {
+        addPackageError(&result.errors, lockPath, 1, 1, "FDN4111",
+            "package lock must be a regular file")
+        return result
     }
     var lockResult = readPackageLock(lockPath)
     var lock = match replace lockResult.value with .None {

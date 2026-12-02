@@ -413,18 +413,14 @@ fn addCompilerPackageNativeOptions(
             }
             if compilerNativeTargetActive(source.target, target) {
                 const sourcePath = path.Join(sourcePackage.packageRoot, source.path)
-                match fs.Kind(sourcePath) {
-                    Ok(File): {
-                        addCompilerNativeInput(&options.inputs, $sourcePath)
-                    }
-                    _: {
-                        compilerProcessFailure(
-                            "native source is not a regular file: " + sourcePath)
-                        sourcePackage.manifest.nativeSources.restore(sourceIndex, $source)
-                        project.sources.restore(packageIndex, $sourcePackage)
-                        return false
-                    }
+                if !isRegularFile(sourcePath) {
+                    compilerProcessFailure(
+                        "native source is not a regular file: " + sourcePath)
+                    sourcePackage.manifest.nativeSources.restore(sourceIndex, $source)
+                    project.sources.restore(packageIndex, $sourcePackage)
+                    return false
                 }
+                addCompilerNativeInput(&options.inputs, $sourcePath)
             }
             sourcePackage.manifest.nativeSources.restore(sourceIndex, $source)
             sourceIndex += 1

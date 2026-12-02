@@ -97,13 +97,7 @@ fn readLocalPackageRegistry(
             None: {}
             Some(value): {
                 discard value
-                const kind = fs.Kind(root)
-                match kind {
-                    Ok(Directory): {
-                        valid = true
-                    }
-                    _: {}
-                }
+                valid = isRealDirectory(root)
             }
         }
         if !valid {
@@ -112,14 +106,10 @@ fn readLocalPackageRegistry(
             return result
         }
         const manifestPath = path.Join(root, "foundation.package")
-        const manifestKind = fs.Kind(manifestPath)
-        match manifestKind {
-            Ok(File): {}
-            _: {
-                addPackageError(&result.errors, manifestPath, 1, 1, "FDN4063",
-                    "registry manifest must be a regular file")
-                return result
-            }
+        if !isRegularFile(manifestPath) {
+            addPackageError(&result.errors, manifestPath, 1, 1, "FDN4063",
+                "registry manifest must be a regular file")
+            return result
         }
         var parsed = readPackageManifest(manifestPath)
         var manifest = match replace parsed.value with .None {

@@ -63,22 +63,16 @@ fn verifyPackageAt(
         value = .None
         errors = newPackageErrors()
     }
-    match fs.Kind(packagePath) {
-        Ok(Directory): {}
-        _: {
-            addPackageError(&result.errors, packagePath, 1, 1, "FDN4070",
-                "locked package is missing from cache")
-            return result
-        }
+    if !isRealDirectory(packagePath) {
+        addPackageError(&result.errors, packagePath, 1, 1, "FDN4070",
+            "locked package is missing from cache")
+        return result
     }
     const manifestPath = path.Join(packagePath, "foundation.package")
-    match fs.Kind(manifestPath) {
-        Ok(File): {}
-        _: {
-            addPackageError(&result.errors, manifestPath, 1, 1, "FDN4071",
-                "cached package manifest must be a regular file")
-            return result
-        }
+    if !isRegularFile(manifestPath) {
+        addPackageError(&result.errors, manifestPath, 1, 1, "FDN4071",
+            "cached package manifest must be a regular file")
+        return result
     }
     var parsed = readPackageManifest(manifestPath)
     var manifest = match replace parsed.value with .None {
@@ -400,14 +394,7 @@ fn prunePackageCache(
             discard remove.add($entryPath)
             continue
         }
-        const kind = fs.Kind(entryPath)
-        var valid = validCacheEntryName(name)
-        match kind {
-            Ok(Directory): {}
-            _: {
-                valid = false
-            }
-        }
+        const valid = validCacheEntryName(name) && isRealDirectory(entryPath)
         if !valid {
             addPackageError(&result.errors, entryPath, 1, 1, "FDN4079",
                 "cache contains an unexpected entry")

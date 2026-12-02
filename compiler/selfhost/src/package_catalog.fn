@@ -14,13 +14,39 @@ fn packageDependencyActive(
     }
 }
 
-fn canonicalPackageDirectory(value String) Option<String> {
-    const kind = fs.Kind(value)
-    match kind {
-        Ok(Directory): {}
-        _: {
-            return .None
+fn isRealDirectory(value String) bool {
+    match fs.Kind(value) {
+        Ok(kind): {
+            match kind {
+                Directory: true
+                _: false
+            }
         }
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+fn isRegularFile(value String) bool {
+    match fs.Kind(value) {
+        Ok(kind): {
+            match kind {
+                File: true
+                _: false
+            }
+        }
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+fn canonicalPackageDirectory(value String) Option<String> {
+    if !isRealDirectory(value) {
+        return .None
     }
     const canonical = fs.Canonicalize(value)
     match canonical {
@@ -183,14 +209,10 @@ fn collectPackageCatalog(
         }
         Some(value): value
     }
-    const manifestKind = fs.Kind(rootManifestPath)
-    match manifestKind {
-        Ok(File): {}
-        _: {
-            addPackageError(&result.errors, rootManifestPath, 1, 1, "FDN4090",
-                "root manifest must be a regular file in a real directory")
-            return result
-        }
+    if !isRegularFile(rootManifestPath) {
+        addPackageError(&result.errors, rootManifestPath, 1, 1, "FDN4090",
+            "root manifest must be a regular file in a real directory")
+        return result
     }
     if !validatePackageRegistries(rootManifestPath, &registries, &result.errors) {
         return result
@@ -381,11 +403,8 @@ fn collectDirectoryPackageCandidate(
         Some(value): value
     }
     const manifestPath = path.Join(packageRoot, "foundation.package")
-    match fs.Kind(manifestPath) {
-        Ok(File): {}
-        _: {
-            return
-        }
+    if !isRegularFile(manifestPath) {
+        return
     }
     var parsed = readPackageManifest(manifestPath)
     var manifest = match replace parsed.value with .None {

@@ -838,13 +838,10 @@ fn writePackageLockAtomically(
     if text.IsEmpty(parent) {
         parent = "."
     }
-    match fs.Kind(parent) {
-        Ok(Directory): {}
-        _: {
-            addPackageError(&result.errors, parent, 1, 1, "FDN4081",
-                "lock parent must be an existing real directory")
-            return result
-        }
+    if !isRealDirectory(parent) {
+        addPackageError(&result.errors, parent, 1, 1, "FDN4081",
+            "lock parent must be an existing real directory")
+        return result
     }
     match fs.Kind(filePath) {
         Err(error): {
