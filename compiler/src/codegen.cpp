@@ -2822,6 +2822,29 @@ class FunctionEmitter {
                  << cType(call.typeArguments.front()) << ");\n";
             return {temporary, false};
         }
+        if (call.kind == FirCallKind::AlignOf) {
+            if (!orderedArguments.empty() || call.typeArguments.size() != 1) {
+                internalError("alignOf has invalid arguments");
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << "size_t " << temporary << " = _Alignof("
+                 << cType(call.typeArguments.front()) << ");\n";
+            return {temporary, false};
+        }
+        if (call.kind == FirCallKind::OffsetOf) {
+            if (!orderedArguments.empty() || call.typeArguments.size() != 1 ||
+                call.fieldPath.empty()) {
+                internalError("offsetOf has invalid arguments");
+            }
+            std::string member;
+            for (const auto field : call.fieldPath) {
+                member += (member.empty() ? "" : ".") + fieldName(field);
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << "size_t " << temporary << " = offsetof("
+                 << cType(call.typeArguments.front()) << ", " << member << ");\n";
+            return {temporary, false};
+        }
         if (call.kind == FirCallKind::PointerCast) {
             if (orderedArguments.size() != 1 || call.typeArguments.size() != 2) {
                 internalError("pointerCast has invalid arguments");
@@ -4188,7 +4211,21 @@ class FunctionEmitter {
     bool taskPoll_{};
 };
 
-void emitStructDefinition(std::ostringstream &out, const FirProgram &program, FirStructId id) {
+std::string cFieldDeclarator(const Type &type, const std::string &name, bool nativeArrays) {
+    if (!nativeArrays || type.kind != TypeKind::Array) {
+        return cType(type) + ' ' + name;
+    }
+    std::string dimensions;
+    auto element = type;
+    while (element.kind == TypeKind::Array && element.arguments.size() == 1) {
+        dimensions += '[' + std::to_string(element.declaration) + ']';
+        element = element.arguments.front();
+    }
+    return cType(element) + ' ' + name + dimensions;
+}
+
+void emitStructDefinition(std::ostringstream &out, const FirProgram &program, FirStructId id,
+                          bool nativeArrays = false) {
     out << "struct fdn_struct_" << id << " {\n";
     if (program.structs[id].dropFunction.has_value()) {
         out << "    bool fdn_drop_active;\n";
@@ -4200,11 +4237,14 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
         const auto &declaration = program.structs[id].fields[field];
         if (declaration.exported && declaration.name != fieldName(field)) {
             out << "    union {\n";
-            out << "        " << cType(declaration.type) << ' ' << fieldName(field) << ";\n";
-            out << "        " << cType(declaration.type) << ' ' << declaration.name << ";\n";
+            out << "        " << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays)
+                << ";\n";
+            out << "        " << cFieldDeclarator(declaration.type, declaration.name, nativeArrays)
+                << ";\n";
             out << "    };\n";
         } else {
-            out << "    " << cType(declaration.type) << ' ' << fieldName(field) << ";\n";
+            out << "    " << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays)
+                << ";\n";
         }
     }
     out << "};\n\n";
@@ -6327,6 +6367,96 @@ std::string emitTestC(const FirProgram &source, FirFunctionId test,
     return emitCImpl(source, sourcePath, test);
 }
 
+void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
+                            const std::vector<const FirFunction *> &exports,
+                            std::string_view libraryName) {
+    std::unordered_set<FirStructId> layouts;
+    const auto collectLayout = [&](const auto &self, const Type &type) -> void {
+        if (type.kind == TypeKind::Struct && type.declaration < program.structs.size()) {
+            if (!layouts.insert(type.declaration).second) {
+                return;
+            }
+            for (const auto &field : program.structs[type.declaration].fields) {
+                self(self, field.type);
+            }
+            return;
+        }
+        for (const auto &argument : type.arguments) {
+            self(self, argument);
+        }
+    };
+    for (const auto *function : exports) {
+        collectLayout(collectLayout, function->returnType);
+        for (const auto parameter : function->parameters) {
+            collectLayout(collectLayout, function->locals[parameter].type);
+        }
+    }
+    std::vector<FirStructId> orderedLayouts(layouts.begin(), layouts.end());
+    std::sort(orderedLayouts.begin(), orderedLayouts.end());
+    for (const auto id : orderedLayouts) {
+        out << "typedef struct fdn_struct_" << id << " fdn_struct_" << id << ";\n";
+        if (!libraryName.empty()) {
+            out << "typedef fdn_struct_" << id << ' '
+                << packageCTypeName(libraryName, program.structs[id].name) << ";\n";
+        }
+    }
+    if (!orderedLayouts.empty()) {
+        out << '\n';
+    }
+
+    std::unordered_map<std::string, Type> foundFunctionTypes;
+    for (const auto *function : exports) {
+        collectFunctionType(function->returnType, foundFunctionTypes);
+        for (const auto parameter : function->parameters) {
+            collectFunctionType(function->locals[parameter].type, foundFunctionTypes);
+        }
+    }
+    for (const auto id : orderedLayouts) {
+        for (const auto &field : program.structs[id].fields) {
+            collectFunctionType(field.type, foundFunctionTypes);
+        }
+    }
+    const auto functionTypes = orderFunctionTypes(std::move(foundFunctionTypes));
+    for (const auto &type : functionTypes) {
+        if (isCFunction(type)) {
+            emitFunctionTypeDefinition(out, type);
+        }
+    }
+
+    std::vector<std::size_t> dependencies(program.structs.size());
+    std::vector<std::vector<FirStructId>> dependents(program.structs.size());
+    for (const auto id : orderedLayouts) {
+        for (const auto &field : program.structs[id].fields) {
+            auto stored = field.type;
+            while (stored.kind == TypeKind::Array && stored.arguments.size() == 1) {
+                stored = stored.arguments.front();
+            }
+            if (stored.kind == TypeKind::Struct && layouts.contains(stored.declaration)) {
+                ++dependencies[id];
+                dependents[stored.declaration].push_back(id);
+            }
+        }
+    }
+    std::vector<FirStructId> ready;
+    for (const auto id : orderedLayouts) {
+        if (dependencies[id] == 0) {
+            ready.push_back(id);
+        }
+    }
+    for (std::size_t index{}; index < ready.size(); ++index) {
+        const auto id = ready[index];
+        emitStructDefinition(out, program, id, true);
+        for (const auto dependent : dependents[id]) {
+            if (--dependencies[dependent] == 0) {
+                ready.push_back(dependent);
+            }
+        }
+    }
+    if (ready.size() != orderedLayouts.size()) {
+        internalError("recursive inline type reached C header emission");
+    }
+}
+
 std::string emitCHeader(const FirProgram &source, bool freestanding) {
     const auto program = prepareFirForBackend(source);
     std::vector<const FirFunction *> exports;
@@ -6346,6 +6476,7 @@ std::string emitCHeader(const FirProgram &source, bool freestanding) {
     out << "#include <stdint.h>\n";
     out << (freestanding ? "#include \"foundation/runtime_core.h\"\n\n"
                          : "#include \"foundation/runtime.h\"\n\n");
+    emitCLayoutDefinitions(out, program, exports, {});
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";
     out << "#endif\n\n";
@@ -6394,85 +6525,7 @@ std::string emitPackageCHeader(const FirProgram &source, std::string_view packag
     out << "#define FOUNDATION_LIBRARY_API\n";
     out << "#endif\n\n";
 
-    std::unordered_set<FirStructId> layouts;
-    const auto collectLayout = [&](const auto &self, const Type &type) -> void {
-        if (type.kind == TypeKind::Struct && type.declaration < program.structs.size()) {
-            if (!layouts.insert(type.declaration).second) {
-                return;
-            }
-            for (const auto &field : program.structs[type.declaration].fields) {
-                self(self, field.type);
-            }
-            return;
-        }
-        for (const auto &argument : type.arguments) {
-            self(self, argument);
-        }
-    };
-    for (const auto *function : exports) {
-        collectLayout(collectLayout, function->returnType);
-        for (const auto parameter : function->parameters) {
-            collectLayout(collectLayout, function->locals[parameter].type);
-        }
-    }
-    std::vector<FirStructId> orderedLayouts(layouts.begin(), layouts.end());
-    std::sort(orderedLayouts.begin(), orderedLayouts.end());
-    for (const auto id : orderedLayouts) {
-        out << "typedef struct fdn_struct_" << id << " fdn_struct_" << id << ";\n";
-        out << "typedef fdn_struct_" << id << ' '
-            << packageCTypeName(libraryName, program.structs[id].name) << ";\n";
-    }
-    if (!orderedLayouts.empty()) {
-        out << '\n';
-    }
-
-    std::unordered_map<std::string, Type> foundFunctionTypes;
-    for (const auto *function : exports) {
-        collectFunctionType(function->returnType, foundFunctionTypes);
-        for (const auto parameter : function->parameters) {
-            collectFunctionType(function->locals[parameter].type, foundFunctionTypes);
-        }
-    }
-    for (const auto id : orderedLayouts) {
-        for (const auto &field : program.structs[id].fields) {
-            collectFunctionType(field.type, foundFunctionTypes);
-        }
-    }
-    const auto functionTypes = orderFunctionTypes(std::move(foundFunctionTypes));
-    for (const auto &type : functionTypes) {
-        if (isCFunction(type)) {
-            emitFunctionTypeDefinition(out, type);
-        }
-    }
-
-    std::vector<std::size_t> dependencies(program.structs.size());
-    std::vector<std::vector<FirStructId>> dependents(program.structs.size());
-    for (const auto id : orderedLayouts) {
-        for (const auto &field : program.structs[id].fields) {
-            if (field.type.kind == TypeKind::Struct && layouts.contains(field.type.declaration)) {
-                ++dependencies[id];
-                dependents[field.type.declaration].push_back(id);
-            }
-        }
-    }
-    std::vector<FirStructId> ready;
-    for (const auto id : orderedLayouts) {
-        if (dependencies[id] == 0) {
-            ready.push_back(id);
-        }
-    }
-    for (std::size_t index{}; index < ready.size(); ++index) {
-        const auto id = ready[index];
-        emitStructDefinition(out, program, id);
-        for (const auto dependent : dependents[id]) {
-            if (--dependencies[dependent] == 0) {
-                ready.push_back(dependent);
-            }
-        }
-    }
-    if (ready.size() != orderedLayouts.size()) {
-        internalError("recursive inline type reached package header emission");
-    }
+    emitCLayoutDefinitions(out, program, exports, libraryName);
 
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";

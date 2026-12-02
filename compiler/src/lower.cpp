@@ -652,7 +652,9 @@ class Lowerer {
             const auto &target = required(model_.callTargets[id]);
             std::vector<FirExpressionId> arguments;
             arguments.reserve(call->arguments.size());
-            for (std::size_t index = 0; index < call->arguments.size(); ++index) {
+            for (std::size_t index = 0;
+                 target.kind != CallTargetKind::OffsetOf && index < call->arguments.size();
+                 ++index) {
                 arguments.push_back(lowerCallArgument(call->arguments[index], index, target,
                                                       source.span));
             }
@@ -706,6 +708,12 @@ class Lowerer {
                 case CallTargetKind::SizeOf:
                     kind = FirCallKind::SizeOf;
                     break;
+                case CallTargetKind::AlignOf:
+                    kind = FirCallKind::AlignOf;
+                    break;
+                case CallTargetKind::OffsetOf:
+                    kind = FirCallKind::OffsetOf;
+                    break;
                 case CallTargetKind::PointerCast:
                     kind = FirCallKind::PointerCast;
                     break;
@@ -713,9 +721,17 @@ class Lowerer {
                     kind = FirCallKind::NumericConversion;
                     break;
                 }
-                value = FirCallExpression{kind, target.function, target.typeArguments,
-                                          std::move(arguments), target.argumentDrops, 0, 0,
-                                          target.local, target.argumentParameters};
+                value = FirCallExpression{kind,
+                                          target.function,
+                                          target.typeArguments,
+                                          std::move(arguments),
+                                          target.argumentDrops,
+                                          0,
+                                          0,
+                                          target.local,
+                                          target.argumentParameters,
+                                          invalidType,
+                                          target.fieldPath};
             }
         } else if (const auto *literal = std::get_if<StructExpression>(&source.value)) {
             const auto &target = required(model_.structTargets[id]);

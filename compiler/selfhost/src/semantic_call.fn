@@ -553,6 +553,7 @@ fn analyzeSemanticCallInner(
         call.callee == "len" || call.callee == "channel" ||
         call.callee == "null" || call.callee == "isNull" ||
         call.callee == "cString" || call.callee == "sizeOf" ||
+        call.callee == "alignOf" || call.callee == "offsetOf" ||
         call.callee == "pointerCast" {
         if call.callee == "print" || call.callee == "panic" ||
             call.callee == "channel" || call.callee == "len" {
@@ -1165,17 +1166,53 @@ fn analyzeSemanticBuiltinCall(
         var byte = newSemanticType(.U8)
         return unarySemanticType(.RawConst, $byte)
     }
-    if callee == "sizeOf" {
+    if callee == "sizeOf" || callee == "alignOf" {
         if explicitTypes.len() != 1 {
             analyzer.diagnostics.reportError(
-                "FDN2043", "sizeOf expects one type argument", span)
+                "FDN2043", callee + " expects one type argument", span)
         }
         if arguments.len() != 0 {
             analyzer.diagnostics.reportError(
-                "FDN2010", "sizeOf does not accept value arguments", span)
+                "FDN2010", callee + " does not accept value arguments", span)
         }
-        var target = newCallTarget(.SizeOf)
+        var measured = invalidSemanticType()
+        if explicitTypes.len() == 1 {
+            measured = semanticTypeArenaAt(&explicitTypes, 0)
+        }
+        if measured.kind.Matches("Void") || measured.kind.Matches("Never") ||
+            measured.kind.Matches("Invalid") {
+            analyzer.diagnostics.reportError(
+                "FDN2047", callee + " requires a value type", span)
+        }
+        var target = newCallTarget(.SizeOf if callee == "sizeOf" else .AlignOf)
         target.typeArguments = copySemanticTypeArena(&explicitTypes)
+        setSemanticCallTarget(&analyzer, expression, $target)
+        return usizeSemanticType()
+    }
+    if callee == "offsetOf" {
+        if explicitTypes.len() != 1 {
+            analyzer.diagnostics.reportError(
+                "FDN2043", "offsetOf expects one type argument", span)
+        }
+        var literal Option<String> = .None
+        if arguments.len() == 1 {
+            literal = semanticStringLiteralAt(&source, semanticArgumentID(&arguments, 0))
+        }
+        var target = newCallTarget(.OffsetOf)
+        target.typeArguments = copySemanticTypeArena(&explicitTypes)
+        match literal {
+            None: {
+                analyzer.diagnostics.reportError(
+                    "FDN2505", "offsetOf expects one string literal naming a field", span)
+            }
+            Some(path): {
+                if explicitTypes.len() == 1 {
+                    var measured = semanticTypeArenaAt(&explicitTypes, 0)
+                    target.fieldPath = semanticOffsetOfPath(
+                        &analyzer, &source, &measured, path, span)
+                }
+            }
+        }
         setSemanticCallTarget(&analyzer, expression, $target)
         return usizeSemanticType()
     }
@@ -1203,4 +1240,77 @@ fn analyzeSemanticBuiltinCall(
         return destination
     }
     invalidSemanticType()
+}
+
+fn semanticStringLiteralAt(&source program, expression u64) Option<String> {
+    const probe = semanticMatchLiteralAt(&source, expression)
+    const prefix = "string:"
+    if !probe.valid || !text.StartsWith(probe.key, prefix) return .None
+    const value = text.Slice(probe.key, text.ByteLen(prefix), text.ByteLen(probe.key)) else error {
+        discard error
+        panic("string literal key boundary is invalid")
+    }
+    .Some(value)
+}
+
+fn semanticOffsetOfPath(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    path String,
+    span sourceSpan
+) own arena<u64> {
+    var result = newArena<u64>()
+    if !type.kind.Matches("StructValue") || !semanticStructCLayout(&analyzer, type.declaration) {
+        analyzer.diagnostics.reportError(
+            "FDN2505", "offsetOf requires a @layout(c) struct", span)
+        return result
+    }
+    var current = copySemanticType(&type)
+    var start u64 = 0
+    var more = true
+    while more {
+        const rest = text.Slice(path, start, text.ByteLen(path)) else error {
+            discard error
+            panic("offsetOf path boundary is invalid")
+        }
+        var length = text.ByteLen(rest)
+        more = false
+        match text.Find(rest, ".") {
+            None: {}
+            Some(separator): {
+                length = separator
+                more = true
+            }
+        }
+        const name = text.Slice(rest, 0, length) else error {
+            discard error
+            panic("offsetOf field boundary is invalid")
+        }
+        if !current.kind.Matches("StructValue") || current.declaration >= source.structs.len() {
+            analyzer.diagnostics.reportError(
+                "FDN2505",
+                "offsetOf path " + path + " continues past a field that is not a struct",
+                span
+            )
+            return newArena<u64>()
+        }
+        const field = match findSemanticField(&source, current.declaration, name) {
+            None: {
+                analyzer.diagnostics.reportError(
+                    "FDN2505",
+                    "offsetOf names unknown field " + name + " of " +
+                        semanticStructName(&source, current.declaration),
+                    span
+                )
+                return newArena<u64>()
+            }
+            Some(field): field
+        }
+        discard result.add(field)
+        var noArguments = newArena<semanticType>()
+        current = semanticStructFieldType(&analyzer, current.declaration, field, &noArguments)
+        start += length + 1
+    }
+    result
 }

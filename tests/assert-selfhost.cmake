@@ -271,6 +271,30 @@ foreach(backend IN ITEMS llvm c)
         "${ROOT}/tests/cases/accept/variant-payload-nested.fn" --backend "${backend}")
 endforeach()
 
+require_rejected_parity("c-layout-field" 1 "FDN2500]: field Name has no C representation"
+    check "${ROOT}/tests/cases/reject/c-layout-field.fn")
+require_rejected_parity("c-layout-argument" 1 "FDN2500]: @layout accepts only c"
+    check "${ROOT}/tests/cases/reject/c-layout-argument.fn")
+require_rejected_parity("c-layout-empty-array" 1 "FDN2500]: field Items has no C representation"
+    check "${ROOT}/tests/cases/reject/c-layout-empty-array.fn")
+require_rejected_parity("c-layout-generic" 1 "FDN2500]: @layout\\(c\\) requires a non-generic struct"
+    check "${ROOT}/tests/cases/reject/c-layout-generic.fn")
+require_rejected_parity("c-layout-target" 1 "FDN2500]: @layout can only target a struct"
+    check "${ROOT}/tests/cases/reject/c-layout-target.fn")
+require_rejected_parity("offset-of-field" 1 "FDN2505]: offsetOf names unknown field Missing of Good"
+    check "${ROOT}/tests/cases/reject/offset-of-field.fn")
+require_rejected_parity("offset-of-plain" 1 "FDN2505]: offsetOf requires a @layout\\(c\\) struct"
+    check "${ROOT}/tests/cases/reject/offset-of-plain.fn")
+require_rejected_parity("c-array-plain-record" 1 "FDN2114]: parameter type is not C ABI safe"
+    check "${ROOT}/tests/cases/reject/c-array-plain-record.fn")
+foreach(backend IN ITEMS llvm c)
+    run_selfhost_script("${backend} C layout run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-layout.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_layout.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-layout.out"
+        "-DBACKEND=${backend}")
+endforeach()
+
 run_checked("package inspect" "${COMPILER}" package inspect "${PROJECT}")
 if(NOT command_output MATCHES "format foundation.package/v1" OR
    NOT command_output MATCHES "format foundation.lock/v1")
@@ -316,6 +340,8 @@ set(state_machine "${ROOT}/examples/state-machine")
 set(openapi "${ROOT}/tests/projects/openapi-document")
 
 require_emit_parity("emit-c-header" "c-abi.h" emit-c-header "${c_abi}")
+require_emit_parity("C layout emit-c-header" "c-layout-header.h" emit-c-header
+    "${ROOT}/tests/cases/accept/c-layout-header.fn")
 require_rejected_parity("emit-c-header target" 2 "emit-c-header <source-or-project>"
     emit-c-header "${c_abi}" -o "${PARITY_DIRECTORY}/invalid.h" --target plan9)
 require_rejected_parity("emit-c-header output" 2 "emit-c-header <source-or-project>"
@@ -631,6 +657,12 @@ if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
             "-DC_COMPILER=${C_COMPILER}"
             "-DSOURCE=${ROOT}/tests/cases/accept/let-else-unused.fn"
             "-DGENERATED=${PARITY_DIRECTORY}/let-else-unused.c"
+            "-DRUNTIME_INCLUDE=${ROOT}/runtime/include")
+        run_selfhost_script("C layout header" assert-c-layout-header.cmake
+            "-DC_COMPILER=${C_COMPILER}"
+            "-DSOURCE=${ROOT}/tests/cases/accept/c-layout-header.fn"
+            "-DCHECK=${ROOT}/tests/fixtures/c_layout_header.c"
+            "-DWORK=${PARITY_DIRECTORY}/c-layout-header"
             "-DRUNTIME_INCLUDE=${ROOT}/runtime/include")
         run_selfhost_script("build-library runtime model" assert-library-runtime-model.cmake
             "-DSOURCE=${ROOT}/tests/projects/native-interface"

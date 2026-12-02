@@ -275,7 +275,11 @@ called only as a standalone binding or `discard` inside a `task`.
 `len(value) usize` returns the encoded byte length of a String, the fixed length of an array, or the
 runtime length of a slice. It inspects its argument without consuming it. `len`, `print`, and
 `panic` are reserved builtins and cannot be redeclared. `sizeOf<T>() usize` returns the storage size
-of a value type for the current compilation target.
+of a value type for the current compilation target, and `alignOf<T>() usize` returns its alignment.
+`offsetOf<T>("Field") usize` returns the byte offset of a field of a `@layout(c)` struct. The field
+is a string literal and may name a nested field with dots, as in `"Modified.Nanoseconds"`. An
+unknown field, a path through a field that is not a struct, or a struct without `@layout(c)` is
+rejected with `FDN2505`.
 
 Return analysis treats every `while` as able to fall through. A non-void function must
 therefore contain a return path after a loop unless an earlier statement already prevents
@@ -1542,6 +1546,24 @@ C layout. Such a struct cannot be a service, generic, or custom-drop type; every
 exported and must be a machine scalar, raw pointer, direct C function pointer, or another checked
 C-layout struct.
 
+`@layout(c)` on a non-generic struct declares that its fields are laid out exactly as the matching C
+struct for the target. Every field must have a C representation: a machine scalar, a raw pointer, a
+direct C function pointer, a fixed array `[N]T` with `N > 0` of such a type, another `@layout(c)`
+struct, or a checked C-layout struct. Fixed arrays are allowed in a C layout only under
+`@layout(c)`. Generated headers spell them as C arrays, so `Name [16]u8` becomes
+`uint8_t Name[16]`. A `@layout(c)` struct cannot be a service or declare a custom drop. Violations,
+an argument other than `c`, and `@layout` on a declaration that is not a struct are rejected with
+`FDN2500`.
+
+```foundation
+@layout(c)
+struct FileStatus {
+    Device u64
+    Mode u32
+    Name [16]u8
+}
+```
+
 `extern c fn(P) R` is the direct C function-pointer type. It has no Foundation closure environment,
 is copied like a native pointer, and may appear in checked C layouts and C ABI parameters or
 results. Only a named function declared with `extern c` can initialize it. A managed named function
@@ -1570,7 +1592,8 @@ Every imported call and exported wrapper adds a native frame to the panic trace.
 call the runtime panic entry points; panic remains fatal and does not unwind C or Foundation
 frames.
 
-`foundationc emit-c-header` writes a deterministic header containing exported definitions only.
+`foundationc emit-c-header` writes a deterministic header containing exported definitions and the
+struct layouts they reach.
 The header is C11 and has C++ linkage guards. `foundationc build` and `foundationc run` accept a
 repeatable `--native` argument for C source and compatible object inputs. Native C sources receive
 the generated header as `foundation_abi.h` on their include path.

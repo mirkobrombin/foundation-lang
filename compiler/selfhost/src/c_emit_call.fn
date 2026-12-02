@@ -47,6 +47,14 @@ fn cCallKindSizeOf(value firCallKind) bool {
     match value { SizeOf: true _: false }
 }
 
+fn cCallKindAlignOf(value firCallKind) bool {
+    match value { AlignOf: true _: false }
+}
+
+fn cCallKindOffsetOf(value firCallKind) bool {
+    match value { OffsetOf: true _: false }
+}
+
 fn cCallKindPointerCast(value firCallKind) bool {
     match value { PointerCast: true _: false }
 }
@@ -574,6 +582,33 @@ fn cEmitCallExpression(
         const temporary = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + "size_t " + temporary + " = sizeof(" +
             cTypeName(&target) + ");\n")
+        return cEmitted($temporary, false)
+    }
+    if cCallKindAlignOf(call.kind) {
+        if arguments.len() != 0 || call.typeArguments.len() != 1 {
+            panic("alignOf has invalid arguments")
+        }
+        var target = semanticTypeArenaAt(&call.typeArguments, 0)
+        const temporary = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + "size_t " + temporary + " = _Alignof(" +
+            cTypeName(&target) + ");\n")
+        return cEmitted($temporary, false)
+    }
+    if cCallKindOffsetOf(call.kind) {
+        if arguments.len() != 0 || call.typeArguments.len() != 1 || call.fieldPath.len() == 0 {
+            panic("offsetOf has invalid arguments")
+        }
+        var target = semanticTypeArenaAt(&call.typeArguments, 0)
+        var member = ""
+        var index u64 = 0
+        while index < call.fieldPath.len() {
+            member = member + ("" if index == 0 else ".") +
+                cFieldName(cU64At(&call.fieldPath, index))
+            index += 1
+        }
+        const temporary = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + "size_t " + temporary + " = offsetof(" +
+            cTypeName(&target) + ", " + member + ");\n")
         return cEmitted($temporary, false)
     }
     if cCallKindPointerCast(call.kind) {

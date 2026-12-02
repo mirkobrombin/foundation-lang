@@ -506,6 +506,13 @@ fn resolveSemanticAttributeApplication(
     target firAttributeTarget,
     &seen arena<u64>
 ) Option<firAttributeUse> {
+    if application.name == "layout" {
+        if !target.Matches("StructValue") {
+            analyzer.diagnostics.reportError(
+                "FDN2500", "@layout can only target a struct", application.span)
+        }
+        return .None
+    }
     if application.name == "blocking" || application.name == "callback" {
         if !target.Matches("Function") {
             analyzer.diagnostics.reportError(

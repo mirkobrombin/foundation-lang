@@ -527,6 +527,8 @@ fn lowerCallKind(kind callTargetKind) firCallKind {
         IsNull: .IsNull
         CString: .CString
         SizeOf: .SizeOf
+        AlignOf: .AlignOf
+        OffsetOf: .OffsetOf
         PointerCast: .PointerCast
         Channel: .Function
         NumericConversion: .NumericConversion
@@ -653,7 +655,8 @@ fn lowerSemanticCallExpression(
     var arguments = newArena<u64>()
     var pending = collections.NewList<u64>()
     var index u64 = 0
-    while !call.arguments.IsEmpty() {
+    const lowersArguments = !target.kind.Matches("OffsetOf")
+    while lowersArguments && !call.arguments.IsEmpty() {
         const argument = match call.arguments.PopFront() {
             None: panic("call argument list invariant failed")
             Some(argument): argument
@@ -763,6 +766,7 @@ fn lowerSemanticCallExpression(
         local = target.local
         argumentParameters = copyIDHeap(&target.argumentParameters)
         constrainedType = copySemanticType(&target.constrainedType)
+        fieldPath = copyIDHeap(&target.fieldPath)
     })
     finishLowerSemanticCall(
         &model, &function, expression, $target, $value, span)

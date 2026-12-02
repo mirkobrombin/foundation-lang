@@ -13,6 +13,8 @@ enum callTargetKind {
     IsNull
     CString
     SizeOf
+    AlignOf
+    OffsetOf
     PointerCast
     Channel
     NumericConversion
@@ -49,6 +51,7 @@ struct callTarget {
     argumentBorrows own arena<Option<semanticType>>
     argumentConversions own arena<Option<contractConversion>>
     argumentParameters own arena<u64>
+    fieldPath own arena<u64> = newArena<u64>()
 }
 
 struct functionValueTarget {
@@ -112,6 +115,7 @@ struct semanticStruct {
     implementationDelegates own arena<Option<u64>>
     attributes own arena<firAttributeUse>
     fieldAttributes own arena<own arena<firAttributeUse>>
+    cLayout bool
 }
 
 struct semanticEnum {
@@ -216,6 +220,8 @@ methods callTargetKind {
             IsNull: name == "IsNull"
             CString: name == "CString"
             SizeOf: name == "SizeOf"
+            AlignOf: name == "AlignOf"
+            OffsetOf: name == "OffsetOf"
             PointerCast: name == "PointerCast"
             Channel: name == "Channel"
             NumericConversion: name == "NumericConversion"
@@ -355,6 +361,7 @@ fn newSemanticStruct() semanticStruct {
         implementationDelegates = newArena<Option<u64>>()
         attributes = newArena<firAttributeUse>()
         fieldAttributes = newArena<own arena<firAttributeUse>>()
+        cLayout = false
     }
 }
 

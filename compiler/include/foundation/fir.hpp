@@ -144,6 +144,8 @@ enum class FirCallKind {
     IsNull,
     CString,
     SizeOf,
+    AlignOf,
+    OffsetOf,
     PointerCast,
     NumericConversion,
 };
@@ -224,6 +226,7 @@ struct FirCallExpression {
     FirLocalId local{};
     std::vector<std::size_t> argumentParameters;
     Type constrainedType{invalidType};
+    std::vector<std::size_t> fieldPath{};
 };
 
 struct FirContractMethodTarget {

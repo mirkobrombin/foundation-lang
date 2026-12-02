@@ -474,6 +474,7 @@ fn llvmEmitDirectCall(
 fn llvmEmitBuiltinCall(
     &builder text.Builder,
     &module llvmModuleEmission,
+    &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
     &call firCallExpression,
@@ -496,6 +497,18 @@ fn llvmEmitBuiltinCall(
         var target = semanticTypeArenaAt(&call.typeArguments, 0)
         return .Some(llvmEmitted(
                 llvmSizeOf(&builder, &state, &target),
+                copySemanticType(&valueType), false, false))
+    }
+    if cCallKindAlignOf(call.kind) {
+        var target = semanticTypeArenaAt(&call.typeArguments, 0)
+        return .Some(llvmEmitted(
+                llvmAlignOf(&builder, &state, &target),
+                copySemanticType(&valueType), false, false))
+    }
+    if cCallKindOffsetOf(call.kind) {
+        var target = semanticTypeArenaAt(&call.typeArguments, 0)
+        return .Some(llvmEmitted(
+                llvmOffsetOf(&builder, &program, &state, &target, &call.fieldPath),
                 copySemanticType(&valueType), false, false))
     }
     if cCallKindPointerCast(call.kind) {
@@ -683,7 +696,7 @@ fn llvmEmitCallExpression(
             &function, &state, &call, &emittedArguments)
         return result
     }
-    match llvmEmitBuiltinCall(&builder, &module, &function, &state,
+    match llvmEmitBuiltinCall(&builder, &module, &program, &function, &state,
         &call, &types, &values, &valueType) {
         Some(result): {
             var emitted = result

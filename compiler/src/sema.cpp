@@ -383,6 +383,7 @@ class Analyzer {
         resolveStructs();
         resolveEnums();
         rejectTypeCycles();
+        resolveCLayouts();
         resolveAttributeDeclarations();
         declareFunctions();
         resolveAppliedAttributes();
@@ -552,6 +553,85 @@ class Analyzer {
         return isCopyParameterType(type, active);
     }
 
+    void resolveCLayouts() {
+        for (std::size_t index = 0; index < program_.structs.size(); ++index) {
+            const auto &declaration = program_.structs[index];
+            auto found = false;
+            for (const auto &attribute : declaration.attributes) {
+                if (attribute.name != "layout") {
+                    continue;
+                }
+                if (found) {
+                    diagnostics_.error("FDN2500", "struct has more than one @layout",
+                                       attribute.span);
+                    continue;
+                }
+                found = true;
+                const auto *name =
+                    attribute.arguments.size() == 1 && !attribute.arguments.front().name
+                        ? std::get_if<NameExpression>(
+                              &program_.expressions[attribute.arguments.front().value].value)
+                        : nullptr;
+                if (name == nullptr || name->name != "c" || !name->typeArguments.empty()) {
+                    diagnostics_.error("FDN2500", "@layout accepts only c", attribute.span);
+                }
+            }
+            if (!found) {
+                continue;
+            }
+            if (declaration.kind != StructKind::Struct || !declaration.typeParameters.empty()) {
+                diagnostics_.error("FDN2500",
+                                   "@layout(c) requires a non-generic struct that is not a service",
+                                   declaration.span);
+                continue;
+            }
+            model_.structs[index].cLayout = true;
+        }
+        for (std::size_t index = 0; index < program_.structs.size(); ++index) {
+            if (!model_.structs[index].cLayout) {
+                continue;
+            }
+            const auto &declaration = program_.structs[index];
+            if (hasCustomDrop(declaration.name)) {
+                diagnostics_.error("FDN2500", "@layout(c) struct " + declaration.name +
+                                                  " cannot declare a custom drop",
+                                   declaration.span);
+            }
+            for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
+                std::unordered_set<std::string> active;
+                if (field < model_.structs[index].fieldTypes.size() &&
+                    !isCLayoutFieldType(model_.structs[index].fieldTypes[field], active)) {
+                    diagnostics_.error("FDN2500", "field " + declaration.fields[field].name +
+                                                      " has no C representation",
+                                       declaration.fields[field].span);
+                }
+            }
+        }
+    }
+
+    bool hasCustomDrop(std::string_view name) const {
+        return std::any_of(program_.functions.begin(), program_.functions.end(),
+                           [&](const auto &function) {
+                               return function.ownerType == name &&
+                                      function.name.ends_with(".drop");
+                           });
+    }
+
+    bool isCLayoutFieldType(const Type &type, std::unordered_set<std::string> &active) const {
+        if ((isMachineScalar(type) && type != voidType && type != neverType) ||
+            ((type.kind == TypeKind::Raw || type.kind == TypeKind::RawConst) &&
+             type.arguments.size() == 1) ||
+            isCFunction(type)) {
+            return true;
+        }
+        if (type.kind == TypeKind::Array) {
+            return type.declaration > 0 && type.arguments.size() == 1 &&
+                   isCLayoutFieldType(type.arguments.front(), active);
+        }
+        return type.kind == TypeKind::Struct && type.declaration < model_.structs.size() &&
+               (model_.structs[type.declaration].cLayout || isCRecordType(type, active));
+    }
+
     bool isCRecordType(const Type &type, std::unordered_set<std::string> &active) const {
         if (type.kind != TypeKind::Struct || type.declaration >= program_.structs.size() ||
             type.declaration >= model_.structs.size() || !type.arguments.empty()) {
@@ -579,10 +659,50 @@ class Analyzer {
                      ((field.kind == TypeKind::Raw || field.kind == TypeKind::RawConst) &&
                       field.arguments.size() == 1) ||
                      isCFunction(field) ||
+                     (semantic.cLayout && field.kind == TypeKind::Array &&
+                      isCLayoutFieldType(field, active)) ||
                      (field.kind == TypeKind::Struct && isCRecordType(field, active)));
         }
         active.erase(key);
         return valid;
+    }
+
+    std::vector<std::size_t> offsetOfPath(const Type &type, const std::string &path,
+                                          const SourceSpan &span) {
+        if (type.kind != TypeKind::Struct || type.declaration >= model_.structs.size() ||
+            !model_.structs[type.declaration].cLayout) {
+            diagnostics_.error("FDN2505", "offsetOf requires a @layout(c) struct", span);
+            return {};
+        }
+        std::vector<std::size_t> result;
+        auto current = type;
+        std::size_t start{};
+        while (true) {
+            const auto end = path.find('.', start);
+            const auto name = path.substr(start, end == std::string::npos ? end : end - start);
+            if (current.kind != TypeKind::Struct || current.declaration >= program_.structs.size()) {
+                diagnostics_.error("FDN2505", "offsetOf path " + path +
+                                                  " continues past a field that is not a struct",
+                                   span);
+                return {};
+            }
+            const auto &fields = program_.structs[current.declaration].fields;
+            const auto found = std::find_if(fields.begin(), fields.end(),
+                                            [&](const auto &field) { return field.name == name; });
+            if (name.empty() || found == fields.end()) {
+                diagnostics_.error("FDN2505", "offsetOf names unknown field " + name + " of " +
+                                                  program_.structs[current.declaration].name,
+                                   span);
+                return {};
+            }
+            const auto index = static_cast<std::size_t>(found - fields.begin());
+            result.push_back(index);
+            current = model_.structs[current.declaration].fieldTypes[index];
+            if (end == std::string::npos) {
+                return result;
+            }
+            start = end + 1;
+        }
     }
 
     bool isCRecordType(const Type &type) const {
@@ -1484,6 +1604,13 @@ class Analyzer {
         currentPackageOverride_ = packageName;
         setTypeParameters({}, {});
         for (const auto &application : applications) {
+            if (application.name == "layout") {
+                if (target != FirAttributeTarget::Struct) {
+                    diagnostics_.error("FDN2500", "@layout can only target a struct",
+                                       application.span);
+                }
+                continue;
+            }
             if (application.name == "blocking" || application.name == "callback") {
                 if (target != FirAttributeTarget::Function) {
                     diagnostics_.error(
@@ -2007,6 +2134,11 @@ class Analyzer {
             }
             if (!function.receiver.has_value() && function.name == "sizeOf") {
                 diagnostics_.error("FDN2018", "sizeOf is a reserved builtin", function.span);
+            }
+            if (!function.receiver.has_value() &&
+                (function.name == "alignOf" || function.name == "offsetOf")) {
+                diagnostics_.error("FDN2018", function.name + " is a reserved builtin",
+                                   function.span);
             }
             if (!function.receiver.has_value() && function.name == "pointerCast") {
                 diagnostics_.error("FDN2018", "pointerCast is a reserved builtin", function.span);
@@ -4722,7 +4854,8 @@ class Analyzer {
         }
         const auto inspectsArguments = call.callee == "print" || call.callee == "panic" ||
                                        call.callee == "len" || call.callee == "isNull" ||
-                                       call.callee == "cString" || call.callee == "pointerCast";
+                                       call.callee == "cString" || call.callee == "pointerCast" ||
+                                       call.callee == "offsetOf";
         for (std::size_t index = 0; index < call.arguments.size(); ++index) {
             const auto argument = call.arguments[index];
             arguments.push_back(
@@ -4940,6 +5073,44 @@ class Analyzer {
             CallTarget target;
             target.kind = CallTargetKind::SizeOf;
             target.typeArguments = explicitTypes;
+            model_.callTargets[id] = std::move(target);
+            return usizeType;
+        }
+        if (call.callee == "alignOf") {
+            if (explicitTypes.size() != 1) {
+                diagnostics_.error("FDN2043", "alignOf expects one type argument", span);
+            }
+            if (!arguments.empty()) {
+                diagnostics_.error("FDN2010", "alignOf does not accept value arguments", span);
+            }
+            const auto measured = explicitTypes.size() == 1 ? explicitTypes.front() : invalidType;
+            if (measured == voidType || measured == neverType || measured == invalidType) {
+                diagnostics_.error("FDN2047", "alignOf requires a value type", span);
+            }
+            CallTarget target;
+            target.kind = CallTargetKind::AlignOf;
+            target.typeArguments = explicitTypes;
+            model_.callTargets[id] = std::move(target);
+            return usizeType;
+        }
+        if (call.callee == "offsetOf") {
+            if (explicitTypes.size() != 1) {
+                diagnostics_.error("FDN2043", "offsetOf expects one type argument", span);
+            }
+            const auto *literal =
+                call.arguments.size() == 1
+                    ? std::get_if<StringExpression>(&program_.expressions[call.arguments.front()].value)
+                    : nullptr;
+            if (literal == nullptr) {
+                diagnostics_.error("FDN2505", "offsetOf expects one string literal naming a field",
+                                   span);
+            }
+            CallTarget target;
+            target.kind = CallTargetKind::OffsetOf;
+            target.typeArguments = explicitTypes;
+            if (explicitTypes.size() == 1 && literal != nullptr) {
+                target.fieldPath = offsetOfPath(explicitTypes.front(), literal->value, span);
+            }
             model_.callTargets[id] = std::move(target);
             return usizeType;
         }

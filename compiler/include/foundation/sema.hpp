@@ -27,6 +27,8 @@ enum class CallTargetKind {
     IsNull,
     CString,
     SizeOf,
+    AlignOf,
+    OffsetOf,
     PointerCast,
     Channel,
     NumericConversion,
@@ -61,6 +63,7 @@ struct CallTarget {
     std::vector<std::optional<Type>> argumentBorrows;
     std::vector<std::optional<ContractConversion>> argumentConversions;
     std::vector<std::size_t> argumentParameters;
+    std::vector<std::size_t> fieldPath{};
 };
 
 struct FunctionValueTarget {
@@ -124,6 +127,7 @@ struct SemanticStruct {
     std::vector<std::optional<FirFieldId>> implementationDelegates;
     std::vector<FirAttributeUse> attributes;
     std::vector<std::vector<FirAttributeUse>> fieldAttributes;
+    bool cLayout{};
 };
 
 struct SemanticEnum {

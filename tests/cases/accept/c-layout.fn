@@ -1,0 +1,45 @@
+struct Timestamp {
+    Seconds i64
+    Nanoseconds i64
+}
+
+@layout(c)
+struct FileStatus {
+    Device u64
+    Mode u32
+    Flags u8
+    Name [5]u8
+    Modified Timestamp
+    Spare [3]i64
+}
+
+extern c fn nativeStatus(&status FileStatus) void as foundation_native_status
+extern c fn nativeLayout(which i32) usize as foundation_native_layout
+
+fn main() i32 {
+    if sizeOf<FileStatus>() != nativeLayout(0) return 1
+    if alignOf<FileStatus>() != nativeLayout(1) return 2
+    if offsetOf<FileStatus>("Mode") != nativeLayout(2) return 3
+    if offsetOf<FileStatus>("Flags") != nativeLayout(3) return 4
+    if offsetOf<FileStatus>("Name") != nativeLayout(4) return 5
+    if offsetOf<FileStatus>("Modified") != nativeLayout(5) return 6
+    if offsetOf<FileStatus>("Modified.Nanoseconds") != nativeLayout(6) return 7
+    if offsetOf<FileStatus>("Spare") != nativeLayout(7) return 8
+    if alignOf<u8>() != 1 return 9
+    var status = FileStatus {
+        Device = 0
+        Mode = 0
+        Flags = 0
+        Name = [0, 0, 0, 0, 0]
+        Modified = Timestamp { Seconds = 0 Nanoseconds = 0 }
+        Spare = [0, 0, 0]
+    }
+    nativeStatus(&status)
+    if status.Device != 7 return 10
+    if status.Name[0] != 102 return 11
+    if status.Name[4] != 110 return 12
+    if status.Modified.Nanoseconds != 9 return 13
+    if status.Spare[2] != 11 return 14
+    print("layout ok")
+    0
+}

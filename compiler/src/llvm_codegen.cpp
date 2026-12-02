@@ -5095,6 +5095,44 @@ class LlvmEmitter {
             }
             fail(span, "LLVM sizeOf call has an unsized type");
             return {};
+        case FirCallKind::AlignOf:
+            if (!values.empty() || call.typeArguments.size() != 1) {
+                fail(span, "LLVM alignOf call has invalid arguments");
+                return {};
+            }
+            if (auto *target = typeOf(call.typeArguments.front());
+                target != nullptr && target->isSized()) {
+                result = llvm::ConstantInt::get(
+                    sizeType(), module_.getDataLayout().getABITypeAlign(target).value());
+                break;
+            }
+            fail(span, "LLVM alignOf call has an unsized type");
+            return {};
+        case FirCallKind::OffsetOf: {
+            if (!values.empty() || call.typeArguments.size() != 1 || call.fieldPath.empty()) {
+                fail(span, "LLVM offsetOf call has invalid arguments");
+                return {};
+            }
+            std::uint64_t offset{};
+            auto current = call.typeArguments.front();
+            for (const auto field : call.fieldPath) {
+                auto *structType =
+                    current.kind == TypeKind::Struct && current.declaration < structTypes_.size()
+                        ? structTypes_[current.declaration]
+                        : nullptr;
+                if (structType == nullptr ||
+                    field >= program_.structs[current.declaration].fields.size()) {
+                    fail(span, "LLVM offsetOf path does not name a struct field");
+                    return {};
+                }
+                offset += module_.getDataLayout()
+                              .getStructLayout(structType)
+                              ->getElementOffset(structFieldIndex(current.declaration, field));
+                current = program_.structs[current.declaration].fields[field].type;
+            }
+            result = llvm::ConstantInt::get(sizeType(), offset);
+            break;
+        }
         case FirCallKind::PointerCast:
             if (values.size() != 1 || call.typeArguments.size() != 2) {
                 fail(span, "LLVM pointerCast call has invalid arguments");

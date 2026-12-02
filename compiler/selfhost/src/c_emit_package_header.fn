@@ -360,8 +360,12 @@ fn cEmitPackageStructDefinitions(
                 None: panic("struct field slot is empty")
                 Some(found): found
             }
-            const held = value.type.declaration
-            if value.type.kind.Matches("StructValue") && formatOffsetKnown(&layouts, held) {
+            var stored = copySemanticType(&value.type)
+            while stored.kind.Matches("Array") && stored.arguments.len() == 1 {
+                stored = semanticTypeArgument(&stored, 0)
+            }
+            const held = stored.declaration
+            if stored.kind.Matches("StructValue") && formatOffsetKnown(&layouts, held) {
                 const count = importArenaAt(&counts, id) + 1
                 setArenaValue<u64>(&counts, id, count)
                 var group = match dependents.take(held) {
@@ -388,7 +392,7 @@ fn cEmitPackageStructDefinitions(
     var cursor u64 = 0
     while cursor < ready.len() {
         const id = importArenaAt(&ready, cursor)
-        cEmitStructDefinition(&builder, &program, id)
+        cEmitStructDefinition(&builder, &program, id, true)
         var group = match dependents.take(id) {
             None: panic("struct dependent slot is empty")
             Some(found): found
@@ -407,7 +411,7 @@ fn cEmitPackageStructDefinitions(
         cursor += 1
     }
     if ready.len() != layouts.len() {
-        panic("recursive inline type reached package header emission")
+        panic("recursive inline type reached C header emission")
     }
 }
 
@@ -459,6 +463,26 @@ fn emitSelfHostedPackageCHeader(
         "#elif defined(__GNUC__) || defined(__clang__)\n" +
         "#define FOUNDATION_LIBRARY_API __attribute__((visibility(\"default\")))\n" +
         "#else\n#define FOUNDATION_LIBRARY_API\n#endif\n\n")
+    cEmitHeaderLayouts(&builder, &program, &exports, library)
+    cWrite(&builder, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+    var index u64 = 0
+    while index < exports.len() {
+        cEmitPackagePrototype(&builder, &program, cPackageExportAt(&exports, index), library)
+        index += 1
+    }
+    if exports.len() != 0 {
+        cWrite(&builder, "\n")
+    }
+    cWrite(&builder, "#ifdef __cplusplus\n}\n#endif\n\n#undef FOUNDATION_LIBRARY_API\n\n#endif\n")
+    cFinish(&builder)
+}
+
+fn cEmitHeaderLayouts(
+    &builder text.Builder,
+    &program firProgram,
+    &exports arena<cHeaderExport>,
+    library String
+) void {
     var layouts = newArena<u64>()
     var functionTypes = newArena<semanticType>()
     var index u64 = 0
@@ -483,8 +507,10 @@ fn emitSelfHostedPackageCHeader(
         const id = importArenaAt(&layouts, index)
         const name = format.U64(id)
         cWrite(&builder, "typedef struct fdn_struct_" + name + " fdn_struct_" + name + ";\n")
-        cWrite(&builder, "typedef fdn_struct_" + name + " " +
-            packageCTypeName(library, piiStructName(&program, id)) + ";\n")
+        if !text.IsEmpty(library) {
+            cWrite(&builder, "typedef fdn_struct_" + name + " " +
+                packageCTypeName(library, piiStructName(&program, id)) + ";\n")
+        }
         index += 1
     }
     if layouts.len() != 0 {
@@ -501,15 +527,4 @@ fn emitSelfHostedPackageCHeader(
         index += 1
     }
     cEmitPackageStructDefinitions(&builder, &program, &layouts)
-    cWrite(&builder, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
-    index = 0
-    while index < exports.len() {
-        cEmitPackagePrototype(&builder, &program, cPackageExportAt(&exports, index), library)
-        index += 1
-    }
-    if exports.len() != 0 {
-        cWrite(&builder, "\n")
-    }
-    cWrite(&builder, "#ifdef __cplusplus\n}\n#endif\n\n#undef FOUNDATION_LIBRARY_API\n\n#endif\n")
-    cFinish(&builder)
 }

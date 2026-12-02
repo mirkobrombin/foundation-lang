@@ -286,10 +286,24 @@ fn cEnumReady(
     true
 }
 
+fn cFieldDeclarator(&type semanticType, name String, nativeArrays bool) String {
+    if !nativeArrays || !type.kind.Matches("Array") {
+        return cTypeName(&type) + " " + name
+    }
+    var dimensions = ""
+    var element = copySemanticType(&type)
+    while element.kind.Matches("Array") && element.arguments.len() == 1 {
+        dimensions = dimensions + "[" + format.U64(element.declaration) + "]"
+        element = semanticTypeArgument(&element, 0)
+    }
+    cTypeName(&element) + " " + name + dimensions
+}
+
 fn cEmitStructDefinition(
     &builder text.Builder,
     &program firProgram,
-    id u64
+    id u64,
+    nativeArrays bool
 ) void {
     var declaration = match program.structs.take(id) {
         None: panic("FIR struct slot is empty")
@@ -309,16 +323,17 @@ fn cEmitStructDefinition(
             Some(found): found
         }
         const storage = cFieldName(fieldIndex)
-        if field.exported && cSafeName(field.name) != storage {
+        const publicName = cSafeName(field.name)
+        if field.exported && publicName != storage {
             cWrite(&builder, "    union {\n")
-            cWrite(&builder, "        " + cTypeName(&field.type) + " " +
-                storage + ";\n")
-            cWrite(&builder, "        " + cTypeName(&field.type) + " " +
-                cSafeName(field.name) + ";\n")
+            cWrite(&builder, "        " +
+                cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
+            cWrite(&builder, "        " +
+                cFieldDeclarator(&field.type, publicName, nativeArrays) + ";\n")
             cWrite(&builder, "    };\n")
         } else {
-            cWrite(&builder, "    " + cTypeName(&field.type) + " " +
-                storage + ";\n")
+            cWrite(&builder, "    " +
+                cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
         }
         declaration.fields.restore(fieldIndex, $field)
         fieldIndex += 1
@@ -430,7 +445,7 @@ fn cEmitInlineTypeDefinitions(
                     &enumReady, &arrayReady, &collected.arrays)
                 program.structs.restore(index, $declaration)
                 if ready {
-                    cEmitStructDefinition(&builder, &program, index)
+                    cEmitStructDefinition(&builder, &program, index, false)
                     cSetBool(&structReady, index, true)
                     emitted += 1
                     progress = true

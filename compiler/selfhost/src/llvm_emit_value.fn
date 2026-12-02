@@ -196,6 +196,47 @@ fn llvmSizeOf(
     size
 }
 
+fn llvmAlignOf(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &type semanticType
+) String {
+    const field = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, field + " = getelementptr { i8, " +
+        llvmTypeName(&type) + " }, ptr null, i32 0, i32 1")
+    const alignment = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, alignment + " = ptrtoint ptr " + field +
+        " to i64")
+    alignment
+}
+
+fn llvmOffsetOf(
+    &builder text.Builder,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    &path arena<u64>
+) String {
+    var indices = ", i32 0"
+    var current = copySemanticType(&type)
+    var index u64 = 0
+    while index < path.len() {
+        const field = cU64At(&path, index)
+        const position = field + if llvmStructHasDrop(
+            &program, current.declaration) { 1 } else { 0 }
+        indices = indices + ", i32 " + format.U64(position)
+        current = llvmStructFieldType(&program, &current, field)
+        index += 1
+    }
+    const address = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, address + " = getelementptr " +
+        llvmTypeName(&type) + ", ptr null" + indices)
+    const offset = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, offset + " = ptrtoint ptr " + address +
+        " to i64")
+    offset
+}
+
 fn llvmAllocate(
     &builder text.Builder,
     &module llvmModuleEmission,

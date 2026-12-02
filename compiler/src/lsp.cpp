@@ -153,6 +153,21 @@ constexpr std::array builtinEditorInfos{
         "",
     },
     BuiltinEditorInfo{
+        "alignOf",
+        "fn alignOf<T>() usize",
+        "alignOf<${1:T}>()",
+        "Returns the alignment of `T` for the current compilation target.",
+        "",
+    },
+    BuiltinEditorInfo{
+        "offsetOf",
+        "fn offsetOf<T>(field String) usize",
+        "offsetOf<${1:T}>(\"${2:field}\")",
+        "Returns the byte offset of a field of the `@layout(c)` struct `T`. The field is a string "
+        "literal and may name a nested field with dots.",
+        "field String",
+    },
+    BuiltinEditorInfo{
         "pointerCast",
         "fn pointerCast<P>(pointer R) P",
         "pointerCast<${1:P}>(${2:pointer})",

@@ -2359,6 +2359,198 @@ fn isSemanticCParameterType(
         type.arguments.len() == 1 && semanticTypeArgument(&type, 0).kind.Matches("Void")
 }
 
+fn resolveSemanticCLayouts(
+    &analyzer semanticAnalyzer,
+    &source program
+) void {
+    var id u64 = 0
+    while id < source.structs.len() {
+        var declaration = match source.structs.take(id) {
+            None: panic("struct slot is empty")
+            Some(declaration): declaration
+        }
+        if semanticStructLayoutRequested(&analyzer, &source, &declaration) {
+            if !declaration.kind.Matches("Struct") ||
+                listLength(&declaration.typeParameters) != 0 {
+                analyzer.diagnostics.reportError(
+                    "FDN2500",
+                    "@layout(c) requires a non-generic struct that is not a service",
+                    declaration.span
+                )
+            } else {
+                setSemanticStructCLayout(&analyzer, id)
+            }
+        }
+        source.structs.restore(id, $declaration)
+        id += 1
+    }
+    id = 0
+    while id < source.structs.len() {
+        if semanticStructCLayout(&analyzer, id) {
+            validateSemanticCLayout(&analyzer, &source, id)
+        }
+        id += 1
+    }
+}
+
+fn semanticStructLayoutRequested(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &declaration structDeclaration
+) bool {
+    var found = false
+    var kept = collections.NewList<attributeApplication>()
+    while !declaration.attributes.IsEmpty() {
+        var application = match declaration.attributes.PopFront() {
+            None: panic("struct attribute list invariant failed")
+            Some(application): application
+        }
+        if application.name == "layout" {
+            if found {
+                analyzer.diagnostics.reportError(
+                    "FDN2500", "struct has more than one @layout", application.span)
+            } else {
+                found = true
+                if !semanticLayoutArgumentIsC(&source, &application) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2500", "@layout accepts only c", application.span)
+                }
+            }
+        }
+        kept.PushFront($application)
+    }
+    while !kept.IsEmpty() {
+        const application = match kept.PopFront() {
+            None: panic("struct attribute restore invariant failed")
+            Some(application): application
+        }
+        declaration.attributes.PushFront($application)
+    }
+    found
+}
+
+fn semanticLayoutArgumentIsC(
+    &source program,
+    &application attributeApplication
+) bool {
+    if listLength(&application.arguments) != 1 return false
+    var argument = match application.arguments.PopFront() {
+        None: panic("layout argument list invariant failed")
+        Some(argument): argument
+    }
+    const selectedName = replace argument.name with .None
+    var valid = match selectedName {
+        None: true
+        Some(name): {
+            argument.name = .Some(name)
+            false
+        }
+    }
+    if valid {
+        const probe = semanticNameAt(&source, argument.value)
+        var typeArguments = semanticNameTypeArguments(&source, argument.value)
+        valid = probe.matched && probe.name == "c" && listLength(&typeArguments) == 0
+    }
+    application.arguments.PushFront($argument)
+    valid
+}
+
+fn semanticStructCLayout(&analyzer semanticAnalyzer, id u64) bool {
+    if id >= analyzer.model.structs.len() return false
+    const semantic = match analyzer.model.structs.take(id) {
+        None: {
+            return false
+        }
+        Some(semantic): semantic
+    }
+    const result = semantic.cLayout
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn setSemanticStructCLayout(&analyzer semanticAnalyzer, id u64) void {
+    var semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    semantic.cLayout = true
+    analyzer.model.structs.restore(id, $semantic)
+}
+
+fn validateSemanticCLayout(
+    &analyzer semanticAnalyzer,
+    &source program,
+    id u64
+) void {
+    var declaration = match source.structs.take(id) {
+        None: panic("struct slot is empty")
+        Some(declaration): declaration
+    }
+    if hasSemanticDrop(&analyzer, declaration.name) {
+        analyzer.diagnostics.reportError(
+            "FDN2500",
+            "@layout(c) struct " + declaration.name + " cannot declare a custom drop",
+            declaration.span
+        )
+    }
+    var fields = collections.NewList<structField>()
+    var index u64 = 0
+    while !declaration.fields.IsEmpty() {
+        const field = match declaration.fields.PopFront() {
+            None: panic("struct field list invariant failed")
+            Some(field): field
+        }
+        var noArguments = newArena<semanticType>()
+        var fieldType = semanticStructFieldType(&analyzer, id, index, &noArguments)
+        source.structs.restore(id, $declaration)
+        var active = newArena<String>()
+        const valid = isSemanticCLayoutFieldType(&analyzer, &source, &fieldType, &active)
+        declaration = match source.structs.take(id) {
+            None: panic("struct slot is empty")
+            Some(declaration): declaration
+        }
+        if !valid {
+            analyzer.diagnostics.reportError(
+                "FDN2500",
+                "field " + field.name + " has no C representation",
+                field.span
+            )
+        }
+        fields.PushFront($field)
+        index += 1
+    }
+    while !fields.IsEmpty() {
+        const field = match fields.PopFront() {
+            None: panic("struct field restore invariant failed")
+            Some(field): field
+        }
+        declaration.fields.PushFront($field)
+    }
+    source.structs.restore(id, $declaration)
+}
+
+fn isSemanticCLayoutFieldType(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    &active arena<String>
+) bool {
+    if (isSemanticMachineScalar(&type) && !type.kind.Matches("Void") &&
+        !type.kind.Matches("Never")) ||
+        ((type.kind.Matches("Raw") || type.kind.Matches("RawConst")) &&
+        type.arguments.len() == 1) || isCSemanticFunction(&type) {
+        return true
+    }
+    if type.kind.Matches("Array") {
+        if type.declaration == 0 || type.arguments.len() != 1 return false
+        var element = semanticTypeArgument(&type, 0)
+        return isSemanticCLayoutFieldType(&analyzer, &source, &element, &active)
+    }
+    type.kind.Matches("StructValue") && type.declaration < analyzer.model.structs.len() &&
+        (semanticStructCLayout(&analyzer, type.declaration) ||
+        isSemanticCRecordTypeActive(&analyzer, &source, &type, &active))
+}
+
 fn isSemanticCRecordType(
     &analyzer semanticAnalyzer,
     &source program,
@@ -2414,6 +2606,14 @@ fn isSemanticCRecordTypeActive(
                 !fieldType.kind.Matches("Never")) ||
             ((fieldType.kind.Matches("Raw") || fieldType.kind.Matches("RawConst")) &&
                 fieldType.arguments.len() == 1) || isCSemanticFunction(&fieldType))
+        if semantic.cLayout && fieldType.kind.Matches("Array") {
+            fieldValid = field.exported && isSemanticCLayoutFieldType(
+                &analyzer,
+                &source,
+                &fieldType,
+                &active
+            )
+        }
         if fieldType.kind.Matches("StructValue") {
             fieldValid = field.exported && isSemanticCRecordTypeActive(
                 &analyzer,
@@ -3191,7 +3391,8 @@ fn declareSemanticFunctions(
             if !receiverPresent && (function.name == "print" || function.name == "panic" ||
                 function.name == "len" || function.name == "null" ||
                 function.name == "isNull" || function.name == "cString" ||
-                function.name == "sizeOf" || function.name == "pointerCast" ||
+                function.name == "sizeOf" || function.name == "alignOf" ||
+                function.name == "offsetOf" || function.name == "pointerCast" ||
                 function.name == "channel") {
                 analyzer.diagnostics.reportError(
                     "FDN2018",
