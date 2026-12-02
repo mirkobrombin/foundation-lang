@@ -33,6 +33,7 @@ struct Constraint {
 };
 
 struct SolverState {
+    const PackageLock *preferred{};
     std::map<std::string, std::vector<Constraint>> constraints;
     std::map<std::string, std::size_t> selected;
     std::set<std::tuple<std::string, std::string, PackageDependencyScope>> edges;
@@ -181,9 +182,26 @@ bool solve(const std::vector<PackageCandidate> &catalog, const PackageVersion &s
             choices.push_back(index);
         }
     }
+    const auto locked = [&](const PackageCandidate &candidate) {
+        if (state.preferred == nullptr) {
+            return false;
+        }
+        return std::any_of(state.preferred->packages.begin(), state.preferred->packages.end(),
+                           [&](const auto &package) {
+                               return package.name == candidate.manifest.name &&
+                                      package.version == candidate.manifest.version &&
+                                      package.digest == candidate.digest &&
+                                      package.kind == candidate.kind &&
+                                      package.location == candidate.location;
+                           });
+    };
     std::sort(choices.begin(), choices.end(), [&](const auto left, const auto right) {
         const auto &leftCandidate = catalog[left];
         const auto &rightCandidate = catalog[right];
+        const auto leftLocked = locked(leftCandidate);
+        if (leftLocked != locked(rightCandidate)) {
+            return leftLocked;
+        }
         if (leftCandidate.manifest.version != rightCandidate.manifest.version) {
             return leftCandidate.manifest.version > rightCandidate.manifest.version;
         }
@@ -319,7 +337,8 @@ lockRootPackageMetadata(PackageLock &lock, const PackageManifest &manifest,
 PackageParseResult<PackageResolution>
 resolvePackageGraph(const std::filesystem::path &rootManifestPath,
                     const PackageManifest &root, const PackageVersion &sdk,
-                    TargetPlatform target, std::span<const PackageCandidate> inputCatalog) {
+                    TargetPlatform target, std::span<const PackageCandidate> inputCatalog,
+                    const PackageLock *preferred) {
     PackageParseResult<PackageResolution> result;
     if (!packageSdkAccepts(root.sdk, sdk)) {
         result.errors.push_back({rootManifestPath, 1, 1, "FDN4050",
@@ -365,6 +384,7 @@ resolvePackageGraph(const std::filesystem::path &rootManifestPath,
     }
 
     SolverState state;
+    state.preferred = preferred;
     for (const auto &dependency : root.dependencies) {
         if (!active(dependency, target)) {
             continue;

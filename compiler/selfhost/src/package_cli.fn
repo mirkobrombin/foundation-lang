@@ -154,7 +154,8 @@ fn packageCacheOption(
 
 fn resolvePackageOptions(
     &options packageOptions,
-    target targetPlatform
+    target targetPlatform,
+    &preferred packageLock
 ) own packageParseResult<own packageResolution> {
     const manifestPath = packageManifestPath(options.project)
     var parsed = readPackageManifest(manifestPath)
@@ -169,12 +170,13 @@ fn resolvePackageOptions(
         }
         Some(value): value
     }
-    resolveProjectPackages(
+    resolveProjectPackagesPreferring(
         manifestPath,
         &manifest,
         packageSDKVersion(),
         target,
-        &options.registries
+        &options.registries,
+        &preferred
     )
 }
 
@@ -369,7 +371,8 @@ fn resolvePackageCommand(&options packageOptions) i32 {
         None: hostTargetPlatform()
         Some(value): value
     }
-    var resolved = resolvePackageOptions(&options, target)
+    var unlocked = newPackageLock()
+    var resolved = resolvePackageOptions(&options, target, &unlocked)
     var resolution = match replace resolved.value with .None {
         None: {
             return printPackageErrors(&resolved.errors)
@@ -469,7 +472,7 @@ fn fetchPackageCommand(&options packageOptions) i32 {
         }
         None: {}
     }
-    var resolved = resolvePackageOptions(&options, existing.target)
+    var resolved = resolvePackageOptions(&options, existing.target, &existing)
     var resolution = match replace resolved.value with .None {
         None: {
             return printPackageErrors(&resolved.errors)

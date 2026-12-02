@@ -236,13 +236,14 @@ PackageParseResult<PackageResolution>
 resolveProjectPackages(const std::filesystem::path &rootManifestPath,
                        const PackageManifest &root, const PackageVersion &sdk,
                        TargetPlatform target,
-                       std::span<const PackageRegistryRoot> registries) {
+                       std::span<const PackageRegistryRoot> registries,
+                       const PackageLock *preferred) {
     auto catalog = collectPackageCatalog(rootManifestPath, root, sdk, target, registries);
     if (!catalog.value.has_value()) {
         return {std::nullopt, std::move(catalog.errors)};
     }
     return resolvePackageGraph(rootManifestPath, catalog.value->root, sdk, target,
-                               catalog.value->candidates);
+                               catalog.value->candidates, preferred);
 }
 
 } // namespace foundation

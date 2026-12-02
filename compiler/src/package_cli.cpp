@@ -198,14 +198,16 @@ std::optional<std::filesystem::path> cachePath(const PackageOptions& options,
 }
 
 PackageParseResult<PackageResolution> resolve(const PackageOptions& options,
-                                              TargetPlatform target) {
+                                              TargetPlatform target,
+                                              const PackageLock* preferred = nullptr) {
     const auto path = manifestPath(options.project);
     const auto manifest = readPackageManifest(path);
     if (!manifest.value.has_value()) {
         return {std::nullopt, manifest.errors};
     }
     const auto &sdk = packageSdkVersion();
-    return resolveProjectPackages(path, *manifest.value, sdk, target, options.registries);
+    return resolveProjectPackages(path, *manifest.value, sdk, target, options.registries,
+                                  preferred);
 }
 
 int requirementsCommand(const PackageOptions& options) {
@@ -491,7 +493,7 @@ int fetchCommand(const PackageOptions& options) {
                  "requested target does not match the lockfile");
         return printErrors(errors);
     }
-    const auto resolution = resolve(options, existing.value->target);
+    const auto resolution = resolve(options, existing.value->target, &*existing.value);
     if (!resolution.value.has_value()) {
         return printErrors(resolution.errors);
     }

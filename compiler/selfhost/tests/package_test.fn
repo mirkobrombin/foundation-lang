@@ -272,6 +272,86 @@ test "package resolver backtracks to one compatible graph" {
     expect(resolution.lock.edges.len() == 3)
 }
 
+test "package resolver reports a requirement that rules out a selected package" {
+    var root = requiredPackageManifest(
+        "format foundation.package/v1\n" +
+        "name sample.app\n" +
+        "version 1.0.0\n" +
+        "language 1\n" +
+        "source src\n" +
+        "dependency sample.a 1.0.0 registry local\n" +
+        "dependency sample.b * registry local\n"
+    )
+    var catalog = newArena<packageCandidate>()
+    discard catalog.add(packageCandidateFor("sample.a", "1.0.0", "", "1"))
+    discard catalog.add(packageCandidateFor("sample.a", "2.0.0", "", "2"))
+    discard catalog.add(packageCandidateFor(
+            "sample.b",
+            "1.0.0",
+            "dependency sample.a ^2.0.0 registry local\n",
+            "3"
+        ))
+    var resolved = resolvePackageGraph(
+        "foundation.package",
+        &root,
+        requiredPackageVersion("99.0.0"),
+        .Linux,
+        &catalog
+    )
+    expect(packageErrorsContain(&resolved.errors, "FDN4052"))
+    match replace resolved.value with .None {
+        None: {}
+        Some(value): panic("expected no package resolution")
+    }
+}
+
+test "package resolver keeps locked versions while they still fit" {
+    var root = requiredPackageManifest(
+        "format foundation.package/v1\n" +
+        "name sample.app\n" +
+        "version 1.0.0\n" +
+        "language 1\n" +
+        "source src\n" +
+        "dependency sample.a ^1.0.0 registry local\n"
+    )
+    var catalog = newArena<packageCandidate>()
+    discard catalog.add(packageCandidateFor("sample.a", "1.0.0", "", "1"))
+    discard catalog.add(packageCandidateFor("sample.a", "1.2.0", "", "2"))
+    var fresh = resolvePackageGraph(
+        "foundation.package",
+        &root,
+        requiredPackageVersion("99.0.0"),
+        .Linux,
+        &catalog
+    )
+    var freshResolution = match replace fresh.value with .None {
+        None: panic("expected package resolution")
+        Some(value): value
+    }
+    expect(lockedVersion(&freshResolution.lock, "sample.a") == "1.2.0")
+    var locked = newPackageLock()
+    discard locked.packages.add(lockedPackage {
+        name = "sample.a"
+        version = requiredPackageVersion("1.0.0")
+        digest = packageDigest("1")
+        kind = .Registry
+        location = "local"
+    })
+    var kept = resolvePackageGraphPreferring(
+        "foundation.package",
+        &root,
+        requiredPackageVersion("99.0.0"),
+        .Linux,
+        &catalog,
+        &locked
+    )
+    var keptResolution = match replace kept.value with .None {
+        None: panic("expected package resolution")
+        Some(value): value
+    }
+    expect(lockedVersion(&keptResolution.lock, "sample.a") == "1.0.0")
+}
+
 test "package source digest and cache preserve verified content" {
     const workspace = fs.CreateTempDirectory(".", ".foundation-package-test-") else error {
         discard error

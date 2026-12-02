@@ -240,7 +240,8 @@ inspectForeignSource(const std::filesystem::path &sourceDirectory);
 [[nodiscard]] PackageParseResult<PackageResolution>
 resolvePackageGraph(const std::filesystem::path &rootManifestPath,
                     const PackageManifest &root, const PackageVersion &sdk,
-                    TargetPlatform target, std::span<const PackageCandidate> catalog);
+                    TargetPlatform target, std::span<const PackageCandidate> catalog,
+                    const PackageLock *preferred = nullptr);
 [[nodiscard]] std::vector<PackageError>
 lockRootPackageMetadata(PackageLock &lock, const PackageManifest &manifest,
                         TargetPlatform target,
@@ -254,7 +255,8 @@ collectPackageCatalog(const std::filesystem::path &rootManifestPath,
 resolveProjectPackages(const std::filesystem::path &rootManifestPath,
                        const PackageManifest &root, const PackageVersion &sdk,
                        TargetPlatform target,
-                       std::span<const PackageRegistryRoot> registries);
+                       std::span<const PackageRegistryRoot> registries,
+                       const PackageLock *preferred = nullptr);
 [[nodiscard]] std::optional<std::filesystem::path>
 discoverPackageManifest(const std::filesystem::path &input);
 [[nodiscard]] PackageParseResult<LockedPackageProject>

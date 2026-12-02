@@ -228,23 +228,57 @@ fn selectedPackageCount(&state packageResolverState) u64 {
     count
 }
 
+fn resolverCandidateLocked(&preferred packageLock, &candidate packageCandidate) bool {
+    var index u64 = 0
+    var found = false
+    while index < preferred.packages.len() {
+        const held = match preferred.packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(value): value
+        }
+        if held.name == candidate.manifest.name &&
+            comparePackageVersion(held.version, candidate.manifest.version) == 0 &&
+            held.digest == candidate.digest &&
+            samePackageLocationKind(held.kind, candidate.kind) &&
+            held.location == candidate.location {
+            found = true
+        }
+        preferred.packages.restore(index, $held)
+        if found return true
+        index += 1
+    }
+    false
+}
+
 fn compareResolverChoice(
     &catalog arena<packageCandidate>,
+    &preferred packageLock,
     left u64,
     right u64
 ) i32 {
-    const leftCandidate = match catalog.take(left) {
+    var leftCandidate = match catalog.take(left) {
         None: panic("package catalog slot is empty")
         Some(value): value
     }
-    const rightCandidate = match catalog.take(right) {
+    var rightCandidate = match catalog.take(right) {
         None: panic("package catalog slot is empty")
         Some(value): value
     }
-    var compared = comparePackageVersion(
-        rightCandidate.manifest.version,
-        leftCandidate.manifest.version
-    )
+    const leftLocked = resolverCandidateLocked(&preferred, &leftCandidate)
+    const rightLocked = resolverCandidateLocked(&preferred, &rightCandidate)
+    var compared i32 = 0
+    if leftLocked && !rightLocked {
+        compared = -1
+    }
+    if rightLocked && !leftLocked {
+        compared = 1
+    }
+    if compared == 0 {
+        compared = comparePackageVersion(
+            rightCandidate.manifest.version,
+            leftCandidate.manifest.version
+        )
+    }
     if compared == 0 {
         compared = text.Compare(leftCandidate.location, rightCandidate.location)
     }
@@ -258,7 +292,8 @@ fn compareResolverChoice(
 
 fn sortResolverChoices(
     &choices arena<u64>,
-    &catalog arena<packageCandidate>
+    &catalog arena<packageCandidate>,
+    &preferred packageLock
 ) void {
     var index u64 = 1
     while index < choices.len() {
@@ -274,7 +309,7 @@ fn sortResolverChoices(
             }
             choices.restore(cursor - 1, left)
             choices.restore(cursor, right)
-            if compareResolverChoice(&catalog, left, right) <= 0 break
+            if compareResolverChoice(&catalog, &preferred, left, right) <= 0 break
             swapArenaValues(&choices, cursor - 1, cursor)
             cursor -= 1
         }
@@ -316,7 +351,8 @@ fn packagePathContains(pathKey String, name String) bool {
 fn selectedCandidatesMatch(
     &state packageResolverState,
     &catalog arena<packageCandidate>,
-    sdk packageVersion
+    sdk packageVersion,
+    &failure packageResolutionFailure
 ) bool {
     var index u64 = 0
     while index < state.entries.len() {
@@ -335,6 +371,9 @@ fn selectedCandidatesMatch(
                 valid = resolverCandidateMatches(candidate, &entry, sdk)
                 catalog.restore(candidateIndex, $candidate)
             }
+        }
+        if !valid {
+            rememberPackageResolutionFailure(&failure, "FDN4052", packageConflictMessage(&entry))
         }
         state.entries.restore(index, $entry)
         if !valid return false
@@ -369,6 +408,7 @@ fn moveResolverState(
 
 fn solvePackageGraph(
     &catalog arena<packageCandidate>,
+    &preferred packageLock,
     sdk packageVersion,
     target targetPlatform,
     &state packageResolverState,
@@ -431,7 +471,7 @@ fn solvePackageGraph(
     }
     const origin = shallowestConstraint(&entry)
     state.entries.restore(unresolvedIndex, $entry)
-    sortResolverChoices(&choices, &catalog)
+    sortResolverChoices(&choices, &catalog, &preferred)
     var choiceIndex u64 = 0
     while choiceIndex < choices.len() {
         const choice = match choices.take(choiceIndex) {
@@ -486,8 +526,8 @@ fn solvePackageGraph(
             dependencyIndex += 1
         }
         catalog.restore(choice, $candidate)
-        if valid && selectedCandidatesMatch(&next, &catalog, sdk) &&
-            solvePackageGraph(&catalog, sdk, target, &next, &failure) {
+        if valid && selectedCandidatesMatch(&next, &catalog, sdk, &failure) &&
+            solvePackageGraph(&catalog, &preferred, sdk, target, &next, &failure) {
             moveResolverState(&state, $next)
             return true
         }
@@ -640,6 +680,18 @@ fn resolvePackageGraph(
     target targetPlatform,
     &catalog arena<packageCandidate>
 ) own packageParseResult<own packageResolution> {
+    var preferred = newPackageLock()
+    resolvePackageGraphPreferring(rootManifestPath, &root, sdk, target, &catalog, &preferred)
+}
+
+fn resolvePackageGraphPreferring(
+    rootManifestPath String,
+    &root packageManifest,
+    sdk packageVersion,
+    target targetPlatform,
+    &catalog arena<packageCandidate>,
+    &preferred packageLock
+) own packageParseResult<own packageResolution> {
     var result = own packageParseResult<own packageResolution> {
         value = .None
         errors = newPackageErrors()
@@ -686,7 +738,7 @@ fn resolvePackageGraph(
         code = ""
         message = ""
     }
-    if !solvePackageGraph(&catalog, sdk, target, &state, &failure) {
+    if !solvePackageGraph(&catalog, &preferred, sdk, target, &state, &failure) {
         addPackageError(&result.errors, rootManifestPath, 1, 1,
             failure.code, failure.message)
         return result
@@ -803,6 +855,18 @@ fn resolveProjectPackages(
     target targetPlatform,
     &registries arena<packageRegistryRoot>
 ) own packageParseResult<own packageResolution> {
+    var preferred = newPackageLock()
+    resolveProjectPackagesPreferring(rootManifestPath, &root, sdk, target, &registries, &preferred)
+}
+
+fn resolveProjectPackagesPreferring(
+    rootManifestPath String,
+    &root packageManifest,
+    sdk packageVersion,
+    target targetPlatform,
+    &registries arena<packageRegistryRoot>,
+    &preferred packageLock
+) own packageParseResult<own packageResolution> {
     var catalogResult = collectPackageCatalog(
         rootManifestPath,
         &root,
@@ -822,5 +886,6 @@ fn resolveProjectPackages(
         Some(value): value
     }
     var resolvedRoot = copyPackageManifest(&catalog.root)
-    resolvePackageGraph(rootManifestPath, &resolvedRoot, sdk, target, &catalog.candidates)
+    resolvePackageGraphPreferring(rootManifestPath, &resolvedRoot, sdk, target, &catalog.candidates,
+        &preferred)
 }

@@ -300,9 +300,39 @@ void laterRequirementOnASelectedPackageIsAConflict() {
            "a requirement that rules out an already selected package is reported");
 }
 
+void lockedVersionsArePreferredWhileTheyStillFit() {
+    auto root = manifest("sample.app", "1.0.0");
+    root.dependencies.push_back(dependency("sample.a", "^1.0.0"));
+    const std::vector<foundation::PackageCandidate> catalog{
+        candidate(manifest("sample.a", "1.0.0"), "sha256:a1"),
+        candidate(manifest("sample.a", "1.2.0"), "sha256:a2")};
+    const auto sdk = *foundation::parsePackageVersion("0.1.0");
+    const auto fresh = foundation::resolvePackageGraph(
+        "foundation.package", root, sdk, foundation::TargetPlatform::Linux, catalog);
+    expect(fresh.value.has_value() &&
+               fresh.value->lock.packages.front().version.string() == "1.2.0",
+           "a fresh resolution takes the newest version");
+    foundation::PackageLock locked;
+    locked.packages.push_back({"sample.a", *foundation::parsePackageVersion("1.0.0"),
+                               catalog.front().digest,
+                               foundation::PackageLocationKind::Registry, "default"});
+    const auto kept = foundation::resolvePackageGraph(
+        "foundation.package", root, sdk, foundation::TargetPlatform::Linux, catalog, &locked);
+    expect(kept.value.has_value() && kept.value->lock.packages.front().version.string() == "1.0.0",
+           "a locked version that still fits is kept");
+    auto raised = root;
+    raised.dependencies.front() = dependency("sample.a", "^1.1.0");
+    const auto moved = foundation::resolvePackageGraph(
+        "foundation.package", raised, sdk, foundation::TargetPlatform::Linux, catalog, &locked);
+    expect(moved.value.has_value() &&
+               moved.value->lock.packages.front().version.string() == "1.2.0",
+           "a locked version that no longer fits gives way");
+}
+
 } // namespace
 
 int runPackageResolverTests() {
+    lockedVersionsArePreferredWhileTheyStillFit();
     laterRequirementOnASelectedPackageIsAConflict();
     resolutionBacktracksAndIsDeterministic();
     targetDependenciesAndConflictsAreChecked();
