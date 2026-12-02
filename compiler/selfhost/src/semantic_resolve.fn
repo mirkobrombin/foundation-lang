@@ -2382,11 +2382,16 @@ fn isSemanticCRecordTypeActive(
     if semanticStringContains(&active, key) return false
     discard active.add(text.Copy(key))
     var declaration = match source.structs.take(type.declaration) {
-        None: panic("struct slot is empty")
+        None: {
+            return false
+        }
         Some(declaration): declaration
     }
     var semantic = match analyzer.model.structs.take(type.declaration) {
-        None: panic("semantic struct slot is empty")
+        None: {
+            source.structs.restore(type.declaration, $declaration)
+            return false
+        }
         Some(semantic): semantic
     }
     var valid = declaration.exported && declaration.kind.Matches("Struct") &&

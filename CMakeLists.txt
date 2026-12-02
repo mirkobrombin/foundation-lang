@@ -7960,7 +7960,8 @@ if(BUILD_TESTING)
             "raw-dereference-safe;FDN2213"
             "raw-const-write;FDN2077"
             "raw-void-dereference;FDN2214"
-            "raw-unsupported-pointee;FDN2214")
+            "raw-unsupported-pointee;FDN2214"
+            "raw-recursive-pointee;FDN2214")
         list(GET raw_pointer_case 0 raw_pointer_name)
         list(GET raw_pointer_case 1 raw_pointer_code)
         add_test(

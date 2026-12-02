@@ -261,6 +261,8 @@ foreach(backend IN ITEMS llvm c)
     run_checked("${backend} raw pointer cast test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/raw-pointer-cast.fn" --backend "${backend}")
 endforeach()
+require_rejected_parity("recursive raw pointee" 1 "FDN2214"
+    check "${ROOT}/tests/cases/reject/raw-recursive-pointee.fn")
 
 run_checked("package inspect" "${COMPILER}" package inspect "${PROJECT}")
 if(NOT command_output MATCHES "format foundation.package/v1" OR
