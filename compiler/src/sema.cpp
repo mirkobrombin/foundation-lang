@@ -2039,7 +2039,10 @@ class Analyzer {
             }
         }
         if (!foundMain && options_.requireMain) {
-            diagnostics_.error("FDN2006", "program must declare main", {0, 0, 1, 1});
+            diagnostics_.error("FDN2006",
+                               "program must declare main; a library package without main "
+                               "is built with build-library",
+                               {0, 0, 1, 1});
         }
     }
 

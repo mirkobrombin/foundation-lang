@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.path
+import std.text
 
 // Reads the manifest and lock of the package that contains input for one
 // native library command. Usage errors yield status 2 and package errors
@@ -54,6 +55,22 @@ fn readCompilerNativeProject(
     .Some(own nativeLibraryProject { manifest = manifest lock = lock })
 }
 
+// Explains an empty native library. Only functions of the manifest's package
+// are exported, so sources that declare another package export nothing.
+fn missingExportsMessage(&sources arena<projectSource>, manifestName String) String {
+    const fallback = "native library exports no C ABI functions"
+    if sources.len() == 0 return fallback
+    const first = match sources.take(0) {
+        None: panic("project source slot is empty")
+        Some(value): value
+    }
+    const declared = text.Copy(first.packageName)
+    sources.restore(0, $first)
+    if text.IsEmpty(declared) || declared == manifestName return fallback
+    fallback + ": the sources declare package " + declared +
+        " but the manifest names package " + manifestName
+}
+
 // Builds the interface of a checked native library. Interface violations, and
 // an empty export list when exports are required, are reported and yield no
 // interface.
@@ -75,7 +92,7 @@ fn compilerPackageInterface(
     if requireExports && result.exports.len() == 0 {
         found.reportError(
             "FDN2122",
-            "native library exports no C ABI functions",
+            missingExportsMessage(&lowered.loaded.sources, project.manifest.name),
             sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 }
         )
         writeCompilerFoundDiagnostics($found, &lowered.loaded.sources)

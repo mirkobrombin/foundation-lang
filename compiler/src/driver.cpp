@@ -690,6 +690,19 @@ std::vector<std::filesystem::path> runtimeSourceFiles() {
     };
 }
 
+// Explains an empty native library. Only functions of the manifest's package
+// are exported, so sources that declare another package export nothing.
+std::string missingExportsMessage(const std::vector<DiagnosticSource> &sources,
+                                  const PackageManifest &manifest) {
+    if (!sources.empty() && !sources.front().packageName.empty() &&
+        sources.front().packageName != manifest.name) {
+        return "native library exports no C ABI functions: the sources declare package " +
+               sources.front().packageName + " but the manifest names package " +
+               manifest.name;
+    }
+    return "native library exports no C ABI functions";
+}
+
 bool compileLibraryObject(const std::filesystem::path &source,
                           const std::filesystem::path &output,
                           const std::filesystem::path &generatedInclude,
@@ -1415,7 +1428,7 @@ int emitPackageInterfaceFile(const std::filesystem::path &source,
                                                  analysis.diagnostics);
         if (packageInterface.has_value() && packageInterface->exports.empty()) {
             analysis.diagnostics.error("FDN2122",
-                                       "native library exports no C ABI functions",
+                                       missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
             packageInterface.reset();
         }
@@ -1862,7 +1875,8 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
         packageInterface = buildPackageInterface(*fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
         if (packageInterface.has_value() && packageInterface->exports.empty()) {
-            analysis.diagnostics.error("FDN2122", "native library exports no C ABI functions",
+            analysis.diagnostics.error("FDN2122",
+                                       missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
             packageInterface.reset();
         }
@@ -2069,7 +2083,8 @@ int buildLibrary(const std::filesystem::path &source,
         packageInterface = buildPackageInterface(*fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
         if (packageInterface.has_value() && packageInterface->exports.empty()) {
-            analysis.diagnostics.error("FDN2122", "native library exports no C ABI functions",
+            analysis.diagnostics.error("FDN2122",
+                                       missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
             packageInterface.reset();
         }
@@ -2325,7 +2340,8 @@ int exportPackage(const std::filesystem::path &source,
                                                  analysis.diagnostics);
         if (format != PackageExportFormat::GoSource && packageInterface.has_value() &&
             packageInterface->exports.empty()) {
-            analysis.diagnostics.error("FDN2122", "native library exports no C ABI functions",
+            analysis.diagnostics.error("FDN2122",
+                                       missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
             packageInterface.reset();
         }

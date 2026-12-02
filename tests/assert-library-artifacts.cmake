@@ -358,3 +358,32 @@ if(SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "shared library export surface is invalid:\n${symbols}")
     endif()
 endif()
+
+set(renamed_project "${WORK}/renamed-project")
+file(COPY "${SOURCE}/" DESTINATION "${renamed_project}")
+file(READ "${renamed_project}/foundation.package" renamed_manifest)
+string(REPLACE "name sample.native" "name sample.renamed" renamed_manifest "${renamed_manifest}")
+file(WRITE "${renamed_project}/foundation.package" "${renamed_manifest}")
+execute_process(
+    COMMAND "${COMPILER}" package resolve "${renamed_project}"
+    RESULT_VARIABLE renamed_resolve_result
+    OUTPUT_QUIET
+    ERROR_VARIABLE renamed_resolve_error
+)
+if(NOT renamed_resolve_result EQUAL 0)
+    message(FATAL_ERROR "cannot resolve the renamed library fixture:\n${renamed_resolve_error}")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" build-library "${renamed_project}" -o "${WORK}/renamed"
+            --kind static
+    RESULT_VARIABLE renamed_result
+    OUTPUT_QUIET
+    ERROR_VARIABLE renamed_error
+)
+if(renamed_result EQUAL 0 OR
+   NOT renamed_error MATCHES "FDN2122" OR
+   NOT renamed_error MATCHES
+       "the sources declare package sample.native but the manifest names package sample.renamed")
+    message(FATAL_ERROR
+            "a package name that differs from the manifest is not explained:\n${renamed_error}")
+endif()
