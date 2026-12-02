@@ -3779,6 +3779,7 @@ class FunctionEmitter {
             out_ << localValue(binding->local) << " = " << initializer.value
                  << ".fdn_data." << payloadName(0) << ";\n";
             activateLocal(binding->local, depth);
+            out_ << indentation(depth) << "(void)" << localValue(binding->local) << ";\n";
             return false;
         }
         if (const auto *binding = std::get_if<FirResultElseStatement>(&statement.value)) {

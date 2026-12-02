@@ -620,6 +620,11 @@ if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
         "-DNM=${NM}"
         "-DREADELF=${READELF}")
     if(NOT C_COMPILER_ID STREQUAL "MSVC")
+        run_selfhost_script("let-else C warnings" assert-c-warnings.cmake
+            "-DC_COMPILER=${C_COMPILER}"
+            "-DSOURCE=${ROOT}/tests/cases/accept/let-else-unused.fn"
+            "-DGENERATED=${PARITY_DIRECTORY}/let-else-unused.c"
+            "-DRUNTIME_INCLUDE=${ROOT}/runtime/include")
         run_selfhost_script("build-library runtime model" assert-library-runtime-model.cmake
             "-DSOURCE=${ROOT}/tests/projects/native-interface"
             "-DWORK=${PARITY_DIRECTORY}/library-runtime-model"

@@ -7973,6 +7973,18 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
         )
     endforeach()
+    if(NOT MSVC)
+        add_test(
+            NAME compiler.emit-c.let-else-unused
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/let-else-unused.fn
+                -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/let-else-unused.c
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
+        )
+    endif()
     if(FOUNDATION_BUILD_FUZZERS)
         foreach(crypto_case IN ITEMS bytes-crypto auth-hs256 auth-web)
             add_test(
