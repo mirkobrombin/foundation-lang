@@ -611,6 +611,8 @@ fn analyzeSemanticMatch(
                             analyzer.diagnostics.reportError(
                                 "FDN2039", "duplicate match pattern " + arm.variant, arm.span)
                         }
+                        reportSemanticVariantBinding(
+                            &analyzer, &source, &payload, bindingName, arm.variant, arm.span)
                         guardBinding = analyzeSemanticMatchGuard(
                             &analyzer,
                             &source,
@@ -864,4 +866,34 @@ fn analyzeSemanticMatch(
         borrowedClosure
     )
     result
+}
+
+fn reportSemanticVariantBinding(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &payload semanticType,
+    binding String,
+    variant String,
+    span sourceSpan
+) void {
+    var base = copySemanticType(&payload)
+    while (base.kind.Matches("Own") || base.kind.Matches("View")) && base.arguments.len() == 1 {
+        base = semanticTypeArgument(&base, 0)
+    }
+    if !base.kind.Matches("EnumValue") return
+    match findSemanticVariant(&source, base.declaration, binding) {
+        None: {
+            return
+        }
+        Some(_): {}
+    }
+    analyzer.diagnostics.reportError(
+        "FDN2550",
+        "`" + binding + "` names a variant of " + semanticEnumName(&source, base.declaration) +
+            "; this pattern binds a variable and matches every `" + variant +
+            "`. Match the payload in a nested match, as in " + variant +
+            "(value): match value { " + binding +
+            ": ... _: ... }, or bind it with a lower-case name",
+        span
+    )
 }

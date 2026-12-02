@@ -694,6 +694,10 @@ the same rules after type substitution. Matching an enum through a read or edit 
 consume it. Copy payloads enter the selected arm by value, while drop-requiring payload bindings
 remain read-only borrows for the arm.
 
+A payload binding is always a new name. When the payload is an enum, the binding cannot be the
+name of one of its variants: `Ok(Directory)` over `Result<EntryKind, E>` would bind a variable and
+match every `Ok`, so it is rejected with `FDN2550`. Match the payload in a nested `match` instead.
+
 An arm may add `if condition` between its pattern and `:`. The condition must be `bool`. A payload
 binding is read-only while its guard runs; the guard cannot consume it or move another outer
 binding. A successful guard selects the arm and only then moves an owned payload into the arm

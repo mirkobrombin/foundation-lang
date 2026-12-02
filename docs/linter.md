@@ -40,6 +40,8 @@ The compiler enforces these rules:
 - `FCS7002`: recognizes `TODO` comment markers; off by default.
 - `FCS7003`: recognizes `FIXME` comment markers; off by default.
 - `FCS7004`: recognizes `SAFETY` comment markers; off by default.
+- `FCS8001`: a match payload binding starts with a lower-case letter, so it cannot be read as a
+  variant name.
 
 Width uses four-column tab stops and counts each UTF-8 scalar start as one display column. Root test
 sources are checked with the root production sources. Locked dependencies, SDK packages, framework

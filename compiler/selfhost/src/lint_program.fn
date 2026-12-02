@@ -133,6 +133,105 @@ fn findLintPostfixComplexity(
     }
 }
 
+fn lintUpperCaseBinding(name String) bool {
+    if text.IsEmpty(name) return false
+    const first = text.ByteAt(name, 0) else error {
+        discard error
+        return false
+    }
+    first >= 65 && first <= 90
+}
+
+fn findLintUpperCaseBindings(
+    &syntax program,
+    &flags arena<bool>,
+    &findings arena<lintFinding>
+) void {
+    var id u64 = 0
+    while id < syntax.expressions.len() {
+        const node = match syntax.expressions.take(id) {
+            None: panic("expression slot is empty")
+            Some(found): found
+        }
+        const expressionNode { value span } = node
+        const restored = match value {
+            MatchValue(payload): {
+                var expression = payload
+                findLintArmBindings(&expression, &flags, &findings)
+                expressionValue.MatchValue(expression)
+            }
+            Unary(payload): expressionValue.Unary(payload)
+            Binary(payload): expressionValue.Binary(payload)
+            Member(payload): expressionValue.Member(payload)
+            Conditional(payload): expressionValue.Conditional(payload)
+            Integer(payload): expressionValue.Integer(payload)
+            Floating(payload): expressionValue.Floating(payload)
+            Boolean(payload): expressionValue.Boolean(payload)
+            StringValue(payload): expressionValue.StringValue(payload)
+            Name(payload): expressionValue.Name(payload)
+            Array(payload): expressionValue.Array(payload)
+            Ownership(payload): expressionValue.Ownership(payload)
+            Call(payload): expressionValue.Call(payload)
+            StructValue(payload): expressionValue.StructValue(payload)
+            Index(payload): expressionValue.Index(payload)
+            Replace(payload): expressionValue.Replace(payload)
+            Spawn(payload): expressionValue.Spawn(payload)
+            FunctionValue(payload): expressionValue.FunctionValue(payload)
+        }
+        syntax.expressions.restore(id, $expressionNode { value = restored span = span })
+        id += 1
+    }
+}
+
+fn findLintArmBindings(
+    &expression matchExpression,
+    &flags arena<bool>,
+    &findings arena<lintFinding>
+) void {
+    var kept = collections.NewList<matchArm>()
+    while !expression.arms.IsEmpty() {
+        const arm = match expression.arms.PopFront() {
+            None: panic("match arm list invariant failed")
+            Some(found): found
+        }
+        const matchArm {
+            wildcard variant binding pattern guard block expression as value span
+        } = arm
+        const restoredBinding = match binding {
+            None: Option<String>.None
+            Some(name): {
+                if docInProject(&flags, span.source) && lintUpperCaseBinding(name) {
+                    addLintFinding(
+                        &findings,
+                        "FCS8001",
+                        "payload binding " + name +
+                            " starts with an upper-case letter and reads like a variant",
+                        span
+                    )
+                }
+                Option<String>.Some(name)
+            }
+        }
+        kept.PushFront($matchArm {
+            wildcard = wildcard
+            variant = variant
+            binding = restoredBinding
+            pattern = pattern
+            guard = guard
+            block = block
+            expression = value
+            span = span
+        })
+    }
+    while !kept.IsEmpty() {
+        const arm = match kept.PopFront() {
+            None: panic("match arm list invariant failed")
+            Some(found): found
+        }
+        expression.arms.PushFront($arm)
+    }
+}
+
 // The parts of one statement that the lint rules inspect. Kind 1 is if, 2
 // while, 3 for, 4 a result else, 5 unsafe, 6 select, 7 discard, and 0 any
 // other statement. Blocks list the nested bodies; a select lists each

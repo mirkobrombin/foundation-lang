@@ -6552,6 +6552,7 @@ class Analyzer {
                         diagnostics_.error("FDN2039", "duplicate match pattern " + arm.variant,
                                            arm.span);
                     }
+                    reportVariantBinding(*payload, *arm.binding, arm.variant, arm.span);
                     analyzeGuard(payload);
                     if (unconditional) {
                         covered[*variant] = true;
@@ -7180,6 +7181,26 @@ class Analyzer {
             }
         }
         return std::nullopt;
+    }
+
+    void reportVariantBinding(Type payload, const std::string &binding,
+                              const std::string &variant, const SourceSpan &span) {
+        while ((payload.kind == TypeKind::Own || payload.kind == TypeKind::View) &&
+               payload.arguments.size() == 1) {
+            payload = payload.arguments.front();
+        }
+        if (payload.kind != TypeKind::Enum || payload.declaration >= program_.enums.size() ||
+            !findVariant(payload.declaration, binding).has_value()) {
+            return;
+        }
+        const auto &enumName = program_.enums[payload.declaration].name;
+        diagnostics_.error("FDN2550",
+                           "`" + binding + "` names a variant of " + enumName +
+                               "; this pattern binds a variable and matches every `" +
+                               variant + "`. Match the payload in a nested match, as in " +
+                               variant + "(value): match value { " + binding +
+                               ": ... _: ... }, or bind it with a lower-case name",
+                           span);
     }
 
     std::optional<FirVariantId> findVariant(FirEnumId type, std::string_view name) const {

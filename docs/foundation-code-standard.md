@@ -74,6 +74,7 @@ do not apply to compiler errors. `FCS9001` cannot be suppressed, disabled, or se
 | `FCS7002` TODO marker | Off | Off | Recognized, configurable |
 | `FCS7003` FIXME marker | Off | Off | Recognized, configurable |
 | `FCS7004` SAFETY marker | Off | Off | Recognized, configurable |
+| `FCS8001` upper-case payload binding | Required | Required | Enforced |
 | Naming, prose quality, API design, and helper extraction | Source policy | Source policy | Advisory only |
 
 Width counts Unicode scalar starts as one column and expands tabs to four-column stops. Lint checks

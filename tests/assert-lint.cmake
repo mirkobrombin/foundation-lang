@@ -51,7 +51,7 @@ execute_process(
 if(NOT violations_result EQUAL 1)
     message(FATAL_ERROR "strict FCS violations were accepted: ${violations_stdout}${violations_stderr}")
 endif()
-foreach(rule IN ITEMS FCS1001 FCS1002 FCS2001 FCS2002 FCS3001 FCS4001 FCS5001 FCS6001 FCS7001 FCS7002 FCS7003 FCS7004 FCS9001)
+foreach(rule IN ITEMS FCS1001 FCS1002 FCS2001 FCS2002 FCS3001 FCS4001 FCS5001 FCS6001 FCS7001 FCS7002 FCS7003 FCS7004 FCS8001 FCS9001)
     if(NOT violations_stderr MATCHES "${rule}")
         message(FATAL_ERROR "strict FCS fixture omitted ${rule}: ${violations_stderr}")
     endif()

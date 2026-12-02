@@ -1,0 +1,29 @@
+enum Kind {
+    Directory
+    File
+}
+
+fn kind(value i32) Result<Kind, String> {
+    if value == 0 return .Ok(.Directory)
+    .Ok(.File)
+}
+
+fn isDirectory(value i32) bool {
+    match kind(value) {
+        Ok(found): {
+            match found {
+                Directory: true
+                _: false
+            }
+        }
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+test "a nested match tells the payload variant" {
+    expect(isDirectory(0))
+    expect(!isDirectory(1))
+}

@@ -7985,6 +7985,19 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
         )
     endif()
+    add_test(
+        NAME compiler.check.variant-named-binding
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/variant-named-binding.fn
+            -DCODE=FDN2550
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.test.variant-payload-nested
+        COMMAND $<TARGET_FILE:foundationc> test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/variant-payload-nested.fn
+    )
     if(FOUNDATION_BUILD_FUZZERS)
         foreach(crypto_case IN ITEMS bytes-crypto auth-hs256 auth-web)
             add_test(

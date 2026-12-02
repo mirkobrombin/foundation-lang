@@ -399,6 +399,30 @@ void findPostfixComplexity(const ProjectAnalysis &analysis,
     }
 }
 
+void findUpperCaseBindings(const ProjectAnalysis &analysis,
+                           const std::set<std::size_t> &projectSources,
+                           std::vector<Finding> &findings) {
+    for (const auto &expression : analysis.program.expressions) {
+        if (!projectSource(analysis, expression.span.source, projectSources)) {
+            continue;
+        }
+        const auto *match = std::get_if<MatchExpression>(&expression.value);
+        if (match == nullptr) {
+            continue;
+        }
+        for (const auto &arm : match->arms) {
+            if (!arm.binding.has_value() || arm.binding->empty() ||
+                (*arm.binding)[0] < 'A' || (*arm.binding)[0] > 'Z') {
+                continue;
+            }
+            findings.push_back({"FCS8001",
+                                "payload binding " + *arm.binding +
+                                    " starts with an upper-case letter and reads like a variant",
+                                arm.span});
+        }
+    }
+}
+
 bool resultType(const ProjectAnalysis &analysis, const SemanticModel &semantic,
                 AstExpressionId expression) {
     if (expression >= semantic.expressionTypes.size()) {
@@ -641,6 +665,7 @@ Diagnostics lintProject(const ProjectAnalysis &analysis, CodeStandardProfile pro
     }
     if (profile != CodeStandardProfile::Valid) {
         findPostfixComplexity(analysis, projectSources, findings);
+        findUpperCaseBindings(analysis, projectSources, findings);
         if (analysis.semantic.has_value()) {
             findDiscardReasons(analysis, *analysis.semantic, projectSources, findings);
         }

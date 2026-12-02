@@ -264,6 +264,13 @@ endforeach()
 require_rejected_parity("recursive raw pointee" 1 "FDN2214"
     check "${ROOT}/tests/cases/reject/raw-recursive-pointee.fn")
 
+require_rejected_parity("variant named binding" 1 "FDN2550"
+    check "${ROOT}/tests/cases/reject/variant-named-binding.fn")
+foreach(backend IN ITEMS llvm c)
+    run_checked("${backend} nested variant payload test" "${COMPILER}" test
+        "${ROOT}/tests/cases/accept/variant-payload-nested.fn" --backend "${backend}")
+endforeach()
+
 run_checked("package inspect" "${COMPILER}" package inspect "${PROJECT}")
 if(NOT command_output MATCHES "format foundation.package/v1" OR
    NOT command_output MATCHES "format foundation.lock/v1")
