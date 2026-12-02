@@ -122,7 +122,8 @@ fn lowerSemanticMemberExpression(
     var expressionType = lowerExpressionType(&model, expression)
     if semanticOptionIDPresent(member.base) && !member.invoked &&
         member.member == "pointer" &&
-        (expressionType.kind.Matches("Raw") || expressionType.kind.Matches("RawConst")) {
+        (expressionType.kind.Matches("Raw") || expressionType.kind.Matches("RawConst")) &&
+        lowerSliceReceiver(&model, member.base) {
         const base = match member.base {
             None: panic("raw pointer expression has no base")
             Some(base): base
@@ -597,4 +598,19 @@ fn lowerSemanticMatchExpression(
     var restored Option<matchTarget> = .Some(target)
     model.matchTargets.restore(expression, $restored)
     lowered
+}
+
+fn lowerSliceReceiver(&model semanticModel, base Option<u64>) bool {
+    const id = match base {
+        None: {
+            return false
+        }
+        Some(value): value
+    }
+    var type = lowerExpressionType(&model, id)
+    if type.kind.Matches("Slice") return type.arguments.len() == 1
+    if !(type.kind.Matches("View") || type.kind.Matches("Edit")) return false
+    if type.arguments.len() != 1 return false
+    const target = semanticTypeArgument(&type, 0)
+    target.kind.Matches("Slice")
 }

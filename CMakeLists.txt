@@ -3680,6 +3680,17 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
     endforeach()
+    foreach(raw_pointer_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.raw-pointer-field.${raw_pointer_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-pointer-field.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-pointer-field.out
+                -DBACKEND=${raw_pointer_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
     foreach(native_systems_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.native-systems-${native_systems_backend}

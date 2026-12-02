@@ -1,0 +1,30 @@
+import std.format
+
+struct window {
+    pointer *u8
+    length usize
+}
+
+fn openWindow(&values [u8]) window {
+    // SAFETY: the window is used only while the array behind the slice is alive.
+    unsafe {
+        return window { pointer = values.pointer length = len(values) }
+    }
+}
+
+fn main() i32 {
+    var storage [4]u8 = [1, 2, 3, 4]
+    const opened = openWindow(&storage)
+    var total u64 = 0
+    // SAFETY: the window covers the four live bytes of storage.
+    unsafe {
+        *(opened.pointer + 2) = 30
+        var at usize = 0
+        while at < opened.length {
+            total += u64.From(*(opened.pointer + at))
+            at += 1
+        }
+    }
+    print("total " + format.U64(total))
+    0
+}

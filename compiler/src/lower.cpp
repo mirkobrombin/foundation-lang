@@ -9,6 +9,14 @@ namespace foundation {
 
 namespace {
 
+bool sliceReceiver(const Type &type) {
+    if (type.kind == TypeKind::Slice) {
+        return type.arguments.size() == 1;
+    }
+    return (type.kind == TypeKind::View || type.kind == TypeKind::Edit) &&
+           type.arguments.size() == 1 && type.arguments.front().kind == TypeKind::Slice;
+}
+
 template <typename T> const T &required(const std::optional<T> &value) {
     if (!value.has_value()) {
         std::terminate();
@@ -771,7 +779,8 @@ class Lowerer {
         } else if (const auto *member = std::get_if<MemberExpression>(&source.value)) {
             if (member->base.has_value() && !member->invoked && member->member == "pointer" &&
                 (model_.expressionTypes[id].kind == TypeKind::Raw ||
-                 model_.expressionTypes[id].kind == TypeKind::RawConst)) {
+                 model_.expressionTypes[id].kind == TypeKind::RawConst) &&
+                sliceReceiver(model_.expressionTypes[*member->base])) {
                 value = FirRawPointerExpression{lowerExpression(*member->base)};
             } else if (model_.channelSenderClones[id]) {
                 value = FirChannelSenderCloneExpression{lowerExpression(*member->base)};

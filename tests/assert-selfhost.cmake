@@ -267,6 +267,12 @@ require_rejected_parity("recursive raw pointee" 1 "FDN2214"
 require_rejected_parity("variant named binding" 1 "FDN2550"
     check "${ROOT}/tests/cases/reject/variant-named-binding.fn")
 foreach(backend IN ITEMS llvm c)
+    run_selfhost_script("${backend} raw pointer field run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/raw-pointer-field.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/raw-pointer-field.out"
+        "-DBACKEND=${backend}")
+endforeach()
+foreach(backend IN ITEMS llvm c)
     run_checked("${backend} nested variant payload test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/variant-payload-nested.fn" --backend "${backend}")
 endforeach()
