@@ -209,7 +209,7 @@ fn llvmEmitOwnershipFunction(
         llvmInstruction(&builder, &state, "ret void")
     }
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitOwnershipFunctions(
@@ -253,7 +253,7 @@ fn llvmEmitArrayDrop(
     var element = semanticTypeArgument(&valueType, 0)
     if !llvmTypeRequiresDrop(&program, &element) return
     const indexAddress = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, indexAddress + " = alloca i64")
+    llvmStackSlot(&state, indexAddress, "i64")
     var usizeType = usizeSemanticType()
     llvmStore(&builder, &state, &usizeType,
         format.U64(valueType.declaration), indexAddress)

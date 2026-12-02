@@ -54,6 +54,7 @@ struct llvmFunctionEmission {
     currentBlock String
     terminated bool
     alignments own arena<llvmKnownAlignment> = newArena<llvmKnownAlignment>()
+    stackSlots own arena<String> = newArena<String>()
 }
 
 fn newLlvmModuleEmission() own llvmModuleEmission {
@@ -150,6 +151,43 @@ fn llvmInstruction(
         panic("LLVM instruction emitted after terminator")
     }
     llvmWrite(&builder, "  " + instruction + "\n")
+}
+
+fn llvmStackSlot(&state llvmFunctionEmission, address String, type String) void {
+    discard state.stackSlots.add("  " + address + " = alloca " + type + "\n")
+}
+
+fn llvmFinishFunction(&builder text.Builder, &state llvmFunctionEmission) String {
+    const body = llvmFinish(&builder)
+    if state.stackSlots.len() == 0 return body
+    const marker = "\nentry:\n"
+    const position = match text.Find(body, marker) {
+        None: panic("LLVM function has no entry block")
+        Some(found): found
+    }
+    const split = position + text.ByteLen(marker)
+    var result = text.NewBuilder()
+    llvmWrite(&result, llvmSlice(body, 0, split))
+    var index u64 = 0
+    while index < state.stackSlots.len() {
+        const slot = match state.stackSlots.take(index) {
+            None: panic("LLVM stack slot is empty")
+            Some(found): found
+        }
+        llvmWrite(&result, slot)
+        state.stackSlots.restore(index, $slot)
+        index += 1
+    }
+    llvmWrite(&result, llvmSlice(body, split, text.ByteLen(body)))
+    llvmFinish(&result)
+}
+
+fn llvmSlice(value String, start u64, end u64) String {
+    const result = text.Slice(value, start, end) else error {
+        discard error
+        panic("LLVM function text slice is out of range")
+    }
+    result
 }
 
 fn llvmBlock(

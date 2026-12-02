@@ -1,0 +1,30 @@
+import std.format
+import std.text
+
+struct pair {
+    left String
+    right u64
+}
+
+fn width(value pair) u64 {
+    text.ByteLen(value.left) + value.right
+}
+
+fn main() i32 {
+    var builder = text.NewBuilder()
+    var total u64 = 0
+    var index u64 = 0
+    while index < 2000000 {
+        discard builder.Write("ab")
+        total = total + width(pair { left = "xyz" right = index % 3 })
+        const label = "n" + format.U64(index % 10)
+        total = total + text.ByteLen(label)
+        index = index + 1
+    }
+    const value = builder.Finish() else error {
+        discard error
+        return 1
+    }
+    print(format.U64(text.ByteLen(value)) + " " + format.U64(total))
+    0
+}

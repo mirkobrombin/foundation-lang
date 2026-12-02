@@ -241,8 +241,7 @@ fn llvmEmitNumericConversion(
     }
     var errorType = cNumericConversionErrorType(&program, &resultType)
     const address = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, address + " = alloca " +
-        llvmTypeName(&resultType))
+    llvmStackSlot(&state, address, llvmTypeName(&resultType))
     llvmStore(&builder, &state, &resultType, "zeroinitializer", address)
     const done = llvmNextBlock(&state, "numeric.done")
     if isSemanticInteger(&source) && isSemanticInteger(&target) {
@@ -436,8 +435,7 @@ fn llvmEmitDirectCall(
     var resultAddress = ""
     if indirect {
         resultAddress = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, resultAddress + " = alloca " +
-            llvmTypeName(&valueType))
+        llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
         llvmWrite(&invocation, "call void @" + symbol + "(ptr sret(" +
             llvmTypeName(&valueType) + ") " + resultAddress)
         if values.len() != 0 {

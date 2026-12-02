@@ -53,8 +53,7 @@ fn llvmEmitConditionalExpression(
     var resultAddress = ""
     if !valueType.kind.Matches("Void") {
         resultAddress = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, resultAddress + " = alloca " +
-            llvmTypeName(&valueType))
+        llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
     }
     const thenBlock = llvmNextBlock(&state, "conditional.then")
     const elseBlock = llvmNextBlock(&state, "conditional.else")
@@ -148,8 +147,7 @@ fn llvmEmitMatchExpression(
     if !valueType.kind.Matches("Void") &&
         !valueType.kind.Matches("Never") {
         resultAddress = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, resultAddress + " = alloca " +
-            llvmTypeName(&valueType))
+        llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
     }
     const doneBlock = llvmNextBlock(&state, "match.end")
     var nextBlock = llvmNextBlock(&state, "match.arm.check")

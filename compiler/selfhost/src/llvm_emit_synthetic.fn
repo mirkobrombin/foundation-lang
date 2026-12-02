@@ -59,8 +59,7 @@ fn llvmEmitStateTransitionBody(
     const receiver = llvmLoad(
         &builder, &state, &receiverType, receiverAddress)
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca " +
-        llvmTypeName(&function.returnType))
+    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
     llvmStore(&builder, &state, &function.returnType,
         "zeroinitializer", result)
     const machineTagAddress = llvmEnumTagAddress(
@@ -220,8 +219,7 @@ fn llvmEmitStateTimeoutBody(
         index += 1
     }
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca " +
-        llvmTypeName(&function.returnType))
+    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
     llvmStore(&builder, &state, &function.returnType,
         "zeroinitializer", result)
     const timeoutBlock = llvmNextBlock(&state, "timeout.some")
@@ -278,12 +276,11 @@ fn llvmEmitWorkflowCall(
     const parameter = cU64At(&target.parameters, 0)
     var parameterType = llvmLocalTypeAt(&target, parameter)
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca " +
-        llvmTypeName(&target.returnType))
+    llvmStackSlot(&state, result, llvmTypeName(&target.returnType))
     llvmStore(&builder, &state, &target.returnType,
         "zeroinitializer", result)
     const attempt = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, attempt + " = alloca i32")
+    llvmStackSlot(&state, attempt, "i32")
     var attemptType = i32SemanticType()
     llvmStore(&builder, &state, &attemptType, "0", attempt)
     const callBlock = llvmNextBlock(&state, "workflow.call")
@@ -397,8 +394,7 @@ fn llvmWorkflowReturnResult(
     success bool
 ) void {
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca " +
-        llvmTypeName(&function.returnType))
+    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
     llvmStore(&builder, &state, &function.returnType,
         "zeroinitializer", result)
     const variant u64 = if success { 0 } else { 1 }
@@ -464,8 +460,7 @@ fn llvmEmitPipelineBody(
             panic("LLVM non-final pipeline step has no output")
         }
         const next = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            next + " = alloca " + llvmTypeName(&successType))
+        llvmStackSlot(&state, next, llvmTypeName(&successType))
         const payload = llvmEnumPayloadAddress(&builder, &state,
             result, &target.returnType, 0)
         const value = llvmLoad(&builder, &state, &successType, payload)
@@ -534,19 +529,17 @@ fn llvmEmitSagaFailure(
     var originalType = cEnumPayloadType(
         &program, failedFunction.returnType.declaration, 1)
     const original = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state,
-        original + " = alloca " + llvmTypeName(&originalType))
+    llvmStackSlot(&state, original, llvmTypeName(&originalType))
     const failedPayload = llvmEnumPayloadAddress(&builder, &state,
         failedResult, &failedFunction.returnType, 1)
     llvmMoveAddressValue(&builder, &program, &state,
         &originalType, failedPayload, original)
     const details = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, details + " = alloca " +
-        llvmTypeName(&workflow.failureDetailsType))
+    llvmStackSlot(&state, details, llvmTypeName(&workflow.failureDetailsType))
     llvmStore(&builder, &state, &workflow.failureDetailsType,
         "zeroinitializer", details)
     const count = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, count + " = alloca i64")
+    llvmStackSlot(&state, count, "i64")
     var usizeType = usizeSemanticType()
     llvmStore(&builder, &state, &usizeType, "0", count)
     var current = failed
@@ -603,8 +596,7 @@ fn llvmEmitSagaFailure(
         }
     }
     const failure = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, failure + " = alloca " +
-        llvmTypeName(&workflow.failureType))
+    llvmStackSlot(&state, failure, llvmTypeName(&workflow.failureType))
     llvmStore(&builder, &state, &workflow.failureType,
         "zeroinitializer", failure)
     const failureCount = llvmLoad(
@@ -647,8 +639,7 @@ fn llvmEmitSagaFailure(
     llvmBranch(&builder, &state, failureEnd)
     llvmBlock(&builder, &state, failureEnd)
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca " +
-        llvmTypeName(&function.returnType))
+    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
     llvmStore(&builder, &state, &function.returnType,
         "zeroinitializer", result)
     const resultPayload = llvmEnumPayloadAddress(&builder, &state,

@@ -318,6 +318,10 @@ foreach(backend IN ITEMS llvm c)
         "-DNATIVE=${ROOT}/tests/fixtures/c_layout_packed.c"
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-layout-packed.out"
         "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} loop stack slots run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/loop-stack-slots.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/loop-stack-slots.out"
+        "-DBACKEND=${backend}")
     run_selfhost_script("${backend} JSON limits run" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/json-limits.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/json-limits.out"

@@ -15,7 +15,7 @@ fn llvmEmitFrameEnter(
     sourcePath String
 ) void {
     const frame = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, frame + " = alloca %fdn.frame")
+    llvmStackSlot(&state, frame, "%fdn.frame")
     state.frame = "" + frame
     const packageName = llvmStringConstantName(&module,
         if function.packageName == "" {
@@ -111,12 +111,11 @@ fn llvmPrepareLocals(
             captureField += 1
         } else {
             const address = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state, address + " = alloca " +
-                llvmTypeName(&valueType))
+            llvmStackSlot(&state, address, llvmTypeName(&valueType))
             llvmSetLocal(&state, local, address)
             if llvmTypeRequiresDrop(&program, &valueType) {
                 const active = llvmNextTemporary(&state)
-                llvmInstruction(&builder, &state, active + " = alloca i1")
+                llvmStackSlot(&state, active, "i1")
                 var boolean = boolSemanticType()
                 llvmStore(&builder, &state, &boolean, "0", active)
                 llvmSetActiveLocal(&state, local, .Some(active))
@@ -202,7 +201,7 @@ fn llvmEmitFunctionBody(
         }
     }
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 // Defines the C ABI entry point of an exported function: it enters a native
@@ -239,7 +238,7 @@ fn llvmEmitExportedWrapper(
     var state = newLlvmFunctionEmission(id, 0)
     llvmBlock(&builder, &state, "entry")
     const frame = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, frame + " = alloca %fdn.frame")
+    llvmStackSlot(&state, frame, "%fdn.frame")
     const symbolName = llvmStringConstantName(&module, symbol)
     const traceSource = if function.sourcePath == "" {
         "" + sourcePath
@@ -271,7 +270,7 @@ fn llvmEmitExportedWrapper(
         }
     }
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitFunctionValueAdapter(
@@ -425,7 +424,7 @@ fn llvmEmitMainWrapper(
         llvmInstruction(&builder, &state,
             values + " = call ptr @fdn_alloc(i64 " + bytes + ")")
         const index = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, index + " = alloca i64")
+        llvmStackSlot(&state, index, "i64")
         var usizeType = usizeSemanticType()
         llvmStore(&builder, &state, &usizeType, "0", index)
         const testBlock = llvmNextBlock(&state, "arguments.test")
@@ -507,7 +506,7 @@ fn llvmEmitMainWrapper(
         llvmInstruction(&builder, &state, "ret i32 " + result)
     }
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitTestMainWrapper(
@@ -525,5 +524,5 @@ fn llvmEmitTestMainWrapper(
         &builder, &module, &state, "live allocations after test")
     llvmInstruction(&builder, &state, "ret i32 0")
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }

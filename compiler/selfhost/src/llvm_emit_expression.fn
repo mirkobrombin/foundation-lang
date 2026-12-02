@@ -13,8 +13,7 @@ fn llvmEmitArrayExpression(
     &valueType semanticType
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, address + " = alloca " +
-        llvmTypeName(&valueType))
+    llvmStackSlot(&state, address, llvmTypeName(&valueType))
     llvmStore(&builder, &state, &valueType, "zeroinitializer", address)
     if valueType.arguments.len() != 1 {
         panic("LLVM array has no element type")
@@ -48,8 +47,7 @@ fn llvmEmitStructExpression(
     &literal firStructExpression
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, address + " = alloca " +
-        llvmTypeName(&literal.type))
+    llvmStackSlot(&state, address, llvmTypeName(&literal.type))
     llvmStore(&builder, &state, &literal.type, "zeroinitializer", address)
     if llvmStructHasDrop(&program, literal.type.declaration) {
         const active = llvmNextTemporary(&state)
@@ -87,8 +85,7 @@ fn llvmEmitEnumExpression(
     &constructor firEnumExpression
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, address + " = alloca " +
-        llvmTypeName(&constructor.type))
+    llvmStackSlot(&state, address, llvmTypeName(&constructor.type))
     llvmStore(&builder, &state, &constructor.type, "zeroinitializer", address)
     match constructor.payload {
         None: {}

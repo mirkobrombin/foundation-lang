@@ -339,8 +339,7 @@ fn llvmEmitTaskWaitExpression(
         return llvmVoidValue()
     }
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca " +
-        llvmTypeName(&valueType))
+    llvmStackSlot(&state, result, llvmTypeName(&valueType))
     llvmInstruction(&builder, &state, "call void @fdn_task_wait(ptr " +
         taskAddress + ", ptr " + result + ")")
     llvmEmitted(result, copySemanticType(&valueType), true, false)
@@ -360,7 +359,7 @@ fn llvmEmitChannelExpression(
     if capacity.diverges return capacity
     const capacityValue = llvmEnsureValue(&builder, &state, &capacity)
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = alloca %fdn.channel")
+    llvmStackSlot(&state, result, "%fdn.channel")
     const sender = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, sender +
         " = getelementptr inbounds %fdn.channel, ptr " + result +
@@ -1145,8 +1144,7 @@ fn llvmEmitSelectStatement(
     llvmEmitTaskLocation(&builder, &module, &state, span)
     const count = selection.operations.len()
     const cases = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, cases + " = alloca [" +
-        format.U64(count) + " x %fdn.channel.select.case]")
+    llvmStackSlot(&state, cases, "[" + format.U64(count) + " x %fdn.channel.select.case]")
     index = 0
     while index < count {
         const arm = cSelectOperationAt(&selection, index)
@@ -1199,7 +1197,7 @@ fn llvmEmitSelectStatement(
         index += 1
     }
     const selectedAddress = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, selectedAddress + " = alloca i64")
+    llvmStackSlot(&state, selectedAddress, "i64")
     var usizeType = usizeSemanticType()
     llvmStore(&builder, &state, &usizeType, "-1", selectedAddress)
     const deadline = llvmLoad(
@@ -1491,7 +1489,7 @@ fn llvmEmitTaskPoll(
             llvmTaskComplete(&builder, &module, &state)
         }
         llvmWrite(&builder, "}\n\n")
-        llvmWrite(&module.functions, llvmFinish(&builder))
+        llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
         return
     }
 
@@ -1561,7 +1559,7 @@ fn llvmEmitTaskPoll(
         panic("LLVM task suspension count changed during emission")
     }
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitBlockingWork(
@@ -1641,7 +1639,7 @@ fn llvmEmitBlockingWork(
     llvmEmitFrameLeave(&builder, &module, &state)
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitCallbackWork(
@@ -1697,7 +1695,7 @@ fn llvmEmitCallbackWork(
     llvmEmitFrameLeave(&builder, &module, &state)
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 
     match replace target.callbackCancelSymbol with .None {
         None: {}
@@ -1736,7 +1734,7 @@ fn llvmEmitCallbackWork(
                 "call void @" + cancelSymbol + "(ptr " + operation + ")")
             llvmInstruction(&cancelBuilder, &cancelState, "ret void")
             llvmWrite(&cancelBuilder, "}\n\n")
-            llvmWrite(&module.functions, llvmFinish(&cancelBuilder))
+            llvmWrite(&module.functions, llvmFinishFunction(&cancelBuilder, &cancelState))
             target.callbackCancelSymbol = .Some(cancelSymbol)
         }
     }
@@ -1811,7 +1809,7 @@ fn llvmEmitChannelDropFunctions(
                             llvmInstruction(&builder, &state, "ret void")
                             llvmWrite(&builder, "}\n\n")
                             llvmWrite(&module.functions,
-                                llvmFinish(&builder))
+                                llvmFinishFunction(&builder, &state))
                         }
                     }
                 }
@@ -1839,7 +1837,7 @@ fn llvmEmitTaskMoveResult(
     if function.returnType.kind.Matches("Void") {
         llvmInstruction(&builder, &state, "ret void")
         llvmWrite(&builder, "}\n\n")
-        llvmWrite(&module.functions, llvmFinish(&builder))
+        llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
         return
     }
     const activeAddress = llvmTaskFrameField(&builder, &program, &state,
@@ -1874,7 +1872,7 @@ fn llvmEmitTaskMoveResult(
     llvmStore(&builder, &state, &boolean, "0", activeAddress)
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitTaskDropFrame(
@@ -1940,7 +1938,7 @@ fn llvmEmitTaskDropFrame(
         "call void @fdn_dealloc(ptr %fdn_frame)")
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
-    llvmWrite(&module.functions, llvmFinish(&builder))
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitTaskSupport(
