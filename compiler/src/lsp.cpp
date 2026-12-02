@@ -2005,7 +2005,7 @@ class LanguageServer {
                                    Json::object({{"supported", true},
                                                  {"changeNotifications", true}})}})}})},
              {"serverInfo",
-              Json::object({{"name", "foundation-ls"}, {"version", "1.0.1"}})}});
+              Json::object({{"name", "foundation-ls"}, {"version", "1.0.2"}})}});
     }
 
     void didOpen(const Json *params) {
