@@ -596,6 +596,15 @@ require_rejected_parity("build-library hosted freestanding lock" 2
     "build-library requires a lock for the host target"
     build-library "${ROOT}/tests/projects/freestanding-library"
     -o "${library_work}/freestanding" --kind static)
+string(TOLOWER "${CMAKE_HOST_SYSTEM_NAME}" package_workflow_target)
+if(package_workflow_target STREQUAL "darwin")
+    set(package_workflow_target "macos")
+endif()
+run_selfhost_script("package workflow" assert-package-workflow.cmake
+    "-DPROGRAM=${COMPILER}"
+    "-DFIXTURE=${ROOT}/tests/package-workflow"
+    "-DWORK=${PARITY_DIRECTORY}/package-workflow"
+    "-DHOST_TARGET=${package_workflow_target}")
 if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
     run_selfhost_script("build-library artifacts" assert-library-artifacts.cmake
         "-DSOURCE=${ROOT}/tests/projects/native-interface"
