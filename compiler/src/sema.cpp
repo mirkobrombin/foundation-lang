@@ -2440,16 +2440,8 @@ class Analyzer {
             if (!function.receiver.has_value() && function.name == "sizeOf") {
                 diagnostics_.error("FDN2018", "sizeOf is a reserved builtin", function.span);
             }
-            if (!function.receiver.has_value() &&
-                (function.name == "alignOf" || function.name == "offsetOf")) {
-                diagnostics_.error("FDN2018", function.name + " is a reserved builtin",
-                                   function.span);
-            }
             if (!function.receiver.has_value() && function.name == "pointerCast") {
                 diagnostics_.error("FDN2018", "pointerCast is a reserved builtin", function.span);
-            }
-            if (!function.receiver.has_value() && function.name == "syscall") {
-                diagnostics_.error("FDN2018", "syscall is a reserved builtin", function.span);
             }
             if (!function.receiver.has_value() && function.name == "channel") {
                 diagnostics_.error("FDN2018", "channel is a reserved builtin", function.span);
@@ -5175,10 +5167,18 @@ class Analyzer {
                     *argumentExpectations[index], parameterModes[index]);
             }
         }
+        const auto declaredHere =
+            call.callee.find('.') == std::string::npos &&
+            functions_.contains(currentPackage().empty()
+                                    ? call.callee
+                                    : std::string(currentPackage()) + '.' + call.callee);
+        const auto layoutOrKernelBuiltin =
+            !declaredHere && (call.callee == "alignOf" || call.callee == "offsetOf" ||
+                              call.callee == "syscall");
         const auto inspectsArguments = call.callee == "print" || call.callee == "panic" ||
                                        call.callee == "len" || call.callee == "isNull" ||
                                        call.callee == "cString" || call.callee == "pointerCast" ||
-                                       call.callee == "offsetOf" || call.callee == "syscall";
+                                       (layoutOrKernelBuiltin && call.callee != "alignOf");
         for (std::size_t index = 0; index < call.arguments.size(); ++index) {
             const auto argument = call.arguments[index];
             arguments.push_back(
@@ -5399,7 +5399,7 @@ class Analyzer {
             model_.callTargets[id] = std::move(target);
             return usizeType;
         }
-        if (call.callee == "alignOf") {
+        if (layoutOrKernelBuiltin && call.callee == "alignOf") {
             if (explicitTypes.size() != 1) {
                 diagnostics_.error("FDN2043", "alignOf expects one type argument", span);
             }
@@ -5416,7 +5416,7 @@ class Analyzer {
             model_.callTargets[id] = std::move(target);
             return usizeType;
         }
-        if (call.callee == "offsetOf") {
+        if (layoutOrKernelBuiltin && call.callee == "offsetOf") {
             if (explicitTypes.size() != 1) {
                 diagnostics_.error("FDN2043", "offsetOf expects one type argument", span);
             }
@@ -5437,7 +5437,7 @@ class Analyzer {
             model_.callTargets[id] = std::move(target);
             return usizeType;
         }
-        if (call.callee == "syscall") {
+        if (layoutOrKernelBuiltin && call.callee == "syscall") {
             if (!explicitTypes.empty()) {
                 diagnostics_.error("FDN2530", "syscall does not accept type arguments", span);
             }

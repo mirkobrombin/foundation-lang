@@ -6815,6 +6815,17 @@ if(BUILD_TESTING)
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/align.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    foreach(builtin_names_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.builtin-names-declared-${builtin_names_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/builtin-names-declared.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/builtin-names-declared.out
+                -DBACKEND=${builtin_names_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
     add_test(
         NAME compiler.run.align-allocations
         COMMAND ${CMAKE_COMMAND}

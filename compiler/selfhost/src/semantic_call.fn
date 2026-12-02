@@ -552,12 +552,23 @@ fn analyzeSemanticCallInner(
             )
         }
     }
+    var declaredHere = false
+    if call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" {
+        match semanticCallFunction(&analyzer, &source, call.callee) {
+            None: {}
+            Some(declared): {
+                declaredHere = semanticFunctionPackage(&source, declared) ==
+                    currentSemanticPackage(&analyzer, &source)
+            }
+        }
+    }
+    const layoutOrKernelBuiltin = !declaredHere &&
+        (call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall")
     if call.callee == "print" || call.callee == "panic" ||
         call.callee == "len" || call.callee == "channel" ||
         call.callee == "null" || call.callee == "isNull" ||
         call.callee == "cString" || call.callee == "sizeOf" ||
-        call.callee == "alignOf" || call.callee == "offsetOf" ||
-        call.callee == "pointerCast" || call.callee == "syscall" {
+        call.callee == "pointerCast" || layoutOrKernelBuiltin {
         if call.callee == "print" || call.callee == "panic" ||
             call.callee == "channel" || call.callee == "len" {
             rejectSemanticNamedArguments(
