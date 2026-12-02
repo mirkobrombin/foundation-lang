@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foundation SDK 1.0.2 | Foundation Lang</title>
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body class="news-page">
+<header lang="en">
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.0.2/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.2/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.2/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.0.2/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.0.2/docs/compatibility.md">Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html" aria-current="true">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="news.html"><span aria-hidden="true">←</span> All news</a>
+            <div class="news-meta"><time datetime="2026-12-02">2 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>Foundation SDK 1.0.2</h1>
+            <p class="news-deck">Checked arithmetic without a runtime call, cheaper shared libraries on Linux, a self-hosted compiler that can fetch packages, and compiler errors that say what to do next.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#arithmetic">Checked arithmetic</a></li>
+                    <li><a href="#libraries">Shared libraries</a></li>
+                    <li><a href="#self-hosted">The self-hosted compiler</a></li>
+                    <li><a href="#errors">Errors</a></li>
+                    <li><a href="#known-issues">Known issues</a></li>
+                    <li><a href="#upgrade">Upgrading</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <p>I spent most of 1.0.2 on problems I hit while moving the services of an operating system to Foundation: code that runs on every request, libraries loaded by other programs, and builds that start from an empty machine.</p>
+
+                <h2 id="arithmetic">Checked arithmetic stays in your code</h2>
+                <p>Integer overflow is an error in Foundation. Until 1.0.1 every checked addition, subtraction and multiplication called a function in the runtime. Now the generated code does the check itself, so the backend can optimize it together with the rest of the function.</p>
+                <p>The runtime still exports every checked operation, so objects built with SDK 1.0.0 and 1.0.1 link against the new one.</p>
+
+                <h2 id="libraries">Shared libraries on Linux x86-64</h2>
+                <p>Foundation keeps the frame chain for panics and stack traces in thread-local storage. In a position-independent library, reaching it cost a call to <code>__tls_get_addr</code> on every function entry and exit. Library objects now use TLS descriptors, which the dynamic linker resolves once.</p>
+
+                <h2 id="self-hosted">The self-hosted compiler fetches packages</h2>
+                <p>The SDK ships <code>foundationc-selfhost</code>, the compiler written in Foundation. With an empty package cache, its <code>package fetch</code> failed, because several checks accepted any existing path where they needed a directory or a regular file. It now fills an empty cache, and the self-hosted verification runs the same package workflow.</p>
+                <p>Its C backend also compiles <code>pointerCast</code>, and a struct that holds a raw pointer to itself gets <code>FDN2214</code> instead of an internal error.</p>
+
+                <h2 id="errors">Errors that say what to do next</h2>
+                <ul>
+                    <li><code>FDN4105</code> names the package whose lock entry is stale, and why.</li>
+                    <li><code>FDN2122</code> explains that a native library exports nothing when its sources declare a different package than the manifest.</li>
+                    <li><code>FDN2006</code> points a library package without <code>main</code> to <code>build-library</code>.</li>
+                </ul>
+                <p>Generated C marks the binding of <code>const name = expression else { ... }</code> as used, so builds with <code>-Werror</code> pass when the binding is unused. Taking a value out of a JSON object releases its key.</p>
+
+                <h2 id="known-issues">Known issues</h2>
+                <ul>
+                    <li><code>foundationc-selfhost --backend llvm</code> places some stack slots inside loop bodies. A long loop that creates temporaries can run out of stack after a few hundred thousand iterations. Use the C backend or <code>foundationc</code> until 1.1.0.</li>
+                    <li>Releasing a <code>std.json</code> array or object with a few hundred thousand elements can overflow the stack.</li>
+                </ul>
+                <p>Both are fixed for 1.1.0.</p>
+
+                <h2 id="upgrade">Upgrading</h2>
+                <p>Replace the SDK and rebuild. <code>foundationc version</code> prints <code>foundationc 1.0.2</code>.</p>
+                <p class="article-links"><a href="./#download">Download the SDK</a><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.2">Release notes and checksums <span aria-hidden="true">↗</span></a><a href="https://github.com/mirkobrombin/foundation-lang/issues">Report an issue <span aria-hidden="true">↗</span></a></p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+<footer lang="en"><p>Foundation is available under the MIT or Apache 2.0 license.</p></footer>
+</body>
+</html>
