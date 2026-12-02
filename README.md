@@ -166,6 +166,12 @@ cmake --build --preset dev --target foundation_selfhost_bootstrap
 - [Compiler architecture](docs/architecture.md)
 - [Governance and releases](docs/governance.md)
 
+## Syntax highlighting on GitHub
+
+Use the [Foundation Syntax for GitHub extension](https://github.com/mirkobrombin/foundation-syntax-github-ext)
+to highlight `.fn` files and Markdown code blocks in Chrome until Foundation is supported by
+[GitHub Linguist](https://github.com/github-linguist/linguist).
+
 ## Contributing
 
 The complete build, test, language-change, compatibility, and release workflow is in
