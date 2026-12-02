@@ -234,6 +234,8 @@ bool solve(const std::vector<PackageCandidate> &catalog, const PackageVersion &s
         }
         for (const auto &[name, selected] : next.selected) {
             if (!matches(catalog[selected], next.constraints[name], sdk)) {
+                rememberFailure(failure, "FDN4052",
+                                conflictMessage(name, next.constraints[name]));
                 valid = false;
                 break;
             }

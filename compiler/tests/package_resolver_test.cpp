@@ -282,9 +282,28 @@ void nativeMetadataPinsForeignPathContent() {
     std::filesystem::remove_all(outside);
 }
 
+void laterRequirementOnASelectedPackageIsAConflict() {
+    auto root = manifest("sample.app", "1.0.0");
+    root.dependencies.push_back(dependency("sample.a", "1.0.0"));
+    root.dependencies.push_back(dependency("sample.b", "*"));
+    auto b = manifest("sample.b", "1.0.0");
+    b.dependencies.push_back(dependency("sample.a", "^2.0.0"));
+    const std::vector<foundation::PackageCandidate> catalog{
+        candidate(manifest("sample.a", "1.0.0"), "sha256:a1"),
+        candidate(manifest("sample.a", "2.0.0"), "sha256:a2"), candidate(b, "sha256:b")};
+    const auto result = foundation::resolvePackageGraph(
+        "foundation.package", root, *foundation::parsePackageVersion("0.1.0"),
+        foundation::TargetPlatform::Linux, catalog);
+    expect(!result.value.has_value() && hasCode(result.errors, "FDN4052") &&
+               result.errors.front().message.find("sample.app -> sample.b -> sample.a") !=
+                   std::string::npos,
+           "a requirement that rules out an already selected package is reported");
+}
+
 } // namespace
 
 int runPackageResolverTests() {
+    laterRequirementOnASelectedPackageIsAConflict();
     resolutionBacktracksAndIsDeterministic();
     targetDependenciesAndConflictsAreChecked();
     cyclesAndSdkMismatchAreRejected();
