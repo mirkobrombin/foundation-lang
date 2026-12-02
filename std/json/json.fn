@@ -32,6 +32,194 @@ struct Error {
     Offset u64
 }
 
+struct ParseOptions {
+    MaxDepth u64
+}
+
+struct StringifyOptions {
+    MaxDepth u64
+}
+
+fn DefaultParseOptions() ParseOptions {
+    ParseOptions { MaxDepth = 128 }
+}
+
+fn DefaultStringifyOptions() StringifyOptions {
+    StringifyOptions { MaxDepth = 128 }
+}
+
+enum container {
+    Items(own Array)
+    Fields(own Object)
+}
+
+struct frame {
+    container container
+    key String
+    below Option<own frame>
+}
+
+struct openFrame {
+    container container
+    key String
+}
+
+struct frameStack {
+    top Option<own frame>
+    depth u64
+
+    fn push(&self, $container container, $key String) void {
+        const below = replace self.top with .None
+        self.top = .Some(own frame { container = container key = key below = below })
+        self.depth = self.depth + 1
+    }
+
+    fn pop(&self) Option<openFrame> {
+        const selected = replace self.top with .None
+        match selected {
+            None: .None
+            Some(node): self.detach($node)
+        }
+    }
+
+    fn detach(&self, $node own frame) Option<openFrame> {
+        const frame { container key below } = node
+        self.top = below
+        self.depth = self.depth - 1
+        .Some(openFrame { container = container key = key })
+    }
+
+    fn drop(&self) void {
+        var running = true
+        while running {
+            const selected = self.pop()
+            running = discardFrame($selected)
+        }
+    }
+}
+
+fn discardFrame($selected Option<openFrame>) bool {
+    match selected {
+        None: false
+        Some(open): {
+            discard open
+            true
+        }
+    }
+}
+
+struct valueRelease {
+    pending Option<own item>
+    items Option<own item>
+    fields Option<own field>
+
+    fn run(&self) void {
+        var running = true
+        while running {
+            while self.releaseItem() {}
+            while self.releaseField() {}
+            running = self.openPending()
+        }
+    }
+
+    fn releaseItem(&self) bool {
+        const selected = replace self.items with .None
+        match selected {
+            None: false
+            Some(node): self.acceptItem($node)
+        }
+    }
+
+    fn acceptItem(&self, $node own item) bool {
+        const item { value next } = node
+        self.items = next
+        self.keep($value)
+        true
+    }
+
+    fn releaseField(&self) bool {
+        const selected = replace self.fields with .None
+        match selected {
+            None: false
+            Some(node): self.acceptField($node)
+        }
+    }
+
+    fn acceptField(&self, $node own field) bool {
+        const field { key value next } = node
+        discard key
+        self.fields = next
+        self.keep($value)
+        true
+    }
+
+    fn keep(&self, $value Value) void {
+        match value {
+            Array(array): self.hold(.Array(array))
+            Object(object): self.hold(.Object(object))
+            Null: {}
+            Bool(state): {
+                discard state
+            }
+            Number(number): {
+                discard number
+            }
+            Text(content): {
+                discard content
+            }
+        }
+    }
+
+    fn hold(&self, $value Value) void {
+        const previous = replace self.pending with .None
+        self.pending = .Some(own item { value = value next = previous })
+    }
+
+    fn openPending(&self) bool {
+        const selected = replace self.pending with .None
+        match selected {
+            None: false
+            Some(node): self.open($node)
+        }
+    }
+
+    fn open(&self, $node own item) bool {
+        const item { value next } = node
+        self.pending = next
+        match value {
+            Array(array): {
+                self.items = takeItems($array)
+            }
+            Object(object): {
+                self.fields = takeFields($object)
+            }
+            Null: {}
+            Bool(state): {
+                discard state
+            }
+            Number(number): {
+                discard number
+            }
+            Text(content): {
+                discard content
+            }
+        }
+        true
+    }
+}
+
+fn takeItems($array own Array) Option<own item> {
+    var drained = array
+    drained.length = 0
+    replace drained.head with .None
+}
+
+fn takeFields($object own Object) Option<own field> {
+    var drained = object
+    drained.length = 0
+    replace drained.fields with .None
+}
+
 struct item {
     value Value
     next Option<own item>
@@ -143,6 +331,15 @@ struct Array {
     head Option<own item>
     length u64
 
+    fn drop(&self) void {
+        var release = valueRelease {
+            pending = .None
+            items = replace self.head with .None
+            fields = .None
+        }
+        release.run()
+    }
+
     fn Len(self) u64 {
         self.length
     }
@@ -186,6 +383,15 @@ struct Array {
 struct Object {
     fields Option<own field>
     length u64
+
+    fn drop(&self) void {
+        var release = valueRelease {
+            pending = .None
+            items = .None
+            fields = replace self.fields with .None
+        }
+        release.run()
+    }
 
     fn Len(self) u64 {
         self.length
@@ -399,6 +605,10 @@ enum Value {
 struct parser {
     offset u64
     length u64
+    maxDepth u64
+    stack frameStack
+    pending Option<Value>
+    result Option<Value>
 
     fn skipWhitespace(&self, source String) void {
         var running = true
@@ -573,94 +783,31 @@ struct parser {
         .Ok(.Number(readSlice(source, start, self.offset)))
     }
 
-    fn parseArray(&self, source String, depth u64) Result<own Array, Error> {
-        self.offset = self.offset + 1
-        self.skipWhitespace(source)
-        var result = newArray()
-        if self.offset < self.length && readByte(source, self.offset) == 93 {
-            self.offset = self.offset + 1
-            return .Ok(result)
-        }
+    fn parseDocument(&self, source String) Result<Value, Error> {
         var running = true
         while running {
-            const value = self.parseValue(source, depth + 1) else error {
+            const more = self.step(source) else error {
                 return .Err(error)
             }
-            result.pushFront($value)
-            self.skipWhitespace(source)
-            if self.offset >= self.length {
-                return .Err(parseError(.UnexpectedEnd, self.offset))
-            }
-            const delimiter = readByte(source, self.offset)
-            self.offset = self.offset + 1
-            if delimiter == 93 {
-                running = false
-            } else {
-                if delimiter != 44 {
-                    return .Err(parseError(.UnexpectedToken, self.offset - 1))
-                } else {
-                    self.skipWhitespace(source)
-                }
-            }
+            running = more
         }
-        result.reverse()
-        .Ok(result)
+        const result = replace self.result with .None
+        match result {
+            None: panic("JSON parser result invariant failed")
+            Some(value): .Ok(value)
+        }
     }
 
-    fn parseObject(&self, source String, depth u64) Result<own Object, Error> {
-        self.offset = self.offset + 1
-        self.skipWhitespace(source)
-        var result = newObject()
-        if self.offset < self.length && readByte(source, self.offset) == 125 {
-            self.offset = self.offset + 1
-            return .Ok(result)
+    fn step(&self, source String) Result<bool, Error> {
+        const ready = replace self.pending with .None
+        match ready {
+            None: self.startValue(source)
+            Some(value): self.attachValue(source, $value)
         }
-        var running = true
-        while running {
-            if self.offset >= self.length {
-                return .Err(parseError(.UnexpectedEnd, self.offset))
-            }
-            if readByte(source, self.offset) != 34 {
-                return .Err(parseError(.UnexpectedToken, self.offset))
-            }
-            const key = self.parseString(source) else error {
-                return .Err(error)
-            }
-            if result.hasKey(key) {
-                return .Err(parseError(.DuplicateKey, self.offset))
-            }
-            self.skipWhitespace(source)
-            if self.offset >= self.length || readByte(source, self.offset) != 58 {
-                return .Err(parseError(.UnexpectedToken, self.offset))
-            }
-            self.offset = self.offset + 1
-            self.skipWhitespace(source)
-            const value = self.parseValue(source, depth + 1) else error {
-                return .Err(error)
-            }
-            result.pushFront($key, $value)
-            self.skipWhitespace(source)
-            if self.offset >= self.length {
-                return .Err(parseError(.UnexpectedEnd, self.offset))
-            }
-            const delimiter = readByte(source, self.offset)
-            self.offset = self.offset + 1
-            if delimiter == 125 {
-                running = false
-            } else {
-                if delimiter != 44 {
-                    return .Err(parseError(.UnexpectedToken, self.offset - 1))
-                } else {
-                    self.skipWhitespace(source)
-                }
-            }
-        }
-        result.reverse()
-        .Ok(result)
     }
 
-    fn parseValue(&self, source String, depth u64) Result<Value, Error> {
-        if depth > 128 {
+    fn startValue(&self, source String) Result<bool, Error> {
+        if self.stack.depth > self.maxDepth {
             return .Err(parseError(.DepthLimit, self.offset))
         }
         self.skipWhitespace(source)
@@ -668,23 +815,156 @@ struct parser {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
         const byte = readByte(source, self.offset)
+        if byte == 91 {
+            return self.openArray(source)
+        }
+        if byte == 123 {
+            return self.openObject(source)
+        }
+        const value = self.parseScalar(source, byte) else error {
+            return .Err(error)
+        }
+        self.pending = .Some(value)
+        .Ok(true)
+    }
+
+    fn openArray(&self, source String) Result<bool, Error> {
+        self.offset = self.offset + 1
+        self.skipWhitespace(source)
+        if self.offset < self.length && readByte(source, self.offset) == 93 {
+            self.offset = self.offset + 1
+            self.pending = .Some(.Array(newArray()))
+            return .Ok(true)
+        }
+        self.stack.push(.Items(newArray()), "")
+        .Ok(true)
+    }
+
+    fn openObject(&self, source String) Result<bool, Error> {
+        self.offset = self.offset + 1
+        self.skipWhitespace(source)
+        if self.offset < self.length && readByte(source, self.offset) == 125 {
+            self.offset = self.offset + 1
+            self.pending = .Some(.Object(newObject()))
+            return .Ok(true)
+        }
+        var object = newObject()
+        const key = self.parseKey(source, &object) else error {
+            return .Err(error)
+        }
+        self.stack.push(.Fields(object), $key)
+        .Ok(true)
+    }
+
+    fn parseKey(&self, source String, &object Object) Result<String, Error> {
+        if self.offset >= self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        if readByte(source, self.offset) != 34 {
+            return .Err(parseError(.UnexpectedToken, self.offset))
+        }
+        const key = self.parseString(source) else error {
+            return .Err(error)
+        }
+        if object.hasKey(key) {
+            return .Err(parseError(.DuplicateKey, self.offset))
+        }
+        self.skipWhitespace(source)
+        if self.offset >= self.length || readByte(source, self.offset) != 58 {
+            return .Err(parseError(.UnexpectedToken, self.offset))
+        }
+        self.offset = self.offset + 1
+        self.skipWhitespace(source)
+        .Ok(key)
+    }
+
+    fn attachValue(&self, source String, $value Value) Result<bool, Error> {
+        const selected = self.stack.pop()
+        match selected {
+            None: self.finish($value)
+            Some(open): self.attachTo(source, $open, $value)
+        }
+    }
+
+    fn finish(&self, $value Value) Result<bool, Error> {
+        self.result = .Some(value)
+        .Ok(false)
+    }
+
+    fn attachTo(&self, source String, $open openFrame, $value Value) Result<bool, Error> {
+        const openFrame { container key } = open
+        match container {
+            Items(array): self.attachItem(source, $array, $key, $value)
+            Fields(object): self.attachField(source, $object, $key, $value)
+        }
+    }
+
+    fn attachItem(
+        &self,
+        source String,
+        $array own Array,
+        $key String,
+        $value Value
+    ) Result<bool, Error> {
+        discard key
+        var items = array
+        items.pushFront($value)
+        self.skipWhitespace(source)
+        if self.offset >= self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        const delimiter = readByte(source, self.offset)
+        self.offset = self.offset + 1
+        if delimiter == 93 {
+            items.reverse()
+            self.pending = .Some(.Array(items))
+            return .Ok(true)
+        }
+        if delimiter != 44 {
+            return .Err(parseError(.UnexpectedToken, self.offset - 1))
+        }
+        self.skipWhitespace(source)
+        self.stack.push(.Items(items), "")
+        .Ok(true)
+    }
+
+    fn attachField(
+        &self,
+        source String,
+        $object own Object,
+        $key String,
+        $value Value
+    ) Result<bool, Error> {
+        var fields = object
+        fields.pushFront($key, $value)
+        self.skipWhitespace(source)
+        if self.offset >= self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        const delimiter = readByte(source, self.offset)
+        self.offset = self.offset + 1
+        if delimiter == 125 {
+            fields.reverse()
+            self.pending = .Some(.Object(fields))
+            return .Ok(true)
+        }
+        if delimiter != 44 {
+            return .Err(parseError(.UnexpectedToken, self.offset - 1))
+        }
+        self.skipWhitespace(source)
+        const next = self.parseKey(source, &fields) else error {
+            return .Err(error)
+        }
+        self.stack.push(.Fields(fields), $next)
+        .Ok(true)
+    }
+
+    fn parseScalar(&self, source String, byte u64) Result<Value, Error> {
         if byte == 34 {
             const value = self.parseString(source) else error {
                 return .Err(error)
             }
             return .Ok(.Text(value))
-        }
-        if byte == 91 {
-            const value = self.parseArray(source, depth) else error {
-                return .Err(error)
-            }
-            return .Ok(.Array(value))
-        }
-        if byte == 123 {
-            const value = self.parseObject(source, depth) else error {
-                return .Err(error)
-            }
-            return .Ok(.Object(value))
         }
         const nullValue = "null"
         if byte == 110 && self.consume(source, nullValue) {
@@ -800,9 +1080,19 @@ fn hexDigit(value u64) u64 {
 }
 
 fn Parse(source String) Result<Value, Error> {
-    var state = parser { offset = 0 length = text.ByteLen(source) }
-    const rootDepth u64 = 0
-    const value = state.parseValue(source, rootDepth) else error {
+    ParseWithOptions(source, DefaultParseOptions())
+}
+
+fn ParseWithOptions(source String, options ParseOptions) Result<Value, Error> {
+    var state = parser {
+        offset = 0
+        length = text.ByteLen(source)
+        maxDepth = options.MaxDepth
+        stack = frameStack { top = .None depth = 0 }
+        pending = .None
+        result = .None
+    }
+    const value = state.parseDocument(source) else error {
         return .Err(error)
     }
     state.skipWhitespace(source)
@@ -821,10 +1111,23 @@ fn NewObject() own Object {
 }
 
 fn Stringify($value Value) Result<String, WriteError> {
+    StringifyWithOptions($value, DefaultStringifyOptions())
+}
+
+fn StringifyWithOptions($value Value, options StringifyOptions) Result<String, WriteError> {
     var builder = text.NewBuilder()
-    writeValue(&builder, $value, 0) else error {
-        discard builder.Close()
-        return .Err(error)
+    var state = writer {
+        stack = frameStack { top = .None depth = 0 }
+        next = .Some(value)
+        maxDepth = options.MaxDepth
+    }
+    var running = true
+    while running {
+        const more = state.step(&builder) else error {
+            discard builder.Close()
+            return .Err(error)
+        }
+        running = more
     }
     const result = builder.Finish() else error {
         discard error
@@ -833,67 +1136,130 @@ fn Stringify($value Value) Result<String, WriteError> {
     .Ok(result)
 }
 
-fn writeValue(
-    &builder text.Builder,
-    $value Value,
-    depth u64
-) Result<void, WriteError> {
-    if depth > 128 {
-        discard value
-        return .Err(WriteError { Kind = .DepthLimit })
-    }
-    match value {
-        Null: writeRaw(&builder, "null")
-        Bool(state): writeRaw(&builder, "true" if state else "false")
-        Number(number): writeNumber(&builder, number)
-        Text(value): writeString(&builder, value)
-        Array(array): writeArray(&builder, $array, depth)
-        Object(object): writeObject(&builder, $object, depth)
-    }
-}
+struct writer {
+    stack frameStack
+    next Option<Value>
+    maxDepth u64
 
-fn writeArray(
-    &builder text.Builder,
-    $array own Array,
-    depth u64
-) Result<void, WriteError> {
-    var values = array
-    writeRaw(&builder, "[") else error {
-        return .Err(error)
+    fn step(&self, &builder text.Builder) Result<bool, WriteError> {
+        const selected = replace self.next with .None
+        match selected {
+            None: self.resume(&builder, false)
+            Some(value): self.start(&builder, $value)
+        }
     }
-    var first = true
-    while values.Len() > 0 {
-        if !first {
+
+    fn start(&self, &builder text.Builder, $value Value) Result<bool, WriteError> {
+        if self.stack.depth > self.maxDepth {
+            discard value
+            return .Err(WriteError { Kind = .DepthLimit })
+        }
+        match value {
+            Null: self.scalar(&builder, "null")
+            Bool(state): self.scalar(&builder, "true" if state else "false")
+            Number(number): self.number(&builder, number)
+            Text(content): self.text(&builder, content)
+            Array(array): self.openArray(&builder, $array)
+            Object(object): self.openObject(&builder, $object)
+        }
+    }
+
+    fn scalar(&self, &builder text.Builder, value String) Result<bool, WriteError> {
+        writeRaw(&builder, value) else error {
+            return .Err(error)
+        }
+        self.resume(&builder, false)
+    }
+
+    fn number(&self, &builder text.Builder, value String) Result<bool, WriteError> {
+        writeNumber(&builder, value) else error {
+            return .Err(error)
+        }
+        self.resume(&builder, false)
+    }
+
+    fn text(&self, &builder text.Builder, value String) Result<bool, WriteError> {
+        writeString(&builder, value) else error {
+            return .Err(error)
+        }
+        self.resume(&builder, false)
+    }
+
+    fn openArray(&self, &builder text.Builder, $array own Array) Result<bool, WriteError> {
+        writeRaw(&builder, "[") else error {
+            return .Err(error)
+        }
+        self.nextItem(&builder, $array, true)
+    }
+
+    fn openObject(&self, &builder text.Builder, $object own Object) Result<bool, WriteError> {
+        var fields = object
+        fields.sort()
+        writeRaw(&builder, "{") else error {
+            return .Err(error)
+        }
+        self.nextField(&builder, $fields, true)
+    }
+
+    fn resume(&self, &builder text.Builder, opened bool) Result<bool, WriteError> {
+        const selected = self.stack.pop()
+        match selected {
+            None: .Ok(false)
+            Some(open): self.continueFrame(&builder, $open, opened)
+        }
+    }
+
+    fn continueFrame(
+        &self,
+        &builder text.Builder,
+        $open openFrame,
+        opened bool
+    ) Result<bool, WriteError> {
+        const openFrame { container key } = open
+        discard key
+        match container {
+            Items(array): self.nextItem(&builder, $array, opened)
+            Fields(object): self.nextField(&builder, $object, opened)
+        }
+    }
+
+    fn nextItem(
+        &self,
+        &builder text.Builder,
+        $array own Array,
+        opened bool
+    ) Result<bool, WriteError> {
+        var items = array
+        if items.Len() == 0 {
+            writeRaw(&builder, "]") else error {
+                return .Err(error)
+            }
+            return .Ok(true)
+        }
+        if !opened {
             writeRaw(&builder, ",") else error {
                 return .Err(error)
             }
         }
-        const selected = values.PopFront()
-        const value = match selected {
-            None: missingValue()
-            Some(current): current
-        }
-        writeValue(&builder, $value, depth + 1) else error {
-            return .Err(error)
-        }
-        first = false
+        self.next = items.PopFront()
+        self.stack.push(.Items(items), "")
+        .Ok(true)
     }
-    writeRaw(&builder, "]")
-}
 
-fn writeObject(
-    &builder text.Builder,
-    $object own Object,
-    depth u64
-) Result<void, WriteError> {
-    var fields = object
-    fields.sort()
-    writeRaw(&builder, "{") else error {
-        return .Err(error)
-    }
-    var first = true
-    while fields.Len() > 0 {
-        if !first {
+    fn nextField(
+        &self,
+        &builder text.Builder,
+        $object own Object,
+        opened bool
+    ) Result<bool, WriteError> {
+        var fields = object
+        if fields.Len() == 0 {
+            writeRaw(&builder, "}") else error {
+                return .Err(error)
+            }
+            return .Ok(true)
+        }
+        if !opened {
             writeRaw(&builder, ",") else error {
                 return .Err(error)
             }
@@ -912,12 +1278,10 @@ fn writeObject(
             discard value
             return .Err(error)
         }
-        writeValue(&builder, $value, depth + 1) else error {
-            return .Err(error)
-        }
-        first = false
+        self.next = .Some(value)
+        self.stack.push(.Fields(fields), "")
+        .Ok(true)
     }
-    writeRaw(&builder, "}")
 }
 
 fn writeNumber(

@@ -1,0 +1,96 @@
+import std.json
+import std.text
+import std.format
+
+fn nested(levels u64) String {
+    var builder = text.NewBuilder()
+    var count u64 = 0
+    while count < levels {
+        discard builder.Write("[")
+        count = count + 1
+    }
+    count = 0
+    while count < levels {
+        discard builder.Write("]")
+        count = count + 1
+    }
+    const value = builder.Finish() else error {
+        discard error
+        panic("builder")
+    }
+    value
+}
+
+fn long(count u64) String {
+    var builder = text.NewBuilder()
+    discard builder.Write("[")
+    var index u64 = 0
+    while index < count {
+        if index > 0 {
+            discard builder.Write(",")
+        }
+        discard builder.Write("{\"k\":[1,\"v\"]}")
+        index = index + 1
+    }
+    discard builder.Write("]")
+    const value = builder.Finish() else error {
+        discard error
+        panic("builder")
+    }
+    value
+}
+
+fn depthError(source String, options json.ParseOptions) String {
+    const parsed = json.ParseWithOptions(source, options)
+    match parsed {
+        Ok(value): {
+            discard value
+            "accepted"
+        }
+        Err(error): "offset " + format.U64(error.Offset)
+    }
+}
+
+fn main() i32 {
+    const defaults = json.DefaultParseOptions()
+    print("129 levels default: " + depthError(nested(129), defaults))
+    print("130 levels default: " + depthError(nested(130), defaults))
+    const wide = json.ParseOptions { MaxDepth = 4096 }
+    print("4097 levels wide: " + depthError(nested(4097), wide))
+    print("4098 levels wide: " + depthError(nested(4098), wide))
+    const huge = json.ParseOptions { MaxDepth = 200000 }
+    const deep = json.ParseWithOptions(nested(100000), huge) else error {
+        discard error
+        return 1
+    }
+    const encoded = json.StringifyWithOptions($deep, json.StringifyOptions { MaxDepth = 200000 }) else error {
+        discard error
+        return 2
+    }
+    print("100000 levels round trip: " + format.U64(text.ByteLen(encoded)))
+    const shallow = json.ParseWithOptions(nested(200), wide) else error {
+        discard error
+        return 3
+    }
+    const refused = json.Stringify($shallow)
+    match refused {
+        Ok(value): print("stringify 200 levels default: accepted " + value)
+        Err(error): {
+            discard error
+            print("stringify 200 levels default: depth")
+        }
+    }
+    const items = json.Parse(long(300000)) else error {
+        discard error
+        return 4
+    }
+    match items {
+        Array(array): print("300000 objects: " + format.U64(array.Len()))
+        Null: print("null")
+        Bool(state): print("bool")
+        Number(number): print(number)
+        Text(value): print(value)
+        Object(object): print("object")
+    }
+    0
+}

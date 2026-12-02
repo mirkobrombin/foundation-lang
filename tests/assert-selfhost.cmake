@@ -318,6 +318,10 @@ foreach(backend IN ITEMS llvm c)
         "-DNATIVE=${ROOT}/tests/fixtures/c_layout_packed.c"
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-layout-packed.out"
         "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} JSON limits run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/json-limits.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/json-limits.out"
+        "-DBACKEND=${backend}")
 endforeach()
 
 run_checked("package inspect" "${COMPILER}" package inspect "${PROJECT}")
