@@ -15,6 +15,7 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GetElementPtrTypeIterator.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
@@ -202,6 +203,7 @@ void initializeLlvmTargets() {
         llvm::InitializeAllTargets();
         llvm::InitializeAllTargetMCs();
         llvm::InitializeAllAsmPrinters();
+        llvm::InitializeAllAsmParsers();
     });
 }
 
@@ -5362,6 +5364,59 @@ class LlvmEmitter {
                 current = declaration.fields[field].type;
             }
             result = llvm::ConstantInt::get(sizeType(), offset);
+            break;
+        }
+        case FirCallKind::Syscall: {
+            const auto named = call.fieldPath.size() == 2;
+            if (values.size() + (named ? 1 : 0) == 0 || values.size() + (named ? 1 : 0) > 7 ||
+                call.typeArguments.size() != values.size()) {
+                fail(span, "LLVM syscall has invalid arguments");
+                return {};
+            }
+            const llvm::Triple triple(module_.getTargetTriple());
+            auto *word = builder_.getInt64Ty();
+            std::vector<llvm::Value *> words;
+            if (named) {
+                const auto number =
+                    static_cast<long long>(
+                        call.fieldPath[triple.getArch() == llvm::Triple::aarch64 ? 1 : 0]) -
+                    1;
+                if (number < 0) {
+                    fail(span, "the system call is not available on " + triple.getArchName().str());
+                    return {};
+                }
+                words.push_back(llvm::ConstantInt::get(word, static_cast<std::uint64_t>(number)));
+            }
+            for (std::size_t index = 0; index < values.size(); ++index) {
+                auto *value = values[index];
+                if (value->getType()->isPointerTy()) {
+                    words.push_back(builder_.CreatePtrToInt(value, word));
+                    continue;
+                }
+                words.push_back(builder_.CreateIntCast(
+                    value, word, isSignedInteger(call.typeArguments[index])));
+            }
+            while (words.size() < 7) {
+                words.push_back(llvm::ConstantInt::get(word, 0));
+            }
+            const char *instruction = nullptr;
+            const char *constraints = nullptr;
+            if (triple.getArch() == llvm::Triple::x86_64) {
+                instruction = "syscall";
+                constraints = "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},"
+                              "~{rcx},~{r11},~{memory}";
+            } else if (triple.getArch() == llvm::Triple::aarch64) {
+                instruction = "svc #0";
+                constraints = "={x0},{x8},{x0},{x1},{x2},{x3},{x4},{x5},~{memory}";
+            } else {
+                fail(span, "syscall is available only on x86_64 and aarch64");
+                return {};
+            }
+            auto *signature = llvm::FunctionType::get(
+                word, std::vector<llvm::Type *>(7, word), false);
+            auto *assembly = llvm::InlineAsm::get(signature, instruction, constraints, true);
+            auto *raw = builder_.CreateCall(signature, assembly, words);
+            result = builder_.CreateIntCast(raw, typeOf(type), true);
             break;
         }
         case FirCallKind::PointerCast:

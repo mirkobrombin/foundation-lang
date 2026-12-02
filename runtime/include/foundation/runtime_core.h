@@ -67,6 +67,43 @@ static inline fdn_string fdn_string_static(const char *data, size_t length) {
 }
 #endif
 
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && \
+    !defined(FOUNDATION_FDN_SYSCALL_DEFINED)
+#define FOUNDATION_FDN_SYSCALL_DEFINED
+#if defined(__x86_64__)
+#define FDN_SYSCALL_NR(x86_64, aarch64) (x86_64)
+#else
+#define FDN_SYSCALL_NR(x86_64, aarch64) (aarch64)
+#endif
+static inline intptr_t fdn_syscall(intptr_t number, intptr_t a1, intptr_t a2, intptr_t a3,
+                                   intptr_t a4, intptr_t a5, intptr_t a6) {
+#if defined(__x86_64__)
+    register intptr_t r10 __asm__("r10") = a4;
+    register intptr_t r8 __asm__("r8") = a5;
+    register intptr_t r9 __asm__("r9") = a6;
+    intptr_t result;
+    __asm__ __volatile__("syscall"
+                         : "=a"(result)
+                         : "a"(number), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+                         : "rcx", "r11", "memory");
+    return result;
+#else
+    register intptr_t x8 __asm__("x8") = number;
+    register intptr_t x0 __asm__("x0") = a1;
+    register intptr_t x1 __asm__("x1") = a2;
+    register intptr_t x2 __asm__("x2") = a3;
+    register intptr_t x3 __asm__("x3") = a4;
+    register intptr_t x4 __asm__("x4") = a5;
+    register intptr_t x5 __asm__("x5") = a6;
+    __asm__ __volatile__("svc #0"
+                         : "+r"(x0)
+                         : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                         : "memory");
+    return x0;
+#endif
+}
+#endif
+
 void fdn_frame_enter(fdn_frame *frame, const char *package_name, const char *function_name,
                      const char *source_file, uint32_t line, uint32_t column);
 void fdn_frame_enter_native(fdn_frame *frame, const char *function_name, const char *source_file,

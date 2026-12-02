@@ -266,6 +266,20 @@ require_rejected_parity("recursive raw pointee" 1 "FDN2214"
 
 require_rejected_parity("variant named binding" 1 "FDN2550"
     check "${ROOT}/tests/cases/reject/variant-named-binding.fn")
+foreach(syscall_case IN ITEMS syscall-safe syscall-argument syscall-arity syscall-name)
+    require_rejected_parity("${syscall_case}" 1 "FDN2530"
+        check "${ROOT}/tests/cases/reject/${syscall_case}.fn")
+endforeach()
+require_rejected_parity("syscall target" 1 "FDN2531"
+    check "${ROOT}/tests/cases/reject/syscall-target.fn" --target macos)
+if(SYSTEM_NAME STREQUAL "Linux" AND SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64|arm64)$")
+    foreach(backend IN ITEMS llvm c)
+        run_selfhost_script("${backend} Linux syscall run" assert-run.cmake
+            "-DSOURCE=${ROOT}/tests/cases/accept/linux-syscall.fn"
+            "-DEXPECTED=${ROOT}/tests/cases/accept/linux-syscall.out"
+            "-DBACKEND=${backend}")
+    endforeach()
+endif()
 foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} raw pointer field run" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/raw-pointer-field.fn"

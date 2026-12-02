@@ -530,6 +530,7 @@ fn lowerCallKind(kind callTargetKind) firCallKind {
         AlignOf: .AlignOf
         OffsetOf: .OffsetOf
         PointerCast: .PointerCast
+        Syscall: .Syscall
         Channel: .Function
         NumericConversion: .NumericConversion
     }
@@ -656,10 +657,16 @@ fn lowerSemanticCallExpression(
     var pending = collections.NewList<u64>()
     var index u64 = 0
     const lowersArguments = !target.kind.Matches("OffsetOf")
+    const skipsName = target.kind.Matches("Syscall") && target.fieldPath.len() != 0
     while lowersArguments && !call.arguments.IsEmpty() {
         const argument = match call.arguments.PopFront() {
             None: panic("call argument list invariant failed")
             Some(argument): argument
+        }
+        if skipsName && index == 0 {
+            pending.PushFront(argument)
+            index += 1
+            continue
         }
         discard arguments.add(lowerSemanticCallArgument(
                 &source,

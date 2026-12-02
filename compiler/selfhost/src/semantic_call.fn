@@ -557,7 +557,7 @@ fn analyzeSemanticCallInner(
         call.callee == "null" || call.callee == "isNull" ||
         call.callee == "cString" || call.callee == "sizeOf" ||
         call.callee == "alignOf" || call.callee == "offsetOf" ||
-        call.callee == "pointerCast" {
+        call.callee == "pointerCast" || call.callee == "syscall" {
         if call.callee == "print" || call.callee == "panic" ||
             call.callee == "channel" || call.callee == "len" {
             rejectSemanticNamedArguments(
@@ -1218,6 +1218,66 @@ fn analyzeSemanticBuiltinCall(
         }
         setSemanticCallTarget(&analyzer, expression, $target)
         return usizeSemanticType()
+    }
+    if callee == "syscall" {
+        if explicitTypes.len() != 0 {
+            analyzer.diagnostics.reportError(
+                "FDN2530", "syscall does not accept type arguments", span)
+        }
+        if types.len() == 0 || types.len() > 7 {
+            analyzer.diagnostics.reportError(
+                "FDN2530", "syscall expects a number and at most six arguments", span)
+        }
+        var numbers = newArena<u64>()
+        var firstValue u64 = 0
+        if arguments.len() != 0 {
+            match semanticStringLiteralAt(&source, semanticArgumentID(&arguments, 0)) {
+                None: {}
+                Some(name): {
+                    firstValue = 1
+                    match linuxSyscallNumbers(name) {
+                        None: {
+                            analyzer.diagnostics.reportError(
+                                "FDN2530", "unknown Linux system call " + name, span)
+                        }
+                        Some(found): {
+                            discard numbers.add(found.x86_64)
+                            discard numbers.add(found.aarch64)
+                        }
+                    }
+                }
+            }
+        }
+        var argumentIndex u64 = firstValue
+        while argumentIndex < types.len() {
+            var argument = semanticTypeArenaAt(&types, argumentIndex)
+            argumentIndex += 1
+            if argument.kind.Matches("Invalid") continue
+            if semanticIntegerBits(&argument) != 0 continue
+            if argument.kind.Matches("Raw") || argument.kind.Matches("RawConst") continue
+            analyzer.diagnostics.reportError(
+                "FDN2530", "syscall arguments must be machine integers or raw pointers", span)
+            break
+        }
+        if analyzer.state.unsafeDepth == 0 {
+            analyzer.diagnostics.reportError(
+                "FDN2530", "syscall requires an unsafe block", span)
+        }
+        if !sameTarget(analyzer.options.target, .Linux) {
+            analyzer.diagnostics.reportError(
+                "FDN2531", "syscall is available only for the linux target", span)
+        }
+        var target = newCallTarget(.Syscall)
+        var valueTypes = newArena<semanticType>()
+        var valueIndex u64 = firstValue
+        while valueIndex < types.len() {
+            discard valueTypes.add(semanticTypeArenaAt(&types, valueIndex))
+            valueIndex += 1
+        }
+        target.typeArguments = valueTypes
+        target.fieldPath = numbers
+        setSemanticCallTarget(&analyzer, expression, $target)
+        return newSemanticType(.Isize)
     }
     if callee == "pointerCast" {
         if explicitTypes.len() != 1 || types.len() != 1 {

@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.format
+import std.system
 import std.text
 
 fn llvmOrderedArgument(
@@ -509,6 +510,11 @@ fn llvmEmitBuiltinCall(
                 llvmOffsetOf(&builder, &program, &state, &target, &call.fieldPath),
                 copySemanticType(&valueType), false, false))
     }
+    if cCallKindSyscall(call.kind) {
+        return .Some(llvmEmitted(
+                llvmEmitSyscall(&builder, &state, &call, &values),
+                copySemanticType(&valueType), false, false))
+    }
     if cCallKindPointerCast(call.kind) {
         return .Some(llvmEmitted(
                 llvmOrderedArgument(&call, &values, 0),
@@ -735,4 +741,88 @@ fn llvmEmitCallExpression(
         return result
     }
     panic("LLVM call kind is unsupported")
+}
+
+fn llvmSyscallWord(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    value String
+) String {
+    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+        const word = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, word + " = ptrtoint ptr " + value + " to i64")
+        return word
+    }
+    const bits = semanticIntegerBits(&type)
+    if bits == 63 || bits == 64 return text.Copy(value)
+    const word = llvmNextTemporary(&state)
+    const extension = if bits % 2 == 1 { "sext " } else { "zext " }
+    llvmInstruction(&builder, &state,
+        word + " = " + extension + llvmTypeName(&type) + " " + value + " to i64")
+    word
+}
+
+fn llvmHostArchitecture() String {
+    const snapshot = system.Snapshot()
+    match snapshot {
+        Err(error): {
+            discard error
+            ""
+        }
+        Ok(info): text.Copy(info.Architecture)
+    }
+}
+
+fn llvmSyscallAssembly() Option<String> {
+    const architecture = llvmHostArchitecture()
+    if architecture == "x86_64" || architecture == "amd64" {
+        return .Some("asm sideeffect \"syscall\", \"={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9}," +
+            "~{rcx},~{r11},~{memory}\"")
+    }
+    if architecture == "aarch64" || architecture == "arm64" {
+        return .Some("asm sideeffect \"svc #0\", " +
+            "\"={x0},{x8},{x0},{x1},{x2},{x3},{x4},{x5},~{memory}\"")
+    }
+    .None
+}
+
+fn llvmEmitSyscall(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &values arena<String>
+) String {
+    const assembly = match llvmSyscallAssembly() {
+        None: panic("syscall is available only on x86_64 and aarch64")
+        Some(value): value
+    }
+    var operands = ""
+    var count u64 = 0
+    if call.fieldPath.len() == 2 {
+        const architecture = llvmHostArchitecture()
+        const slot u64 = if architecture == "aarch64" || architecture == "arm64" { 1 } else { 0 }
+        const shifted = cU64At(&call.fieldPath, slot)
+        if shifted == 0 {
+            panic("the system call is not available on " + architecture)
+        }
+        operands = "i64 " + format.U64(shifted - 1)
+        count = 1
+    }
+    var index u64 = 0
+    while index < values.len() {
+        var type = semanticTypeArenaAt(&call.typeArguments, index)
+        const word = llvmSyscallWord(
+            &builder, &state, &type, llvmOrderedArgument(&call, &values, index))
+        operands = operands + ("" if count == 0 else ", ") + "i64 " + word
+        count += 1
+        index += 1
+    }
+    while count < 7 {
+        operands = operands + ("" if count == 0 else ", ") + "i64 0"
+        count += 1
+    }
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = call i64 " + assembly + "(" + operands + ")")
+    result
 }

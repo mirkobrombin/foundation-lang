@@ -984,7 +984,15 @@ by a `usize` element offset, dereference, slice `.pointer` access, `pointerCast<
 unsafe native calls are valid only in a lexical `unsafe { ... }` block. `pointerCast` accepts a raw
 pointer and produces another raw pointer type or a direct C function pointer. `isNull(pointer)`
 safely inspects either form and does not dereference. `cString("literal")` produces a
-process-lifetime, null-terminated `*const u8`; its argument must be a literal. Every unsafe block
+process-lifetime, null-terminated `*const u8`; its argument must be a literal. `syscall(number, arguments...)`
+performs a raw Linux system call on `x86_64` and `aarch64` and returns `isize`; a result between
+`-4095` and `-1` is a negated errno. It takes up to six arguments, each a machine integer or a raw
+pointer, is valid only in `unsafe`, and only when the target is `linux` (`FDN2531`). When the first
+argument is a string literal, such as `syscall("openat", directory, path, flags, mode)`, it names
+the call, and the compiler substitutes the number for the architecture the program is built for,
+from the kernel UAPI tables; an unknown name is rejected with `FDN2530`, and a call that the
+architecture lacks fails the build for that architecture. Both backends emit the system call
+instruction inline, without the C library. Every unsafe block
 has an immediately preceding `// SAFETY: ...` proof. Safe references and slices cannot be forged
 from a pointer without proving alignment, lifetime, bounds, and exclusivity. Those guarantees resume
 at the boundary when a safe value leaves the block. `unsafe` does not disable type checking,

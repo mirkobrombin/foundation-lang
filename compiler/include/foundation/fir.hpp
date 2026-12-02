@@ -147,6 +147,7 @@ enum class FirCallKind {
     AlignOf,
     OffsetOf,
     PointerCast,
+    Syscall,
     NumericConversion,
 };
 

@@ -30,6 +30,7 @@ enum class CallTargetKind {
     AlignOf,
     OffsetOf,
     PointerCast,
+    Syscall,
     Channel,
     NumericConversion,
 };

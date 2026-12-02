@@ -176,6 +176,15 @@ constexpr std::array builtinEditorInfos{
         "pointer R",
     },
     BuiltinEditorInfo{
+        "syscall",
+        "fn syscall(number usize, arguments...) isize",
+        "syscall(${1:number})",
+        "Performs a raw Linux system call with up to six integer or raw pointer arguments. A "
+        "result between -4095 and -1 is a negated errno. This is available only inside `unsafe` "
+        "on the linux target.",
+        "number usize",
+    },
+    BuiltinEditorInfo{
         "channel",
         "fn channel<T>(capacity u64) Channel<T>",
         "channel<${1:T}>(${2:capacity})",

@@ -2864,6 +2864,33 @@ class FunctionEmitter {
                  << cType(queried) << ", " << member << ");\n";
             return {temporary, false};
         }
+        if (call.kind == FirCallKind::Syscall) {
+            std::vector<std::string> words;
+            if (call.fieldPath.size() == 2) {
+                const auto number = "FDN_SYSCALL_NR(" +
+                                    std::to_string(static_cast<long long>(call.fieldPath[0]) - 1) +
+                                    ", " +
+                                    std::to_string(static_cast<long long>(call.fieldPath[1]) - 1) +
+                                    ")";
+                out_ << indentation(depth) << "_Static_assert(" << number
+                     << " >= 0, \"the system call is not available on this architecture\");\n";
+                words.push_back(number);
+            }
+            for (const auto &argument : orderedArguments) {
+                words.push_back("(intptr_t)" + argument);
+            }
+            if (words.empty() || words.size() > 7) {
+                internalError("syscall has invalid arguments");
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << "intptr_t " << temporary << " = fdn_syscall(";
+            for (std::size_t index = 0; index < 7; ++index) {
+                out_ << (index == 0 ? "" : ", ");
+                out_ << (index < words.size() ? words[index] : std::string("0"));
+            }
+            out_ << ");\n";
+            return {temporary, false};
+        }
         if (call.kind == FirCallKind::PointerCast) {
             if (orderedArguments.size() != 1 || call.typeArguments.size() != 2) {
                 internalError("pointerCast has invalid arguments");

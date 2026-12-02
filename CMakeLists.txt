@@ -334,6 +334,7 @@ else()
         Support
         Target
         TargetParser
+        AllTargetsAsmParsers
         ${LLVM_TARGETS_TO_BUILD}
     )
     target_link_libraries(foundation_compiler PRIVATE ${FOUNDATION_LLVM_LIBRARIES})
@@ -8002,7 +8003,11 @@ if(BUILD_TESTING)
             "raw-const-write;FDN2077"
             "raw-void-dereference;FDN2214"
             "raw-unsupported-pointee;FDN2214"
-            "raw-recursive-pointee;FDN2214")
+            "raw-recursive-pointee;FDN2214"
+            "syscall-safe;FDN2530"
+            "syscall-argument;FDN2530"
+            "syscall-arity;FDN2530"
+            "syscall-name;FDN2530")
         list(GET raw_pointer_case 0 raw_pointer_name)
         list(GET raw_pointer_case 1 raw_pointer_code)
         add_test(
@@ -8025,6 +8030,29 @@ if(BUILD_TESTING)
                 -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
         )
+    endif()
+    add_test(
+        NAME compiler.check.syscall-target
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/syscall-target.fn
+            -DCODE=FDN2531
+            -DTARGET=macos
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+        foreach(syscall_backend IN ITEMS c llvm)
+            add_test(
+                NAME compiler.run.linux-syscall-${syscall_backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/linux-syscall.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/linux-syscall.out
+                    -DBACKEND=${syscall_backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
+        endforeach()
     endif()
     add_test(
         NAME compiler.check.variant-named-binding

@@ -1,5 +1,7 @@
 #include "foundation/sema.hpp"
 
+#include "foundation/linux_syscalls.hpp"
+
 #include "foundation/numeric.hpp"
 
 #include <algorithm>
@@ -2445,6 +2447,9 @@ class Analyzer {
             }
             if (!function.receiver.has_value() && function.name == "pointerCast") {
                 diagnostics_.error("FDN2018", "pointerCast is a reserved builtin", function.span);
+            }
+            if (!function.receiver.has_value() && function.name == "syscall") {
+                diagnostics_.error("FDN2018", "syscall is a reserved builtin", function.span);
             }
             if (!function.receiver.has_value() && function.name == "channel") {
                 diagnostics_.error("FDN2018", "channel is a reserved builtin", function.span);
@@ -5173,7 +5178,7 @@ class Analyzer {
         const auto inspectsArguments = call.callee == "print" || call.callee == "panic" ||
                                        call.callee == "len" || call.callee == "isNull" ||
                                        call.callee == "cString" || call.callee == "pointerCast" ||
-                                       call.callee == "offsetOf";
+                                       call.callee == "offsetOf" || call.callee == "syscall";
         for (std::size_t index = 0; index < call.arguments.size(); ++index) {
             const auto argument = call.arguments[index];
             arguments.push_back(
@@ -5431,6 +5436,61 @@ class Analyzer {
             }
             model_.callTargets[id] = std::move(target);
             return usizeType;
+        }
+        if (call.callee == "syscall") {
+            if (!explicitTypes.empty()) {
+                diagnostics_.error("FDN2530", "syscall does not accept type arguments", span);
+            }
+            if (arguments.empty() || arguments.size() > 7) {
+                diagnostics_.error(
+                    "FDN2530", "syscall expects a number and at most six arguments", span);
+            }
+            const auto *name =
+                call.arguments.empty()
+                    ? nullptr
+                    : std::get_if<StringExpression>(&program_.expressions[call.arguments.front()].value);
+            std::vector<std::size_t> numbers;
+            if (name != nullptr) {
+                const auto *entry = std::find_if(
+                    std::begin(linuxSyscalls), std::end(linuxSyscalls),
+                    [&](const LinuxSyscall &candidate) { return candidate.name == name->value; });
+                if (entry == std::end(linuxSyscalls)) {
+                    diagnostics_.error("FDN2530", "unknown Linux system call " + name->value, span);
+                } else {
+                    numbers = {static_cast<std::size_t>(entry->x86_64 + 1),
+                               static_cast<std::size_t>(entry->aarch64 + 1)};
+                }
+            }
+            const std::size_t firstValue = name != nullptr ? 1 : 0;
+            for (std::size_t index = firstValue; index < arguments.size(); ++index) {
+                const auto &argument = arguments[index];
+                if (argument == invalidType) {
+                    continue;
+                }
+                if (!isInteger(argument) && argument.kind != TypeKind::Raw &&
+                    argument.kind != TypeKind::RawConst) {
+                    diagnostics_.error(
+                        "FDN2530",
+                        "syscall arguments must be machine integers or raw pointers",
+                        span);
+                    break;
+                }
+            }
+            if (unsafeDepth_ == 0) {
+                diagnostics_.error("FDN2530", "syscall requires an unsafe block", span);
+            }
+            if (options_.target != TargetPlatform::Linux) {
+                diagnostics_.error("FDN2531", "syscall is available only for the linux target",
+                                   span);
+            }
+            CallTarget target;
+            target.kind = CallTargetKind::Syscall;
+            target.typeArguments.assign(arguments.begin() + static_cast<std::ptrdiff_t>(
+                                                                std::min(firstValue, arguments.size())),
+                                        arguments.end());
+            target.fieldPath = std::move(numbers);
+            model_.callTargets[id] = std::move(target);
+            return isizeType;
         }
         if (call.callee == "pointerCast") {
             if (explicitTypes.size() != 1) {

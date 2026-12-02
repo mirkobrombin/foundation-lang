@@ -673,7 +673,9 @@ class Lowerer {
             const auto &target = required(model_.callTargets[id]);
             std::vector<FirExpressionId> arguments;
             arguments.reserve(call->arguments.size());
-            for (std::size_t index = 0;
+            const std::size_t firstArgument =
+                target.kind == CallTargetKind::Syscall && !target.fieldPath.empty() ? 1 : 0;
+            for (std::size_t index = firstArgument;
                  target.kind != CallTargetKind::OffsetOf && index < call->arguments.size();
                  ++index) {
                 arguments.push_back(lowerCallArgument(call->arguments[index], index, target,
@@ -737,6 +739,9 @@ class Lowerer {
                     break;
                 case CallTargetKind::PointerCast:
                     kind = FirCallKind::PointerCast;
+                    break;
+                case CallTargetKind::Syscall:
+                    kind = FirCallKind::Syscall;
                     break;
                 case CallTargetKind::NumericConversion:
                     kind = FirCallKind::NumericConversion;

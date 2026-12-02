@@ -59,6 +59,15 @@ fn cCallKindPointerCast(value firCallKind) bool {
     match value { PointerCast: true _: false }
 }
 
+fn cCallKindSyscall(value firCallKind) bool {
+    match value { Syscall: true _: false }
+}
+
+fn cSyscallNumber(shifted u64) String {
+    if shifted == 0 return "-1"
+    format.U64(shifted - 1)
+}
+
 fn cCallKindNumericConversion(value firCallKind) bool {
     match value { NumericConversion: true _: false }
 }
@@ -620,6 +629,45 @@ fn cEmitCallExpression(
         const temporary = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + "size_t " + temporary + " = offsetof(" +
             cTypeName(&target) + ", " + member + ");\n")
+        return cEmitted($temporary, false)
+    }
+    if cCallKindSyscall(call.kind) {
+        var words = newArena<String>()
+        if call.fieldPath.len() == 2 {
+            const number = "FDN_SYSCALL_NR(" + cSyscallNumber(cU64At(&call.fieldPath, 0)) + ", " +
+                cSyscallNumber(cU64At(&call.fieldPath, 1)) + ")"
+            cWrite(&builder, cIndent(depth) + "_Static_assert(" + number +
+                " >= 0, \"the system call is not available on this architecture\");\n")
+            discard words.add($number)
+        }
+        var argumentIndex u64 = 0
+        while argumentIndex < arguments.len() {
+            discard words.add("(intptr_t)" + cOrderedArgument(&call, &arguments, argumentIndex))
+            argumentIndex += 1
+        }
+        if words.len() == 0 || words.len() > 7 {
+            panic("syscall has invalid arguments")
+        }
+        const temporary = cNextTemporary(&state)
+        var line = cIndent(depth) + "intptr_t " + temporary + " = fdn_syscall("
+        var index u64 = 0
+        while index < 7 {
+            if index != 0 {
+                line = line + ", "
+            }
+            if index < words.len() {
+                var word = match words.take(index) {
+                    None: panic("syscall word slot is empty")
+                    Some(value): value
+                }
+                line = line + word
+                words.restore(index, $word)
+            } else {
+                line = line + "0"
+            }
+            index += 1
+        }
+        cWrite(&builder, line + ");\n")
         return cEmitted($temporary, false)
     }
     if cCallKindPointerCast(call.kind) {

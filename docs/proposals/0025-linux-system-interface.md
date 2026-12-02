@@ -33,8 +33,11 @@ The LLVM backend emits the system call instruction inline with the architecture'
 convention. The C backend emits the same sequence through inline assembly. No C library function
 is involved, so the intrinsic also works in statically linked and freestanding Linux code.
 
-System call numbers come from `std.os.linux.nr`, generated per architecture from the kernel UAPI
-headers by `import-c` (0024) and committed to the repository.
+A string literal in place of the number names the call: `syscall("openat", ...)`. The compiler
+holds the number of every call for each supported architecture, generated from the kernel UAPI
+headers, and substitutes the one for the architecture being built. The C backend emits both
+numbers and lets the target compiler select one, so the same generated C builds for either
+architecture.
 
 ### `std.os.linux`
 

@@ -1,0 +1,46 @@
+import std.format
+import std.system
+import std.text
+
+struct numbers {
+    write usize
+    close usize
+    getpid usize
+}
+
+fn syscallNumbers() numbers {
+    const snapshot = system.Snapshot()
+    const architecture = match snapshot {
+        Err(error): {
+            discard error
+            ""
+        }
+        Ok(info): text.Copy(info.Architecture)
+    }
+    if architecture == "aarch64" || architecture == "arm64" return numbers { write = 64 close = 57 getpid = 172 }
+    numbers { write = 1 close = 3 getpid = 39 }
+}
+
+fn main() i32 {
+    const calls = syscallNumbers()
+    var written isize = 0
+    var closed isize = 0
+    var process isize = 0
+    var named isize = 0
+    var missing isize = 0
+    // SAFETY: the message is a static 15-byte C string and descriptor -1 is never valid.
+    unsafe {
+        const message = cString("raw write done\n")
+        written = syscall(calls.write, 1, message, 15)
+        closed = syscall(calls.close, -1)
+        process = syscall(calls.getpid)
+        named = syscall("getpid")
+        missing = syscall("close", -1)
+    }
+    print("written " + format.Isize(written))
+    print("close -1: " + format.Isize(closed))
+    print("pid positive: " + format.Bool(process > 0))
+    print("named pid matches: " + format.Bool(named == process))
+    print("named close -1: " + format.Isize(missing))
+    0
+}
