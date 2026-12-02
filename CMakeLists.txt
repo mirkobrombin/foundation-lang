@@ -8057,6 +8057,86 @@ if(BUILD_TESTING)
             -DCODE=FDN2114
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
     )
+    add_test(
+        NAME compiler.check.c-layout-packed-borrow
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-packed-borrow.fn
+            -DCODE=FDN2508
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-align-power
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-align-power.fn
+            -DCODE=FDN2502
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-align-natural
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-align-natural.fn
+            -DCODE=FDN2502
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-align-target
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-align-target.fn
+            -DCODE=FDN2502
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-flexible-last
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-flexible-last.fn
+            -DCODE=FDN2501
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-flexible-type
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-flexible-type.fn
+            -DCODE=FDN2501
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-flexible-access
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-flexible-access.fn
+            -DCODE=FDN2501
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-flexible-nested
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-flexible-nested.fn
+            -DCODE=FDN2501
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-packed-layout
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-packed-layout.fn
+            -DCODE=FDN2500
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.c-layout-flexible-alone
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/c-layout-flexible-alone.fn
+            -DCODE=FDN2501
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
     foreach(c_layout_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.c-layout-${c_layout_backend}
@@ -8065,6 +8145,16 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout.fn
                 -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_layout.c
                 -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout.out
+                -DBACKEND=${c_layout_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
+        add_test(
+            NAME compiler.run.c-layout-packed-${c_layout_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-packed.fn
+                -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_layout_packed.c
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-packed.out
                 -DBACKEND=${c_layout_backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
@@ -8078,6 +8168,17 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-header.fn
                 -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_layout_header.c
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/c-layout-header
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-header.cmake
+        )
+        add_test(
+            NAME compiler.emit-c-header.c-layout-packed
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-packed-header.fn
+                -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_layout_packed_header.c
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/c-layout-packed-header
                 -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-header.cmake
         )

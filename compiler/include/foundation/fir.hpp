@@ -599,6 +599,12 @@ struct FirStructField {
     bool exported{};
     std::vector<FirAttributeUse> attributes;
     bool hasDefault{};
+    std::uint64_t alignment{};
+};
+
+struct FirFlexibleMember {
+    std::string name;
+    Type element{invalidType};
 };
 
 struct FirStruct {
@@ -613,6 +619,10 @@ struct FirStruct {
     std::vector<FirAttributeUse> attributes;
     bool service{};
     std::vector<std::optional<FirFieldId>> implementationDelegates;
+    bool cLayout{};
+    bool packed{};
+    std::uint64_t alignment{};
+    std::optional<FirFlexibleMember> flexible{};
 };
 
 struct FirEnumVariant {

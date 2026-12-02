@@ -7,6 +7,24 @@
 #define FOUNDATION_LIBRARY_ABI_MAJOR UINT32_C(1)
 #define FOUNDATION_LIBRARY_ABI_MINOR UINT32_C(1)
 
+#ifndef FOUNDATION_LAYOUT_MACROS_DEFINED
+#define FOUNDATION_LAYOUT_MACROS_DEFINED
+#ifdef __cplusplus
+#define FDN_ALIGNAS(alignment) alignas(alignment)
+#else
+#define FDN_ALIGNAS(alignment) _Alignas(alignment)
+#endif
+#if defined(_MSC_VER)
+#define FDN_PACKED_BEGIN __pragma(pack(push, 1))
+#define FDN_PACKED_END __pragma(pack(pop))
+#define FDN_PACKED
+#else
+#define FDN_PACKED_BEGIN
+#define FDN_PACKED_END
+#define FDN_PACKED __attribute__((packed))
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

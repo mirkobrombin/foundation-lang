@@ -1059,7 +1059,15 @@ class Monomorphizer {
                 instance.fields.push_back({field.name,
                                            instantiateType(
                                                substitute(field.type, source.arguments)),
-                                           field.exported, {}});
+                                           field.exported, {}, false, field.alignment});
+            }
+            instance.cLayout = declaration.cLayout;
+            instance.packed = declaration.packed;
+            instance.alignment = declaration.alignment;
+            if (declaration.flexible.has_value()) {
+                instance.flexible = FirFlexibleMember{
+                    declaration.flexible->name,
+                    instantiateType(substitute(declaration.flexible->element, source.arguments))};
             }
             if (declaration.dropFunction.has_value()) {
                 instance.dropFunction =
@@ -1905,6 +1913,7 @@ void emitMoveAssignment(std::ostringstream &out, const FirProgram &program, cons
 }
 
 std::size_t taskSuspensionCount(const FirFunction &function);
+std::string flexibleOffset(const FirProgram &program, FirStructId id);
 
 class FunctionEmitter {
   public:
@@ -2836,13 +2845,23 @@ class FunctionEmitter {
                 call.fieldPath.empty()) {
                 internalError("offsetOf has invalid arguments");
             }
+            const auto &queried = call.typeArguments.front();
+            const auto temporary = nextTemporary();
+            if (queried.kind == TypeKind::Struct &&
+                queried.declaration < program_.structs.size() &&
+                program_.structs[queried.declaration].flexible.has_value() &&
+                call.fieldPath.size() == 1 &&
+                call.fieldPath.front() == program_.structs[queried.declaration].fields.size()) {
+                out_ << indentation(depth) << "size_t " << temporary << " = "
+                     << flexibleOffset(program_, queried.declaration) << ";\n";
+                return {temporary, false};
+            }
             std::string member;
             for (const auto field : call.fieldPath) {
                 member += (member.empty() ? "" : ".") + fieldName(field);
             }
-            const auto temporary = nextTemporary();
             out_ << indentation(depth) << "size_t " << temporary << " = offsetof("
-                 << cType(call.typeArguments.front()) << ", " << member << ");\n";
+                 << cType(queried) << ", " << member << ");\n";
             return {temporary, false};
         }
         if (call.kind == FirCallKind::PointerCast) {
@@ -4224,30 +4243,90 @@ std::string cFieldDeclarator(const Type &type, const std::string &name, bool nat
     return cType(element) + ' ' + name + dimensions;
 }
 
+std::vector<Type> layoutMemberTypes(const FirStruct &type) {
+    std::vector<Type> result;
+    result.reserve(type.fields.size() + 1);
+    for (const auto &field : type.fields) {
+        result.push_back(field.type);
+    }
+    if (type.flexible.has_value()) {
+        result.push_back(type.flexible->element);
+    }
+    return result;
+}
+
+std::string flexibleOffset(const FirProgram &program, FirStructId id) {
+    const auto &declaration = program.structs[id];
+    const auto type = "struct fdn_struct_" + std::to_string(id);
+    const auto last = fieldName(declaration.fields.size() - 1);
+    const auto end = "(offsetof(" + type + ", " + last + ") + sizeof(((" + type + " *)0)->" +
+                     last + "))";
+    if (declaration.packed) {
+        return end;
+    }
+    const auto alignment = "_Alignof(" + cType(declaration.flexible->element) + ")";
+    return "((" + end + " + " + alignment + " - 1) / " + alignment + " * " + alignment + ")";
+}
+
+std::string fieldAlignment(const FirProgram &program, FirStructId id, std::size_t field,
+                           bool nativeArrays) {
+    const auto &declaration = program.structs[id];
+    std::string result;
+    if (declaration.fields[field].alignment != 0) {
+        result += "FDN_ALIGNAS(" + std::to_string(declaration.fields[field].alignment) + ") ";
+    }
+    if (field != 0) {
+        return result;
+    }
+    if (declaration.alignment != 0) {
+        result += "FDN_ALIGNAS(" + std::to_string(declaration.alignment) + ") ";
+    }
+    if (declaration.flexible.has_value() && !nativeArrays && !declaration.packed) {
+        result += "FDN_ALIGNAS(" + cType(declaration.flexible->element) + ") FDN_ALIGNAS(" +
+                  cType(declaration.fields[field].type) + ") ";
+    }
+    return result;
+}
+
 void emitStructDefinition(std::ostringstream &out, const FirProgram &program, FirStructId id,
                           bool nativeArrays = false) {
+    const auto &type = program.structs[id];
+    if (type.packed) {
+        out << "FDN_PACKED_BEGIN\n";
+    }
     out << "struct fdn_struct_" << id << " {\n";
-    if (program.structs[id].dropFunction.has_value()) {
+    if (type.dropFunction.has_value()) {
         out << "    bool fdn_drop_active;\n";
     }
-    if (program.structs[id].fields.empty()) {
+    if (type.fields.empty()) {
         out << "    uint8_t fdn_unit;\n";
     }
-    for (std::size_t field = 0; field < program.structs[id].fields.size(); ++field) {
-        const auto &declaration = program.structs[id].fields[field];
-        if (declaration.exported && declaration.name != fieldName(field)) {
-            out << "    union {\n";
+    const auto publicNames = nativeArrays && type.cLayout;
+    for (std::size_t field = 0; field < type.fields.size(); ++field) {
+        const auto &declaration = type.fields[field];
+        const auto alignment = fieldAlignment(program, id, field, nativeArrays);
+        const auto exportedName = declaration.exported && declaration.name != fieldName(field);
+        if (publicNames) {
+            out << "    " << alignment
+                << cFieldDeclarator(declaration.type,
+                                    exportedName ? declaration.name : fieldName(field), true)
+                << ";\n";
+        } else if (exportedName) {
+            out << "    " << alignment << "union {\n";
             out << "        " << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays)
                 << ";\n";
-            out << "        " << cFieldDeclarator(declaration.type, declaration.name, nativeArrays)
-                << ";\n";
+            out << "        "
+                << cFieldDeclarator(declaration.type, declaration.name, nativeArrays) << ";\n";
             out << "    };\n";
         } else {
-            out << "    " << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays)
-                << ";\n";
+            out << "    " << alignment
+                << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays) << ";\n";
         }
     }
-    out << "};\n\n";
+    if (type.flexible.has_value() && nativeArrays) {
+        out << "    " << cType(type.flexible->element) << ' ' << type.flexible->name << "[];\n";
+    }
+    out << (type.packed ? "} FDN_PACKED;\nFDN_PACKED_END\n\n" : "};\n\n");
 }
 
 void emitEnumDefinition(std::ostringstream &out, const FirProgram &program, FirEnumId id) {
@@ -4359,8 +4438,8 @@ std::vector<Type> orderFunctionTypes(std::unordered_map<std::string, Type> found
 std::vector<Type> collectFunctionTypes(const FirProgram &program) {
     std::unordered_map<std::string, Type> found;
     for (const auto &type : program.structs) {
-        for (const auto &field : type.fields) {
-            collectFunctionType(field.type, found);
+        for (const auto &member : layoutMemberTypes(type)) {
+            collectFunctionType(member, found);
         }
     }
     for (const auto &type : program.enums) {
@@ -4657,8 +4736,8 @@ void collectSequenceTypes(const FirProgram &program, std::vector<Type> &arrays,
     std::unordered_map<std::string, Type> arrayTypes;
     std::unordered_map<std::string, Type> sliceTypes;
     for (const auto &type : program.structs) {
-        for (const auto &field : type.fields) {
-            collectSequenceType(field.type, arrayTypes, sliceTypes);
+        for (const auto &member : layoutMemberTypes(type)) {
+            collectSequenceType(member, arrayTypes, sliceTypes);
         }
     }
     for (const auto &type : program.enums) {
@@ -6079,8 +6158,8 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
     std::vector<std::size_t> dependencies(typeCount);
     std::vector<std::vector<std::size_t>> dependents(typeCount);
     for (std::size_t type = 0; type < program.structs.size(); ++type) {
-        for (const auto &field : program.structs[type].fields) {
-            const auto target = typeNode(program, field.type, arrayNodes);
+        for (const auto &member : layoutMemberTypes(program.structs[type])) {
+            const auto target = typeNode(program, member, arrayNodes);
             if (target.has_value()) {
                 ++dependencies[type];
                 dependents[*target].push_back(type);
@@ -6376,8 +6455,8 @@ void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
             if (!layouts.insert(type.declaration).second) {
                 return;
             }
-            for (const auto &field : program.structs[type.declaration].fields) {
-                self(self, field.type);
+            for (const auto &member : layoutMemberTypes(program.structs[type.declaration])) {
+                self(self, member);
             }
             return;
         }
@@ -6412,8 +6491,8 @@ void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
         }
     }
     for (const auto id : orderedLayouts) {
-        for (const auto &field : program.structs[id].fields) {
-            collectFunctionType(field.type, foundFunctionTypes);
+        for (const auto &member : layoutMemberTypes(program.structs[id])) {
+            collectFunctionType(member, foundFunctionTypes);
         }
     }
     const auto functionTypes = orderFunctionTypes(std::move(foundFunctionTypes));
@@ -6426,8 +6505,8 @@ void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
     std::vector<std::size_t> dependencies(program.structs.size());
     std::vector<std::vector<FirStructId>> dependents(program.structs.size());
     for (const auto id : orderedLayouts) {
-        for (const auto &field : program.structs[id].fields) {
-            auto stored = field.type;
+        for (const auto &member : layoutMemberTypes(program.structs[id])) {
+            auto stored = member;
             while (stored.kind == TypeKind::Array && stored.arguments.size() == 1) {
                 stored = stored.arguments.front();
             }

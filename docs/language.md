@@ -1564,6 +1564,35 @@ struct FileStatus {
 }
 ```
 
+Three attributes adjust a `@layout(c)` struct and require it, or `FDN2500` is reported. `@packed`
+removes all padding and gives the struct alignment 1, as `__attribute__((packed))`. `@align(N)` on
+the struct or on a field raises its alignment to `N`, a power of two no larger than 8192 that is at
+least the natural alignment of the type on every supported target. A field `@align(N)` still
+applies inside a packed struct and raises the struct's alignment with it. Invalid values are rejected with `FDN2502`. `@flexible` marks a
+last field of type `[0]T` as a C flexible array member: it adds alignment but no size, the struct
+needs another field before it, and it cannot be nested in another C layout. Literals, patterns,
+and field access cannot name it; `offsetOf` can. Violations are rejected with `FDN2501`.
+
+Reading and writing a misaligned field of a packed struct is allowed and compiles to unaligned
+accesses. Borrowing it is not: `&`, an edit or read receiver, an implicit view argument, or a `for`
+over a field whose alignment in the packed struct is below its natural alignment is rejected with
+`FDN2508`. Copy the field into a binding first.
+
+```foundation
+@layout(c)
+@packed
+struct EventHeader {
+    Kind u8
+    @align(4) Length u32
+}
+
+@layout(c)
+struct Event {
+    Header EventHeader
+    @flexible Data [0]u8
+}
+```
+
 `extern c fn(P) R` is the direct C function-pointer type. It has no Foundation closure environment,
 is copied like a native pointer, and may appear in checked C layouts and C ABI parameters or
 results. Only a named function declared with `extern c` can initialize it. A managed named function

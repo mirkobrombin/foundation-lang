@@ -177,14 +177,27 @@ class Lowerer {
             type.attributes = model_.structs[index].attributes;
             type.implementations = model_.structs[index].implementations;
             type.implementationDelegates = model_.structs[index].implementationDelegates;
+            const auto &semantic = model_.structs[index];
+            type.cLayout = semantic.cLayout;
+            type.packed = semantic.packed;
+            type.alignment = semantic.alignment;
             type.fields.reserve(program_.structs[index].fields.size());
             for (std::size_t field = 0; field < program_.structs[index].fields.size(); ++field) {
+                if (semantic.flexibleField == field) {
+                    const auto &array = semantic.fieldTypes[field];
+                    type.flexible = FirFlexibleMember{program_.structs[index].fields[field].name,
+                                                      array.arguments.front()};
+                    continue;
+                }
                 type.fields.push_back({program_.structs[index].fields[field].name,
-                                       model_.structs[index].fieldTypes[field],
+                                       semantic.fieldTypes[field],
                                        program_.structs[index].fields[field].exported,
-                                       model_.structs[index].fieldAttributes[field],
+                                       semantic.fieldAttributes[field],
                                        program_.structs[index].fields[field]
-                                           .defaultFunction.has_value()});
+                                           .defaultFunction.has_value(),
+                                       field < semantic.fieldAlignments.size()
+                                           ? semantic.fieldAlignments[field]
+                                           : 0});
             }
             result.structs.push_back(std::move(type));
         }

@@ -1,0 +1,702 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+struct semanticLayoutApplication {
+    name String
+    argumentCount u64
+    argument Option<u64>
+    span sourceSpan
+}
+
+struct semanticIntegerProbe {
+    matched bool
+    magnitude u64
+    negative bool
+}
+
+struct semanticPlaceProbe {
+    index bool
+    member bool
+    invoked bool
+    base Option<u64>
+    name String
+}
+
+fn maximumSemanticLayoutAlignment() u64 {
+    8192
+}
+
+fn semanticLayoutApplications(
+    &attributes collections.List<attributeApplication>
+) own arena<semanticLayoutApplication> {
+    var result = newArena<semanticLayoutApplication>()
+    var kept = collections.NewList<attributeApplication>()
+    while !attributes.IsEmpty() {
+        var application = match attributes.PopFront() {
+            None: panic("attribute list invariant failed")
+            Some(application): application
+        }
+        const count = listLength(&application.arguments)
+        var argument Option<u64> = .None
+        if count == 1 {
+            var selected = match application.arguments.PopFront() {
+                None: panic("attribute argument list invariant failed")
+                Some(selected): selected
+            }
+            const selectedName = replace selected.name with .None
+            const unnamed = match selectedName {
+                None: true
+                Some(name): {
+                    selected.name = .Some(name)
+                    false
+                }
+            }
+            if unnamed {
+                argument = .Some(selected.value)
+            }
+            application.arguments.PushFront($selected)
+        }
+        discard result.add(semanticLayoutApplication {
+            name = text.Copy(application.name)
+            argumentCount = count
+            argument = argument
+            span = application.span
+        })
+        kept.PushFront($application)
+    }
+    while !kept.IsEmpty() {
+        const application = match kept.PopFront() {
+            None: panic("attribute restore invariant failed")
+            Some(application): application
+        }
+        attributes.PushFront($application)
+    }
+    result
+}
+
+fn semanticLayoutApplicationAt(
+    &values arena<semanticLayoutApplication>,
+    index u64
+) semanticLayoutApplication {
+    const value = match values.take(index) {
+        None: panic("layout attribute slot is empty")
+        Some(value): value
+    }
+    const result = semanticLayoutApplication {
+        name = text.Copy(value.name)
+        argumentCount = value.argumentCount
+        argument = value.argument
+        span = value.span
+    }
+    values.restore(index, $value)
+    result
+}
+
+fn semanticIntegerAt(&source program, expression u64) semanticIntegerProbe {
+    const selected = source.expressions.take(expression)
+    const node = match selected {
+        None: panic("expression slot is empty")
+        Some(node): node
+    }
+    const expressionNode { value span } = node
+    var result = semanticIntegerProbe { matched = false magnitude = 0 negative = false }
+    const restored = match value {
+        Name(payload): expressionValue.Name(payload)
+        Integer(payload): {
+            result = semanticIntegerProbe {
+                matched = true magnitude = payload.magnitude negative = payload.negative
+            }
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Array(payload): expressionValue.Array(payload)
+        Unary(payload): expressionValue.Unary(payload)
+        Ownership(payload): expressionValue.Ownership(payload)
+        Binary(payload): expressionValue.Binary(payload)
+        Call(payload): expressionValue.Call(payload)
+        StructValue(payload): expressionValue.StructValue(payload)
+        Member(payload): expressionValue.Member(payload)
+        Index(payload): expressionValue.Index(payload)
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        Conditional(payload): expressionValue.Conditional(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored span = span
+    })
+    result
+}
+
+fn semanticPlaceAt(&source program, expression u64) semanticPlaceProbe {
+    const selected = source.expressions.take(expression)
+    const node = match selected {
+        None: panic("expression slot is empty")
+        Some(node): node
+    }
+    const expressionNode { value span } = node
+    var result = semanticPlaceProbe {
+        index = false member = false invoked = false base = .None name = ""
+    }
+    const restored = match value {
+        Name(payload): expressionValue.Name(payload)
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Array(payload): expressionValue.Array(payload)
+        Unary(payload): expressionValue.Unary(payload)
+        Ownership(payload): expressionValue.Ownership(payload)
+        Binary(payload): expressionValue.Binary(payload)
+        Call(payload): expressionValue.Call(payload)
+        StructValue(payload): expressionValue.StructValue(payload)
+        Member(payload): {
+            result = semanticPlaceProbe {
+                index = false
+                member = true
+                invoked = payload.invoked
+                base = payload.base
+                name = text.Copy(payload.member)
+            }
+            expressionValue.Member(payload)
+        }
+        Index(payload): {
+            result = semanticPlaceProbe {
+                index = true member = false invoked = false base = .Some(payload.base) name = ""
+            }
+            expressionValue.Index(payload)
+        }
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        Conditional(payload): expressionValue.Conditional(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored span = span
+    })
+    result
+}
+
+fn semanticStructPacked(&analyzer semanticAnalyzer, id u64) bool {
+    if id >= analyzer.model.structs.len() return false
+    const semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    const result = semantic.packed
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn semanticStructAlignment(&analyzer semanticAnalyzer, id u64) u64 {
+    if id >= analyzer.model.structs.len() return 0
+    const semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    const result = semantic.alignment
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn semanticFieldAlignment(&analyzer semanticAnalyzer, id u64, field u64) u64 {
+    if id >= analyzer.model.structs.len() return 0
+    var semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    var result u64 = 0
+    if field < semantic.fieldAlignments.len() {
+        result = cU64At(&semantic.fieldAlignments, field)
+    }
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn semanticFlexibleField(&analyzer semanticAnalyzer, id u64) Option<u64> {
+    if id >= analyzer.model.structs.len() return .None
+    const semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    const result = semantic.flexibleField
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn semanticIsFlexibleField(&analyzer semanticAnalyzer, id u64, field u64) bool {
+    match semanticFlexibleField(&analyzer, id) {
+        None: false
+        Some(flexible): flexible == field
+    }
+}
+
+fn updateSemanticStructLayout(
+    &analyzer semanticAnalyzer,
+    id u64,
+    packed bool,
+    alignment u64,
+    $fieldAlignments own arena<u64>,
+    flexibleField Option<u64>
+) void {
+    var semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    semantic.packed = packed
+    semantic.alignment = alignment
+    const previous = replace semantic.fieldAlignments with fieldAlignments
+    discard previous
+    semantic.flexibleField = flexibleField
+    analyzer.model.structs.restore(id, $semantic)
+}
+
+fn requireSemanticCLayout(
+    &analyzer semanticAnalyzer,
+    cLayout bool,
+    label String,
+    span sourceSpan
+) bool {
+    if !cLayout {
+        analyzer.diagnostics.reportError("FDN2500", label + " requires @layout(c)", span)
+    }
+    cLayout
+}
+
+fn semanticAlignmentArgument(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &application semanticLayoutApplication
+) u64 {
+    const expression = match application.argument {
+        None: {
+            analyzer.diagnostics.reportError(
+                "FDN2502", "@align expects one integer literal", application.span)
+            return 0
+        }
+        Some(expression): expression
+    }
+    const integer = semanticIntegerAt(&source, expression)
+    if !integer.matched || integer.negative {
+        analyzer.diagnostics.reportError(
+            "FDN2502", "@align expects one integer literal", application.span)
+        return 0
+    }
+    const value = integer.magnitude
+    if value == 0 || (value & (value - 1)) != 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2502",
+            "@align value " + format.U64(value) + " is not a power of two",
+            application.span
+        )
+        return 0
+    }
+    if value > maximumSemanticLayoutAlignment() {
+        analyzer.diagnostics.reportError(
+            "FDN2502",
+            "@align value " + format.U64(value) + " exceeds " +
+                format.U64(maximumSemanticLayoutAlignment()),
+            application.span
+        )
+        return 0
+    }
+    value
+}
+
+fn resolveSemanticLayoutAttributes(
+    &analyzer semanticAnalyzer,
+    &source program,
+    id u64
+) void {
+    const cLayout = semanticStructCLayout(&analyzer, id)
+    var declaration = match source.structs.take(id) {
+        None: panic("struct slot is empty")
+        Some(declaration): declaration
+    }
+    var packed = false
+    var alignment u64 = 0
+    var structApplications = semanticLayoutApplications(&declaration.attributes)
+    var packedSeen = false
+    var alignSeen = false
+    var index u64 = 0
+    while index < structApplications.len() {
+        var application = semanticLayoutApplicationAt(&structApplications, index)
+        if application.name == "packed" {
+            if application.argumentCount != 0 {
+                analyzer.diagnostics.reportError(
+                    "FDN2500", "@packed takes no arguments", application.span)
+            }
+            if packedSeen {
+                analyzer.diagnostics.reportError(
+                    "FDN2500", "struct has more than one @packed", application.span)
+            }
+            packedSeen = true
+            discard requireSemanticCLayout(&analyzer, cLayout, "@packed", application.span)
+            packed = cLayout
+        }
+        if application.name == "align" {
+            if alignSeen {
+                analyzer.diagnostics.reportError(
+                    "FDN2502", "struct has more than one @align", application.span)
+            }
+            alignSeen = true
+            const value = semanticAlignmentArgument(&analyzer, &source, &application)
+            if requireSemanticCLayout(&analyzer, cLayout, "@align", application.span) &&
+                value != 0 {
+                alignment = value
+            }
+        }
+        index += 1
+    }
+    var fieldAlignments = newArena<u64>()
+    var flexibleField Option<u64> = .None
+    var fields = collections.NewList<structField>()
+    var fieldIndex u64 = 0
+    while !declaration.fields.IsEmpty() {
+        var field = match declaration.fields.PopFront() {
+            None: panic("struct field list invariant failed")
+            Some(field): field
+        }
+        var fieldAlignment u64 = 0
+        var applications = semanticLayoutApplications(&field.attributes)
+        var fieldAlignSeen = false
+        var flexibleSeen = false
+        index = 0
+        while index < applications.len() {
+            var application = semanticLayoutApplicationAt(&applications, index)
+            if application.name == "align" {
+                if fieldAlignSeen {
+                    analyzer.diagnostics.reportError(
+                        "FDN2502", "field has more than one @align", application.span)
+                }
+                fieldAlignSeen = true
+                const value = semanticAlignmentArgument(&analyzer, &source, &application)
+                if requireSemanticCLayout(&analyzer, cLayout, "@align", application.span) &&
+                    value != 0 {
+                    fieldAlignment = value
+                }
+            }
+            if application.name == "flexible" {
+                if application.argumentCount != 0 {
+                    analyzer.diagnostics.reportError(
+                        "FDN2501", "@flexible takes no arguments", application.span)
+                }
+                if flexibleSeen {
+                    analyzer.diagnostics.reportError(
+                        "FDN2501", "field has more than one @flexible", application.span)
+                }
+                flexibleSeen = true
+                if requireSemanticCLayout(&analyzer, cLayout, "@flexible", application.span) {
+                    flexibleField = .Some(fieldIndex)
+                }
+            }
+            index += 1
+        }
+        discard fieldAlignments.add(fieldAlignment)
+        fields.PushFront($field)
+        fieldIndex += 1
+    }
+    while !fields.IsEmpty() {
+        const field = match fields.PopFront() {
+            None: panic("struct field restore invariant failed")
+            Some(field): field
+        }
+        declaration.fields.PushFront($field)
+    }
+    source.structs.restore(id, $declaration)
+    updateSemanticStructLayout(
+        &analyzer, id, packed, alignment, $fieldAlignments, flexibleField)
+}
+
+fn semanticArrayElementType(&type semanticType) semanticType {
+    var current = copySemanticType(&type)
+    while current.kind.Matches("Array") && current.arguments.len() == 1 {
+        current = semanticTypeArgument(&current, 0)
+    }
+    current
+}
+
+fn validateSemanticFlexibleMember(
+    &analyzer semanticAnalyzer,
+    &source program,
+    id u64,
+    field u64,
+    count u64,
+    name String,
+    span sourceSpan,
+    &type semanticType
+) void {
+    if field + 1 != count {
+        analyzer.diagnostics.reportError(
+            "FDN2501", "flexible member " + name + " must be the last field", span)
+        return
+    }
+    if field == 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2501", "flexible member " + name + " needs another field before it", span)
+        return
+    }
+    if !type.kind.Matches("Array") || type.declaration != 0 || type.arguments.len() != 1 {
+        analyzer.diagnostics.reportError(
+            "FDN2501", "flexible member " + name + " must have type [0]T", span)
+        return
+    }
+    if semanticFieldAlignment(&analyzer, id, field) != 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2502", "@align cannot target flexible member " + name, span)
+    }
+    var element = semanticTypeArgument(&type, 0)
+    var active = newArena<String>()
+    if !isSemanticCLayoutFieldType(&analyzer, &source, &element, &active) {
+        analyzer.diagnostics.reportError(
+            "FDN2500", "field " + name + " has no C representation", span)
+    }
+}
+
+fn rejectSemanticNestedFlexible(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    span sourceSpan
+) void {
+    const nested = semanticArrayElementType(&type)
+    if !nested.kind.Matches("StructValue") ||
+        nested.declaration >= analyzer.model.structs.len() {
+        return
+    }
+    match semanticFlexibleField(&analyzer, nested.declaration) {
+        None: {}
+        Some(flexible): {
+            discard flexible
+            analyzer.diagnostics.reportError(
+                "FDN2501",
+                "struct " + semanticStructName(&source, nested.declaration) +
+                    " has a flexible member and cannot be nested",
+                span
+            )
+        }
+    }
+}
+
+fn semanticCNaturalAlignment(&analyzer semanticAnalyzer, &type semanticType) u64 {
+    const kind = type.kind
+    if kind.Matches("Bool") || kind.Matches("I8") || kind.Matches("U8") return 1
+    if kind.Matches("I16") || kind.Matches("U16") return 2
+    if kind.Matches("I32") || kind.Matches("U32") || kind.Matches("F32") return 4
+    if kind.Matches("I64") || kind.Matches("U64") || kind.Matches("Isize") ||
+        kind.Matches("Usize") || kind.Matches("F64") || kind.Matches("Raw") ||
+        kind.Matches("RawConst") || kind.Matches("Function") {
+        return 8
+    }
+    if kind.Matches("Array") {
+        if type.arguments.len() != 1 return 1
+        var element = semanticTypeArgument(&type, 0)
+        return semanticCNaturalAlignment(&analyzer, &element)
+    }
+    if kind.Matches("StructValue") && type.declaration < analyzer.model.structs.len() {
+        return semanticCStructAlignment(&analyzer, type.declaration, true)
+    }
+    1
+}
+
+fn semanticCStructAlignment(
+    &analyzer semanticAnalyzer,
+    id u64,
+    includeStructAlignment bool
+) u64 {
+    const packed = semanticStructPacked(&analyzer, id)
+    const count = semanticStructFieldCount(&analyzer, id)
+    var result u64 = 1
+    var field u64 = 0
+    while field < count {
+        var noArguments = newArena<semanticType>()
+        var type = semanticStructFieldType(&analyzer, id, field, &noArguments)
+        var alignment u64 = 1
+        if !packed {
+            alignment = semanticCNaturalAlignment(&analyzer, &type)
+        }
+        const requested = semanticFieldAlignment(&analyzer, id, field)
+        if requested > alignment {
+            alignment = requested
+        }
+        if alignment > result {
+            result = alignment
+        }
+        field += 1
+    }
+    const structAlignment = semanticStructAlignment(&analyzer, id)
+    if includeStructAlignment && structAlignment > result {
+        result = structAlignment
+    }
+    result
+}
+
+fn validateSemanticLayoutAlignments(
+    &analyzer semanticAnalyzer,
+    &source program,
+    id u64
+) void {
+    var declaration = match source.structs.take(id) {
+        None: panic("struct slot is empty")
+        Some(declaration): declaration
+    }
+    const structName = text.Copy(declaration.name)
+    const structSpan = declaration.span
+    var names = newArena<String>()
+    var spans = newArena<sourceSpan>()
+    var fields = collections.NewList<structField>()
+    while !declaration.fields.IsEmpty() {
+        const field = match declaration.fields.PopFront() {
+            None: panic("struct field list invariant failed")
+            Some(field): field
+        }
+        discard names.add(text.Copy(field.name))
+        discard spans.add(field.span)
+        fields.PushFront($field)
+    }
+    while !fields.IsEmpty() {
+        const field = match fields.PopFront() {
+            None: panic("struct field restore invariant failed")
+            Some(field): field
+        }
+        declaration.fields.PushFront($field)
+    }
+    source.structs.restore(id, $declaration)
+    const count = semanticStructFieldCount(&analyzer, id)
+    var field u64 = 0
+    while field < count && field < names.len() {
+        const requested = semanticFieldAlignment(&analyzer, id, field)
+        if requested != 0 {
+            var noArguments = newArena<semanticType>()
+            var type = semanticStructFieldType(&analyzer, id, field, &noArguments)
+            const natural = semanticCNaturalAlignment(&analyzer, &type)
+            if requested < natural {
+                const name = match names.take(field) {
+                    None: panic("field name slot is empty")
+                    Some(name): name
+                }
+                const span = match spans.take(field) {
+                    None: panic("field span slot is empty")
+                    Some(span): span
+                }
+                analyzer.diagnostics.reportError(
+                    "FDN2502",
+                    "@align(" + format.U64(requested) + ") is below the natural alignment " +
+                        format.U64(natural) + " of field " + name,
+                    span
+                )
+                names.restore(field, $name)
+                spans.restore(field, span)
+            }
+        }
+        field += 1
+    }
+    const alignment = semanticStructAlignment(&analyzer, id)
+    if alignment == 0 return
+    const natural = semanticCStructAlignment(&analyzer, id, false)
+    if alignment < natural {
+        analyzer.diagnostics.reportError(
+            "FDN2502",
+            "@align(" + format.U64(alignment) + ") is below the natural alignment " +
+                format.U64(natural) + " of struct " + structName,
+            structSpan
+        )
+    }
+}
+
+fn semanticMisalignedPackedField(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) Option<String> {
+    const place = semanticPlaceAt(&source, expression)
+    if place.index {
+        return match place.base {
+            None: .None
+            Some(base): semanticMisalignedPackedField(&analyzer, &source, base)
+        }
+    }
+    if !place.member || place.invoked return .None
+    const baseExpression = match place.base {
+        None: {
+            return .None
+        }
+        Some(base): base
+    }
+    var base = semanticExpressionType(&analyzer, baseExpression)
+    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+        base.arguments.len() == 1 {
+        base = semanticTypeArgument(&base, 0)
+    }
+    const field = match analyzer.model.expressionFields.take(expression) {
+        None: panic("expression field slot is empty")
+        Some(field): field
+    }
+    analyzer.model.expressionFields.restore(expression, field)
+    match field {
+        None: {}
+        Some(selected): {
+            if base.kind.Matches("StructValue") &&
+                base.declaration < analyzer.model.structs.len() &&
+                semanticStructPacked(&analyzer, base.declaration) &&
+                selected < semanticStructFieldCount(&analyzer, base.declaration) {
+                var requested = semanticFieldAlignment(&analyzer, base.declaration, selected)
+                if requested == 0 {
+                    requested = 1
+                }
+                var noArguments = newArena<semanticType>()
+                var type = semanticStructFieldType(
+                    &analyzer, base.declaration, selected, &noArguments)
+                if requested < semanticCNaturalAlignment(&analyzer, &type) {
+                    return .Some(text.Copy(place.name))
+                }
+            }
+        }
+    }
+    semanticMisalignedPackedField(&analyzer, &source, baseExpression)
+}
+
+fn rejectSemanticMisalignedBorrow(
+    &analyzer semanticAnalyzer,
+    &source program,
+    place u64,
+    span sourceSpan
+) void {
+    match semanticMisalignedPackedField(&analyzer, &source, place) {
+        None: {}
+        Some(field): analyzer.diagnostics.reportError(
+            "FDN2508",
+            "field " + field + " of a packed struct may be misaligned and cannot be " +
+                "borrowed; copy it first",
+            span
+        )
+    }
+}
+
+fn rejectSemanticFlexibleAccess(
+    &analyzer semanticAnalyzer,
+    name String,
+    span sourceSpan
+) void {
+    analyzer.diagnostics.reportError(
+        "FDN2501", "flexible member " + name + " is reached only through raw pointers", span)
+}
+
+fn rejectSemanticMisalignedReceiver(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &member memberExpression,
+    span sourceSpan
+) void {
+    match member.base {
+        None: {}
+        Some(base): rejectSemanticMisalignedBorrow(&analyzer, &source, base, span)
+    }
+}

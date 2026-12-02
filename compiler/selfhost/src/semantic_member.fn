@@ -549,7 +549,13 @@ fn analyzeSemanticStruct(
                     "FDN2025", "unknown field " + initializer.name, initializer.span)
             }
             Some(field): {
-                const duplicate = semanticBoolAt(&initialized, field)
+                const flexible = semanticIsFlexibleField(&analyzer, type, field)
+                if flexible {
+                    discard analyzeSemanticExpressionWithoutExpected(
+                        &analyzer, &source, initializer.value, .Consume)
+                    rejectSemanticFlexibleAccess(&analyzer, initializer.name, initializer.span)
+                }
+                const duplicate = !flexible && semanticBoolAt(&initialized, field)
                 if duplicate {
                     analyzer.diagnostics.reportError(
                         "FDN2026",
@@ -557,7 +563,7 @@ fn analyzeSemanticStruct(
                         initializer.span
                     )
                 }
-                if !duplicate {
+                if !flexible && !duplicate {
                     setSemanticBool(&initialized, field, true)
                     var knownArguments = newArena<semanticType>()
                     var complete = true
@@ -683,7 +689,8 @@ fn analyzeSemanticStruct(
     var defaults = newArena<defaultFieldTarget>()
     field = 0
     while field < fieldCount {
-        if !semanticBoolAt(&initialized, field) {
+        if !semanticBoolAt(&initialized, field) &&
+            !semanticIsFlexibleField(&analyzer, type, field) {
             const info = semanticFieldInfoAt(&source, type, field)
             match info.defaultFunction {
                 None: analyzer.diagnostics.reportError(
@@ -1008,6 +1015,10 @@ fn analyzeSemanticMember(
         currentSemanticPackage(&analyzer, &source) && !info.exported {
         analyzer.diagnostics.reportError(
             "FDN3008", "field " + member.member + " is not exported", span)
+    }
+    if semanticIsFlexibleField(&analyzer, base.declaration, field) {
+        rejectSemanticFlexibleAccess(&analyzer, member.member, span)
+        return invalidSemanticType()
     }
     setSemanticExpressionField(&analyzer, expression, field)
     var result = semanticStructFieldType(
@@ -1380,6 +1391,9 @@ fn analyzeSemanticMethod(
             &analyzer, &source, &member)) {
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
+    }
+    if !receiver.Matches("Own") {
+        rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
     if receiver.Matches("Own") {
         if !sourceType.kind.Matches("Own") {

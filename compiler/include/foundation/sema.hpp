@@ -128,6 +128,10 @@ struct SemanticStruct {
     std::vector<FirAttributeUse> attributes;
     std::vector<std::vector<FirAttributeUse>> fieldAttributes;
     bool cLayout{};
+    bool packed{};
+    std::uint64_t alignment{};
+    std::vector<std::uint64_t> fieldAlignments{};
+    std::optional<std::size_t> flexibleField{};
 };
 
 struct SemanticEnum {

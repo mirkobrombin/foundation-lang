@@ -116,6 +116,7 @@ fn lowerFirStruct(
         Some(semantic): semantic
     }
     var fields = newArena<firStructField>()
+    var flexible Option<firFlexibleMember> = .None
     var pending = collections.NewList<structField>()
     var field u64 = 0
     while !declaration.fields.IsEmpty() {
@@ -131,13 +132,30 @@ fn lowerFirStruct(
             None: panic("semantic field attribute slot is empty")
             Some(attributes): attributes
         }
-        discard fields.add(firStructField {
-            name = text.Copy(sourceField.name)
-            type = copySemanticType(&fieldType)
-            exported = sourceField.exported
-            attributes = copyFirAttributeUseArena(&attributes)
-            hasDefault = semanticOptionIDPresent(sourceField.defaultFunction)
-        })
+        const isFlexible = match semantic.flexibleField {
+            None: false
+            Some(selected): selected == field
+        }
+        var alignment u64 = 0
+        if field < semantic.fieldAlignments.len() {
+            alignment = cU64At(&semantic.fieldAlignments, field)
+        }
+        if isFlexible && fieldType.arguments.len() == 1 {
+            flexible = .Some(firFlexibleMember {
+                name = text.Copy(sourceField.name)
+                element = semanticTypeArgument(&fieldType, 0)
+            })
+        }
+        if !isFlexible {
+            discard fields.add(firStructField {
+                name = text.Copy(sourceField.name)
+                type = copySemanticType(&fieldType)
+                exported = sourceField.exported
+                attributes = copyFirAttributeUseArena(&attributes)
+                hasDefault = semanticOptionIDPresent(sourceField.defaultFunction)
+                alignment = alignment
+            })
+        }
         semantic.fieldTypes.restore(field, $fieldType)
         semantic.fieldAttributes.restore(field, $attributes)
         pending.PushFront($sourceField)
@@ -163,6 +181,10 @@ fn lowerFirStruct(
         serviceType = declaration.kind.Matches("Service")
         implementationDelegates = copyOptionalIDArena(
             &semantic.implementationDelegates)
+        cLayout = semantic.cLayout
+        packed = semantic.packed
+        alignment = semantic.alignment
+        flexible = flexible
     }
     model.structs.restore(id, $semantic)
     source.structs.restore(id, $declaration)

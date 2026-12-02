@@ -13,10 +13,12 @@
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/GetElementPtrTypeIterator.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/MCSubtargetInfo.h>
@@ -303,6 +305,9 @@ class LlvmEmitter {
         if (!diagnostics_.hasErrors() && !options_.libraryPackage.has_value()) {
             emitMainWrapper();
         }
+        if (!diagnostics_.hasErrors() && hasExplicitLayout_) {
+            lowerUnderalignedAccesses();
+        }
         if (!diagnostics_.hasErrors() && debugBuilder_ != nullptr) {
             debugBuilder_->finalize();
         }
@@ -582,6 +587,9 @@ class LlvmEmitter {
             contractVtableTypes_[id] = llvm::StructType::create(
                 context_, entries, "fdn.contract." + std::to_string(id) + ".vtable");
         }
+        explicitLayouts_.resize(program_.structs.size());
+        explicitLayoutNeeded_.assign(program_.structs.size(), std::nullopt);
+        layoutStates_.assign(program_.structs.size(), LayoutState::Pending);
         for (FirStructId id = 0; id < program_.structs.size(); ++id) {
             layOutStruct(id);
         }
@@ -640,23 +648,243 @@ class LlvmEmitter {
     }
 
     void layOutStruct(FirStructId id) {
+        if (layoutStates_[id] != LayoutState::Pending) {
+            return;
+        }
+        layoutStates_[id] = LayoutState::Active;
+        if (explicitLayoutNeeded(id)) {
+            layOutExplicitStruct(id);
+        } else {
+            layOutNaturalStruct(id);
+        }
+        layoutStates_[id] = LayoutState::Done;
+    }
+
+    void layOutNaturalStruct(FirStructId id) {
+        const auto &declaration = program_.structs[id];
         std::vector<llvm::Type *> fields;
-        if (program_.structs[id].dropFunction.has_value()) {
+        if (declaration.dropFunction.has_value()) {
             fields.push_back(llvm::Type::getInt1Ty(context_));
         }
-        for (const auto &field : program_.structs[id].fields) {
-            auto *fieldType = typeOf(field.type);
-            if (fieldType == nullptr || fieldType->isVoidTy()) {
-                fail(program_.structs[id].sourceSpan,
-                     "LLVM backend does not support a field of " + program_.structs[id].name);
-                fieldType = llvm::Type::getInt8Ty(context_);
-            }
-            fields.push_back(fieldType);
+        for (const auto &field : declaration.fields) {
+            fields.push_back(layoutMemberType(id, field.type));
         }
         if (fields.empty()) {
             fields.push_back(llvm::Type::getInt8Ty(context_));
         }
+        if (declaration.flexible.has_value()) {
+            fields.push_back(
+                llvm::ArrayType::get(layoutMemberType(id, declaration.flexible->element), 0));
+        }
         structTypes_[id]->setBody(fields);
+    }
+
+    void layOutExplicitStruct(FirStructId id) {
+        const auto &declaration = program_.structs[id];
+        const auto &layout = module_.getDataLayout();
+        auto *byte = llvm::Type::getInt8Ty(context_);
+        ExplicitLayout result;
+        std::vector<llvm::Type *> body;
+        std::uint64_t offset{};
+        std::uint64_t alignment = 1;
+        const auto padTo = [&](std::uint64_t target) {
+            if (target > offset) {
+                body.push_back(llvm::ArrayType::get(byte, target - offset));
+                offset = target;
+            }
+        };
+        for (const auto &field : declaration.fields) {
+            auto *type = layoutMemberType(id, field.type);
+            auto fieldAlignment =
+                declaration.packed ? std::uint64_t{1} : layout.getABITypeAlign(type).value();
+            fieldAlignment = std::max(fieldAlignment, field.alignment);
+            alignment = std::max(alignment, fieldAlignment);
+            padTo(llvm::alignTo(offset, fieldAlignment));
+            result.fieldOffsets.push_back(offset);
+            result.fieldElements.push_back(static_cast<unsigned>(body.size()));
+            body.push_back(type);
+            offset += layout.getTypeAllocSize(type).getFixedValue();
+        }
+        if (declaration.fields.empty()) {
+            body.push_back(byte);
+            offset = 1;
+        }
+        if (declaration.flexible.has_value()) {
+            auto *element = layoutMemberType(id, declaration.flexible->element);
+            const auto elementAlignment =
+                declaration.packed ? std::uint64_t{1} : layout.getABITypeAlign(element).value();
+            alignment = std::max(alignment, elementAlignment);
+            result.flexibleOffset = llvm::alignTo(offset, elementAlignment);
+        }
+        alignment = std::max(alignment, declaration.alignment);
+        padTo(llvm::alignTo(offset, alignment));
+        auto *carrier = alignmentCarrier(alignment);
+        if (carrier == nullptr) {
+            fail(declaration.sourceSpan, "LLVM target cannot express alignment " +
+                                             std::to_string(alignment) + " of " +
+                                             declaration.name);
+            carrier = byte;
+        }
+        structTypes_[id]->setBody(
+            {llvm::ArrayType::get(carrier, 0), llvm::StructType::get(context_, body, true)});
+        if (layout.getTypeAllocSize(structTypes_[id]).getFixedValue() != offset ||
+            layout.getABITypeAlign(structTypes_[id]).value() != alignment) {
+            fail(declaration.sourceSpan,
+                 "LLVM backend cannot reproduce the C layout of " + declaration.name);
+        }
+        explicitLayouts_[id] = std::move(result);
+        hasExplicitLayout_ = true;
+    }
+
+    llvm::Type *layoutMemberType(FirStructId owner, const Type &type) {
+        auto stored = type;
+        while (stored.kind == TypeKind::Array && stored.arguments.size() == 1) {
+            stored = stored.arguments.front();
+        }
+        if (stored.kind == TypeKind::Struct && stored.declaration < program_.structs.size()) {
+            layOutStruct(stored.declaration);
+        }
+        auto *result = typeOf(type);
+        if (result == nullptr || result->isVoidTy()) {
+            fail(program_.structs[owner].sourceSpan,
+                 "LLVM backend does not support a field of " + program_.structs[owner].name);
+            return llvm::Type::getInt8Ty(context_);
+        }
+        return result;
+    }
+
+    llvm::Type *alignmentCarrier(std::uint64_t alignment) {
+        auto *byte = llvm::Type::getInt8Ty(context_);
+        auto *result = alignment == 1 ? byte
+                                      : static_cast<llvm::Type *>(llvm::FixedVectorType::get(
+                                            byte, static_cast<unsigned>(alignment)));
+        if (module_.getDataLayout().getABITypeAlign(result).value() != alignment) {
+            return nullptr;
+        }
+        return result;
+    }
+
+    bool explicitLayoutNeeded(FirStructId id) {
+        if (explicitLayoutNeeded_[id].has_value()) {
+            return *explicitLayoutNeeded_[id];
+        }
+        explicitLayoutNeeded_[id] = false;
+        const auto &declaration = program_.structs[id];
+        auto needed = declaration.cLayout &&
+                      (declaration.packed || declaration.alignment != 0 ||
+                       std::any_of(declaration.fields.begin(), declaration.fields.end(),
+                                   [](const auto &field) { return field.alignment != 0; }));
+        const auto nestedNeedsLayout = [&](Type type) {
+            while (type.kind == TypeKind::Array && type.arguments.size() == 1) {
+                type = type.arguments.front();
+            }
+            return type.kind == TypeKind::Struct && type.declaration < program_.structs.size() &&
+                   explicitLayoutNeeded(type.declaration);
+        };
+        if (declaration.cLayout && !needed) {
+            for (const auto &field : declaration.fields) {
+                needed = needed || nestedNeedsLayout(field.type);
+            }
+            if (declaration.flexible.has_value()) {
+                needed = needed || nestedNeedsLayout(declaration.flexible->element);
+            }
+        }
+        explicitLayoutNeeded_[id] = needed;
+        return needed;
+    }
+
+    std::vector<unsigned> structFieldPath(FirStructId type, FirFieldId field) const {
+        if (type < explicitLayouts_.size() && explicitLayouts_[type].has_value()) {
+            return {explicitBodyIndex, explicitLayouts_[type]->fieldElements[field]};
+        }
+        return {structFieldIndex(type, field)};
+    }
+
+    llvm::Value *structFieldPointer(llvm::IRBuilderBase &builder, FirStructId type,
+                                    llvm::Value *address, FirFieldId field,
+                                    const llvm::Twine &name) {
+        std::vector<llvm::Value *> indices{builder.getInt32(0)};
+        for (const auto index : structFieldPath(type, field)) {
+            indices.push_back(builder.getInt32(index));
+        }
+        return builder.CreateInBoundsGEP(structTypes_[type], address, indices, name);
+    }
+
+    std::uint64_t structFieldOffset(FirStructId type, FirFieldId field) const {
+        const auto &declaration = program_.structs[type];
+        if (explicitLayouts_[type].has_value()) {
+            return field == declaration.fields.size() ? explicitLayouts_[type]->flexibleOffset
+                                                      : explicitLayouts_[type]->fieldOffsets[field];
+        }
+        return module_.getDataLayout()
+            .getStructLayout(structTypes_[type])
+            ->getElementOffset(structFieldIndex(type, field));
+    }
+
+    void lowerUnderalignedAccesses() {
+        for (auto &function : module_) {
+            for (auto &block : function) {
+                for (auto &instruction : block) {
+                    if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
+                        if (const auto known = packedAlignment(load->getPointerOperand());
+                            known.has_value() && *known < load->getAlign()) {
+                            load->setAlignment(*known);
+                        }
+                    } else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction)) {
+                        if (const auto known = packedAlignment(store->getPointerOperand());
+                            known.has_value() && *known < store->getAlign()) {
+                            store->setAlignment(*known);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    struct ProvenAlignment {
+        llvm::Align alignment;
+        bool packed{};
+    };
+
+    std::optional<llvm::Align> packedAlignment(const llvm::Value *pointer) const {
+        const auto proven = provenAlignment(pointer);
+        if (!proven.has_value() || !proven->packed) {
+            return std::nullopt;
+        }
+        return proven->alignment;
+    }
+
+    std::optional<ProvenAlignment> provenAlignment(const llvm::Value *pointer) const {
+        const auto *element = llvm::dyn_cast<llvm::GEPOperator>(pointer);
+        if (element == nullptr) {
+            if (const auto *allocation = llvm::dyn_cast<llvm::AllocaInst>(pointer)) {
+                return ProvenAlignment{allocation->getAlign()};
+            }
+            return std::nullopt;
+        }
+        const auto &layout = module_.getDataLayout();
+        auto result = provenAlignment(element->getPointerOperand())
+                          .value_or(ProvenAlignment{
+                              layout.getABITypeAlign(element->getSourceElementType())});
+        std::uint64_t offset{};
+        for (auto index = llvm::gep_type_begin(element); index != llvm::gep_type_end(element);
+             ++index) {
+            const auto *constant = llvm::dyn_cast<llvm::ConstantInt>(index.getOperand());
+            if (auto *structure = index.getStructTypeOrNull()) {
+                result.packed = result.packed || structure->isPacked();
+                offset += layout.getStructLayout(structure)->getElementOffset(
+                    static_cast<unsigned>(constant->getZExtValue()));
+                continue;
+            }
+            const auto stride = layout.getTypeAllocSize(index.getIndexedType()).getFixedValue();
+            if (constant != nullptr) {
+                offset += stride * constant->getZExtValue();
+            } else {
+                result.alignment = llvm::commonAlignment(result.alignment, stride);
+            }
+        }
+        result.alignment = llvm::commonAlignment(result.alignment, offset);
+        return result;
     }
     llvm::Type *typeOf(const Type &type) {
         switch (type.kind) {
@@ -1063,9 +1291,8 @@ class LlvmEmitter {
                         fail({}, "LLVM contract adapter has an invalid delegation path");
                         return;
                     }
-                    receiver = builder.CreateStructGEP(
-                        structTypes_[current.declaration], receiver,
-                        structFieldIndex(current.declaration, field), "delegate.field");
+                    receiver = structFieldPointer(builder, current.declaration, receiver, field,
+                                                  "delegate.field");
                     current = program_.structs[current.declaration].fields[field].type;
                 }
             }
@@ -4337,7 +4564,7 @@ class LlvmEmitter {
                 return emitted;
             }
             value = builder_.CreateInsertValue(
-                value, emitted.value, structFieldIndex(literal.type.declaration, field.field));
+                value, emitted.value, structFieldPath(literal.type.declaration, field.field));
         }
         return {value, false};
     }
@@ -4397,7 +4624,7 @@ class LlvmEmitter {
         }
         if (!typeRequiresDrop(baseType)) {
             return {builder_.CreateExtractValue(
-                        base.value, structFieldIndex(baseType.declaration, field.field)),
+                        base.value, structFieldPath(baseType.declaration, field.field)),
                     false, std::move(base.cleanups)};
         }
 
@@ -5116,19 +5343,23 @@ class LlvmEmitter {
             std::uint64_t offset{};
             auto current = call.typeArguments.front();
             for (const auto field : call.fieldPath) {
-                auto *structType =
-                    current.kind == TypeKind::Struct && current.declaration < structTypes_.size()
-                        ? structTypes_[current.declaration]
-                        : nullptr;
-                if (structType == nullptr ||
-                    field >= program_.structs[current.declaration].fields.size()) {
+                if (current.kind != TypeKind::Struct ||
+                    current.declaration >= structTypes_.size()) {
                     fail(span, "LLVM offsetOf path does not name a struct field");
                     return {};
                 }
-                offset += module_.getDataLayout()
-                              .getStructLayout(structType)
-                              ->getElementOffset(structFieldIndex(current.declaration, field));
-                current = program_.structs[current.declaration].fields[field].type;
+                const auto &declaration = program_.structs[current.declaration];
+                const auto flexible =
+                    declaration.flexible.has_value() && field == declaration.fields.size();
+                if (field >= declaration.fields.size() && !flexible) {
+                    fail(span, "LLVM offsetOf path does not name a struct field");
+                    return {};
+                }
+                offset += structFieldOffset(current.declaration, field);
+                if (flexible) {
+                    break;
+                }
+                current = declaration.fields[field].type;
             }
             result = llvm::ConstantInt::get(sizeType(), offset);
             break;
@@ -5681,8 +5912,7 @@ class LlvmEmitter {
             fail(span, "LLVM backend received an invalid struct field address");
             return nullptr;
         }
-        return builder_.CreateStructGEP(structTypes_[type.declaration], address,
-                                        structFieldIndex(type.declaration, field), "field.address");
+        return structFieldPointer(builder_, type.declaration, address, field, "field.address");
     }
 
     llvm::Value *enumTag(llvm::Value *address, const Type &type, SourceSpan span) {
@@ -5852,6 +6082,9 @@ class LlvmEmitter {
         if (base == nullptr || type == nullptr) {
             fail(function_->expressions[field.base].span, "LLVM backend cannot address this field");
             return nullptr;
+        }
+        if (baseType.kind == TypeKind::Struct && baseType.declaration < structTypes_.size()) {
+            return structFieldPointer(builder_, baseType.declaration, base, field.field, "");
         }
         return builder_.CreateStructGEP(type, base, structFieldIndex(baseType, field.field));
     }
@@ -6534,6 +6767,17 @@ class LlvmEmitter {
     llvm::DISubprogram *currentSubprogram_{};
     std::unordered_map<std::string, llvm::DIFile *> debugFiles_;
     std::vector<llvm::StructType *> structTypes_;
+    enum class LayoutState { Pending, Active, Done };
+    struct ExplicitLayout {
+        std::vector<unsigned> fieldElements;
+        std::vector<std::uint64_t> fieldOffsets;
+        std::uint64_t flexibleOffset{};
+    };
+    static constexpr unsigned explicitBodyIndex = 1;
+    std::vector<std::optional<ExplicitLayout>> explicitLayouts_;
+    std::vector<std::optional<bool>> explicitLayoutNeeded_;
+    std::vector<LayoutState> layoutStates_;
+    bool hasExplicitLayout_{};
     std::vector<llvm::StructType *> enumTypes_;
     std::vector<llvm::StructType *> contractTypes_;
     std::vector<llvm::StructType *> contractVtableTypes_;

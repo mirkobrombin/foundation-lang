@@ -480,6 +480,9 @@ fn semanticAnalyzeCallArgument(
     var borrowed = unarySemanticType(.View, copySemanticType(&actual))
     borrowed.declaration = expected.type.declaration
     var implicitBorrow Option<semanticType> = .Some(copySemanticType(&borrowed))
+    if isSemanticPlaceExpression(&analyzer, &source, expression) {
+        rejectSemanticMisalignedBorrow(&analyzer, &source, expression, span)
+    }
     match semanticPlaceRootLocal(&analyzer, &source, expression) {
         None: {}
         Some(local): {

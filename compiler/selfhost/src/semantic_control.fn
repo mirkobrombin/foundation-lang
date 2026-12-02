@@ -250,6 +250,9 @@ fn analyzeSemanticFor(
                 "FDN2202", "editable iteration requires a mutable place", span)
         }
     }
+    if isSemanticPlaceExpression(&analyzer, &source, loop.sequence) {
+        rejectSemanticMisalignedBorrow(&analyzer, &source, loop.sequence, span)
+    }
     if !iterator && loop.editable && sequence.kind.Matches("View") {
         analyzer.diagnostics.reportError(
             "FDN2071", "shared view cannot become an edit", span)

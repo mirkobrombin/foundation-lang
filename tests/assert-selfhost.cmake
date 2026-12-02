@@ -287,11 +287,36 @@ require_rejected_parity("offset-of-plain" 1 "FDN2505]: offsetOf requires a @layo
     check "${ROOT}/tests/cases/reject/offset-of-plain.fn")
 require_rejected_parity("c-array-plain-record" 1 "FDN2114]: parameter type is not C ABI safe"
     check "${ROOT}/tests/cases/reject/c-array-plain-record.fn")
+require_rejected_parity("c-layout-packed-borrow" 1 "FDN2508]: field Length of a packed struct may be misaligned"
+    check "${ROOT}/tests/cases/reject/c-layout-packed-borrow.fn")
+require_rejected_parity("c-layout-align-power" 1 "FDN2502]: @align value 3 is not a power of two"
+    check "${ROOT}/tests/cases/reject/c-layout-align-power.fn")
+require_rejected_parity("c-layout-align-natural" 1 "FDN2502]: @align\\(2\\) is below the natural alignment 4 of field Length"
+    check "${ROOT}/tests/cases/reject/c-layout-align-natural.fn")
+require_rejected_parity("c-layout-align-target" 1 "FDN2502]: @align can only target a struct or a field"
+    check "${ROOT}/tests/cases/reject/c-layout-align-target.fn")
+require_rejected_parity("c-layout-flexible-last" 1 "FDN2501]: flexible member Data must be the last field"
+    check "${ROOT}/tests/cases/reject/c-layout-flexible-last.fn")
+require_rejected_parity("c-layout-flexible-type" 1 "FDN2501]: flexible member Data must have type \\[0\\]T"
+    check "${ROOT}/tests/cases/reject/c-layout-flexible-type.fn")
+require_rejected_parity("c-layout-flexible-access" 1 "FDN2501]: flexible member Data is reached only through raw pointers"
+    check "${ROOT}/tests/cases/reject/c-layout-flexible-access.fn")
+require_rejected_parity("c-layout-flexible-nested" 1 "FDN2501]: struct Message has a flexible member and cannot be nested"
+    check "${ROOT}/tests/cases/reject/c-layout-flexible-nested.fn")
+require_rejected_parity("c-layout-packed-layout" 1 "FDN2500]: @packed requires @layout\\(c\\)"
+    check "${ROOT}/tests/cases/reject/c-layout-packed-layout.fn")
+require_rejected_parity("c-layout-flexible-alone" 1 "FDN2501]: flexible member Data needs another field before it"
+    check "${ROOT}/tests/cases/reject/c-layout-flexible-alone.fn")
 foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} C layout run" assert-run-native-single.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/c-layout.fn"
         "-DNATIVE=${ROOT}/tests/fixtures/c_layout.c"
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-layout.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} packed C layout run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-layout-packed.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_layout_packed.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-layout-packed.out"
         "-DBACKEND=${backend}")
 endforeach()
 
@@ -342,6 +367,8 @@ set(openapi "${ROOT}/tests/projects/openapi-document")
 require_emit_parity("emit-c-header" "c-abi.h" emit-c-header "${c_abi}")
 require_emit_parity("C layout emit-c-header" "c-layout-header.h" emit-c-header
     "${ROOT}/tests/cases/accept/c-layout-header.fn")
+require_emit_parity("packed C layout emit-c-header" "c-layout-packed-header.h" emit-c-header
+    "${ROOT}/tests/cases/accept/c-layout-packed-header.fn")
 require_rejected_parity("emit-c-header target" 2 "emit-c-header <source-or-project>"
     emit-c-header "${c_abi}" -o "${PARITY_DIRECTORY}/invalid.h" --target plan9)
 require_rejected_parity("emit-c-header output" 2 "emit-c-header <source-or-project>"

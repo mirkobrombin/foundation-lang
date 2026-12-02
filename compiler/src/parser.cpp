@@ -380,7 +380,8 @@ Parser::ParsedAttributes Parser::attributes(bool allowTarget) {
     while (match(TokenKind::At)) {
         const auto [name, span] =
             qualifiedName("FDN1140", "expected attribute name after @");
-        if ((name == "blocking" || name == "callback") &&
+        if ((name == "blocking" || name == "callback" || name == "packed" ||
+             name == "flexible") &&
             !check(TokenKind::LeftParen)) {
             result.applications.push_back({name, {}, span, false});
             continue;

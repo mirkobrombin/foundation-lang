@@ -104,14 +104,11 @@ fn collectCPackageLayouts(&program firProgram, &type semanticType, &layouts aren
         if formatOffsetKnown(&layouts, type.declaration) return
         discard layouts.add(type.declaration)
         var declaration = piiStructCopy(&program, type.declaration)
+        var members = cLayoutMemberTypes(&declaration)
         var index u64 = 0
-        while index < declaration.fields.len() {
-            var field = match declaration.fields.take(index) {
-                None: panic("struct field slot is empty")
-                Some(found): found
-            }
-            collectCPackageLayouts(&program, &field.type, &layouts)
-            declaration.fields.restore(index, $field)
+        while index < members.len() {
+            var member = semanticTypeArenaAt(&members, index)
+            collectCPackageLayouts(&program, &member, &layouts)
             index += 1
         }
         return
@@ -324,15 +321,12 @@ fn collectCPackageFieldFunctionTypes(
     var index u64 = 0
     while index < layouts.len() {
         var declaration = piiStructCopy(&program, importArenaAt(&layouts, index))
-        var field u64 = 0
-        while field < declaration.fields.len() {
-            var value = match declaration.fields.take(field) {
-                None: panic("struct field slot is empty")
-                Some(found): found
-            }
-            collectCPackageFunctionTypes(&value.type, &functionTypes)
-            declaration.fields.restore(field, $value)
-            field += 1
+        var members = cLayoutMemberTypes(&declaration)
+        var member u64 = 0
+        while member < members.len() {
+            var value = semanticTypeArenaAt(&members, member)
+            collectCPackageFunctionTypes(&value, &functionTypes)
+            member += 1
         }
         index += 1
     }
@@ -354,13 +348,11 @@ fn cEmitPackageStructDefinitions(
     while index < layouts.len() {
         const id = importArenaAt(&layouts, index)
         var declaration = piiStructCopy(&program, id)
+        var members = cLayoutMemberTypes(&declaration)
         var field u64 = 0
-        while field < declaration.fields.len() {
-            var value = match declaration.fields.take(field) {
-                None: panic("struct field slot is empty")
-                Some(found): found
-            }
-            var stored = copySemanticType(&value.type)
+        while field < members.len() {
+            var value = semanticTypeArenaAt(&members, field)
+            var stored = copySemanticType(&value)
             while stored.kind.Matches("Array") && stored.arguments.len() == 1 {
                 stored = semanticTypeArgument(&stored, 0)
             }
@@ -375,7 +367,6 @@ fn cEmitPackageStructDefinitions(
                 discard group.add(id)
                 dependents.restore(held, $group)
             }
-            declaration.fields.restore(field, $value)
             field += 1
         }
         index += 1

@@ -2386,8 +2386,20 @@ fn resolveSemanticCLayouts(
     }
     id = 0
     while id < source.structs.len() {
+        resolveSemanticLayoutAttributes(&analyzer, &source, id)
+        id += 1
+    }
+    id = 0
+    while id < source.structs.len() {
         if semanticStructCLayout(&analyzer, id) {
             validateSemanticCLayout(&analyzer, &source, id)
+        }
+        id += 1
+    }
+    id = 0
+    while id < source.structs.len() {
+        if semanticStructCLayout(&analyzer, id) {
+            validateSemanticLayoutAlignments(&analyzer, &source, id)
         }
         id += 1
     }
@@ -2494,6 +2506,7 @@ fn validateSemanticCLayout(
         )
     }
     var fields = collections.NewList<structField>()
+    const count = listLength(&declaration.fields)
     var index u64 = 0
     while !declaration.fields.IsEmpty() {
         const field = match declaration.fields.PopFront() {
@@ -2503,18 +2516,23 @@ fn validateSemanticCLayout(
         var noArguments = newArena<semanticType>()
         var fieldType = semanticStructFieldType(&analyzer, id, index, &noArguments)
         source.structs.restore(id, $declaration)
-        var active = newArena<String>()
-        const valid = isSemanticCLayoutFieldType(&analyzer, &source, &fieldType, &active)
+        if semanticIsFlexibleField(&analyzer, id, index) {
+            validateSemanticFlexibleMember(&analyzer, &source, id, index, count,
+                field.name, field.span, &fieldType)
+        } else {
+            var active = newArena<String>()
+            if !isSemanticCLayoutFieldType(&analyzer, &source, &fieldType, &active) {
+                analyzer.diagnostics.reportError(
+                    "FDN2500",
+                    "field " + field.name + " has no C representation",
+                    field.span
+                )
+            }
+        }
+        rejectSemanticNestedFlexible(&analyzer, &source, &fieldType, field.span)
         declaration = match source.structs.take(id) {
             None: panic("struct slot is empty")
             Some(declaration): declaration
-        }
-        if !valid {
-            analyzer.diagnostics.reportError(
-                "FDN2500",
-                "field " + field.name + " has no C representation",
-                field.span
-            )
         }
         fields.PushFront($field)
         index += 1
@@ -2611,6 +2629,19 @@ fn isSemanticCRecordTypeActive(
                 &analyzer,
                 &source,
                 &fieldType,
+                &active
+            )
+        }
+        const flexible = match semantic.flexibleField {
+            None: false
+            Some(selected): selected == index
+        }
+        if flexible && fieldType.kind.Matches("Array") && fieldType.arguments.len() == 1 {
+            var element = semanticTypeArgument(&fieldType, 0)
+            fieldValid = field.exported && isSemanticCLayoutFieldType(
+                &analyzer,
+                &source,
+                &element,
                 &active
             )
         }

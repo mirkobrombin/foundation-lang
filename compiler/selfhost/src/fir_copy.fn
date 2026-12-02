@@ -984,6 +984,7 @@ fn copyFirStructFieldArena(
             exported = value.exported
             attributes = copyFirAttributeUseArena(&value.attributes)
             hasDefault = value.hasDefault
+            alignment = value.alignment
         })
         source.restore(index, $value)
         index += 1
@@ -1006,8 +1007,40 @@ fn copyFirStruct($source firStruct) firStructCopy {
         serviceType = original.serviceType
         implementationDelegates = copyFirOptionalU64Arena(
             &original.implementationDelegates)
+        cLayout = original.cLayout
+        packed = original.packed
+        alignment = original.alignment
+        flexible = copyFirFlexibleMember(&original)
     }
     firStructCopy { original = original value = copy }
+}
+
+fn firStructHasFlexible(&declaration firStruct) bool {
+    const flexible = copyFirFlexibleMember(&declaration)
+    match flexible {
+        None: false
+        Some(member): {
+            discard member
+            true
+        }
+    }
+}
+
+fn copyFirFlexibleMember(&declaration firStruct) Option<firFlexibleMember> {
+    const empty Option<firFlexibleMember> = .None
+    const selected = replace declaration.flexible with empty
+    match selected {
+        None: .None
+        Some(found): {
+            var member = found
+            const copy = firFlexibleMember {
+                name = text.Copy(member.name)
+                element = copySemanticType(&member.element)
+            }
+            declaration.flexible = .Some(member)
+            .Some(copy)
+        }
+    }
 }
 
 fn copyFirEnumVariantArena(

@@ -95,17 +95,14 @@ fn cCollectStructTypes(
             None: panic("FIR struct slot is empty")
             Some(found): found
         }
-        var fieldIndex u64 = 0
-        while fieldIndex < declaration.fields.len() {
-            var field = match declaration.fields.take(fieldIndex) {
-                None: panic("FIR struct field slot is empty")
-                Some(found): found
-            }
-            cCollectType(&collected, &field.type)
-            declaration.fields.restore(fieldIndex, $field)
-            fieldIndex += 1
-        }
+        var members = cLayoutMemberTypes(&declaration)
         program.structs.restore(typeIndex, $declaration)
+        var memberIndex u64 = 0
+        while memberIndex < members.len() {
+            var member = semanticTypeArenaAt(&members, memberIndex)
+            cCollectType(&collected, &member)
+            memberIndex += 1
+        }
         typeIndex += 1
     }
 }

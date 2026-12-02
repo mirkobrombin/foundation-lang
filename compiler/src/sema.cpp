@@ -19,6 +19,8 @@ namespace foundation {
 
 namespace {
 
+constexpr std::uint64_t maximumLayoutAlignment = 8192;
+
 struct FunctionSignature {
     Type returnType{invalidType};
     std::vector<Type> parameters;
@@ -588,25 +590,308 @@ class Analyzer {
             model_.structs[index].cLayout = true;
         }
         for (std::size_t index = 0; index < program_.structs.size(); ++index) {
+            resolveLayoutAttributes(index);
+        }
+        for (std::size_t index = 0; index < program_.structs.size(); ++index) {
             if (!model_.structs[index].cLayout) {
                 continue;
             }
             const auto &declaration = program_.structs[index];
+            const auto &semantic = model_.structs[index];
             if (hasCustomDrop(declaration.name)) {
                 diagnostics_.error("FDN2500", "@layout(c) struct " + declaration.name +
                                                   " cannot declare a custom drop",
                                    declaration.span);
             }
             for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
+                if (field >= semantic.fieldTypes.size()) {
+                    continue;
+                }
+                const auto &type = semantic.fieldTypes[field];
                 std::unordered_set<std::string> active;
-                if (field < model_.structs[index].fieldTypes.size() &&
-                    !isCLayoutFieldType(model_.structs[index].fieldTypes[field], active)) {
+                if (semantic.flexibleField == field) {
+                    validateFlexibleMember(index, field);
+                } else if (!isCLayoutFieldType(type, active)) {
                     diagnostics_.error("FDN2500", "field " + declaration.fields[field].name +
                                                       " has no C representation",
                                        declaration.fields[field].span);
                 }
+                const auto nested = arrayElementType(type);
+                if (nested.kind == TypeKind::Struct && nested.declaration < model_.structs.size() &&
+                    model_.structs[nested.declaration].flexibleField.has_value()) {
+                    diagnostics_.error("FDN2501",
+                                       "struct " + program_.structs[nested.declaration].name +
+                                           " has a flexible member and cannot be nested",
+                                       declaration.fields[field].span);
+                }
             }
         }
+        for (std::size_t index = 0; index < program_.structs.size(); ++index) {
+            if (model_.structs[index].cLayout) {
+                validateLayoutAlignments(index);
+            }
+        }
+    }
+
+    std::optional<std::string> misalignedPackedField(AstExpressionId id) const {
+        const auto &expression = program_.expressions[id];
+        if (const auto *index = std::get_if<IndexExpression>(&expression.value)) {
+            return misalignedPackedField(index->base);
+        }
+        const auto *member = std::get_if<MemberExpression>(&expression.value);
+        if (member == nullptr || member->invoked || !member->base.has_value() ||
+            *member->base >= model_.expressionTypes.size() ||
+            id >= model_.expressionFields.size()) {
+            return std::nullopt;
+        }
+        auto base = model_.expressionTypes[*member->base];
+        if ((base.kind == TypeKind::Own || base.kind == TypeKind::View ||
+             base.kind == TypeKind::Edit) &&
+            base.arguments.size() == 1) {
+            base = base.arguments.front();
+        }
+        const auto field = model_.expressionFields[id];
+        if (base.kind == TypeKind::Struct && base.declaration < model_.structs.size() &&
+            field.has_value()) {
+            const auto &semantic = model_.structs[base.declaration];
+            if (semantic.packed && *field < semantic.fieldTypes.size() &&
+                std::max<std::uint64_t>(semantic.fieldAlignments[*field], 1) <
+                    cNaturalAlignment(semantic.fieldTypes[*field])) {
+                return member->member;
+            }
+        }
+        return misalignedPackedField(*member->base);
+    }
+
+    void rejectMisalignedBorrow(AstExpressionId place, SourceSpan span) {
+        if (const auto field = misalignedPackedField(place); field.has_value()) {
+            diagnostics_.error("FDN2508",
+                               "field " + *field +
+                                   " of a packed struct may be misaligned and cannot be "
+                                   "borrowed; copy it first",
+                               span);
+        }
+    }
+
+    void rejectFlexibleAccess(const std::string &name, SourceSpan span) {
+        diagnostics_.error("FDN2501",
+                           "flexible member " + name + " is reached only through raw pointers",
+                           span);
+    }
+
+    static Type arrayElementType(const Type &type) {
+        auto current = type;
+        while (current.kind == TypeKind::Array && current.arguments.size() == 1) {
+            current = current.arguments.front();
+        }
+        return current;
+    }
+
+    void resolveLayoutAttributes(std::size_t index) {
+        const auto &declaration = program_.structs[index];
+        auto &semantic = model_.structs[index];
+        semantic.fieldAlignments.assign(declaration.fields.size(), 0);
+        auto packedSeen = false;
+        auto alignSeen = false;
+        for (const auto &attribute : declaration.attributes) {
+            if (attribute.name == "packed") {
+                if (!attribute.arguments.empty()) {
+                    diagnostics_.error("FDN2500", "@packed takes no arguments", attribute.span);
+                }
+                if (packedSeen) {
+                    diagnostics_.error("FDN2500", "struct has more than one @packed",
+                                       attribute.span);
+                }
+                packedSeen = true;
+                requireCLayout(semantic, "@packed", attribute.span);
+                semantic.packed = semantic.cLayout;
+            } else if (attribute.name == "align") {
+                if (alignSeen) {
+                    diagnostics_.error("FDN2502", "struct has more than one @align",
+                                       attribute.span);
+                }
+                alignSeen = true;
+                const auto value = alignmentArgument(attribute);
+                if (requireCLayout(semantic, "@align", attribute.span) && value != 0) {
+                    semantic.alignment = value;
+                }
+            }
+        }
+        for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
+            auto fieldAlignSeen = false;
+            auto flexibleSeen = false;
+            for (const auto &attribute : declaration.fields[field].attributes) {
+                if (attribute.name == "align") {
+                    if (fieldAlignSeen) {
+                        diagnostics_.error("FDN2502", "field has more than one @align",
+                                           attribute.span);
+                    }
+                    fieldAlignSeen = true;
+                    const auto value = alignmentArgument(attribute);
+                    if (requireCLayout(semantic, "@align", attribute.span) && value != 0) {
+                        semantic.fieldAlignments[field] = value;
+                    }
+                } else if (attribute.name == "flexible") {
+                    if (!attribute.arguments.empty()) {
+                        diagnostics_.error("FDN2501", "@flexible takes no arguments",
+                                           attribute.span);
+                    }
+                    if (flexibleSeen) {
+                        diagnostics_.error("FDN2501", "field has more than one @flexible",
+                                           attribute.span);
+                    }
+                    flexibleSeen = true;
+                    if (requireCLayout(semantic, "@flexible", attribute.span)) {
+                        semantic.flexibleField = field;
+                    }
+                }
+            }
+        }
+    }
+
+    bool requireCLayout(const SemanticStruct &semantic, std::string_view attribute,
+                        SourceSpan span) {
+        if (!semantic.cLayout) {
+            diagnostics_.error("FDN2500", std::string(attribute) + " requires @layout(c)", span);
+        }
+        return semantic.cLayout;
+    }
+
+    std::uint64_t alignmentArgument(const AttributeApplication &attribute) {
+        const auto *integer =
+            attribute.arguments.size() == 1 && !attribute.arguments.front().name
+                ? std::get_if<IntegerExpression>(
+                      &program_.expressions[attribute.arguments.front().value].value)
+                : nullptr;
+        if (integer == nullptr || integer->negative) {
+            diagnostics_.error("FDN2502", "@align expects one integer literal", attribute.span);
+            return 0;
+        }
+        const auto value = integer->magnitude;
+        if (value == 0 || (value & (value - 1)) != 0) {
+            diagnostics_.error("FDN2502",
+                               "@align value " + std::to_string(value) +
+                                   " is not a power of two",
+                               attribute.span);
+            return 0;
+        }
+        if (value > maximumLayoutAlignment) {
+            diagnostics_.error("FDN2502",
+                               "@align value " + std::to_string(value) + " exceeds " +
+                                   std::to_string(maximumLayoutAlignment),
+                               attribute.span);
+            return 0;
+        }
+        return value;
+    }
+
+    void validateFlexibleMember(std::size_t index, std::size_t field) {
+        const auto &declaration = program_.structs[index];
+        const auto &semantic = model_.structs[index];
+        const auto &type = semantic.fieldTypes[field];
+        const auto &name = declaration.fields[field].name;
+        if (field + 1 != declaration.fields.size()) {
+            diagnostics_.error("FDN2501", "flexible member " + name + " must be the last field",
+                               declaration.fields[field].span);
+            return;
+        }
+        if (field == 0) {
+            diagnostics_.error("FDN2501",
+                               "flexible member " + name + " needs another field before it",
+                               declaration.fields[field].span);
+            return;
+        }
+        if (type.kind != TypeKind::Array || type.declaration != 0 || type.arguments.size() != 1) {
+            diagnostics_.error("FDN2501", "flexible member " + name + " must have type [0]T",
+                               declaration.fields[field].span);
+            return;
+        }
+        if (semantic.fieldAlignments[field] != 0) {
+            diagnostics_.error("FDN2502", "@align cannot target flexible member " + name,
+                               declaration.fields[field].span);
+        }
+        std::unordered_set<std::string> active;
+        if (!isCLayoutFieldType(type.arguments.front(), active)) {
+            diagnostics_.error("FDN2500", "field " + name + " has no C representation",
+                               declaration.fields[field].span);
+        }
+    }
+
+    void validateLayoutAlignments(std::size_t index) {
+        const auto &declaration = program_.structs[index];
+        const auto &semantic = model_.structs[index];
+        for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
+            const auto requested = semantic.fieldAlignments[field];
+            if (requested == 0 || field >= semantic.fieldTypes.size()) {
+                continue;
+            }
+            const auto natural = cNaturalAlignment(semantic.fieldTypes[field]);
+            if (requested < natural) {
+                diagnostics_.error("FDN2502",
+                                   "@align(" + std::to_string(requested) +
+                                       ") is below the natural alignment " +
+                                       std::to_string(natural) + " of field " +
+                                       declaration.fields[field].name,
+                                   declaration.fields[field].span);
+            }
+        }
+        if (semantic.alignment == 0) {
+            return;
+        }
+        const auto natural = cStructAlignment(index, false);
+        if (semantic.alignment < natural) {
+            diagnostics_.error("FDN2502",
+                               "@align(" + std::to_string(semantic.alignment) +
+                                   ") is below the natural alignment " +
+                                   std::to_string(natural) + " of struct " + declaration.name,
+                               declaration.span);
+        }
+    }
+
+    std::uint64_t cNaturalAlignment(const Type &type) const {
+        switch (type.kind) {
+        case TypeKind::Bool:
+        case TypeKind::I8:
+        case TypeKind::U8:
+            return 1;
+        case TypeKind::I16:
+        case TypeKind::U16:
+            return 2;
+        case TypeKind::I32:
+        case TypeKind::U32:
+        case TypeKind::F32:
+            return 4;
+        case TypeKind::I64:
+        case TypeKind::U64:
+        case TypeKind::Isize:
+        case TypeKind::Usize:
+        case TypeKind::F64:
+        case TypeKind::Raw:
+        case TypeKind::RawConst:
+        case TypeKind::Function:
+            return 8;
+        case TypeKind::Array:
+            return type.arguments.size() == 1 ? cNaturalAlignment(type.arguments.front()) : 1;
+        case TypeKind::Struct:
+            return type.declaration < model_.structs.size()
+                       ? cStructAlignment(type.declaration, true)
+                       : 1;
+        default:
+            return 1;
+        }
+    }
+
+    std::uint64_t cStructAlignment(std::size_t index, bool includeStructAlignment) const {
+        const auto &semantic = model_.structs[index];
+        std::uint64_t result = 1;
+        for (std::size_t field = 0; field < semantic.fieldTypes.size(); ++field) {
+            auto alignment = semantic.packed ? 1 : cNaturalAlignment(semantic.fieldTypes[field]);
+            if (field < semantic.fieldAlignments.size()) {
+                alignment = std::max(alignment, semantic.fieldAlignments[field]);
+            }
+            result = std::max(result, alignment);
+        }
+        return includeStructAlignment ? std::max(result, semantic.alignment) : result;
     }
 
     bool hasCustomDrop(std::string_view name) const {
@@ -661,6 +946,9 @@ class Analyzer {
                      isCFunction(field) ||
                      (semantic.cLayout && field.kind == TypeKind::Array &&
                       isCLayoutFieldType(field, active)) ||
+                     (semantic.flexibleField == index && field.kind == TypeKind::Array &&
+                      field.arguments.size() == 1 &&
+                      isCLayoutFieldType(field.arguments.front(), active)) ||
                      (field.kind == TypeKind::Struct && isCRecordType(field, active)));
         }
         active.erase(key);
@@ -1604,9 +1892,24 @@ class Analyzer {
         currentPackageOverride_ = packageName;
         setTypeParameters({}, {});
         for (const auto &application : applications) {
-            if (application.name == "layout") {
+            if (application.name == "layout" || application.name == "packed") {
                 if (target != FirAttributeTarget::Struct) {
-                    diagnostics_.error("FDN2500", "@layout can only target a struct",
+                    diagnostics_.error("FDN2500",
+                                       "@" + application.name + " can only target a struct",
+                                       application.span);
+                }
+                continue;
+            }
+            if (application.name == "align") {
+                if (target != FirAttributeTarget::Struct && target != FirAttributeTarget::Field) {
+                    diagnostics_.error("FDN2502", "@align can only target a struct or a field",
+                                       application.span);
+                }
+                continue;
+            }
+            if (application.name == "flexible") {
+                if (target != FirAttributeTarget::Field) {
+                    diagnostics_.error("FDN2501", "@flexible can only target a field",
                                        application.span);
                 }
                 continue;
@@ -2815,6 +3118,13 @@ class Analyzer {
                                                         " is not exported",
                                        pattern.span);
                 }
+                if (model_.structs[declarationId].flexibleField == *field) {
+                    rejectFlexibleAccess(pattern.field, pattern.span);
+                    bindings.push_back(addLocal(pattern.binding, invalidType, false,
+                                                pattern.span));
+                    fields.push_back(0);
+                    continue;
+                }
                 if (bound[*field]) {
                     diagnostics_.error("FDN2132", "duplicate field pattern " + pattern.field,
                                        pattern.span);
@@ -2831,7 +3141,8 @@ class Analyzer {
             }
             if (declarationId < program_.structs.size()) {
                 for (std::size_t field = 0; field < bound.size(); ++field) {
-                    if (!bound[field]) {
+                    if (!bound[field] &&
+                        model_.structs[declarationId].flexibleField != field) {
                         diagnostics_.error(
                             "FDN2133",
                             "struct pattern is missing field " +
@@ -3208,6 +3519,9 @@ class Analyzer {
                         !editablePlace(loop->sequence))) {
                 diagnostics_.error("FDN2202", "editable iteration requires a mutable place",
                                    statement.span);
+            }
+            if (isPlaceExpression(loop->sequence)) {
+                rejectMisalignedBorrow(loop->sequence, statement.span);
             }
             if (!iterator && loop->editable && sequence.kind == TypeKind::View) {
                 diagnostics_.error("FDN2071", "shared view cannot become an edit",
@@ -3860,6 +4174,7 @@ class Analyzer {
             !editablePlace(ownership.operand)) {
             diagnostics_.error("FDN2072", "edit requires a mutable place", span);
         }
+        rejectMisalignedBorrow(ownership.operand, span);
 
         const auto requested = ownership.operation == OwnershipOperator::View ? LoanState::View
                                                                                : LoanState::Edit;
@@ -4667,6 +4982,9 @@ class Analyzer {
         }
         const Type borrowed{TypeKind::View, expected->declaration, {target}};
         implicitBorrow = borrowed;
+        if (isPlaceExpression(argument)) {
+            rejectMisalignedBorrow(argument, span);
+        }
 
         if (const auto local = placeRootLocal(argument); local.has_value()) {
             if (loanStates_[*local] == LoanState::Edit) {
@@ -5518,6 +5836,11 @@ class Analyzer {
                 diagnostics_.error("FDN3008", "field " + initializer.name + " is not exported",
                                    initializer.span);
             }
+            if (semantic.flexibleField == *field) {
+                static_cast<void>(analyzeExpression(initializer.value));
+                rejectFlexibleAccess(initializer.name, initializer.span);
+                continue;
+            }
             if (initialized[*field]) {
                 static_cast<void>(analyzeExpression(initializer.value));
                 diagnostics_.error("FDN2026", "duplicate field initializer " + initializer.name,
@@ -5548,7 +5871,8 @@ class Analyzer {
                       "field initializer");
         }
         for (std::size_t field = 0; field < initialized.size(); ++field) {
-            if (!initialized[field] && !declaration.fields[field].defaultFunction.has_value()) {
+            if (!initialized[field] && !declaration.fields[field].defaultFunction.has_value() &&
+                semantic.flexibleField != field) {
                 diagnostics_.error("FDN2027", "missing field " + declaration.fields[field].name,
                                    span);
             }
@@ -5876,6 +6200,10 @@ class Analyzer {
             !declaration.fields[*resolved].exported) {
             diagnostics_.error("FDN3008", "field " + member.member + " is not exported", span);
         }
+        if (model_.structs[base.declaration].flexibleField == *resolved) {
+            rejectFlexibleAccess(member.member, span);
+            return invalidType;
+        }
         model_.expressionFields[id] = *resolved;
         const auto result =
             substitute(model_.structs[base.declaration].fieldTypes[*resolved], base.arguments);
@@ -5958,6 +6286,9 @@ class Analyzer {
         if (method.receiver == ReceiverKind::Edit &&
             (sourceType.kind == TypeKind::View || !editablePlace(*member.base))) {
             diagnostics_.error("FDN2101", "edit method requires an editable receiver", span);
+        }
+        if (method.receiver != ReceiverKind::Own) {
+            rejectMisalignedBorrow(*member.base, span);
         }
         if (method.receiver == ReceiverKind::Own) {
             diagnostics_.error("FDN2103", "own default method requires an owned contract value",
@@ -6097,6 +6428,9 @@ class Analyzer {
             (sourceType.kind == TypeKind::View || !editablePlace(*member.base))) {
             diagnostics_.error("FDN2101", "edit method requires an editable receiver", span);
         }
+        if (access != ReceiverKind::Own) {
+            rejectMisalignedBorrow(*member.base, span);
+        }
         if (access == ReceiverKind::Own) {
             if (sourceType.kind != TypeKind::Own ||
                 !std::holds_alternative<NameExpression>(
@@ -6225,6 +6559,9 @@ class Analyzer {
              (sourceType.kind != TypeKind::Edit && sourceType.kind != TypeKind::Own) ||
              (sourceType.kind == TypeKind::Own && !editablePlace(*member.base)))) {
             diagnostics_.error("FDN2101", "edit method requires an editable receiver", span);
+        }
+        if (method.receiver != ReceiverKind::Own) {
+            rejectMisalignedBorrow(*member.base, span);
         }
         if (method.receiver == ReceiverKind::Own) {
             const auto transferredParameter =

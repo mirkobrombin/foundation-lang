@@ -506,10 +506,25 @@ fn resolveSemanticAttributeApplication(
     target firAttributeTarget,
     &seen arena<u64>
 ) Option<firAttributeUse> {
-    if application.name == "layout" {
+    if application.name == "layout" || application.name == "packed" {
         if !target.Matches("StructValue") {
             analyzer.diagnostics.reportError(
-                "FDN2500", "@layout can only target a struct", application.span)
+                "FDN2500", "@" + application.name + " can only target a struct",
+                application.span)
+        }
+        return .None
+    }
+    if application.name == "align" {
+        if !target.Matches("StructValue") && !target.Matches("Field") {
+            analyzer.diagnostics.reportError(
+                "FDN2502", "@align can only target a struct or a field", application.span)
+        }
+        return .None
+    }
+    if application.name == "flexible" {
+        if !target.Matches("Field") {
+            analyzer.diagnostics.reportError(
+                "FDN2501", "@flexible can only target a field", application.span)
         }
         return .None
     }

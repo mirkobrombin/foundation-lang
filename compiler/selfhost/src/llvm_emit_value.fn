@@ -25,8 +25,9 @@ fn llvmLoad(
     address String
 ) String {
     const result = llvmNextTemporary(&state)
+    const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, result + " = load " +
-        llvmTypeName(&type) + ", ptr " + address)
+        llvmTypeName(&type) + ", ptr " + address + alignment)
     result
 }
 
@@ -37,8 +38,9 @@ fn llvmStore(
     value String,
     address String
 ) void {
+    const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, "store " + llvmTypeName(&type) +
-        " " + value + ", ptr " + address)
+        " " + value + ", ptr " + address + alignment)
 }
 
 fn llvmEnsureValue(
@@ -107,12 +109,21 @@ fn llvmStructFieldAddress(
     if !type.kind.Matches("StructValue") {
         panic("LLVM struct field base has invalid type")
     }
-    const index = field + if llvmStructHasDrop(
-        &program, type.declaration) { 1 } else { 0 }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&type) + ", ptr " + base + ", i32 0, i32 " +
-        format.U64(index))
+        llvmTypeName(&type) + ", ptr " + base + ", i32 0, " +
+        llvmStructFieldPath(&program, type.declaration, field))
+    const known = llvmKnownAlignmentOf(&state, base)
+    if llvmStructIsCLayout(&program, type.declaration) || monomorphU64Present(known) {
+        const baseAlignment = match known {
+            None: llvmMemberAlignment(&program, &type)
+            Some(alignment): alignment
+        }
+        var fieldType = llvmStructFieldType(&program, &type, field)
+        const offset = llvmStructFieldOffset(&program, type.declaration, field)
+        llvmRecordAlignment(&program, &state, result, &fieldType,
+            llvmCommonAlignment(baseAlignment, offset))
+    }
     result
 }
 
@@ -158,6 +169,7 @@ fn llvmAggregateFieldAddress(
 
 fn llvmArrayElementAddress(
     &builder text.Builder,
+    &program firProgram,
     &state llvmFunctionEmission,
     base String,
     &type semanticType,
@@ -166,6 +178,17 @@ fn llvmArrayElementAddress(
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
         llvmTypeName(&type) + ", ptr " + base + ", i64 0, i64 " + index)
+    match llvmKnownAlignmentOf(&state, base) {
+        None: {}
+        Some(alignment): {
+            if type.arguments.len() == 1 {
+                var element = semanticTypeArgument(&type, 0)
+                const stride = llvmMemberSize(&program, &element)
+                llvmRecordAlignment(&program, &state, result, &element,
+                    llvmCommonAlignment(alignment, stride))
+            }
+        }
+    }
     result
 }
 
@@ -219,12 +242,16 @@ fn llvmOffsetOf(
 ) String {
     var indices = ", i32 0"
     var current = copySemanticType(&type)
+    var flexibleOffset u64 = 0
     var index u64 = 0
     while index < path.len() {
         const field = cU64At(&path, index)
-        const position = field + if llvmStructHasDrop(
-            &program, current.declaration) { 1 } else { 0 }
-        indices = indices + ", i32 " + format.U64(position)
+        var declaration = cStructAt(&program, current.declaration)
+        if field == declaration.fields.len() {
+            flexibleOffset = llvmStructFieldOffset(&program, current.declaration, field)
+            break
+        }
+        indices = indices + ", " + llvmStructFieldPath(&program, current.declaration, field)
         current = llvmStructFieldType(&program, &current, field)
         index += 1
     }
@@ -234,7 +261,11 @@ fn llvmOffsetOf(
     const offset = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, offset + " = ptrtoint ptr " + address +
         " to i64")
-    offset
+    if flexibleOffset == 0 return offset
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = add i64 " + offset + ", " +
+        format.U64(flexibleOffset))
+    result
 }
 
 fn llvmAllocate(

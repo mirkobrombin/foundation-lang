@@ -241,16 +241,13 @@ fn cStructReady(
     &arrayReady arena<bool>,
     &arrays arena<semanticType>
 ) bool {
+    var members = cLayoutMemberTypes(&declaration)
     var index u64 = 0
-    while index < declaration.fields.len() {
-        var field = match declaration.fields.take(index) {
-            None: panic("FIR struct field slot is empty")
-            Some(found): found
+    while index < members.len() {
+        var member = semanticTypeArenaAt(&members, index)
+        if !cInlineTypeReady(&member, &structReady, &enumReady, &arrayReady, &arrays) {
+            return false
         }
-        const ready = cInlineTypeReady(
-            &field.type, &structReady, &enumReady, &arrayReady, &arrays)
-        declaration.fields.restore(index, $field)
-        if !ready return false
         index += 1
     }
     true
@@ -299,6 +296,75 @@ fn cFieldDeclarator(&type semanticType, name String, nativeArrays bool) String {
     cTypeName(&element) + " " + name + dimensions
 }
 
+fn cLayoutMemberTypes(&declaration firStruct) own arena<semanticType> {
+    var result = newArena<semanticType>()
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        discard result.add(copySemanticType(&field.type))
+        declaration.fields.restore(index, $field)
+        index += 1
+    }
+    var flexible = copyFirFlexibleMember(&declaration)
+    match flexible {
+        None: {}
+        Some(found): {
+            var member = found
+            discard result.add(copySemanticType(&member.element))
+        }
+    }
+    result
+}
+
+fn cFlexibleOffset(&program firProgram, id u64) String {
+    var declaration = cStructAt(&program, id)
+    const type = "struct fdn_struct_" + format.U64(id)
+    const last = cFieldName(declaration.fields.len() - 1)
+    const end = "(offsetof(" + type + ", " + last + ") + sizeof(((" + type + " *)0)->" +
+        last + "))"
+    if declaration.packed return end
+    var flexible = copyFirFlexibleMember(&declaration)
+    const element = match flexible {
+        None: panic("struct has no flexible member")
+        Some(found): {
+            var member = found
+            cTypeName(&member.element)
+        }
+    }
+    const alignment = "_Alignof(" + element + ")"
+    "((" + end + " + " + alignment + " - 1) / " + alignment + " * " + alignment + ")"
+}
+
+fn cFieldAlignment(
+    &declaration firStruct,
+    field u64,
+    alignment u64,
+    &type semanticType,
+    nativeArrays bool
+) String {
+    var result = ""
+    if alignment != 0 {
+        result = "FDN_ALIGNAS(" + format.U64(alignment) + ") "
+    }
+    if field != 0 return result
+    if declaration.alignment != 0 {
+        result = result + "FDN_ALIGNAS(" + format.U64(declaration.alignment) + ") "
+    }
+    if nativeArrays || declaration.packed return result
+    var flexible = copyFirFlexibleMember(&declaration)
+    match flexible {
+        None: result
+        Some(found): {
+            var member = found
+            result + "FDN_ALIGNAS(" + cTypeName(&member.element) + ") FDN_ALIGNAS(" +
+                cTypeName(&type) + ") "
+        }
+    }
+}
+
 fn cEmitStructDefinition(
     &builder text.Builder,
     &program firProgram,
@@ -309,6 +375,9 @@ fn cEmitStructDefinition(
         None: panic("FIR struct slot is empty")
         Some(found): found
     }
+    if declaration.packed {
+        cWrite(&builder, "FDN_PACKED_BEGIN\n")
+    }
     cWrite(&builder, "struct fdn_struct_" + format.U64(id) + " {\n")
     if monomorphU64Present(declaration.dropFunction) {
         cWrite(&builder, "    bool fdn_drop_active;\n")
@@ -316,6 +385,7 @@ fn cEmitStructDefinition(
     if declaration.fields.len() == 0 {
         cWrite(&builder, "    uint8_t fdn_unit;\n")
     }
+    const publicNames = nativeArrays && declaration.cLayout
     var fieldIndex u64 = 0
     while fieldIndex < declaration.fields.len() {
         var field = match declaration.fields.take(fieldIndex) {
@@ -324,21 +394,48 @@ fn cEmitStructDefinition(
         }
         const storage = cFieldName(fieldIndex)
         const publicName = cSafeName(field.name)
-        if field.exported && publicName != storage {
-            cWrite(&builder, "    union {\n")
+        const exportedName = field.exported && publicName != storage
+        const alignment = field.alignment
+        var fieldType = copySemanticType(&field.type)
+        declaration.fields.restore(fieldIndex, $field)
+        const specifiers = cFieldAlignment(
+            &declaration, fieldIndex, alignment, &fieldType, nativeArrays)
+        field = match declaration.fields.take(fieldIndex) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        if publicNames {
+            const name = text.Copy(publicName) if exportedName else text.Copy(storage)
+            cWrite(&builder, "    " + specifiers + cFieldDeclarator(&field.type, name, true) +
+                ";\n")
+        }
+        if !publicNames && exportedName {
+            cWrite(&builder, "    " + specifiers + "union {\n")
             cWrite(&builder, "        " +
                 cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
             cWrite(&builder, "        " +
                 cFieldDeclarator(&field.type, publicName, nativeArrays) + ";\n")
             cWrite(&builder, "    };\n")
-        } else {
-            cWrite(&builder, "    " +
+        }
+        if !publicNames && !exportedName {
+            cWrite(&builder, "    " + specifiers +
                 cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
         }
         declaration.fields.restore(fieldIndex, $field)
         fieldIndex += 1
     }
-    cWrite(&builder, "};\n\n")
+    if nativeArrays {
+        var flexible = copyFirFlexibleMember(&declaration)
+        match flexible {
+            None: {}
+            Some(found): {
+                var member = found
+                cWrite(&builder, "    " + cTypeName(&member.element) + " " +
+                    cSafeName(member.name) + "[];\n")
+            }
+        }
+    }
+    cWrite(&builder, "} FDN_PACKED;\nFDN_PACKED_END\n\n" if declaration.packed else "};\n\n")
     program.structs.restore(id, $declaration)
 }
 

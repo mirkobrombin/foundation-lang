@@ -649,29 +649,35 @@ fn analyzeSemanticStructDestructure(
             None: analyzer.diagnostics.reportError(
                 "FDN2025", "unknown field " + pattern.field, pattern.span)
             Some(value): {
-                field = value
-                if semanticBoolAt(&bound, field) {
-                    analyzer.diagnostics.reportError(
-                        "FDN2132",
-                        "duplicate field pattern " + pattern.field,
-                        pattern.span
-                    )
+                const flexible = semanticIsFlexibleField(&analyzer, declarationID, value)
+                if flexible {
+                    rejectSemanticFlexibleAccess(&analyzer, pattern.field, pattern.span)
                 }
-                setSemanticBool(&bound, field, true)
-                if validSource && type.declaration == declarationID {
-                    fieldType = semanticStructFieldType(
-                        &analyzer, declarationID, field, &type.arguments)
-                }
-                const info = semanticFieldInfoAt(
-                    &source, declarationID, field)
-                if semanticStructPackage(&source, declarationID) !=
-                    currentSemanticPackage(&analyzer, &source) &&
-                    !info.exported {
-                    analyzer.diagnostics.reportError(
-                        "FDN3008",
-                        "field " + pattern.field + " is not exported",
-                        pattern.span
-                    )
+                if !flexible {
+                    field = value
+                    if semanticBoolAt(&bound, field) {
+                        analyzer.diagnostics.reportError(
+                            "FDN2132",
+                            "duplicate field pattern " + pattern.field,
+                            pattern.span
+                        )
+                    }
+                    setSemanticBool(&bound, field, true)
+                    if validSource && type.declaration == declarationID {
+                        fieldType = semanticStructFieldType(
+                            &analyzer, declarationID, field, &type.arguments)
+                    }
+                    const info = semanticFieldInfoAt(
+                        &source, declarationID, field)
+                    if semanticStructPackage(&source, declarationID) !=
+                        currentSemanticPackage(&analyzer, &source) &&
+                        !info.exported {
+                        analyzer.diagnostics.reportError(
+                            "FDN3008",
+                            "field " + pattern.field + " is not exported",
+                            pattern.span
+                        )
+                    }
                 }
             }
         }
@@ -696,7 +702,8 @@ fn analyzeSemanticStructDestructure(
     }
     index = 0
     while index < bound.len() {
-        if !semanticBoolAt(&bound, index) {
+        if !semanticBoolAt(&bound, index) &&
+            !semanticIsFlexibleField(&analyzer, declarationID, index) {
             analyzer.diagnostics.reportError(
                 "FDN2133",
                 "struct pattern is missing field " +

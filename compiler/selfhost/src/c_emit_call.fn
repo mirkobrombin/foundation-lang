@@ -599,6 +599,17 @@ fn cEmitCallExpression(
             panic("offsetOf has invalid arguments")
         }
         var target = semanticTypeArenaAt(&call.typeArguments, 0)
+        if call.fieldPath.len() == 1 && target.kind.Matches("StructValue") &&
+            target.declaration < program.structs.len() {
+            var queried = cStructAt(&program, target.declaration)
+            if firStructHasFlexible(&queried) &&
+                cU64At(&call.fieldPath, 0) == queried.fields.len() {
+                const temporary = cNextTemporary(&state)
+                cWrite(&builder, cIndent(depth) + "size_t " + temporary + " = " +
+                    cFlexibleOffset(&program, target.declaration) + ";\n")
+                return cEmitted($temporary, false)
+            }
+        }
         var member = ""
         var index u64 = 0
         while index < call.fieldPath.len() {

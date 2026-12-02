@@ -243,6 +243,11 @@ fn llvmEmitStructType(
     &program firProgram,
     id u64
 ) void {
+    if llvmStructIsCLayout(&program, id) {
+        llvmWrite(&builder, "%fdn.struct." + format.U64(id) + " = type " +
+            llvmStructTypeBody(&program, id) + "\n")
+        return
+    }
     var declaration = cStructAt(&program, id)
     llvmWrite(&builder, "%fdn.struct." + format.U64(id) + " = type { ")
     var wrote = false

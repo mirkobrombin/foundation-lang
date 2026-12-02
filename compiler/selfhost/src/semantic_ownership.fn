@@ -293,6 +293,7 @@ fn analyzeSemanticOwnership(
         analyzer.diagnostics.reportError(
             "FDN2072", "edit requires a mutable place", span)
     }
+    rejectSemanticMisalignedBorrow(&analyzer, &source, ownership.operand, span)
     if hasLocal {
         const requested loanState = .View if ownership.operation.Matches("View") else .Edit
         const current = semanticLoanAt(&analyzer.state.loanStates, localID)

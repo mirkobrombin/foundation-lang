@@ -127,6 +127,9 @@ fn analyzeSemanticContractMethod(
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
+    if !semantic.receiver.Matches("Own") {
+        rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
+    }
     if semantic.receiver.Matches("Own") && !sourceType.kind.Matches("Own") && !constrained {
         analyzer.diagnostics.reportError(
             "FDN2103", "own method requires an owned contract binding", span)

@@ -1,0 +1,258 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+struct llvmStructLayout {
+    explicit bool
+    size u64
+    alignment u64
+    fieldElements own arena<u64>
+    fieldOffsets own arena<u64>
+    flexibleOffset u64
+    body String
+}
+
+struct llvmKnownAlignment {
+    address String
+    alignment u64
+}
+
+fn llvmAlignUp(value u64, alignment u64) u64 {
+    (value + alignment - 1) / alignment * alignment
+}
+
+fn llvmCommonAlignment(alignment u64, offset u64) u64 {
+    var result = alignment
+    while result > 1 && offset % result != 0 {
+        result = result / 2
+    }
+    result
+}
+
+fn llvmAlignmentCarrier(alignment u64) String {
+    if alignment == 1 return "i8"
+    "<" + format.U64(alignment) + " x i8>"
+}
+
+fn llvmMemberSize(&program firProgram, &type semanticType) u64 {
+    const kind = type.kind
+    if kind.Matches("Bool") || kind.Matches("I8") || kind.Matches("U8") return 1
+    if kind.Matches("I16") || kind.Matches("U16") return 2
+    if kind.Matches("I32") || kind.Matches("U32") || kind.Matches("F32") return 4
+    if kind.Matches("Array") {
+        if type.arguments.len() != 1 return 1
+        var element = semanticTypeArgument(&type, 0)
+        const length u64 = if type.declaration == 0 { 1 } else { type.declaration }
+        return length * llvmMemberSize(&program, &element)
+    }
+    if kind.Matches("StructValue") && type.declaration < program.structs.len() {
+        const layout = llvmComputeStructLayout(&program, type.declaration)
+        return layout.size
+    }
+    8
+}
+
+fn llvmMemberAlignment(&program firProgram, &type semanticType) u64 {
+    const kind = type.kind
+    if kind.Matches("Array") {
+        if type.arguments.len() != 1 return 1
+        var element = semanticTypeArgument(&type, 0)
+        return llvmMemberAlignment(&program, &element)
+    }
+    if kind.Matches("StructValue") && type.declaration < program.structs.len() {
+        const layout = llvmComputeStructLayout(&program, type.declaration)
+        return layout.alignment
+    }
+    llvmMemberSize(&program, &type)
+}
+
+fn llvmStructExplicit(&program firProgram, id u64) bool {
+    var declaration = cStructAt(&program, id)
+    if !declaration.cLayout return false
+    if declaration.packed || declaration.alignment != 0 return true
+    var members = cLayoutMemberTypes(&declaration)
+    var index u64 = 0
+    while index < members.len() {
+        if index < declaration.fields.len() {
+            var field = match declaration.fields.take(index) {
+                None: panic("FIR struct field slot is empty")
+                Some(found): found
+            }
+            const alignment = field.alignment
+            declaration.fields.restore(index, $field)
+            if alignment != 0 return true
+        }
+        var member = semanticTypeArenaAt(&members, index)
+        var stored = semanticArrayElementType(&member)
+        if stored.kind.Matches("StructValue") && stored.declaration < program.structs.len() &&
+            llvmStructExplicit(&program, stored.declaration) {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+fn llvmComputeStructLayout(&program firProgram, id u64) llvmStructLayout {
+    var declaration = cStructAt(&program, id)
+    const explicit = llvmStructExplicit(&program, id)
+    var fieldElements = newArena<u64>()
+    var fieldOffsets = newArena<u64>()
+    var body = ""
+    var elements u64 = 0
+    var offset u64 = 0
+    var alignment u64 = 1
+    if monomorphU64Present(declaration.dropFunction) {
+        body = "i1"
+        elements = 1
+        offset = 1
+    }
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const size = llvmMemberSize(&program, &field.type)
+        var fieldAlignment = llvmMemberAlignment(&program, &field.type)
+        if explicit && declaration.packed {
+            fieldAlignment = 1
+        }
+        if field.alignment > fieldAlignment {
+            fieldAlignment = field.alignment
+        }
+        if fieldAlignment > alignment {
+            alignment = fieldAlignment
+        }
+        const aligned = llvmAlignUp(offset, fieldAlignment)
+        if explicit && aligned > offset {
+            body = body + ("" if elements == 0 else ", ") + "[" +
+                format.U64(aligned - offset) + " x i8]"
+            elements += 1
+        }
+        offset = aligned
+        discard fieldOffsets.add(offset)
+        discard fieldElements.add(elements)
+        body = body + ("" if elements == 0 else ", ") + llvmTypeName(&field.type)
+        elements += 1
+        offset += size
+        declaration.fields.restore(index, $field)
+        index += 1
+    }
+    if elements == 0 {
+        body = "i8"
+        elements = 1
+        offset = 1
+    }
+    var flexibleOffset u64 = 0
+    var flexible = copyFirFlexibleMember(&declaration)
+    match flexible {
+        None: {}
+        Some(found): {
+            var member = found
+            var element = copySemanticType(&member.element)
+            var elementAlignment = llvmMemberAlignment(&program, &element)
+            if explicit && declaration.packed {
+                elementAlignment = 1
+            }
+            if elementAlignment > alignment {
+                alignment = elementAlignment
+            }
+            flexibleOffset = llvmAlignUp(offset, elementAlignment)
+            if !explicit {
+                body = body + ", [0 x " + llvmTypeName(&element) + "]"
+            }
+        }
+    }
+    if declaration.alignment > alignment {
+        alignment = declaration.alignment
+    }
+    const size = llvmAlignUp(offset, alignment)
+    if explicit && size > offset {
+        body = body + ", [" + format.U64(size - offset) + " x i8]"
+    }
+    llvmStructLayout {
+        explicit = explicit
+        size = size
+        alignment = alignment
+        fieldElements = fieldElements
+        fieldOffsets = fieldOffsets
+        flexibleOffset = flexibleOffset
+        body = body
+    }
+}
+
+fn llvmStructTypeBody(&program firProgram, id u64) String {
+    const layout = llvmComputeStructLayout(&program, id)
+    if layout.explicit {
+        return "{ [0 x " + llvmAlignmentCarrier(layout.alignment) + "], <{ " + layout.body +
+            " }> }"
+    }
+    "{ " + layout.body + " }"
+}
+
+fn llvmStructIsCLayout(&program firProgram, id u64) bool {
+    if id >= program.structs.len() return false
+    const declaration = match program.structs.take(id) {
+        None: panic("FIR struct slot is empty")
+        Some(found): found
+    }
+    const result = declaration.cLayout
+    program.structs.restore(id, $declaration)
+    result
+}
+
+fn llvmStructFieldPath(&program firProgram, id u64, field u64) String {
+    if !llvmStructIsCLayout(&program, id) {
+        return "i32 " + format.U64(field + if llvmStructHasDrop(&program, id) { 1 } else { 0 })
+    }
+    var layout = llvmComputeStructLayout(&program, id)
+    if layout.explicit {
+        return "i32 1, i32 " + format.U64(cU64At(&layout.fieldElements, field))
+    }
+    "i32 " + format.U64(cU64At(&layout.fieldElements, field))
+}
+
+fn llvmStructFieldOffset(&program firProgram, id u64, field u64) u64 {
+    var layout = llvmComputeStructLayout(&program, id)
+    if field == layout.fieldOffsets.len() return layout.flexibleOffset
+    cU64At(&layout.fieldOffsets, field)
+}
+
+fn llvmKnownAlignmentOf(&state llvmFunctionEmission, address String) Option<u64> {
+    var index u64 = 0
+    while index < state.alignments.len() {
+        const entry = match state.alignments.take(index) {
+            None: panic("known alignment slot is empty")
+            Some(found): found
+        }
+        const matched = entry.address == address
+        const alignment = entry.alignment
+        state.alignments.restore(index, $entry)
+        if matched return .Some(alignment)
+        index += 1
+    }
+    .None
+}
+
+fn llvmRecordAlignment(
+    &program firProgram,
+    &state llvmFunctionEmission,
+    address String,
+    &type semanticType,
+    alignment u64
+) void {
+    if alignment < llvmMemberAlignment(&program, &type) {
+        discard state.alignments.add(llvmKnownAlignment {
+            address = text.Copy(address) alignment = alignment
+        })
+    }
+}
+
+fn llvmAlignmentSuffix(&state llvmFunctionEmission, address String) String {
+    match llvmKnownAlignmentOf(&state, address) {
+        None: ""
+        Some(alignment): ", align " + format.U64(alignment)
+    }
+}

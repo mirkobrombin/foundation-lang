@@ -18,6 +18,24 @@ _Static_assert(sizeof(double) == 8 && FLT_RADIX == 2 && DBL_MANT_DIG == 53,
                "Foundation f64 requires IEEE 754 binary64");
 #endif
 
+#ifndef FOUNDATION_LAYOUT_MACROS_DEFINED
+#define FOUNDATION_LAYOUT_MACROS_DEFINED
+#ifdef __cplusplus
+#define FDN_ALIGNAS(alignment) alignas(alignment)
+#else
+#define FDN_ALIGNAS(alignment) _Alignas(alignment)
+#endif
+#if defined(_MSC_VER)
+#define FDN_PACKED_BEGIN __pragma(pack(push, 1))
+#define FDN_PACKED_END __pragma(pack(pop))
+#define FDN_PACKED
+#else
+#define FDN_PACKED_BEGIN
+#define FDN_PACKED_END
+#define FDN_PACKED __attribute__((packed))
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

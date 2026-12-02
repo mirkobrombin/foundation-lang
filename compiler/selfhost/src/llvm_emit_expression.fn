@@ -31,7 +31,7 @@ fn llvmEmitArrayExpression(
         array.elements.restore(index, expression)
         if emitted.diverges return emitted
         const value = llvmEnsureValue(&builder, &state, &emitted)
-        const target = llvmArrayElementAddress(&builder, &state, address,
+        const target = llvmArrayElementAddress(&builder, &program, &state, address,
             &valueType, format.U64(index))
         llvmStore(&builder, &state, &elementType, value, target)
         index += 1
@@ -408,7 +408,7 @@ fn llvmEmitIndexExpression(
         length + ")")
     const result = if sequence.kind.Matches("Array") {
         llvmArrayElementAddress(
-            &builder, &state, data, &sequence, checked)
+            &builder, &program, &state, data, &sequence, checked)
     } else {
         var element = semanticTypeArgument(&sequence, 0)
         llvmPointerElementAddress(

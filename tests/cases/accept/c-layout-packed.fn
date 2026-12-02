@@ -1,0 +1,82 @@
+@layout(c)
+@packed
+struct Header {
+    Tag u8
+    Length u32
+    Kind u16
+}
+
+@layout(c)
+@packed
+struct Marked {
+    Tag u8
+    @align(4) Value u32
+    Tail u8
+}
+
+@layout(c)
+@align(16)
+struct Wide {
+    Small u8
+    Inner Header
+}
+
+@layout(c)
+struct Event {
+    Kind u16
+    @flexible Values [0]u32
+}
+
+@layout(c)
+struct Record {
+    Count u32
+    @flexible Bytes [0]u8
+}
+
+@layout(c)
+struct Holder {
+    Lead u8
+    Packed Header
+    Items [2]Header
+}
+
+extern c fn nativeFill(&header Header, &holder Holder) void as foundation_native_fill
+extern c fn nativeLayout(which i32) usize as foundation_native_layout
+
+fn main() i32 {
+    if sizeOf<Header>() != nativeLayout(0) return 1
+    if alignOf<Header>() != nativeLayout(1) return 2
+    if offsetOf<Header>("Length") != nativeLayout(2) return 3
+    if offsetOf<Header>("Kind") != nativeLayout(3) return 4
+    if sizeOf<Marked>() != nativeLayout(4) return 5
+    if alignOf<Marked>() != nativeLayout(5) return 6
+    if offsetOf<Marked>("Value") != nativeLayout(6) return 7
+    if offsetOf<Marked>("Tail") != nativeLayout(7) return 8
+    if sizeOf<Wide>() != nativeLayout(8) return 9
+    if alignOf<Wide>() != nativeLayout(9) return 10
+    if offsetOf<Wide>("Inner") != nativeLayout(10) return 11
+    if sizeOf<Event>() != nativeLayout(11) return 12
+    if alignOf<Event>() != nativeLayout(12) return 13
+    if offsetOf<Event>("Values") != nativeLayout(13) return 14
+    if sizeOf<Holder>() != nativeLayout(14) return 15
+    if offsetOf<Holder>("Items") != nativeLayout(15) return 16
+    if offsetOf<Holder>("Packed.Kind") != nativeLayout(16) return 17
+    if sizeOf<Record>() != nativeLayout(17) return 23
+    if offsetOf<Record>("Bytes") != nativeLayout(18) return 24
+    var header = Header { Tag = 1 Length = 2 Kind = 3 }
+    var holder = Holder {
+        Lead = 0
+        Packed = Header { Tag = 0 Length = 0 Kind = 0 }
+        Items = [Header { Tag = 0 Length = 0 Kind = 0 }, Header { Tag = 0 Length = 0 Kind = 0 }]
+    }
+    nativeFill(&header, &holder)
+    if header.Length != 16909060 return 18
+    if header.Kind != 513 return 19
+    if holder.Packed.Length != 70000 return 20
+    if holder.Items[1].Length != 80000 return 21
+    holder.Items[0].Kind = 9
+    const copy = holder
+    if copy.Items[0].Kind != 9 return 22
+    print("packed ok")
+    0
+}

@@ -482,8 +482,24 @@ fn instantiateMonomorphStruct(
             exported = field.exported
             attributes = copyFirAttributeUseArena(&field.attributes)
             hasDefault = field.hasDefault
+            alignment = field.alignment
         })
         fieldIndex += 1
+    }
+    instance.cLayout = declaration.cLayout
+    instance.packed = declaration.packed
+    instance.alignment = declaration.alignment
+    const flexible = copyFirFlexibleMember(&declaration)
+    match flexible {
+        None: {}
+        Some(found): {
+            var member = found
+            var substituted = substituteSemanticType(&member.element, &value.arguments)
+            instance.flexible = .Some(firFlexibleMember {
+                name = text.Copy(member.name)
+                element = instantiateMonomorphType(&state, &source, &substituted)
+            })
+        }
     }
     match declaration.dropFunction {
         None: {}

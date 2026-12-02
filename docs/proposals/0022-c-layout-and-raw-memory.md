@@ -40,16 +40,23 @@ A `@layout(c)` field may have:
 - another `@layout(c)` struct or `union`;
 - a fixed array `[N]T` of any of these, including nested arrays;
 - `@flexible` on the last field only, with type `[0]T`. It contributes alignment but no size, as a
-  C flexible array member. Its elements are reached only through raw pointers.
+  C flexible array member. Its elements are reached only through raw pointers. The struct needs at
+  least one other field, and a struct with a flexible member cannot be a field or array element of
+  another C layout.
 
 ### Alignment and packing
 
 - `@align(N)` on a struct raises its alignment to `N`; on a field it raises that field's
-  alignment. `N` is a power of two. Lowering alignment below the natural value is rejected.
+  alignment. `N` is a power of two no larger than 8192. Lowering alignment below the natural value
+  is rejected; the natural value is the largest alignment of the type on any supported target, so
+  a declaration valid for one triple is valid for all of them.
 - `@packed` on a struct removes all padding and sets alignment to 1, as `__attribute__((packed))`.
-  Reading or writing a misaligned field of a packed struct is safe: generated code uses unaligned
-  accesses. Taking a raw pointer to such a field yields `*T` with alignment 1, recorded in the type
-  as `*align(1) T`.
+  A field `@align(N)` still applies inside a packed struct. Reading or writing a misaligned field of
+  a packed struct is safe: generated code uses unaligned accesses. A borrow (`&`, an edit or read
+  receiver, an implicit view argument, or iteration over the field) of a field whose alignment in
+  the packed struct is below its natural alignment is rejected, because references assume natural
+  alignment; the field is copied out instead. Taking a raw pointer to such a field yields `*T` with
+  alignment 1, recorded in the type as `*align(1) T`.
 
 ### Unions
 
@@ -119,6 +126,7 @@ bitfields, alignment, packing, and flexible members under a new ABI minor.
 - `FDN2505`: `offsetOf` naming an unknown field, a bitfield, or a type without C layout.
 - `FDN2506`: `addressOf` on a temporary, a bitfield, or a moved place.
 - `FDN2507`: `volatileRead` or `volatileWrite` on a type that is not a machine scalar.
+- `FDN2508`: a borrow of a packed struct field that may be misaligned.
 - The existing unsafe-context diagnostic covers every builtin listed as unsafe-only.
 
 ## Implementation
