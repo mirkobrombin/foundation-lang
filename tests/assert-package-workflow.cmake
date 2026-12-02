@@ -303,6 +303,25 @@ if(NOT native_foreign_result EQUAL 0 OR NOT native_resolve_result EQUAL 0)
     message(FATAL_ERROR
         "native snapshot omitted its foreign source: ${native_resolve_error}${native_resolve_output}")
 endif()
+execute_process(
+    COMMAND "${PROGRAM}" package resolve . --target linux
+    WORKING_DIRECTORY "${NATIVE_SNAPSHOT}"
+    RESULT_VARIABLE relative_resolve_result
+    OUTPUT_VARIABLE relative_resolve_output
+    ERROR_VARIABLE relative_resolve_error
+)
+execute_process(
+    COMMAND "${PROGRAM}" package fetch . --cache "${WORK}/relative-cache"
+    WORKING_DIRECTORY "${NATIVE_SNAPSHOT}"
+    RESULT_VARIABLE relative_fetch_result
+    OUTPUT_VARIABLE relative_fetch_output
+    ERROR_VARIABLE relative_fetch_error
+)
+if(NOT relative_resolve_result EQUAL 0 OR NOT relative_fetch_result EQUAL 0)
+    message(FATAL_ERROR
+        "relative project path rejected its foreign source: "
+        "${relative_resolve_error}${relative_fetch_error}")
+endif()
 
 execute_process(
     COMMAND "${PROGRAM}" package init "${WORK}/initialized" example.initialized

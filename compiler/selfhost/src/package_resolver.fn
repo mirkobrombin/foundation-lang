@@ -547,7 +547,15 @@ fn lockRootPackageMetadata(
             digest = nativePackageDigest(manifest, target)
         })
     }
-    const projectRoot = path.Parent(rootManifestPath)
+    const projectRootOption = canonicalPackageDirectory(path.Parent(rootManifestPath))
+    const projectRoot = match projectRootOption {
+        None: {
+            addPackageError(&errors, rootManifestPath, 1, 1, "FDN4090",
+                "root manifest must be a regular file in a real directory")
+            return errors
+        }
+        Some(value): value
+    }
     var index u64 = 0
     while index < manifest.foreign.len() {
         const foreign = match manifest.foreign.take(index) {
