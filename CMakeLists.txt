@@ -505,7 +505,9 @@ add_custom_target(foundation_selfhost_verify
         -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
         -DC_COMPILER_ID=${CMAKE_C_COMPILER_ID}
         -DSYSTEM_NAME=${CMAKE_SYSTEM_NAME}
+        -DSYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}
         -DNM=${CMAKE_NM}
+        -DAR=${CMAKE_AR}
         -DREADELF=${CMAKE_READELF}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-selfhost.cmake
     VERBATIM
@@ -2629,6 +2631,23 @@ if(BUILD_TESTING)
             -DREADELF=${CMAKE_READELF}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-artifacts.cmake
     )
+    if(NOT MSVC)
+        add_test(
+            NAME compiler.build.library-runtime-model
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/native-interface
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/library-runtime-model-test
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -DRUNTIME_CORE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/core.c
+                -DSYSTEM_NAME=${CMAKE_SYSTEM_NAME}
+                -DSYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}
+                -DNM=${CMAKE_NM}
+                -DAR=${CMAKE_AR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-runtime-model.cmake
+        )
+    endif()
     add_test(
         NAME compiler.run.native-package-consumer
         COMMAND ${CMAKE_COMMAND}

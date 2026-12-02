@@ -615,6 +615,18 @@ if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
         "-DSYSTEM_NAME=${SYSTEM_NAME}"
         "-DNM=${NM}"
         "-DREADELF=${READELF}")
+    if(NOT C_COMPILER_ID STREQUAL "MSVC")
+        run_selfhost_script("build-library runtime model" assert-library-runtime-model.cmake
+            "-DSOURCE=${ROOT}/tests/projects/native-interface"
+            "-DWORK=${PARITY_DIRECTORY}/library-runtime-model"
+            "-DC_COMPILER=${C_COMPILER}"
+            "-DRUNTIME_INCLUDE=${ROOT}/runtime/include"
+            "-DRUNTIME_CORE=${ROOT}/runtime/src/core.c"
+            "-DSYSTEM_NAME=${SYSTEM_NAME}"
+            "-DSYSTEM_PROCESSOR=${SYSTEM_PROCESSOR}"
+            "-DNM=${NM}"
+            "-DAR=${AR}")
+    endif()
 endif()
 
 if(SYSTEM_NAME STREQUAL "Windows" AND EXISTS "$ENV{FOUNDATION_CLANG}")

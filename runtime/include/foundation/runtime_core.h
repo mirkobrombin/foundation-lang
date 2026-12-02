@@ -85,38 +85,7 @@ _Noreturn void fdn_panic(fdn_string message);
 _Noreturn void fdn_panic_cstr(const char *message);
 _Noreturn void fdn_invalid_enum_tag(void);
 #endif
-#define FDN_DECLARE_SIGNED_ARITHMETIC(TYPE, NAME) \
-    TYPE fdn_##NAME##_add(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_subtract(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_multiply(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_divide(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_remainder(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_shift_left(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_shift_right(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_negate(TYPE value)
-
-#define FDN_DECLARE_UNSIGNED_ARITHMETIC(TYPE, NAME) \
-    TYPE fdn_##NAME##_add(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_subtract(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_multiply(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_divide(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_remainder(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_shift_left(TYPE left, TYPE right); \
-    TYPE fdn_##NAME##_shift_right(TYPE left, TYPE right)
-
-FDN_DECLARE_SIGNED_ARITHMETIC(int8_t, i8);
-FDN_DECLARE_SIGNED_ARITHMETIC(int16_t, i16);
-FDN_DECLARE_SIGNED_ARITHMETIC(int32_t, i32);
-FDN_DECLARE_SIGNED_ARITHMETIC(int64_t, i64);
-FDN_DECLARE_SIGNED_ARITHMETIC(intptr_t, isize);
-FDN_DECLARE_UNSIGNED_ARITHMETIC(uint8_t, u8);
-FDN_DECLARE_UNSIGNED_ARITHMETIC(uint16_t, u16);
-FDN_DECLARE_UNSIGNED_ARITHMETIC(uint32_t, u32);
-FDN_DECLARE_UNSIGNED_ARITHMETIC(uint64_t, u64);
-FDN_DECLARE_UNSIGNED_ARITHMETIC(size_t, usize);
-
-#undef FDN_DECLARE_SIGNED_ARITHMETIC
-#undef FDN_DECLARE_UNSIGNED_ARITHMETIC
+#include "foundation/runtime_arithmetic.h"
 fdn_string foundation_runtime_string_copy(const fdn_string *value);
 uint64_t foundation_runtime_string_byte_length(const fdn_string *value);
 bool foundation_runtime_string_contains(const fdn_string *value, const fdn_string *part);
