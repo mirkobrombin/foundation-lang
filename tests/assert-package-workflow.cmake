@@ -88,6 +88,27 @@ if(NOT repeated_fetch_output MATCHES "verified .*sha256/")
     message(FATAL_ERROR "repeated package fetch was not idempotent: ${repeated_fetch_output}")
 endif()
 
+set(NEWER_REGISTRY_ROOT "${WORK}/newer-registry")
+file(COPY "${WORK}/fixture/registry/" DESTINATION "${NEWER_REGISTRY_ROOT}")
+file(COPY "${WORK}/fixture/registry/example.greeting/1.0.0/"
+     DESTINATION "${NEWER_REGISTRY_ROOT}/example.greeting/1.1.0")
+file(READ "${NEWER_REGISTRY_ROOT}/example.greeting/1.1.0/foundation.package" newer_manifest)
+string(REPLACE "version 1.0.0" "version 1.1.0" newer_manifest "${newer_manifest}")
+file(WRITE "${NEWER_REGISTRY_ROOT}/example.greeting/1.1.0/foundation.package" "${newer_manifest}")
+execute_process(
+    COMMAND "${PROGRAM}" package fetch "${PROJECT}" --cache "${PACKAGE_CACHE}"
+            --registry "default=${NEWER_REGISTRY_ROOT}"
+    RESULT_VARIABLE stale_fetch_result
+    OUTPUT_VARIABLE stale_fetch_output
+    ERROR_VARIABLE stale_fetch_error
+)
+if(stale_fetch_result EQUAL 0 OR
+   NOT stale_fetch_error MATCHES
+       "FDN4105: package lock is stale: example.greeting is locked at 1.0.0 but resolves to 1.1.0")
+    message(FATAL_ERROR
+        "a stale lock does not name the package that changed: ${stale_fetch_error}${stale_fetch_output}")
+endif()
+
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_PACKAGE_CACHE=${PACKAGE_CACHE}"
             "${PROGRAM}" format --check "${PROJECT}"

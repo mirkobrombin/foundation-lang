@@ -453,6 +453,33 @@ bool sameLock(const PackageLock& left, const PackageLock& right) {
     return renderPackageLock(left) == renderPackageLock(right);
 }
 
+// Names the first package whose resolution no longer matches the lock.
+std::string staleLockMessage(const PackageLock& locked, const PackageLock& resolved) {
+    const auto find = [](const PackageLock& lock, const std::string& name) {
+        return std::find_if(lock.packages.begin(), lock.packages.end(),
+                            [&](const auto& candidate) { return candidate.name == name; });
+    };
+    for (const auto& package : resolved.packages) {
+        const auto previous = find(locked, package.name);
+        if (previous == locked.packages.end())
+            return "package lock is stale: " + package.name + " " + package.version.string() +
+                   " is required but not locked; run package resolve";
+        if (previous->version != package.version)
+            return "package lock is stale: " + package.name + " is locked at " +
+                   previous->version.string() + " but resolves to " +
+                   package.version.string() + "; run package resolve";
+        if (previous->digest != package.digest)
+            return "package lock is stale: " + package.name + " " + package.version.string() +
+                   " has a different digest than the lock; run package resolve";
+    }
+    for (const auto& package : locked.packages) {
+        if (find(resolved, package.name) == resolved.packages.end())
+            return "package lock is stale: " + package.name + " " + package.version.string() +
+                   " is locked but no longer required; run package resolve";
+    }
+    return "package lock is stale; run package resolve";
+}
+
 int fetchCommand(const PackageOptions& options) {
     const auto existing = readPackageLock(lockPath(options.project));
     if (!existing.value.has_value()) {
@@ -471,7 +498,7 @@ int fetchCommand(const PackageOptions& options) {
     if (!sameLock(*existing.value, resolution.value->lock)) {
         std::vector<PackageError> errors;
         addError(errors, lockPath(options.project), "FDN4105",
-                 "package lock is stale; run package resolve");
+                 staleLockMessage(*existing.value, resolution.value->lock));
         return printErrors(errors);
     }
     std::vector<PackageError> errors;

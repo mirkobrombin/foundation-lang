@@ -392,6 +392,63 @@ fn samePackageLock(&left packageLock, &right packageLock) bool {
     renderPackageLock(&left) == renderPackageLock(&right)
 }
 
+// Names the first package whose resolution no longer matches the lock.
+fn staleLockMessage(&locked packageLock, &resolved packageLock) String {
+    var index u64 = 0
+    while index < resolved.packages.len() {
+        const entry = match resolved.packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(value): value
+        }
+        const current = copyLockedPackage(entry)
+        resolved.packages.restore(index, $entry)
+        const message = staleLockedPackage(&locked, current)
+        if !text.IsEmpty(message) return message
+        index += 1
+    }
+    index = 0
+    while index < locked.packages.len() {
+        const entry = match locked.packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(value): value
+        }
+        const previous = copyLockedPackage(entry)
+        locked.packages.restore(index, $entry)
+        match findLockedPackage(&resolved, previous.name) {
+            Some(_): {}
+            None: {
+                return "package lock is stale: " + previous.name + " " +
+                    packageVersionString(previous.version) +
+                    " is locked but no longer required; run package resolve"
+            }
+        }
+        index += 1
+    }
+    "package lock is stale; run package resolve"
+}
+
+fn staleLockedPackage(&locked packageLock, current lockedPackage) String {
+    const previous = match findLockedPackage(&locked, current.name) {
+        None: {
+            return "package lock is stale: " + current.name + " " +
+                packageVersionString(current.version) + " is required but not locked; " +
+                "run package resolve"
+        }
+        Some(value): value
+    }
+    if !samePackageVersion(previous.version, current.version) {
+        return "package lock is stale: " + current.name + " is locked at " +
+            packageVersionString(previous.version) + " but resolves to " +
+            packageVersionString(current.version) + "; run package resolve"
+    }
+    if previous.digest != current.digest {
+        return "package lock is stale: " + current.name + " " +
+            packageVersionString(current.version) +
+            " has a different digest than the lock; run package resolve"
+    }
+    ""
+}
+
 fn fetchPackageCommand(&options packageOptions) i32 {
     const lockPath = packageLockPath(options.project)
     var existingResult = readPackageLock(lockPath)
@@ -422,7 +479,7 @@ fn fetchPackageCommand(&options packageOptions) i32 {
     if !samePackageLock(&existing, &resolution.lock) {
         var errors = newPackageErrors()
         addPackageError(&errors, lockPath, 1, 1, "FDN4105",
-            "package lock is stale; run package resolve")
+            staleLockMessage(&existing, &resolution.lock))
         return printPackageErrors(&errors)
     }
     var errors = newPackageErrors()
