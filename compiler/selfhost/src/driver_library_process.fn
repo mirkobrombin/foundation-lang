@@ -63,6 +63,48 @@ fn compilerLibraryUsesMsvc() Option<bool> {
     .Some(false)
 }
 
+// Reports whether the C compiler reaches thread-local storage through TLS
+// descriptors when asked. Position-independent code otherwise calls
+// __tls_get_addr on every access to the runtime's frame chain. Compilers for
+// targets that use descriptors already, or that do not know the option,
+// answer no and keep their default.
+@target(linux)
+fn compilerLibraryTlsDescriptors(temporary String) bool {
+    const probe = path.Join(temporary, "tls-probe.c")
+    if writeCompilerOutput(probe, "typedef int foundation_tls_probe;\n") != 0 {
+        return false
+    }
+    var command = match openCompilerProcess(compilerProgram(.C)) {
+        None: {
+            return false
+        }
+        Some(found): found
+    }
+    const ready = compilerAddArgument(&command, "-fPIC") &&
+        compilerAddArgument(&command, "-mtls-dialect=gnu2") &&
+        compilerAddArgument(&command, "-c") && compilerAddArgument(&command, probe) &&
+        compilerAddArgument(&command, "-o") &&
+        compilerAddArgument(&command, path.Join(temporary, "tls-probe.o"))
+    if !ready return false
+    const output = command.Capture() else error {
+        discard error
+        return false
+    }
+    output.ExitCode == 0
+}
+
+@target(macos)
+fn compilerLibraryTlsDescriptors(temporary String) bool {
+    discard temporary
+    false
+}
+
+@target(windows)
+fn compilerLibraryTlsDescriptors(temporary String) bool {
+    discard temporary
+    false
+}
+
 @target(macos)
 fn compilerLibraryUsesMsvc() Option<bool> {
     .Some(false)
@@ -183,7 +225,8 @@ fn compileCompilerLibraryObject(
     output String,
     generatedInclude String,
     sdkRoot String,
-    positionIndependent bool
+    positionIndependent bool,
+    tlsDescriptors bool
 ) i32 {
     var command = match openCompilerProcess(compilerProgram(.C)) {
         None: {
@@ -198,6 +241,9 @@ fn compileCompilerLibraryObject(
         compilerAddArgument(&command, "-Werror")
     if ready && positionIndependent {
         ready = compilerAddArgument(&command, "-fPIC")
+    }
+    if ready && tlsDescriptors {
+        ready = compilerAddArgument(&command, "-mtls-dialect=gnu2")
     }
     ready = ready && compilerAddArgument(&command, "-I") &&
         compilerAddArgument(&command, runtimeInclude) && compilerAddArgument(&command, "-I") &&

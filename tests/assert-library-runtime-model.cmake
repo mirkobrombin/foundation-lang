@@ -95,3 +95,23 @@ foreach(symbol IN LISTS arithmetic_symbols)
         message(FATAL_ERROR "generated C still calls ${symbol}")
     endif()
 endforeach()
+
+# Position-independent x86-64 code reaches the frame chain through TLS
+# descriptors, so no shared library calls __tls_get_addr.
+if(SYSTEM_NAME STREQUAL "Linux" AND SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    foreach(backend IN ITEMS c llvm)
+        build_library(shared-${backend} shared ${backend})
+        execute_process(
+            COMMAND "${NM}" -D --undefined-only "${WORK}/shared-${backend}/lib/libsample_native.so.2"
+            RESULT_VARIABLE shared_symbols_result
+            OUTPUT_VARIABLE shared_symbols
+            ERROR_VARIABLE shared_symbols_error
+        )
+        if(NOT shared_symbols_result EQUAL 0)
+            message(FATAL_ERROR "cannot list the ${backend} shared library symbols:\n${shared_symbols_error}")
+        endif()
+        if(shared_symbols MATCHES "__tls_get_addr")
+            message(FATAL_ERROR "the ${backend} shared library still calls __tls_get_addr")
+        endif()
+    endforeach()
+endif()

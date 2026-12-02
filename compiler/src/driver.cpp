@@ -703,10 +703,34 @@ std::string missingExportsMessage(const std::vector<DiagnosticSource> &sources,
     return "native library exports no C ABI functions";
 }
 
+// Reports whether the C compiler reaches thread-local storage through TLS descriptors when asked.
+// Position-independent code otherwise calls __tls_get_addr on every access to the runtime's frame
+// chain. Only x86-64 Linux needs asking: other targets use descriptors already or have no such
+// option. The probe's diagnostics are discarded because a refusal only keeps the default.
+bool compilerSupportsTlsDescriptors(const std::filesystem::path &directory) {
+#if defined(__linux__) && defined(__x86_64__)
+    const std::string compilerId = FOUNDATION_C_COMPILER_ID;
+    if (compilerId == "MSVC") {
+        return false;
+    }
+    const auto probe = directory / "tls-probe.c";
+    if (!writeFile(probe, "typedef int foundation_tls_probe;\n")) {
+        return false;
+    }
+    return runProcess({"/bin/sh", "-c",
+                       "exec \"$0\" -fPIC -mtls-dialect=gnu2 -c \"$1\" -o \"$2\" 2>/dev/null",
+                       FOUNDATION_C_COMPILER, probe.string(), (directory / "tls-probe.o").string()},
+                      ProcessOutput::StdoutToStderrOnFailure) == 0;
+#else
+    static_cast<void>(directory);
+    return false;
+#endif
+}
+
 bool compileLibraryObject(const std::filesystem::path &source,
                           const std::filesystem::path &output,
                           const std::filesystem::path &generatedInclude,
-                          bool positionIndependent) {
+                          bool positionIndependent, bool tlsDescriptors) {
     const auto runtimeInclude = runtimeIncludeDirectory();
     const std::string compilerId = FOUNDATION_C_COMPILER_ID;
     std::vector<std::string> arguments{FOUNDATION_C_COMPILER};
@@ -725,6 +749,9 @@ bool compileLibraryObject(const std::filesystem::path &source,
                                            "-Wpedantic", "-Werror"});
         if (positionIndependent) {
             arguments.push_back("-fPIC");
+        }
+        if (tlsDescriptors) {
+            arguments.push_back("-mtls-dialect=gnu2");
         }
         arguments.insert(arguments.end(), {"-I", runtimeInclude.string(), "-I",
                                            generatedInclude.string(), "-c", source.string(),
@@ -2126,6 +2153,8 @@ int buildLibrary(const std::filesystem::path &source,
     std::vector<std::filesystem::path> objects;
     const auto compilePositionIndependent =
         kind == LibraryKind::Shared || positionIndependent;
+    const auto tlsDescriptors =
+        compilePositionIndependent && compilerSupportsTlsDescriptors(temporary->path());
     const auto generatedObject = temporary->path() / ("foundation" + std::string(objectExtension));
     const auto librarySourceIdentity = manifestPath->filename().generic_string();
     if (backend == BackendKind::Llvm) {
@@ -2149,7 +2178,7 @@ int buildLibrary(const std::filesystem::path &source,
         if (!writeFile(generatedSource,
                        emitPackageC(*fir, manifest.value->name, librarySourceIdentity)) ||
             !compileLibraryObject(generatedSource, generatedObject, temporary->path(),
-                                  compilePositionIndependent)) {
+                                  compilePositionIndependent, tlsDescriptors)) {
             return 1;
         }
     }
@@ -2160,7 +2189,7 @@ int buildLibrary(const std::filesystem::path &source,
         const auto object = temporary->path() /
                             ("runtime-" + std::to_string(index) + std::string(objectExtension));
         if (!compileLibraryObject(runtimeSources[index], object, temporary->path(),
-                                  compilePositionIndependent)) {
+                                  compilePositionIndependent, tlsDescriptors)) {
             return 1;
         }
         objects.push_back(object);
@@ -2172,7 +2201,7 @@ int buildLibrary(const std::filesystem::path &source,
                                 ("native-" + std::to_string(index) +
                                  std::string(objectExtension));
             if (!compileLibraryObject(input, object, temporary->path(),
-                                      compilePositionIndependent)) {
+                                      compilePositionIndependent, tlsDescriptors)) {
                 return 1;
             }
             objects.push_back(object);

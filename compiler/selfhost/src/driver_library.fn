@@ -329,6 +329,7 @@ fn compileCompilerLibraryNativeInputs(
     temporary String,
     sdkRoot String,
     positionIndependent bool,
+    tlsDescriptors bool,
     &inputs arena<String>,
     &objects arena<String>
 ) bool {
@@ -344,7 +345,7 @@ fn compileCompilerLibraryNativeInputs(
             const object = path.Join(
                 temporary, "native-" + format.U64(index) + compilerObjectExtension())
             const status = compileCompilerLibraryObject(
-                source, object, temporary, sdkRoot, positionIndependent)
+                source, object, temporary, sdkRoot, positionIndependent, tlsDescriptors)
             if status != 0 return false
             discard objects.add($object)
         } else {
@@ -361,6 +362,7 @@ fn compileCompilerLibraryObjects(
     temporary String,
     sdkRoot String,
     positionIndependent bool,
+    tlsDescriptors bool,
     &lowered loweredProgram,
     packageName String,
     &options compilerNativeOptions,
@@ -384,7 +386,7 @@ fn compileCompilerLibraryObjects(
         const unit = emitSelfHostedLibraryC(&lowered.program, packageName, identity)
         if writeCompilerOutput(generated, unit) != 0 return false
         const status = compileCompilerLibraryObject(
-            generated, generatedObject, temporary, sdkRoot, positionIndependent)
+            generated, generatedObject, temporary, sdkRoot, positionIndependent, tlsDescriptors)
         if status != 0 return false
     }
     discard objects.add(text.Copy(generatedObject))
@@ -394,13 +396,18 @@ fn compileCompilerLibraryObjects(
         const object = path.Join(
             temporary, "runtime-" + format.U64(runtimeIndex) + compilerObjectExtension())
         const status = compileCompilerLibraryObject(
-            path.Join(runtimeRoot, source), object, temporary, sdkRoot, positionIndependent)
+            path.Join(runtimeRoot, source),
+            object,
+            temporary,
+            sdkRoot,
+            positionIndependent,
+            tlsDescriptors)
         if status != 0 return false
         discard objects.add($object)
         runtimeIndex += 1
     }
     compileCompilerLibraryNativeInputs(
-        temporary, sdkRoot, positionIndependent, &options.inputs, &objects)
+        temporary, sdkRoot, positionIndependent, tlsDescriptors, &options.inputs, &objects)
 }
 
 fn buildCompilerLibraryIn(
@@ -427,8 +434,9 @@ fn buildCompilerLibraryIn(
     if writeCompilerOutput(path.Join(temporary, "foundation_abi.h"), header) != 0 return 1
     var objects = newArena<String>()
     const pic = !msvc && (shared || positionIndependent)
+    const tlsDescriptors = pic && compilerLibraryTlsDescriptors(temporary)
     if !compileCompilerLibraryObjects(
-        temporary, sdkRoot, pic, &lowered, packageName, &options, &objects) {
+        temporary, sdkRoot, pic, tlsDescriptors, &lowered, packageName, &options, &objects) {
         return 1
     }
     const artifactName = if shared {
