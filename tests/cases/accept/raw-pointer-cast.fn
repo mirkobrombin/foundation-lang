@@ -1,0 +1,14 @@
+struct Pair {
+    Left i32
+    Right i32
+}
+
+test "pointerCast converts between raw pointer types" {
+    // SAFETY: only null pointers are converted and none is dereferenced.
+    unsafe {
+        const bytes = null<*u8>()
+        const pair = pointerCast<*Pair>(bytes)
+        expect(isNull(pair))
+        expect(isNull(pointerCast<*const u8>(pair)))
+    }
+}

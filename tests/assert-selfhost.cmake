@@ -258,6 +258,8 @@ foreach(backend IN ITEMS llvm c)
         "${ROOT}/tests/cases/accept/temporary-field-cleanup.fn" --backend "${backend}")
     run_checked("${backend} JSON key cleanup test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/json-take-key-cleanup.fn" --backend "${backend}")
+    run_checked("${backend} raw pointer cast test" "${COMPILER}" test
+        "${ROOT}/tests/cases/accept/raw-pointer-cast.fn" --backend "${backend}")
 endforeach()
 
 run_checked("package inspect" "${COMPILER}" package inspect "${PROJECT}")
