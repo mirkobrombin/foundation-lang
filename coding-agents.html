@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Connect a coding agent to your Foundation SDK and verify your first change.">
+<title>Use Foundation with a coding agent | Foundation Lang</title>
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<script src="coding-agents.js" defer></script>
+</head>
+<body>
+<header>
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="coding-agents.html" aria-current="page">Use with a coding agent</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md">Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+
+<main>
+    <div class="intro">
+        <h1>Use Foundation with a coding agent</h1>
+        <p>Give your agent the reference and checks from the same Foundation SDK you use to build. Any MCP client that can launch a local stdio server can connect.</p>
+    </div>
+
+    <h2 id="connect">Connect your SDK</h2>
+    <p>Open a terminal with the SDK's <code>bin</code> directory on your <code>PATH</code>. Print the server command and arguments.</p>
+    <div class="snippet"><pre><code>foundation-mcp config</code></pre></div>
+    <p>Add the returned command and arguments as a local MCP server in your client. Name the server <code>foundation</code>.</p>
+    <p>The SDK ships its own reference and Foundation Code Standard. The server uses those files offline.</p>
+
+    <h2 id="project">Create an order workflow</h2>
+    <div class="snippet"><pre><code>foundation-mcp init ./order example.order application
+cd order
+foundation-mcp verify .
+foundationc test .</code></pre></div>
+    <p>Use <code>library</code> to start a reusable package. Both templates include a manifest, lock, source and test directories, and CI with FCS Strict.</p>
+
+    <h2 id="task">Give your agent its first task</h2>
+    <p>Open your agent in the <code>order</code> directory and paste this task.</p>
+    <figure class="snippet">
+        <figcaption class="agent-task-heading">Order workflow <button class="action-link" type="button" id="copy-task" hidden>Copy task</button></figcaption>
+        <pre class="agent-task"><code id="task-text">Add a Cancelled state to Order and allow Cancel from Submitted. Add a test that submits a draft, cancels it, and verifies the final state. Consult the installed Foundation reference. Run foundation-mcp verify . and foundationc test . before reporting the change.</code></pre>
+    </figure>
+    <span id="copy-status" role="status"></span>
+
+    <h2 id="diagnostics">See what gets checked</h2>
+    <p>Temporarily use <code>Canceled</code> as the transition destination while the state is named <code>Cancelled</code>. Run <code>foundation-mcp verify .</code> to see the compiler reject the destination.</p>
+    <div class="snippet"><pre><code>src/main.fn:24:33: error[FDN1210]: unknown state Canceled</code></pre></div>
+    <p>Restore the destination, then remove the documentation above <code>Order</code>. Run the same command to see FCS Strict report the missing documentation. Restore the comment before running CI.</p>
+    <div class="snippet"><pre><code>warning[FCS2001]: strict profile requires documentation for exported enum Order</code></pre></div>
+    <p><a href="getting-started.html">Continue with Getting started</a></p>
+</main>
+</body>
+</html>
