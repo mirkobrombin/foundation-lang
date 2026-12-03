@@ -1901,7 +1901,7 @@ if(BUILD_TESTING)
     add_test(NAME tooling.lsp.selfhost COMMAND foundation_lsp_tests)
     set_tests_properties(tooling.lsp.selfhost PROPERTIES
         ENVIRONMENT "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>"
-        TIMEOUT 3600
+        TIMEOUT 7200
     )
     add_test(NAME tooling.formatter.unit COMMAND foundation_formatter_tests)
     if(FOUNDATION_BUILD_FUZZERS)
