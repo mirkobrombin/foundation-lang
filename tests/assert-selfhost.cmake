@@ -965,14 +965,17 @@ foreach(directive IN ITEMS "binding_generator Bad" "binding_generator a library 
     file(APPEND "${directive_project}/foundation.package" "${directive}\n")
     require_command_parity("manifest ${directive}" package resolve "${directive_project}")
 endforeach()
-set(generator_project "${layout_work}/generator-dependency")
-file(COPY "${ROOT}/tests/projects/c-layout-interface/" DESTINATION "${generator_project}")
-file(APPEND "${generator_project}/foundation.package"
-    "binding_generator layout-probe\ndependency x 1.0.0 path ../absent scope generator\n")
-require_command_parity("generator dependency resolve" package resolve "${generator_project}")
-if(NOT command_status EQUAL 0)
-    message(FATAL_ERROR "a generator dependency entered package resolution")
-endif()
+foreach(side IN ITEMS stage0 selfhost)
+    set(generator_project "${layout_work}/${side}-generator-dependency")
+    file(COPY "${ROOT}/tests/projects/c-layout-interface/" DESTINATION "${generator_project}")
+    file(APPEND "${generator_project}/foundation.package"
+        "binding_generator layout-probe\ndependency x 1.0.0 path ../absent scope generator\n")
+endforeach()
+require_report_parity("generator dependency resolve" "${layout_work}"
+    package resolve "${layout_work}/<side>-generator-dependency")
+require_same_file("generator dependency lock"
+    "${layout_work}/stage0-generator-dependency/foundation.lock"
+    "${layout_work}/selfhost-generator-dependency/foundation.lock")
 require_command_parity("package export generator name" package export "${export_project}"
     -o "${export_work}/invalid" --format Zig)
 require_command_parity("package export missing format" package export "${export_project}"
