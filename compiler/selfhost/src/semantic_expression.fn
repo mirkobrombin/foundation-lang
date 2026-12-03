@@ -556,6 +556,13 @@ fn semanticNameType(
         }
         None: {}
     }
+    match findSemanticDataSymbol(&analyzer, &source, name.name) {
+        None: {}
+        Some(symbol): {
+            return analyzeSemanticDataSymbolName(
+                &analyzer, expression, symbol, name.name, span)
+        }
+    }
 
     var functionName = text.Copy(name.name)
     if !text.Contains(functionName, ".") {
@@ -882,6 +889,13 @@ fn isSemanticPlaceExpression(
                     result = true
                 }
             }
+            match semanticExpressionDataSymbol(&analyzer, expression) {
+                None: {}
+                Some(symbol): {
+                    discard symbol
+                    result = true
+                }
+            }
             expressionValue.Name(payload)
         }
         Member(payload): {
@@ -987,6 +1001,12 @@ fn isSemanticEditablePlace(
         value = restored span = span
     })
     if named {
+        match semanticExpressionDataSymbol(&analyzer, expression) {
+            None: {}
+            Some(symbol): {
+                return !semanticDataSymbolKindAt(&analyzer, symbol).Matches("Constant")
+            }
+        }
         return match semanticPlaceRootLocal(&analyzer, &source, expression) {
             None: false
             Some(local): {

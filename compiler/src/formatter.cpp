@@ -110,6 +110,9 @@ std::unordered_set<std::size_t> typeStarts(const Program &program) {
     for (const auto &attribute : program.attributeDeclarations) {
         collectParameters(attribute.parameters);
     }
+    for (const auto &symbol : program.dataSymbols) {
+        collectTypeStarts(symbol.type, starts);
+    }
     for (const auto &function : program.functions) {
         collectParameters(function.parameters);
         collectTypeStarts(function.returnType, starts);

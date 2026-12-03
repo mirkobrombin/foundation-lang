@@ -607,6 +607,11 @@ fn llvmEmitBuiltinCall(
                 llvmEmitSyscall(&builder, &state, &call, &values),
                 copySemanticType(&valueType), false, false))
     }
+    if cCallKindRawMemory(call.kind) {
+        return .Some(llvmEmitted(
+                llvmEmitRawMemory(&builder, &module, &state, &call, &types, &values, &valueType),
+                copySemanticType(&valueType), false, false))
+    }
     if cCallKindPointerCast(call.kind) {
         return .Some(llvmEmitted(
                 llvmOrderedArgument(&call, &values, 0),
@@ -743,6 +748,18 @@ fn llvmEmitCallExpression(
         }
         return llvmEmitted(llvmStringConstantName(&module, literal),
             copySemanticType(&valueType), false, false)
+    }
+    if cCallKindDataAddress(call.kind) {
+        return llvmEmitDataAddress(&builder, &module, &program, &state, &call, &valueType)
+    }
+    if cCallKindAddressOf(call.kind) {
+        var place = llvmEmitExpression(&builder, &module, &program,
+            &function, &state, cU64At(&call.arguments, 0))
+        if place.diverges return place
+        if !place.address {
+            panic("LLVM addressOf argument is not a place")
+        }
+        return llvmEmitted(place.value, copySemanticType(&valueType), false, false)
     }
     var emittedArguments = newArena<llvmEmittedValue>()
     var types = newArena<semanticType>()
@@ -916,5 +933,51 @@ fn llvmEmitSyscall(
     }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = call i64 " + assembly + "(" + operands + ")")
+    result
+}
+
+fn llvmEmitRawMemory(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &types arena<semanticType>,
+    &values arena<String>,
+    &valueType semanticType
+) String {
+    const first = llvmOrderedArgument(&call, &values, 0)
+    if cCallKindVolatileWrite(call.kind) {
+        var written = semanticTypeArenaAt(&types, 1)
+        llvmInstruction(&builder, &state, "store volatile " + llvmTypeName(&written) + " " +
+            llvmOrderedArgument(&call, &values, 1) + ", ptr " + first)
+        return ""
+    }
+    if cCallKindCopyMemory(call.kind) || cCallKindSetMemory(call.kind) {
+        const length = llvmOrderedArgument(&call, &values, 2)
+        if cCallKindCopyMemory(call.kind) {
+            llvmRequireExternal(&module, "llvm.memcpy.p0.p0.i64",
+                "void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
+            llvmInstruction(&builder, &state, "call void @llvm.memcpy.p0.p0.i64(ptr " + first +
+                ", ptr " + llvmOrderedArgument(&call, &values, 1) + ", i64 " + length +
+                ", i1 false)")
+            return ""
+        }
+        llvmRequireExternal(&module, "llvm.memset.p0.i64",
+            "void @llvm.memset.p0.i64(ptr, i8, i64, i1)")
+        llvmInstruction(&builder, &state, "call void @llvm.memset.p0.i64(ptr " + first +
+            ", i8 " + llvmOrderedArgument(&call, &values, 1) + ", i64 " + length + ", i1 false)")
+        return ""
+    }
+    const result = llvmNextTemporary(&state)
+    if cCallKindVolatileRead(call.kind) {
+        llvmInstruction(&builder, &state, result + " = load volatile " +
+            llvmTypeName(&valueType) + ", ptr " + first)
+        return result
+    }
+    if cCallKindPointerFromAddress(call.kind) {
+        llvmInstruction(&builder, &state, result + " = inttoptr i64 " + first + " to ptr")
+        return result
+    }
+    llvmInstruction(&builder, &state, result + " = ptrtoint ptr " + first + " to i64")
     result
 }

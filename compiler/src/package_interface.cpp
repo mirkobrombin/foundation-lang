@@ -609,7 +609,30 @@ std::string renderPackageInterfaceJson(PackageInterface value) {
             out << ',';
         functionJson(out, value.exports[index]);
     }
-    out << "],\"foreign\":[";
+    out << ']';
+    if (!value.data.empty()) {
+        std::sort(value.data.begin(), value.data.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.cSymbol, a.foundationName) < std::tie(b.cSymbol, b.foundationName);
+        });
+        out << ",\"data\":[";
+        for (std::size_t index{}; index < value.data.size(); ++index) {
+            const auto& symbol = value.data[index];
+            if (index)
+                out << ',';
+            out << "{\"foundation_name\":" << quote(symbol.foundationName)
+                << ",\"c_symbol\":" << quote(symbol.cSymbol)
+                << ",\"mutability\":" << quote(symbol.constant ? "constant" : "variable")
+                << ",\"type\":";
+            typeJson(out, symbol.type);
+            if (symbol.threadLocal)
+                out << ",\"thread_local\":true";
+            if (symbol.section.has_value())
+                out << ",\"section\":" << quote(*symbol.section);
+            out << '}';
+        }
+        out << ']';
+    }
+    out << ",\"foreign\":[";
     for (std::size_t index{}; index < value.foreign.size(); ++index) {
         if (index)
             out << ',';
@@ -734,6 +757,18 @@ std::optional<PackageInterface> buildPackageInterface(const FirProgram& source,
         } else if (!function.hasBody) {
             result.imports.push_back(std::move(lowered));
         }
+    }
+    for (const auto& symbol : program.dataSymbols) {
+        if (symbol.kind == FirDataSymbolKind::Import || symbol.packageName != manifest.name)
+            continue;
+        collectBoundaryLayouts(collectBoundaryLayouts, symbol.type, result.layouts,
+                               publicLayoutStates, symbol.span);
+        result.data.push_back({symbol.packageName.empty() ? symbol.name
+                                                          : symbol.packageName + '.' + symbol.name,
+                               symbol.cSymbol, piiType(program, symbol.type),
+                               symbol.kind == FirDataSymbolKind::Constant, symbol.threadLocal,
+                               symbol.section});
+        result.abiMinor = std::max(result.abiMinor, 5U);
     }
     for (const auto& foreign : lock.foreign) {
         result.foreign.push_back({ecosystem(foreign.ecosystem), foreign.identifier, foreign.version,

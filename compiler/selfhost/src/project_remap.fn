@@ -311,6 +311,25 @@ fn appendProjectProgram(&target program, $source own program) void {
         &target.attributeDeclarations, &input.attributeDeclarations)
     moveProjectFunctions(
         &target.functions, &input.functions, expressionOffset, blockOffset)
+    moveProjectDataSymbols(&target.dataSymbols, &input.dataSymbols, expressionOffset)
+}
+
+fn moveProjectDataSymbols(
+    &target arena<dataSymbolDeclaration>,
+    &source arena<dataSymbolDeclaration>,
+    expressionOffset u64
+) void {
+    var index u64 = 0
+    while index < source.len() {
+        var declaration = match source.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        remapProjectAttributes(&declaration.attributes, expressionOffset)
+        declaration.initializer = remapProjectOptionalID(declaration.initializer, expressionOffset)
+        discard target.add($declaration)
+        index += 1
+    }
 }
 
 fn moveProjectImports(

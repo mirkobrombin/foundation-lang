@@ -546,6 +546,7 @@ add_custom_command(
 add_custom_target(foundation_selfhost_bootstrap
     DEPENDS "${FOUNDATION_SELFHOST_STAMP}"
 )
+find_program(FOUNDATION_GST_INSPECT gst-inspect-1.0)
 add_custom_target(foundation_selfhost_verify
     COMMAND ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -567,6 +568,7 @@ add_custom_target(foundation_selfhost_verify
         -DNM=${CMAKE_NM}
         -DAR=${CMAKE_AR}
         -DREADELF=${CMAKE_READELF}
+        -DGST_INSPECT=${FOUNDATION_GST_INSPECT}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-selfhost.cmake
     VERBATIM
 )
@@ -3865,6 +3867,64 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
         )
     endforeach()
+    foreach(raw_memory_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.raw-memory.${raw_memory_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-memory.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-memory.out
+                -DBACKEND=${raw_memory_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FOUNDATION_GST_INSPECT)
+        foreach(gstreamer_backend IN ITEMS llvm c)
+            add_test(
+                NAME compiler.library.gstreamer-plugin.${gstreamer_backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DPROJECT=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/gstreamer-plugin
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gstreamer-plugin-${gstreamer_backend}
+                    -DINSPECT=${FOUNDATION_GST_INSPECT}
+                    -DBACKEND=${gstreamer_backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-gstreamer-plugin.cmake
+            )
+        endforeach()
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(c_data_backend IN ITEMS llvm c)
+            add_test(
+                NAME compiler.run.c-data-symbols.${c_data_backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-data-symbols.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-data-symbols.out
+                    -DBACKEND=${c_data_backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
+        endforeach()
+    endif()
+    add_test(
+        NAME compiler.emit-llvm.raw-memory-volatile
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DCOMMAND_NAME=emit-llvm
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-memory.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/raw-memory.ll
+            "-DPATTERNS=store volatile i32 41;load volatile i32;store volatile i32 %"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-contains.cmake
+    )
+    add_test(
+        NAME compiler.emit-c.raw-memory-volatile
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DCOMMAND_NAME=emit-c
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-memory.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/raw-memory.c
+            "-DPATTERNS=\\*\\(volatile uint32_t \\*\\);fdn_memory_copy;fdn_memory_set"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-contains.cmake
+    )
     foreach(next_line_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.call-next-line.${next_line_backend}
@@ -8241,7 +8301,16 @@ if(BUILD_TESTING)
             "syscall-safe;FDN2530"
             "syscall-argument;FDN2530"
             "syscall-arity;FDN2530"
-            "syscall-name;FDN2530")
+            "syscall-name;FDN2530"
+            "address-of-temporary;FDN2506"
+            "address-of-safe;FDN2213"
+            "volatile-read-type;FDN2507"
+            "volatile-write-const;FDN2507"
+            "c-data-initializer;FDN2514"
+            "c-data-unsafe;FDN2213"
+            "c-data-threadlocal-const;FDN2516"
+            "c-data-type;FDN2500"
+            "c-data-const-write;FDN2077")
         list(GET raw_pointer_case 0 raw_pointer_name)
         list(GET raw_pointer_case 1 raw_pointer_code)
         add_test(

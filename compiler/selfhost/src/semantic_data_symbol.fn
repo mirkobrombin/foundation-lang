@@ -1,0 +1,670 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+struct semanticConstantProbe {
+    kind String
+    magnitude u64
+    negative bool
+    boolean bool
+    text String
+    operand u64
+    typeArguments own collections.List<typeSyntax>
+    children own collections.List<u64>
+    names own collections.List<String>
+    spans own collections.List<sourceSpan>
+    structType Option<typeSyntax>
+}
+
+fn semanticConstantProbeAt(&source program, expression u64) semanticConstantProbe {
+    const selected = source.expressions.take(expression)
+    const node = match selected {
+        None: panic("expression slot is empty")
+        Some(node): node
+    }
+    const expressionNode { value span } = node
+    var result = semanticConstantProbe {
+        kind = "Other"
+        magnitude = 0
+        negative = false
+        boolean = false
+        text = ""
+        operand = 0
+        typeArguments = collections.NewList<typeSyntax>()
+        children = collections.NewList<u64>()
+        names = collections.NewList<String>()
+        spans = collections.NewList<sourceSpan>()
+        structType = .None
+    }
+    const restored = match value {
+        Integer(payload): {
+            result.kind = "Integer"
+            result.magnitude = payload.magnitude
+            result.negative = payload.negative
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): {
+            result.kind = "Floating"
+            result.text = text.Copy(payload.text)
+            expressionValue.Floating(payload)
+        }
+        Boolean(payload): {
+            result.kind = "Boolean"
+            result.boolean = payload.value
+            expressionValue.Boolean(payload)
+        }
+        StringValue(payload): {
+            result.kind = "String"
+            result.text = text.Copy(payload.value)
+            expressionValue.StringValue(payload)
+        }
+        Array(payload): {
+            var current = payload
+            result.kind = "Array"
+            result.children = copyU64List(&current.elements)
+            expressionValue.Array(current)
+        }
+        Name(payload): {
+            var current = payload
+            result.kind = "Name"
+            result.text = text.Copy(current.name)
+            result.typeArguments = copyTypeSyntaxList(&current.typeArguments)
+            expressionValue.Name(current)
+        }
+        Unary(payload): {
+            if payload.operation.Matches("Negate") {
+                result.kind = "Negate"
+                result.operand = payload.operand
+            }
+            expressionValue.Unary(payload)
+        }
+        Call(payload): {
+            var current = payload
+            result.kind = "Call"
+            result.text = text.Copy(current.callee)
+            result.typeArguments = copyTypeSyntaxList(&current.typeArguments)
+            result.children = copyU64List(&current.arguments)
+            expressionValue.Call(current)
+        }
+        StructValue(payload): {
+            var current = payload
+            result.kind = "Struct"
+            result.structType = .Some(copyTypeSyntax(&current.type))
+            var pending = collections.NewList<structFieldInitializer>()
+            var names = collections.NewList<String>()
+            var values = collections.NewList<u64>()
+            var spans = collections.NewList<sourceSpan>()
+            while !current.fields.IsEmpty() {
+                const field = match current.fields.PopFront() {
+                    None: panic("struct field list invariant failed")
+                    Some(field): field
+                }
+                names.PushFront(text.Copy(field.name))
+                values.PushFront(field.value)
+                spans.PushFront(field.span)
+                pending.PushFront($field)
+            }
+            while !pending.IsEmpty() {
+                const field = match pending.PopFront() {
+                    None: panic("struct field restore invariant failed")
+                    Some(field): field
+                }
+                current.fields.PushFront($field)
+            }
+            result.names = reverseList($names)
+            result.children = reverseList($values)
+            result.spans = reverseList($spans)
+            expressionValue.StructValue(current)
+        }
+        Ownership(payload): expressionValue.Ownership(payload)
+        Binary(payload): expressionValue.Binary(payload)
+        Member(payload): expressionValue.Member(payload)
+        Index(payload): expressionValue.Index(payload)
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        Conditional(payload): expressionValue.Conditional(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored span = span
+    })
+    result
+}
+
+fn semanticDataSymbolKey(packageName String, name String) String {
+    if text.IsEmpty(packageName) return text.Copy(name)
+    packageName + "." + name
+}
+
+fn findSemanticDataSymbolKey(&analyzer semanticAnalyzer, key String) Option<u64> {
+    var index u64 = 0
+    while index < analyzer.model.dataSymbols.len() {
+        const symbol = match analyzer.model.dataSymbols.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        const found = semanticDataSymbolKey(symbol.packageName, symbol.name) == key
+        analyzer.model.dataSymbols.restore(index, $symbol)
+        if found return .Some(index)
+        index += 1
+    }
+    .None
+}
+
+fn findSemanticDataSymbol(
+    &analyzer semanticAnalyzer,
+    &source program,
+    name String
+) Option<u64> {
+    if text.Contains(name, ".") return .None
+    const packageName = currentSemanticPackage(&analyzer, &source)
+    findSemanticDataSymbolKey(&analyzer, semanticDataSymbolKey(packageName, name))
+}
+
+fn semanticDataSymbolKindAt(&analyzer semanticAnalyzer, symbol u64) dataSymbolKind {
+    const selected = match analyzer.model.dataSymbols.take(symbol) {
+        None: panic("data symbol slot is empty")
+        Some(value): value
+    }
+    const kind = selected.kind
+    analyzer.model.dataSymbols.restore(symbol, $selected)
+    kind
+}
+
+fn semanticDataSymbolTypeAt(&analyzer semanticAnalyzer, symbol u64) semanticType {
+    var selected = match analyzer.model.dataSymbols.take(symbol) {
+        None: panic("data symbol slot is empty")
+        Some(value): value
+    }
+    const type = copySemanticType(&selected.type)
+    analyzer.model.dataSymbols.restore(symbol, $selected)
+    type
+}
+
+fn semanticExpressionDataSymbol(&analyzer semanticAnalyzer, expression u64) Option<u64> {
+    if expression >= analyzer.model.expressionDataSymbols.len() return .None
+    const selected = match analyzer.model.expressionDataSymbols.take(expression) {
+        None: panic("expression data symbol slot is empty")
+        Some(value): value
+    }
+    const result = copyFirU64Option(selected)
+    analyzer.model.expressionDataSymbols.restore(expression, selected)
+    result
+}
+
+fn analyzeSemanticDataSymbolName(
+    &analyzer semanticAnalyzer,
+    expression u64,
+    symbol u64,
+    name String,
+    span sourceSpan
+) semanticType {
+    var value Option<u64> = .Some(symbol)
+    setArenaValue<Option<u64>>(&analyzer.model.expressionDataSymbols, expression, $value)
+    if !semanticDataSymbolKindAt(&analyzer, symbol).Matches("Constant") &&
+        analyzer.state.unsafeDepth == 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2213", "C data symbol " + name + " requires an unsafe block", span)
+    }
+    semanticDataSymbolTypeAt(&analyzer, symbol)
+}
+
+fn semanticFunctionCSymbols(&source program) own arena<String> {
+    var result = newArena<String>()
+    var index u64 = 0
+    while index < source.functions.len() {
+        var function = match source.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(value): value
+        }
+        match replace function.cSymbol with .None {
+            None: {}
+            Some(symbol): {
+                discard result.add(text.Copy(symbol))
+                function.cSymbol = .Some(symbol)
+            }
+        }
+        source.functions.restore(index, $function)
+        index += 1
+    }
+    result
+}
+
+fn declareSemanticDataSymbols(&analyzer semanticAnalyzer, &source program) void {
+    var functionSymbols = semanticFunctionCSymbols(&source)
+    var dataNames = newArena<String>()
+    var index u64 = 0
+    while index < source.dataSymbols.len() {
+        var declaration = match source.dataSymbols.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        analyzer.state.currentPackageOverride = text.Copy(declaration.packageName)
+        var type = resolveSemanticType(&analyzer, &source, &declaration.type)
+        const key = semanticDataSymbolKey(declaration.packageName, declaration.name)
+        var duplicate = false
+        match findSemanticSymbol(&analyzer.state.functions, key) {
+            None: {}
+            Some(found): { discard found duplicate = true }
+        }
+        match findSemanticDataSymbolKey(&analyzer, key) {
+            None: {}
+            Some(found): { discard found duplicate = true }
+        }
+        if duplicate {
+            analyzer.diagnostics.reportError(
+                "FDN2001", "duplicate data symbol " + declaration.name, declaration.span)
+        }
+        var active = newArena<String>()
+        if !type.kind.Matches("Invalid") &&
+            !isSemanticCLayoutFieldType(&analyzer, &source, &type, &active) {
+            analyzer.diagnostics.reportError(
+                "FDN2500",
+                "data symbol " + declaration.name + " has no C representation",
+                declaration.type.span)
+        }
+        const imported = declaration.kind.Matches("Import")
+        const cSymbol = text.Copy(declaration.cSymbol)
+        if !isSemanticCIdentifier(cSymbol) {
+            analyzer.diagnostics.reportError(
+                "FDN2110", "invalid C or C++ symbol " + cSymbol, declaration.span)
+        }
+        if isSemanticCIdentifier(cSymbol) && (semanticStringContains(&functionSymbols, cSymbol) ||
+            semanticStringContains(&dataNames, cSymbol)) {
+            analyzer.diagnostics.reportError(
+                "FDN2111", "duplicate C symbol " + cSymbol, declaration.span)
+        }
+        if isSemanticCIdentifier(cSymbol) && !semanticStringContains(&dataNames, cSymbol) {
+            discard dataNames.add(text.Copy(cSymbol))
+        }
+        var reserved = isReservedSemanticCSymbol(cSymbol)
+        if imported {
+            reserved = isReservedSemanticCImport(cSymbol)
+        }
+        if reserved {
+            analyzer.diagnostics.reportError(
+                "FDN2115", "C ABI symbol is reserved " + cSymbol, declaration.span)
+        }
+        var threadLocal = false
+        var section Option<String> = .None
+        var pending = collections.NewList<attributeApplication>()
+        while !declaration.attributes.IsEmpty() {
+            var application = match declaration.attributes.PopFront() {
+                None: panic("attribute list invariant failed")
+                Some(value): value
+            }
+            const handled = application.name == "threadlocal" || application.name == "section"
+            if application.name == "threadlocal" {
+                if !application.arguments.IsEmpty() || application.parenthesized {
+                    analyzer.diagnostics.reportError(
+                        "FDN2516", "@threadlocal does not accept arguments", application.span)
+                }
+                if declaration.kind.Matches("Constant") {
+                    analyzer.diagnostics.reportError(
+                        "FDN2516",
+                        "@threadlocal requires an extern c var or export c var",
+                        application.span)
+                }
+                threadLocal = true
+            }
+            if application.name == "section" {
+                const literal = semanticSectionLiteral(&source, &application)
+                if text.IsEmpty(literal) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2516", "@section expects one section name literal", application.span)
+                }
+                if !text.IsEmpty(literal) && imported {
+                    analyzer.diagnostics.reportError(
+                        "FDN2516",
+                        "@section requires an export c const or export c var",
+                        application.span)
+                }
+                if !text.IsEmpty(literal) && !imported {
+                    section = .Some(literal)
+                }
+            }
+            if !handled {
+                analyzer.diagnostics.reportError(
+                    "FDN2516",
+                    "@" + application.name + " cannot target a C data symbol",
+                    application.span)
+            }
+            pending.PushFront($application)
+        }
+        while !pending.IsEmpty() {
+            const application = match pending.PopFront() {
+                None: panic("attribute list restore invariant failed")
+                Some(value): value
+            }
+            declaration.attributes.PushFront($application)
+        }
+        var hasSection = false
+        match replace section with .None {
+            None: {}
+            Some(value): {
+                hasSection = true
+                section = .Some(value)
+            }
+        }
+        if threadLocal && hasSection {
+            analyzer.diagnostics.reportError(
+                "FDN2516", "a thread-local data symbol cannot name a section", declaration.span)
+        }
+        var initializer Option<firConstant> = .None
+        match declaration.initializer {
+            None: {}
+            Some(expression): {
+                if !type.kind.Matches("Invalid") {
+                    initializer = .Some(semanticConstantValue(
+                            &analyzer, &source, expression, &type))
+                }
+            }
+        }
+        discard analyzer.model.dataSymbols.add($firDataSymbol {
+            name = text.Copy(declaration.name)
+            packageName = text.Copy(declaration.packageName)
+            cSymbol = cSymbol
+            type = type
+            kind = declaration.kind
+            threadLocal = threadLocal
+            section = section
+            initializer = initializer
+            span = declaration.span
+        })
+        source.dataSymbols.restore(index, $declaration)
+        index += 1
+    }
+    analyzer.state.currentPackageOverride = ""
+}
+
+fn semanticSectionLiteral(&source program, &application attributeApplication) String {
+    if listLength(&application.arguments) != 1 return ""
+    var argument = match application.arguments.PopFront() {
+        None: panic("attribute argument list invariant failed")
+        Some(value): value
+    }
+    var result = ""
+    var named = false
+    match replace argument.name with .None {
+        None: {}
+        Some(value): {
+            named = true
+            argument.name = .Some(value)
+        }
+    }
+    if !named {
+        const probe = semanticConstantProbeAt(&source, argument.value)
+        if probe.kind == "String" {
+            result = text.Copy(probe.text)
+        }
+    }
+    application.arguments.PushFront($argument)
+    result
+}
+
+fn rejectSemanticConstant(&analyzer semanticAnalyzer, &source program, expression u64) void {
+    analyzer.diagnostics.reportError(
+        "FDN2514",
+        "exported data initializer is not a compile-time constant",
+        semanticExpressionSpan(&source, expression))
+}
+
+fn semanticConstantValue(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &type semanticType
+) firConstant {
+    var result = newFirConstant(&type)
+    var probe = semanticConstantProbeAt(&source, expression)
+    const span = semanticExpressionSpan(&source, expression)
+    var integer = probe.kind == "Integer"
+    var magnitude = probe.magnitude
+    var literalNegative = probe.negative
+    var negated = false
+    if probe.kind == "Negate" {
+        const operand = semanticConstantProbeAt(&source, probe.operand)
+        if operand.kind == "Integer" {
+            integer = true
+            negated = true
+            magnitude = operand.magnitude
+            literalNegative = operand.negative
+        }
+        if operand.kind == "Floating" && isSemanticFloating(&type) {
+            result.kind = .Floating
+            result.text = "-" + operand.text
+            return result
+        }
+    }
+    if integer && isSemanticNumeric(&type) {
+        const negative = literalNegative != negated && magnitude != 0
+        if isSemanticFloating(&type) {
+            result.kind = .Floating
+            result.text = ("-" if negative else "") + format.U64(magnitude) + ".0"
+            return result
+        }
+        if !semanticIntegerLiteralFits(&type, magnitude, negative) {
+            analyzer.diagnostics.reportError(
+                "FDN2005", "integer literal does not fit " + semanticTypeName(type.kind), span)
+        }
+        result.kind = .Integer
+        result.magnitude = magnitude
+        result.negative = negative
+        return result
+    }
+    if probe.kind == "Floating" && isSemanticFloating(&type) {
+        result.kind = .Floating
+        result.text = text.Copy(probe.text)
+        return result
+    }
+    if probe.kind == "Boolean" && type.kind.Matches("Bool") {
+        result.kind = .Boolean
+        result.boolean = probe.boolean
+        return result
+    }
+    if probe.kind == "Call" {
+        return semanticConstantCall(&analyzer, &source, expression, &probe, &type, span)
+    }
+    if probe.kind == "Name" && isCSemanticFunction(&type) &&
+        probe.typeArguments.IsEmpty() {
+        return semanticConstantFunction(&analyzer, &source, &probe, &type, span)
+    }
+    if probe.kind == "Array" && type.kind.Matches("Array") && type.arguments.len() == 1 {
+        if listLength(&probe.children) != type.declaration {
+            analyzer.diagnostics.reportError(
+                "FDN2514",
+                "array initializer needs " + format.U64(type.declaration) + " elements",
+                span)
+        }
+        result.kind = .Array
+        var element = semanticTypeArgument(&type, 0)
+        while !probe.children.IsEmpty() {
+            const child = match probe.children.PopFront() {
+                None: panic("array element list invariant failed")
+                Some(value): value
+            }
+            discard result.elements.add(semanticConstantValue(
+                    &analyzer, &source, child, &element))
+        }
+        return result
+    }
+    if probe.kind == "Struct" && type.kind.Matches("StructValue") &&
+        type.declaration < source.structs.len() {
+        return semanticConstantStruct(&analyzer, &source, expression, &probe, &type, span)
+    }
+    rejectSemanticConstant(&analyzer, &source, expression)
+    result
+}
+
+fn semanticConstantCall(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &probe semanticConstantProbe,
+    &type semanticType,
+    span sourceSpan
+) firConstant {
+    var result = newFirConstant(&type)
+    const argumentCount = listLength(&probe.children)
+    const typeArgumentCount = listLength(&probe.typeArguments)
+    if probe.text == "cString" && argumentCount == 1 && typeArgumentCount == 0 &&
+        type.kind.Matches("RawConst") && type.arguments.len() == 1 {
+        var pointee = semanticTypeArgument(&type, 0)
+        const argument = match probe.children.PopFront() {
+            None: panic("call argument list invariant failed")
+            Some(value): value
+        }
+        const literal = semanticConstantProbeAt(&source, argument)
+        if pointee.kind.Matches("U8") && literal.kind == "String" {
+            result.kind = .CString
+            result.text = text.Copy(literal.text)
+            return result
+        }
+    }
+    const pointerLike = type.kind.Matches("Raw") || type.kind.Matches("RawConst") ||
+        isCSemanticFunction(&type)
+    if probe.text == "null" && argumentCount == 0 && typeArgumentCount == 1 && pointerLike {
+        var syntax = match probe.typeArguments.PopFront() {
+            None: panic("type argument list invariant failed")
+            Some(value): value
+        }
+        var target = resolveSemanticType(&analyzer, &source, &syntax)
+        if !sameSemanticType(&target, &type) {
+            analyzer.diagnostics.reportError(
+                "FDN2514", "null type does not match the data type", span)
+        }
+        result.kind = .Null
+        return result
+    }
+    rejectSemanticConstant(&analyzer, &source, expression)
+    result
+}
+
+fn semanticConstantFunction(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &probe semanticConstantProbe,
+    &type semanticType,
+    span sourceSpan
+) firConstant {
+    var result = newFirConstant(&type)
+    var found Option<u64> = .None
+    const qualified = semanticDataSymbolKey(analyzer.state.currentPackageOverride, probe.text)
+    match findSemanticSymbol(&analyzer.state.functions, qualified) {
+        None: { found = findSemanticSymbol(&analyzer.state.functions, probe.text) }
+        Some(value): { found = .Some(value) }
+    }
+    var function u64 = 0
+    var valid = false
+    match found {
+        None: {}
+        Some(value): {
+            function = value
+            valid = semanticFunctionHasCSymbol(&source, value)
+        }
+    }
+    if !valid {
+        analyzer.diagnostics.reportError(
+            "FDN2215", "C function pointer requires a function declared with extern c", span)
+        return result
+    }
+    var signature = semanticFunctionSignatureAt(&analyzer, function)
+    var qualifier u64 = 2
+    if semanticFunctionVariadic(&source, function) {
+        qualifier = 3
+    }
+    var arguments = newArena<semanticType>()
+    discard arguments.add(copySemanticType(&signature.returnType))
+    var index u64 = 0
+    while index < signature.parameters.len() {
+        discard arguments.add(semanticTypeArenaAt(&signature.parameters, index))
+        index += 1
+    }
+    var functionType = semanticType {
+        kind = .Function
+        declaration = qualifier
+        arguments = arguments
+    }
+    requireSameSemanticType(
+        &analyzer, &source, &type, &functionType, span, "exported data function")
+    result.kind = .Function
+    result.function = function
+    result
+}
+
+fn semanticConstantStruct(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &probe semanticConstantProbe,
+    &type semanticType,
+    span sourceSpan
+) firConstant {
+    var result = newFirConstant(&type)
+    var literalType = invalidSemanticType()
+    match replace probe.structType with .None {
+        None: {}
+        Some(value): {
+            var syntax = value
+            literalType = resolveSemanticType(&analyzer, &source, &syntax)
+        }
+    }
+    if !sameSemanticType(&literalType, &type) {
+        analyzer.diagnostics.reportError(
+            "FDN2514", "struct initializer does not match the data type", span)
+        return result
+    }
+    discard expression
+    result.kind = .Struct
+    var noArguments = newArena<semanticType>()
+    const fieldCount = semanticStructFieldCount(&analyzer, type.declaration)
+    var field u64 = 0
+    while field < fieldCount {
+        var fieldType = semanticStructFieldType(&analyzer, type.declaration, field, &noArguments)
+        discard result.elements.add(newFirConstant(&fieldType))
+        field += 1
+    }
+    while !probe.names.IsEmpty() {
+        const name = match probe.names.PopFront() {
+            None: panic("struct field name list invariant failed")
+            Some(value): value
+        }
+        const value = match probe.children.PopFront() {
+            None: panic("struct field value list invariant failed")
+            Some(found): found
+        }
+        const fieldSpan = match probe.spans.PopFront() {
+            None: panic("struct field span list invariant failed")
+            Some(found): found
+        }
+        var index u64 = 0
+        var known = false
+        match findSemanticField(&source, type.declaration, name) {
+            None: {}
+            Some(found): {
+                index = found
+                known = found < fieldCount
+            }
+        }
+        if !known {
+            analyzer.diagnostics.reportError("FDN2025", "unknown field " + name, fieldSpan)
+            continue
+        }
+        var previous = match result.elements.take(index) {
+            None: panic("constant element slot is empty")
+            Some(found): found
+        }
+        if !previous.kind.Matches("Zero") {
+            analyzer.diagnostics.reportError(
+                "FDN2026", "duplicate field initializer " + name, fieldSpan)
+        }
+        var fieldType = copySemanticType(&previous.type)
+        discard previous
+        result.elements.restore(index, $semanticConstantValue(
+                &analyzer, &source, value, &fieldType))
+    }
+    result
+}

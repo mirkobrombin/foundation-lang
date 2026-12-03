@@ -34,6 +34,7 @@
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
 
@@ -295,6 +296,7 @@ class LlvmEmitter {
         }
         declareChannelDrops();
         declareFunctions();
+        declareDataSymbols();
         if (diagnostics_.hasErrors()) {
             return false;
         }
@@ -1694,6 +1696,135 @@ class LlvmEmitter {
             if (type.kind == TypeKind::View) {
                 declaration.addParamAttr(position, llvm::Attribute::ReadOnly);
             }
+        }
+    }
+
+    llvm::Type *constantStorageType(const Type &type) {
+        return type == boolType ? llvm::Type::getInt8Ty(context_) : typeOf(type);
+    }
+
+    void collectConstant(const FirConstant &constant, std::uint64_t offset,
+                         std::vector<std::pair<std::uint64_t, llvm::Constant *>> &leaves) {
+        const auto &layout = module_.getDataLayout();
+        switch (constant.kind) {
+        case FirConstantKind::Zero:
+            return;
+        case FirConstantKind::Integer: {
+            auto *type = llvm::cast<llvm::IntegerType>(typeOf(constant.type));
+            const auto value = constant.negative ? ~constant.magnitude + 1 : constant.magnitude;
+            leaves.emplace_back(offset, llvm::ConstantInt::get(type, value, constant.negative));
+            return;
+        }
+        case FirConstantKind::Floating:
+            leaves.emplace_back(offset,
+                                llvm::ConstantFP::get(typeOf(constant.type), constant.text));
+            return;
+        case FirConstantKind::Boolean:
+            leaves.emplace_back(offset, llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_),
+                                                               constant.boolean ? 1 : 0));
+            return;
+        case FirConstantKind::Null:
+            leaves.emplace_back(offset, llvm::ConstantPointerNull::get(pointerType()));
+            return;
+        case FirConstantKind::CString: {
+            auto *text = llvm::ConstantDataArray::getString(context_, constant.text, true);
+            auto *global = new llvm::GlobalVariable(module_, text->getType(), true,
+                                                    llvm::GlobalValue::PrivateLinkage, text,
+                                                    "data.cstring");
+            global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+            global->setAlignment(llvm::Align(1));
+            leaves.emplace_back(offset, global);
+            return;
+        }
+        case FirConstantKind::Function:
+            if (constant.function < nativeFunctions_.size() &&
+                nativeFunctions_[constant.function] != nullptr) {
+                leaves.emplace_back(offset, nativeFunctions_[constant.function]);
+            } else {
+                fail({}, "LLVM data initializer names a function without a C symbol");
+            }
+            return;
+        case FirConstantKind::Array: {
+            if (constant.type.arguments.size() != 1) {
+                return;
+            }
+            const auto stride =
+                layout.getTypeAllocSize(constantStorageType(constant.type.arguments.front()))
+                    .getFixedValue();
+            for (std::size_t index = 0; index < constant.elements.size(); ++index) {
+                collectConstant(constant.elements[index], offset + index * stride, leaves);
+            }
+            return;
+        }
+        case FirConstantKind::Struct:
+            for (std::size_t field = 0; field < constant.elements.size(); ++field) {
+                collectConstant(constant.elements[field],
+                                offset + structFieldOffset(constant.type.declaration, field),
+                                leaves);
+            }
+            return;
+        }
+    }
+
+    llvm::Constant *dataInitializer(const FirConstant &constant, llvm::Type *storage) {
+        const auto &layout = module_.getDataLayout();
+        std::vector<std::pair<std::uint64_t, llvm::Constant *>> leaves;
+        collectConstant(constant, 0, leaves);
+        std::stable_sort(leaves.begin(), leaves.end(),
+                         [](const auto &left, const auto &right) { return left.first < right.first; });
+        std::vector<llvm::Constant *> members;
+        auto *byte = llvm::Type::getInt8Ty(context_);
+        std::uint64_t position = 0;
+        for (const auto &[offset, value] : leaves) {
+            if (offset > position) {
+                members.push_back(
+                    llvm::ConstantAggregateZero::get(llvm::ArrayType::get(byte, offset - position)));
+            }
+            members.push_back(value);
+            position = offset + layout.getTypeAllocSize(value->getType()).getFixedValue();
+        }
+        const auto size = layout.getTypeAllocSize(storage).getFixedValue();
+        if (size > position) {
+            members.push_back(
+                llvm::ConstantAggregateZero::get(llvm::ArrayType::get(byte, size - position)));
+        }
+        return llvm::ConstantStruct::getAnon(context_, members, true);
+    }
+
+    void declareDataSymbols() {
+        dataGlobals_.resize(program_.dataSymbols.size());
+        std::vector<llvm::GlobalValue *> used;
+        for (std::size_t index = 0; index < program_.dataSymbols.size(); ++index) {
+            const auto &symbol = program_.dataSymbols[index];
+            auto *storage = constantStorageType(symbol.type);
+            if (storage == nullptr || !storage->isSized()) {
+                fail(symbol.span, "LLVM backend cannot lay out this data symbol");
+                continue;
+            }
+            const auto imported = symbol.kind == FirDataSymbolKind::Import;
+            llvm::Constant *initializer = nullptr;
+            if (!imported) {
+                initializer = symbol.initializer.has_value()
+                                  ? dataInitializer(*symbol.initializer, storage)
+                                  : llvm::Constant::getNullValue(storage);
+            }
+            auto *global = new llvm::GlobalVariable(
+                module_, imported ? storage : initializer->getType(),
+                symbol.kind == FirDataSymbolKind::Constant, llvm::GlobalValue::ExternalLinkage,
+                initializer, symbol.cSymbol, nullptr,
+                symbol.threadLocal ? llvm::GlobalValue::GeneralDynamicTLSModel
+                                   : llvm::GlobalValue::NotThreadLocal);
+            global->setAlignment(module_.getDataLayout().getABITypeAlign(storage));
+            if (symbol.section.has_value()) {
+                global->setSection(*symbol.section);
+            }
+            if (!imported) {
+                used.push_back(global);
+            }
+            dataGlobals_[index] = global;
+        }
+        if (!used.empty()) {
+            llvm::appendToUsed(module_, used);
         }
     }
 
@@ -5539,6 +5670,17 @@ class LlvmEmitter {
             }
             return {builder_.CreateGlobalString(literal->value, "cstring"), false};
         }
+        if (call.kind == FirCallKind::AddressOf) {
+            if (call.arguments.size() != 1 || !isPlaceExpression(call.arguments.front())) {
+                fail(span, "LLVM addressOf call has invalid arguments");
+                return {};
+            }
+            auto *address = emitAddress(call.arguments.front());
+            if (address == nullptr) {
+                return {};
+            }
+            return {address, false};
+        }
         std::vector<EmittedValue> arguments;
         arguments.reserve(call.arguments.size());
         for (const auto argument : call.arguments) {
@@ -5764,6 +5906,70 @@ class LlvmEmitter {
             result = builder_.CreateIntCast(raw, typeOf(type), true);
             break;
         }
+        case FirCallKind::AddressOf:
+            fail(span, "LLVM addressOf call was not lowered as a place");
+            return {};
+        case FirCallKind::DataAddress:
+            if (call.function >= dataGlobals_.size() || dataGlobals_[call.function] == nullptr) {
+                fail(span, "LLVM backend received an unknown data symbol");
+                return {};
+            }
+            result = dataGlobals_[call.function]->isThreadLocal()
+                         ? static_cast<llvm::Value *>(
+                               builder_.CreateThreadLocalAddress(dataGlobals_[call.function]))
+                         : dataGlobals_[call.function];
+            break;
+        case FirCallKind::VolatileRead: {
+            if (values.size() != 1) {
+                fail(span, "LLVM volatileRead call has invalid arguments");
+                return {};
+            }
+            auto *loaded = typeOf(type);
+            result = builder_.CreateAlignedLoad(
+                loaded, values.front(), module_.getDataLayout().getABITypeAlign(loaded), true,
+                "volatile.read");
+            break;
+        }
+        case FirCallKind::VolatileWrite: {
+            if (values.size() != 2) {
+                fail(span, "LLVM volatileWrite call has invalid arguments");
+                return {};
+            }
+            result = builder_.CreateAlignedStore(
+                values[1], values[0],
+                module_.getDataLayout().getABITypeAlign(values[1]->getType()), true);
+            break;
+        }
+        case FirCallKind::PointerFromAddress:
+            if (values.size() != 1) {
+                fail(span, "LLVM pointerFromAddress call has invalid arguments");
+                return {};
+            }
+            result = builder_.CreateIntToPtr(values.front(), pointerType(), "address.pointer");
+            break;
+        case FirCallKind::PointerAddress:
+            if (values.size() != 1) {
+                fail(span, "LLVM pointerAddress call has invalid arguments");
+                return {};
+            }
+            result = builder_.CreatePtrToInt(values.front(), sizeType(), "pointer.address");
+            break;
+        case FirCallKind::CopyMemory:
+            if (values.size() != 3) {
+                fail(span, "LLVM copyMemory call has invalid arguments");
+                return {};
+            }
+            result = builder_.CreateMemCpy(values[0], llvm::MaybeAlign(1), values[1],
+                                           llvm::MaybeAlign(1), integerToSize(values[2]));
+            break;
+        case FirCallKind::SetMemory:
+            if (values.size() != 3) {
+                fail(span, "LLVM setMemory call has invalid arguments");
+                return {};
+            }
+            result = builder_.CreateMemSet(values[0], values[1], integerToSize(values[2]),
+                                           llvm::MaybeAlign(1));
+            break;
         case FirCallKind::PointerCast:
             if (values.size() != 1 || call.typeArguments.size() != 2) {
                 fail(span, "LLVM pointerCast call has invalid arguments");
@@ -7270,6 +7476,7 @@ class LlvmEmitter {
     std::unordered_map<std::string, llvm::StructType *> sliceTypes_;
     std::vector<llvm::Function *> functions_;
     std::vector<llvm::Function *> nativeFunctions_;
+    std::vector<llvm::GlobalVariable *> dataGlobals_;
     std::vector<std::pair<std::pair<FirFunctionId, std::vector<Type>>, llvm::Function *>>
         variadicWrappers_;
     std::vector<llvm::Function *> functionAdapters_;

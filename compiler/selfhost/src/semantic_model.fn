@@ -17,6 +17,14 @@ enum callTargetKind {
     OffsetOf
     PointerCast
     Syscall
+    AddressOf
+    VolatileRead
+    VolatileWrite
+    PointerFromAddress
+    PointerAddress
+    CopyMemory
+    SetMemory
+    DataAddress
     Channel
     NumericConversion
 }
@@ -229,6 +237,14 @@ methods callTargetKind {
             OffsetOf: name == "OffsetOf"
             PointerCast: name == "PointerCast"
             Syscall: name == "Syscall"
+            AddressOf: name == "AddressOf"
+            VolatileRead: name == "VolatileRead"
+            VolatileWrite: name == "VolatileWrite"
+            PointerFromAddress: name == "PointerFromAddress"
+            PointerAddress: name == "PointerAddress"
+            CopyMemory: name == "CopyMemory"
+            SetMemory: name == "SetMemory"
+            DataAddress: name == "DataAddress"
             Channel: name == "Channel"
             NumericConversion: name == "NumericConversion"
         }
@@ -304,6 +320,8 @@ struct semanticModel {
     contracts own arena<semanticContract>
     attributeDeclarations own arena<firAttributeDeclaration>
     functions own arena<semanticFunction>
+    dataSymbols own arena<firDataSymbol>
+    expressionDataSymbols own arena<Option<u64>>
     main u64
 }
 
@@ -437,6 +455,8 @@ fn newSemanticModel(&source program) own semanticModel {
         contracts = newArena<semanticContract>()
         attributeDeclarations = newArena<firAttributeDeclaration>()
         functions = newArena<semanticFunction>()
+        dataSymbols = newArena<firDataSymbol>()
+        expressionDataSymbols = newArena<Option<u64>>()
         main = 0
     }
     var index u64 = 0
@@ -461,6 +481,7 @@ fn newSemanticModel(&source program) own semanticModel {
         discard result.channelSenderClones.add(false)
         discard result.expressionBorrowedClosures.add(false)
         discard result.expressionMoves.add(false)
+        addMissing<u64>(&result.expressionDataSymbols)
         index += 1
     }
     index = 0

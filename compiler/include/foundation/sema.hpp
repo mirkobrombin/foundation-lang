@@ -31,6 +31,14 @@ enum class CallTargetKind {
     OffsetOf,
     PointerCast,
     Syscall,
+    AddressOf,
+    VolatileRead,
+    VolatileWrite,
+    PointerFromAddress,
+    PointerAddress,
+    CopyMemory,
+    SetMemory,
+    DataAddress,
     Channel,
     NumericConversion,
 };
@@ -283,6 +291,8 @@ struct SemanticModel {
     std::vector<FirAttributeDeclaration> attributeDeclarations;
     std::vector<SemanticFunction> functions;
     FirFunctionId main{};
+    std::vector<FirDataSymbol> dataSymbols;
+    std::vector<std::optional<std::size_t>> expressionDataSymbols;
 };
 
 struct AnalyzeOptions {

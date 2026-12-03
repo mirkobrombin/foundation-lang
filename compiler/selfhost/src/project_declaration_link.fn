@@ -566,6 +566,37 @@ fn linkProjectFunctions(
     mainDeclared
 }
 
+fn linkProjectDataSymbols(
+    &source program,
+    currentPackage String,
+    sourcePath String,
+    &aliases arena<projectImportAlias>,
+    &symbols projectSymbolTable,
+    &diagnostics diagnostics
+) void {
+    var index u64 = 0
+    while index < source.dataSymbols.len() {
+        var declaration = match source.dataSymbols.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        declaration.packageName = text.Copy(currentPackage)
+        declaration.sourcePath = text.Copy(sourcePath)
+        var typeParameters = collections.NewList<String>()
+        linkProjectType(
+            &declaration.type, currentPackage, &aliases, &symbols, &typeParameters,
+            &diagnostics)
+        linkProjectAttributes(
+            &source, &declaration.attributes, currentPackage, &aliases, &symbols,
+            &typeParameters, &diagnostics)
+        linkProjectOptionalExpression(
+            &source, declaration.initializer, currentPackage, &aliases, &symbols,
+            &typeParameters, &diagnostics)
+        source.dataSymbols.restore(index, $declaration)
+        index += 1
+    }
+}
+
 fn linkProjectFile(
     &file parsedProjectFile,
     &symbols projectSymbolTable,
@@ -586,6 +617,8 @@ fn linkProjectFile(
         &file.program, packageName, &aliases, &symbols, &diagnostics)
     linkProjectContracts(
         &file.program, packageName, &aliases, &symbols, &diagnostics)
+    linkProjectDataSymbols(
+        &file.program, packageName, sourcePath, &aliases, &symbols, &diagnostics)
     linkProjectFunctions(
         &file.program, packageName, sourcePath, &aliases, &symbols, &diagnostics,
         foundMain, target)

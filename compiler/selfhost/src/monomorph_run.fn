@@ -24,6 +24,7 @@ fn monomorphizeProgramEntry(
     entry u64
 ) own firProgram {
     var state = newMonomorphizer()
+    instantiateMonomorphDataSymbols(&state, &source, false, "")
     var arguments = newArena<semanticType>()
     state.result.main = instantiateMonomorphFunction(
         &state, &source, entry, &arguments)
@@ -69,6 +70,7 @@ fn monomorphizePackageInterface(
     packageName String
 ) own firProgram {
     var state = newMonomorphizer()
+    instantiateMonomorphDataSymbols(&state, &source, true, packageName)
     var index u64 = 0
     while index < source.functions.len() {
         var function = match source.functions.take(index) {
@@ -88,4 +90,55 @@ fn monomorphizePackageInterface(
     var result = finishMonomorphizer($state)
     markFirDivergingFunctions(&result)
     result
+}
+
+fn instantiateMonomorphDataSymbols(
+    &state monomorphizer,
+    &source firProgram,
+    restricted bool,
+    packageName String
+) void {
+    var index u64 = 0
+    while index < source.dataSymbols.len() {
+        var symbol = firDataSymbolAt(&source.dataSymbols, index)
+        if restricted && !symbol.kind.Matches("Import") && symbol.packageName != packageName {
+            symbol.kind = .Import
+            symbol.initializer = .None
+            symbol.section = .None
+        }
+        symbol.type = instantiateMonomorphType(&state, &source, &symbol.type)
+        match replace symbol.initializer with .None {
+            None: {}
+            Some(value): {
+                var constant = value
+                instantiateMonomorphConstant(&state, &source, &constant)
+                symbol.initializer = .Some(constant)
+            }
+        }
+        discard state.result.dataSymbols.add($symbol)
+        index += 1
+    }
+}
+
+fn instantiateMonomorphConstant(
+    &state monomorphizer,
+    &source firProgram,
+    &constant firConstant
+) void {
+    constant.type = instantiateMonomorphType(&state, &source, &constant.type)
+    if constant.kind.Matches("Function") {
+        var arguments = newArena<semanticType>()
+        constant.function = instantiateMonomorphFunction(
+            &state, &source, constant.function, &arguments)
+    }
+    var index u64 = 0
+    while index < constant.elements.len() {
+        var element = match constant.elements.take(index) {
+            None: panic("constant element slot is empty")
+            Some(value): value
+        }
+        instantiateMonomorphConstant(&state, &source, &element)
+        constant.elements.restore(index, $element)
+        index += 1
+    }
 }

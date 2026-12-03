@@ -623,6 +623,7 @@ class Monomorphizer {
     explicit Monomorphizer(const FirProgram &source) : source_(source) {}
 
     FirProgram run() {
+        instantiateDataSymbols(std::nullopt);
         result_.main = instantiateFunction(source_.main, {});
         for (std::size_t index = 0; index < source_.functions.size(); ++index) {
             const auto &function = source_.functions[index];
@@ -634,6 +635,7 @@ class Monomorphizer {
     }
 
     FirProgram runPackageInterface(std::string_view packageName) {
+        instantiateDataSymbols(packageName);
         for (std::size_t index = 0; index < source_.functions.size(); ++index) {
             const auto &function = source_.functions[index];
             if (function.cSymbol.has_value() && function.hasBody &&
@@ -642,6 +644,32 @@ class Monomorphizer {
             }
         }
         return std::move(result_);
+    }
+
+    void instantiateDataSymbols(std::optional<std::string_view> packageName) {
+        for (auto symbol : source_.dataSymbols) {
+            if (packageName.has_value() && symbol.kind != FirDataSymbolKind::Import &&
+                symbol.packageName != *packageName) {
+                symbol.kind = FirDataSymbolKind::Import;
+                symbol.initializer.reset();
+                symbol.section.reset();
+            }
+            symbol.type = instantiateType(symbol.type);
+            if (symbol.initializer.has_value()) {
+                instantiateConstant(*symbol.initializer);
+            }
+            result_.dataSymbols.push_back(std::move(symbol));
+        }
+    }
+
+    void instantiateConstant(FirConstant &constant) {
+        constant.type = instantiateType(constant.type);
+        if (constant.kind == FirConstantKind::Function) {
+            constant.function = instantiateFunction(constant.function, {});
+        }
+        for (auto &element : constant.elements) {
+            instantiateConstant(element);
+        }
     }
 
     FirProgram runSourcePackage(std::string_view packageName) {
@@ -2921,6 +2949,64 @@ class FunctionEmitter {
             out_ << ");\n";
             return {temporary, false};
         }
+        if (call.kind == FirCallKind::AddressOf) {
+            if (orderedArguments.size() != 1) {
+                internalError("addressOf has invalid arguments");
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << cType(type) << ' ' << temporary << " = &("
+                 << orderedArguments.front() << ");\n";
+            return {temporary, false};
+        }
+        if (call.kind == FirCallKind::DataAddress) {
+            if (call.function >= program_.dataSymbols.size()) {
+                internalError("C data symbol is unknown");
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << cType(type) << ' ' << temporary << " = ("
+                 << cType(type) << ")&" << program_.dataSymbols[call.function].cSymbol << ";\n";
+            return {temporary, false};
+        }
+        if (call.kind == FirCallKind::VolatileRead) {
+            if (orderedArguments.size() != 1) {
+                internalError("volatileRead has invalid arguments");
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << cType(type) << ' ' << temporary << " = *(volatile "
+                 << cType(type) << " *)" << orderedArguments.front() << ";\n";
+            return {temporary, false};
+        }
+        if (call.kind == FirCallKind::VolatileWrite) {
+            if (orderedArguments.size() != 2) {
+                internalError("volatileWrite has invalid arguments");
+            }
+            const auto &valueType = function_.expressions[call.arguments[1]].type;
+            out_ << indentation(depth) << "*(volatile " << cType(valueType) << " *)"
+                 << orderedArguments[0] << " = " << orderedArguments[1] << ";\n";
+            return {"", false};
+        }
+        if (call.kind == FirCallKind::PointerFromAddress ||
+            call.kind == FirCallKind::PointerAddress) {
+            if (orderedArguments.size() != 1) {
+                internalError("pointer address conversion has invalid arguments");
+            }
+            const auto temporary = nextTemporary();
+            out_ << indentation(depth) << cType(type) << ' ' << temporary << " = ("
+                 << cType(type) << ")(uintptr_t)" << orderedArguments.front() << ";\n";
+            return {temporary, false};
+        }
+        if (call.kind == FirCallKind::CopyMemory || call.kind == FirCallKind::SetMemory) {
+            if (orderedArguments.size() != 3) {
+                internalError("memory operation has invalid arguments");
+            }
+            out_ << indentation(depth)
+                 << (call.kind == FirCallKind::CopyMemory ? "fdn_memory_copy((void *)"
+                                                           : "fdn_memory_set((void *)")
+                 << orderedArguments[0]
+                 << (call.kind == FirCallKind::CopyMemory ? ", (const void *)" : ", ")
+                 << orderedArguments[1] << ", (size_t)" << orderedArguments[2] << ");\n";
+            return {"", false};
+        }
         if (call.kind == FirCallKind::PointerCast) {
             if (orderedArguments.size() != 1 || call.typeArguments.size() != 2) {
                 internalError("pointerCast has invalid arguments");
@@ -4449,6 +4535,86 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
         out << "#if defined(_MSC_VER)\n#pragma warning(pop)\n#endif\n";
     }
     out << '\n';
+}
+
+std::string cConstant(const FirProgram &program, const FirConstant &constant) {
+    switch (constant.kind) {
+    case FirConstantKind::Zero:
+        return constant.type.kind == TypeKind::Struct || constant.type.kind == TypeKind::Array
+                   ? "{0}"
+                   : "0";
+    case FirConstantKind::Integer:
+        return integerConstant(FirIntegerExpression{constant.magnitude, constant.negative},
+                               constant.type);
+    case FirConstantKind::Floating:
+        return constant.type == f32Type ? constant.text + 'f' : constant.text;
+    case FirConstantKind::Boolean:
+        return constant.boolean ? "true" : "false";
+    case FirConstantKind::Null:
+        return "NULL";
+    case FirConstantKind::CString:
+        return "(const uint8_t *)" + cString(constant.text);
+    case FirConstantKind::Function:
+        return "(" + cType(constant.type) + ")" + *program.functions[constant.function].cSymbol;
+    case FirConstantKind::Array: {
+        std::string result = "{ .fdn_data = { ";
+        for (std::size_t index = 0; index < constant.elements.size(); ++index) {
+            result += (index == 0 ? "" : ", ") + cConstant(program, constant.elements[index]);
+        }
+        return result + " } }";
+    }
+    case FirConstantKind::Struct: {
+        std::string result = "{ ";
+        auto first = true;
+        for (std::size_t field = 0; field < constant.elements.size(); ++field) {
+            if (constant.elements[field].kind == FirConstantKind::Zero) {
+                continue;
+            }
+            result += (first ? "." : ", .") + fieldName(field) + " = " +
+                      cConstant(program, constant.elements[field]);
+            first = false;
+        }
+        return first ? "{0}" : result + " }";
+    }
+    }
+    return "0";
+}
+
+void emitDataSymbols(std::ostringstream &out, const FirProgram &program) {
+    for (const auto &symbol : program.dataSymbols) {
+        if (symbol.kind == FirDataSymbolKind::Import) {
+            out << "extern " << (symbol.threadLocal ? "FDN_DATA_THREAD_LOCAL " : "")
+                << cType(symbol.type) << ' ' << symbol.cSymbol << ";\n";
+            continue;
+        }
+        if (symbol.section.has_value()) {
+            out << "FDN_DATA_SECTION(" << cString(*symbol.section) << ")\n";
+        }
+        out << (symbol.threadLocal ? "FDN_DATA_THREAD_LOCAL " : "") << "FDN_DATA_USED "
+            << (symbol.kind == FirDataSymbolKind::Constant ? "const " : "") << cType(symbol.type)
+            << ' ' << symbol.cSymbol << " = "
+            << (symbol.initializer.has_value() ? cConstant(program, *symbol.initializer) : "{0}")
+            << ";\n";
+    }
+    if (!program.dataSymbols.empty()) {
+        out << '\n';
+    }
+}
+
+void emitDataSymbolMacros(std::ostringstream &out, const FirProgram &program) {
+    if (program.dataSymbols.empty()) {
+        return;
+    }
+    out << "#if defined(_MSC_VER)\n"
+           "#define FDN_DATA_THREAD_LOCAL __declspec(thread)\n"
+           "#define FDN_DATA_USED\n"
+           "#define FDN_DATA_SECTION(name) __pragma(section(name, read, write)) "
+           "__declspec(allocate(name))\n"
+           "#else\n"
+           "#define FDN_DATA_THREAD_LOCAL _Thread_local\n"
+           "#define FDN_DATA_USED __attribute__((used))\n"
+           "#define FDN_DATA_SECTION(name) __attribute__((section(name)))\n"
+           "#endif\n\n";
 }
 
 void emitEnumDefinition(std::ostringstream &out, const FirProgram &program, FirEnumId id) {
@@ -6496,6 +6662,8 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         out << ";\n";
     }
     out << '\n';
+    emitDataSymbolMacros(out, program);
+    emitDataSymbols(out, program);
 
     for (std::size_t index = 0; index < program.functions.size(); ++index) {
         emitTaskFrameDefinition(out, program, index);

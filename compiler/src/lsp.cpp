@@ -185,6 +185,63 @@ constexpr std::array builtinEditorInfos{
         "number usize",
     },
     BuiltinEditorInfo{
+        "addressOf",
+        "fn addressOf(place T) *T",
+        "addressOf(${1:place})",
+        "Returns a raw pointer to a local, field, or array element: `*T` for a mutable place and "
+        "`*const T` for a read-only one. This is available only inside `unsafe`.",
+        "place T",
+    },
+    BuiltinEditorInfo{
+        "volatileRead",
+        "fn volatileRead(pointer *const T) T",
+        "volatileRead(${1:pointer})",
+        "Reads one machine scalar or raw pointer with a single access that is never removed, "
+        "merged, or reordered against other volatile accesses. This is available only inside "
+        "`unsafe`.",
+        "pointer *const T",
+    },
+    BuiltinEditorInfo{
+        "volatileWrite",
+        "fn volatileWrite(pointer *T, value T) void",
+        "volatileWrite(${1:pointer}, ${2:value})",
+        "Writes one machine scalar or raw pointer with a single access that is never removed, "
+        "merged, or reordered against other volatile accesses. This is available only inside "
+        "`unsafe`.",
+        "pointer *T",
+    },
+    BuiltinEditorInfo{
+        "pointerFromAddress",
+        "fn pointerFromAddress<P>(address usize) P",
+        "pointerFromAddress<${1:P}>(${2:address})",
+        "Produces a raw or C function pointer from an integer address. This is available only "
+        "inside `unsafe`.",
+        "address usize",
+    },
+    BuiltinEditorInfo{
+        "pointerAddress",
+        "fn pointerAddress(pointer P) usize",
+        "pointerAddress(${1:pointer})",
+        "Returns the address of a raw or C function pointer without dereferencing it.",
+        "pointer P",
+    },
+    BuiltinEditorInfo{
+        "copyMemory",
+        "fn copyMemory(destination *void, source *const void, length usize) void",
+        "copyMemory(${1:destination}, ${2:source}, ${3:length})",
+        "Copies `length` bytes between non-overlapping regions, with `memcpy` semantics. This is "
+        "available only inside `unsafe`.",
+        "destination *void",
+    },
+    BuiltinEditorInfo{
+        "setMemory",
+        "fn setMemory(destination *void, value u8, length usize) void",
+        "setMemory(${1:destination}, ${2:value}, ${3:length})",
+        "Sets `length` bytes to `value`, with `memset` semantics. This is available only inside "
+        "`unsafe`.",
+        "destination *void",
+    },
+    BuiltinEditorInfo{
         "channel",
         "fn channel<T>(capacity u64) Channel<T>",
         "channel<${1:T}>(${2:capacity})",

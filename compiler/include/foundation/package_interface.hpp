@@ -131,6 +131,15 @@ struct PiiFunction {
     bool variadic{};
 };
 
+struct PiiDataSymbol {
+    std::string foundationName;
+    std::string cSymbol;
+    PiiType type;
+    bool constant{};
+    bool threadLocal{};
+    std::optional<std::string> section;
+};
+
 struct ForeignProvenance {
     PiiEcosystem ecosystem{PiiEcosystem::C};
     std::string identifier;
@@ -173,6 +182,7 @@ struct PackageInterface {
     std::vector<PiiStructLayout> layouts;
     std::vector<PiiFunction> imports;
     std::vector<PiiFunction> exports;
+    std::vector<PiiDataSymbol> data;
     std::vector<ForeignProvenance> foreign;
     std::string canonicalSha256;
 };

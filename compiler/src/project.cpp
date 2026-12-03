@@ -288,6 +288,13 @@ void appendProgram(Program &target, Program source) {
     for (auto &declaration : source.attributeDeclarations) {
         target.attributeDeclarations.push_back(std::move(declaration));
     }
+    for (auto &declaration : source.dataSymbols) {
+        remapAttributes(declaration.attributes, expressionOffset);
+        if (declaration.initializer.has_value()) {
+            *declaration.initializer += expressionOffset;
+        }
+        target.dataSymbols.push_back(std::move(declaration));
+    }
     for (auto &function : source.functions) {
         remapAttributes(function.attributes, expressionOffset);
         for (auto &parameter : function.parameters) {
@@ -953,6 +960,18 @@ void linkFile(ParsedFile &file, const SymbolTable &symbols, Diagnostics &diagnos
         linkAttributes(file.program, declaration.attributes, packageName, aliases, symbols,
                        parameters, diagnostics);
         declaration.name = internalName(packageName, declaration.name);
+    }
+    for (auto &declaration : file.program.dataSymbols) {
+        declaration.packageName = packageName;
+        declaration.sourcePath = sourcePath;
+        const std::unordered_set<std::string> parameters;
+        linkType(declaration.type, packageName, aliases, symbols, parameters, diagnostics);
+        linkAttributes(file.program, declaration.attributes, packageName, aliases, symbols,
+                       parameters, diagnostics);
+        if (declaration.initializer.has_value()) {
+            linkExpression(file.program, *declaration.initializer, packageName, aliases, symbols,
+                           parameters, diagnostics);
+        }
     }
     for (auto &function : file.program.functions) {
         function.packageName = packageName;
