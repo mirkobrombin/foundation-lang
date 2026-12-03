@@ -140,8 +140,21 @@ void reportDifference(std::string_view stream, const std::string &expected,
 }
 
 int runServer(std::istream &input, std::ostream &output, std::ostream &errors) {
-    const auto *server = std::getenv("FOUNDATION_LS_SERVER");
-    if (server == nullptr || *server == '\0') {
+    std::string server;
+#ifdef _WIN32
+    constexpr auto variable = "FOUNDATION_LS_SERVER";
+    const auto required = GetEnvironmentVariableA(variable, nullptr, 0);
+    if (required != 0) {
+        server.resize(required);
+        const auto copied = GetEnvironmentVariableA(variable, server.data(), required);
+        server.resize(copied < required ? copied : 0);
+    }
+#else
+    if (const auto *value = std::getenv("FOUNDATION_LS_SERVER"); value != nullptr) {
+        server = value;
+    }
+#endif
+    if (server.empty()) {
         return foundation::runLanguageServer(input, output, errors);
     }
     std::ostringstream request;

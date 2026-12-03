@@ -879,7 +879,8 @@ if(MSVC)
     target_compile_options(foundationc PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls-stage0 PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
-    target_compile_options(foundation-mcp PRIVATE /W4 /permissive- /EHsc)
+    target_compile_options(foundation-mcp PRIVATE /W4 /permissive- /EHsc
+        /external:anglebrackets /external:W0)
     set_source_files_properties(
         compiler/src/driver.cpp
         compiler/src/llvm_codegen.cpp
