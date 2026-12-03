@@ -1,0 +1,325 @@
+package foundation.binding
+
+import std.text
+
+// The kind of a boundary type, named in the interface document by KindName.
+enum TypeKind {
+    Void
+    I8
+    I16
+    I32
+    I64
+    ISize
+    U8
+    U16
+    U32
+    U64
+    USize
+    F32
+    F64
+    Bool
+    StringValue
+    Raw
+    RawConst
+    Array
+    Slice
+    Own
+    View
+    Edit
+    StructValue
+    EnumValue
+    ContractValue
+    Function
+    Task
+    Channel
+    Sender
+    Receiver
+}
+
+// A boundary type. A raw pointer, array, or slice has its element as the only
+// argument; a function type has its result first and then its parameters.
+struct Type {
+    Kind TypeKind
+    Name String
+    Abi String
+    Nullable bool
+    Variadic bool
+    Length u64
+    Arguments own Items<Type>
+}
+
+// A function parameter. Ownership is the interface document spelling, such
+// as value, borrowed, or caller_owned_result.
+struct Parameter {
+    Name String
+    Type Type
+    Ownership String
+}
+
+// One field of a C layout struct.
+struct LayoutField {
+    FoundationName String
+    CName String
+    Type Type
+}
+
+// A struct with a checked C layout.
+struct Layout {
+    FoundationName String
+    CName String
+    Fields own Items<LayoutField>
+}
+
+// The location of a declaration, relative to the package root.
+struct Source {
+    Path String
+    Offset u64
+    Length u64
+    Line u64
+    Column u64
+}
+
+// The completion callback of an asynchronous native import.
+struct Callback {
+    Name String
+    Parameters own Items<Parameter>
+    Result Type
+    Errors String
+    Lifetime String
+    Protocol String
+    ContextHandle Option<String>
+    CancelSymbol Option<String>
+}
+
+// An exported or imported C ABI function.
+struct Function {
+    FoundationName String
+    CSymbol String
+    Exported bool
+    Parameters own Items<Parameter>
+    Variadic bool
+    Result Type
+    ResultOwnership String
+    Errors String
+    Callback Option<Callback>
+    Source Source
+}
+
+// A system library the native library links, optionally for one target.
+struct Link {
+    Name String
+    Target Option<String>
+}
+
+// A package interface document. Exports and layouts are in declaration
+// order: a layout follows every layout its fields contain.
+struct Interface {
+    Schema String
+    Format u64
+    AbiMajor u64
+    AbiMinor u64
+    Package String
+    Version String
+    Language u64
+    Sdk String
+    Library String
+    SoVersion u64
+    Target String
+    Links own Items<Link>
+    Layouts own Items<Layout>
+    Imports own Items<Function>
+    Exports own Items<Function>
+}
+
+// Returns the interface document spelling of a type kind.
+fn KindName(kind TypeKind) String {
+    match kind {
+        Void: "void"
+        I8: "i8"
+        I16: "i16"
+        I32: "i32"
+        I64: "i64"
+        ISize: "isize"
+        U8: "u8"
+        U16: "u16"
+        U32: "u32"
+        U64: "u64"
+        USize: "usize"
+        F32: "f32"
+        F64: "f64"
+        Bool: "bool"
+        StringValue: "string"
+        Raw: "raw"
+        RawConst: "raw_const"
+        Array: "array"
+        Slice: "slice"
+        Own: "own"
+        View: "view"
+        Edit: "edit"
+        StructValue: "struct"
+        EnumValue: "enum"
+        ContractValue: "contract"
+        Function: "function"
+        Task: "task"
+        Channel: "channel"
+        Sender: "sender"
+        Receiver: "receiver"
+    }
+}
+
+// Reports whether a kind has the interface document spelling name.
+fn KindIs(kind TypeKind, name String) bool {
+    KindName(kind) == name
+}
+
+// Reports whether a kind is a machine integer, float, or bool.
+fn IsScalar(kind TypeKind) bool {
+    match kind {
+        I8: true
+        I16: true
+        I32: true
+        I64: true
+        ISize: true
+        U8: true
+        U16: true
+        U32: true
+        U64: true
+        USize: true
+        F32: true
+        F64: true
+        Bool: true
+        _: false
+    }
+}
+
+// Reports whether a kind is a mutable or read-only raw pointer.
+fn IsRaw(kind TypeKind) bool {
+    match kind {
+        Raw: true
+        RawConst: true
+        _: false
+    }
+}
+
+// Creates a type of a kind without name or arguments.
+fn NewType(kind TypeKind) Type {
+    Type {
+        Kind = kind
+        Name = ""
+        Abi = ""
+        Nullable = false
+        Variadic = false
+        Length = 0
+        Arguments = NewItems<Type>()
+    }
+}
+
+// Copies a type with its arguments.
+fn CopyType(&value Type) Type {
+    var arguments = NewItems<Type>()
+    var index u64 = 0
+    while index < value.Arguments.Len() {
+        var argument = TypeArgument(&value, index)
+        discard arguments.Add(CopyType(&argument))
+        index += 1
+    }
+    Type {
+        Kind = value.Kind
+        Name = text.Copy(value.Name)
+        Abi = text.Copy(value.Abi)
+        Nullable = value.Nullable
+        Variadic = value.Variadic
+        Length = value.Length
+        Arguments = arguments
+    }
+}
+
+// Copies the argument at a position of a type.
+fn TypeArgument(&value Type, index u64) Type {
+    var argument = match value.Arguments.Take(index) {
+        None: panic("binding type argument slot is empty")
+        Some(found): found
+    }
+    const copied = CopyType(&argument)
+    value.Arguments.Restore(index, $argument)
+    copied
+}
+
+// Copies the parameter at a position of a function.
+fn ParameterAt(&function Function, index u64) Parameter {
+    var parameter = match function.Parameters.Take(index) {
+        None: panic("binding parameter slot is empty")
+        Some(found): found
+    }
+    const copied = Parameter {
+        Name = text.Copy(parameter.Name)
+        Type = CopyType(&parameter.Type)
+        Ownership = text.Copy(parameter.Ownership)
+    }
+    function.Parameters.Restore(index, $parameter)
+    copied
+}
+
+// Copies the field at a position of a layout.
+fn FieldAt(&layout Layout, index u64) LayoutField {
+    var field = match layout.Fields.Take(index) {
+        None: panic("binding layout field slot is empty")
+        Some(found): found
+    }
+    const copied = LayoutField {
+        FoundationName = text.Copy(field.FoundationName)
+        CName = text.Copy(field.CName)
+        Type = CopyType(&field.Type)
+    }
+    layout.Fields.Restore(index, $field)
+    copied
+}
+
+// Copies the layout at a position of an interface.
+fn LayoutAt(&value Interface, index u64) Layout {
+    var layout = match value.Layouts.Take(index) {
+        None: panic("binding layout slot is empty")
+        Some(found): found
+    }
+    var fields = NewItems<LayoutField>()
+    var field u64 = 0
+    while field < layout.Fields.Len() {
+        discard fields.Add(FieldAt(&layout, field))
+        field += 1
+    }
+    const copied = Layout {
+        FoundationName = text.Copy(layout.FoundationName)
+        CName = text.Copy(layout.CName)
+        Fields = fields
+    }
+    value.Layouts.Restore(index, $layout)
+    copied
+}
+
+// Returns the C name of the layout with a Foundation name.
+fn LayoutCName(&value Interface, name String) Option<String> {
+    var index u64 = 0
+    while index < value.Layouts.Len() {
+        const layout = match value.Layouts.Take(index) {
+            None: panic("binding layout slot is empty")
+            Some(found): found
+        }
+        const same = layout.FoundationName == name
+        const cName = text.Copy(layout.CName)
+        value.Layouts.Restore(index, $layout)
+        if same return .Some(cName)
+        index += 1
+    }
+    .None
+}
+
+// Copies the name of the link at a position of an interface.
+fn LinkNameAt(&value Interface, index u64) String {
+    const link = match value.Links.Take(index) {
+        None: panic("binding link slot is empty")
+        Some(found): found
+    }
+    const name = text.Copy(link.Name)
+    value.Links.Restore(index, $link)
+    name
+}

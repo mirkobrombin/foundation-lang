@@ -88,7 +88,8 @@ bool validateLockedGraph(const LockedPackageProject &project, bool includeTestDe
     std::set<std::tuple<std::string, std::string, PackageDependencyScope>> expectedEdges;
     for (const auto &source : project.sources) {
         for (const auto &dependency : source.manifest.dependencies) {
-            if (!active(dependency, project.lock.target)) {
+            if (!active(dependency, project.lock.target) ||
+                dependency.scope == PackageDependencyScope::Generator) {
                 continue;
             }
             if (!includeTestDependencies &&

@@ -466,6 +466,12 @@ own test tree and test dependencies never enter the consuming graph. The lock re
 edges with `scope test`; runtime is the implicit default. Package digests cover both declared source
 trees, so changing a test source invalidates immutable cached content.
 
+`dependency example.generator.python 1.0.0 path ../python-generator scope generator` declares a
+binding generator for `package export`. A generator dependency needs a path source and no target
+selector. It stays outside the package graph, the lock, and the digest. A package declares the
+format it generates with `binding_generator <name> [library static|shared]`; see
+[package-interface.md](package-interface.md).
+
 `native_source path/to/provider.c [target <selector>]` declares a C source file compiled with the
 package and every application that consumes it. A manifest selector is a platform,
 `freestanding`, or `hosted`; a lock records only a target. The path must belong to a
@@ -1796,9 +1802,15 @@ C ABI. Package authors still version changes to their own exported symbols and l
 source, library, and plugin guarantees are in [compatibility.md](compatibility.md).
 
 `foundationc package export <project> -o <directory> --format <format>` derives ecosystem packages
-from that checked interface. `zig`, `rust`, and `go-cgo` include a static native artifact.
-`go-dynamic` includes a shared native artifact and a pure-Go loader. All four preserve the C ABI,
-layout, callback, and link requirements recorded by PII.
+from that checked interface. Every format except `go-source` is a binding generator: a Foundation
+package that reads the Package Interface document and writes the files of one language, run in a
+sandbox. The SDK ships `zig`, `rust`, `go-cgo`, `go-dynamic`, and `vala`; a project can add or
+override a format with a `scope generator` dependency. The compiler writes the native library
+under `native/` and the document as `foundation.pii.json`. `zig`, `rust`, `go-cgo`, and `vala`
+include a static native artifact; `go-dynamic` includes a shared native artifact and a pure-Go
+loader. The generators preserve the C ABI, layout, callback, and link requirements recorded by
+PII. The document schema, the generator protocol, and the sandbox are specified in
+[package-interface.md](package-interface.md).
 
 `foundationc package snapshot <project> -o <directory>` materializes the canonical manifest and
 the source files covered by the compiler package digest. The destination must not exist. Package

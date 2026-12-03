@@ -2423,9 +2423,239 @@ int buildLibrary(const std::filesystem::path &source,
     return 0;
 }
 
+namespace {
+
+struct BindingGenerator {
+    std::string name;
+    std::filesystem::path directory;
+    std::filesystem::path manifestPath;
+    PackageBindingLibrary library{PackageBindingLibrary::Static};
+    bool shipped{};
+};
+
+void reportGeneratorError(const std::filesystem::path &path, std::string code,
+                          std::string message, std::string_view log = {}) {
+    std::cerr << renderPackageError({path, 1, 1, std::move(code), std::move(message)});
+    if (!log.empty()) {
+        std::cerr << log;
+        if (log.back() != '\n') {
+            std::cerr << '\n';
+        }
+    }
+}
+
+std::optional<BindingGenerator> bindingGeneratorAt(const std::filesystem::path &directory,
+                                                   const std::string &format, bool shipped) {
+    const auto manifestPath = directory / "foundation.package";
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(manifestPath, error)) {
+        return std::nullopt;
+    }
+    const auto manifest = readPackageManifest(manifestPath);
+    if (!manifest.value.has_value() || manifest.value->bindingGenerator != format) {
+        return std::nullopt;
+    }
+    return BindingGenerator{format, directory, manifestPath, manifest.value->bindingLibrary,
+                            shipped};
+}
+
+// Resolves a format to a generator package: a path dependency of the project with scope
+// generator first, then the generator shipped with the SDK.
+std::optional<BindingGenerator> findBindingGenerator(const std::filesystem::path &manifestPath,
+                                                     const PackageManifest &manifest,
+                                                     const std::string &format) {
+    for (const auto &dependency : manifest.dependencies) {
+        if (dependency.scope != PackageDependencyScope::Generator) {
+            continue;
+        }
+        const auto directory =
+            (manifestPath.parent_path() / dependency.location).lexically_normal();
+        if (auto found = bindingGeneratorAt(directory, format, false)) {
+            return found;
+        }
+    }
+    if (const auto libexec = sdkLibexecDirectory()) {
+        return bindingGeneratorAt(*libexec / "generators" / format, format, true);
+    }
+    return std::nullopt;
+}
+
+std::string readTextOrEmpty(const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    return contents.str();
+}
+
+std::optional<std::filesystem::path>
+bindingGeneratorExecutable(const BindingGenerator &generator,
+                           const std::filesystem::path &work, BackendKind backend) {
+#ifdef _WIN32
+    const auto prebuilt = generator.directory / "generator.exe";
+    const auto built = work / "generator.exe";
+#else
+    const auto prebuilt = generator.directory / "generator";
+    const auto built = work / "generator";
+#endif
+    std::error_code error;
+    if (generator.shipped && std::filesystem::is_regular_file(prebuilt, error)) {
+        return prebuilt;
+    }
+    const auto compiler = compilerExecutablePath();
+    if (!compiler.has_value()) {
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+                             "generator " + generator.name + " cannot be built");
+        return std::nullopt;
+    }
+    const auto package = work / "package";
+    auto status = runProcess({compiler->string(), "package", "snapshot",
+                              generator.directory.string(), "-o", package.string()},
+                             ProcessOutput::StdoutToStderrOnFailure);
+    if (status == 0) {
+        status = runProcess({compiler->string(), "package", "resolve", package.string()},
+                            ProcessOutput::StdoutToStderrOnFailure);
+    }
+    if (status == 0) {
+        status = runProcess({compiler->string(), "build", package.string(), "-o",
+                             built.string(), "--backend", std::string(backendKindName(backend))},
+                            ProcessOutput::StdoutToStderrOnFailure);
+    }
+    if (status != 0) {
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+                             "generator " + generator.name + " failed to build");
+        return std::nullopt;
+    }
+    return built;
+}
+
+// Runs a generator in the sandbox and leaves its files in work/root/output.
+bool runBindingGenerator(const BindingGenerator &generator, const std::filesystem::path &work,
+                         const std::filesystem::path &executable,
+                         const std::string &interfaceText) {
+    const auto libexec = sdkLibexecDirectory();
+    const auto sandbox = libexec.has_value() ? *libexec / "generator-sandbox"
+                                             : std::filesystem::path{};
+    std::error_code error;
+    if (sandbox.empty() || !std::filesystem::is_regular_file(sandbox, error)) {
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+                             "generator " + generator.name +
+                                 " cannot run: the generator sandbox is not available on this "
+                                 "host");
+        return false;
+    }
+    const auto interfacePath = work / "interface.json";
+    const auto logPath = work / "generator.log";
+    const auto root = work / "root";
+    std::filesystem::create_directories(root, error);
+    if (error || !writeFile(interfacePath, interfaceText) || !writeFile(logPath, "")) {
+        return false;
+    }
+    const auto status =
+        runProcess({sandbox.string(), root.string(), generator.directory.string(),
+                    executable.string(), interfacePath.string(), logPath.string()},
+                   ProcessOutput::StdoutToStderrOnFailure);
+    const auto log = readTextOrEmpty(logPath);
+    if (status == 0) {
+        return true;
+    }
+    if (status == 3) {
+        reportGeneratorError(generator.manifestPath, "FDN4143",
+                             "generator " + generator.name +
+                                 " does not support interface document foundation.pii/v1",
+                             log);
+        return false;
+    }
+    if (status == 124) {
+        reportGeneratorError(generator.manifestPath, "FDN4142",
+                             "generator " + generator.name +
+                                 " wrote outside its output directory",
+                             log);
+        return false;
+    }
+    if (status == 125) {
+        reportGeneratorError(generator.manifestPath, "FDN4142",
+                             "generator " + generator.name + " touched the network", log);
+        return false;
+    }
+    reportGeneratorError(generator.manifestPath, "FDN4141",
+                         "generator " + generator.name + " exited with status " +
+                             std::to_string(status),
+                         log);
+    return false;
+}
+
+// Collects the regular files a generator wrote, in byte order of their relative paths.
+std::optional<std::vector<std::filesystem::path>>
+generatedFiles(const BindingGenerator &generator, const std::filesystem::path &output) {
+    std::vector<std::filesystem::path> files;
+    std::error_code error;
+    for (std::filesystem::recursive_directory_iterator entry(output, error), end;
+         !error && entry != end; entry.increment(error)) {
+        const auto status = entry->symlink_status(error);
+        if (error) {
+            break;
+        }
+        if (std::filesystem::is_directory(status)) {
+            continue;
+        }
+        const auto relative = entry->path().lexically_relative(output);
+        const auto first = relative.begin() == relative.end() ? std::filesystem::path{}
+                                                               : *relative.begin();
+        if (!std::filesystem::is_regular_file(status) || first == "native" ||
+            relative == "foundation.pii.json") {
+            reportGeneratorError(generator.manifestPath, "FDN4141",
+                                 "generator " + generator.name + " wrote " +
+                                     relative.generic_string() +
+                                     ", which is not a regular file it may write");
+            return std::nullopt;
+        }
+        files.push_back(relative);
+    }
+    if (error) {
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+                             "cannot read the output of generator " + generator.name + ": " +
+                                 error.message());
+        return std::nullopt;
+    }
+    std::sort(files.begin(), files.end(), [](const auto &left, const auto &right) {
+        return left.generic_string() < right.generic_string();
+    });
+    return files;
+}
+
+bool publishPackageFile(const std::filesystem::path &outputDirectory,
+                        const std::filesystem::path &relative, std::string_view contents) {
+    const auto destination = outputDirectory / relative;
+    std::error_code error;
+    const auto destinationStatus = std::filesystem::symlink_status(destination, error);
+    if (!error && std::filesystem::is_symlink(destinationStatus)) {
+        std::cerr << "foundationc: refusing symbolic-link package output file\n";
+        return false;
+    }
+    if (error != std::errc::no_such_file_or_directory && error) {
+        std::cerr << "foundationc: cannot inspect package output file: " << error.message()
+                  << '\n';
+        return false;
+    }
+    error.clear();
+    std::filesystem::create_directories(destination.parent_path(), error);
+    if (error) {
+        std::cerr << "foundationc: cannot create package output directories: "
+                  << error.message() << '\n';
+        return false;
+    }
+    if (!writeFile(destination, contents)) {
+        return false;
+    }
+    std::cout << "package " << destination.generic_string() << '\n';
+    return true;
+}
+
+} // namespace
+
 int exportPackage(const std::filesystem::path &source,
                   const std::filesystem::path &outputDirectory,
-                  PackageExportFormat format,
+                  const std::string &format,
                   const std::vector<std::filesystem::path> &nativeInputs,
                   BackendKind backend) {
     const auto manifestPath = discoverPackageManifest(source);
@@ -2440,7 +2670,8 @@ int exportPackage(const std::filesystem::path &source,
         }
         return 1;
     }
-    if (format != PackageExportFormat::GoSource &&
+    const auto sourceExport = format == "go-source";
+    if (!sourceExport &&
         (!manifest.value->nativeLibrary || !manifest.value->nativeName.has_value())) {
         std::cerr << "foundationc: package export requires native_library c and native_name\n";
         return 2;
@@ -2460,6 +2691,15 @@ int exportPackage(const std::filesystem::path &source,
         std::cerr << "foundationc: package export requires a lock for the host target\n";
         return 2;
     }
+    std::optional<BindingGenerator> generator;
+    if (!sourceExport) {
+        generator = findBindingGenerator(*manifestPath, *manifest.value, format);
+        if (!generator.has_value()) {
+            reportGeneratorError(*manifestPath, "FDN4140",
+                                 "no generator is known for format " + format);
+            return 1;
+        }
+    }
 
     auto analysis = analyzeProject(source, {}, AnalyzeOptions{.requireMain = false},
                                    ProjectMode::Production, lock.value->target);
@@ -2470,16 +2710,15 @@ int exportPackage(const std::filesystem::path &source,
         fir = lower(analysis.program, *analysis.semantic);
         packageInterface = buildPackageInterface(*fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
-        if (format != PackageExportFormat::GoSource && packageInterface.has_value() &&
+        if (!sourceExport && packageInterface.has_value() &&
             packageInterface->exports.empty() && packageInterface->data.empty()) {
             analysis.diagnostics.error("FDN2122",
                                        missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
             packageInterface.reset();
         }
-        if (packageInterface.has_value()) {
-            generated = generatePackageExport(*fir, *packageInterface, format,
-                                              analysis.diagnostics);
+        if (packageInterface.has_value() && sourceExport) {
+            generated = generateGoSourcePackage(*fir, *packageInterface, analysis.diagnostics);
         }
     }
     Compilation result;
@@ -2488,7 +2727,8 @@ int exportPackage(const std::filesystem::path &source,
     if (const auto status = report(source, result); status != 0) {
         return status;
     }
-    if (!fir.has_value() || !packageInterface.has_value() || !generated.has_value()) {
+    if (!fir.has_value() || !packageInterface.has_value() ||
+        (sourceExport && !generated.has_value())) {
         return 1;
     }
 
@@ -2504,41 +2744,46 @@ int exportPackage(const std::filesystem::path &source,
         return 1;
     }
 
-    if (generated->artifact != PackageExportArtifact::None) {
-        const auto libraryKind = generated->artifact == PackageExportArtifact::Static
-                                     ? LibraryKind::Static
-                                     : LibraryKind::Shared;
+    if (generator.has_value()) {
+        auto temporary = createTempDirectory();
+        if (!temporary.has_value()) {
+            return 1;
+        }
+        const auto executable =
+            bindingGeneratorExecutable(*generator, temporary->path(), backend);
+        if (!executable.has_value()) {
+            return 1;
+        }
+        const auto interfaceText = renderPackageInterfaceJson(*packageInterface);
+        if (!runBindingGenerator(*generator, temporary->path(), *executable, interfaceText)) {
+            return 1;
+        }
+        const auto generatedRoot = temporary->path() / "root" / "output";
+        const auto files = generatedFiles(*generator, generatedRoot);
+        if (!files.has_value()) {
+            return 1;
+        }
+        const auto libraryKind = generator->library == PackageBindingLibrary::Shared
+                                     ? LibraryKind::Shared
+                                     : LibraryKind::Static;
         const auto status = buildLibrary(source, outputDirectory / "native", libraryKind,
                                          nativeInputs, backend);
         if (status != 0) {
             return status;
         }
+        for (const auto &file : *files) {
+            if (!publishPackageFile(outputDirectory, file,
+                                    readTextOrEmpty(generatedRoot / file))) {
+                return 1;
+            }
+        }
+        return publishPackageFile(outputDirectory, "foundation.pii.json", interfaceText) ? 0 : 1;
     }
 
     for (const auto &file : generated->files) {
-        const auto destination = outputDirectory / file.path;
-        error.clear();
-        const auto destinationStatus = std::filesystem::symlink_status(destination, error);
-        if (!error && std::filesystem::is_symlink(destinationStatus)) {
-            std::cerr << "foundationc: refusing symbolic-link package output file\n";
+        if (!publishPackageFile(outputDirectory, file.path, file.contents)) {
             return 1;
         }
-        if (error != std::errc::no_such_file_or_directory && error) {
-            std::cerr << "foundationc: cannot inspect package output file: " << error.message()
-                      << '\n';
-            return 1;
-        }
-        error.clear();
-        std::filesystem::create_directories(destination.parent_path(), error);
-        if (error) {
-            std::cerr << "foundationc: cannot create package output directories: "
-                      << error.message() << '\n';
-            return 1;
-        }
-        if (!writeFile(destination, file.contents)) {
-            return 1;
-        }
-        std::cout << "package " << destination.generic_string() << '\n';
     }
     return 0;
 }

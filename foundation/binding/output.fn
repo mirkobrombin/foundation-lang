@@ -1,0 +1,123 @@
+package foundation.binding
+
+import std.bytes
+import std.fs
+import std.path
+import std.text
+
+// The largest file a generator writes.
+fn FileLimit() u64 {
+    268435456
+}
+
+// Writes one generated file below the output directory. The location uses
+// forward slashes and must stay inside the directory.
+fn Write(output String, location String, contents String) Result<void, Failure> {
+    if text.IsEmpty(location) || path.IsAbsolute(location) || text.Contains(location, "..") {
+        return .Err(Failed("generated file location " + location + " leaves the output directory"))
+    }
+    const destination = path.Join(output, location)
+    const parent = path.Parent(destination)
+    match fs.CreateDirectory(parent) {
+        Err(error): {
+            discard error
+            return .Err(Failed("cannot create directory " + parent))
+        }
+        Ok: {}
+    }
+    match fs.WriteTextAtomic(destination, contents, FileLimit()) {
+        Err(error): {
+            discard error
+            .Err(Failed("cannot write " + destination))
+        }
+        Ok: .Ok
+    }
+}
+
+// Returns the path of the static library the compiler writes beside the
+// generated files, for the target of the interface document.
+fn StaticLibraryPath(&value Interface) String {
+    if value.Target == "windows" return "native/lib/" + value.Library + ".lib"
+    "native/lib/lib" + value.Library + ".a"
+}
+
+// Returns the ISO-HDLC CRC-32 of the bytes of a text.
+fn Crc32(value String) u64 {
+    var result u64 = 4294967295
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        result = result ^ byteAt(value, index)
+        var bit u64 = 0
+        while bit < 8 {
+            if (result & 1) != 0 {
+                result = (result >> 1) ^ 3988292384
+            } else {
+                result = result >> 1
+            }
+            bit += 1
+        }
+        index += 1
+    }
+    (~result) & 4294967295
+}
+
+// Returns the lower-case hexadecimal SHA-256 digest of the bytes of a text.
+fn Sha256Hex(value String) String {
+    var hash = bytes.NewSha256()
+    match hash.WriteText(value) {
+        Err(error): {
+            discard error
+            panic("binding digest input is too large")
+        }
+        Ok: {}
+    }
+    const digest = hash.Finish() else error {
+        discard error
+        panic("binding digest is closed")
+    }
+    const length = digest.Len() else error {
+        discard error
+        panic("binding digest is closed")
+    }
+    var builder = text.NewBuilder()
+    var index u64 = 0
+    while index < length {
+        const byte = digest.At(index) else error {
+            discard error
+            panic("binding digest byte is absent")
+        }
+        discard writeCodePoint(&builder, hexDigit(byte >> 4))
+        discard writeCodePoint(&builder, hexDigit(byte & 15))
+        index += 1
+    }
+    finishBuilder(&builder)
+}
+
+// Spells the low 32 bits of a value as eight lower-case hexadecimal digits.
+fn Hex32(value u64) String {
+    var builder = text.NewBuilder()
+    const highest u64 = 28
+    var index u64 = 0
+    while index < 8 {
+        const shift = highest - index * 4
+        discard writeCodePoint(&builder, hexDigit((value >> shift) & 15))
+        index += 1
+    }
+    finishBuilder(&builder)
+}
+
+fn hexDigit(value u64) u64 {
+    if value < 10 return 48 + value
+    87 + value
+}
+
+// Returns a text of count spaces.
+fn Spaces(count u64) String {
+    var result = ""
+    var index u64 = 0
+    while index < count {
+        result = result + " "
+        index += 1
+    }
+    result
+}

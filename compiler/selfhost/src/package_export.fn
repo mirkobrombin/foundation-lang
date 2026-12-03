@@ -4,109 +4,79 @@ import std.io
 import std.path
 import std.text
 
-enum packageExportFormat {
-    Zig
-    Rust
-    GoCgo
-    GoDynamic
-    GoSource
-}
-
-enum packageExportArtifact {
-    NoArtifact
-    StaticArchive
-    SharedLibrary
-}
-
 struct packageExportFile {
     location String
     contents String
 }
 
 struct packageExport {
-    artifact packageExportArtifact
     files own arena<packageExportFile>
 }
 
 struct packageExportRequest {
     output String
-    format packageExportFormat
-}
-
-fn parsePackageExportFormat(value String) Option<packageExportFormat> {
-    if value == "zig" return .Some(.Zig)
-    if value == "rust" return .Some(.Rust)
-    if value == "go-cgo" return .Some(.GoCgo)
-    if value == "go-dynamic" return .Some(.GoDynamic)
-    if value == "go-source" return .Some(.GoSource)
-    .None
-}
-
-fn packageExportFormatIsGoDynamic(format packageExportFormat) bool {
-    match format {
-        GoDynamic: true
-        _: false
-    }
-}
-
-fn packageExportFormatIsGoSource(format packageExportFormat) bool {
-    match format {
-        GoSource: true
-        _: false
-    }
+    format String
 }
 
 fn exportFile(location String, contents String) packageExportFile {
     packageExportFile { location = text.Copy(location) contents = text.Copy(contents) }
 }
 
-// Renders the files of one foreign-language package. The interface document
-// is rendered last because rendering it sorts the interface records in place.
-fn generatePackageExport(
+// Renders the files of the go-source format. The interface document is
+// rendered last because rendering it sorts the interface records in place.
+fn generateGoSourcePackage(
     &program firProgram,
     &described packageInterface,
-    format packageExportFormat,
     &found diagnostics
 ) Option<own packageExport> {
-    if !exportTypesMapped(&described, format, &found) return .None
+    if !exportTypesMapped(&described, &found) return .None
     var files = newArena<packageExportFile>()
-    var artifact packageExportArtifact = .StaticArchive
-    const goSource = exportGoPackageName(&described) + ".go"
-    match format {
-        Zig: {
-            discard files.add(exportFile("src/root.zig", renderZigExportSource(&described)))
-            discard files.add(exportFile("build.zig", renderZigExportBuild(&described)))
-            discard files.add(exportFile("build.zig.zon", renderZigExportManifest(&described)))
+    const translated = match translateGoSourcePackage(&program, &described, &found) {
+        None: {
+            return .None
         }
-        Rust: {
-            discard files.add(exportFile("src/lib.rs", renderRustExportSource(&described)))
-            discard files.add(exportFile("Cargo.toml", renderRustExportManifest(&described)))
-            discard files.add(exportFile("build.rs", renderRustExportBuild(&described)))
-        }
-        GoCgo: {
-            discard files.add(exportFile(goSource, renderCgoExportSource(&described)))
-            discard files.add(exportFile("go.mod", renderGoExportModule(&described, false)))
-        }
-        GoDynamic: {
-            artifact = .SharedLibrary
-            discard files.add(exportFile(goSource, renderGoDynamicExportSource(&described)))
-            discard files.add(exportFile("go.mod", renderGoExportModule(&described, true)))
-            discard files.add(exportFile("go.sum", renderGoExportSum()))
-        }
-        GoSource: {
-            artifact = .NoArtifact
-            const translated = match translateGoSourcePackage(&program, &described, &found) {
-                None: {
-                    return .None
-                }
-                Some(value): value
-            }
-            discard files.add(exportFile(goSource, translated))
-            discard files.add(exportFile("go.mod", renderGoExportModule(&described, false)))
+        Some(value): value
+    }
+    discard files.add(exportFile(exportGoPackageName(&described) + ".go", translated))
+    discard files.add(exportFile("go.mod", renderGoExportModule(&described)))
+    discard files.add(exportFile("foundation.pii.json", renderPackageInterfaceJSON(&described)))
+    .Some(own packageExport { files = files })
+}
+
+fn selectExportBackend(value String, &options compilerNativeOptions) bool {
+    if options.backendSeen return false
+    match parseCompilerBackend(value) {
+        None: false
+        Some(backend): {
+            options.backend = backend
+            options.backendSeen = true
+            true
         }
     }
-    discard files.add(exportFile("foundation.pii.json", renderPackageInterfaceJSON(&described)))
-    .Some(own packageExport { artifact = artifact files = files })
+}
+
+fn applyExportOption(
+    option String,
+    value String,
+    &output Option<String>,
+    &selected Option<String>,
+    &options compilerNativeOptions
+) bool {
+    if option == "-o" {
+        if optionStringPresent(output) return false
+        output = .Some(text.Copy(value))
+        return true
+    }
+    if option == "--format" {
+        if optionStringPresent(selected) || !validBindingGeneratorName(value) return false
+        selected = .Some(text.Copy(value))
+        return true
+    }
+    if option == "--native" {
+        discard options.inputs.add(text.Copy(value))
+        return true
+    }
+    option == "--backend" && selectExportBackend(value, &options)
 }
 
 // Parses the options after the exported project. Each option takes one value
@@ -116,49 +86,14 @@ fn parsePackageExportArguments(
     &options compilerNativeOptions
 ) Option<packageExportRequest> {
     var output Option<String> = .None
-    var selected Option<packageExportFormat> = .None
+    var selected Option<String> = .None
     var index u64 = 2
     while index < arguments.len() {
         if index + 1 >= arguments.len() return .None
         const option = packageArgument(&arguments, index)
         const value = packageArgument(&arguments, index + 1)
         index += 2
-        const formatSeen = match selected {
-            None: false
-            Some(found): {
-                discard found
-                true
-            }
-        }
-        if option == "-o" && !optionStringPresent(output) {
-            output = .Some(value)
-        } else {
-            if option == "--format" && !formatSeen {
-                match parsePackageExportFormat(value) {
-                    None: {
-                        return .None
-                    }
-                    Some(found): {
-                        selected = .Some(found)
-                    }
-                }
-            } else {
-                if option == "--native" {
-                    discard options.inputs.add($value)
-                } else {
-                    if option != "--backend" || options.backendSeen return .None
-                    match parseCompilerBackend(value) {
-                        None: {
-                            return .None
-                        }
-                        Some(backend): {
-                            options.backend = backend
-                            options.backendSeen = true
-                        }
-                    }
-                }
-            }
-        }
+        if !applyExportOption(option, value, &output, &selected, &options) return .None
     }
     const outputPath = match output {
         None: {
@@ -196,16 +131,17 @@ fn writePackageExportFiles(outputDirectory String, &files arena<packageExportFil
     0
 }
 
-// Generates a package for another language from one package project. Formats
-// that call through the C ABI also publish the native library under native/.
+// Generates a package for another language from one package project. The
+// go-source format is translated by the compiler; every other format runs the
+// binding generator of that name, which receives the package interface.
 fn exportCompilerPackage(
     input String,
     outputDirectory String,
-    format packageExportFormat,
+    formatName String,
     &options compilerNativeOptions
 ) i32 {
     var status i32 = 0
-    const sourceMode = packageExportFormatIsGoSource(format)
+    const sourceMode = formatName == "go-source"
     var project = match readCompilerNativeProject(
         input, "package export", !sourceMode, true, false, &status) {
         None: {
@@ -223,6 +159,23 @@ fn exportCompilerPackage(
         discard project
         return 2
     }
+    var generator Option<bindingGenerator> = .None
+    if !sourceMode {
+        const manifestPath = match discoverPackageManifest(input) {
+            None: panic("package export manifest is absent")
+            Some(value): value
+        }
+        match findBindingGenerator(manifestPath, &project.manifest, formatName) {
+            None: {
+                reportGeneratorError(manifestPath, "FDN4140",
+                    "no generator is known for format " + formatName, "")
+                return 1
+            }
+            Some(found): {
+                generator = .Some(found)
+            }
+        }
+    }
     const selected = loadLoweredProgram(input, false, .Production, hostTargetPlatform())
     var lowered = match selected {
         None: {
@@ -236,8 +189,21 @@ fn exportCompilerPackage(
         }
         Some(found): found
     }
+    if compilerPathIsSymbolicLink(outputDirectory) {
+        compilerProcessFailure("refusing symbolic-link package output directory")
+        return 1
+    }
+    match generator {
+        None: {}
+        Some(found): {
+            var selectedGenerator = found
+            const interfaceText = renderPackageInterfaceJSON(&described)
+            return exportWithBindingGenerator(
+                input, outputDirectory, &selectedGenerator, interfaceText, &options)
+        }
+    }
     var found = newDiagnostics()
-    const generated = generatePackageExport(&lowered.program, &described, format, &found)
+    const generated = generateGoSourcePackage(&lowered.program, &described, &found)
     var result = match generated {
         None: {
             writeCompilerFoundDiagnostics($found, &lowered.loaded.sources)
@@ -246,21 +212,6 @@ fn exportCompilerPackage(
         Some(value): value
     }
     discard found
-    if compilerPathIsSymbolicLink(outputDirectory) {
-        compilerProcessFailure("refusing symbolic-link package output directory")
-        return 1
-    }
-    const nativeDirectory = path.Join(outputDirectory, "native")
-    match result.artifact {
-        NoArtifact: {}
-        StaticArchive: {
-            status = runCompilerBuildLibrary(input, nativeDirectory, false, false, false, &options)
-        }
-        SharedLibrary: {
-            status = runCompilerBuildLibrary(input, nativeDirectory, true, false, false, &options)
-        }
-    }
-    if status != 0 return status
     writePackageExportFiles(outputDirectory, &result.files)
 }
 

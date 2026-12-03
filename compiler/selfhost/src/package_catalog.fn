@@ -257,7 +257,7 @@ fn collectPackageCatalog(
             Some(value): value
         }
         cursor += 1
-        if !packageDependencyActive(dependency, target) {
+        if !packageDependencyActive(dependency, target) || isGeneratorScope(dependency.scope) {
             pending.restore(cursor - 1, $dependency)
             continue
         }
@@ -443,7 +443,7 @@ fn enqueueRuntimeDependencies(
             None: panic("package dependency slot is empty")
             Some(value): value
         }
-        if packageDependencyActive(child, target) && !isTestScope(child.scope) {
+        if packageDependencyActive(child, target) && isRuntimeScope(child.scope) {
             discard pending.add(copyPackageDependency(child))
         }
         manifest.dependencies.restore(index, $child)

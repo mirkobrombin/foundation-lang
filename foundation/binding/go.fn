@@ -1,0 +1,366 @@
+package foundation.binding
+
+import std.format
+import std.text
+
+// Returns the Go package name of the library.
+fn GoPackageName(&value Interface) String {
+    const result = SnakeName(value.Library)
+    if Keyword(result, GoKeywords()) return result + "_"
+    result
+}
+
+// Returns the Go module path of the package.
+fn GoModulePath(&value Interface) String {
+    if text.Contains(value.Package, ".") return text.Copy(value.Package)
+    "foundation.local/" + SnakeName(value.Package)
+}
+
+// Renders go.mod; a dynamic binding requires purego.
+fn GoModule(&value Interface, dynamic bool) String {
+    const requirement = "\nrequire github.com/ebitengine/purego v0.10.2\n" if dynamic else ""
+    "module " + GoModulePath(&value) + "\n\ngo 1.24.0\n" + requirement
+}
+
+// Renders go.sum for the purego requirement.
+fn GoSum() String {
+    "github.com/ebitengine/purego v0.10.2 " +
+        "h1:W809HbnvzAxgdm+aOvlSekrM16wGCdT/e76+9tS7gzE=\n" +
+        "github.com/ebitengine/purego v0.10.2/go.mod " +
+        "h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=\n"
+}
+
+
+// A property of a boundary type that changes the rendered Go imports.
+enum TypeProbe {
+    StringText
+    UnsafeValue
+    VoidPointer
+}
+
+fn isVoidPointer(&type Type) bool {
+    if !IsRaw(type.Kind) || type.Arguments.Len() != 1 return false
+    var target = TypeArgument(&type, 0)
+    KindIs(target.Kind, "void")
+}
+
+// Reports whether a type has the probed property.
+fn TypeMatches(&type Type, probe TypeProbe) bool {
+    match probe {
+        StringText: KindIs(type.Kind, "string")
+        UnsafeValue: KindIs(type.Kind, "string") || IsRaw(type.Kind)
+        VoidPointer: isVoidPointer(&type)
+    }
+}
+
+// Reports whether any parameter of a function has the probed property.
+fn ParametersUse(&function Function, probe TypeProbe) bool {
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = ParameterAt(&function, index)
+        if TypeMatches(&parameter.Type, probe) return true
+        index += 1
+    }
+    false
+}
+
+// Reports whether an exported result, or with resultsOnly unset any exported
+// parameter, matches the probe.
+fn anyFunctionUses(&value Interface, probe TypeProbe, resultsOnly bool) bool {
+    var used = false
+    var index u64 = 0
+    while index < value.Exports.Len() && !used {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        used = TypeMatches(&function.Result, probe)
+        if !used && !resultsOnly {
+            used = ParametersUse(&function, probe)
+        }
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    used
+}
+
+// Reports whether a cgo binding needs the unsafe package.
+fn GoUsesUnsafe(&value Interface) bool {
+    value.Layouts.Len() != 0 || anyFunctionUses(&value, .UnsafeValue, false)
+}
+
+// Reports whether any exported signature passes a String.
+fn GoUsesString(&value Interface) bool {
+    anyFunctionUses(&value, .StringText, false)
+}
+
+// Reports whether any exported function returns a String.
+fn GoReturnsString(&value Interface) bool {
+    anyFunctionUses(&value, .StringText, true)
+}
+
+// Reports whether any layout field or signature uses a void pointer.
+fn GoUsesUnsafePointer(&value Interface) bool {
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = LayoutAt(&value, layoutIndex)
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = FieldAt(&layout, field)
+            if TypeMatches(&selected.Type, .VoidPointer) return true
+            field += 1
+        }
+        layoutIndex += 1
+    }
+    anyFunctionUses(&value, .VoidPointer, false)
+}
+
+// Renders the numbered function types and the layout structs.
+fn GoTypes(&value Interface, &callbacks Items<FunctionType>) String {
+    var output = ""
+    var callback u64 = 0
+    while callback < callbacks.Len() {
+        output = output + "type Callback" + format.U64(callback) + " uintptr\n"
+        callback += 1
+    }
+    if callbacks.Len() != 0 {
+        output = output + "\n"
+    }
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = LayoutAt(&value, layoutIndex)
+        output = output + "type " + TypeName(layout.FoundationName) + " struct {\n"
+        var width u64 = 0
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = FieldAt(&layout, field)
+            const nameLength = text.ByteLen(TypeName(selected.FoundationName))
+            if nameLength > width {
+                width = nameLength
+            }
+            field += 1
+        }
+        field = 0
+        while field < layout.Fields.Len() {
+            var selected = FieldAt(&layout, field)
+            const name = TypeName(selected.FoundationName)
+            const mapped = Mapped(GoType(&selected.Type, &callbacks, false, true))
+            output = output + "\t" + name + Spaces(width - text.ByteLen(name) + 1) +
+                mapped + "\n"
+            field += 1
+        }
+        output = output + "}\n\n"
+        layoutIndex += 1
+    }
+    output
+}
+
+// Renders the import block for the packages a binding uses.
+fn GoImports(runtimePackage bool, unsafePackage bool, dynamic bool) String {
+    var imported = NewItems<String>()
+    if dynamic {
+        discard imported.Add("\"fmt\"")
+    }
+    if runtimePackage {
+        discard imported.Add("\"runtime\"")
+    }
+    if unsafePackage {
+        discard imported.Add("\"unsafe\"")
+    }
+    if dynamic {
+        discard imported.Add("\"github.com/ebitengine/purego\"")
+    }
+    if imported.Len() == 0 return ""
+    if imported.Len() == 1 return "\nimport " + textAt(&imported, 0) + "\n"
+    var output = "\nimport (\n"
+    var index u64 = 0
+    while index < imported.Len() {
+        output = output + "\t" + textAt(&imported, index) + "\n"
+        index += 1
+    }
+    output + ")\n"
+}
+
+// Renders the parameter list, result, and opening brace of a Go function.
+fn GoSignature(
+    &function Function,
+    &callbacks Items<FunctionType>,
+    dynamicFunction bool
+) String {
+    var output = "("
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = ParameterAt(&function, index)
+        if index != 0 {
+            output = output + ", "
+        }
+        output = output + CamelName(parameter.Name) + " " +
+            Mapped(GoType(&parameter.Type, &callbacks, dynamicFunction, false))
+        index += 1
+    }
+    const result = Mapped(GoType(&function.Result, &callbacks, dynamicFunction, false))
+    output = output + ")"
+    if !text.IsEmpty(result) {
+        output = output + " " + result
+    }
+    output + " {\n"
+}
+
+// Keeps every String argument alive until the native call returns.
+fn GoKeepAlive(&function Function) String {
+    var output = ""
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = ParameterAt(&function, index)
+        if KindIs(parameter.Type.Kind, "string") {
+            output = output + "\truntime.KeepAlive(" + CamelName(parameter.Name) + ")\n"
+        }
+        index += 1
+    }
+    output
+}
+
+// Maps a scalar, String, or void kind to Go; void maps to an empty text.
+fn GoScalar(kind TypeKind) Option<String> {
+    match kind {
+        Void: .Some("")
+        I8: .Some("int8")
+        I16: .Some("int16")
+        I32: .Some("int32")
+        I64: .Some("int64")
+        ISize: .Some("int")
+        U8: .Some("uint8")
+        U16: .Some("uint16")
+        U32: .Some("uint32")
+        U64: .Some("uint64")
+        USize: .Some("uint")
+        F32: .Some("float32")
+        F64: .Some("float64")
+        Bool: .Some("bool")
+        StringValue: .Some("string")
+        _: .None
+    }
+}
+
+// Maps a scalar, String, or void kind to its C spelling.
+fn CScalar(kind TypeKind) Option<String> {
+    match kind {
+        Void: .Some("void")
+        I8: .Some("int8_t")
+        I16: .Some("int16_t")
+        I32: .Some("int32_t")
+        I64: .Some("int64_t")
+        ISize: .Some("intptr_t")
+        U8: .Some("uint8_t")
+        U16: .Some("uint16_t")
+        U32: .Some("uint32_t")
+        U64: .Some("uint64_t")
+        USize: .Some("uintptr_t")
+        F32: .Some("float")
+        F64: .Some("double")
+        Bool: .Some("bool")
+        StringValue: .Some("fdn_string")
+        _: .None
+    }
+}
+
+// Spells a C function type as a Go func type.
+fn GoFunctionType(&type Type, &callbacks Items<FunctionType>) Option<String> {
+    if type.Abi != "c11" || type.Arguments.Len() == 0 || type.Variadic return .None
+    var parameters = ""
+    var index u64 = 1
+    while index < type.Arguments.Len() {
+        var argument = TypeArgument(&type, index)
+        const mapped = match GoType(&argument, &callbacks, true, false) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if index != 1 {
+            parameters = parameters + ", "
+        }
+        parameters = parameters + mapped
+        index += 1
+    }
+    var resultType = TypeArgument(&type, 0)
+    const result = match GoType(&resultType, &callbacks, true, false) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const empty = text.IsEmpty(result)
+    const spaced = " " + result
+    const suffix = "" if empty else spaced
+    .Some("func(" + parameters + ")" + suffix)
+}
+
+// Maps a boundary type to Go. A dynamic binding spells function types out,
+// except in layout fields; every other function type is a numbered callback.
+fn GoType(
+    &type Type,
+    &callbacks Items<FunctionType>,
+    dynamicFunction bool,
+    layoutField bool
+) Option<String> {
+    match GoScalar(type.Kind) {
+        Some(found): {
+            return .Some(found)
+        }
+        None: {}
+    }
+    if KindIs(type.Kind, "struct") return .Some(TypeName(type.Name))
+    if KindIs(type.Kind, "array") && type.Arguments.Len() == 1 {
+        var element = TypeArgument(&type, 0)
+        const mappedElement = match GoType(&element, &callbacks, dynamicFunction, true) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if text.IsEmpty(mappedElement) return .None
+        return .Some("[" + format.U64(type.Length) + "]" + mappedElement)
+    }
+    if IsRaw(type.Kind) && type.Arguments.Len() == 1 {
+        var target = TypeArgument(&type, 0)
+        const mapped = match GoType(&target, &callbacks, dynamicFunction, false) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if text.IsEmpty(mapped) return .Some("unsafe.Pointer")
+        return .Some("*" + mapped)
+    }
+    if KindIs(type.Kind, "function") {
+        if dynamicFunction && !layoutField return GoFunctionType(&type, &callbacks)
+        return .Some("Callback" + FunctionTypeNumber(&callbacks, &type))
+    }
+    .None
+}
+
+// Maps a boundary type to the C spelling a cgo preamble uses.
+fn CType(&type Type, &value Interface) Option<String> {
+    match CScalar(type.Kind) {
+        Some(found): {
+            return .Some(found)
+        }
+        None: {}
+    }
+    if KindIs(type.Kind, "struct") return LayoutCName(&value, type.Name)
+    if IsRaw(type.Kind) && type.Arguments.Len() == 1 {
+        var target = TypeArgument(&type, 0)
+        const mapped = match CType(&target, &value) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const readOnly = KindIs(type.Kind, "raw_const")
+        const qualifier = "const " if readOnly else ""
+        return .Some(qualifier + mapped + " *")
+    }
+    if KindIs(type.Kind, "function") return .Some("uintptr_t")
+    .None
+}

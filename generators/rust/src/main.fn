@@ -1,0 +1,252 @@
+package foundation.generator.rust
+
+import foundation.binding
+import std.format
+import std.text
+
+fn main(args [String]) i32 {
+    var request = match binding.ReadRequest(args) {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok(value): value
+    }
+    match binding.Unmapped(&request.Interface, mapType) {
+        Some(subject): {
+            return binding.Report(binding.Failed("package export cannot map " + subject))
+        }
+        None: {}
+    }
+    const files = [
+        "src/lib.rs", "Cargo.toml", "build.rs"
+    ]
+    const contents = [
+        renderSource(&request.Interface),
+        renderManifest(&request.Interface),
+        renderBuild(&request.Interface)
+    ]
+    var index usize = 0
+    while index < len(files) {
+        match binding.Write(request.Output, files[index], contents[index]) {
+            Err(failure): {
+                return binding.Report(failure)
+            }
+            Ok: {}
+        }
+        index += 1
+    }
+    0
+}
+
+fn mapType(&type binding.Type, &types binding.Items<binding.FunctionType>) Option<String> {
+    discard types
+    rustType(&type)
+}
+
+fn rustKeywords() String {
+    " as break const continue crate else enum extern false fn for if impl in let loop" +
+        " match mod move mut pub ref return self Self static struct super trait true type" +
+        " unsafe use where while async await dyn abstract become box do final macro" +
+        " override priv typeof unsized virtual yield try "
+}
+
+fn rustIdentifier(value String) String {
+    const result = binding.SnakeName(value)
+    if binding.Keyword(result, rustKeywords()) return result + "_"
+    result
+}
+
+
+fn rustScalar(kind binding.TypeKind) Option<String> {
+    if binding.IsScalar(kind) return .Some(binding.KindName(kind))
+    if binding.KindIs(kind, "void") return .Some("()")
+    if binding.KindIs(kind, "string") return .Some("FoundationString")
+    .None
+}
+
+fn rustFunctionType(&type binding.Type) Option<String> {
+    if type.Abi != "c11" || type.Arguments.Len() == 0 return .None
+    var resultType = binding.TypeArgument(&type, 0)
+    const result = match rustType(&resultType) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    var parameters = ""
+    var index u64 = 1
+    while index < type.Arguments.Len() {
+        var argument = binding.TypeArgument(&type, index)
+        const mapped = match rustType(&argument) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if index != 1 {
+            parameters = parameters + ", "
+        }
+        parameters = parameters + mapped
+        index += 1
+    }
+    if type.Variadic {
+        parameters = parameters + ", ..."
+    }
+    .Some("unsafe extern \"C\" fn(" + parameters + ") -> " + result)
+}
+
+fn rustType(&type binding.Type) Option<String> {
+    match rustScalar(type.Kind) {
+        Some(found): {
+            return .Some(found)
+        }
+        None: {}
+    }
+    if binding.KindIs(type.Kind, "struct") return .Some(binding.TypeName(type.Name))
+    if binding.KindIs(type.Kind, "array") && type.Arguments.Len() == 1 {
+        var element = binding.TypeArgument(&type, 0)
+        return match rustType(&element) {
+            None: .None
+            Some(found): .Some("[" + found + "; " + format.U64(type.Length) + "]")
+        }
+    }
+    if binding.IsRaw(type.Kind) && type.Arguments.Len() == 1 {
+        var target = binding.TypeArgument(&type, 0)
+        const mapped = match rustType(&target) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const pointee = "core::ffi::c_void" if mapped == "()" else mapped
+        const readOnly = binding.KindIs(type.Kind, "raw_const")
+        const qualifier = "*const " if readOnly else "*mut "
+        return .Some(qualifier + pointee)
+    }
+    if binding.KindIs(type.Kind, "function") return rustFunctionType(&type)
+    .None
+}
+
+fn rustParameters(&function binding.Function, typed bool) String {
+    var result = ""
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = binding.ParameterAt(&function, index)
+        if index != 0 {
+            result = result + ", "
+        }
+        result = result + rustIdentifier(parameter.Name)
+        if typed {
+            result = result + ": " + binding.Mapped(rustType(&parameter.Type))
+        }
+        index += 1
+    }
+    result
+}
+
+fn rawBoundary(&function binding.Function) bool {
+    if binding.IsRaw(function.Result.Kind) return true
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        const parameter = binding.ParameterAt(&function, index)
+        if binding.IsRaw(parameter.Type.Kind) return true
+        index += 1
+    }
+    false
+}
+
+fn rustDeclaration(&function binding.Function, index u64) String {
+    const typed = rustParameters(&function, true)
+    const result = binding.Mapped(rustType(&function.Result))
+    "    #[link_name = \"" + function.CSymbol + "\"]\n" +
+        "    fn ffi_" + format.U64(index) + "(" + typed + ") -> " + result + ";\n"
+}
+
+fn rustFunction(&function binding.Function, index u64) String {
+    const typed = rustParameters(&function, true)
+    const names = rustParameters(&function, false)
+    const result = binding.Mapped(rustType(&function.Result))
+    const raw = rawBoundary(&function)
+    const qualifier = "pub unsafe fn " if raw else "pub fn "
+    const name = rustIdentifier(binding.ShortName(function.FoundationName))
+    qualifier + name + "(" + typed + ") -> " + result + " {\n    unsafe { ffi_" +
+        format.U64(index) + "(" + names + ") }\n}\n"
+}
+
+fn renderSource(&value binding.Interface) String {
+    var output = "#[repr(C)]\n" +
+        "#[derive(Clone, Copy)]\n" +
+        "pub struct FoundationString {\n" +
+        "    pub data: *const u8,\n" +
+        "    pub length: usize,\n" +
+        "    pub owned: u8,\n" +
+        "}\n\n"
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = binding.LayoutAt(&value, layoutIndex)
+        output = output + "#[repr(C)]\n#[derive(Clone, Copy)]\npub struct " +
+            binding.TypeName(layout.FoundationName) + " {\n"
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = binding.FieldAt(&layout, field)
+            const name = rustIdentifier(selected.FoundationName)
+            const mapped = binding.Mapped(rustType(&selected.Type))
+            output = output + "    pub " + name + ": " + mapped + ",\n"
+            field += 1
+        }
+        output = output + "}\n\n"
+        layoutIndex += 1
+    }
+    output = output + "#[link(name = \"" + value.Library +
+        "\", kind = \"static\")]\nunsafe extern \"C\" {\n"
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + rustDeclaration(&function, index)
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    output = output + "}\n\n"
+    index = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + rustFunction(&function, index)
+        value.Exports.Restore(index, $function)
+        if index + 1 != value.Exports.Len() {
+            output = output + "\n"
+        }
+        index += 1
+    }
+    output
+}
+
+fn renderManifest(&value binding.Interface) String {
+    "[package]\n" +
+        "name = \"" + binding.SnakeName(value.Library) + "\"\n" +
+        "version = \"" + value.Version + "\"\n" +
+        "edition = \"2024\"\n" +
+        "links = \"" + value.Library + "\"\n" +
+        "build = \"build.rs\"\n\n" +
+        "[lib]\npath = \"src/lib.rs\"\n"
+}
+
+fn renderBuild(&value binding.Interface) String {
+    var output = "fn main() {\n" +
+        "    println!(\"cargo:rerun-if-changed=native\");\n" +
+        "    println!(\"cargo:rustc-link-search=native={}/native/lib\", " +
+        "env!(\"CARGO_MANIFEST_DIR\"));\n" +
+        "    println!(\"cargo:rustc-link-lib=static=" + value.Library + "\");\n"
+    var index u64 = 0
+    while index < value.Links.Len() {
+        const link = binding.LinkNameAt(&value, index)
+        output = output + "    println!(\"cargo:rustc-link-lib=" + link + "\");\n"
+        index += 1
+    }
+    output + "}\n"
+}

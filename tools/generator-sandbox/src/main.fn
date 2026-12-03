@@ -1,0 +1,604 @@
+package foundation.tool.sandbox
+
+import std.format
+import std.fs
+import std.io
+import std.path
+import std.text
+
+extern c fn malloc(size usize) *void as malloc
+
+struct architecture {
+    auditArchitecture u32
+    socketCall u32
+}
+
+// The generator's exit status passes through when it is below this value;
+// the statuses from this value up report the sandbox's own verdicts.
+fn firstReservedStatus() i32 {
+    120
+}
+
+fn wroteOutsideStatus() i32 {
+    124
+}
+
+fn networkStatus() i32 {
+    125
+}
+
+fn setupStatus() i32 {
+    126
+}
+
+fn abnormalStatus() i32 {
+    127
+}
+
+fn fail(message String) i32 {
+    discard io.WriteStderrText("generator sandbox: " + message + "\n")
+    setupStatus()
+}
+
+// Returns a block of at least size bytes that stays owned until the process
+// exits. Running out of memory panics before any write.
+fn allocate(size usize) *u8 {
+    // SAFETY: malloc returns null or an owned block of size bytes; null panics.
+    unsafe {
+        const block = malloc(size)
+        if isNull(block) {
+            panic("generator sandbox is out of memory")
+        }
+        return pointerCast<*u8>(block)
+    }
+}
+
+// Copies a text into a new null-terminated C string.
+fn cText(value String) *const u8 {
+    const length = text.ByteLen(value)
+    const size = usize.From(length + 1)
+    const target = allocate(size)
+    var index u64 = 0
+    while index < length {
+        const byte = text.ByteAt(value, index) else error {
+            discard error
+            panic("generator sandbox text offset is invalid")
+        }
+        const at = usize.From(index)
+        const stored = u8.From(byte) else error {
+            discard error
+            panic("generator sandbox text byte is invalid")
+        }
+        // SAFETY: at is below length, and the block holds length + 1 bytes.
+        unsafe {
+            *(target + at) = stored
+        }
+        index += 1
+    }
+    const end = usize.From(length)
+    // SAFETY: end is the last byte of the length + 1 byte block.
+    unsafe {
+        *(target + end) = 0
+    }
+    target
+}
+
+fn failed(result isize) bool {
+    result < 0 && result > -4096
+}
+
+fn makeDirectory(location String) bool {
+    const name = cText(location)
+    // SAFETY: name is a live null-terminated string; -100 is AT_FDCWD.
+    unsafe {
+        const result = syscall("mkdirat", -100, name, 493)
+        return !failed(result) || result == -17
+    }
+}
+
+fn makeLink(target String, location String) bool {
+    const destination = cText(target)
+    const name = cText(location)
+    // SAFETY: both strings are live and null-terminated; -100 is AT_FDCWD.
+    unsafe {
+        return !failed(syscall("symlinkat", destination, -100, name))
+    }
+}
+
+fn makeFile(location String) bool {
+    const name = cText(location)
+    // SAFETY: name is live and null-terminated; flags are O_WRONLY | O_CREAT | O_CLOEXEC.
+    unsafe {
+        const descriptor = syscall("openat", -100, name, 524353, 420)
+        if failed(descriptor) return false
+        discard syscall("close", descriptor)
+        return true
+    }
+}
+
+fn readLink(location String) Option<String> {
+    const name = cText(location)
+    const target = allocate(4096)
+    // SAFETY: target holds 4096 bytes and readlinkat writes at most 4095 of them.
+    unsafe {
+        const length = syscall("readlinkat", -100, name, target, 4095)
+        if failed(length) return .None
+        const count = usize.From(length) else error {
+            discard error
+            return .None
+        }
+        *(target + count) = 0
+        var builder = text.NewBuilder()
+        var index usize = 0
+        while index < count {
+            const byte = *(target + index)
+            discard builder.WriteCodePoint(u64.From(byte))
+            index += 1
+        }
+        return match builder.Finish() {
+            Err(error): {
+                discard error
+                .None
+            }
+            Ok(value): .Some(value)
+        }
+    }
+}
+
+fn writeControl(location String, contents String) bool {
+    const name = cText(location)
+    const data = cText(contents)
+    // SAFETY: both strings are live and null-terminated; flags are O_WRONLY | O_CLOEXEC.
+    unsafe {
+        const descriptor = syscall("openat", -100, name, 524289, 0)
+        if failed(descriptor) return false
+        const written = syscall("write", descriptor, data, text.ByteLen(contents))
+        discard syscall("close", descriptor)
+        return !failed(written)
+    }
+}
+
+// Returns the locked mount flags of the mount holding a location: nosuid,
+// nodev, noexec, the access-time flags, and nosymfollow. The f_flags word of
+// struct statfs is at byte 80 on x86_64 and aarch64.
+fn mountFlags(location String) u64 {
+    const name = cText(location)
+    const buffer = allocate(120)
+    // SAFETY: buffer holds a complete struct statfs and f_flags is at byte 80.
+    unsafe {
+        if failed(syscall("statfs", name, buffer)) return 0
+        const flags = *pointerCast<*u64>(buffer + 80)
+        var result u64 = 0
+        result = result | (flags & 14)
+        result = result | (flags & 3072)
+        if (flags & 4096) != 0 {
+            result = result | 2097152
+        }
+        return result
+    }
+}
+
+// Binds a source read-only at a target. The bind uses MS_BIND | MS_REC and
+// the remount MS_BIND | MS_REMOUNT | MS_RDONLY with the locked flags kept.
+fn bindReadOnly(source String, target String) bool {
+    const from = cText(source)
+    const to = cText(target)
+    const kept = mountFlags(source)
+    // SAFETY: both strings are live and null-terminated.
+    unsafe {
+        if failed(syscall("mount", from, to, 0, 20480, 0)) return false
+        const remount = kept | 4129
+        return !failed(syscall("mount", 0, to, 0, remount, 0))
+    }
+}
+
+fn bindWritable(source String, target String) bool {
+    const from = cText(source)
+    const to = cText(target)
+    // SAFETY: both strings are live and null-terminated; the flag is MS_BIND.
+    unsafe {
+        return !failed(syscall("mount", from, to, 0, 4096, 0))
+    }
+}
+
+fn entry(location String) fs.EntryKind {
+    match fs.Kind(location) {
+        Err(error): {
+            discard error
+            .Missing
+        }
+        Ok(found): found
+    }
+}
+
+fn isDirectory(location String) bool {
+    match entry(location) {
+        Directory: true
+        _: false
+    }
+}
+
+fn isFile(location String) bool {
+    match entry(location) {
+        File: true
+        _: false
+    }
+}
+
+// Mirrors one host system directory: a symbolic link is recreated, and a
+// directory is mounted read-only.
+fn prepareSystem(root String, name String) bool {
+    const host = "/" + name
+    match readLink(host) {
+        Some(target): {
+            return makeLink(target, path.Join(root, name))
+        }
+        None: {}
+    }
+    if !isDirectory(host) return true
+    makeDirectory(path.Join(root, name))
+}
+
+fn mountSystem(root String, name String) bool {
+    const host = "/" + name
+    match readLink(host) {
+        Some(target): {
+            discard target
+            return true
+        }
+        None: {}
+    }
+    if !isDirectory(host) return true
+    bindReadOnly(host, path.Join(root, name))
+}
+
+fn systemNames() [7]String {
+    ["usr", "lib", "lib64", "lib32", "bin", "sbin", "nix"]
+}
+
+fn currentArchitecture() architecture {
+    match currentMachine() {
+        Some(name): {
+            if name == "aarch64" {
+                return architecture { auditArchitecture = 3221225655 socketCall = 198 }
+            }
+            architecture { auditArchitecture = 3221225534 socketCall = 41 }
+        }
+        None: architecture { auditArchitecture = 3221225534 socketCall = 41 }
+    }
+}
+
+// Returns the machine field of struct utsname: six 65-byte fields, with the
+// machine at byte 260, null-terminated by the kernel.
+fn currentMachine() Option<String> {
+    const buffer = allocate(390)
+    // SAFETY: buffer holds a complete struct utsname and reads stay below byte 325.
+    unsafe {
+        if failed(syscall("uname", buffer)) return .None
+        var builder = text.NewBuilder()
+        var index usize = 260
+        while index < 325 && *(buffer + index) != 0 {
+            discard builder.WriteCodePoint(u64.From(*(buffer + index)))
+            index += 1
+        }
+        return match builder.Finish() {
+            Err(error): {
+                discard error
+                .None
+            }
+            Ok(value): .Some(value)
+        }
+    }
+}
+
+struct filter {
+    code u16
+    jumpTrue u8
+    jumpFalse u8
+    constant u32
+}
+
+fn rule(code u16, jumpTrue u8, jumpFalse u8, constant u32) filter {
+    filter { code = code jumpTrue = jumpTrue jumpFalse = jumpFalse constant = constant }
+}
+
+fn storeRule(block *u8, index usize, value filter) void {
+    const offset = index * 8
+    // SAFETY: block holds ten aligned eight-byte sock_filter entries; index is below ten.
+    unsafe {
+        *pointerCast<*u16>(block + offset) = value.code
+        *(block + offset + 2) = value.jumpTrue
+        *(block + offset + 3) = value.jumpFalse
+        *pointerCast<*u32>(block + offset + 4) = value.constant
+    }
+}
+
+// Builds a struct sock_fprog that kills the process when it opens a socket
+// of any family but AF_UNIX or makes a call of another architecture or ABI.
+fn networkFilter() *u8 {
+    const target = currentArchitecture()
+    const kill u32 = 2147483648
+    const allow u32 = 2147418112
+    const rules = [
+        rule(32, 0, 0, 4),
+        rule(21, 1, 0, target.auditArchitecture),
+        rule(6, 0, 0, kill),
+        rule(32, 0, 0, 0),
+        rule(53, 4, 0, 1073741824),
+        rule(21, 0, 2, target.socketCall),
+        rule(32, 0, 0, 16),
+        rule(21, 0, 1, 1),
+        rule(6, 0, 0, allow),
+        rule(6, 0, 0, kill)
+    ]
+    const block = allocate(80)
+    var index usize = 0
+    while index < len(rules) {
+        storeRule(block, index, rules[index])
+        index += 1
+    }
+    const program = allocate(16)
+    // SAFETY: program holds one 16-byte struct sock_fprog with its filter pointer at byte 8.
+    unsafe {
+        *pointerCast<*u16>(program) = 10
+        *pointerCast<**u8>(program + 8) = block
+    }
+    program
+}
+
+fn pointerArray(values [3] *const u8) *u8 {
+    const block = allocate(24)
+    // SAFETY: block holds three pointers and is pointer aligned by malloc.
+    unsafe {
+        const slots = pointerCast<**const u8>(block)
+        var index usize = 0
+        while index < 3 {
+            *(slots + index) = values[index]
+            index += 1
+        }
+    }
+    block
+}
+
+// Runs the generator inside the prepared root and returns its wait status.
+fn runChild(interfaceDescriptor isize, program *u8) isize {
+    const generator = cText("/generator")
+    const output = cText("/output")
+    // SAFETY: argv and envp are null-terminated pointer arrays of live strings.
+    unsafe {
+        const argv = pointerArray([generator, output, null<*const u8>()])
+        const envp = pointerArray([null<*const u8>(), null<*const u8>(), null<*const u8>()])
+        const status = allocate(8)
+        const child = syscall("clone", 17, 0, 0, 0, 0)
+        if failed(child) return child
+        if child == 0 {
+            discard syscall("dup3", interfaceDescriptor, 0, 0)
+            discard syscall("dup3", 2, 1, 0)
+            const every u32 = 4294967295
+            discard syscall("close_range", 3, every, 0)
+            discard syscall("chdir", output)
+            discard syscall("prctl", 38, 1, 0, 0, 0)
+            if failed(syscall("prctl", 22, 2, program, 0, 0)) {
+                discard syscall("exit_group", 126)
+            }
+            discard syscall("execve", generator, argv, envp)
+            discard syscall("exit_group", 126)
+        }
+        const waited = syscall("wait4", child, status, 0, 0)
+        if failed(waited) return waited
+        return isize.From(*pointerCast<*i32>(status))
+    }
+}
+
+fn allowedEntry(directory String, name String) bool {
+    if directory == "/" {
+        const names = [
+            "usr", "lib", "lib64", "lib32", "bin", "sbin", "nix", "etc", "dev", "package",
+            "generator", "output", "tmp"
+        ]
+        var index usize = 0
+        while index < len(names) {
+            if names[index] == name return true
+            index += 1
+        }
+        return false
+    }
+    if directory == "/etc" return name == "ld.so.cache"
+    if directory == "/dev" return name == "null"
+    false
+}
+
+// Reports whether the generator left an entry outside its output directory.
+fn wroteOutside() bool {
+    const directories = ["/", "/etc", "/dev", "/tmp"]
+    var index usize = 0
+    while index < len(directories) {
+        const directory = text.Copy(directories[index])
+        const opened = fs.OpenDir(directory) else error {
+            discard error
+            return true
+        }
+        var reader = opened
+        while true {
+            const next = reader.Next() else error {
+                discard error
+                return true
+            }
+            match next {
+                None: {
+                    break
+                }
+                Some(name): {
+                    if name != "." && name != ".." && !allowedEntry(directory, name) return true
+                }
+            }
+        }
+        index += 1
+    }
+    false
+}
+
+fn statusOf(waited isize) i32 {
+    const signal = waited & 127
+    if signal == 0 {
+        const code = (waited >> 8) & 255
+        const exit = i32.From(code) else error {
+            discard error
+            return abnormalStatus()
+        }
+        if exit >= firstReservedStatus() return abnormalStatus()
+        return exit
+    }
+    if signal == 31 return networkStatus()
+    abnormalStatus()
+}
+
+// Sends the standard error of the launcher and the generator to the log,
+// opened with O_WRONLY | O_APPEND | O_CLOEXEC.
+fn redirectLog(logPath String) bool {
+    const logName = cText(logPath)
+    // SAFETY: the name is a live null-terminated string.
+    unsafe {
+        const logDescriptor = syscall("openat", -100, logName, 525313, 0)
+        if failed(logDescriptor) return false
+        const redirected = !failed(syscall("dup3", logDescriptor, 2, 0))
+        discard syscall("close", logDescriptor)
+        return redirected
+    }
+}
+
+// Creates the mount points of the private root.
+fn prepareRoot(root String, cache bool) Option<String> {
+    const names = systemNames()
+    var index usize = 0
+    while index < len(names) {
+        if !prepareSystem(root, names[index]) return .Some("/" + names[index])
+        index += 1
+    }
+    const skeleton = ["etc", "dev", "package", "output", "tmp"]
+    index = 0
+    while index < len(skeleton) {
+        if !makeDirectory(path.Join(root, skeleton[index])) return .Some("/" + skeleton[index])
+        index += 1
+    }
+    if cache && !makeFile(path.Join(root, "etc/ld.so.cache")) return .Some("/etc/ld.so.cache")
+    if !makeFile(path.Join(root, "dev/null")) return .Some("/dev/null")
+    if !makeFile(path.Join(root, "generator")) return .Some("/generator")
+    .None
+}
+
+// Enters new user, mount, IPC, UTS, network, and PID namespaces and maps the
+// caller's user and group into the user namespace.
+fn enterNamespaces() bool {
+    var userId isize = 0
+    var groupId isize = 0
+    // SAFETY: getuid and getgid take no arguments and cannot fail.
+    unsafe {
+        userId = syscall("getuid")
+        groupId = syscall("getgid")
+    }
+    // SAFETY: unshare takes only the namespace flags.
+    unsafe {
+        if failed(syscall("unshare", 1879179264)) return false
+    }
+    const userText = text.Copy(format.Isize(userId))
+    const groupText = text.Copy(format.Isize(groupId))
+    writeControl("/proc/self/setgroups", "deny") &&
+        writeControl("/proc/self/uid_map", userText + " " + userText + " 1") &&
+        writeControl("/proc/self/gid_map", groupText + " " + groupText + " 1")
+}
+
+// Mounts the system directories, the generator, and its package in the
+// private root, makes it the root directory, and detaches the host root.
+// Mount propagation is first made private with MS_REC | MS_PRIVATE.
+fn mountRoot(
+    root String,
+    cache bool,
+    packageDirectory String,
+    executable String
+) Option<String> {
+    const slash = cText("/")
+    const rootName = cText(root)
+    // SAFETY: the strings are live and null-terminated.
+    unsafe {
+        if failed(syscall("mount", 0, slash, 0, 278528, 0)) return .Some("make mounts private")
+        if failed(syscall("mount", rootName, rootName, 0, 20480, 0)) return .Some("mount the root")
+    }
+    const names = systemNames()
+    var index usize = 0
+    while index < len(names) {
+        if !mountSystem(root, names[index]) return .Some("mount /" + names[index])
+        index += 1
+    }
+    if cache && !bindReadOnly("/etc/ld.so.cache", path.Join(root, "etc/ld.so.cache")) {
+        return .Some("mount /etc/ld.so.cache")
+    }
+    if !bindWritable("/dev/null", path.Join(root, "dev/null")) return .Some("mount /dev/null")
+    if !bindReadOnly(packageDirectory, path.Join(root, "package")) {
+        return .Some("mount the generator package")
+    }
+    if !bindReadOnly(executable, path.Join(root, "generator")) {
+        return .Some("mount the generator")
+    }
+    const dot = cText(".")
+    // SAFETY: the strings are live and null-terminated; MNT_DETACH is 2.
+    unsafe {
+        if failed(syscall("chdir", rootName)) return .Some("enter the root")
+        if failed(syscall("pivot_root", dot, dot)) return .Some("switch to the root")
+        if failed(syscall("umount2", dot, 2)) return .Some("detach the host root")
+        if failed(syscall("chdir", slash)) return .Some("enter the root")
+    }
+    .None
+}
+
+fn sandbox(
+    root String,
+    packageDirectory String,
+    executable String,
+    interfacePath String,
+    logPath String
+) i32 {
+    if !redirectLog(logPath) return fail("cannot redirect to the generator log")
+    const cache = isFile("/etc/ld.so.cache")
+    match prepareRoot(root, cache) {
+        Some(location): {
+            return fail("cannot create " + location)
+        }
+        None: {}
+    }
+    const interfaceName = cText(interfacePath)
+    var interfaceDescriptor isize = 0
+    // SAFETY: the name is a live null-terminated string; flags are O_RDONLY.
+    unsafe {
+        interfaceDescriptor = syscall("openat", -100, interfaceName, 0, 0)
+    }
+    if failed(interfaceDescriptor) return fail("cannot open the interface document")
+    const program = networkFilter()
+    if !enterNamespaces() return fail("user namespaces are not available")
+    match mountRoot(root, cache, packageDirectory, executable) {
+        Some(step): {
+            return fail("cannot " + step)
+        }
+        None: {}
+    }
+    const waited = runChild(interfaceDescriptor, program)
+    if failed(waited) return fail("cannot start the generator")
+    const status = statusOf(waited)
+    if status == networkStatus() {
+        discard io.WriteStderrText("generator sandbox: the generator opened a network socket\n")
+        return status
+    }
+    if wroteOutside() {
+        discard io.WriteStderrText(
+            "generator sandbox: the generator wrote outside its output directory\n")
+        return wroteOutsideStatus()
+    }
+    status
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 5 {
+        return fail("usage: generator-sandbox <root> <package> <executable> <interface> <log>")
+    }
+    sandbox(args[0], args[1], args[2], args[3], args[4])
+}

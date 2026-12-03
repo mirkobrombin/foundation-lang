@@ -1,0 +1,430 @@
+package foundation.compiler
+
+import std.format
+import std.fs
+import std.io
+import std.path
+import std.process
+import std.text
+
+struct bindingGenerator {
+    name String
+    directory String
+    manifestPath String
+    shared bool
+    shipped bool
+}
+
+fn reportGeneratorError(manifestPath String, code String, message String, log String) void {
+    discard io.WriteStderrText(renderPackageError(packageError {
+        path = text.Copy(manifestPath)
+        line = 1
+        column = 1
+        code = text.Copy(code)
+        message = text.Copy(message)
+    }))
+    if text.IsEmpty(log) return
+    discard io.WriteStderrText(log)
+    if !text.EndsWith(log, "\n") {
+        discard io.WriteStderrText("\n")
+    }
+}
+
+// Returns the directory of SDK helper programs: libexec/foundation beside the
+// SDK bin directory, or below the compiler's own directory in a build tree.
+fn sdkLibexecDirectory() Option<String> {
+    const executable = process.Executable() else error {
+        discard error
+        return .None
+    }
+    const directory = path.Parent(path.Normalize(executable))
+    const installed = path.Join(path.Join(path.Parent(directory), "libexec"), "foundation")
+    if compilerPathIsDirectory(installed) return .Some(installed)
+    const built = path.Join(path.Join(directory, "libexec"), "foundation")
+    if compilerPathIsDirectory(built) return .Some(built)
+    .None
+}
+
+fn compilerPathIsDirectory(value String) bool {
+    match fs.Kind(value) {
+        Ok(kind): match kind {
+            Directory: true
+            _: false
+        }
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+fn bindingGeneratorAt(directory String, formatName String, shipped bool) Option<bindingGenerator> {
+    const manifestPath = path.Join(directory, "foundation.package")
+    if !compilerPathIsFile(manifestPath) return .None
+    var parsed = readPackageManifest(manifestPath)
+    var manifest = match replace parsed.value with .None {
+        None: {
+            return .None
+        }
+        Some(value): value
+    }
+    const declared = match copyPackageStringOption(manifest.bindingGenerator) {
+        None: {
+            return .None
+        }
+        Some(value): value
+    }
+    if declared != formatName return .None
+    .Some(bindingGenerator {
+        name = text.Copy(formatName)
+        directory = text.Copy(directory)
+        manifestPath = manifestPath
+        shared = manifest.bindingLibraryShared
+        shipped = shipped
+    })
+}
+
+// Resolves a format to a generator package: a path dependency of the project
+// with scope generator first, then the generator shipped with the SDK.
+fn findBindingGenerator(
+    manifestPath String,
+    &manifest packageManifest,
+    formatName String
+) Option<bindingGenerator> {
+    var index u64 = 0
+    while index < manifest.dependencies.len() {
+        const dependency = match manifest.dependencies.take(index) {
+            None: panic("package dependency slot is empty")
+            Some(value): value
+        }
+        const generatorScope = isGeneratorScope(dependency.scope)
+        const location = text.Copy(dependency.location)
+        manifest.dependencies.restore(index, $dependency)
+        index += 1
+        if !generatorScope continue
+        const directory = path.Normalize(path.Join(path.Parent(manifestPath), location))
+        match bindingGeneratorAt(directory, formatName, false) {
+            None: {}
+            Some(found): {
+                return .Some(found)
+            }
+        }
+    }
+    const libexec = match sdkLibexecDirectory() {
+        None: {
+            return .None
+        }
+        Some(value): value
+    }
+    bindingGeneratorAt(path.Join(path.Join(libexec, "generators"), formatName), formatName, true)
+}
+
+fn runGeneratorCompiler(compiler String, &arguments arena<String>) i32 {
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    var index u64 = 0
+    while index < arguments.len() {
+        const argument = packageArgument(&arguments, index)
+        if !compilerAddArgument(&command, argument) return 1
+        index += 1
+    }
+    compilerRunCommand($command, false)
+}
+
+fn compilerBackendName(backend compilerBackend) String {
+    match backend {
+        Llvm: "llvm"
+        C: "c"
+    }
+}
+
+fn bindingGeneratorExecutable(
+    &generator bindingGenerator,
+    work String,
+    &options compilerNativeOptions
+) Option<String> {
+    const prebuilt = compilerExecutablePath(generator.directory, "generator")
+    if generator.shipped && compilerPathIsFile(prebuilt) return .Some(prebuilt)
+    const built = compilerExecutablePath(work, "generator")
+    const compiler = process.Executable() else error {
+        discard error
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+            "generator " + generator.name + " cannot be built", "")
+        return .None
+    }
+    const snapshotDirectory = path.Join(work, "package")
+    var snapshot = newArena<String>()
+    discard snapshot.add("package")
+    discard snapshot.add("snapshot")
+    discard snapshot.add(text.Copy(generator.directory))
+    discard snapshot.add("-o")
+    discard snapshot.add(text.Copy(snapshotDirectory))
+    var status = runGeneratorCompiler(compiler, &snapshot)
+    if status == 0 {
+        var resolve = newArena<String>()
+        discard resolve.add("package")
+        discard resolve.add("resolve")
+        discard resolve.add(text.Copy(snapshotDirectory))
+        status = runGeneratorCompiler(compiler, &resolve)
+    }
+    if status == 0 {
+        var build = newArena<String>()
+        discard build.add("build")
+        discard build.add(text.Copy(snapshotDirectory))
+        discard build.add("-o")
+        discard build.add(text.Copy(built))
+        discard build.add("--backend")
+        discard build.add(compilerBackendName(options.backend))
+        status = runGeneratorCompiler(compiler, &build)
+    }
+    if status != 0 {
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+            "generator " + generator.name + " failed to build", "")
+        return .None
+    }
+    .Some(built)
+}
+
+// Runs a generator in the sandbox and leaves its files in work/root/output.
+fn runBindingGenerator(
+    &generator bindingGenerator,
+    work String,
+    executable String,
+    interfaceText String
+) bool {
+    const libexec = match sdkLibexecDirectory() {
+        None: ""
+        Some(value): value
+    }
+    const sandbox = path.Join(libexec, "generator-sandbox")
+    if text.IsEmpty(libexec) || !compilerPathIsFile(sandbox) {
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+            "generator " + generator.name +
+            " cannot run: the generator sandbox is not available on this host", "")
+        return false
+    }
+    const interfacePath = path.Join(work, "interface.json")
+    const logPath = path.Join(work, "generator.log")
+    const root = path.Join(work, "root")
+    fs.CreateDirectory(root) else error {
+        discard error
+        compilerProcessFailure("cannot create directory " + root)
+        return false
+    }
+    if writeCompilerOutput(interfacePath, interfaceText) != 0 return false
+    if writeCompilerOutput(logPath, "") != 0 return false
+    var command = match openCompilerProcess(sandbox) {
+        None: {
+            return false
+        }
+        Some(value): value
+    }
+    if !compilerAddArgument(&command, root) ||
+        !compilerAddArgument(&command, generator.directory) ||
+        !compilerAddArgument(&command, executable) ||
+        !compilerAddArgument(&command, interfacePath) ||
+        !compilerAddArgument(&command, logPath) {
+        return false
+    }
+    const status = compilerRunCommand($command, false)
+    const log = match fs.ReadTextSync(logPath, 16777216) {
+        Ok(value): value
+        Err(error): {
+            discard error
+            ""
+        }
+    }
+    if status == 0 return true
+    if status == 3 {
+        reportGeneratorError(generator.manifestPath, "FDN4143",
+            "generator " + generator.name +
+            " does not support interface document foundation.pii/v1", log)
+        return false
+    }
+    if status == 124 {
+        reportGeneratorError(generator.manifestPath, "FDN4142",
+            "generator " + generator.name + " wrote outside its output directory", log)
+        return false
+    }
+    if status == 125 {
+        reportGeneratorError(generator.manifestPath, "FDN4142",
+            "generator " + generator.name + " touched the network", log)
+        return false
+    }
+    reportGeneratorError(generator.manifestPath, "FDN4141",
+        "generator " + generator.name + " exited with status " + format.I32(status), log)
+    false
+}
+
+fn insertGeneratedFile(&files arena<String>, value String) void {
+    var position = files.len()
+    var index u64 = 0
+    while index < files.len() {
+        const existing = match files.take(index) {
+            None: panic("generated file slot is empty")
+            Some(found): found
+        }
+        const after = text.Compare(existing, value) > 0
+        files.restore(index, $existing)
+        if after {
+            position = index
+            break
+        }
+        index += 1
+    }
+    discard files.add(text.Copy(value))
+    var cursor = files.len() - 1
+    while cursor > position {
+        const moved = match files.take(cursor - 1) {
+            None: panic("generated file slot is empty")
+            Some(found): found
+        }
+        const current = match files.take(cursor) {
+            None: panic("generated file slot is empty")
+            Some(found): found
+        }
+        files.restore(cursor - 1, $current)
+        files.restore(cursor, $moved)
+        cursor -= 1
+    }
+}
+
+// Collects the regular files a generator wrote, in byte order of their
+// relative paths.
+fn collectGeneratedFiles(
+    &generator bindingGenerator,
+    directory String,
+    relative String,
+    depth u64,
+    &files arena<String>
+) bool {
+    const opened = fs.OpenDir(directory) else error {
+        discard error
+        reportGeneratorError(generator.manifestPath, "FDN4141",
+            "cannot read the output of generator " + generator.name, "")
+        return false
+    }
+    var reader = opened
+    while true {
+        const next = reader.Next() else error {
+            discard error
+            reportGeneratorError(generator.manifestPath, "FDN4141",
+                "cannot read the output of generator " + generator.name, "")
+            return false
+        }
+        const name = match next {
+            None: {
+                break
+            }
+            Some(value): value
+        }
+        const entryPath = path.Join(directory, name)
+        const location = if text.IsEmpty(relative) { text.Copy(name) } else {
+            relative + "/" + name
+        }
+        if compilerPathIsDirectory(entryPath) && !compilerPathIsSymbolicLink(entryPath) {
+            if depth >= 64 || location == "native" {
+                reportGeneratorError(generator.manifestPath, "FDN4141",
+                    "generator " + generator.name + " wrote " + location +
+                    ", which is not a regular file it may write", "")
+                return false
+            }
+            if !collectGeneratedFiles(&generator, entryPath, location, depth + 1, &files) {
+                return false
+            }
+            continue
+        }
+        if !compilerPathIsFile(entryPath) || location == "foundation.pii.json" {
+            reportGeneratorError(generator.manifestPath, "FDN4141",
+                "generator " + generator.name + " wrote " + location +
+                ", which is not a regular file it may write", "")
+            return false
+        }
+        insertGeneratedFile(&files, location)
+    }
+    true
+}
+
+fn publishPackageFile(outputDirectory String, location String, contents String) bool {
+    const destination = path.Join(outputDirectory, location)
+    if compilerPathIsSymbolicLink(destination) {
+        compilerProcessFailure("refusing symbolic-link package output file")
+        return false
+    }
+    if writeCompilerOutput(destination, contents) != 0 return false
+    discard io.WriteStdoutText("package " + destination + "\n")
+    true
+}
+
+// Generates a package for another language with a binding generator, then
+// publishes the native library, the generated files, and the interface
+// document under the output directory.
+fn exportWithBindingGenerator(
+    input String,
+    outputDirectory String,
+    &generator bindingGenerator,
+    interfaceText String,
+    &options compilerNativeOptions
+) i32 {
+    const work = match createCompilerTempDirectory() {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    const status = runBindingGeneratorExport(
+        input, outputDirectory, &generator, interfaceText, work, &options)
+    removeCompilerTempDirectory(work)
+    status
+}
+
+fn runBindingGeneratorExport(
+    input String,
+    outputDirectory String,
+    &generator bindingGenerator,
+    interfaceText String,
+    work String,
+    &options compilerNativeOptions
+) i32 {
+    const executable = match bindingGeneratorExecutable(&generator, work, &options) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    if !runBindingGenerator(&generator, work, executable, interfaceText) return 1
+    const generatedRoot = path.Join(path.Join(work, "root"), "output")
+    var files = newArena<String>()
+    if !collectGeneratedFiles(&generator, generatedRoot, "", 0, &files) return 1
+    const nativeDirectory = path.Join(outputDirectory, "native")
+    const status = runCompilerBuildLibrary(
+        input, nativeDirectory, generator.shared, false, false, &options)
+    if status != 0 return status
+    var index u64 = 0
+    while index < files.len() {
+        const location = match files.take(index) {
+            None: panic("generated file slot is empty")
+            Some(value): value
+        }
+        const copied = text.Copy(location)
+        files.restore(index, $location)
+        index += 1
+        const contents = match fs.ReadTextSync(path.Join(generatedRoot, copied), 268435456) {
+            Ok(value): value
+            Err(error): {
+                discard error
+                reportGeneratorError(generator.manifestPath, "FDN4141",
+                    "generator " + generator.name + " wrote " + copied +
+                    ", which is not a UTF-8 text file", "")
+                return 1
+            }
+        }
+        if !publishPackageFile(outputDirectory, copied, contents) return 1
+    }
+    if !publishPackageFile(outputDirectory, "foundation.pii.json", interfaceText) return 1
+    0
+}

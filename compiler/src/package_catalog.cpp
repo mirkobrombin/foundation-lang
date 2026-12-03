@@ -151,7 +151,8 @@ collectPackageCatalog(const std::filesystem::path &rootManifestPath,
         }
         auto dependency = std::move(pending.front());
         pending.pop_front();
-        if (!active(dependency, target)) {
+        if (!active(dependency, target) ||
+            dependency.scope == PackageDependencyScope::Generator) {
             continue;
         }
         if (!visited.insert(catalogKey(dependency)).second) {
