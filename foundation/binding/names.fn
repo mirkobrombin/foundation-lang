@@ -1,0 +1,194 @@
+package foundation.binding
+
+import std.text
+
+fn byteAt(value String, index u64) u64 {
+    const selected = text.ByteAt(value, index) else error {
+        discard error
+        panic("binding byte offset is invalid")
+    }
+    selected
+}
+
+fn sliceText(value String, start u64, end u64) String {
+    const selected = text.Slice(value, start, end) else error {
+        discard error
+        panic("binding text range is invalid")
+    }
+    selected
+}
+
+fn writeCodePoint(&builder text.Builder, value u64) bool {
+    const written = builder.WriteCodePoint(value) else error {
+        discard error
+        panic("binding text builder is closed")
+    }
+    written
+}
+
+fn finishBuilder(&builder text.Builder) String {
+    const result = builder.Finish() else error {
+        discard error
+        panic("binding text builder is closed")
+    }
+    result
+}
+
+// Returns the part of a qualified name after its last dot.
+fn ShortName(name String) String {
+    var start u64 = 0
+    var index u64 = 0
+    while index < text.ByteLen(name) {
+        if byteAt(name, index) == 46 {
+            start = index + 1
+        }
+        index += 1
+    }
+    sliceText(name, start, text.ByteLen(name))
+}
+
+fn lowerLetter(value u64) bool {
+    value >= 97 && value <= 122
+}
+
+fn upperLetter(value u64) bool {
+    value >= 65 && value <= 90
+}
+
+fn digit(value u64) bool {
+    value >= 48 && value <= 57
+}
+
+fn byteText(value u64) String {
+    var builder = text.NewBuilder()
+    discard writeCodePoint(&builder, value)
+    finishBuilder(&builder)
+}
+
+fn textAt(&values Items<String>, index u64) String {
+    const value = match values.Take(index) {
+        None: panic("binding text slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value)
+    values.Restore(index, $value)
+    result
+}
+
+// Splits a name into lower-case words. Every byte that is not an ASCII letter
+// or digit separates words, and an upper-case letter starts a new word after
+// a letter or before a lower-case letter.
+fn Words(value String) own Items<String> {
+    var result = NewItems<String>()
+    var current = ""
+    var afterLetter = false
+    const length = text.ByteLen(value)
+    var index u64 = 0
+    while index < length {
+        const raw = byteAt(value, index)
+        const upper = upperLetter(raw)
+        const letter = upper || lowerLetter(raw)
+        if !letter && !digit(raw) {
+            if !text.IsEmpty(current) {
+                discard result.Add(text.Copy(current))
+                current = ""
+            }
+            afterLetter = false
+            index += 1
+            continue
+        }
+        const nextLower = index + 1 < length &&
+            lowerLetter(byteAt(value, index + 1))
+        if upper && !text.IsEmpty(current) && (afterLetter || nextLower) {
+            discard result.Add(text.Copy(current))
+            current = ""
+        }
+        var lowered = raw
+        if upper {
+            lowered = raw + 32
+        }
+        current = current + byteText(lowered)
+        afterLetter = letter
+        index += 1
+    }
+    if !text.IsEmpty(current) {
+        discard result.Add(text.Copy(current))
+    }
+    result
+}
+
+// Prefixes an underscore when a name is empty or starts with a digit.
+fn IdentifierStart(value String) String {
+    if text.IsEmpty(value) || digit(byteAt(value, 0)) return "_" + value
+    text.Copy(value)
+}
+
+// Upper-cases the first ASCII letter of a name.
+fn Capitalized(value String) String {
+    if text.IsEmpty(value) return ""
+    var first = byteAt(value, 0)
+    if lowerLetter(first) {
+        first = first - 32
+    }
+    byteText(first) + sliceText(value, 1, text.ByteLen(value))
+}
+
+// Joins the words of a name with underscores.
+fn SnakeName(value String) String {
+    var parts = Words(value)
+    var result = ""
+    var index u64 = 0
+    while index < parts.Len() {
+        if index != 0 {
+            result = result + "_"
+        }
+        result = result + textAt(&parts, index)
+        index += 1
+    }
+    IdentifierStart(result)
+}
+
+// Joins the words of a name, capitalizing every word after the first.
+fn CamelName(value String) String {
+    var parts = Words(value)
+    var result = ""
+    var index u64 = 0
+    while index < parts.Len() {
+        const part = textAt(&parts, index)
+        if index == 0 {
+            result = result + part
+        } else {
+            result = result + Capitalized(part)
+        }
+        index += 1
+    }
+    IdentifierStart(result)
+}
+
+// Joins the capitalized words of the short form of a qualified name.
+fn TypeName(value String) String {
+    var parts = Words(ShortName(value))
+    var result = ""
+    var index u64 = 0
+    while index < parts.Len() {
+        result = result + Capitalized(textAt(&parts, index))
+        index += 1
+    }
+    IdentifierStart(result)
+}
+
+// Reports whether a value is one of the keywords. Keyword lists separate
+// their words with single spaces and start and end with a space.
+fn Keyword(value String, keywords String) bool {
+    text.Contains(keywords, " " + value + " ")
+}
+
+// Lists the Go keywords and predeclared identifiers in Keyword form.
+fn GoKeywords() String {
+    " any append bool break byte cap case chan clear close comparable complex complex128" +
+        " complex64 const continue copy default defer delete else error fallthrough false" +
+        " float32 float64 for func go goto if imag import int int16 int32 int64 int8" +
+        " interface iota len make map max min new nil package panic print println range" +
+        " real recover return rune select string struct switch true type uint uint16" +
+        " uint32 uint64 uint8 uintptr var "
+}

@@ -255,15 +255,55 @@ fn piiForeignJSON(&foreign arena<piiForeign>) String {
     result + "]"
 }
 
-// Renders the canonical interface document. Every record list is sorted in
-// place first; the trailing digest covers the document without itself.
+fn piiExportOrderJSON(&functions arena<piiFunction>) String {
+    var result = "["
+    var index u64 = 0
+    while index < functions.len() {
+        const function = match functions.take(index) {
+            None: panic("PII function slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += applicationJSONString(function.cSymbol)
+        functions.restore(index, $function)
+        index += 1
+    }
+    result + "]"
+}
+
+fn piiLayoutOrderJSON(&layouts arena<piiStructLayout>) String {
+    var result = "["
+    var index u64 = 0
+    while index < layouts.len() {
+        const layout = match layouts.take(index) {
+            None: panic("PII layout slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += applicationJSONString(layout.cName)
+        layouts.restore(index, $layout)
+        index += 1
+    }
+    result + "]"
+}
+
+// Renders the canonical interface document. The declaration order is taken
+// before every record list is sorted in place; the trailing digest covers
+// the document without itself.
 fn renderPackageInterfaceJSON(&value packageInterface) String {
+    const declarationOrder = ",\"declaration_order\":{\"exports\":" +
+        piiExportOrderJSON(&value.exports) + ",\"layouts\":" +
+        piiLayoutOrderJSON(&value.layouts) + "}"
     sortArena<piiFunction>(&value.imports, comparePiiFunction)
     sortArena<piiFunction>(&value.exports, comparePiiFunction)
     sortArena<piiForeign>(&value.foreign, comparePiiForeign)
     sortArena<piiLinkLibrary>(&value.links, comparePiiLink)
     sortArena<piiStructLayout>(&value.layouts, comparePiiLayout)
-    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":3,\"package\":" +
+    const body = "{\"schema\":\"foundation.pii/v1\",\"format\":1,\"abi_major\":1,\"abi_minor\":3,\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +
         format.U32(value.language) + ",\"sdk\":" +
@@ -273,6 +313,7 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
         applicationJSONString(targetPlatformName(value.target)) + ",\"links\":" +
         piiLinksJSON(&value.links) + ",\"layouts\":" + piiLayoutsJSON(&value.layouts) +
         ",\"imports\":" + piiFunctionsJSON(&value.imports) + ",\"exports\":" +
-        piiFunctionsJSON(&value.exports) + ",\"foreign\":" + piiForeignJSON(&value.foreign)
+        piiFunctionsJSON(&value.exports) + ",\"foreign\":" + piiForeignJSON(&value.foreign) +
+        declarationOrder
     body + ",\"canonical_sha256\":" + applicationJSONString(packageSha256Text(body + "}")) + "}"
 }

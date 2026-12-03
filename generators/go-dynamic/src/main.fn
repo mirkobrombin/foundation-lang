@@ -1,0 +1,273 @@
+package foundation.generator.godynamic
+
+import foundation.binding
+import std.format
+import std.text
+
+fn main(args [String]) i32 {
+    var request = match binding.ReadRequest(args) {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok(value): value
+    }
+    match structResult(&request.Interface) {
+        Some(name): {
+            return binding.Report(binding.Failed("package export cannot map result of " + name +
+                    "; go-dynamic cannot return a struct by value, use go-cgo"))
+        }
+        None: {}
+    }
+    match binding.Unmapped(&request.Interface, mapType) {
+        Some(subject): {
+            return binding.Report(binding.Failed("package export cannot map " + subject))
+        }
+        None: {}
+    }
+    const files = [
+        binding.GoPackageName(&request.Interface) + ".go", "go.mod", "go.sum"
+    ]
+    const contents = [
+        renderSource(&request.Interface),
+        binding.GoModule(&request.Interface, true),
+        binding.GoSum()
+    ]
+    var index usize = 0
+    while index < len(files) {
+        match binding.Write(request.Output, files[index], contents[index]) {
+            Err(failure): {
+                return binding.Report(failure)
+            }
+            Ok: {}
+        }
+        index += 1
+    }
+    0
+}
+
+fn mapType(&type binding.Type, &types binding.Items<binding.FunctionType>) Option<String> {
+    binding.GoType(&type, &types, true, false)
+}
+
+// Returns the first exported function that returns a struct by value.
+fn structResult(&value binding.Interface) Option<String> {
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        const function = match value.Exports.Take(index) {
+            None: panic("go-dynamic function slot is empty")
+            Some(found): found
+        }
+        const returnsStruct = binding.KindIs(function.Result.Kind, "struct")
+        const name = text.Copy(function.FoundationName)
+        value.Exports.Restore(index, $function)
+        if returnsStruct return .Some(name)
+        index += 1
+    }
+    .None
+}
+
+fn abiType(&type binding.Type, &callbacks binding.Items<binding.FunctionType>) String {
+    if binding.KindIs(type.Kind, "string") return "foundationString"
+    binding.Mapped(binding.GoType(&type, &callbacks, true, false))
+}
+
+fn argument(&parameter binding.Parameter) String {
+    const name = binding.CamelName(parameter.Name)
+    if binding.KindIs(parameter.Type.Kind, "string") return "foundationBorrowString(" + name + ")"
+    name
+}
+
+fn libraryField(
+    &function binding.Function,
+    &callbacks binding.Items<binding.FunctionType>,
+    width u64,
+    index u64
+) String {
+    const field = "call" + format.U64(index)
+    var output = "\t" + field + binding.Spaces(width - text.ByteLen(field) + 1) + "func("
+    var parameter u64 = 0
+    while parameter < function.Parameters.Len() {
+        var selected = binding.ParameterAt(&function, parameter)
+        if parameter != 0 {
+            output = output + ", "
+        }
+        output = output + abiType(&selected.Type, &callbacks)
+        parameter += 1
+    }
+    output = output + ")"
+    const result = abiType(&function.Result, &callbacks)
+    if !text.IsEmpty(result) {
+        output = output + " " + result
+    }
+    output + "\n"
+}
+
+fn method(
+    &function binding.Function,
+    &callbacks binding.Items<binding.FunctionType>,
+    index u64
+) String {
+    var output = "\nfunc (library *Library) " +
+        binding.TypeName(binding.ShortName(function.FoundationName)) +
+        binding.GoSignature(&function, &callbacks, true) + "\tlibrary.requireOpen()\n\t"
+    const returnsString = binding.KindIs(function.Result.Kind, "string")
+    const returns = !binding.KindIs(function.Result.Kind, "void")
+    const stringParameter = binding.ParametersUse(&function, binding.TypeProbe.StringText)
+    const storesResult = returns && (stringParameter || returnsString)
+    if storesResult {
+        output = output + "result := "
+    } else {
+        if returns {
+            output = output + "return "
+        }
+    }
+    output = output + "library.call" + format.U64(index) + "("
+    var parameter u64 = 0
+    while parameter < function.Parameters.Len() {
+        var selected = binding.ParameterAt(&function, parameter)
+        if parameter != 0 {
+            output = output + ", "
+        }
+        output = output + argument(&selected)
+        parameter += 1
+    }
+    output = output + ")\n" + binding.GoKeepAlive(&function)
+    if returnsString {
+        output = output + "\tvalue := unsafe.String(result.Data, result.Length)\n" +
+            "\tcopy := string([]byte(value))\n" +
+            "\tlibrary.stringDrop(&result)\n" +
+            "\treturn copy\n"
+    } else {
+        if storesResult {
+            output = output + "\treturn result\n"
+        }
+    }
+    output + "}\n"
+}
+
+fn bindings(&value binding.Interface) String {
+    var output = ""
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        const function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        const symbol = text.Copy(function.CSymbol)
+        value.Exports.Restore(index, $function)
+        output = output + "\tif err := bind(&library.call" + format.U64(index) + ", handle, \"" +
+            symbol + "\"); err != nil {\n" +
+            "\t\t_ = purego.Dlclose(handle)\n" +
+            "\t\treturn nil, err\n" +
+            "\t}\n"
+        index += 1
+    }
+    output
+}
+
+fn libraryFields(&value binding.Interface, &callbacks binding.Items<binding.FunctionType>) String {
+    var width = text.ByteLen("handle")
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        const fieldLength = text.ByteLen("call" + format.U64(index))
+        if fieldLength > width {
+            width = fieldLength
+        }
+        index += 1
+    }
+    var output = "\thandle" + binding.Spaces(width - text.ByteLen("handle") + 1) + "uintptr\n"
+    index = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + libraryField(&function, &callbacks, width, index)
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    output
+}
+
+// Renders a Go package that loads the shared library at run time through
+// purego instead of linking it with cgo.
+fn renderSource(&value binding.Interface) String {
+    var callbacks = binding.FunctionTypes(&value)
+    const usesString = binding.GoUsesString(&value)
+    const returnsString = binding.GoReturnsString(&value)
+    const unsafePackage = usesString || binding.GoUsesUnsafePointer(&value)
+    var output = "package " + binding.GoPackageName(&value) + "\n" +
+        binding.GoImports(usesString, unsafePackage, true) + "\n"
+    if usesString {
+        output = output + "type foundationString struct {\n" +
+            "\tData *byte\n" +
+            "\tLength uint\n" +
+            "\tOwned uint8\n" +
+            "}\n\n"
+    }
+    output = output + binding.GoTypes(&value, &callbacks) + "type Library struct {\n" +
+        libraryFields(&value, &callbacks)
+    if returnsString {
+        output = output + "\tstringDrop func(*foundationString)\n"
+    }
+    output = output + "}\n\n" +
+        "func Open(path string) (*Library, error) {\n" +
+        "\thandle, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_LOCAL)\n" +
+        "\tif err != nil {\n" +
+        "\t\treturn nil, err\n" +
+        "\t}\n" +
+        "\tlibrary := &Library{handle: handle}\n" +
+        bindings(&value)
+    if returnsString {
+        output = output +
+            "\tif err := bind(&library.stringDrop, handle, \"fdn_string_drop\"); err != nil {\n" +
+            "\t\t_ = purego.Dlclose(handle)\n" +
+            "\t\treturn nil, err\n" +
+            "\t}\n"
+    }
+    output = output + "\treturn library, nil\n" +
+        "}\n\n" +
+        "func bind(target any, handle uintptr, symbol string) error {\n" +
+        "\taddress, err := purego.Dlsym(handle, symbol)\n" +
+        "\tif err != nil {\n" +
+        "\t\treturn fmt.Errorf(\"foundation symbol %s: %w\", symbol, err)\n" +
+        "\t}\n" +
+        "\tpurego.RegisterFunc(target, address)\n" +
+        "\treturn nil\n" +
+        "}\n\n" +
+        "func (library *Library) Close() error {\n" +
+        "\tif library.handle == 0 {\n" +
+        "\t\treturn nil\n" +
+        "\t}\n" +
+        "\terr := purego.Dlclose(library.handle)\n" +
+        "\tif err == nil {\n" +
+        "\t\tlibrary.handle = 0\n" +
+        "\t}\n" +
+        "\treturn err\n" +
+        "}\n\n" +
+        "func (library *Library) requireOpen() {\n" +
+        "\tif library.handle == 0 {\n" +
+        "\t\tpanic(\"foundation library is closed\")\n" +
+        "\t}\n" +
+        "}\n"
+    if usesString {
+        output = output + "\nfunc foundationBorrowString(value string) foundationString {\n" +
+            "\tvar data *byte\n" +
+            "\tif len(value) != 0 {\n" +
+            "\t\tdata = unsafe.StringData(value)\n" +
+            "\t}\n" +
+            "\treturn foundationString{Data: data, Length: uint(len(value))}\n" +
+            "}\n"
+    }
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + method(&function, &callbacks, index)
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    output
+}

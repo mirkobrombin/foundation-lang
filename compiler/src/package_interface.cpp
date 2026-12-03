@@ -535,6 +535,14 @@ bool validateCAbiV1(const PiiType& type, PiiOwnership ownership, bool result, st
 }
 
 std::string renderPackageInterfaceJson(PackageInterface value) {
+    std::vector<std::string> exportOrder;
+    for (const auto& function : value.exports) {
+        exportOrder.push_back(function.cSymbol);
+    }
+    std::vector<std::string> layoutOrder;
+    for (const auto& layout : value.layouts) {
+        layoutOrder.push_back(layout.cName);
+    }
     std::sort(value.imports.begin(), value.imports.end(), [](const auto& a, const auto& b) {
         return std::tie(a.cSymbol, a.foundationName) < std::tie(b.cSymbol, b.foundationName);
     });
@@ -553,7 +561,7 @@ std::string renderPackageInterfaceJson(PackageInterface value) {
         return std::tie(a.foundationName, a.cName) < std::tie(b.foundationName, b.cName);
     });
     std::ostringstream out;
-    out << "{\"format\":" << value.format << ",\"abi_major\":" << value.abiMajor
+    out << "{\"schema\":\"foundation.pii/v" << value.format << "\",\"format\":" << value.format << ",\"abi_major\":" << value.abiMajor
         << ",\"abi_minor\":" << value.abiMinor << ",\"package\":" << quote(value.package)
         << ",\"version\":" << quote(value.version.string())
         << ",\"language\":" << value.language
@@ -606,7 +614,19 @@ std::string renderPackageInterfaceJson(PackageInterface value) {
             out << ',';
         foreignJson(out, value.foreign[index]);
     }
-    out << "]}";
+    out << "],\"declaration_order\":{\"exports\":[";
+    for (std::size_t index{}; index < exportOrder.size(); ++index) {
+        if (index)
+            out << ',';
+        out << quote(exportOrder[index]);
+    }
+    out << "],\"layouts\":[";
+    for (std::size_t index{}; index < layoutOrder.size(); ++index) {
+        if (index)
+            out << ',';
+        out << quote(layoutOrder[index]);
+    }
+    out << "]}}";
     const auto canonical = out.str();
     return canonical.substr(0, canonical.size() - 1) +
            ",\"canonical_sha256\":" + quote("sha256:" + sha256Hex(canonical)) + "}";

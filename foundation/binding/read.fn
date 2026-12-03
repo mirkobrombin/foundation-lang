@@ -1,0 +1,823 @@
+package foundation.binding
+
+import std.format
+import std.io
+import std.json
+import std.parse
+import std.text
+
+// The interface document major version this package reads.
+fn SupportedMajor() u64 {
+    1
+}
+
+// The exit status a generator returns for an interface document whose major
+// version it does not know.
+fn UnsupportedVersionStatus() i32 {
+    3
+}
+
+// The largest interface document a generator reads from standard input.
+fn DocumentLimit() u64 {
+    268435456
+}
+
+// Why a generator could not finish.
+struct Failure {
+    Status i32
+    Message String
+}
+
+// The interface document and the output directory of one generator run.
+struct Request {
+    Output String
+    Interface Interface
+}
+
+// Builds a failure that ends the generator with status 1.
+fn Failed(message String) Failure {
+    Failure { Status = 1 Message = text.Copy(message) }
+}
+
+// Writes the failure message to standard error and returns its exit status.
+fn Report(failure Failure) i32 {
+    discard io.WriteStderrText(failure.Message + "\n")
+    failure.Status
+}
+
+// Reads the output directory from the only argument and the interface
+// document from standard input.
+fn ReadRequest(args [String]) Result<Request, Failure> {
+    if len(args) != 1 return .Err(Failed("usage: generator <output-directory>"))
+    const output = text.Copy(args[0])
+    const pending = spawn io.ReadStdinText(DocumentLimit())
+    const source = match $pending.wait() {
+        Err(error): {
+            discard error
+            return .Err(Failed("cannot read the interface document from standard input"))
+        }
+        Ok(value): value
+    }
+    const described = ParseInterface(source) else failure {
+        return .Err(failure)
+    }
+    .Ok(Request { Output = output Interface = described })
+}
+
+// Decodes an interface document. A document of another major version fails
+// with UnsupportedVersionStatus.
+fn ParseInterface(source String) Result<Interface, Failure> {
+    const parsed = json.Parse(source) else error {
+        discard error
+        return .Err(Failed("the interface document is not valid JSON"))
+    }
+    var root = match parsed {
+        Object(value): value
+        _: {
+            return .Err(Failed("the interface document is not a JSON object"))
+        }
+    }
+    const major = documentMajor(&root) else failure {
+        return .Err(failure)
+    }
+    if major != SupportedMajor() {
+        return .Err(Failure {
+            Status = UnsupportedVersionStatus()
+            Message = "unsupported interface document major version " + format.U64(major)
+        })
+    }
+    const schema = "foundation.pii/v" + format.U64(major)
+    const abiMajor = numberField(&root, "abi_major") else failure {
+        return .Err(failure)
+    }
+    const abiMinor = numberField(&root, "abi_minor") else failure {
+        return .Err(failure)
+    }
+    const packageName = textField(&root, "package") else failure {
+        return .Err(failure)
+    }
+    const version = textField(&root, "version") else failure {
+        return .Err(failure)
+    }
+    const language = numberField(&root, "language") else failure {
+        return .Err(failure)
+    }
+    const sdk = textField(&root, "sdk") else failure {
+        return .Err(failure)
+    }
+    const library = textField(&root, "library") else failure {
+        return .Err(failure)
+    }
+    const soVersion = numberField(&root, "soversion") else failure {
+        return .Err(failure)
+    }
+    const target = textField(&root, "target") else failure {
+        return .Err(failure)
+    }
+    const linkValuesRead = arrayField(&root, "links") else failure {
+        return .Err(failure)
+    }
+    var linkValues = linkValuesRead
+    const links = decodeLinks(&linkValues) else failure {
+        return .Err(failure)
+    }
+    const layoutValuesRead = arrayField(&root, "layouts") else failure {
+        return .Err(failure)
+    }
+    var layoutValues = layoutValuesRead
+    const layoutsRead = decodeLayouts(&layoutValues) else failure {
+        return .Err(failure)
+    }
+    var layouts = layoutsRead
+    const importValuesRead = arrayField(&root, "imports") else failure {
+        return .Err(failure)
+    }
+    var importValues = importValuesRead
+    const imports = decodeFunctions(&importValues) else failure {
+        return .Err(failure)
+    }
+    const exportValuesRead = arrayField(&root, "exports") else failure {
+        return .Err(failure)
+    }
+    var exportValues = exportValuesRead
+    const exportsRead = decodeFunctions(&exportValues) else failure {
+        return .Err(failure)
+    }
+    var exports = exportsRead
+    match root.Take("declaration_order") {
+        None: {}
+        Some(value): {
+            var order = match value {
+                Object(found): found
+                _: {
+                    return .Err(Failed("declaration_order is not an object"))
+                }
+            }
+            const exportOrderRead = arrayField(&order, "exports") else failure {
+                return .Err(failure)
+            }
+            var exportOrder = exportOrderRead
+            const exportsRead = orderFunctions($exports, &exportOrder) else failure {
+                return .Err(failure)
+            }
+            exports = exportsRead
+            const layoutOrderRead = arrayField(&order, "layouts") else failure {
+                return .Err(failure)
+            }
+            var layoutOrder = layoutOrderRead
+            const layoutsRead = orderLayouts($layouts, &layoutOrder) else failure {
+                return .Err(failure)
+            }
+            layouts = layoutsRead
+        }
+    }
+    .Ok(Interface {
+        Schema = schema
+        Format = major
+        AbiMajor = abiMajor
+        AbiMinor = abiMinor
+        Package = packageName
+        Version = version
+        Language = language
+        Sdk = sdk
+        Library = library
+        SoVersion = soVersion
+        Target = target
+        Links = links
+        Layouts = layouts
+        Imports = imports
+        Exports = exports
+    })
+}
+
+// Reads the major version from schema, or from format in documents that
+// predate it.
+fn documentMajor(&root json.Object) Result<u64, Failure> {
+    const prefix = "foundation.pii/v"
+    match root.Take("schema") {
+        Some(value): {
+            const schema = match value {
+                Text(found): found
+                _: {
+                    return .Err(Failed("schema is not a string"))
+                }
+            }
+            if !text.StartsWith(schema, prefix) {
+                return .Err(Failed("schema " + schema + " is not a package interface document"))
+            }
+            const start = text.ByteLen(prefix)
+            const digits = text.Slice(schema, start, text.ByteLen(schema)) else error {
+                discard error
+                return .Err(Failed("schema " + schema + " has no version"))
+            }
+            const major = parse.U64(digits) else error {
+                discard error
+                return .Err(Failed("schema " + schema + " has an invalid version"))
+            }
+            match root.Take("format") {
+                None: {}
+                Some(legacy): {
+                    discard legacy
+                }
+            }
+            .Ok(major)
+        }
+        None: numberField(&root, "format")
+    }
+}
+
+fn missing(key String) Failure {
+    Failed("the interface document has no valid " + key)
+}
+
+fn textField(&object json.Object, key String) Result<String, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Text(found): .Ok(found)
+                _: .Err(missing(key))
+            }
+        }
+        None: .Err(missing(key))
+    }
+}
+
+fn optionalTextField(&object json.Object, key String) Result<Option<String>, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Text(found): .Ok(.Some(found))
+                _: .Err(missing(key))
+            }
+        }
+        None: .Ok(.None)
+    }
+}
+
+fn numberField(&object json.Object, key String) Result<u64, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Number(found): {
+                    const number = parse.U64(found) else error {
+                        discard error
+                        return .Err(missing(key))
+                    }
+                    .Ok(number)
+                }
+                _: .Err(missing(key))
+            }
+        }
+        None: .Err(missing(key))
+    }
+}
+
+fn optionalNumberField(&object json.Object, key String) Result<u64, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Number(found): {
+                    const number = parse.U64(found) else error {
+                        discard error
+                        return .Err(missing(key))
+                    }
+                    .Ok(number)
+                }
+                _: .Err(missing(key))
+            }
+        }
+        None: .Ok(0)
+    }
+}
+
+fn flagField(&object json.Object, key String) Result<bool, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Bool(found): .Ok(found)
+                _: .Err(missing(key))
+            }
+        }
+        None: .Ok(false)
+    }
+}
+
+fn arrayField(&object json.Object, key String) Result<own json.Array, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Array(found): .Ok(found)
+                _: .Err(missing(key))
+            }
+        }
+        None: .Err(missing(key))
+    }
+}
+
+fn optionalArrayField(&object json.Object, key String) Result<own json.Array, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Array(found): .Ok(found)
+                _: .Err(missing(key))
+            }
+        }
+        None: .Ok(json.NewArray())
+    }
+}
+
+fn objectField(&object json.Object, key String) Result<own json.Object, Failure> {
+    match object.Take(key) {
+        Some(value): {
+            match value {
+                Object(found): .Ok(found)
+                _: .Err(missing(key))
+            }
+        }
+        None: .Err(missing(key))
+    }
+}
+
+fn nextObject(&values json.Array, subject String) Result<Option<own json.Object>, Failure> {
+    match values.PopFront() {
+        None: .Ok(.None)
+        Some(value): {
+            match value {
+                Object(found): .Ok(.Some(found))
+                _: .Err(Failed("an entry of " + subject + " is not an object"))
+            }
+        }
+    }
+}
+
+fn kindNamed(name String) Option<TypeKind> {
+    const kinds = [
+        TypeKind.Void, TypeKind.I8, TypeKind.I16, TypeKind.I32, TypeKind.I64, TypeKind.ISize,
+        TypeKind.U8, TypeKind.U16, TypeKind.U32, TypeKind.U64, TypeKind.USize, TypeKind.F32,
+        TypeKind.F64, TypeKind.Bool, TypeKind.StringValue, TypeKind.Raw, TypeKind.RawConst,
+        TypeKind.Array, TypeKind.Slice, TypeKind.Own, TypeKind.View, TypeKind.Edit,
+        TypeKind.StructValue, TypeKind.EnumValue, TypeKind.ContractValue, TypeKind.Function,
+        TypeKind.Task, TypeKind.Channel, TypeKind.Sender, TypeKind.Receiver
+    ]
+    var index usize = 0
+    while index < len(kinds) {
+        if KindName(kinds[index]) == name return .Some(kinds[index])
+        index += 1
+    }
+    .None
+}
+
+fn decodeType(&object json.Object) Result<Type, Failure> {
+    const kindText = textField(&object, "kind") else failure {
+        return .Err(failure)
+    }
+    const kind = match kindNamed(kindText) {
+        None: {
+            return .Err(Failed("unknown type kind " + kindText))
+        }
+        Some(found): found
+    }
+    const name = optionalTextField(&object, "name") else failure {
+        return .Err(failure)
+    }
+    const abi = optionalTextField(&object, "abi") else failure {
+        return .Err(failure)
+    }
+    const nullable = flagField(&object, "nullable") else failure {
+        return .Err(failure)
+    }
+    const variadic = flagField(&object, "variadic") else failure {
+        return .Err(failure)
+    }
+    const length = optionalNumberField(&object, "length") else failure {
+        return .Err(failure)
+    }
+    const valuesRead = optionalArrayField(&object, "arguments") else failure {
+        return .Err(failure)
+    }
+    var values = valuesRead
+    var arguments = NewItems<Type>()
+    while true {
+        const next = nextObject(&values, "type arguments") else failure {
+            return .Err(failure)
+        }
+        var argument = match next {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        const decoded = decodeType(&argument) else failure {
+            return .Err(failure)
+        }
+        discard arguments.Add($decoded)
+    }
+    .Ok(Type {
+        Kind = kind
+        Name = optionText(name)
+        Abi = optionText(abi)
+        Nullable = nullable
+        Variadic = variadic
+        Length = length
+        Arguments = arguments
+    })
+}
+
+fn optionText(value Option<String>) String {
+    match value {
+        None: ""
+        Some(found): text.Copy(found)
+    }
+}
+
+fn typeField(&object json.Object, key String) Result<Type, Failure> {
+    const valueRead = objectField(&object, key) else failure {
+        return .Err(failure)
+    }
+    var value = valueRead
+    decodeType(&value)
+}
+
+fn decodeParameters(&values json.Array) Result<own Items<Parameter>, Failure> {
+    var result = NewItems<Parameter>()
+    while true {
+        const next = nextObject(&values, "parameters") else failure {
+            return .Err(failure)
+        }
+        var object = match next {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        const name = textField(&object, "name") else failure {
+            return .Err(failure)
+        }
+        const ownership = textField(&object, "ownership") else failure {
+            return .Err(failure)
+        }
+        const type = typeField(&object, "type") else failure {
+            return .Err(failure)
+        }
+        discard result.Add(Parameter { Name = name Type = type Ownership = ownership })
+    }
+    .Ok(result)
+}
+
+fn decodeCallback(&object json.Object) Result<Callback, Failure> {
+    const name = textField(&object, "name") else failure {
+        return .Err(failure)
+    }
+    const parameterValuesRead = arrayField(&object, "parameters") else failure {
+        return .Err(failure)
+    }
+    var parameterValues = parameterValuesRead
+    const parameters = decodeParameters(&parameterValues) else failure {
+        return .Err(failure)
+    }
+    const result = typeField(&object, "result") else failure {
+        return .Err(failure)
+    }
+    const errors = textField(&object, "error_convention") else failure {
+        return .Err(failure)
+    }
+    const lifetime = textField(&object, "lifetime") else failure {
+        return .Err(failure)
+    }
+    const protocol = textField(&object, "protocol") else failure {
+        return .Err(failure)
+    }
+    const contextHandle = optionalTextField(&object, "context_handle") else failure {
+        return .Err(failure)
+    }
+    const cancelSymbol = optionalTextField(&object, "cancel_symbol") else failure {
+        return .Err(failure)
+    }
+    .Ok(Callback {
+        Name = name
+        Parameters = parameters
+        Result = result
+        Errors = errors
+        Lifetime = lifetime
+        Protocol = protocol
+        ContextHandle = contextHandle
+        CancelSymbol = cancelSymbol
+    })
+}
+
+fn decodeSource(&object json.Object) Result<Source, Failure> {
+    const sourcePath = textField(&object, "path") else failure {
+        return .Err(failure)
+    }
+    const offset = numberField(&object, "offset") else failure {
+        return .Err(failure)
+    }
+    const length = numberField(&object, "length") else failure {
+        return .Err(failure)
+    }
+    const line = numberField(&object, "line") else failure {
+        return .Err(failure)
+    }
+    const column = numberField(&object, "column") else failure {
+        return .Err(failure)
+    }
+    .Ok(Source {
+        Path = sourcePath
+        Offset = offset
+        Length = length
+        Line = line
+        Column = column
+    })
+}
+
+fn decodeFunction(&object json.Object) Result<Function, Failure> {
+    const foundationName = textField(&object, "foundation_name") else failure {
+        return .Err(failure)
+    }
+    const cSymbol = textField(&object, "c_symbol") else failure {
+        return .Err(failure)
+    }
+    const direction = textField(&object, "direction") else failure {
+        return .Err(failure)
+    }
+    const parameterValuesRead = arrayField(&object, "parameters") else failure {
+        return .Err(failure)
+    }
+    var parameterValues = parameterValuesRead
+    const parameters = decodeParameters(&parameterValues) else failure {
+        return .Err(failure)
+    }
+    const variadic = flagField(&object, "variadic") else failure {
+        return .Err(failure)
+    }
+    const result = typeField(&object, "result") else failure {
+        return .Err(failure)
+    }
+    const resultOwnership = textField(&object, "result_ownership") else failure {
+        return .Err(failure)
+    }
+    const errors = textField(&object, "error_convention") else failure {
+        return .Err(failure)
+    }
+    var callback Option<Callback> = .None
+    match object.Take("callback") {
+        None: {}
+        Some(value): {
+            var callbackObject = match value {
+                Object(found): found
+                _: {
+                    return .Err(missing("callback"))
+                }
+            }
+            const decoded = decodeCallback(&callbackObject) else failure {
+                return .Err(failure)
+            }
+            callback = .Some(decoded)
+        }
+    }
+    const sourceObjectRead = objectField(&object, "source") else failure {
+        return .Err(failure)
+    }
+    var sourceObject = sourceObjectRead
+    const source = decodeSource(&sourceObject) else failure {
+        return .Err(failure)
+    }
+    .Ok(Function {
+        FoundationName = foundationName
+        CSymbol = cSymbol
+        Exported = direction == "export"
+        Parameters = parameters
+        Variadic = variadic
+        Result = result
+        ResultOwnership = resultOwnership
+        Errors = errors
+        Callback = callback
+        Source = source
+    })
+}
+
+fn decodeFunctions(&values json.Array) Result<own Items<Function>, Failure> {
+    var result = NewItems<Function>()
+    while true {
+        const next = nextObject(&values, "functions") else failure {
+            return .Err(failure)
+        }
+        var object = match next {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        const function = decodeFunction(&object) else failure {
+            return .Err(failure)
+        }
+        discard result.Add($function)
+    }
+    .Ok(result)
+}
+
+fn decodeLayouts(&values json.Array) Result<own Items<Layout>, Failure> {
+    var result = NewItems<Layout>()
+    while true {
+        const next = nextObject(&values, "layouts") else failure {
+            return .Err(failure)
+        }
+        var object = match next {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        const foundationName = textField(&object, "foundation_name") else failure {
+            return .Err(failure)
+        }
+        const cName = textField(&object, "c_name") else failure {
+            return .Err(failure)
+        }
+        const fieldValuesRead = arrayField(&object, "fields") else failure {
+            return .Err(failure)
+        }
+        var fieldValues = fieldValuesRead
+        var fields = NewItems<LayoutField>()
+        while true {
+            const nextField = nextObject(&fieldValues, "layout fields") else failure {
+                return .Err(failure)
+            }
+            var fieldObject = match nextField {
+                None: {
+                    break
+                }
+                Some(found): found
+            }
+            const fieldName = textField(&fieldObject, "foundation_name") else failure {
+                return .Err(failure)
+            }
+            const fieldCName = textField(&fieldObject, "c_name") else failure {
+                return .Err(failure)
+            }
+            const type = typeField(&fieldObject, "type") else failure {
+                return .Err(failure)
+            }
+            discard fields.Add(LayoutField {
+                FoundationName = fieldName
+                CName = fieldCName
+                Type = type
+            })
+        }
+        discard result.Add(Layout { FoundationName = foundationName CName = cName Fields = fields })
+    }
+    .Ok(result)
+}
+
+fn decodeLinks(&values json.Array) Result<own Items<Link>, Failure> {
+    var result = NewItems<Link>()
+    while true {
+        const next = nextObject(&values, "links") else failure {
+            return .Err(failure)
+        }
+        var object = match next {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        const name = textField(&object, "name") else failure {
+            return .Err(failure)
+        }
+        const target = optionalTextField(&object, "target") else failure {
+            return .Err(failure)
+        }
+        discard result.Add(Link { Name = name Target = target })
+    }
+    .Ok(result)
+}
+
+fn orderNames(&values json.Array) Result<own Items<String>, Failure> {
+    var result = NewItems<String>()
+    while true {
+        const value = match values.PopFront() {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        match value {
+            Text(found): {
+                discard result.Add($found)
+            }
+            _: {
+                return .Err(missing("declaration_order"))
+            }
+        }
+    }
+    .Ok(result)
+}
+
+fn nameAt(&names Items<String>, index u64) String {
+    const name = match names.Take(index) {
+        None: panic("binding order slot is empty")
+        Some(found): found
+    }
+    const copied = text.Copy(name)
+    names.Restore(index, $name)
+    copied
+}
+
+// Rebuilds the exports in the order the document lists their C symbols.
+fn orderFunctions(
+    $functions own Items<Function>,
+    &values json.Array
+) Result<own Items<Function>, Failure> {
+    var pending = functions
+    const namesRead = orderNames(&values) else failure {
+        return .Err(failure)
+    }
+    var names = namesRead
+    if names.Len() != pending.Len() return .Err(missing("declaration_order exports"))
+    var result = NewItems<Function>()
+    var index u64 = 0
+    while index < names.Len() {
+        const name = nameAt(&names, index)
+        var found Option<Function> = .None
+        var candidate u64 = 0
+        while candidate < pending.Len() {
+            const taken = pending.Take(candidate)
+            match taken {
+                None: {}
+                Some(function): {
+                    const selected = function.CSymbol == name && !optionPresent(&found)
+                    if selected {
+                        found = .Some(function)
+                    } else {
+                        pending.Restore(candidate, $function)
+                    }
+                    discard selected
+                }
+            }
+            candidate += 1
+        }
+        match found {
+            None: {
+                return .Err(Failed("declaration_order names unknown export " + name))
+            }
+            Some(function): {
+                discard result.Add($function)
+            }
+        }
+        index += 1
+    }
+    .Ok(result)
+}
+
+// Rebuilds the layouts in the order the document lists their C names.
+fn orderLayouts(
+    $layouts own Items<Layout>,
+    &values json.Array
+) Result<own Items<Layout>, Failure> {
+    var pending = layouts
+    const namesRead = orderNames(&values) else failure {
+        return .Err(failure)
+    }
+    var names = namesRead
+    if names.Len() != pending.Len() return .Err(missing("declaration_order layouts"))
+    var result = NewItems<Layout>()
+    var index u64 = 0
+    while index < names.Len() {
+        const name = nameAt(&names, index)
+        var found Option<Layout> = .None
+        var candidate u64 = 0
+        while candidate < pending.Len() {
+            const taken = pending.Take(candidate)
+            match taken {
+                None: {}
+                Some(layout): {
+                    const selected = layout.CName == name && !optionPresent(&found)
+                    if selected {
+                        found = .Some(layout)
+                    } else {
+                        pending.Restore(candidate, $layout)
+                    }
+                    discard selected
+                }
+            }
+            candidate += 1
+        }
+        match found {
+            None: {
+                return .Err(Failed("declaration_order names unknown layout " + name))
+            }
+            Some(layout): {
+                discard result.Add($layout)
+            }
+        }
+        index += 1
+    }
+    .Ok(result)
+}
+
+fn optionPresent<T>(&value Option<T>) bool {
+    match value {
+        None: false
+        Some(found): true
+    }
+}

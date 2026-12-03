@@ -289,6 +289,71 @@ int32_t foundation_runtime_io_read_stdin_line(fdn_string *result, bool *eof) {
     return 0;
 }
 
+int32_t foundation_runtime_io_read_stdin_text(uint64_t limit, fdn_string *result) {
+    char *data = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+    size_t count;
+    if (result == NULL) {
+        return 1;
+    }
+    fdn_string_drop(result);
+    *result = fdn_string_static("", 0);
+#if defined(_WIN32)
+    AcquireSRWLockExclusive(&fdn_stdin_lock);
+#else
+    flockfile(stdin);
+#endif
+    for (;;) {
+        if (length == capacity) {
+            const size_t next_capacity = capacity == 0 ? 4096 : capacity * 2;
+            char *grown = fdn_alloc(next_capacity);
+            if (length != 0) {
+                memcpy(grown, data, length);
+            }
+            fdn_dealloc(data);
+            data = grown;
+            capacity = next_capacity;
+        }
+        count = fread(data + length, 1, capacity - length, stdin);
+        length += count;
+        if ((uint64_t)length > limit) {
+            fdn_dealloc(data);
+#if defined(_WIN32)
+            ReleaseSRWLockExclusive(&fdn_stdin_lock);
+#else
+            funlockfile(stdin);
+#endif
+            return 4;
+        }
+        if (count == 0) {
+            break;
+        }
+    }
+    const int failed = ferror(stdin) != 0;
+#if defined(_WIN32)
+    ReleaseSRWLockExclusive(&fdn_stdin_lock);
+#else
+    funlockfile(stdin);
+#endif
+    if (failed) {
+        fdn_dealloc(data);
+        return 2;
+    }
+    if (!fdn_utf8_valid(data, length)) {
+        fdn_dealloc(data);
+        return 3;
+    }
+    if (length == 0) {
+        fdn_dealloc(data);
+        return 0;
+    }
+    result->data = data;
+    result->length = length;
+    result->owned = 1;
+    return 0;
+}
+
 void fdn_abi_println(const fdn_string *value) { fdn_println(*value); }
 
 int32_t fdn_bytes_adopt(uint8_t *data, size_t length, size_t capacity,
