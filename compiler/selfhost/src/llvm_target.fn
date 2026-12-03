@@ -208,7 +208,7 @@ fn compilerProbeMachine(request llvmMachineRequest) compilerProbedMachine {
         if descriptor >= 0 && saved >= 0 {
             discard llvmReplaceDescriptor(descriptor, 2)
             machine = llvmCreateMachine(request)
-            if !isNull(machine.handle) {
+            if !isNull(machine.handle) && !compilerCaptureRejectsProcessor(capturePath) {
                 llvmProbeSubtarget(machine)
             }
             discard llvmReplaceDescriptor(saved, 2)
@@ -232,6 +232,18 @@ fn compilerProbeMachine(request llvmMachineRequest) compilerProbedMachine {
     }
     removeCompilerTempDirectory(directory)
     compilerProbedMachine { machine = machine warnings = warnings }
+}
+
+// Reports whether LLVM already rejected the CPU while it created the machine. Code generation for
+// an unknown CPU can abort the process on some targets, so the probe is skipped then.
+fn compilerCaptureRejectsProcessor(capturePath String) bool {
+    match fs.ReadTextSync(capturePath, 1048576) {
+        Ok(value): text.Contains(value, "is not a recognized processor")
+        Err(error): {
+            discard error
+            false
+        }
+    }
 }
 
 // Validates a triple, CPU, and feature list. Reports FDN8002, FDN8005, FDN8006, or FDN8007 and

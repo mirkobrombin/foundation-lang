@@ -284,7 +284,7 @@ fn llvmEmitExportedWrapper(
     }
     const internal = if function.diverges { "void" } else { llvmTypeName(&program, &function.returnType) }
     const structResult = match llvmCLayoutResult(&program, &function) {
-        None: llvmCDirect("")
+        None: llvmCStringResult(&function)
         Some(found): found
     }
     const result = if structResult.indirect {
@@ -359,6 +359,13 @@ fn llvmEmitExportedWrapper(
     }
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+// Every supported C ABI returns the three-member string record in memory, through a
+// caller-provided result pointer.
+fn llvmCStringResult(&function firFunction) llvmCResult {
+    if !function.diverges && function.returnType.kind.Matches("StringValue") return llvmCIndirect()
+    llvmCDirect("")
 }
 
 fn llvmEmitFunctionValueAdapter(
