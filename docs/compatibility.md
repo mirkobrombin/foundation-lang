@@ -66,6 +66,13 @@ checked public layout, or changing ownership at the boundary is an incompatible 
 `native_soversion` records that package decision. Adding an export is compatible. PII minor
 versions may add metadata fields without changing ABI major 1.
 
+The Package Interface document is a public contract named by its `schema` key,
+`foundation.pii/v1`. Within schema major 1, keys are only added. The binding generator protocol
+(the interface on standard input, the output directory as the only argument, and status 3 for an
+unsupported schema major) is stable with it. The SDK generators keep their names and produce the
+same files for the same interface; the language files of `zig`, `rust`, `go-cgo`, and `go-dynamic` are
+byte-identical to the exporters of earlier toolchains.
+
 Freestanding libraries use the same ABI major. Library ABI minor 1 adds
 `foundation/freestanding.h`: the five `fdn_hook_` functions, `fdn_context` with its size,
 alignment, and all-zero initial state, `FDN_CONTEXT_INIT`, `fdn_context_init`,

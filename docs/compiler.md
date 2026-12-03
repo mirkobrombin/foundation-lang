@@ -83,6 +83,15 @@ C ABI imports and exports also survive in FIR. `emit-c-header`, `emit-pii`, `bui
 `package export` derive their artifacts from the same specialized interface. Their accepted types
 and output formats are defined in the [C ABI section](language.md#c-abi).
 
+`package export` renders the interface as the `foundation.pii/v1` document, resolves the format to
+a binding generator package, and runs it through the generator sandbox in `libexec/foundation`.
+SDK generators are built with the SDK and installed under `libexec/foundation/generators`; a
+project generator is built from a snapshot of its sources on each export. The compiler then builds
+the static or shared library the generator declares and publishes the generated files in byte
+order of their paths, followed by `foundation.pii.json`. `go-source` stays inside the compiler
+because it translates Foundation IR rather than the interface. The protocol is specified in
+[package-interface.md](package-interface.md).
+
 ## Application model
 
 Services, constructors, actions, contracts, and their typed attributes remain explicit through
