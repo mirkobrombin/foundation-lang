@@ -734,7 +734,12 @@ fn llvmDebugDeclareLocals(
 }
 
 // Writes the compile unit and module flags that every debug node refers to.
-fn llvmEmitDebugModule(&builder text.Builder, &module llvmModuleEmission, sourcePath String) void {
+fn llvmEmitDebugModule(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    sourcePath String,
+    windows bool
+) void {
     llvmWrite(&builder, "\n!llvm.dbg.cu = !{!0}\n!llvm.module.flags = !{!2, !3}\n")
     llvmWrite(&builder, "!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, " +
         "producer: \"Foundation Lang " + packageVersionString(packageSDKVersion()) +
@@ -742,9 +747,10 @@ fn llvmEmitDebugModule(&builder text.Builder, &module llvmModuleEmission, source
         "emissionKind: FullDebug)\n")
     llvmWrite(&builder, "!1 = " + llvmDebugFileText(sourcePath) + "\n")
     llvmWrite(&builder, "!2 = !{i32 2, !\"Debug Info Version\", i32 3}\n")
-    match hostTargetPlatform() {
-        Windows: llvmWrite(&builder, "!3 = !{i32 2, !\"CodeView\", i32 1}\n")
-        _: llvmWrite(&builder, "!3 = !{i32 2, !\"Dwarf Version\", i32 5}\n")
+    if windows {
+        llvmWrite(&builder, "!3 = !{i32 2, !\"CodeView\", i32 1}\n")
+    } else {
+        llvmWrite(&builder, "!3 = !{i32 2, !\"Dwarf Version\", i32 5}\n")
     }
     llvmWrite(&builder, llvmFinish(&module.debugNodes))
 }

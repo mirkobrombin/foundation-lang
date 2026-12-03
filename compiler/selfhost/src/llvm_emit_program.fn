@@ -206,7 +206,11 @@ struct llvmEmissionTarget {
 }
 
 fn hostLlvmEmissionTarget() llvmEmissionTarget {
-    llvmEmissionTarget { architecture = "" windows = false pointerBits = 64 }
+    llvmEmissionTarget {
+        architecture = ""
+        windows = sameTarget(hostTargetPlatform(), .Windows)
+        pointerBits = 64
+    }
 }
 
 fn emitSelfHostedLlvmImpl(
@@ -256,7 +260,7 @@ fn emitSelfHostedLlvmImpl(
     llvmWrite(&builder, llvmFinish(&module.globals))
     llvmWrite(&builder, llvmFinish(&module.functions))
     llvmEmitExternalDeclarations(&builder, &module)
-    llvmEmitDebugModule(&builder, &module, sourcePath)
+    llvmEmitDebugModule(&builder, &module, sourcePath, program.targetWindows)
     llvmFinish(&builder)
 }
 
