@@ -1,0 +1,260 @@
+package foundation.generator.zig
+
+import foundation.binding
+import std.format
+import std.text
+
+fn main(args [String]) i32 {
+    var request = match binding.ReadRequest(args) {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok(value): value
+    }
+    match binding.Unmapped(&request.Interface, mapType) {
+        Some(subject): {
+            return binding.Report(binding.Failed("package export cannot map " + subject))
+        }
+        None: {}
+    }
+    const files = [
+        "src/root.zig", "build.zig", "build.zig.zon"
+    ]
+    const contents = [
+        renderSource(&request.Interface),
+        renderBuild(&request.Interface),
+        renderManifest(&request.Interface)
+    ]
+    var index usize = 0
+    while index < len(files) {
+        match binding.Write(request.Output, files[index], contents[index]) {
+            Err(failure): {
+                return binding.Report(failure)
+            }
+            Ok: {}
+        }
+        index += 1
+    }
+    0
+}
+
+fn mapType(&type binding.Type, &types binding.Items<binding.FunctionType>) Option<String> {
+    discard types
+    zigType(&type)
+}
+
+fn byteAt(value String, index u64) u64 {
+    const selected = text.ByteAt(value, index) else error {
+        discard error
+        panic("zig generator byte offset is invalid")
+    }
+    selected
+}
+
+fn zigKeywords() String {
+    " align allowzero and anyframe anytype asm async await break callconv catch comptime" +
+        " const continue defer else enum errdefer error export extern fn for if inline" +
+        " noalias nosuspend opaque or orelse packed pub resume return linksection struct" +
+        " suspend switch test threadlocal try union unreachable usingnamespace var" +
+        " volatile while "
+}
+
+fn zigIdentifier(value String) String {
+    const result = binding.CamelName(value)
+    if binding.Keyword(result, zigKeywords()) return result + "_"
+    result
+}
+
+fn zigScalar(kind binding.TypeKind) Option<String> {
+    if binding.IsScalar(kind) return .Some(binding.KindName(kind))
+    if binding.KindIs(kind, "void") return .Some("void")
+    if binding.KindIs(kind, "string") return .Some("FoundationString")
+    .None
+}
+
+fn zigFunctionType(&type binding.Type) Option<String> {
+    if type.Abi != "c11" || type.Arguments.Len() == 0 return .None
+    var resultType = binding.TypeArgument(&type, 0)
+    const result = match zigType(&resultType) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    var parameters = ""
+    var index u64 = 1
+    while index < type.Arguments.Len() {
+        var argument = binding.TypeArgument(&type, index)
+        const mapped = match zigType(&argument) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if index != 1 {
+            parameters = parameters + ", "
+        }
+        parameters = parameters + mapped
+        index += 1
+    }
+    if type.Variadic {
+        parameters = parameters + ", ..."
+    }
+    .Some("*const fn (" + parameters + ") callconv(.c) " + result)
+}
+
+fn zigType(&type binding.Type) Option<String> {
+    match zigScalar(type.Kind) {
+        Some(found): {
+            return .Some(found)
+        }
+        None: {}
+    }
+    if binding.KindIs(type.Kind, "struct") return .Some(binding.TypeName(type.Name))
+    if binding.KindIs(type.Kind, "array") && type.Arguments.Len() == 1 {
+        var element = binding.TypeArgument(&type, 0)
+        return match zigType(&element) {
+            None: .None
+            Some(found): .Some("[" + format.U64(type.Length) + "]" + found)
+        }
+    }
+    if binding.IsRaw(type.Kind) && type.Arguments.Len() == 1 {
+        var target = binding.TypeArgument(&type, 0)
+        const mapped = match zigType(&target) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const pointee = "anyopaque" if mapped == "void" else mapped
+        const readOnly = binding.KindIs(type.Kind, "raw_const")
+        const qualifier = "const " if readOnly else ""
+        return .Some("?*" + qualifier + pointee)
+    }
+    if binding.KindIs(type.Kind, "function") return zigFunctionType(&type)
+    .None
+}
+
+fn zigParameters(&function binding.Function, typed bool) String {
+    var result = ""
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = binding.ParameterAt(&function, index)
+        if index != 0 {
+            result = result + ", "
+        }
+        result = result + zigIdentifier(parameter.Name)
+        if typed {
+            result = result + ": " + binding.Mapped(zigType(&parameter.Type))
+        }
+        index += 1
+    }
+    result
+}
+
+fn zigFunction(&function binding.Function) String {
+    const typed = zigParameters(&function, true)
+    const names = zigParameters(&function, false)
+    const result = binding.Mapped(zigType(&function.Result))
+    const returns = !binding.KindIs(function.Result.Kind, "void")
+    const name = zigIdentifier(binding.ShortName(function.FoundationName))
+    const symbol = text.Copy(function.CSymbol)
+    "extern fn " + symbol + "(" + typed + ") callconv(.c) " + result + ";\n" +
+        "pub fn " + name + "(" + typed + ") " + result + " {\n    " +
+        ("return " if returns else "") + symbol + "(" + names + ");\n}\n"
+}
+
+fn renderSource(&value binding.Interface) String {
+    var output = "pub const FoundationString = extern struct {\n" +
+        "    data: [*c]const u8,\n" +
+        "    length: usize,\n" +
+        "    owned: u8,\n" +
+        "};\n\n"
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = binding.LayoutAt(&value, layoutIndex)
+        output = output + "pub const " + binding.TypeName(layout.FoundationName) +
+            " = extern struct {\n"
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = binding.FieldAt(&layout, field)
+            const name = zigIdentifier(selected.FoundationName)
+            const mapped = binding.Mapped(zigType(&selected.Type))
+            output = output + "    " + name + ": " + mapped + ",\n"
+            field += 1
+        }
+        output = output + "};\n\n"
+        layoutIndex += 1
+    }
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + zigFunction(&function)
+        value.Exports.Restore(index, $function)
+        if index + 1 != value.Exports.Len() {
+            output = output + "\n"
+        }
+        index += 1
+    }
+    output
+}
+
+fn renderBuild(&value binding.Interface) String {
+    var output = "const std = @import(\"std\");\n\n" +
+        "pub fn build(b: *std.Build) void {\n" +
+        "    const target = b.standardTargetOptions(.{});\n" +
+        "    const module = b.addModule(\"" + binding.SnakeName(value.Library) + "\", .{\n" +
+        "        .root_source_file = b.path(\"src/root.zig\"),\n" +
+        "        .target = target,\n" +
+        "    });\n" +
+        "    module.addObjectFile(b.path(\"" + binding.StaticLibraryPath(&value) + "\"));\n" +
+        "    module.link_libc = true;\n"
+    var index u64 = 0
+    while index < value.Links.Len() {
+        output = output + "    module.linkSystemLibrary(\"" + binding.LinkNameAt(&value, index) +
+            "\", .{ .use_pkg_config = .no });\n"
+        index += 1
+    }
+    output + "}\n"
+}
+
+// Derives the second half of a Zig package fingerprint from the package
+// name, avoiding the two values Zig reserves.
+fn fingerprintId(packageName String) u64 {
+    const digest = binding.Sha256Hex("foundation-zig-package:" + packageName)
+    var result u64 = 0
+    var index u64 = 0
+    while index < 8 {
+        const raw = byteAt(digest, index)
+        var digit u64 = 0
+        if raw >= 48 && raw <= 57 {
+            digit = raw - 48
+        } else {
+            digit = raw - 87
+        }
+        result = (result << 4) | digit
+        index += 1
+    }
+    if result == 0 || result == 4294967295 {
+        result = result ^ 1511508451
+    }
+    result
+}
+
+fn renderManifest(&value binding.Interface) String {
+    const name = binding.SnakeName(value.Library)
+    const fingerprint = binding.Hex32(binding.Crc32(name)) +
+        binding.Hex32(fingerprintId(value.Package))
+    ".{\n" +
+        "    .name = ." + name + ",\n" +
+        "    .version = \"" + value.Version + "\",\n" +
+        "    .fingerprint = 0x" + fingerprint + ",\n" +
+        "    .minimum_zig_version = \"0.16.0\",\n" +
+        "    .dependencies = .{},\n" +
+        "    .paths = .{ \"build.zig\", \"build.zig.zon\", \"src\", \"native\", " +
+        "\"foundation.pii.json\" },\n" +
+        "}\n"
+}

@@ -38,7 +38,10 @@ Checked project + target lock
 The artifact generators produce static and shared C ABI bundles from the same specialized FIR and
 Package Interface IR. Each bundle contains the native library, public header, C ABI support header,
 and canonical interface metadata. LLVM is the default object producer and C11 remains an explicit
-backend. Zig, Rust, `go-cgo`, and `go-dynamic` consume that checked C contract.
+backend. Binding generators consume that checked C contract as the `foundation.pii/v1` document:
+each is a Foundation package that runs in a sandbox and writes the files of one language. The SDK
+ships `zig`, `rust`, `go-cgo`, `go-dynamic`, and `vala`; see
+[package-interface.md](package-interface.md).
 
 `go-source` is a separate FIR translation path and emits no native artifact. It specializes
 reachable generic code before translating the accepted value and control-flow subset. Unsupported

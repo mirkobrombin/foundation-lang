@@ -1,0 +1,253 @@
+package foundation.binding
+
+import std.format
+import std.text
+
+// One distinct function type of an exported boundary. Function types are
+// numbered in the byte order of their keys.
+struct FunctionType {
+    Key String
+    Type Type
+}
+
+// Unwraps a type mapping that validation already accepted.
+fn Mapped(value Option<String>) String {
+    match value {
+        None: panic("binding type was not validated")
+        Some(found): text.Copy(found)
+    }
+}
+
+fn kindCode(kind TypeKind) String {
+    match kind {
+        Void: "0"
+        I8: "1"
+        I16: "2"
+        I32: "3"
+        I64: "4"
+        ISize: "5"
+        U8: "6"
+        U16: "7"
+        U32: "8"
+        U64: "9"
+        USize: "10"
+        F32: "11"
+        F64: "12"
+        Bool: "13"
+        StringValue: "14"
+        Raw: "15"
+        RawConst: "16"
+        Array: "17"
+        Slice: "18"
+        Own: "19"
+        View: "20"
+        Edit: "21"
+        StructValue: "22"
+        EnumValue: "23"
+        ContractValue: "24"
+        Function: "25"
+        Task: "26"
+        Channel: "27"
+        Sender: "28"
+        Receiver: "29"
+    }
+}
+
+// Spells a type as a key that is equal for equal types.
+fn TypeKey(&type Type) String {
+    var result = kindCode(type.Kind) + ":" + type.Name + ":" + type.Abi + ":"
+    result = result + ("1" if type.Nullable else "0") + ":" +
+        ("1" if type.Variadic else "0") + "<"
+    var index u64 = 0
+    while index < type.Arguments.Len() {
+        var argument = TypeArgument(&type, index)
+        result = result + TypeKey(&argument) + ";"
+        index += 1
+    }
+    result + ">"
+}
+
+fn functionTypeIndex(&callbacks Items<FunctionType>, key String) Option<u64> {
+    var index u64 = 0
+    while index < callbacks.Len() {
+        const entry = match callbacks.Take(index) {
+            None: panic("binding callback slot is empty")
+            Some(found): found
+        }
+        const same = entry.Key == key
+        callbacks.Restore(index, $entry)
+        if same return .Some(index)
+        index += 1
+    }
+    .None
+}
+
+// Returns the number of a collected function type.
+fn FunctionTypeNumber(&callbacks Items<FunctionType>, &type Type) String {
+    match functionTypeIndex(&callbacks, TypeKey(&type)) {
+        None: panic("binding callback was not collected")
+        Some(found): format.U64(found)
+    }
+}
+
+fn collectFunctionTypes(&type Type, &callbacks Items<FunctionType>) void {
+    if KindIs(type.Kind, "function") {
+        const key = TypeKey(&type)
+        match functionTypeIndex(&callbacks, key) {
+            Some(found): {
+                discard found
+            }
+            None: {
+                discard callbacks.Add(FunctionType { Key = key Type = CopyType(&type) })
+            }
+        }
+    }
+    var index u64 = 0
+    while index < type.Arguments.Len() {
+        var argument = TypeArgument(&type, index)
+        collectFunctionTypes(&argument, &callbacks)
+        index += 1
+    }
+}
+
+fn compareFunctionType(left FunctionType, right FunctionType) i32 {
+    text.Compare(left.Key, right.Key)
+}
+
+fn collectSignatureTypes(&function Function, &callbacks Items<FunctionType>) void {
+    collectFunctionTypes(&function.Result, &callbacks)
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = ParameterAt(&function, index)
+        collectFunctionTypes(&parameter.Type, &callbacks)
+        index += 1
+    }
+}
+
+// Collects the distinct function types that layout fields and exported
+// signatures mention.
+fn FunctionTypes(&value Interface) own Items<FunctionType> {
+    var result = NewItems<FunctionType>()
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = LayoutAt(&value, layoutIndex)
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = FieldAt(&layout, field)
+            collectFunctionTypes(&selected.Type, &result)
+            field += 1
+        }
+        layoutIndex += 1
+    }
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        collectSignatureTypes(&function, &result)
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    sortItems<FunctionType>(&result, compareFunctionType)
+    result
+}
+
+fn sortItems<T>(&values Items<T>, compare fn(T, T) i32) void {
+    var index u64 = 1
+    while index < values.Len() {
+        var cursor = index
+        while cursor > 0 {
+            const left = match values.Take(cursor - 1) {
+                None: panic("binding slot is empty")
+                Some(value): value
+            }
+            const right = match values.Take(cursor) {
+                None: panic("binding slot is empty")
+                Some(value): value
+            }
+            if compare(left, right) <= 0 {
+                values.Restore(cursor - 1, $left)
+                values.Restore(cursor, $right)
+                break
+            }
+            values.Restore(cursor - 1, $right)
+            values.Restore(cursor, $left)
+            cursor -= 1
+        }
+        index += 1
+    }
+}
+
+// Returns the first layout field, exported result, or exported parameter
+// that the mapping cannot express, spelled as the subject of an error.
+fn Unmapped(
+    &value Interface,
+    mapping fn(&Type, &Items<FunctionType>) Option<String>
+) Option<String> {
+    var types = FunctionTypes(&value)
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = LayoutAt(&value, layoutIndex)
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = FieldAt(&layout, field)
+            match mapping(&selected.Type, &types) {
+                None: {
+                    return .Some("field " + layout.FoundationName + "." + selected.FoundationName)
+                }
+                Some(found): {
+                    discard found
+                }
+            }
+            field += 1
+        }
+        layoutIndex += 1
+    }
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        const subject = unmappedSignature(&function, mapping, &types)
+        value.Exports.Restore(index, $function)
+        match subject {
+            Some(found): {
+                return .Some(found)
+            }
+            None: {}
+        }
+        index += 1
+    }
+    .None
+}
+
+fn unmappedSignature(
+    &function Function,
+    mapping fn(&Type, &Items<FunctionType>) Option<String>,
+    &types Items<FunctionType>
+) Option<String> {
+    match mapping(&function.Result, &types) {
+        None: {
+            return .Some("result of " + function.FoundationName)
+        }
+        Some(found): {
+            discard found
+        }
+    }
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = ParameterAt(&function, index)
+        match mapping(&parameter.Type, &types) {
+            None: {
+                return .Some("parameter " + parameter.Name + " of " + function.FoundationName)
+            }
+            Some(found): {
+                discard found
+            }
+        }
+        index += 1
+    }
+    .None
+}

@@ -302,7 +302,10 @@ std::string locationName(PackageLocationKind kind) {
 }
 
 std::string scopeName(PackageDependencyScope scope) {
-    return scope == PackageDependencyScope::Test ? "test" : "runtime";
+    if (scope == PackageDependencyScope::Test) {
+        return "test";
+    }
+    return scope == PackageDependencyScope::Generator ? "generator" : "runtime";
 }
 
 bool nestedSource(const std::filesystem::path &left, const std::filesystem::path &right) {
@@ -637,6 +640,7 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
     auto nativeLibrarySeen = false;
     auto nativeNameSeen = false;
     auto nativeSOVersionSeen = false;
+    auto bindingGeneratorSeen = false;
     lines(path, source, result.errors, [&](const auto &tokens, std::size_t line) {
         const auto &directive = tokens.front();
         if (directive == "format") {
@@ -748,6 +752,22 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
                 manifest.nativeLibrary = true;
             }
             nativeLibrarySeen = true;
+        } else if (directive == "binding_generator") {
+            const auto library = tokens.size() == 4 && tokens[2] == "library" &&
+                                 (tokens[3] == "static" || tokens[3] == "shared");
+            if ((tokens.size() != 2 && !library) ||
+                !validBindingGeneratorName(tokens.size() > 1 ? tokens[1] : "") ||
+                bindingGeneratorSeen) {
+                addError(result.errors, path, line, 1, "FDN4015",
+                         "expected one binding_generator name with an optional library static "
+                         "or library shared");
+            } else {
+                manifest.bindingGenerator = tokens[1];
+                if (library && tokens[3] == "shared") {
+                    manifest.bindingLibrary = PackageBindingLibrary::Shared;
+                }
+            }
+            bindingGeneratorSeen = true;
         } else if (directive == "native_name") {
             if (tokens.size() != 2 || !identifier(tokens[1]) || nativeNameSeen) {
                 addError(result.errors, path, line, 1, "FDN4015",
@@ -857,6 +877,10 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
                            tokens[index + 1] == "test") {
                     dependencyScope = PackageDependencyScope::Test;
                     scopeSeen = true;
+                } else if (tokens[index] == "scope" && !scopeSeen &&
+                           tokens[index + 1] == "generator") {
+                    dependencyScope = PackageDependencyScope::Generator;
+                    scopeSeen = true;
                 } else {
                     validQualifiers = false;
                 }
@@ -866,6 +890,12 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
                 !validQualifiers) {
                 addError(result.errors, path, line, 1, "FDN4009",
                          "invalid package dependency");
+                return;
+            }
+            if (dependencyScope == PackageDependencyScope::Generator &&
+                (*kind != PackageLocationKind::Path || dependencyTarget.has_value())) {
+                addError(result.errors, path, line, 1, "FDN4009",
+                         "a generator dependency requires a path source and no target");
                 return;
             }
             if (manifest.dependencies.size() == maxPackageEntries) {
@@ -1018,6 +1048,13 @@ std::string renderPackageManifest(const PackageManifest &manifest) {
     if (manifest.nativeSOVersion.has_value()) {
         output << "native_soversion " << *manifest.nativeSOVersion << '\n';
     }
+    if (manifest.bindingGenerator.has_value()) {
+        output << "binding_generator " << *manifest.bindingGenerator;
+        if (manifest.bindingLibrary == PackageBindingLibrary::Shared) {
+            output << " library shared";
+        }
+        output << '\n';
+    }
     auto nativeSources = manifest.nativeSources;
     std::sort(nativeSources.begin(), nativeSources.end(),
               [](const auto &left, const auto &right) {
@@ -1060,7 +1097,7 @@ std::string renderPackageManifest(const PackageManifest &manifest) {
         if (dependency.target.has_value()) {
             output << " target " << targetSelectorName(*dependency.target);
         }
-        if (dependency.scope == PackageDependencyScope::Test) {
+        if (dependency.scope != PackageDependencyScope::Runtime) {
             output << " scope " << scopeName(dependency.scope);
         }
         output << '\n';
@@ -1306,6 +1343,16 @@ std::string renderPackageLock(const PackageLock &lock) {
         output << '\n';
     }
     return output.str();
+}
+
+bool validBindingGeneratorName(std::string_view value) {
+    if (value.empty() || value.size() > 64 || value.front() < 'a' || value.front() > 'z') {
+        return false;
+    }
+    return std::all_of(value.begin(), value.end(), [](const char character) {
+        return (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') ||
+               character == '-';
+    });
 }
 
 std::string renderPackageError(const PackageError &error) {

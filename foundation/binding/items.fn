@@ -1,0 +1,272 @@
+package foundation.binding
+
+fn itemsFailure(message String) never {
+    panic(message)
+}
+
+struct itemsNode<T> {
+    value Option<T>
+    left Option<own itemsNode<T>>
+    right Option<own itemsNode<T>>
+}
+
+struct itemsVisit<T> {
+    node own itemsNode<T>
+    value Option<T>
+}
+
+// An ordered sequence of values addressed by position. Take moves a value out
+// of its slot and Restore puts it back, so a value with owned fields can be
+// read without copying.
+struct Items<T> {
+    root Option<own itemsNode<T>>
+    length u64
+
+    // Returns the number of slots.
+    fn Len(self) u64 {
+        self.length
+    }
+
+    // Appends a value and returns its position.
+    fn Add(&self, $value T) u64 {
+        const id = self.length
+        const root = replace self.root with .None
+        match root {
+            None: {
+                if id != 0 {
+                    itemsFailure("items root invariant failed")
+                }
+                self.root = .Some(newItemsNode($value))
+            }
+            Some(node): {
+                const key = id + 1
+                self.root = .Some(insertItemsNode(
+                        $node,
+                        key,
+                        highestItemsBit(key) / 2,
+                        $value
+                    ))
+            }
+        }
+        self.length += 1
+        id
+    }
+
+    // Moves the value at a position out of its slot.
+    fn Take(&self, id u64) Option<T> {
+        if id >= self.length return .None
+        const root = replace self.root with .None
+        match root {
+            None: itemsFailure("items root invariant failed")
+            Some(node): {
+                const key = id + 1
+                const itemsVisit {
+                    node as restored
+                    value
+                } = takeItemsNode($node, key, highestItemsBit(key) / 2)
+                self.root = .Some(restored)
+                value
+            }
+        }
+    }
+
+    // Puts a value back into the empty slot at a position.
+    fn Restore(&self, id u64, $value T) void {
+        if id >= self.length {
+            itemsFailure("items restore index out of bounds")
+        }
+        const root = replace self.root with .None
+        const node = match root {
+            None: {
+                itemsFailure("items root invariant failed")
+            }
+            Some(node): node
+        }
+        const key = id + 1
+        self.root = .Some(restoreItemsNode(
+                $node,
+                key,
+                highestItemsBit(key) / 2,
+                $value
+            ))
+    }
+
+    fn clear(&self) void {
+        const root = replace self.root with .None
+        discard root
+        self.length = 0
+    }
+
+    fn drop(&self) void {
+        self.clear()
+    }
+}
+
+// Creates an empty sequence.
+fn NewItems<T>() own Items<T> {
+    own Items<T> { root = .None length = 0 }
+}
+
+fn newItemsNode<T>($value T) own itemsNode<T> {
+    own itemsNode<T> {
+        value = .Some(value)
+        left = .None
+        right = .None
+    }
+}
+
+fn highestItemsBit(value u64) u64 {
+    var bit u64 = 1
+    while bit <= value / 2 {
+        bit *= 2
+    }
+    bit
+}
+
+fn insertItemsNode<T>(
+    $node own itemsNode<T>,
+    key u64,
+    mask u64,
+    $value T
+) own itemsNode<T> {
+    var current = node
+    if mask == 0 {
+        const previous = replace current.value with .None
+        match previous {
+            None: {
+                current.value = .Some(value)
+                return current
+            }
+            Some(existing): {
+                current.value = .Some(existing)
+                itemsFailure("items slot is occupied")
+            }
+        }
+    }
+
+    if (key & mask) == 0 {
+        const selected = replace current.left with .None
+        match selected {
+            None: {
+                if mask != 1 {
+                    itemsFailure("items left branch invariant failed")
+                }
+                current.left = .Some(newItemsNode($value))
+            }
+            Some(child): {
+                current.left = .Some(insertItemsNode(
+                        $child,
+                        key,
+                        mask / 2,
+                        $value
+                    ))
+            }
+        }
+    } else {
+        const selected = replace current.right with .None
+        match selected {
+            None: {
+                if mask != 1 {
+                    itemsFailure("items right branch invariant failed")
+                }
+                current.right = .Some(newItemsNode($value))
+            }
+            Some(child): {
+                current.right = .Some(insertItemsNode(
+                        $child,
+                        key,
+                        mask / 2,
+                        $value
+                    ))
+            }
+        }
+    }
+    current
+}
+
+fn takeItemsNode<T>(
+    $node own itemsNode<T>,
+    key u64,
+    mask u64
+) itemsVisit<T> {
+    var current = node
+    if mask == 0 {
+        const value = replace current.value with .None
+        return itemsVisit<T> { node = current value = value }
+    }
+
+    if (key & mask) == 0 {
+        const selected = replace current.left with .None
+        const child = match selected {
+            None: itemsFailure("items branch invariant failed")
+            Some(child): child
+        }
+        const itemsVisit {
+            node as restored
+            value
+        } = takeItemsNode($child, key, mask / 2)
+        current.left = .Some(restored)
+        return itemsVisit<T> { node = current value = value }
+    }
+
+    const selected = replace current.right with .None
+    const child = match selected {
+        None: itemsFailure("items branch invariant failed")
+        Some(child): child
+    }
+    const itemsVisit {
+        node as restored
+        value
+    } = takeItemsNode($child, key, mask / 2)
+    current.right = .Some(restored)
+    itemsVisit<T> { node = current value = value }
+}
+
+fn restoreItemsNode<T>(
+    $node own itemsNode<T>,
+    key u64,
+    mask u64,
+    $value T
+) own itemsNode<T> {
+    var current = node
+    if mask == 0 {
+        const previous = replace current.value with .None
+        match previous {
+            None: {
+                current.value = .Some(value)
+                return current
+            }
+            Some(existing): {
+                current.value = .Some(existing)
+                itemsFailure("items slot is occupied")
+            }
+        }
+    }
+
+    if (key & mask) == 0 {
+        const selected = replace current.left with .None
+        const child = match selected {
+            None: itemsFailure("items branch invariant failed")
+            Some(child): child
+        }
+        current.left = .Some(restoreItemsNode(
+                $child,
+                key,
+                mask / 2,
+                $value
+            ))
+    } else {
+        const selected = replace current.right with .None
+        const child = match selected {
+            None: itemsFailure("items branch invariant failed")
+            Some(child): child
+        }
+        current.right = .Some(restoreItemsNode(
+                $child,
+                key,
+                mask / 2,
+                $value
+            ))
+    }
+    current
+}

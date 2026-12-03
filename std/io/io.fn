@@ -13,7 +13,8 @@ enum Error {
     // Standard input contained a line that was not valid UTF-8.
     InvalidUTF8
 
-    // A standard input line exceeded 1 MiB.
+    // A standard input line exceeded 1 MiB, or standard input exceeded the
+    // requested limit.
     TooLarge
 }
 
@@ -34,6 +35,11 @@ extern c fn readStdinLineNative(
     &result String,
     &eof bool
 ) i32 as foundation_runtime_io_read_stdin_line
+@blocking
+extern c fn readStdinTextNative(
+    limit u64,
+    &result String
+) i32 as foundation_runtime_io_read_stdin_text
 extern c fn readStdinBytesNative(
     limit u64,
     &result u64
@@ -96,4 +102,12 @@ fn ReadStdinBytes(limit u64) Result<own bytes.Bytes, Error> {
         return .Err(.Io)
     }
     .Ok(claimed)
+}
+
+// Reads standard input to its end as UTF-8 text of at most limit bytes.
+task ReadStdinText(limit u64) Result<String, Error> {
+    var result = ""
+    const status = readStdinTextNative(limit, &result)
+    if status != 0 return .Err(errorFor(status))
+    .Ok(result)
 }

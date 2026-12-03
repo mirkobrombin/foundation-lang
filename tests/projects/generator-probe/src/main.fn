@@ -1,0 +1,52 @@
+package sample.generator.probe
+
+import foundation.binding
+import std.fs
+import std.text
+
+fn main(args [String]) i32 {
+    var request = match binding.ReadRequest(args) {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok(value): value
+    }
+    const library = text.Copy(request.Interface.Library)
+    if library == "probe_outside" {
+        match fs.WriteTextAtomic("/escaped", "outside", 64) {
+            Err(error): {
+                discard error
+                return binding.Report(binding.Failed("cannot write /escaped"))
+            }
+            Ok: {}
+        }
+        return 0
+    }
+    if library == "probe_network" {
+        // SAFETY: socket takes no pointers; 2 is AF_INET and 1 is SOCK_STREAM.
+        unsafe {
+            discard syscall("socket", 2, 1, 0)
+        }
+        return binding.Report(binding.Failed("network socket was allowed"))
+    }
+    if library == "probe_passwd" {
+        match fs.ReadTextSync("/etc/passwd", 1048576) {
+            Ok(value): {
+                discard value
+                return binding.Report(binding.Failed("read /etc/passwd"))
+            }
+            Err(error): {
+                discard error
+                return binding.Report(binding.Failed("cannot read /etc/passwd"))
+            }
+        }
+    }
+    if library == "probe_version" return binding.UnsupportedVersionStatus()
+    match binding.Write(request.Output, "probe/result.txt", "probe " + library + "\n") {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok: {}
+    }
+    0
+}

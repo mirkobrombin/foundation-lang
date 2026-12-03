@@ -241,7 +241,7 @@ bool solve(const std::vector<PackageCandidate> &catalog, const PackageVersion &s
         auto valid = true;
         for (const auto &dependency : catalog[choice].manifest.dependencies) {
             if (!active(dependency, target) ||
-                dependency.scope == PackageDependencyScope::Test) {
+                dependency.scope != PackageDependencyScope::Runtime) {
                 continue;
             }
             auto path = origin->path;
@@ -406,7 +406,8 @@ resolvePackageGraph(const std::filesystem::path &rootManifestPath,
     SolverState state;
     state.preferred = preferred;
     for (const auto &dependency : root.dependencies) {
-        if (!active(dependency, target)) {
+        if (!active(dependency, target) ||
+            dependency.scope == PackageDependencyScope::Generator) {
             continue;
         }
         state.constraints[dependency.name].push_back(

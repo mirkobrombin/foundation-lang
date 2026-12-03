@@ -8,24 +8,9 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace foundation {
-
-enum class PackageExportFormat {
-    Zig,
-    Rust,
-    GoCgo,
-    GoDynamic,
-    GoSource,
-};
-
-enum class PackageExportArtifact {
-    None,
-    Static,
-    Shared,
-};
 
 struct PackageExportFile {
     std::filesystem::path path;
@@ -33,14 +18,14 @@ struct PackageExportFile {
 };
 
 struct PackageExport {
-    PackageExportArtifact artifact{PackageExportArtifact::None};
     std::vector<PackageExportFile> files;
 };
 
-[[nodiscard]] std::optional<PackageExportFormat> parsePackageExportFormat(std::string_view value);
+// Translates the package to Go source with the go-source format. Every other export format is a
+// binding generator package that the driver runs on the package interface.
 [[nodiscard]] std::optional<PackageExport>
-generatePackageExport(const FirProgram& program, const PackageInterface& packageInterface,
-                      PackageExportFormat format, Diagnostics& diagnostics);
+generateGoSourcePackage(const FirProgram& program, const PackageInterface& packageInterface,
+                        Diagnostics& diagnostics);
 
 } // namespace foundation
 

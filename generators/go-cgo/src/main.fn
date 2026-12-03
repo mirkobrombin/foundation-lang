@@ -1,0 +1,305 @@
+package foundation.generator.gocgo
+
+import foundation.binding
+import std.format
+import std.text
+
+fn main(args [String]) i32 {
+    var request = match binding.ReadRequest(args) {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok(value): value
+    }
+    match binding.Unmapped(&request.Interface, mapType) {
+        Some(subject): {
+            return binding.Report(binding.Failed("package export cannot map " + subject))
+        }
+        None: {}
+    }
+    const files = [
+        binding.GoPackageName(&request.Interface) + ".go", "go.mod"
+    ]
+    const contents = [
+        renderSource(&request.Interface),
+        binding.GoModule(&request.Interface, false)
+    ]
+    var index usize = 0
+    while index < len(files) {
+        match binding.Write(request.Output, files[index], contents[index]) {
+            Err(failure): {
+                return binding.Report(failure)
+            }
+            Ok: {}
+        }
+        index += 1
+    }
+    0
+}
+
+fn mapType(&type binding.Type, &types binding.Items<binding.FunctionType>) Option<String> {
+    binding.GoType(&type, &types, false, false)
+}
+
+fn cMapped(&type binding.Type, &value binding.Interface) String {
+    binding.Mapped(binding.CType(&type, &value))
+}
+
+fn callbackType(&type binding.Type, &value binding.Interface, index u64) String {
+    var resultType = binding.TypeArgument(&type, 0)
+    var output = "typedef " + cMapped(&resultType, &value) + " (*fdn_go_callback_" +
+        format.U64(index) + ")("
+    if type.Arguments.Len() == 1 {
+        output = output + "void"
+    } else {
+        var argument u64 = 1
+        while argument < type.Arguments.Len() {
+            var selected = binding.TypeArgument(&type, argument)
+            if argument != 1 {
+                output = output + ", "
+            }
+            output = output + cMapped(&selected, &value)
+            argument += 1
+        }
+    }
+    output + ");\n"
+}
+
+// Renders the C wrapper that Go calls for one export. Callback arguments
+// travel as uintptr_t and are cast back to their C function type.
+fn callHelper(
+    &function binding.Function,
+    &value binding.Interface,
+    &callbacks binding.Items<binding.FunctionType>,
+    index u64
+) String {
+    var output = "static inline " + cMapped(&function.Result, &value) + " fdn_go_call_" +
+        format.U64(index) + "("
+    if function.Parameters.Len() == 0 {
+        output = output + "void"
+    }
+    var parameter u64 = 0
+    while parameter < function.Parameters.Len() {
+        var selected = binding.ParameterAt(&function, parameter)
+        if parameter != 0 {
+            output = output + ", "
+        }
+        output = output + cMapped(&selected.Type, &value) + " arg" + format.U64(parameter)
+        parameter += 1
+    }
+    output = output + ") {\n    "
+    if !binding.KindIs(function.Result.Kind, "void") {
+        output = output + "return "
+    }
+    output = output + function.CSymbol + "("
+    var argument u64 = 0
+    while argument < function.Parameters.Len() {
+        var selected = binding.ParameterAt(&function, argument)
+        if argument != 0 {
+            output = output + ", "
+        }
+        if binding.KindIs(selected.Type.Kind, "function") {
+            const callback = binding.FunctionTypeNumber(&callbacks, &selected.Type)
+            output = output + "(fdn_go_callback_" + callback + ")"
+        }
+        output = output + "arg" + format.U64(argument)
+        argument += 1
+    }
+    output + ");\n}\n"
+}
+
+fn callHelpers(&value binding.Interface, &callbacks binding.Items<binding.FunctionType>) String {
+    var output = ""
+    var index u64 = 0
+    while index < callbacks.Len() {
+        var entry = match callbacks.Take(index) {
+            None: panic("binding callback slot is empty")
+            Some(found): found
+        }
+        const rendered = callbackType(&entry.Type, &value, index)
+        callbacks.Restore(index, $entry)
+        output = output + rendered
+        index += 1
+    }
+    if callbacks.Len() != 0 {
+        output = output + "\n"
+    }
+    index = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        const rendered = callHelper(&function, &value, &callbacks, index)
+        value.Exports.Restore(index, $function)
+        output = output + rendered
+        index += 1
+    }
+    output
+}
+
+fn linkFlags(&value binding.Interface) String {
+    var output = "-L${SRCDIR}/native/lib -l" + value.Library
+    var index u64 = 0
+    while index < value.Links.Len() {
+        output = output + " -l" + binding.LinkNameAt(&value, index)
+        index += 1
+    }
+    output
+}
+
+fn argument(&parameter binding.Parameter, &value binding.Interface) String {
+    const name = binding.CamelName(parameter.Name)
+    const kind = parameter.Type.Kind
+    if binding.IsScalar(kind) return "C." + binding.Mapped(binding.CScalar(kind)) + "(" + name + ")"
+    if binding.KindIs(kind, "string") return "foundationBorrowString(" + name + ")"
+    if binding.KindIs(kind, "function") return "C.uintptr_t(" + name + ")"
+    if binding.IsRaw(kind) {
+        var target = binding.TypeArgument(&parameter.Type, 0)
+        if binding.KindIs(target.Kind, "void") return name
+        const cName = match binding.LayoutCName(&value, target.Name) {
+            None: panic("binding pointer target has no layout")
+            Some(found): found
+        }
+        return "(*C." + cName + ")(unsafe.Pointer(" + name + "))"
+    }
+    name
+}
+
+fn resultExpression(&type binding.Type, expression String) String {
+    if binding.IsScalar(type.Kind) {
+        return binding.Mapped(binding.GoScalar(type.Kind)) + "(" + expression + ")"
+    }
+    if binding.IsRaw(type.Kind) {
+        var target = binding.TypeArgument(&type, 0)
+        if binding.KindIs(target.Kind, "void") return "unsafe.Pointer(" + expression + ")"
+        return "(*" + binding.TypeName(target.Name) + ")(unsafe.Pointer(" + expression + "))"
+    }
+    if binding.KindIs(type.Kind, "struct") {
+        return "*(*" + binding.TypeName(type.Name) + ")(unsafe.Pointer(&" + expression + "))"
+    }
+    text.Copy(expression)
+}
+
+fn preamble(&value binding.Interface, &callbacks binding.Items<binding.FunctionType>) String {
+    var output = "/*\n" +
+        "#cgo CFLAGS: -I${SRCDIR}/native/include\n" +
+        "#cgo LDFLAGS: " + linkFlags(&value) + "\n" +
+        "#include <stddef.h>\n" +
+        "#include <stdint.h>\n" +
+        "#include \"" + value.Library + ".h\"\n\n" +
+        callHelpers(&value, &callbacks)
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = binding.LayoutAt(&value, layoutIndex)
+        const number = format.U64(layoutIndex)
+        output = output + "enum { fdn_go_size_" + number + " = sizeof(" + layout.CName + ") };\n"
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = binding.FieldAt(&layout, field)
+            output = output + "enum { fdn_go_offset_" + number + "_" + format.U64(field) +
+                " = offsetof(" + layout.CName + ", " + selected.CName + ") };\n"
+            field += 1
+        }
+        layoutIndex += 1
+    }
+    output + "*/\nimport \"C\"\n"
+}
+
+// Asserts at Go compile time that every Go struct matches the size and field
+// offsets of its C layout.
+fn assertions(&value binding.Interface) String {
+    var output = ""
+    var layoutIndex u64 = 0
+    while layoutIndex < value.Layouts.Len() {
+        var layout = binding.LayoutAt(&value, layoutIndex)
+        const name = binding.TypeName(layout.FoundationName)
+        const number = format.U64(layoutIndex)
+        output = output + "const _ = uint8(unsafe.Sizeof(" + name + "{}) - C.fdn_go_size_" +
+            number + ")\n" + "const _ = uint8(C.fdn_go_size_" + number + " - unsafe.Sizeof(" +
+            name + "{}))\n"
+        var field u64 = 0
+        while field < layout.Fields.Len() {
+            var selected = binding.FieldAt(&layout, field)
+            const fieldName = binding.TypeName(selected.FoundationName)
+            const offset = number + "_" + format.U64(field)
+            output = output + "const _ = uint8(unsafe.Offsetof(" + name + "{}." + fieldName +
+                ") - C.fdn_go_offset_" + offset + ")\n" + "const _ = uint8(C.fdn_go_offset_" +
+                offset + " - unsafe.Offsetof(" + name + "{}." + fieldName + "))\n"
+            field += 1
+        }
+        output = output + "\n"
+        layoutIndex += 1
+    }
+    output
+}
+
+fn exportFunction(
+    &function binding.Function,
+    &value binding.Interface,
+    &callbacks binding.Items<binding.FunctionType>,
+    index u64
+) String {
+    var output = "func " + binding.TypeName(binding.ShortName(function.FoundationName)) +
+        binding.GoSignature(&function, &callbacks, false) + "\t"
+    const returns = !binding.KindIs(function.Result.Kind, "void")
+    if returns {
+        output = output + "result := "
+    }
+    output = output + "C.fdn_go_call_" + format.U64(index) + "("
+    var parameter u64 = 0
+    while parameter < function.Parameters.Len() {
+        var selected = binding.ParameterAt(&function, parameter)
+        if parameter != 0 {
+            output = output + ", "
+        }
+        output = output + argument(&selected, &value)
+        parameter += 1
+    }
+    output = output + ")\n" + binding.GoKeepAlive(&function)
+    if binding.KindIs(function.Result.Kind, "string") {
+        output = output + "\tvalue := C.GoStringN(result.data, C.int(result.length))\n" +
+            "\tC.fdn_string_drop(&result)\n" +
+            "\treturn value\n"
+    } else {
+        if returns {
+            output = output + "\treturn " + resultExpression(&function.Result, "result") + "\n"
+        }
+    }
+    output + "}\n"
+}
+
+// Renders a Go package that links the static library through cgo.
+fn renderSource(&value binding.Interface) String {
+    var callbacks = binding.FunctionTypes(&value)
+    const usesString = binding.GoUsesString(&value)
+    const usesUnsafe = binding.GoUsesUnsafe(&value)
+    var output = "package " + binding.GoPackageName(&value) + "\n\n" +
+        preamble(&value, &callbacks) +
+        binding.GoImports(usesString, usesUnsafe, false) + "\n" +
+        binding.GoTypes(&value, &callbacks) + assertions(&value)
+    if usesString {
+        output = output + "func foundationBorrowString(value string) C.fdn_string {\n" +
+            "\tvar data *C.char\n" +
+            "\tif len(value) != 0 {\n" +
+            "\t\tdata = (*C.char)(unsafe.Pointer(unsafe.StringData(value)))\n" +
+            "\t}\n" +
+            "\treturn C.fdn_string_static(data, C.size_t(len(value)))\n" +
+            "}\n\n"
+    }
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        const rendered = exportFunction(&function, &value, &callbacks, index)
+        value.Exports.Restore(index, $function)
+        output = output + rendered
+        if index + 1 != value.Exports.Len() {
+            output = output + "\n"
+        }
+        index += 1
+    }
+    output
+}

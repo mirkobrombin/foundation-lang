@@ -121,7 +121,7 @@ struct FreestandingOptions {
 [[nodiscard]] int exportPackage(
     const std::filesystem::path &source,
     const std::filesystem::path &outputDirectory,
-    PackageExportFormat format,
+    const std::string &format,
     const std::vector<std::filesystem::path> &nativeInputs = {},
     BackendKind backend = defaultBackendKind());
 [[nodiscard]] int runFile(const std::filesystem::path &source,

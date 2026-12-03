@@ -537,7 +537,7 @@ fn solvePackageGraph(
                 None: panic("package dependency slot is empty")
                 Some(value): value
             }
-            if packageDependencyActive(dependency, target) && !isTestScope(dependency.scope) {
+            if packageDependencyActive(dependency, target) && isRuntimeScope(dependency.scope) {
                 if origin.depth == 256 {
                     rememberPackageResolutionFailure(&failure, "FDN4055",
                         "package graph exceeds dependency depth 256")
@@ -764,7 +764,7 @@ fn resolvePackageGraphPreferring(
             None: panic("package dependency slot is empty")
             Some(value): value
         }
-        if packageDependencyActive(dependency, target) {
+        if packageDependencyActive(dependency, target) && !isGeneratorScope(dependency.scope) {
             addPackageConstraint(&state, packageConstraint {
                 dependency = copyPackageDependency(dependency)
                 pathText = root.name + " -> " + dependency.name
