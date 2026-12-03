@@ -444,6 +444,7 @@ fn emitSelfHostedPackageCHeader(
 ) String {
     var program = monomorphizePackageInterface(&source, packageName)
     var exports = cPackageExports(&program)
+    var data = cHeaderDataSymbols(&program, .Some(text.Copy(packageName)))
     const guard = cHeaderGuard(library)
     var builder = text.NewBuilder()
     cWrite(&builder, "#ifndef " + guard + "\n#define " + guard + "\n\n" +
@@ -454,7 +455,8 @@ fn emitSelfHostedPackageCHeader(
         "#elif defined(__GNUC__) || defined(__clang__)\n" +
         "#define FOUNDATION_LIBRARY_API __attribute__((visibility(\"default\")))\n" +
         "#else\n#define FOUNDATION_LIBRARY_API\n#endif\n\n")
-    cEmitHeaderLayouts(&builder, &program, &exports, library)
+    cEmitHeaderLayouts(&builder, &program, &exports, &data, library)
+    cEmitHeaderThreadLocal(&builder, &program, &data)
     cWrite(&builder, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
     var index u64 = 0
     while index < exports.len() {
@@ -464,6 +466,7 @@ fn emitSelfHostedPackageCHeader(
     if exports.len() != 0 {
         cWrite(&builder, "\n")
     }
+    cEmitHeaderDataDeclarations(&builder, &program, &data, library)
     cWrite(&builder, "#ifdef __cplusplus\n}\n#endif\n\n#undef FOUNDATION_LIBRARY_API\n\n#endif\n")
     cFinish(&builder)
 }
@@ -472,11 +475,24 @@ fn cEmitHeaderLayouts(
     &builder text.Builder,
     &program firProgram,
     &exports arena<cHeaderExport>,
+    &data arena<cHeaderExport>,
     library String
 ) void {
     var layouts = newArena<u64>()
     var functionTypes = newArena<semanticType>()
     var index u64 = 0
+    while index < data.len() {
+        const selected = cPackageExportAt(&data, index)
+        var symbol = match program.dataSymbols.take(selected.function) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        collectCPackageLayouts(&program, &symbol.type, &layouts)
+        collectCPackageFunctionTypes(&symbol.type, &functionTypes)
+        program.dataSymbols.restore(selected.function, $symbol)
+        index += 1
+    }
+    index = 0
     while index < exports.len() {
         const selected = cPackageExportAt(&exports, index)
         var function = cFunctionAt(&program, selected.function)
@@ -497,7 +513,8 @@ fn cEmitHeaderLayouts(
     while index < layouts.len() {
         const id = importArenaAt(&layouts, index)
         const name = format.U64(id)
-        cWrite(&builder, "typedef struct fdn_struct_" + name + " fdn_struct_" + name + ";\n")
+        cWrite(&builder, "typedef " + cStructKeyword(&program, id) + " fdn_struct_" + name +
+            " fdn_struct_" + name + ";\n")
         if !text.IsEmpty(library) {
             cWrite(&builder, "typedef fdn_struct_" + name + " " +
                 packageCTypeName(library, piiStructName(&program, id)) + ";\n")

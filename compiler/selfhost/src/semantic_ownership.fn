@@ -574,10 +574,17 @@ fn analyzeSemanticReplace(
         analyzer.diagnostics.reportError(
             "FDN2134", "replace requires a place", span)
     }
-    if place && !isSemanticEditablePlace(
-        &analyzer, &source, replacement.target) {
+    const editable = place && isSemanticEditablePlace(&analyzer, &source, replacement.target)
+    if place && !editable {
         analyzer.diagnostics.reportError(
             "FDN2135", "replace requires a mutable place", span)
+    }
+    if editable {
+        match semanticBitfieldPlace(&analyzer, &source, replacement.target) {
+            None: {}
+            Some(field): analyzer.diagnostics.reportError(
+                "FDN2506", "bitfield " + field + " cannot be replaced; assign it", span)
+        }
     }
     if containsSemanticBorrow(&target) {
         analyzer.diagnostics.reportError(

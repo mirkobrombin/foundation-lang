@@ -185,6 +185,67 @@ methods parser {
         }
     }
 
+    fn atUnionDeclaration(&self) bool {
+        self.check(.Identifier) && self.currentToken().text == "union" &&
+            tokenCode(self.peekToken(1).kind) == tokenCode(.Identifier) &&
+            tokenCode(self.peekToken(2).kind) == tokenCode(.LeftBrace)
+    }
+
+    fn parseUnionDeclaration(&self) structDeclaration {
+        const start = self.advance()
+        const name = self.expectToken(.Identifier, "FDN1032", "expected union name")
+        discard self.expectToken(.LeftBrace, "FDN1033", "expected { after union name")
+        var fields = collections.NewList<structField>()
+        while !self.check(.RightBrace) && !self.atEnd() {
+            const parsedAttributes {
+                selected
+                applications
+            } = self.parseAttributes(false)
+            discard selected
+            if !self.check(.Identifier) {
+                self.diagnostics.reportError(
+                    "FDN1034", "expected union field name", self.currentToken().span)
+                discard self.advance()
+                discard applications
+                continue
+            }
+            const field = self.advance()
+            const type = self.parseTypeSyntax("FDN1036", "expected union field type")
+            if self.check(.Equal) {
+                self.diagnostics.reportError(
+                    "FDN2504",
+                    "union field " + field.text + " cannot have a default",
+                    self.currentToken().span
+                )
+                discard self.advance()
+                discard self.parseExpression()
+            }
+            fields.PushFront($structField {
+                name = text.Copy(field.text)
+                type = type
+                exported = isExportedName(field.text)
+                span = field.span
+                attributes = applications
+                defaultFunction = .None
+                defaultSpan = .None
+            })
+        }
+        discard self.expectToken(
+            .RightBrace, "FDN1037", "expected } after union declaration")
+        structDeclaration {
+            name = text.Copy(name.text)
+            typeParameters = collections.NewList<String>()
+            implementations = collections.NewList<structImplementation>()
+            fields = reverseList($fields)
+            exported = isExportedName(name.text)
+            span = start.span
+            packageName = ""
+            attributes = collections.NewList<attributeApplication>()
+            kind = structKind.Union
+            sourcePath = ""
+        }
+    }
+
     fn parseMethodsDeclaration(&self) void {
         discard self.expectToken(.Methods, "FDN1161", "expected methods")
         const owner = self.expectToken(

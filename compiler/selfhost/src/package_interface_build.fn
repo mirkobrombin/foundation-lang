@@ -314,6 +314,7 @@ fn collectPiiStructLayout(
         foundationName = text.Copy(declaration.name)
         cName = packageCTypeName(library, declaration.name)
         fields = newArena<piiLayoutField>()
+        unionLayout = declaration.cUnion
     }
     var index u64 = 0
     while index < declaration.fields.len() {
@@ -323,6 +324,7 @@ fn collectPiiStructLayout(
         }
         const fieldName = text.Copy(field.name)
         const exported = field.exported
+        const bits = field.bits
         var fieldType = copySemanticType(&field.type)
         declaration.fields.restore(index, $field)
         index += 1
@@ -354,6 +356,7 @@ fn collectPiiStructLayout(
             foundationName = text.Copy(fieldName)
             cName = fieldName
             type = piiTypeFor(&program, &fieldType)
+            bits = bits
         })
     }
     setArenaValue<u64>(&states, id, 2)

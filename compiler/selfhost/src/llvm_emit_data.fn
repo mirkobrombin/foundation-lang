@@ -8,6 +8,52 @@ struct llvmDataLeaf {
     size u64
     type String
     value String
+    merged bool = false
+    byte u64 = 0
+}
+
+fn llvmAddDataBit(&leaves arena<llvmDataLeaf>, bit u64) void {
+    const offset = bit / 8
+    var value u64 = 1
+    value = value << (bit % 8)
+    var index u64 = 0
+    while index < leaves.len() {
+        var leaf = match leaves.take(index) {
+            None: panic("LLVM data leaf slot is empty")
+            Some(found): found
+        }
+        if leaf.merged && leaf.offset == offset {
+            leaf.byte = leaf.byte | value
+            leaf.value = format.U64(leaf.byte)
+            leaves.restore(index, $leaf)
+            return
+        }
+        leaves.restore(index, $leaf)
+        index += 1
+    }
+    discard leaves.add(llvmDataLeaf {
+        offset = offset size = 1 type = "i8" value = format.U64(value) merged = true byte = value
+    })
+}
+
+fn llvmCollectDataBitfield(&constant firConstant, start u64, width u64, &leaves arena<llvmDataLeaf>) void {
+    if !constant.kind.Matches("Integer") return
+    var value = constant.magnitude
+    if constant.negative {
+        var mask u64 = 18446744073709551615
+        if width < 64 {
+            var one u64 = 1
+            mask = (one << width) - 1
+        }
+        value = (mask - constant.magnitude + 1) & mask
+    }
+    var bit u64 = 0
+    while bit < width {
+        if ((value >> bit) & 1) == 1 {
+            llvmAddDataBit(&leaves, start + bit)
+        }
+        bit += 1
+    }
 }
 
 fn llvmAddDataLeaf(
@@ -77,7 +123,14 @@ fn llvmCollectDataConstant(
                 }
                 const fieldOffset = offset +
                     llvmStructFieldOffset(&program, constant.type.declaration, field)
-                llvmCollectDataConstant(&module, &program, &selected, fieldOffset, &leaves)
+                var bitfield = llvmStructBitfield(&program, &constant.type, field)
+                if bitfield.bits != 0 {
+                    llvmCollectDataBitfield(
+                        &selected, fieldOffset * 8 + bitfield.shift, bitfield.bits, &leaves)
+                }
+                if bitfield.bits == 0 {
+                    llvmCollectDataConstant(&module, &program, &selected, fieldOffset, &leaves)
+                }
                 constant.elements.restore(field, $selected)
                 field += 1
             }

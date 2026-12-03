@@ -11,6 +11,8 @@ struct llvmStructLayout {
     fieldOffsets own arena<u64>
     flexibleOffset u64
     body String
+    byteAddressed bool
+    fieldBitOffsets own arena<u64>
 }
 
 struct llvmKnownAlignment {
@@ -68,10 +70,123 @@ fn llvmMemberAlignment(&program firProgram, &type semanticType) u64 {
     llvmMemberSize(&program, &type)
 }
 
+fn llvmStructByteAddressed(&declaration firStruct) bool {
+    if declaration.cUnion return true
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        const field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const bits = field.bits
+        declaration.fields.restore(index, $field)
+        if bits != 0 return true
+        index += 1
+    }
+    false
+}
+
+fn llvmComputeByteAddressedLayout(&program firProgram, &declaration firStruct) llvmStructLayout {
+    var fieldElements = newArena<u64>()
+    var fieldOffsets = newArena<u64>()
+    var fieldBitOffsets = newArena<u64>()
+    const microsoft = llvmCTargetWindows()
+    var bits u64 = 0
+    var size u64 = 0
+    var alignment u64 = 1
+    var unitStart u64 = 0
+    var unitBits u64 = 0
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const storage = llvmMemberSize(&program, &field.type)
+        var fieldAlignment = llvmMemberAlignment(&program, &field.type)
+        if declaration.packed {
+            fieldAlignment = 1
+        }
+        if field.alignment > fieldAlignment {
+            fieldAlignment = field.alignment
+        }
+        if fieldAlignment > alignment {
+            alignment = fieldAlignment
+        }
+        const width = field.bits
+        declaration.fields.restore(index, $field)
+        discard fieldElements.add(0)
+        index += 1
+        if declaration.cUnion {
+            discard fieldOffsets.add(0)
+            discard fieldBitOffsets.add(0)
+            if storage > size {
+                size = storage
+            }
+            continue
+        }
+        if width == 0 {
+            unitBits = 0
+            const offset = llvmAlignUp((bits + 7) / 8, fieldAlignment)
+            discard fieldOffsets.add(offset)
+            discard fieldBitOffsets.add(offset * 8)
+            bits = (offset + storage) * 8
+            continue
+        }
+        if microsoft {
+            if unitBits != storage * 8 || bits + width > unitStart * 8 + unitBits {
+                unitStart = llvmAlignUp((bits + 7) / 8, fieldAlignment)
+                unitBits = storage * 8
+                bits = unitStart * 8
+            }
+            discard fieldOffsets.add(unitStart)
+            discard fieldBitOffsets.add(bits)
+            bits += width
+            if bits == unitStart * 8 + unitBits {
+                bits = (unitStart + storage) * 8
+                unitBits = 0
+            }
+            continue
+        }
+        const unit = storage * 8
+        if !declaration.packed && bits / unit != (bits + width - 1) / unit {
+            bits = llvmAlignUp(bits, fieldAlignment * 8)
+        }
+        discard fieldOffsets.add(bits / 8)
+        discard fieldBitOffsets.add(bits)
+        bits += width
+    }
+    if microsoft && unitBits != 0 {
+        bits = (unitStart + unitBits / 8) * 8
+    }
+    if !declaration.cUnion {
+        size = (bits + 7) / 8
+    }
+    if size == 0 {
+        size = 1
+    }
+    if declaration.alignment > alignment {
+        alignment = declaration.alignment
+    }
+    size = llvmAlignUp(size, alignment)
+    llvmStructLayout {
+        explicit = true
+        size = size
+        alignment = alignment
+        fieldElements = fieldElements
+        fieldOffsets = fieldOffsets
+        flexibleOffset = 0
+        body = "[" + format.U64(size) + " x i8]"
+        byteAddressed = true
+        fieldBitOffsets = fieldBitOffsets
+    }
+}
+
 fn llvmStructExplicit(&program firProgram, id u64) bool {
     var declaration = cStructAt(&program, id)
     if !declaration.cLayout return false
     if declaration.packed || declaration.alignment != 0 return true
+    if llvmStructByteAddressed(&declaration) return true
     var members = cLayoutMemberTypes(&declaration)
     var index u64 = 0
     while index < members.len() {
@@ -97,6 +212,9 @@ fn llvmStructExplicit(&program firProgram, id u64) bool {
 
 fn llvmComputeStructLayout(&program firProgram, id u64) llvmStructLayout {
     var declaration = cStructAt(&program, id)
+    if declaration.cLayout && llvmStructByteAddressed(&declaration) {
+        return llvmComputeByteAddressedLayout(&program, &declaration)
+    }
     const explicit = llvmStructExplicit(&program, id)
     var fieldElements = newArena<u64>()
     var fieldOffsets = newArena<u64>()
@@ -181,6 +299,8 @@ fn llvmComputeStructLayout(&program firProgram, id u64) llvmStructLayout {
         fieldOffsets = fieldOffsets
         flexibleOffset = flexibleOffset
         body = body
+        byteAddressed = false
+        fieldBitOffsets = newArena<u64>()
     }
 }
 
@@ -209,6 +329,9 @@ fn llvmStructFieldPath(&program firProgram, id u64, field u64) String {
         return "i32 " + format.U64(field + if llvmStructHasDrop(&program, id) { 1 } else { 0 })
     }
     var layout = llvmComputeStructLayout(&program, id)
+    if layout.byteAddressed {
+        return "i32 1, i32 0, i64 " + format.U64(cU64At(&layout.fieldOffsets, field))
+    }
     if layout.explicit {
         return "i32 1, i32 " + format.U64(cU64At(&layout.fieldElements, field))
     }
@@ -256,4 +379,146 @@ fn llvmAlignmentSuffix(&state llvmFunctionEmission, address String) String {
         None: ""
         Some(alignment): ", align " + format.U64(alignment)
     }
+}
+
+struct llvmBitfield {
+    bits u64
+    shift u64
+    width u64
+}
+
+fn llvmStructBitfield(&program firProgram, &structure semanticType, field u64) llvmBitfield {
+    var result = llvmBitfield { bits = 0 shift = 0 width = 0 }
+    if !structure.kind.Matches("StructValue") || structure.declaration >= program.structs.len() {
+        return result
+    }
+    var declaration = cStructAt(&program, structure.declaration)
+    if field >= declaration.fields.len() return result
+    const selected = match declaration.fields.take(field) {
+        None: panic("FIR struct field slot is empty")
+        Some(found): found
+    }
+    const bits = selected.bits
+    declaration.fields.restore(field, $selected)
+    if bits == 0 return result
+    var layout = llvmComputeStructLayout(&program, structure.declaration)
+    const offset = cU64At(&layout.fieldOffsets, field)
+    const shift = cU64At(&layout.fieldBitOffsets, field) - offset * 8
+    result.bits = bits
+    result.shift = shift
+    result.width = (shift + bits + 7) / 8 * 8
+    result
+}
+
+fn llvmIntegerBits(&program firProgram, &type semanticType) u64 {
+    match type.kind {
+        I8: 8
+        U8: 8
+        I16: 16
+        U16: 16
+        I32: 32
+        U32: 32
+        Isize: program.pointerBits
+        Usize: program.pointerBits
+        _: 64
+    }
+}
+
+fn llvmEmitBitfieldLoad(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    &bitfield llvmBitfield,
+    address String
+) String {
+    const storage = "i" + format.U64(bitfield.width)
+    const narrow = "i" + format.U64(bitfield.bits)
+    const loaded = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, loaded + " = load " + storage + ", ptr " + address +
+        ", align 1")
+    var value = text.Copy(loaded)
+    if bitfield.shift != 0 {
+        value = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, value + " = lshr " + storage + " " + loaded + ", " +
+            format.U64(bitfield.shift))
+    }
+    if bitfield.bits != bitfield.width {
+        const truncated = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, truncated + " = trunc " + storage + " " + value +
+            " to " + narrow)
+        value = text.Copy(truncated)
+    }
+    if bitfield.bits == llvmIntegerBits(&program, &type) return value
+    const extended = llvmNextTemporary(&state)
+    const opcode = "sext" if isSignedSemanticInteger(&type) else "zext"
+    llvmInstruction(&builder, &state, extended + " = " + opcode + " " + narrow + " " + value +
+        " to " + llvmTypeName(&program, &type))
+    extended
+}
+
+fn llvmEmitBitfieldStore(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    &bitfield llvmBitfield,
+    value String,
+    address String
+) void {
+    const typeName = llvmTypeName(&program, &type)
+    const storage = "i" + format.U64(bitfield.width)
+    const narrow = "i" + format.U64(bitfield.bits)
+    const typeBits = llvmIntegerBits(&program, &type)
+    var current = text.Copy(value)
+    if bitfield.bits != typeBits {
+        const truncated = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, truncated + " = trunc " + typeName + " " + value +
+            " to " + narrow)
+        const restored = llvmNextTemporary(&state)
+        const opcode = "sext" if isSignedSemanticInteger(&type) else "zext"
+        llvmInstruction(&builder, &state, restored + " = " + opcode + " " + narrow + " " +
+            truncated + " to " + typeName)
+        const failed = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, failed + " = icmp ne " + typeName + " " + restored +
+            ", " + value)
+        llvmEmitFailureCheck(&builder, &module, &state, failed,
+            "arithmetic error: bitfield overflow")
+        current = text.Copy(truncated)
+    }
+    if bitfield.width != bitfield.bits {
+        const widened = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, widened + " = zext " + narrow + " " + current +
+            " to " + storage)
+        current = text.Copy(widened)
+    }
+    var ones = text.Copy("-1")
+    if bitfield.width != bitfield.bits {
+        ones = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, ones + " = zext " + narrow + " -1 to " + storage)
+    }
+    var mask = text.Copy(ones)
+    if bitfield.shift != 0 {
+        const shifted = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, shifted + " = shl " + storage + " " + current + ", " +
+            format.U64(bitfield.shift))
+        current = text.Copy(shifted)
+        mask = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, mask + " = shl " + storage + " " + ones + ", " +
+            format.U64(bitfield.shift))
+    }
+    const loaded = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, loaded + " = load " + storage + ", ptr " + address +
+        ", align 1")
+    const inverted = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, inverted + " = xor " + storage + " " + mask + ", -1")
+    const cleared = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, cleared + " = and " + storage + " " + loaded + ", " +
+        inverted)
+    const merged = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, merged + " = or " + storage + " " + cleared + ", " +
+        current)
+    llvmInstruction(&builder, &state, "store " + storage + " " + merged + ", ptr " + address +
+        ", align 1")
 }

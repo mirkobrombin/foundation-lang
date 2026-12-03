@@ -177,7 +177,12 @@ fn llvmEmitStructDestructure(
             llvmStructFieldAddress(&builder, &program, &state,
                 source, &structureType, selected.field)
         }
-        const value = llvmLoad(&program, &builder, &state, &valueType, field)
+        var bitfield = llvmStructBitfield(&program, &structureType, selected.field)
+        const value = if bitfield.bits != 0 {
+            llvmEmitBitfieldLoad(&program, &builder, &state, &valueType, &bitfield, field)
+        } else {
+            llvmLoad(&program, &builder, &state, &valueType, field)
+        }
         const localAddress = llvmLocal(&state, selected.local)
         llvmStore(&program, &builder, &state, &valueType, value,
             localAddress)
@@ -201,6 +206,91 @@ fn llvmEmitStructDestructure(
     false
 }
 
+struct llvmBitfieldTarget {
+    base u64
+    field u64
+    structure semanticType
+    bitfield llvmBitfield
+}
+
+fn llvmAssignmentBitfield(
+    &program firProgram,
+    &function firFunction,
+    target u64
+) Option<llvmBitfieldTarget> {
+    const expression = llvmExpressionAt(&function, target)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Field(field): {
+            var structure = llvmExpressionTypeAt(&function, field.base)
+            if (structure.kind.Matches("Own") || structure.kind.Matches("View") ||
+                structure.kind.Matches("Edit")) && structure.arguments.len() == 1 {
+                structure = semanticTypeArgument(&structure, 0)
+            }
+            const bitfield = llvmStructBitfield(&program, &structure, field.field)
+            if bitfield.bits == 0 return .None
+            .Some(llvmBitfieldTarget {
+                base = field.base
+                field = field.field
+                structure = structure
+                bitfield = bitfield
+            })
+        }
+        _: .None
+    }
+}
+
+fn llvmEmitBitfieldAssignment(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    assignment firAssignmentStatement,
+    $selected llvmBitfieldTarget
+) bool {
+    var target = selected
+    var valueType = llvmExpressionTypeAt(&function, assignment.target)
+    const compound = !cAssignmentIsAssign(assignment.operation)
+    var result = ""
+    if !compound {
+        var value = llvmEmitExpression(&builder, &module, &program,
+            &function, &state, assignment.value)
+        if value.diverges return true
+        result = llvmEnsureValue(&program, &builder, &state, &value)
+    }
+    var base = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, target.base)
+    if base.diverges return true
+    var baseType = llvmExpressionTypeAt(&function, target.base)
+    var address = ""
+    if baseType.kind.Matches("Own") || baseType.kind.Matches("View") ||
+        baseType.kind.Matches("Edit") {
+        address = llvmEnsureValue(&program, &builder, &state, &base)
+    } else {
+        address = llvmEnsureAddress(&program, &builder, &state, &base)
+    }
+    const field = target.field
+    var structure = copySemanticType(&target.structure)
+    const fieldAddress = llvmStructFieldAddress(&builder, &program, &state,
+        address, &structure, field)
+    if compound {
+        var value = llvmEmitExpression(&builder, &module, &program,
+            &function, &state, assignment.value)
+        if value.diverges return true
+        const emitted = llvmEnsureValue(&program, &builder, &state, &value)
+        const current = llvmEmitBitfieldLoad(
+            &program, &builder, &state, &valueType, &target.bitfield, fieldAddress)
+        result = llvmEmitArithmetic(&program, &builder, &module, &state,
+            cAssignmentBinary(assignment.operation), &valueType, current, emitted)
+    }
+    llvmEmitBitfieldStore(&program, &builder, &module, &state, &valueType, &target.bitfield,
+        result, fieldAddress)
+    false
+}
+
 fn llvmEmitAssignment(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -209,6 +299,13 @@ fn llvmEmitAssignment(
     &state llvmFunctionEmission,
     assignment firAssignmentStatement
 ) bool {
+    match llvmAssignmentBitfield(&program, &function, assignment.target) {
+        None: {}
+        Some(selected): {
+            return llvmEmitBitfieldAssignment(
+                &builder, &module, &program, &function, &state, assignment, $selected)
+        }
+    }
     var target = llvmEmitExpression(&builder, &module, &program,
         &function, &state, assignment.target)
     if target.diverges return true

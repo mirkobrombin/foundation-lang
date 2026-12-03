@@ -2445,8 +2445,9 @@ fn resolveSemanticCLayouts(
             None: panic("struct slot is empty")
             Some(declaration): declaration
         }
-        if semanticStructLayoutRequested(&analyzer, &source, &declaration) {
-            if !declaration.kind.Matches("Struct") ||
+        const requested = semanticStructLayoutRequested(&analyzer, &source, &declaration)
+        if requested {
+            if declaration.kind.Matches("Service") ||
                 listLength(&declaration.typeParameters) != 0 {
                 analyzer.diagnostics.reportError(
                     "FDN2500",
@@ -2454,8 +2455,12 @@ fn resolveSemanticCLayouts(
                     declaration.span
                 )
             } else {
-                setSemanticStructCLayout(&analyzer, id)
+                setSemanticStructCLayout(&analyzer, id, declaration.kind.Matches("Union"))
             }
+        }
+        if !requested && declaration.kind.Matches("Union") {
+            analyzer.diagnostics.reportError(
+                "FDN2500", "union " + declaration.name + " requires @layout(c)", declaration.span)
         }
         source.structs.restore(id, $declaration)
         id += 1
@@ -2556,12 +2561,13 @@ fn semanticStructCLayout(&analyzer semanticAnalyzer, id u64) bool {
     result
 }
 
-fn setSemanticStructCLayout(&analyzer semanticAnalyzer, id u64) void {
+fn setSemanticStructCLayout(&analyzer semanticAnalyzer, id u64, isUnion bool) void {
     var semantic = match analyzer.model.structs.take(id) {
         None: panic("semantic struct slot is empty")
         Some(semantic): semantic
     }
     semantic.cLayout = true
+    semantic.cUnion = isUnion
     analyzer.model.structs.restore(id, $semantic)
 }
 
@@ -2592,10 +2598,21 @@ fn validateSemanticCLayout(
         var noArguments = newArena<semanticType>()
         var fieldType = semanticStructFieldType(&analyzer, id, index, &noArguments)
         source.structs.restore(id, $declaration)
-        if semanticIsFlexibleField(&analyzer, id, index) {
+        const unionDrop = semanticStructCUnion(&analyzer, id) &&
+            requiresSemanticDrop(&analyzer, &source, &fieldType)
+        const flexibleField = semanticIsFlexibleField(&analyzer, id, index)
+        if unionDrop {
+            analyzer.diagnostics.reportError(
+                "FDN2504",
+                "union field " + field.name + " cannot hold a type that requires drop",
+                field.span
+            )
+        }
+        if !unionDrop && flexibleField {
             validateSemanticFlexibleMember(&analyzer, &source, id, index, count,
                 field.name, field.span, &fieldType)
-        } else {
+        }
+        if !unionDrop && !flexibleField {
             var active = newArena<String>()
             if !isSemanticCLayoutFieldType(&analyzer, &source, &fieldType, &active) {
                 analyzer.diagnostics.reportError(
@@ -2604,6 +2621,9 @@ fn validateSemanticCLayout(
                     field.span
                 )
             }
+        }
+        if semanticFieldBits(&analyzer, id, index) != 0 {
+            validateSemanticBitfield(&analyzer, id, index, field.name, field.span, &fieldType)
         }
         rejectSemanticNestedFlexible(&analyzer, &source, &fieldType, field.span)
         declaration = match source.structs.take(id) {
@@ -2680,7 +2700,7 @@ fn isSemanticCRecordTypeActive(
         }
         Some(semantic): semantic
     }
-    var valid = declaration.exported && declaration.kind.Matches("Struct") &&
+    var valid = declaration.exported && !declaration.kind.Matches("Service") &&
         listLength(&declaration.typeParameters) == 0 &&
         listLength(&declaration.fields) == semantic.fieldTypes.len() &&
         !hasSemanticDrop(&analyzer, declaration.name)

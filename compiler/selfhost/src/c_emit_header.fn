@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
 struct cHeaderExport {
@@ -36,17 +37,96 @@ fn cHeaderExports(&program firProgram) own arena<cHeaderExport> {
     result
 }
 
+fn cHeaderDataSymbols(&program firProgram, packageName Option<String>) own arena<cHeaderExport> {
+    var result = newArena<cHeaderExport>()
+    var index u64 = 0
+    while index < program.dataSymbols.len() {
+        const symbol = match program.dataSymbols.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        const matched = match packageName {
+            None: true
+            Some(name): name == symbol.packageName
+        }
+        if matched && !symbol.kind.Matches("Import") {
+            discard result.add(cHeaderExport { symbol = text.Copy(symbol.cSymbol) function = index })
+        }
+        program.dataSymbols.restore(index, $symbol)
+        index += 1
+    }
+    sortArena<cHeaderExport>(&result, compareCHeaderExport)
+    result
+}
+
+fn cEmitHeaderThreadLocal(&builder text.Builder, &program firProgram, &data arena<cHeaderExport>) void {
+    var index u64 = 0
+    var threadLocal = false
+    while index < data.len() {
+        const selected = cPackageExportAt(&data, index)
+        const symbol = match program.dataSymbols.take(selected.function) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        threadLocal = threadLocal || symbol.threadLocal
+        program.dataSymbols.restore(selected.function, $symbol)
+        index += 1
+    }
+    if !threadLocal return
+    cWrite(&builder, "#if !defined(FOUNDATION_HEADER_THREAD_LOCAL)\n" +
+        "#if defined(__cplusplus)\n#define FOUNDATION_HEADER_THREAD_LOCAL thread_local\n" +
+        "#elif defined(_MSC_VER)\n" +
+        "#define FOUNDATION_HEADER_THREAD_LOCAL __declspec(thread)\n" +
+        "#else\n#define FOUNDATION_HEADER_THREAD_LOCAL _Thread_local\n#endif\n#endif\n\n")
+}
+
+fn cEmitHeaderDataDeclarations(
+    &builder text.Builder,
+    &program firProgram,
+    &data arena<cHeaderExport>,
+    library String
+) void {
+    var index u64 = 0
+    while index < data.len() {
+        const selected = cPackageExportAt(&data, index)
+        var symbol = match program.dataSymbols.take(selected.function) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        var dimensions = ""
+        var element = copySemanticType(&symbol.type)
+        while element.kind.Matches("Array") && element.arguments.len() == 1 {
+            dimensions = dimensions + "[" + format.U64(element.declaration) + "]"
+            element = semanticTypeArgument(&element, 0)
+        }
+        const named = cTypeName(&element) if text.IsEmpty(library) else
+        cPackagePublicType(&program, &element, library)
+        const api = "" if text.IsEmpty(library) else "FOUNDATION_LIBRARY_API "
+        const threadLocal = "FOUNDATION_HEADER_THREAD_LOCAL " if symbol.threadLocal else ""
+        const qualifier = "const " if symbol.kind.Matches("Constant") else ""
+        cWrite(&builder, "extern " + api + threadLocal + qualifier + named + " " +
+            symbol.cSymbol + dimensions + ";\n")
+        program.dataSymbols.restore(selected.function, $symbol)
+        index += 1
+    }
+    if data.len() != 0 {
+        cWrite(&builder, "\n")
+    }
+}
+
 // Declares the exported C ABI definitions of the monomorphized program in
 // symbol order, so repeated builds of one project emit identical headers.
 fn emitSelfHostedCHeader(&source firProgram) String {
     var program = monomorphizeProgram(&source)
     var exports = cHeaderExports(&program)
+    var data = cHeaderDataSymbols(&program, .None)
     var builder = text.NewBuilder()
     cWrite(&builder, "#ifndef FOUNDATION_GENERATED_C_ABI_H\n" +
         "#define FOUNDATION_GENERATED_C_ABI_H\n\n" +
         "#include <stdbool.h>\n#include <stdint.h>\n" +
         "#include \"foundation/runtime.h\"\n\n")
-    cEmitHeaderLayouts(&builder, &program, &exports, "")
+    cEmitHeaderLayouts(&builder, &program, &exports, &data, "")
+    cEmitHeaderThreadLocal(&builder, &program, &data)
     cWrite(&builder, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
     var index u64 = 0
     while index < exports.len() {
@@ -64,6 +144,7 @@ fn emitSelfHostedCHeader(&source firProgram) String {
     if exports.len() != 0 {
         cWrite(&builder, "\n")
     }
+    cEmitHeaderDataDeclarations(&builder, &program, &data, "")
     cWrite(&builder, "#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
     cFinish(&builder)
 }

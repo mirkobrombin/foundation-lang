@@ -283,7 +283,10 @@ endif()
 foreach(raw_memory_case IN ITEMS "address-of-temporary;FDN2506" "address-of-safe;FDN2213"
         "volatile-read-type;FDN2507" "volatile-write-const;FDN2507"
         "c-data-initializer;FDN2514" "c-data-unsafe;FDN2213"
-        "c-data-threadlocal-const;FDN2516" "c-data-type;FDN2500" "c-data-const-write;FDN2077")
+        "c-data-threadlocal-const;FDN2516" "c-data-type;FDN2500" "c-data-const-write;FDN2077"
+        "union-layout;FDN2500" "union-read-safe;FDN2504" "union-literal-fields;FDN2504"
+        "union-drop;FDN2504" "bits-width;FDN2503" "bits-type;FDN2503"
+        "bitfield-address;FDN2506" "offsetof-bitfield;FDN2505")
     list(GET raw_memory_case 0 raw_memory_name)
     list(GET raw_memory_case 1 raw_memory_code)
     require_rejected_parity("${raw_memory_name}" 1 "${raw_memory_code}"
@@ -445,6 +448,15 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/c-layout.fn"
         "-DNATIVE=${ROOT}/tests/fixtures/c_layout.c"
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-layout.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} C union and bitfield run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-union-bitfield.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_union_bitfield.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-union-bitfield.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} bitfield overflow run" assert-run-fail.cmake
+        "-DSOURCE=${ROOT}/tests/cases/reject/bitfield-overflow.fn"
+        "-DPATTERN=bitfield.overflow"
         "-DBACKEND=${backend}")
     run_selfhost_script("${backend} packed C layout run" assert-run-native-single.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/c-layout-packed.fn"
@@ -868,6 +880,12 @@ if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
             "-DSOURCE=${ROOT}/tests/cases/accept/c-layout-header.fn"
             "-DCHECK=${ROOT}/tests/fixtures/c_layout_header.c"
             "-DWORK=${PARITY_DIRECTORY}/c-layout-header"
+            "-DRUNTIME_INCLUDE=${ROOT}/runtime/include")
+        run_selfhost_script("C data header" assert-c-layout-header.cmake
+            "-DC_COMPILER=${C_COMPILER}"
+            "-DSOURCE=${ROOT}/tests/cases/accept/c-data-header.fn"
+            "-DCHECK=${ROOT}/tests/fixtures/c_data_header.c"
+            "-DWORK=${PARITY_DIRECTORY}/c-data-header"
             "-DRUNTIME_INCLUDE=${ROOT}/runtime/include")
         run_selfhost_script("build-library runtime model" assert-library-runtime-model.cmake
             "-DSOURCE=${ROOT}/tests/projects/native-interface"

@@ -252,15 +252,22 @@ fn llvmOffsetOf(
     var indices = ", i32 0"
     var current = copySemanticType(&type)
     var flexibleOffset u64 = 0
+    var flat = false
     var index u64 = 0
     while index < path.len() {
         const field = cU64At(&path, index)
         var declaration = cStructAt(&program, current.declaration)
         if field == declaration.fields.len() {
-            flexibleOffset = llvmStructFieldOffset(&program, current.declaration, field)
+            flexibleOffset += llvmStructFieldOffset(&program, current.declaration, field)
             break
         }
-        indices = indices + ", " + llvmStructFieldPath(&program, current.declaration, field)
+        if flat {
+            flexibleOffset += llvmStructFieldOffset(&program, current.declaration, field)
+        }
+        if !flat {
+            indices = indices + ", " + llvmStructFieldPath(&program, current.declaration, field)
+        }
+        flat = flat || llvmStructByteAddressed(&declaration)
         current = llvmStructFieldType(&program, &current, field)
         index += 1
     }

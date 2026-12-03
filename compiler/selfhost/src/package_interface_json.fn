@@ -206,7 +206,8 @@ fn piiFunctionsJSON(&functions arena<piiFunction>) String {
 }
 
 fn piiLayoutJSON(&layout piiStructLayout) String {
-    var result = "{\"kind\":\"struct\",\"foundation_name\":" +
+    var result = "{\"kind\":" + ("\"union\"" if layout.unionLayout else "\"struct\"") +
+        ",\"foundation_name\":" +
         applicationJSONString(layout.foundationName) + ",\"c_name\":" +
         applicationJSONString(layout.cName) + ",\"fields\":["
     var index u64 = 0
@@ -220,11 +221,40 @@ fn piiLayoutJSON(&layout piiStructLayout) String {
         }
         result += "{\"foundation_name\":" + applicationJSONString(field.foundationName) +
             ",\"c_name\":" + applicationJSONString(field.cName) + ",\"type\":" +
-            piiTypeJSON(&field.type) + "}"
+            piiTypeJSON(&field.type)
+        if field.bits != 0 {
+            result += ",\"bits\":" + format.U64(field.bits)
+        }
+        result += "}"
         layout.fields.restore(index, $field)
         index += 1
     }
     result + "]}"
+}
+
+fn piiLayoutsNeedMinorSix(&layouts arena<piiStructLayout>) bool {
+    var index u64 = 0
+    while index < layouts.len() {
+        var layout = match layouts.take(index) {
+            None: panic("PII layout slot is empty")
+            Some(value): value
+        }
+        var needed = layout.unionLayout
+        var field u64 = 0
+        while field < layout.fields.len() {
+            const selected = match layout.fields.take(field) {
+                None: panic("PII layout field slot is empty")
+                Some(value): value
+            }
+            needed = needed || selected.bits != 0
+            layout.fields.restore(field, $selected)
+            field += 1
+        }
+        layouts.restore(index, $layout)
+        if needed return true
+        index += 1
+    }
+    false
 }
 
 fn piiLinksJSON(&links arena<piiLinkLibrary>) String {
@@ -388,7 +418,10 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
     sortArena<piiLinkLibrary>(&value.links, comparePiiLink)
     sortArena<piiStructLayout>(&value.layouts, comparePiiLayout)
     sortArena<targetSelector>(&value.targets, compareTargetSelector)
-    const abiMinor = if value.targets.len() == 0 && value.data.len() == 0 { "4" if value.freestanding else "3" } else { "5" }
+    var abiMinor = if value.targets.len() == 0 && value.data.len() == 0 { "4" if value.freestanding else "3" } else { "5" }
+    if piiLayoutsNeedMinorSix(&value.layouts) {
+        abiMinor = "6"
+    }
     const body = "{\"schema\":\"foundation.pii/v1\",\"format\":1,\"abi_major\":1,\"abi_minor\":" + abiMinor + ",\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +

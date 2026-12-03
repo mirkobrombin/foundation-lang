@@ -4,6 +4,10 @@ fn exportLayoutFailure(&layout piiStructLayout) Option<String> {
     var index u64 = 0
     while index < layout.fields.len() {
         var field = exportFieldAt(&layout, index)
+        if layout.unionLayout || field.bits != 0 {
+            return .Some("union or bitfield layout " + layout.foundationName +
+                "; consume it through the C header")
+        }
         if !optionStringPresent(exportGoScalar(field.type.kind)) {
             return .Some("field " + layout.foundationName + "." + field.foundationName)
         }

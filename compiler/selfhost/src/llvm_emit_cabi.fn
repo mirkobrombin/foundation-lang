@@ -74,15 +74,36 @@ fn llvmCFlatten(&program firProgram, &type semanticType, base u64, &pieces llvmC
                 Some(found): found
             }
             const offset = llvmStructFieldOffset(&program, type.declaration, index)
-            llvmCFlatten(&program, &field.type, base + offset, &pieces)
+            if field.bits != 0 {
+                llvmCAddPiece(&pieces, base + offset, 1, 0)
+            }
+            if field.bits == 0 {
+                llvmCFlatten(&program, &field.type, base + offset, &pieces)
+            }
             declaration.fields.restore(index, $field)
             index += 1
         }
         return
     }
-    discard pieces.offsets.add(base)
-    discard pieces.sizes.add(llvmMemberSize(&program, &type))
-    discard pieces.floating.add(if type.kind.Matches("F32") || type.kind.Matches("F64") { 1 } else { 0 })
+    var floating u64 = 0
+    if type.kind.Matches("F32") || type.kind.Matches("F64") {
+        floating = 1
+    }
+    llvmCAddPiece(&pieces, base, llvmMemberSize(&program, &type), floating)
+}
+
+fn llvmCAddPiece(&pieces llvmCPieces, offset u64, size u64, floating u64) void {
+    var index u64 = 0
+    while index < pieces.offsets.len() {
+        if cU64At(&pieces.offsets, index) == offset && cU64At(&pieces.sizes, index) == size &&
+            cU64At(&pieces.floating, index) == floating {
+            return
+        }
+        index += 1
+    }
+    discard pieces.offsets.add(offset)
+    discard pieces.sizes.add(size)
+    discard pieces.floating.add(floating)
 }
 
 // Lowers a @layout(c) struct result the way the platform C compiler does:

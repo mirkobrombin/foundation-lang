@@ -67,6 +67,16 @@ fn cEmitFreestandingPreamble(&builder text.Builder) void {
     cWrite(&builder, "#endif\n\n")
 }
 
+fn cStructKeyword(&program firProgram, id u64) String {
+    const declaration = match program.structs.take(id) {
+        None: panic("FIR struct slot is empty")
+        Some(found): found
+    }
+    const result = "union" if declaration.cUnion else "struct"
+    program.structs.restore(id, $declaration)
+    result
+}
+
 fn cEmitTypeForwards(
     &builder text.Builder,
     &program firProgram,
@@ -74,8 +84,8 @@ fn cEmitTypeForwards(
 ) void {
     var index u64 = 0
     while index < program.structs.len() {
-        cWrite(&builder, "typedef struct fdn_struct_" + format.U64(index) +
-            " fdn_struct_" + format.U64(index) + ";\n")
+        cWrite(&builder, "typedef " + cStructKeyword(&program, index) + " fdn_struct_" +
+            format.U64(index) + " fdn_struct_" + format.U64(index) + ";\n")
         index += 1
     }
     index = 0
@@ -399,7 +409,8 @@ fn cEmitStructDefinition(
     if declaration.packed {
         cWrite(&builder, "FDN_PACKED_BEGIN\n")
     }
-    cWrite(&builder, "struct fdn_struct_" + format.U64(id) + " {\n")
+    cWrite(&builder, ("union" if declaration.cUnion else "struct") + " fdn_struct_" +
+        format.U64(id) + " {\n")
     if monomorphU64Present(declaration.dropFunction) {
         cWrite(&builder, "    bool fdn_drop_active;\n")
     }
@@ -425,7 +436,14 @@ fn cEmitStructDefinition(
             None: panic("FIR struct field slot is empty")
             Some(found): found
         }
-        if publicNames {
+        const bitfield = field.bits != 0
+        if bitfield {
+            const name = text.Copy(publicName) if publicNames && exportedName else
+            text.Copy(storage)
+            cWrite(&builder, "    FDN_BITFIELD " + cTypeName(&field.type) + " " + name + " : " +
+                format.U64(field.bits) + ";\n")
+        }
+        if publicNames && !bitfield {
             const name = text.Copy(publicName) if exportedName else text.Copy(storage)
             cWrite(&builder, "    " + specifiers + cFieldDeclarator(&field.type, name, true) +
                 ";\n")
@@ -439,7 +457,7 @@ fn cEmitStructDefinition(
                 cFieldDeclarator(&field.type, publicName, nativeArrays) + ";\n")
             cWrite(&builder, "    };\n")
         }
-        if !publicNames && !aliased {
+        if !publicNames && !aliased && !bitfield {
             cWrite(&builder, "    " + specifiers +
                 cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
         }

@@ -258,6 +258,47 @@ fn cEmitStructDestructureStatement(
     false
 }
 
+fn cEmitBitfieldAssignment(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    assignment firAssignmentStatement,
+    span sourceSpan,
+    depth u64,
+    bits u64
+) bool {
+    var valueType = cExpressionTypeAt(&function, assignment.target)
+    const compound = !cAssignmentIsAssign(assignment.operation)
+    var first = ""
+    if !compound {
+        const value = cEmitExpression(&builder, &program, &function,
+            &state, assignment.value, depth)
+        if value.diverges return true
+        first = text.Copy(value.value)
+    }
+    const target = cEmitExpression(&builder, &program, &function,
+        &state, assignment.target, depth)
+    if target.diverges return true
+    var result = first
+    if compound {
+        const value = cEmitExpression(&builder, &program, &function,
+            &state, assignment.value, depth)
+        if value.diverges return true
+        const previous = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + previous + " = " +
+            target.value + ";\n")
+        cEmitLocation(&builder, span, depth)
+        result = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result + " = " +
+            cArithmeticValue(cAssignmentBinary(assignment.operation), &valueType, previous,
+                value.value, cLocationArguments(span)) + ";\n")
+    }
+    cEmitBitfieldCheck(&builder, &valueType, bits, result, span, depth)
+    cWrite(&builder, cIndent(depth) + target.value + " = " + result + ";\n")
+    false
+}
+
 fn cEmitAssignmentStatement(
     &builder text.Builder,
     &program firProgram,
@@ -267,6 +308,11 @@ fn cEmitAssignmentStatement(
     span sourceSpan,
     depth u64
 ) bool {
+    const bits = cBitfieldWidth(&program, &function, assignment.target)
+    if bits != 0 {
+        return cEmitBitfieldAssignment(
+            &builder, &program, &function, &state, assignment, span, depth, bits)
+    }
     if !cAssignmentIsAssign(assignment.operation) {
         const target = cEmitExpression(&builder, &program, &function,
             &state, assignment.target, depth)
