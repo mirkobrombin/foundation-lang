@@ -1,0 +1,59 @@
+package sample.bridge
+
+import std.text
+
+@layout(c)
+struct Point {
+    X i32
+    Y i32
+    Ready bool
+}
+
+extern c fn Add(left i32, right i32) i32 as sample_bridge_add {
+    left + right
+}
+
+extern c fn Greeting(name String) String as sample_bridge_greeting {
+    "hello " + name
+}
+
+extern c fn Label() String as sample_bridge_label {
+    "bridge"
+}
+
+extern c fn Length(name String) u64 as sample_bridge_length {
+    text.ByteLen(name)
+}
+
+extern c fn Shout(&name String) void as sample_bridge_shout {
+    name = exclaimed(name)
+}
+
+extern c fn Count(&value i32) void as sample_bridge_count {
+    value += 1
+}
+
+extern c fn Raise(&flag bool) bool as sample_bridge_raise {
+    flag = true
+    false
+}
+
+extern c fn MakePoint(x i32, y i32) Point as sample_bridge_make_point {
+    Point { X = x Y = y Ready = true }
+}
+
+extern c fn Sum(point Point) i32 as sample_bridge_sum {
+    point.X + point.Y
+}
+
+extern c fn Move(&point Point, delta i32) void as sample_bridge_move {
+    point.X += delta
+}
+
+extern c fn Apply(callback extern c fn(i32) i32, value i32) i32 as sample_bridge_apply {
+    callback(value)
+}
+
+fn exclaimed(value String) String {
+    value + "!"
+}

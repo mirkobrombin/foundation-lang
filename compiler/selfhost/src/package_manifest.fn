@@ -109,6 +109,15 @@ fn copyPackageManifest(&manifest packageManifest) own packageManifest {
             result.nativeSOVersion = .Some(value)
         }
     }
+    match copyPackageStringOption(manifest.bindingGenerator) {
+        None: {
+            result.bindingGenerator = .None
+        }
+        Some(value): {
+            result.bindingGenerator = .Some(text.Copy(value))
+        }
+    }
+    result.bindingLibraryShared = manifest.bindingLibraryShared
 
     var index u64 = 0
     while index < manifest.codeStandardRules.len() {
@@ -197,6 +206,7 @@ fn packageScopeName(scope packageDependencyScope) String {
     match scope {
         Runtime: "runtime"
         Test: "test"
+        Generator: "generator"
     }
 }
 
@@ -420,7 +430,8 @@ fn knownPackageManifestDirective(value String) bool {
         value == "sdk" || value == "fcs" || value == "fcs_rule" || value == "source" ||
         value == "test_source" || value == "native_library" || value == "native_name" ||
         value == "native_soversion" || value == "native_source" ||
-        value == "native_link" || value == "foreign" || value == "dependency"
+        value == "native_link" || value == "foreign" || value == "dependency" ||
+        value == "binding_generator"
 }
 
 fn parsePackageManifest(
@@ -443,6 +454,7 @@ fn parsePackageManifest(
     var nativeLibrarySeen = false
     var nativeNameSeen = false
     var nativeSOVersionSeen = false
+    var bindingGeneratorSeen = false
 
     var lineNumber u64 = 1
     var start u64 = 0
@@ -631,6 +643,28 @@ fn parsePackageManifest(
                             manifest.nativeLibrary = true
                         }
                         nativeLibrarySeen = true
+                    }
+                    if directive == "binding_generator" {
+                        const count = tokens.values.len()
+                        const libraryKind = if count == 4 {
+                            packageToken(&tokens.values, 3)
+                        } else { "" }
+                        const library = count == 4 &&
+                            packageToken(&tokens.values, 2) == "library" &&
+                            (libraryKind == "static" || libraryKind == "shared")
+                        const name = if count > 1 {
+                            packageToken(&tokens.values, 1)
+                        } else { "" }
+                        if (count != 2 && !library) || !validBindingGeneratorName(name) ||
+                            bindingGeneratorSeen {
+                            addPackageError(&result.errors, filePath, lineNumber, 1,
+                                "FDN4015",
+                                "expected one binding_generator name with an optional library static or library shared")
+                        } else {
+                            manifest.bindingGenerator = .Some(name)
+                            manifest.bindingLibraryShared = library && libraryKind == "shared"
+                        }
+                        bindingGeneratorSeen = true
                     }
                     if directive == "native_name" {
                         if tokens.values.len() != 2 ||
@@ -928,7 +962,12 @@ fn parseManifestDependency(
                 dependencyScope = .Test
                 scopeSeen = true
             } else {
-                validQualifiers = false
+                if qualifier == "scope" && !scopeSeen && value == "generator" {
+                    dependencyScope = .Generator
+                    scopeSeen = true
+                } else {
+                    validQualifiers = false
+                }
             }
         }
         index += 2
@@ -953,6 +992,12 @@ fn parseManifestDependency(
     if !valid {
         addPackageError(&errors, filePath, line, 1, "FDN4009",
             "invalid package dependency")
+        return
+    }
+    if isGeneratorScope(dependencyScope) &&
+        (!packageLocationIsPath(kind) || dependencyTargetPresent(dependencyTarget)) {
+        addPackageError(&errors, filePath, line, 1, "FDN4009",
+            "a generator dependency requires a path source and no target")
         return
     }
     if manifest.dependencies.len() == 4096 {
@@ -1003,8 +1048,44 @@ fn manifestHasNativeMetadata(&manifest packageManifest) bool {
 
 fn isTestScope(scope packageDependencyScope) bool {
     match scope {
-        Runtime: false
         Test: true
+        _: false
+    }
+}
+
+fn isGeneratorScope(scope packageDependencyScope) bool {
+    match scope {
+        Generator: true
+        _: false
+    }
+}
+
+fn isRuntimeScope(scope packageDependencyScope) bool {
+    match scope {
+        Runtime: true
+        _: false
+    }
+}
+
+fn packageLocationIsPath(kind Option<packageLocationKind>) bool {
+    match kind {
+        None: false
+        Some(value): {
+            match value {
+                Path: true
+                _: false
+            }
+        }
+    }
+}
+
+fn dependencyTargetPresent(target Option<targetSelector>) bool {
+    match target {
+        None: false
+        Some(value): {
+            discard value
+            true
+        }
     }
 }
 
@@ -1202,8 +1283,8 @@ fn renderPackageManifest(&source packageManifest) String {
                 line = line + " target " + targetSelectorName(target)
             }
         }
-        if isTestScope(value.scope) {
-            line = line + " scope test"
+        if !isRuntimeScope(value.scope) {
+            line = line + " scope " + packageScopeName(value.scope)
         }
         discard packageBuilderWrite(&builder, line + "\n")
         manifest.dependencies.restore(index, $value)

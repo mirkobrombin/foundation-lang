@@ -260,6 +260,34 @@ foreign c system-lib 1.0.0 system local abi c/v1
     expect(foundation::parsePackageManifest("foundation.package", reserved).value.has_value(),
            "reserved registry and system provenance remains parseable");
 
+    constexpr std::string_view generator = R"(format foundation.package/v1
+name sample.generator
+version 1.0.0
+sdk ^0.1.0
+source src
+binding_generator python-3 library shared
+dependency sample.helper 1.0.0 path ../helper scope generator
+)";
+    const auto parsedGenerator = foundation::parsePackageManifest("foundation.package", generator);
+    expect(parsedGenerator.value.has_value() &&
+               parsedGenerator.value->bindingGenerator == "python-3" &&
+               parsedGenerator.value->bindingLibrary == foundation::PackageBindingLibrary::Shared &&
+               parsedGenerator.value->dependencies.front().scope ==
+                   foundation::PackageDependencyScope::Generator &&
+               foundation::renderPackageManifest(*parsedGenerator.value) == generator,
+           "binding generator manifests round trip canonically");
+    const auto generatorBase = std::string(generator.substr(0, generator.find("binding_")));
+    for (const auto *invalid : {"binding_generator Python\n", "binding_generator 3d\n",
+                                "binding_generator a b\n", "binding_generator a library dll\n",
+                                "binding_generator a\nbinding_generator b\n",
+                                "dependency x 1.0.0 registry default scope generator\n",
+                                "dependency x 1.0.0 path x target linux scope generator\n"}) {
+        const auto errors =
+            foundation::parsePackageManifest("foundation.package", generatorBase + invalid).errors;
+        expect(hasCode(errors, "FDN4015") || hasCode(errors, "FDN4009"),
+               "invalid binding generator declarations are rejected");
+    }
+
     constexpr std::string_view hybrid = R"(format foundation.package/v1
 name sample.hybrid
 version 1.0.0

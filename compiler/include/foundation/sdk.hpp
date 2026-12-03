@@ -1,12 +1,18 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string_view>
 
 namespace foundation {
 
 std::filesystem::path sdkAsset(const std::filesystem::path &relative,
                                const std::filesystem::path &fallback);
+// Returns the directory of SDK helper programs: libexec/foundation beside the SDK bin directory,
+// or below the compiler's own directory in a build tree.
+[[nodiscard]] std::optional<std::filesystem::path> sdkLibexecDirectory();
+// Returns the path of the running compiler executable.
+[[nodiscard]] std::optional<std::filesystem::path> compilerExecutablePath();
 
 // Reports whether an SDK package may be imported under the freestanding target. The set grows
 // only when a package's natives move into the runtime core.

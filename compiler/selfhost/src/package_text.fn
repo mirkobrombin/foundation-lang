@@ -86,6 +86,24 @@ fn isValidPackageName(value String) bool {
     !segmentStart
 }
 
+// Reports whether a value is a binding generator name: a lower-case ASCII
+// letter followed by at most 63 lower-case letters, digits, and hyphens.
+fn validBindingGeneratorName(value String) bool {
+    const length = text.ByteLen(value)
+    if length == 0 || length > 64 return false
+    const first = packageByteAt(value, 0)
+    if first < 97 || first > 122 return false
+    var offset u64 = 1
+    while offset < length {
+        const byte = packageByteAt(value, offset)
+        const lower = byte >= 97 && byte <= 122
+        const digit = byte >= 48 && byte <= 57
+        if !lower && !digit && byte != 45 return false
+        offset += 1
+    }
+    true
+}
+
 fn validVersionIdentifier(value String) bool {
     const length = text.ByteLen(value)
     if length == 0 return false

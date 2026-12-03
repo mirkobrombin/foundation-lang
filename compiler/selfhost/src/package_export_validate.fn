@@ -1,28 +1,10 @@
 package foundation.compiler
 
-fn exportMappedType(
-    &type piiType,
-    exportFormat packageExportFormat,
-    &callbacks arena<exportCallback>
-) Option<String> {
-    match exportFormat {
-        Zig: exportZigType(&type)
-        Rust: exportRustType(&type)
-        GoCgo: exportGoType(&type, &callbacks, false, false)
-        GoDynamic: exportGoType(&type, &callbacks, true, false)
-        GoSource: exportGoScalar(type.kind)
-    }
-}
-
-fn exportLayoutFailure(
-    &layout piiStructLayout,
-    exportFormat packageExportFormat,
-    &callbacks arena<exportCallback>
-) Option<String> {
+fn exportLayoutFailure(&layout piiStructLayout) Option<String> {
     var index u64 = 0
     while index < layout.fields.len() {
         var field = exportFieldAt(&layout, index)
-        if !optionStringPresent(exportMappedType(&field.type, exportFormat, &callbacks)) {
+        if !optionStringPresent(exportGoScalar(field.type.kind)) {
             return .Some("field " + layout.foundationName + "." + field.foundationName)
         }
         index += 1
@@ -30,22 +12,14 @@ fn exportLayoutFailure(
     .None
 }
 
-fn exportFunctionFailure(
-    &function piiFunction,
-    exportFormat packageExportFormat,
-    &callbacks arena<exportCallback>
-) Option<String> {
-    if packageExportFormatIsGoDynamic(exportFormat) && piiKindIs(function.result.kind, "struct") {
-        return .Some("result of " + function.foundationName +
-            "; go-dynamic cannot return a struct by value, use go-cgo")
-    }
-    if !optionStringPresent(exportMappedType(&function.result, exportFormat, &callbacks)) {
+fn exportFunctionFailure(&function piiFunction) Option<String> {
+    if !optionStringPresent(exportGoScalar(function.result.kind)) {
         return .Some("result of " + function.foundationName)
     }
     var index u64 = 0
     while index < function.parameters.len() {
         var parameter = exportParameterAt(&function, index)
-        if !optionStringPresent(exportMappedType(&parameter.type, exportFormat, &callbacks)) {
+        if !optionStringPresent(exportGoScalar(parameter.type.kind)) {
             return .Some("parameter " + parameter.name + " of " + function.foundationName)
         }
         index += 1
@@ -53,36 +27,24 @@ fn exportFunctionFailure(
     .None
 }
 
-fn reportExportMapFailure(
-    &found diagnostics,
-    exportFormat packageExportFormat,
-    subject String
-) bool {
-    const sourceMode = packageExportFormatIsGoSource(exportFormat)
-    const code = "FDN4120" if sourceMode else "FDN2130"
-    const suffix = "; use go-cgo or go-dynamic for this boundary" if sourceMode else ""
+fn reportExportMapFailure(&found diagnostics, subject String) bool {
     found.reportError(
-        $code,
-        "package export cannot map " + subject + suffix,
+        "FDN4120",
+        "package export cannot map " + subject + "; use go-cgo or go-dynamic for this boundary",
         sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 }
     )
     false
 }
 
-// Reports the first layout field, result, or parameter the format cannot
+// Reports the first layout field, result, or parameter go-source cannot
 // express.
-fn exportTypesMapped(
-    &value packageInterface,
-    exportFormat packageExportFormat,
-    &found diagnostics
-) bool {
-    var callbacks = exportCallbacks(&value)
+fn exportTypesMapped(&value packageInterface, &found diagnostics) bool {
     var layoutIndex u64 = 0
     while layoutIndex < value.layouts.len() {
         var layout = exportLayoutAt(&value, layoutIndex)
-        match exportLayoutFailure(&layout, exportFormat, &callbacks) {
+        match exportLayoutFailure(&layout) {
             Some(subject): {
-                return reportExportMapFailure(&found, exportFormat, subject)
+                return reportExportMapFailure(&found, subject)
             }
             None: {}
         }
@@ -94,11 +56,11 @@ fn exportTypesMapped(
             None: panic("package export function slot is empty")
             Some(selected): selected
         }
-        const failure = exportFunctionFailure(&function, exportFormat, &callbacks)
+        const failure = exportFunctionFailure(&function)
         value.exports.restore(index, $function)
         match failure {
             Some(subject): {
-                return reportExportMapFailure(&found, exportFormat, subject)
+                return reportExportMapFailure(&found, subject)
             }
             None: {}
         }

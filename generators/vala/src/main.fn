@@ -1,0 +1,616 @@
+package foundation.generator.vala
+
+import foundation.binding
+import std.format
+import std.text
+
+fn main(args [String]) i32 {
+    var request = match binding.ReadRequest(args) {
+        Err(failure): {
+            return binding.Report(failure)
+        }
+        Ok(value): value
+    }
+    match binding.Unmapped(&request.Interface, mapType) {
+        Some(subject): {
+            return binding.Report(binding.Failed("package export cannot map " + subject))
+        }
+        None: {}
+    }
+    match variadicExport(&request.Interface) {
+        Some(name): {
+            return binding.Report(binding.Failed(
+                    "package export cannot map variadic function " + name + " to Vala"))
+        }
+        None: {}
+    }
+    const library = text.Copy(request.Interface.Library)
+    const files = [
+        library + ".vapi", library + ".deps", library + ".pc", shimHeaderName(&request.Interface)
+    ]
+    var types = binding.FunctionTypes(&request.Interface)
+    const contents = [
+        renderVapi(&request.Interface, &types),
+        "glib-2.0\n",
+        renderPkgConfig(&request.Interface),
+        renderShim(&request.Interface, &types)
+    ]
+    var index usize = 0
+    while index < len(files) {
+        match binding.Write(request.Output, files[index], contents[index]) {
+            Err(failure): {
+                return binding.Report(failure)
+            }
+            Ok: {}
+        }
+        index += 1
+    }
+    0
+}
+
+fn variadicExport(&value binding.Interface) Option<String> {
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        const function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        const variadic = function.Variadic
+        const name = text.Copy(function.FoundationName)
+        value.Exports.Restore(index, $function)
+        if variadic return .Some(name)
+        index += 1
+    }
+    .None
+}
+
+fn shimHeaderName(&value binding.Interface) String {
+    value.Library + "-vala.h"
+}
+
+fn valaKeywords() String {
+    " abstract as async base bool break case catch char class const construct continue" +
+        " default delegate delete do double dynamic else ensures enum errordomain extern" +
+        " false finally float for foreach get global if in inline int interface internal" +
+        " is lock long namespace new null out override owned params private protected" +
+        " public ref requires return set short signal sizeof static string struct switch" +
+        " this throw throws true try typeof uint ulong unowned ushort using var virtual" +
+        " void volatile weak while with yield "
+}
+
+fn valaIdentifier(value String) String {
+    const result = binding.SnakeName(value)
+    if binding.Keyword(result, valaKeywords()) return "@" + result
+    result
+}
+
+fn valaScalar(kind binding.TypeKind) Option<String> {
+    match kind {
+        Void: .Some("void")
+        I8: .Some("int8")
+        I16: .Some("int16")
+        I32: .Some("int32")
+        I64: .Some("int64")
+        ISize: .Some("ssize_t")
+        U8: .Some("uint8")
+        U16: .Some("uint16")
+        U32: .Some("uint32")
+        U64: .Some("uint64")
+        USize: .Some("size_t")
+        F32: .Some("float")
+        F64: .Some("double")
+        Bool: .Some("bool")
+        _: .None
+    }
+}
+
+fn cScalar(kind binding.TypeKind) Option<String> {
+    match kind {
+        Void: .Some("void")
+        I8: .Some("int8_t")
+        I16: .Some("int16_t")
+        I32: .Some("int32_t")
+        I64: .Some("int64_t")
+        ISize: .Some("intptr_t")
+        U8: .Some("uint8_t")
+        U16: .Some("uint16_t")
+        U32: .Some("uint32_t")
+        U64: .Some("uint64_t")
+        USize: .Some("size_t")
+        F32: .Some("float")
+        F64: .Some("double")
+        Bool: .Some("gboolean")
+        _: .None
+    }
+}
+
+fn isBool(kind binding.TypeKind) bool {
+    binding.KindIs(kind, "bool")
+}
+
+fn isString(kind binding.TypeKind) bool {
+    binding.KindIs(kind, "string")
+}
+
+fn isStruct(kind binding.TypeKind) bool {
+    binding.KindIs(kind, "struct")
+}
+
+// Reports whether a type may appear in a delegate signature: C bool differs
+// from the gboolean of a Vala callback, and a struct passes by pointer.
+fn delegateArgument(&type binding.Type) bool {
+    if isBool(type.Kind) || isString(type.Kind) || isStruct(type.Kind) return false
+    !binding.KindIs(type.Kind, "array")
+}
+
+fn mapType(&type binding.Type, &types binding.Items<binding.FunctionType>) Option<String> {
+    valaType(&type, &types)
+}
+
+fn valaType(&type binding.Type, &types binding.Items<binding.FunctionType>) Option<String> {
+    match valaScalar(type.Kind) {
+        Some(found): {
+            return .Some(found)
+        }
+        None: {}
+    }
+    if isString(type.Kind) return .Some("string")
+    if isStruct(type.Kind) return .Some(binding.TypeName(type.Name))
+    if binding.KindIs(type.Kind, "array") && type.Arguments.Len() == 1 {
+        var element = binding.TypeArgument(&type, 0)
+        if isString(element.Kind) || binding.KindIs(element.Kind, "array") return .None
+        return match valaType(&element, &types) {
+            None: .None
+            Some(found): .Some(found + "[" + format.U64(type.Length) + "]")
+        }
+    }
+    if binding.IsRaw(type.Kind) && type.Arguments.Len() == 1 {
+        var target = binding.TypeArgument(&type, 0)
+        if isString(target.Kind) || binding.KindIs(target.Kind, "function") return .None
+        const mapped = match valaType(&target, &types) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        return .Some(mapped + "*")
+    }
+    if binding.KindIs(type.Kind, "function") {
+        if type.Abi != "c11" || type.Variadic || type.Arguments.Len() == 0 return .None
+        var index u64 = 0
+        while index < type.Arguments.Len() {
+            var argument = binding.TypeArgument(&type, index)
+            if !delegateArgument(&argument) return .None
+            match valaType(&argument, &types) {
+                None: {
+                    return .None
+                }
+                Some(found): {
+                    discard found
+                }
+            }
+            index += 1
+        }
+        return .Some("Callback" + binding.FunctionTypeNumber(&types, &type))
+    }
+    .None
+}
+
+fn callbackName(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &type binding.Type
+) String {
+    value.Library + "_vala_callback" + binding.FunctionTypeNumber(&types, &type)
+}
+
+// Spells a type in the C declarations of the shim header.
+fn cType(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &type binding.Type
+) String {
+    match cScalar(type.Kind) {
+        Some(found): {
+            return found
+        }
+        None: {}
+    }
+    if isStruct(type.Kind) {
+        return match binding.LayoutCName(&value, type.Name) {
+            None: panic("binding layout is not in the interface")
+            Some(found): found
+        }
+    }
+    if binding.IsRaw(type.Kind) {
+        var target = binding.TypeArgument(&type, 0)
+        const pointee = cType(&value, &types, &target)
+        if binding.KindIs(type.Kind, "raw_const") return "const " + pointee + " *"
+        return pointee + " *"
+    }
+    if binding.KindIs(type.Kind, "function") return callbackName(&value, &types, &type)
+    panic("binding type was not validated")
+}
+
+fn namespaceName(qualified String) String {
+    var result = ""
+    var rest = text.Copy(qualified)
+    while true {
+        const segment = match text.Find(rest, ".") {
+            None: text.Copy(rest)
+            Some(offset): sliceOf(rest, 0, offset)
+        }
+        if !text.IsEmpty(result) {
+            result = result + "."
+        }
+        result = result + binding.TypeName(segment)
+        match text.Find(rest, ".") {
+            None: {
+                break
+            }
+            Some(offset): {
+                rest = sliceOf(rest, offset + 1, text.ByteLen(rest))
+            }
+        }
+    }
+    result
+}
+
+fn sliceOf(value String, start u64, end u64) String {
+    match text.Slice(value, start, end) {
+        Ok(found): found
+        Err(error): {
+            discard error
+            panic("binding name slice is out of range")
+        }
+    }
+}
+
+fn renderDelegate(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &type binding.Type
+) String {
+    var result = binding.TypeArgument(&type, 0)
+    var output = "    [CCode (cname = \"" + callbackName(&value, &types, &type) +
+        "\", has_target = false)]\n    public delegate " +
+        binding.Mapped(valaType(&result, &types)) + " Callback" +
+        binding.FunctionTypeNumber(&types, &type) + " ("
+    var index u64 = 1
+    while index < type.Arguments.Len() {
+        var argument = binding.TypeArgument(&type, index)
+        if index != 1 {
+            output = output + ", "
+        }
+        if binding.KindIs(argument.Kind, "raw_const") {
+            output = output + "[CCode (type = \"" + cType(&value, &types, &argument) + "\")] "
+        }
+        output = output + binding.Mapped(valaType(&argument, &types)) + " arg" +
+            format.U64(index - 1)
+        index += 1
+    }
+    output + ");\n"
+}
+
+fn renderField(&field binding.LayoutField, &types binding.Items<binding.FunctionType>) String {
+    const name = valaIdentifier(field.FoundationName)
+    var declaration = binding.Mapped(valaType(&field.Type, &types)) + " " + name
+    if binding.KindIs(field.Type.Kind, "array") {
+        var element = binding.TypeArgument(&field.Type, 0)
+        declaration = binding.Mapped(valaType(&element, &types)) + " " + name + "[" +
+            format.U64(field.Type.Length) + "]"
+    }
+    "        [CCode (cname = \"" + field.CName + "\")]\n        public " + declaration + ";\n"
+}
+
+fn renderStruct(&layout binding.Layout, &types binding.Items<binding.FunctionType>) String {
+    var output = "    [CCode (cname = \"" + layout.CName +
+        "\", has_type_id = false, has_copy_function = false, has_destroy_function = false)]\n" +
+        "    public struct " + binding.TypeName(layout.FoundationName) + " {\n"
+    var index u64 = 0
+    while index < layout.Fields.Len() {
+        var field = binding.FieldAt(&layout, index)
+        output = output + renderField(&field, &types)
+        index += 1
+    }
+    output + "    }\n"
+}
+
+fn valaParameter(
+    &parameter binding.Parameter,
+    &types binding.Items<binding.FunctionType>
+) String {
+    const mapped = binding.Mapped(valaType(&parameter.Type, &types))
+    const prefix = "ref " if parameter.Ownership == "exclusive_borrow" else ""
+    prefix + mapped + " " + valaIdentifier(parameter.Name)
+}
+
+fn renderFunction(&function binding.Function, &types binding.Items<binding.FunctionType>) String {
+    var output = "    [CCode (cname = \"" + function.CSymbol + "_vala\")]\n    public " +
+        binding.Mapped(valaType(&function.Result, &types)) + " " +
+        valaIdentifier(binding.ShortName(function.FoundationName)) + " ("
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = binding.ParameterAt(&function, index)
+        if index != 0 {
+            output = output + ", "
+        }
+        output = output + valaParameter(&parameter, &types)
+        index += 1
+    }
+    output + ");\n"
+}
+
+fn renderVapi(&value binding.Interface, &types binding.Items<binding.FunctionType>) String {
+    var output = "[CCode (cheader_filename = \"" + shimHeaderName(&value) + "\")]\n" +
+        "namespace " + namespaceName(value.Package) + " {\n"
+    var index u64 = 0
+    while index < types.Len() {
+        var selected = match types.Take(index) {
+            None: panic("binding callback slot is empty")
+            Some(found): found
+        }
+        var copied = binding.CopyType(&selected.Type)
+        types.Restore(index, $selected)
+        const declaration = renderDelegate(&value, &types, &copied)
+        output = output + declaration
+        index += 1
+    }
+    index = 0
+    while index < value.Layouts.Len() {
+        var layout = binding.LayoutAt(&value, index)
+        output = output + renderStruct(&layout, &types)
+        index += 1
+    }
+    index = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + renderFunction(&function, &types)
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    output + "}\n"
+}
+
+fn linkActive(&value binding.Interface, index u64) bool {
+    var link = match value.Links.Take(index) {
+        None: panic("binding link slot is empty")
+        Some(found): found
+    }
+    const selected = replace link.Target with .None
+    const active = match selected {
+        None: true
+        Some(target): {
+            const same = target == value.Target
+            link.Target = .Some(target)
+            same
+        }
+    }
+    value.Links.Restore(index, $link)
+    active
+}
+
+fn renderPkgConfig(&value binding.Interface) String {
+    var links = ""
+    var index u64 = 0
+    while index < value.Links.Len() {
+        if linkActive(&value, index) {
+            links = links + " -l" + binding.LinkNameAt(&value, index)
+        }
+        index += 1
+    }
+    "prefix=${pcfiledir}\n" +
+        "includedir=${prefix}/native/include\n\n" +
+        "Name: " + value.Library + "\n" +
+        "Description: Vala binding of the Foundation package " + value.Package + "\n" +
+        "Version: " + value.Version + "\n" +
+        "Requires: glib-2.0\n" +
+        "Cflags: -I${includedir} -I${prefix} -DFOUNDATION_LIBRARY_STATIC\n" +
+        "Libs: ${prefix}/" + binding.StaticLibraryPath(&value) + links + "\n"
+}
+
+fn typeDepth(&type binding.Type) u64 {
+    var deepest u64 = 0
+    var index u64 = 0
+    while index < type.Arguments.Len() {
+        var argument = binding.TypeArgument(&type, index)
+        const depth = typeDepth(&argument)
+        if depth > deepest {
+            deepest = depth
+        }
+        index += 1
+    }
+    if binding.KindIs(type.Kind, "function") return deepest + 1
+    deepest
+}
+
+fn renderTypedef(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &type binding.Type
+) String {
+    var result = binding.TypeArgument(&type, 0)
+    var output = "typedef " + cType(&value, &types, &result) + " (*" +
+        callbackName(&value, &types, &type) + ")("
+    if type.Arguments.Len() == 1 {
+        output = output + "void"
+    }
+    var index u64 = 1
+    while index < type.Arguments.Len() {
+        var argument = binding.TypeArgument(&type, index)
+        if index != 1 {
+            output = output + ", "
+        }
+        output = output + cType(&value, &types, &argument)
+        index += 1
+    }
+    output + ");\n"
+}
+
+fn renderTypedefs(&value binding.Interface, &types binding.Items<binding.FunctionType>) String {
+    var output = ""
+    var depth u64 = 1
+    var remaining = types.Len()
+    while remaining > 0 {
+        var index u64 = 0
+        while index < types.Len() {
+            var selected = match types.Take(index) {
+                None: panic("binding callback slot is empty")
+                Some(found): found
+            }
+            var copied = binding.CopyType(&selected.Type)
+            types.Restore(index, $selected)
+            if typeDepth(&copied) == depth {
+                output = output + renderTypedef(&value, &types, &copied)
+                remaining -= 1
+            }
+            index += 1
+        }
+        depth += 1
+    }
+    output
+}
+
+struct shimCall {
+    Parameters String
+    Prepare String
+    Arguments String
+    Finish String
+}
+
+fn shimParameter(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &parameter binding.Parameter,
+    index u64,
+    &call shimCall
+) void {
+    const name = "arg" + format.U64(index)
+    const exclusive = parameter.Ownership == "exclusive_borrow"
+    if index != 0 {
+        call.Parameters = call.Parameters + ", "
+        call.Arguments = call.Arguments + ", "
+    }
+    if isString(parameter.Type.Kind) {
+        const copied = text.Copy(name)
+        const source = "*" + name if exclusive else copied
+        const declared = "char **" if exclusive else "const char *"
+        call.Parameters = call.Parameters + declared + name
+        call.Prepare = call.Prepare + "    fdn_string " + name + "_value = fdn_string_static(" +
+            source + ", strlen(" + source + "));\n"
+        call.Arguments = call.Arguments + "&" + name + "_value"
+        if exclusive {
+            call.Finish = call.Finish + "    char *" + name + "_copy = g_strndup(" + name +
+                "_value.data, " + name + "_value.length);\n    fdn_string_drop(&" + name +
+                "_value);\n    g_free(*" + name + ");\n    *" + name + " = " + name + "_copy;\n"
+        }
+        return
+    }
+    if exclusive && isBool(parameter.Type.Kind) {
+        call.Parameters = call.Parameters + "gboolean *" + name
+        call.Prepare = call.Prepare + "    bool " + name + "_value = *" + name + " != FALSE;\n"
+        call.Arguments = call.Arguments + "&" + name + "_value"
+        call.Finish = call.Finish + "    *" + name + " = " + name + "_value ? TRUE : FALSE;\n"
+        return
+    }
+    const mapped = cType(&value, &types, &parameter.Type)
+    if isStruct(parameter.Type.Kind) {
+        const qualifier = "" if exclusive else "const "
+        call.Parameters = call.Parameters + qualifier + mapped + " *" + name
+        call.Arguments = call.Arguments + name
+        return
+    }
+    if exclusive {
+        call.Parameters = call.Parameters + mapped + " *" + name
+        call.Arguments = call.Arguments + name
+        return
+    }
+    call.Parameters = call.Parameters + mapped + " " + name
+    call.Arguments = call.Arguments + name
+}
+
+fn renderShimFunction(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &function binding.Function
+) String {
+    var call = shimCall { Parameters = "" Prepare = "" Arguments = "" Finish = "" }
+    var index u64 = 0
+    while index < function.Parameters.Len() {
+        var parameter = binding.ParameterAt(&function, index)
+        shimParameter(&value, &types, &parameter, index, &call)
+        index += 1
+    }
+    const invoke = function.CSymbol + "(" + call.Arguments + ")"
+    const name = function.CSymbol + "_vala"
+    var result = "void"
+    var body = ""
+    if isString(function.Result.Kind) {
+        result = "char *"
+        body = "    fdn_string result = " + invoke + ";\n" + call.Finish +
+            "    char *copy = g_strndup(result.data, result.length);\n" +
+            "    fdn_string_drop(&result);\n    return copy;\n"
+    } else {
+        if isStruct(function.Result.Kind) {
+            if !text.IsEmpty(call.Parameters) {
+                call.Parameters = call.Parameters + ", "
+            }
+            call.Parameters = call.Parameters + cType(&value, &types, &function.Result) +
+                " *result"
+            body = "    *result = " + invoke + ";\n" + call.Finish
+        } else {
+            body = returnBody(&value, &types, &function.Result, invoke, call.Finish)
+            result = cType(&value, &types, &function.Result)
+        }
+    }
+    if text.IsEmpty(call.Parameters) {
+        call.Parameters = "void"
+    }
+    const pointer = text.EndsWith(result, "*")
+    const spacing = "" if pointer else " "
+    "static inline " + result + spacing + name + "(" + call.Parameters + ") {\n" +
+        call.Prepare + body + "}\n"
+}
+
+fn returnBody(
+    &value binding.Interface,
+    &types binding.Items<binding.FunctionType>,
+    &type binding.Type,
+    invoke String,
+    finish String
+) String {
+    if binding.KindIs(type.Kind, "void") return "    " + invoke + ";\n" + finish
+    if text.IsEmpty(finish) {
+        if isBool(type.Kind) return "    return " + invoke + " ? TRUE : FALSE;\n"
+        return "    return " + invoke + ";\n"
+    }
+    const truth = isBool(type.Kind)
+    const converted = "result ? TRUE : FALSE" if truth else "result"
+    const mapped = cType(&value, &types, &type)
+    const declared = "bool" if truth else mapped
+    "    " + declared + " result = " + invoke + ";\n" + finish + "    return " + converted + ";\n"
+}
+
+fn renderShim(&value binding.Interface, &types binding.Items<binding.FunctionType>) String {
+    const guard = "FOUNDATION_VALA_BINDING_" + value.Library + "_H"
+    var output = "#ifndef " + guard + "\n#define " + guard + "\n\n" +
+        "#include <glib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n" +
+        "#include \"" + value.Library + ".h\"\n\n" + renderTypedefs(&value, &types)
+    if types.Len() != 0 {
+        output = output + "\n"
+    }
+    var index u64 = 0
+    while index < value.Exports.Len() {
+        var function = match value.Exports.Take(index) {
+            None: panic("binding function slot is empty")
+            Some(found): found
+        }
+        output = output + renderShimFunction(&value, &types, &function) + "\n"
+        value.Exports.Restore(index, $function)
+        index += 1
+    }
+    output + "#endif\n"
+}

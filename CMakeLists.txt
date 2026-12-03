@@ -521,6 +521,46 @@ if(MSVC)
     target_link_options(foundationc_selfhost PRIVATE /STACK:16777216)
 endif()
 
+set(FOUNDATION_LIBEXEC_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/libexec/foundation")
+file(GLOB_RECURSE FOUNDATION_SDK_PACKAGE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/std/*.fn"
+    "${CMAKE_CURRENT_SOURCE_DIR}/foundation/*.fn"
+)
+set(FOUNDATION_LIBEXEC_OUTPUTS)
+function(foundation_libexec_program source_directory build_directory executable)
+    file(GLOB_RECURSE program_sources CONFIGURE_DEPENDS "${source_directory}/*.fn")
+    add_custom_command(
+        OUTPUT "${executable}"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${build_directory}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${source_directory}" "${build_directory}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> package resolve "${build_directory}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> build "${build_directory}" -o "${executable}"
+        DEPENDS foundationc foundation_runtime "${source_directory}/foundation.package"
+            ${program_sources} ${FOUNDATION_SDK_PACKAGE_SOURCES}
+        VERBATIM
+    )
+    set(FOUNDATION_LIBEXEC_OUTPUTS ${FOUNDATION_LIBEXEC_OUTPUTS} "${executable}" PARENT_SCOPE)
+endfunction()
+foreach(generator IN ITEMS zig rust go-cgo go-dynamic vala)
+    foundation_libexec_program(
+        "${CMAKE_CURRENT_SOURCE_DIR}/generators/${generator}"
+        "${FOUNDATION_LIBEXEC_DIRECTORY}/generators/${generator}"
+        "${FOUNDATION_LIBEXEC_DIRECTORY}/generators/${generator}/generator${CMAKE_EXECUTABLE_SUFFIX}"
+    )
+endforeach()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    foundation_libexec_program(
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generator-sandbox"
+        "${CMAKE_CURRENT_BINARY_DIR}/generator-sandbox"
+        "${FOUNDATION_LIBEXEC_DIRECTORY}/generator-sandbox"
+    )
+endif()
+add_custom_target(foundation_libexec ALL DEPENDS ${FOUNDATION_LIBEXEC_OUTPUTS})
+
 include(GNUInstallDirs)
 install(TARGETS foundationc foundation-ls RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS foundationc_selfhost
@@ -544,6 +584,8 @@ install(DIRECTORY runtime/include/ DESTINATION runtime/include FILES_MATCHING PA
 install(DIRECTORY runtime/src/ DESTINATION runtime/src
         FILES_MATCHING PATTERN "*.c" PATTERN "*.h")
 install(DIRECTORY std/ DESTINATION std FILES_MATCHING PATTERN "*.fn")
+install(DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}/" DESTINATION libexec/foundation
+        USE_SOURCE_PERMISSIONS)
 install(DIRECTORY foundation/ DESTINATION foundation FILES_MATCHING PATTERN "*.fn")
 install(FILES
         providers/openssl/foundation_openssl.c
@@ -2663,6 +2705,35 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-package-consumer-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-package-consumer.cmake
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(
+            NAME compiler.package.export-generators
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DNATIVE_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/native-interface
+                -DLAYOUT_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/c-layout-interface
+                -DVALA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/vala-interface
+                -DPROBE_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/generator-probe
+                -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/package-export/golden
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-generators-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-generators.cmake
+        )
+    endif()
+    find_program(FOUNDATION_VALAC_EXECUTABLE NAMES valac)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FOUNDATION_VALAC_EXECUTABLE AND
+       CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_test(
+            NAME compiler.package.export-vala
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/vala-interface
+                -DPROGRAM=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/package-export/vala/main.vala
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-vala-test
+                -DVALAC=${FOUNDATION_VALAC_EXECUTABLE}
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-vala.cmake
+        )
+    endif()
     find_program(FOUNDATION_ZIG_EXECUTABLE NAMES zig
                  HINTS "$ENV{HOME}/.local/zig-0.16.0")
     find_program(FOUNDATION_CARGO_EXECUTABLE NAMES cargo)

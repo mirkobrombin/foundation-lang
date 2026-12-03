@@ -60,6 +60,12 @@ enum class PackageLocationKind {
 enum class PackageDependencyScope {
     Runtime,
     Test,
+    Generator,
+};
+
+enum class PackageBindingLibrary {
+    Static,
+    Shared,
 };
 
 struct PackageDependency {
@@ -108,6 +114,8 @@ struct PackageManifest {
         std::string resolver;
     };
     std::vector<Foreign> foreign;
+    std::optional<std::string> bindingGenerator;
+    PackageBindingLibrary bindingLibrary{PackageBindingLibrary::Static};
 };
 
 struct LockedPackage {
@@ -224,6 +232,9 @@ parsePackageRequirement(std::string_view text);
 parsePackageManifest(const std::filesystem::path &path, std::string_view source);
 [[nodiscard]] PackageParseResult<PackageManifest>
 readPackageManifest(const std::filesystem::path &path);
+// Reports whether a value is a binding generator name: a lower-case ASCII letter followed by at
+// most 63 lower-case letters, digits, and hyphens.
+[[nodiscard]] bool validBindingGeneratorName(std::string_view value);
 [[nodiscard]] std::string renderPackageManifest(const PackageManifest &manifest);
 [[nodiscard]] PackageParseResult<PackageLock>
 parsePackageLock(const std::filesystem::path &path, std::string_view source);

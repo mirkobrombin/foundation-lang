@@ -839,6 +839,24 @@ require_rejected_parity("layout package export go-dynamic" 1
     -o "${layout_work}/dynamic" --format go-dynamic)
 require_command_parity("package export format" package export "${export_project}"
     -o "${export_work}/invalid" --format cobol)
+foreach(directive IN ITEMS "binding_generator Bad" "binding_generator a library dll"
+        "dependency x 1.0.0 registry default scope generator")
+    string(MAKE_C_IDENTIFIER "${directive}" directive_name)
+    set(directive_project "${layout_work}/manifest-${directive_name}")
+    file(COPY "${ROOT}/tests/projects/c-layout-interface/" DESTINATION "${directive_project}")
+    file(APPEND "${directive_project}/foundation.package" "${directive}\n")
+    require_command_parity("manifest ${directive}" package resolve "${directive_project}")
+endforeach()
+set(generator_project "${layout_work}/generator-dependency")
+file(COPY "${ROOT}/tests/projects/c-layout-interface/" DESTINATION "${generator_project}")
+file(APPEND "${generator_project}/foundation.package"
+    "binding_generator layout-probe\ndependency x 1.0.0 path ../absent scope generator\n")
+require_command_parity("generator dependency resolve" package resolve "${generator_project}")
+if(NOT command_status EQUAL 0)
+    message(FATAL_ERROR "a generator dependency entered package resolution")
+endif()
+require_command_parity("package export generator name" package export "${export_project}"
+    -o "${export_work}/invalid" --format Zig)
 require_command_parity("package export missing format" package export "${export_project}"
     -o "${export_work}/invalid")
 require_command_parity("package export project" package export "${hello}"
@@ -852,6 +870,25 @@ foreach(format IN ITEMS zig go-source)
         package export "${ROOT}/tests/projects/freestanding-library"
         -o "${export_work}/freestanding-${format}" --format ${format})
 endforeach()
+
+if(SYSTEM_NAME STREQUAL "Linux")
+    run_selfhost_script("package generators" assert-package-generators.cmake
+        "-DNATIVE_SOURCE=${ROOT}/tests/projects/native-interface"
+        "-DLAYOUT_SOURCE=${ROOT}/tests/projects/c-layout-interface"
+        "-DVALA_SOURCE=${ROOT}/tests/projects/vala-interface"
+        "-DPROBE_SOURCE=${ROOT}/tests/projects/generator-probe"
+        "-DGOLDEN=${ROOT}/tests/fixtures/package-export/golden"
+        "-DWORK=${PARITY_DIRECTORY}/package-generators")
+    find_program(selfhost_valac NAMES valac)
+    if(selfhost_valac AND C_COMPILER_ID MATCHES "GNU|Clang")
+        run_selfhost_script("Vala export" assert-package-vala.cmake
+            "-DSOURCE=${ROOT}/tests/projects/vala-interface"
+            "-DPROGRAM=${ROOT}/tests/fixtures/package-export/vala/main.vala"
+            "-DWORK=${PARITY_DIRECTORY}/package-vala"
+            "-DVALAC=${selfhost_valac}"
+            "-DC_COMPILER=${C_COMPILER}")
+    endif()
+endif()
 
 find_program(selfhost_zig NAMES zig HINTS "$ENV{HOME}/.local/zig-0.16.0")
 find_program(selfhost_cargo NAMES cargo)

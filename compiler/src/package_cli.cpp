@@ -35,7 +35,7 @@ struct PackageOptions {
 struct PackageExportOptions {
     std::filesystem::path project;
     std::filesystem::path output;
-    std::optional<PackageExportFormat> format;
+    std::optional<std::string> format;
     std::vector<std::filesystem::path> nativeInputs;
     BackendKind backend{defaultBackendKind()};
 };
@@ -61,7 +61,7 @@ void usage(std::ostream& output) {
            << "  foundationc package snapshot <project> -o <directory>\n"
            << "  foundationc package prune <project> [--cache <path>]\n"
            << "  foundationc package export <project> -o <directory>"
-              " --format <zig|rust|go-cgo|go-dynamic|go-source>"
+              " --format <generator>"
               " [--backend <llvm|c>] [--native <input>]...\n";
 }
 
@@ -146,10 +146,10 @@ bool parseExportOptions(int argc, char** argv, int start, PackageExportOptions& 
             options.output = value;
             outputSeen = true;
         } else if (option == "--format" && !options.format.has_value()) {
-            options.format = parsePackageExportFormat(value);
-            if (!options.format.has_value()) {
+            if (!validBindingGeneratorName(value)) {
                 return false;
             }
+            options.format = std::string(value);
         } else if (option == "--native") {
             options.nativeInputs.emplace_back(value);
         } else if (option == "--backend" && !backendSeen) {

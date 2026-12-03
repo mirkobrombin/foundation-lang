@@ -97,6 +97,26 @@ std::filesystem::path sdkAsset(const std::filesystem::path &relative,
     return fallback;
 }
 
+std::optional<std::filesystem::path> compilerExecutablePath() { return executablePath(); }
+
+std::optional<std::filesystem::path> sdkLibexecDirectory() {
+    const auto executable = executablePath();
+    if (!executable.has_value()) {
+        return std::nullopt;
+    }
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(*executable, error);
+    const auto directory = (error ? *executable : canonical).parent_path();
+    for (const auto &candidate : {directory.parent_path() / "libexec" / "foundation",
+                                  directory / "libexec" / "foundation"}) {
+        std::error_code existsError;
+        if (std::filesystem::is_directory(candidate, existsError)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
 bool freestandingSdkPackage(std::string_view packageName) {
     constexpr std::string_view packages[] = {"std.prelude", "std.text",    "std.align",
                                              "std.path",    "std.pattern", "std.json"};
