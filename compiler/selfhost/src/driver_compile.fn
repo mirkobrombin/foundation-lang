@@ -27,7 +27,8 @@ struct loweredProgram {
 }
 
 // Application declarations are derived only when the root source declares a
-// package; a package-less source file is compiled as written.
+// package and no source is already generated; a package-less source file is
+// compiled as written.
 fn compilerDerivesApplication(&sources arena<projectSource>) bool {
     if sources.len() == 0 return false
     const first = match sources.take(0) {
@@ -36,7 +37,20 @@ fn compilerDerivesApplication(&sources arena<projectSource>) bool {
     }
     const result = !text.IsEmpty(first.packageName)
     sources.restore(0, $first)
-    result
+    if !result return false
+    var index u64 = 0
+    while index < sources.len() {
+        const value = match sources.take(index) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        const generated = text.Contains(value.contents, "// foundation:generated package/v1") ||
+            text.Contains(value.contents, "// foundation:generated application/v1")
+        sources.restore(index, $value)
+        if generated return false
+        index += 1
+    }
+    true
 }
 
 fn loadCheckedProgram(
