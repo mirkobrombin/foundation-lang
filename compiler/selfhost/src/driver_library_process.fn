@@ -219,14 +219,28 @@ fn compileCompilerLibraryObject(
     compilerRunCommand($command, false)
 }
 
-// The llvm-ar beside the target Clang, or llvm-ar from PATH.
+// The llvm-ar beside the target Clang, the llvm-ar that Clang finds in its own installation, or
+// llvm-ar from PATH. Asking Clang also covers a selected compiler that is a wrapper script.
 fn compilerToolchainArchiver(compiler String) String {
     const directory = path.Parent(compiler)
     if !text.IsEmpty(directory) {
         const sibling = path.Join(directory, compilerLlvmArchiverName())
         if isRegularFile(sibling) return sibling
     }
+    const installed = compilerClangProgramName(compiler, compilerLlvmArchiverName())
+    if !text.IsEmpty(path.Parent(installed)) && isRegularFile(installed) return installed
     compilerToolPath("llvm-ar")
+}
+
+fn compilerClangProgramName(compiler String, name String) String {
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return ""
+        }
+        Some(found): found
+    }
+    if !compilerAddArgument(&command, "-print-prog-name=" + name) return ""
+    compilerCapturedLine(&command)
 }
 
 @target(linux)

@@ -464,6 +464,12 @@ fn compilerPrintFileName(compiler String, &target compilerBuildTarget, name Stri
         !compilerAddArgument(&command, "-print-file-name=" + name) {
         return ""
     }
+    compilerCapturedLine(&command)
+}
+
+// Runs a command and yields its standard output without the trailing line break, or an empty
+// string when it fails.
+fn compilerCapturedLine(&command process.Command) String {
     const output = command.Capture() else error {
         discard error
         return ""

@@ -52,7 +52,7 @@ function(expect_rejected label expectation)
         ERROR_VARIABLE error_text
     )
     if(expectation STREQUAL "usage")
-        if(NOT result EQUAL 2 OR NOT error_text MATCHES "(usage:|foundationc:)")
+        if(NOT result EQUAL 2 OR NOT error_text MATCHES "(usage:|foundationc(-selfhost)?:)")
             message(FATAL_ERROR
                 "${label} was not a usage error (${result}):\n${output_text}${error_text}")
         endif()
