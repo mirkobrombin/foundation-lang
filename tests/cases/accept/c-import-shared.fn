@@ -7,11 +7,11 @@ extern c fn releaseBytes(memory *void) void as free
 
 extern c fn releaseAgain(memory *void) void as free
 
-extern c fn errnoSlot() *i32 as __errno_location
+extern c fn reserveAgain(count usize, size usize) *void as calloc
 
 fn main() i32 {
     var total i32 = 0
-    // SAFETY: calloc memory is checked for null and released once through either import of free.
+    // SAFETY: calloc memory from either import is checked for null and released once through either import of free.
     unsafe {
         const first = pointerCast<*u8>(reserveBytes(4, 1))
         const second = pointerCast<*u8>(reserveBytes(4, 1))
@@ -21,8 +21,11 @@ fn main() i32 {
         total = i32.From(*first) + i32.From(*second)
         releaseBytes(pointerCast<*void>(first))
         releaseAgain(pointerCast<*void>(second))
-        *errnoSlot() = 7
-        total += *errnoSlot()
+        const third = pointerCast<*i32>(reserveAgain(1, 4))
+        if isNull(third) return 1
+        *third = 7
+        total += *third
+        releaseBytes(pointerCast<*void>(third))
     }
     discard io.WriteStdoutText(format.I32(total) + "\n")
     0
