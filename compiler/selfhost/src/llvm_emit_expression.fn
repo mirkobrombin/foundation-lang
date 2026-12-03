@@ -70,7 +70,13 @@ fn llvmEmitStructExpression(
         const value = llvmEnsureValue(&builder, &state, &emitted)
         const target = llvmStructFieldAddress(&builder, &program, &state,
             address, &literal.type, field.field)
-        llvmStore(&builder, &state, &emitted.type, value, target)
+        var bitfield = llvmStructBitfield(&program, &literal.type, field.field)
+        if bitfield.bits != 0 {
+            llvmEmitBitfieldStore(&builder, &module, &state, &emitted.type, &bitfield,
+                value, target)
+        } else {
+            llvmStore(&builder, &state, &emitted.type, value, target)
+        }
         index += 1
     }
     llvmEmitted(address, copySemanticType(&literal.type), true, false)
@@ -321,6 +327,11 @@ fn llvmEmitFieldExpression(
     }
     const result = llvmStructFieldAddress(&builder, &program, &state,
         address, &baseType, field.field)
+    var bitfield = llvmStructBitfield(&program, &baseType, field.field)
+    if bitfield.bits != 0 {
+        const loaded = llvmEmitBitfieldLoad(&builder, &state, &valueType, &bitfield, result)
+        return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
+    }
     if llvmIsPlaceExpression(&function, field.base) ||
         !llvmTypeRequiresDrop(&program, &originalBaseType) {
         base.value = "" + result

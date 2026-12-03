@@ -618,6 +618,14 @@ fn semanticConstantStruct(
         return result
     }
     discard expression
+    if semanticStructCUnion(&analyzer, type.declaration) && listLength(&probe.names) != 1 {
+        analyzer.diagnostics.reportError(
+            "FDN2504",
+            "union literal " + semanticStructName(&source, type.declaration) +
+            " must name exactly one field",
+            span
+        )
+    }
     result.kind = .Struct
     var noArguments = newArena<semanticType>()
     const fieldCount = semanticStructFieldCount(&analyzer, type.declaration)
@@ -663,8 +671,37 @@ fn semanticConstantStruct(
         }
         var fieldType = copySemanticType(&previous.type)
         discard previous
-        result.elements.restore(index, $semanticConstantValue(
-                &analyzer, &source, value, &fieldType))
+        var element = semanticConstantValue(&analyzer, &source, value, &fieldType)
+        const width = semanticFieldBits(&analyzer, type.declaration, index)
+        if width != 0 && element.kind.Matches("Integer") &&
+            !semanticConstantFitsBits(&element, width) {
+            analyzer.diagnostics.reportError(
+                "FDN2514",
+                "value does not fit in the " + format.U64(width) + " bits of field " + name,
+                fieldSpan
+            )
+        }
+        result.elements.restore(index, $element)
+    }
+    result
+}
+
+fn semanticConstantFitsBits(&constant firConstant, width u64) bool {
+    if isSignedSemanticInteger(&constant.type) {
+        const limit = semanticBitPower(width - 1)
+        if constant.negative return constant.magnitude <= limit
+        return constant.magnitude < limit
+    }
+    if constant.negative return false
+    width >= 64 || constant.magnitude < semanticBitPower(width)
+}
+
+fn semanticBitPower(width u64) u64 {
+    var result u64 = 1
+    var index u64 = 0
+    while index < width {
+        result = result * 2
+        index += 1
     }
     result
 }

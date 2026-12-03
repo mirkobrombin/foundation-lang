@@ -687,8 +687,16 @@ fn analyzeSemanticStruct(
         valueIndex += 1
     }
     var defaults = newArena<defaultFieldTarget>()
+    const isUnion = semanticStructCUnion(&analyzer, type)
+    if isUnion && targetFields.len() != 1 {
+        analyzer.diagnostics.reportError(
+            "FDN2504",
+            "union literal " + semanticStructName(&source, type) + " must name exactly one field",
+            span
+        )
+    }
     field = 0
-    while field < fieldCount {
+    while !isUnion && field < fieldCount {
         if !semanticBoolAt(&initialized, field) &&
             !semanticIsFlexibleField(&analyzer, type, field) {
             const info = semanticFieldInfoAt(&source, type, field)
@@ -1019,6 +1027,11 @@ fn analyzeSemanticMember(
     if semanticIsFlexibleField(&analyzer, base.declaration, field) {
         rejectSemanticFlexibleAccess(&analyzer, member.member, span)
         return invalidSemanticType()
+    }
+    if semanticStructCUnion(&analyzer, base.declaration) && analyzer.state.unsafeDepth == 0 &&
+        !semanticU64ArenaContains(&analyzer.state.unionWriteTargets, expression) {
+        analyzer.diagnostics.reportError(
+            "FDN2504", "reading union field " + member.member + " requires an unsafe block", span)
     }
     setSemanticExpressionField(&analyzer, expression, field)
     var result = semanticStructFieldType(

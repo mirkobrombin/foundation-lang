@@ -622,6 +622,10 @@ fn analyzeSemanticStructDestructure(
                     )
                 }
             }
+            if semanticStructCUnion(&analyzer, type.declaration) {
+                analyzer.diagnostics.reportError(
+                    "FDN2504", "a union cannot be destructured", span)
+            }
         }
     }
     if !declarationPresent && validSource {
@@ -901,8 +905,10 @@ fn analyzeSemanticAssignment(
         return false
     }
 
+    markSemanticUnionWriteTargets(&analyzer, &source, assignment.target)
     var target = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, assignment.target, .Inspect)
+    analyzer.state.unionWriteTargets.truncate(0)
     var value = analyzeSemanticExpression(
         &analyzer,
         &source,

@@ -220,6 +220,108 @@ fn semanticFieldAlignment(&analyzer semanticAnalyzer, id u64, field u64) u64 {
     result
 }
 
+fn semanticStructCUnion(&analyzer semanticAnalyzer, id u64) bool {
+    if id >= analyzer.model.structs.len() return false
+    const semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    const result = semantic.cUnion
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn semanticFieldBits(&analyzer semanticAnalyzer, id u64, field u64) u64 {
+    if id >= analyzer.model.structs.len() return 0
+    var semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    var result u64 = 0
+    if field < semantic.fieldBits.len() {
+        result = cU64At(&semantic.fieldBits, field)
+    }
+    analyzer.model.structs.restore(id, $semantic)
+    result
+}
+
+fn semanticIntegerBitWidth(&type semanticType) u64 {
+    const kind = type.kind
+    if kind.Matches("I8") || kind.Matches("U8") return 8
+    if kind.Matches("I16") || kind.Matches("U16") return 16
+    if kind.Matches("I32") || kind.Matches("U32") return 32
+    64
+}
+
+fn validateSemanticBitfield(
+    &analyzer semanticAnalyzer,
+    id u64,
+    field u64,
+    name String,
+    span sourceSpan,
+    &type semanticType
+) void {
+    const width = semanticFieldBits(&analyzer, id, field)
+    if semanticStructCUnion(&analyzer, id) {
+        analyzer.diagnostics.reportError(
+            "FDN2503", "union field " + name + " cannot be a bitfield", span)
+        return
+    }
+    if !isSemanticInteger(&type) || type.kind.Matches("Isize") || type.kind.Matches("Usize") {
+        analyzer.diagnostics.reportError(
+            "FDN2503",
+            "@bits requires a fixed-width integer field, but " + name + " has type " +
+                semanticTypeName(type.kind),
+            span
+        )
+        return
+    }
+    const available = semanticIntegerBitWidth(&type)
+    if width > available {
+        analyzer.diagnostics.reportError(
+            "FDN2503",
+            "@bits width " + format.U64(width) + " exceeds the " + format.U64(available) +
+                " bits of field " + name,
+            span
+        )
+    }
+    if semanticFieldAlignment(&analyzer, id, field) != 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2503", "@align cannot target bitfield " + name, span)
+    }
+}
+
+fn semanticBitsArgument(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &application semanticLayoutApplication
+) u64 {
+    const expression = match application.argument {
+        None: {
+            analyzer.diagnostics.reportError(
+                "FDN2503", "@bits expects one integer literal", application.span)
+            return 0
+        }
+        Some(expression): expression
+    }
+    const integer = semanticIntegerAt(&source, expression)
+    if !integer.matched || integer.negative {
+        analyzer.diagnostics.reportError(
+            "FDN2503", "@bits expects one integer literal", application.span)
+        return 0
+    }
+    if integer.magnitude == 0 || integer.magnitude > 64 {
+        analyzer.diagnostics.reportError(
+            "FDN2503",
+            "@bits width " + format.U64(integer.magnitude) +
+                " must be between 1 and the field width",
+            application.span
+        )
+        return 0
+    }
+    integer.magnitude
+}
+
 fn semanticFlexibleField(&analyzer semanticAnalyzer, id u64) Option<u64> {
     if id >= analyzer.model.structs.len() return .None
     const semantic = match analyzer.model.structs.take(id) {
@@ -244,7 +346,8 @@ fn updateSemanticStructLayout(
     packed bool,
     alignment u64,
     $fieldAlignments own arena<u64>,
-    flexibleField Option<u64>
+    flexibleField Option<u64>,
+    $fieldBits own arena<u64>
 ) void {
     var semantic = match analyzer.model.structs.take(id) {
         None: panic("semantic struct slot is empty")
@@ -255,6 +358,8 @@ fn updateSemanticStructLayout(
     const previous = replace semantic.fieldAlignments with fieldAlignments
     discard previous
     semantic.flexibleField = flexibleField
+    const previousBits = replace semantic.fieldBits with fieldBits
+    discard previousBits
     analyzer.model.structs.restore(id, $semantic)
 }
 
@@ -316,6 +421,7 @@ fn resolveSemanticLayoutAttributes(
     id u64
 ) void {
     const cLayout = semanticStructCLayout(&analyzer, id)
+    const isUnion = semanticStructCUnion(&analyzer, id)
     var declaration = match source.structs.take(id) {
         None: panic("struct slot is empty")
         Some(declaration): declaration
@@ -356,6 +462,7 @@ fn resolveSemanticLayoutAttributes(
         index += 1
     }
     var fieldAlignments = newArena<u64>()
+    var fieldBits = newArena<u64>()
     var flexibleField Option<u64> = .None
     var fields = collections.NewList<structField>()
     var fieldIndex u64 = 0
@@ -365,12 +472,26 @@ fn resolveSemanticLayoutAttributes(
             Some(field): field
         }
         var fieldAlignment u64 = 0
+        var bits u64 = 0
         var applications = semanticLayoutApplications(&field.attributes)
         var fieldAlignSeen = false
         var flexibleSeen = false
+        var bitsSeen = false
         index = 0
         while index < applications.len() {
             var application = semanticLayoutApplicationAt(&applications, index)
+            if application.name == "bits" {
+                if bitsSeen {
+                    analyzer.diagnostics.reportError(
+                        "FDN2503", "field has more than one @bits", application.span)
+                }
+                bitsSeen = true
+                const value = semanticBitsArgument(&analyzer, &source, &application)
+                if requireSemanticCLayout(&analyzer, cLayout, "@bits", application.span) &&
+                    value != 0 {
+                    bits = value
+                }
+            }
             if application.name == "align" {
                 if fieldAlignSeen {
                     analyzer.diagnostics.reportError(
@@ -393,13 +514,19 @@ fn resolveSemanticLayoutAttributes(
                         "FDN2501", "field has more than one @flexible", application.span)
                 }
                 flexibleSeen = true
-                if requireSemanticCLayout(&analyzer, cLayout, "@flexible", application.span) {
+                if isUnion {
+                    analyzer.diagnostics.reportError(
+                        "FDN2501", "a union cannot have a flexible member", application.span)
+                }
+                if !isUnion &&
+                    requireSemanticCLayout(&analyzer, cLayout, "@flexible", application.span) {
                     flexibleField = .Some(fieldIndex)
                 }
             }
             index += 1
         }
         discard fieldAlignments.add(fieldAlignment)
+        discard fieldBits.add(bits)
         fields.PushFront($field)
         fieldIndex += 1
     }
@@ -412,7 +539,7 @@ fn resolveSemanticLayoutAttributes(
     }
     source.structs.restore(id, $declaration)
     updateSemanticStructLayout(
-        &analyzer, id, packed, alignment, $fieldAlignments, flexibleField)
+        &analyzer, id, packed, alignment, $fieldAlignments, flexibleField, $fieldBits)
 }
 
 fn semanticArrayElementType(&type semanticType) semanticType {
@@ -663,12 +790,85 @@ fn semanticMisalignedPackedField(
     semanticMisalignedPackedField(&analyzer, &source, baseExpression)
 }
 
+fn semanticU64ArenaContains(&values arena<u64>, value u64) bool {
+    var index u64 = 0
+    while index < values.len() {
+        if cU64At(&values, index) == value return true
+        index += 1
+    }
+    false
+}
+
+fn markSemanticUnionWriteTargets(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) void {
+    var current = expression
+    while true {
+        discard analyzer.state.unionWriteTargets.add(current)
+        const place = semanticPlaceAt(&source, current)
+        if place.member && place.invoked return
+        if !place.member && !place.index return
+        current = match place.base {
+            None: {
+                return
+            }
+            Some(base): base
+        }
+    }
+}
+
+fn semanticBitfieldPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) Option<String> {
+    const place = semanticPlaceAt(&source, expression)
+    if !place.member || place.invoked return .None
+    const baseExpression = match place.base {
+        None: {
+            return .None
+        }
+        Some(base): base
+    }
+    var base = semanticExpressionType(&analyzer, baseExpression)
+    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+        base.arguments.len() == 1 {
+        base = semanticTypeArgument(&base, 0)
+    }
+    const field = match analyzer.model.expressionFields.take(expression) {
+        None: panic("expression field slot is empty")
+        Some(field): field
+    }
+    analyzer.model.expressionFields.restore(expression, field)
+    const selected = match field {
+        None: {
+            return .None
+        }
+        Some(selected): selected
+    }
+    if base.kind.Matches("StructValue") && base.declaration < analyzer.model.structs.len() &&
+        semanticFieldBits(&analyzer, base.declaration, selected) != 0 {
+        return .Some(text.Copy(place.name))
+    }
+    .None
+}
+
 fn rejectSemanticMisalignedBorrow(
     &analyzer semanticAnalyzer,
     &source program,
     place u64,
     span sourceSpan
 ) void {
+    match semanticBitfieldPlace(&analyzer, &source, place) {
+        None: {}
+        Some(field): {
+            analyzer.diagnostics.reportError(
+                "FDN2506", "bitfield " + field + " has no address and cannot be borrowed", span)
+            return
+        }
+    }
     match semanticMisalignedPackedField(&analyzer, &source, place) {
         None: {}
         Some(field): analyzer.diagnostics.reportError(

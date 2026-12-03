@@ -1391,7 +1391,7 @@ fn semanticOffsetOfPath(
     var result = newArena<u64>()
     if !type.kind.Matches("StructValue") || !semanticStructCLayout(&analyzer, type.declaration) {
         analyzer.diagnostics.reportError(
-            "FDN2505", "offsetOf requires a @layout(c) struct", span)
+            "FDN2505", "offsetOf requires a @layout(c) struct or union", span)
         return result
     }
     var current = copySemanticType(&type)
@@ -1434,6 +1434,11 @@ fn semanticOffsetOfPath(
                 return newArena<u64>()
             }
             Some(field): field
+        }
+        if semanticFieldBits(&analyzer, current.declaration, field) != 0 {
+            analyzer.diagnostics.reportError(
+                "FDN2505", "offsetOf cannot name bitfield " + name, span)
+            return newArena<u64>()
         }
         discard result.add(field)
         var noArguments = newArena<semanticType>()

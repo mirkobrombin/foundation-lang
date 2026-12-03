@@ -498,6 +498,66 @@ fn cEmitOwnershipExpression(
     operand
 }
 
+fn cStructFieldBits(&program firProgram, &type semanticType, field u64) u64 {
+    if !type.kind.Matches("StructValue") || type.declaration >= program.structs.len() return 0
+    var declaration = match program.structs.take(type.declaration) {
+        None: panic("FIR struct slot is empty")
+        Some(found): found
+    }
+    var result u64 = 0
+    if field < declaration.fields.len() {
+        const selected = match declaration.fields.take(field) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        result = selected.bits
+        declaration.fields.restore(field, $selected)
+    }
+    program.structs.restore(type.declaration, $declaration)
+    result
+}
+
+fn cBitfieldWidth(&program firProgram, &function firFunction, id u64) u64 {
+    const expression = cExpressionAt(&function, id)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Field(field): {
+            var base = cExpressionTypeAt(&function, field.base)
+            if (base.kind.Matches("Own") || base.kind.Matches("View") ||
+                base.kind.Matches("Edit")) && base.arguments.len() == 1 {
+                base = semanticTypeArgument(&base, 0)
+            }
+            cStructFieldBits(&program, &base, field.field)
+        }
+        _: 0
+    }
+}
+
+fn cEmitBitfieldCheck(
+    &builder text.Builder,
+    &type semanticType,
+    bits u64,
+    value String,
+    span sourceSpan,
+    depth u64
+) void {
+    if bits >= 64 return
+    if isSignedSemanticInteger(&type) {
+        const limit = "(INT64_C(1) << " + format.U64(bits - 1) + ")"
+        cWrite(&builder, cIndent(depth) + "if ((int64_t)(" + value + ") < -" + limit +
+            " || (int64_t)(" + value + ") > " + limit + " - 1) {\n")
+    } else {
+        cWrite(&builder, cIndent(depth) + "if ((uint64_t)(" + value + ") > (UINT64_C(1) << " +
+            format.U64(bits) + ") - 1) {\n")
+    }
+    cEmitLocation(&builder, span, depth + 1)
+    cWrite(&builder, cIndent(depth + 1) +
+        "fdn_panic_cstr(\"arithmetic error: bitfield overflow\");\n")
+    cWrite(&builder, cIndent(depth) + "}\n")
+}
+
 fn cEmitStructExpression(
     &builder text.Builder,
     &program firProgram,
@@ -508,6 +568,7 @@ fn cEmitStructExpression(
 ) cEmittedExpression {
     var values = newArena<String>()
     var fields = newArena<u64>()
+    var spans = newArena<sourceSpan>()
     var index u64 = 0
     while index < literal.fields.len() {
         const field = match literal.fields.take(index) {
@@ -519,6 +580,8 @@ fn cEmitStructExpression(
         literal.fields.restore(index, field)
         if emitted.diverges return emitted
         discard fields.add(field.field)
+        const valueExpression = cExpressionAt(&function, field.value)
+        discard spans.add(valueExpression.span)
         const cEmittedExpression { value diverges cleanups } = emitted
         discard diverges
         discard cleanups
@@ -533,6 +596,10 @@ fn cEmitStructExpression(
         var declaration = match program.structs.take(literal.type.declaration) {
             None: panic("FIR struct slot is empty")
             Some(found): found
+        }
+        if declaration.cUnion {
+            cWrite(&builder, cIndent(depth) + "fdn_memory_set((void *)&" + temporary +
+                ", 0, sizeof(" + temporary + "));\n")
         }
         if monomorphU64Present(declaration.dropFunction) {
             cWrite(&builder, cIndent(depth) + temporary +
@@ -550,6 +617,16 @@ fn cEmitStructExpression(
         const selected = match values.take(index) {
             None: panic("C struct value slot is empty")
             Some(found): found
+        }
+        const bits = cStructFieldBits(&program, &literal.type, field)
+        if bits != 0 {
+            var fieldType = llvmStructFieldType(&program, &literal.type, field)
+            const fieldSpan = match spans.take(index) {
+                None: panic("C struct span slot is empty")
+                Some(found): found
+            }
+            spans.restore(index, fieldSpan)
+            cEmitBitfieldCheck(&builder, &fieldType, bits, selected, fieldSpan, depth)
         }
         cWrite(&builder, cIndent(depth) + temporary + "." + cFieldName(field) +
             " = " + selected + ";\n")

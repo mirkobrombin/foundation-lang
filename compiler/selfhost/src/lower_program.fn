@@ -140,6 +140,10 @@ fn lowerFirStruct(
         if field < semantic.fieldAlignments.len() {
             alignment = cU64At(&semantic.fieldAlignments, field)
         }
+        var bits u64 = 0
+        if field < semantic.fieldBits.len() {
+            bits = cU64At(&semantic.fieldBits, field)
+        }
         if isFlexible && fieldType.arguments.len() == 1 {
             flexible = .Some(firFlexibleMember {
                 name = text.Copy(sourceField.name)
@@ -154,6 +158,7 @@ fn lowerFirStruct(
                 attributes = copyFirAttributeUseArena(&attributes)
                 hasDefault = semanticOptionIDPresent(sourceField.defaultFunction)
                 alignment = alignment
+                bits = bits
             })
         }
         semantic.fieldTypes.restore(field, $fieldType)
@@ -185,6 +190,7 @@ fn lowerFirStruct(
         packed = semantic.packed
         alignment = semantic.alignment
         flexible = flexible
+        cUnion = semantic.cUnion
     }
     model.structs.restore(id, $semantic)
     source.structs.restore(id, $declaration)

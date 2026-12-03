@@ -215,6 +215,18 @@ methods parser {
                 applications as parsedApplications
             } = self.parseAttributes(true)
             var declarationAttributes = parsedApplications
+            if self.atUnionDeclaration() {
+                var declaration = self.parseUnionDeclaration()
+                declaration.attributes = declarationAttributes
+                if declarationSelected {
+                    discard self.program.structs.add($declaration)
+                } else {
+                    discard declaration
+                    self.restoreProgram(
+                        expressionCount, statementCount, blockCount, functionCount)
+                }
+                continue
+            }
             if self.check(.Struct) || self.check(.Service) {
                 const isService = self.check(.Service)
                 var declaration = self.parseStructDeclaration(isService)
