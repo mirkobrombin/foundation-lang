@@ -3083,8 +3083,10 @@ int exportPackage(const std::filesystem::path &source,
         const auto libraryKind = generator->library == PackageBindingLibrary::Shared
                                      ? LibraryKind::Shared
                                      : LibraryKind::Static;
+        const auto pic = libraryKind == LibraryKind::Static &&
+                         hostTargetPlatform() != TargetPlatform::Windows;
         const auto status = buildLibrary(source, outputDirectory / "native", libraryKind,
-                                         nativeInputs, backend);
+                                         nativeInputs, backend, pic);
         if (status != 0) {
             return status;
         }

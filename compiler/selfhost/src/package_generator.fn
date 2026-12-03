@@ -401,8 +401,9 @@ fn runBindingGeneratorExport(
     var files = newArena<String>()
     if !collectGeneratedFiles(&generator, generatedRoot, "", 0, &files) return 1
     const nativeDirectory = path.Join(outputDirectory, "native")
+    const pic = !generator.shared && !sameTarget(hostTargetPlatform(), .Windows)
     const status = runCompilerBuildLibrary(
-        input, nativeDirectory, generator.shared, false, &options)
+        input, nativeDirectory, generator.shared, pic, &options)
     if status != 0 return status
     var index u64 = 0
     while index < files.len() {
