@@ -936,6 +936,7 @@ if(FOUNDATION_BUILD_FUZZERS)
         FOUNDATION_GENERATED_ADDRESS_UNDEFINED_SANITIZER=1
     )
     target_link_options(foundationc PRIVATE -fsanitize=address,undefined)
+    target_link_options(foundation-mcp PRIVATE -fsanitize=address,undefined)
     target_compile_options(foundation-ls PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-ls PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-ls-stage0 PRIVATE -fsanitize=address,undefined)
