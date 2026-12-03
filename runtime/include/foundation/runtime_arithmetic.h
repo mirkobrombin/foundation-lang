@@ -16,7 +16,11 @@
 #define FDN_ARITHMETIC_SCOPE static inline
 #endif
 
-#define FDN_ARITHMETIC_PANIC(message) fdn_panic_cstr("arithmetic error: " message)
+#define FDN_ARITHMETIC_PANIC(message) \
+    do { \
+        FDN_ARITHMETIC_LOCATE(); \
+        fdn_panic_cstr("arithmetic error: " message); \
+    } while (0)
 
 #if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 5)
 #define FDN_HAS_OVERFLOW_BUILTINS 1
@@ -105,17 +109,18 @@
     return (TYPE)(left * right);
 #endif
 
-#define FDN_DEFINE_SIGNED_ARITHMETIC(TYPE, UNSIGNED, NAME, MINIMUM, MAXIMUM) \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_add(TYPE left, TYPE right) { \
+#define FDN_DEFINE_SIGNED_ARITHMETIC(TYPE, UNSIGNED, NAME, MINIMUM, MAXIMUM, SCOPE, SUFFIX, \
+                                     PARAMETERS) \
+    SCOPE TYPE fdn_##NAME##_add##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         FDN_CHECKED_ADD(TYPE, NAME, MINIMUM, MAXIMUM) \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_subtract(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_subtract##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         FDN_CHECKED_SUBTRACT(TYPE, NAME, MINIMUM, MAXIMUM) \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_multiply(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_multiply##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         FDN_CHECKED_SIGNED_MULTIPLY(TYPE, NAME, MINIMUM, MAXIMUM) \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_divide(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_divide##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         if (right == 0) { \
             FDN_ARITHMETIC_PANIC("division by zero"); \
         } \
@@ -124,7 +129,7 @@
         } \
         return (TYPE)(left / right); \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_remainder(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_remainder##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         if (right == 0) { \
             FDN_ARITHMETIC_PANIC("remainder by zero"); \
         } \
@@ -133,7 +138,7 @@
         } \
         return (TYPE)(left % right); \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_shift_left(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_shift_left##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         const unsigned int width = (unsigned int)(sizeof(TYPE) * CHAR_BIT); \
         UNSIGNED factor; \
         if (right < 0 || (uintmax_t)right >= (uintmax_t)width) { \
@@ -158,7 +163,7 @@
         } \
         return (TYPE)(left * (TYPE)factor); \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_shift_right(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_shift_right##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         const unsigned int width = (unsigned int)(sizeof(TYPE) * CHAR_BIT); \
         if (right < 0 || (uintmax_t)right >= (uintmax_t)width) { \
             FDN_ARITHMETIC_PANIC("shift count out of range"); \
@@ -172,36 +177,36 @@
             return (TYPE)(-shifted - 1); \
         } \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_negate(TYPE value) { \
+    SCOPE TYPE fdn_##NAME##_negate##SUFFIX(TYPE value PARAMETERS) { \
         if (value == (MINIMUM)) { \
             FDN_ARITHMETIC_PANIC(#NAME " overflow"); \
         } \
         return (TYPE)-value; \
     }
 
-#define FDN_DEFINE_UNSIGNED_ARITHMETIC(TYPE, NAME, MAXIMUM) \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_add(TYPE left, TYPE right) { \
+#define FDN_DEFINE_UNSIGNED_ARITHMETIC(TYPE, NAME, MAXIMUM, SCOPE, SUFFIX, PARAMETERS) \
+    SCOPE TYPE fdn_##NAME##_add##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         FDN_CHECKED_UNSIGNED_ADD(TYPE, NAME, MAXIMUM) \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_subtract(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_subtract##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         FDN_CHECKED_UNSIGNED_SUBTRACT(TYPE, NAME, MAXIMUM) \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_multiply(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_multiply##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         FDN_CHECKED_UNSIGNED_MULTIPLY(TYPE, NAME, MAXIMUM) \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_divide(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_divide##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         if (right == 0) { \
             FDN_ARITHMETIC_PANIC("division by zero"); \
         } \
         return (TYPE)(left / right); \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_remainder(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_remainder##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         if (right == 0) { \
             FDN_ARITHMETIC_PANIC("remainder by zero"); \
         } \
         return (TYPE)(left % right); \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_shift_left(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_shift_left##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         const unsigned int width = (unsigned int)(sizeof(TYPE) * CHAR_BIT); \
         if ((uintmax_t)right >= (uintmax_t)width) { \
             FDN_ARITHMETIC_PANIC("shift count out of range"); \
@@ -211,7 +216,7 @@
         } \
         return (TYPE)(left << (unsigned int)right); \
     } \
-    FDN_ARITHMETIC_SCOPE TYPE fdn_##NAME##_shift_right(TYPE left, TYPE right) { \
+    SCOPE TYPE fdn_##NAME##_shift_right##SUFFIX(TYPE left, TYPE right PARAMETERS) { \
         const unsigned int width = (unsigned int)(sizeof(TYPE) * CHAR_BIT); \
         if ((uintmax_t)right >= (uintmax_t)width) { \
             FDN_ARITHMETIC_PANIC("shift count out of range"); \
@@ -219,16 +224,37 @@
         return (TYPE)(left >> (unsigned int)right); \
     }
 
-FDN_DEFINE_SIGNED_ARITHMETIC(int8_t, uint8_t, i8, INT8_MIN, INT8_MAX)
-FDN_DEFINE_SIGNED_ARITHMETIC(int16_t, uint16_t, i16, INT16_MIN, INT16_MAX)
-FDN_DEFINE_SIGNED_ARITHMETIC(int32_t, uint32_t, i32, INT32_MIN, INT32_MAX)
-FDN_DEFINE_SIGNED_ARITHMETIC(int64_t, uint64_t, i64, INT64_MIN, INT64_MAX)
-FDN_DEFINE_SIGNED_ARITHMETIC(intptr_t, uintptr_t, isize, INTPTR_MIN, INTPTR_MAX)
-FDN_DEFINE_UNSIGNED_ARITHMETIC(uint8_t, u8, UINT8_MAX)
-FDN_DEFINE_UNSIGNED_ARITHMETIC(uint16_t, u16, UINT16_MAX)
-FDN_DEFINE_UNSIGNED_ARITHMETIC(uint32_t, u32, UINT32_MAX)
-FDN_DEFINE_UNSIGNED_ARITHMETIC(uint64_t, u64, UINT64_MAX)
-FDN_DEFINE_UNSIGNED_ARITHMETIC(size_t, usize, SIZE_MAX)
+#define FDN_ARITHMETIC_LOCATE() ((void)0)
+FDN_DEFINE_SIGNED_ARITHMETIC(int8_t, uint8_t, i8, INT8_MIN, INT8_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_SIGNED_ARITHMETIC(int16_t, uint16_t, i16, INT16_MIN, INT16_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_SIGNED_ARITHMETIC(int32_t, uint32_t, i32, INT32_MIN, INT32_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_SIGNED_ARITHMETIC(int64_t, uint64_t, i64, INT64_MIN, INT64_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_SIGNED_ARITHMETIC(intptr_t, uintptr_t, isize, INTPTR_MIN, INTPTR_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint8_t, u8, UINT8_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint16_t, u16, UINT16_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint32_t, u32, UINT32_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint64_t, u64, UINT64_MAX, FDN_ARITHMETIC_SCOPE, , )
+FDN_DEFINE_UNSIGNED_ARITHMETIC(size_t, usize, SIZE_MAX, FDN_ARITHMETIC_SCOPE, , )
+#undef FDN_ARITHMETIC_LOCATE
+
+/* Generated code passes the frame and the source location, which are stored only when
+   the operation fails, immediately before the panic. */
+#define FDN_ARITHMETIC_LOCATE() fdn_frame_location(fdn_location_frame, fdn_location_line, \
+                                                   fdn_location_column)
+#define FDN_ARITHMETIC_LOCATION_PARAMETERS \
+    , fdn_frame *fdn_location_frame, uint32_t fdn_location_line, uint32_t fdn_location_column
+FDN_DEFINE_SIGNED_ARITHMETIC(int8_t, uint8_t, i8, INT8_MIN, INT8_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_SIGNED_ARITHMETIC(int16_t, uint16_t, i16, INT16_MIN, INT16_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_SIGNED_ARITHMETIC(int32_t, uint32_t, i32, INT32_MIN, INT32_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_SIGNED_ARITHMETIC(int64_t, uint64_t, i64, INT64_MIN, INT64_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_SIGNED_ARITHMETIC(intptr_t, uintptr_t, isize, INTPTR_MIN, INTPTR_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint8_t, u8, UINT8_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint16_t, u16, UINT16_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint32_t, u32, UINT32_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_UNSIGNED_ARITHMETIC(uint64_t, u64, UINT64_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+FDN_DEFINE_UNSIGNED_ARITHMETIC(size_t, usize, SIZE_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
+#undef FDN_ARITHMETIC_LOCATION_PARAMETERS
+#undef FDN_ARITHMETIC_LOCATE
 
 #undef FDN_DEFINE_SIGNED_ARITHMETIC
 #undef FDN_DEFINE_UNSIGNED_ARITHMETIC

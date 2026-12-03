@@ -1,0 +1,73 @@
+if(NOT DEFINED COMPILER OR NOT DEFINED SOURCE OR NOT DEFINED WORK OR NOT DEFINED GDB)
+    message(FATAL_ERROR "debug info assertion requires COMPILER, SOURCE, WORK, and GDB")
+endif()
+
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+set(executable "${WORK}/debug")
+execute_process(
+    COMMAND "${COMPILER}" build "${SOURCE}" -o "${executable}" --backend llvm
+    RESULT_VARIABLE build_result
+    OUTPUT_VARIABLE build_output
+    ERROR_VARIABLE build_error
+)
+if(NOT build_result EQUAL 0)
+    message(FATAL_ERROR "cannot build the debug program:\n${build_output}${build_error}")
+endif()
+
+file(WRITE "${WORK}/commands.gdb" [=[
+set pagination off
+set confirm off
+break main.area
+break debug.fn:14
+run
+backtrace
+continue
+info locals
+print origin
+print *label
+ptype origin
+up
+print values
+print kind
+ptype kind
+kill
+quit
+]=])
+execute_process(
+    COMMAND "${GDB}" -nx -batch -x "${WORK}/commands.gdb" "${executable}"
+    RESULT_VARIABLE gdb_result
+    OUTPUT_VARIABLE gdb_output
+    ERROR_VARIABLE gdb_error
+)
+foreach(expected IN ITEMS
+        "#0  main.area \\(origin="
+        "#1  [^\n]*main.main \\(\\) at [^\n]*debug.fn:26"
+        "scale = 21"
+        "shifted = 9"
+        "= {x = 4, y = 5}"
+        "length = 6"
+        "type = struct point {\n    i32 x;\n    i32 y;\n}"
+        "= {1, 2, 3}"
+        "= {tag = 1, Circle = 7}"
+        "type = struct shape {\n    u32 tag;\n    i64 Circle;\n}")
+    if(NOT gdb_output MATCHES "${expected}")
+        message(FATAL_ERROR
+            "the debugger does not show ${expected}:\n${gdb_output}${gdb_error}")
+    endif()
+endforeach()
+
+if(DEFINED READELF AND NOT READELF STREQUAL "")
+    execute_process(
+        COMMAND "${READELF}" --debug-dump=info "${executable}"
+        RESULT_VARIABLE readelf_result
+        OUTPUT_VARIABLE dwarf
+        ERROR_VARIABLE readelf_error
+    )
+    if(NOT readelf_result EQUAL 0)
+        message(FATAL_ERROR "cannot read the debug info:\n${readelf_error}")
+    endif()
+    if(NOT dwarf MATCHES "DW_TAG_inlined_subroutine")
+        message(FATAL_ERROR "the debug info does not describe inlined calls")
+    endif()
+endif()

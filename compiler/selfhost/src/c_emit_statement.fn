@@ -278,11 +278,13 @@ fn cEmitAssignmentStatement(
         var value = cEmitExpression(&builder, &program, &function,
             &state, assignment.value, depth)
         if value.diverges return true
-        cEmitLocation(&builder, span, depth)
+        if cArithmeticCalls(cAssignmentBinary(assignment.operation), &valueType) {
+            cEmitLocation(&builder, span, depth)
+        }
         const result = cNextTemporary(&state)
         const arithmetic = cArithmeticValue(
             cAssignmentBinary(assignment.operation), &valueType,
-            "*" + address, value.value)
+            "*" + address, value.value, cLocationArguments(span))
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
             " = " + arithmetic + ";\n")
         if valueType.kind.Matches("StringValue") {
@@ -325,13 +327,15 @@ fn cEmitReturnStatement(
                 cWrite(&builder, cIndent(depth) +
                     "fdn_task_cancellation_leave(fdn_previous_cancellation);\n")
                 cWrite(&builder, cIndent(depth) +
-                    "fdn_frame_leave(&fdn_frame_current);\n")
+                    "fdn_frame_pop(&fdn_frame_current);\n")
                 cWrite(&builder, cIndent(depth) +
                     "return FDN_TASK_READY;\n")
                 return true
             }
-            cWrite(&builder, cIndent(depth) +
-                "fdn_frame_leave(&fdn_frame_current);\n")
+            if !state.frameless {
+                cWrite(&builder, cIndent(depth) +
+                    "fdn_frame_pop(&fdn_frame_current);\n")
+            }
             cWrite(&builder, cIndent(depth) + "return;\n")
         }
         Some(expression): {
@@ -355,13 +359,15 @@ fn cEmitReturnStatement(
                 cWrite(&builder, cIndent(depth) +
                     "fdn_task_cancellation_leave(fdn_previous_cancellation);\n")
                 cWrite(&builder, cIndent(depth) +
-                    "fdn_frame_leave(&fdn_frame_current);\n")
+                    "fdn_frame_pop(&fdn_frame_current);\n")
                 cWrite(&builder, cIndent(depth) +
                     "return FDN_TASK_READY;\n")
                 return true
             }
-            cWrite(&builder, cIndent(depth) +
-                "fdn_frame_leave(&fdn_frame_current);\n")
+            if !state.frameless {
+                cWrite(&builder, cIndent(depth) +
+                    "fdn_frame_pop(&fdn_frame_current);\n")
+            }
             cWrite(&builder, cIndent(depth) + "return " + result + ";\n")
         }
     }

@@ -7,13 +7,73 @@ fn llvmFunctionHasCaptures(&function firFunction) bool {
     cFunctionHasCaptures(&function)
 }
 
+// Links a frame into the chain through the hidden thread-local slot: one aggregate store fills
+// the frame, a second publishes it.
+fn llvmEmitFramePush(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    frame String,
+    packageName String,
+    functionName String,
+    sourceName String,
+    span sourceSpan,
+    native bool
+) void {
+    module.frameSlot = true
+    const previous = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        previous + " = load ptr, ptr @fdn_frame_current_slot")
+    const filled = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, filled + " = insertvalue %fdn.frame { ptr null, ptr " +
+        packageName + ", ptr " + functionName + ", ptr " + sourceName + ", i32 " +
+        format.U64(span.line) + ", i32 " + format.U64(span.column) + ", i8 " +
+        if native { "1" } else { "0" } + " }, ptr " + previous + ", 0")
+    llvmInstruction(&builder, &state, "store %fdn.frame " + filled + ", ptr " + frame)
+    llvmInstruction(&builder, &state, "store ptr " + frame + ", ptr @fdn_frame_current_slot")
+}
+
+// Unlinks a frame. A chain that does not end at this frame reaches a cold panic.
+fn llvmEmitFramePop(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    frame String
+) void {
+    module.frameSlot = true
+    const current = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        current + " = load ptr, ptr @fdn_frame_current_slot")
+    const valid = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        valid + " = icmp eq ptr " + current + ", " + frame)
+    const validBlock = llvmNextBlock(&state, "frame.valid")
+    const invalidBlock = llvmNextBlock(&state, "frame.invalid")
+    llvmInstruction(&builder, &state, "br i1 " + valid + ", label %" + validBlock +
+        ", label %" + invalidBlock + ", !prof !{!\"branch_weights\", i32 1048575, i32 1}")
+    state.terminated = true
+    llvmBlock(&builder, &state, invalidBlock)
+    llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
+    const message = llvmStringConstantName(&module, "invalid frame chain")
+    llvmWrite(&builder, "  call void @fdn_panic_cstr(ptr " + message + ") cold noreturn" +
+        llvmDebugAttachment(&state) + "\n")
+    llvmInstruction(&builder, &state, "unreachable")
+    state.terminated = true
+    llvmBlock(&builder, &state, validBlock)
+    const previous = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, previous + " = load ptr, ptr " + frame)
+    llvmInstruction(&builder, &state, "store ptr " + previous + ", ptr @fdn_frame_current_slot")
+}
+
 fn llvmEmitFrameEnter(
     &builder text.Builder,
     &module llvmModuleEmission,
+    &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
+    if firFunctionOmitsFrame(&program, state.function) return
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
     state.frame = "" + frame
@@ -30,13 +90,15 @@ fn llvmEmitFrameEnter(
     } else {
         "" + function.sourcePath
     })
-    llvmRequireExternal(&module, "fdn_frame_enter",
-        "void @fdn_frame_enter(ptr, ptr, ptr, ptr, i32, i32)")
-    llvmInstruction(&builder, &state,
-        "call void @fdn_frame_enter(ptr " + frame + ", ptr " +
-        packageName + ", ptr " + functionName + ", ptr " + sourceName +
-        ", i32 " + format.U64(function.sourceSpan.line) + ", i32 " +
-        format.U64(function.sourceSpan.column) + ")")
+    llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
+        sourceName, function.sourceSpan, false)
+    const location = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, location +
+        " = getelementptr inbounds %fdn.frame, ptr " + frame + ", i32 0, i32 4")
+    state.frameLocation = location
+    state.storedLine = function.sourceSpan.line
+    state.storedColumn = function.sourceSpan.column
+    llvmSetLocation(&state, function.sourceSpan)
 }
 
 fn llvmEmitFrameLeave(
@@ -45,18 +107,16 @@ fn llvmEmitFrameLeave(
     &state llvmFunctionEmission
 ) void {
     if state.frame == "" return
-    llvmRequireExternal(
-        &module, "fdn_frame_leave", "void @fdn_frame_leave(ptr)")
     const frame = "" + state.frame
-    llvmInstruction(&builder, &state,
-        "call void @fdn_frame_leave(ptr " + frame + ")")
+    llvmEmitFramePop(&builder, &module, &state, frame)
 }
 
 fn llvmEmitFunctionDefinitionSignature(
     &builder text.Builder,
     &program firProgram,
     &function firFunction,
-    id u64
+    id u64,
+    attachment String
 ) void {
     llvmWrite(&builder, "define " +
         if function.diverges { "void" } else {
@@ -82,7 +142,7 @@ fn llvmEmitFunctionDefinitionSignature(
         wrote = true
         parameter += 1
     }
-    llvmWrite(&builder, ") {\n")
+    llvmWrite(&builder, ")" + attachment + " {\n")
 }
 
 fn llvmPrepareLocals(
@@ -150,13 +210,15 @@ fn llvmEmitFunctionBody(
     if function.callback || !function.hasBody return
     if function.taskFunction && cTaskSuspensionCount(&function) != 0 return
     var builder = text.NewBuilder()
-    llvmEmitFunctionDefinitionSignature(
-        &builder, &program, &function, id)
     var state = newLlvmFunctionEmission(id, function.locals.len())
+    const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
+    llvmEmitFunctionDefinitionSignature(
+        &builder, &program, &function, id, attachment)
     llvmBlock(&builder, &state, "entry")
     llvmPrepareLocals(&builder, &program, &function, &state)
+    llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
     llvmEmitFrameEnter(
-        &builder, &module, &function, &state, sourcePath)
+        &builder, &module, &program, &function, &state, sourcePath)
     var synthetic = false
     match replace function.stateTransition with .None {
         None: {}
@@ -263,27 +325,22 @@ fn llvmEmitExportedWrapper(
         "" + function.sourcePath
     }
     const sourceName = llvmStringConstantName(&module, traceSource)
-    llvmRequireExternal(&module, "fdn_frame_enter_native",
-        "void @fdn_frame_enter_native(ptr, ptr, ptr, i32, i32)")
-    llvmInstruction(&builder, &state,
-        "call void @fdn_frame_enter_native(ptr " + frame + ", ptr " + symbolName +
-        ", ptr " + sourceName + ", i32 " + format.U64(function.sourceSpan.line) +
-        ", i32 " + format.U64(function.sourceSpan.column) + ")")
+    llvmEmitFramePush(&builder, &module, &state, frame, "null", symbolName, sourceName,
+        function.sourceSpan, true)
     const target = "@" + llvmFunctionName(&program, id) + "(" + arguments + ")"
     if function.diverges {
         llvmInstruction(&builder, &state, "call void " + target)
         llvmInstruction(&builder, &state, "unreachable")
     } else {
-        llvmRequireExternal(&module, "fdn_frame_leave", "void @fdn_frame_leave(ptr)")
         if function.returnType.kind.Matches("Void") {
             llvmInstruction(&builder, &state, "call void " + target)
-            llvmInstruction(&builder, &state, "call void @fdn_frame_leave(ptr " + frame + ")")
+            llvmEmitFramePop(&builder, &module, &state, frame)
             llvmInstruction(&builder, &state, "ret void")
         } else {
             const value = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state,
                 value + " = call " + text.Copy(internal) + " " + target)
-            llvmInstruction(&builder, &state, "call void @fdn_frame_leave(ptr " + frame + ")")
+            llvmEmitFramePop(&builder, &module, &state, frame)
             if structResult.indirect {
                 llvmInstruction(&builder, &state, "store " + text.Copy(internal) + " " + value +
                     ", ptr %fdn_result")

@@ -237,20 +237,20 @@ fn cEmitImportedFunction(
     } else {
         text.Copy(function.sourcePath)
     }
-    cWrite(&builder, "    fdn_frame_enter_native(&fdn_frame_current, " +
+    cWrite(&builder, "    fdn_frame_push_native(&fdn_frame_current, " +
         cStringLiteral(symbol) + ", " + cStringLiteral(traceSource) + ", " +
         format.U64(function.sourceSpan.line) + ", " +
         format.U64(function.sourceSpan.column) + ");\n")
     if function.returnType.kind.Matches("Void") {
         cWrite(&builder, "    " + symbol + "(")
         cEmitCallArguments(&builder, &function, false)
-        cWrite(&builder, ");\n    fdn_frame_leave(&fdn_frame_current);\n")
+        cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
         cWrite(&builder, "    return;\n}\n")
     } else {
         cWrite(&builder, "    " + cTypeName(&function.returnType) +
             " fdn_result = " + symbol + "(")
         cEmitCallArguments(&builder, &function, false)
-        cWrite(&builder, ");\n    fdn_frame_leave(&fdn_frame_current);\n")
+        cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
         cWrite(&builder, "    return fdn_result;\n}\n")
     }
 }
@@ -276,7 +276,7 @@ fn cEmitExportedWrapper(
     } else {
         text.Copy(function.sourcePath)
     }
-    cWrite(&builder, "    fdn_frame_enter_native(&fdn_frame_current, " +
+    cWrite(&builder, "    fdn_frame_push_native(&fdn_frame_current, " +
         cStringLiteral(symbol) + ", " + cStringLiteral(traceSource) + ", " +
         format.U64(function.sourceSpan.line) + ", " +
         format.U64(function.sourceSpan.column) + ");\n")
@@ -286,13 +286,13 @@ fn cEmitExportedWrapper(
         cEmitCallArguments(&builder, &function, true)
         cWrite(&builder, ");\n")
         if !function.diverges {
-            cWrite(&builder, "    fdn_frame_leave(&fdn_frame_current);\n    return;\n")
+            cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n    return;\n")
         }
     } else {
         cWrite(&builder, "    " + cTypeName(&function.returnType) + " fdn_result = " +
             target + "(")
         cEmitCallArguments(&builder, &function, true)
-        cWrite(&builder, ");\n    fdn_frame_leave(&fdn_frame_current);\n")
+        cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
         cWrite(&builder, "    return fdn_result;\n")
     }
     cWrite(&builder, "}\n")
@@ -312,22 +312,26 @@ fn cEmitFunctionBody(
         return
     }
     cEmitFunctionSignature(&builder, &program, id)
-    cWrite(&builder, " {\n    fdn_frame fdn_frame_current;\n")
-    const framePackage = if function.packageName == "" {
-        "main"
-    } else {
-        text.Copy(function.packageName)
+    cWrite(&builder, " {\n")
+    const frameless = firFunctionOmitsFrame(&program, id)
+    if !frameless {
+        const framePackage = if function.packageName == "" {
+            "main"
+        } else {
+            text.Copy(function.packageName)
+        }
+        const traceSource = if function.sourcePath == "" {
+            text.Copy(sourcePath)
+        } else {
+            text.Copy(function.sourcePath)
+        }
+        cWrite(&builder, "    fdn_frame fdn_frame_current;\n")
+        cWrite(&builder, "    fdn_frame_push(&fdn_frame_current, " +
+            cStringLiteral(framePackage) + ", " + cStringLiteral(function.name) +
+            ", " + cStringLiteral(traceSource) + ", " +
+            format.U64(function.sourceSpan.line) + ", " +
+            format.U64(function.sourceSpan.column) + ");\n")
     }
-    const traceSource = if function.sourcePath == "" {
-        text.Copy(sourcePath)
-    } else {
-        text.Copy(function.sourcePath)
-    }
-    cWrite(&builder, "    fdn_frame_enter(&fdn_frame_current, " +
-        cStringLiteral(framePackage) + ", " + cStringLiteral(function.name) +
-        ", " + cStringLiteral(traceSource) + ", " +
-        format.U64(function.sourceSpan.line) + ", " +
-        format.U64(function.sourceSpan.column) + ");\n")
     if function.closure {
         if cFunctionHasCaptures(&function) {
             const environment = cClosureEnvironmentName(&program, id)
@@ -371,6 +375,7 @@ fn cEmitFunctionBody(
         }
     }
     var state = newCFunctionEmissionState(id, false)
+    state.frameless = frameless
     const body = function.body
     var exits = false
     if id == program.main && function.diverges {
@@ -382,8 +387,8 @@ fn cEmitFunctionBody(
         exits = cEmitBlock(
             &builder, &program, &function, &state, body, 1)
     }
-    if function.returnType.kind.Matches("Void") && !exits {
-        cWrite(&builder, "    fdn_frame_leave(&fdn_frame_current);\n")
+    if function.returnType.kind.Matches("Void") && !exits && !frameless {
+        cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
     }
     cWrite(&builder, "}\n")
 }

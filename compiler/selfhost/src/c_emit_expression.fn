@@ -19,6 +19,7 @@ struct cFunctionEmissionState {
     temporary u64
     taskState u64
     taskPoll bool
+    frameless bool = false
 }
 
 fn cCaptureModeView(value firCaptureMode) bool {
@@ -167,6 +168,17 @@ fn cEmitLocation(
     cWrite(&builder, cIndent(depth) +
         "fdn_frame_location(&fdn_frame_current, " + format.U64(span.line) +
         ", " + format.U64(span.column) + ");\n")
+}
+
+fn cLocationArguments(span sourceSpan) String {
+    ", &fdn_frame_current, " + format.U64(span.line) + ", " + format.U64(span.column)
+}
+
+fn cArithmeticCalls(operation firBinaryOperator, &valueType semanticType) bool {
+    match operation {
+        Add: valueType.kind.Matches("StringValue")
+        _: false
+    }
 }
 
 fn cIntegerMacro(&value semanticType) String {
@@ -363,12 +375,11 @@ fn cEmitUnaryExpression(
     const temporary = cNextTemporary(&state)
     var result = ""
     if cUnaryNegate(unary.operation) {
-        cEmitLocation(&builder, span, depth)
         if isSemanticFloating(&valueType) {
             result = "-" + operand.value
         } else {
-            result = "fdn_" + cTypeTag(&valueType) + "_negate(" +
-                operand.value + ")"
+            result = "fdn_" + cTypeTag(&valueType) + "_negate_at(" +
+                operand.value + cLocationArguments(span) + ")"
         }
     } else {
         if cUnaryNot(unary.operation) {
@@ -621,10 +632,10 @@ fn cEmitIndexExpression(
     } else {
         base.value + ".fdn_length"
     }
-    cEmitLocation(&builder, span, depth)
     const checked = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "size_t " + checked +
-        " = fdn_bounds_check(" + index.value + ", " + length + ");\n")
+        " = fdn_bounds_check_at(" + index.value + ", " + length +
+        cLocationArguments(span) + ");\n")
     cEmitted(access + "[" + checked + "]", false)
 }
 

@@ -1030,4 +1030,140 @@ FirProgram lower(const Program &program, const SemanticModel &model) {
     return lowerer.run();
 }
 
+namespace {
+
+bool frameFreeType(const Type &type) {
+    switch (type.kind) {
+    case TypeKind::Void:
+    case TypeKind::I8:
+    case TypeKind::I16:
+    case TypeKind::I32:
+    case TypeKind::I64:
+    case TypeKind::U8:
+    case TypeKind::U16:
+    case TypeKind::U32:
+    case TypeKind::U64:
+    case TypeKind::Isize:
+    case TypeKind::Usize:
+    case TypeKind::F32:
+    case TypeKind::F64:
+    case TypeKind::Bool:
+    case TypeKind::Raw:
+    case TypeKind::RawConst:
+    case TypeKind::View:
+    case TypeKind::Edit:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool frameFreeExpression(const FirFunction &function, const FirExpression &expression) {
+    if (!frameFreeType(expression.type)) {
+        return false;
+    }
+    if (std::holds_alternative<FirIntegerExpression>(expression.value) ||
+        std::holds_alternative<FirFloatingExpression>(expression.value) ||
+        std::holds_alternative<FirBooleanExpression>(expression.value) ||
+        std::holds_alternative<FirLocalExpression>(expression.value) ||
+        std::holds_alternative<FirReadExpression>(expression.value) ||
+        std::holds_alternative<FirFieldExpression>(expression.value) ||
+        std::holds_alternative<FirConditionalExpression>(expression.value)) {
+        return true;
+    }
+    if (const auto *unary = std::get_if<FirUnaryExpression>(&expression.value)) {
+        switch (unary->operation) {
+        case FirUnaryOperator::Not:
+        case FirUnaryOperator::BitwiseNot:
+            return true;
+        case FirUnaryOperator::Negate:
+            return expression.type.kind == TypeKind::F32 || expression.type.kind == TypeKind::F64;
+        default:
+            return false;
+        }
+    }
+    if (const auto *binary = std::get_if<FirBinaryExpression>(&expression.value)) {
+        const auto &operand = function.expressions[binary->left].type;
+        switch (binary->operation) {
+        case FirBinaryOperator::Add:
+        case FirBinaryOperator::Subtract:
+        case FirBinaryOperator::Multiply:
+        case FirBinaryOperator::Divide:
+            return operand.kind == TypeKind::F32 || operand.kind == TypeKind::F64;
+        case FirBinaryOperator::Remainder:
+        case FirBinaryOperator::ShiftLeft:
+        case FirBinaryOperator::ShiftRight:
+            return false;
+        default:
+            return frameFreeType(operand) && operand.kind != TypeKind::View &&
+                   operand.kind != TypeKind::Edit;
+        }
+    }
+    if (const auto *call = std::get_if<FirCallExpression>(&expression.value)) {
+        return call->kind == FirCallKind::SizeOf || call->kind == FirCallKind::AlignOf ||
+               call->kind == FirCallKind::OffsetOf;
+    }
+    return false;
+}
+
+bool frameFreeStatement(const FirFunction &function, const FirStatement &statement) {
+    if (std::holds_alternative<FirVariableStatement>(statement.value) ||
+        std::holds_alternative<FirExpressionStatement>(statement.value) ||
+        std::holds_alternative<FirIfStatement>(statement.value) ||
+        std::holds_alternative<FirWhileStatement>(statement.value)) {
+        return true;
+    }
+    if (const auto *assignment = std::get_if<FirAssignmentStatement>(&statement.value)) {
+        return assignment->operation == FirAssignmentOperator::Assign &&
+               frameFreeType(function.expressions[assignment->target].type);
+    }
+    if (const auto *returned = std::get_if<FirReturnStatement>(&statement.value)) {
+        return returned->drops.empty();
+    }
+    if (const auto *jump = std::get_if<FirBreakStatement>(&statement.value)) {
+        return jump->drops.empty();
+    }
+    if (const auto *jump = std::get_if<FirContinueStatement>(&statement.value)) {
+        return jump->drops.empty();
+    }
+    return false;
+}
+
+} // namespace
+
+bool firFunctionOmitsFrame(const FirProgram &program, FirFunctionId id) {
+    if (id >= program.functions.size() || id == program.main) {
+        return false;
+    }
+    const auto &function = program.functions[id];
+    if (!function.hasBody || function.generic || function.task || function.blocking ||
+        function.callback || function.closure || function.diverges || function.variadic ||
+        function.testName.has_value() || function.cSymbol.has_value() ||
+        function.stateTransition.has_value() || function.stateTimeout.has_value() ||
+        function.workflow.has_value() || !frameFreeType(function.returnType)) {
+        return false;
+    }
+    for (const auto &local : function.locals) {
+        if (local.capture || !frameFreeType(local.type)) {
+            return false;
+        }
+    }
+    for (const auto &block : function.blocks) {
+        if (!block.drops.empty()) {
+            return false;
+        }
+    }
+    for (const auto &statement : function.statements) {
+        if (!frameFreeStatement(function, statement)) {
+            return false;
+        }
+    }
+    for (const auto &expression : function.expressions) {
+        if (!frameFreeExpression(function, expression)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace foundation

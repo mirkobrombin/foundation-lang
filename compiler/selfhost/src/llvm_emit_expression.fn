@@ -449,7 +449,26 @@ fn llvmEmitReplaceExpression(
     llvmEmitted(previous, copySemanticType(&valueType), false, false)
 }
 
+// Emits an expression with its source location current, then restores the location of the
+// enclosing expression, so each call and failure path reports the operation that performs it.
 fn llvmEmitExpression(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64
+) llvmEmittedValue {
+    const outerLine = state.locationLine
+    const outerColumn = state.locationColumn
+    const result = llvmEmitExpressionValue(
+        &builder, &module, &program, &function, &state, id)
+    state.locationLine = outerLine
+    state.locationColumn = outerColumn
+    result
+}
+
+fn llvmEmitExpressionValue(
     &builder text.Builder,
     &module llvmModuleEmission,
     &program firProgram,
@@ -459,7 +478,7 @@ fn llvmEmitExpression(
 ) llvmEmittedValue {
     const expression = llvmExpressionAt(&function, id)
     const firExpression { value type span } = expression
-    discard span
+    llvmSetLocation(&state, span)
     var valueType = type
     match value {
         Integer(integer): llvmEmitted(

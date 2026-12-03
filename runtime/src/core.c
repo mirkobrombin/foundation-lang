@@ -31,13 +31,7 @@
    first word of the context returned by fdn_hook_context, because bare-metal targets have no TLS
    runtime. */
 #if !defined(FOUNDATION_FREESTANDING)
-#if defined(_MSC_VER)
-#define FDN_THREAD_LOCAL __declspec(thread)
-#else
-#define FDN_THREAD_LOCAL _Thread_local
-#endif
-
-static FDN_THREAD_LOCAL fdn_frame *fdn_current_frame;
+FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE fdn_frame *fdn_frame_current_slot;
 #endif
 
 /* The counters are global rather than per context: an owned value may be released on another
@@ -165,7 +159,7 @@ void fdn_frame_enter(fdn_frame *frame, const char *package_name, const char *fun
     fdn_context *context = fdn_hook_context();
     frame->previous = (fdn_frame *)context->fdn_reserved[0];
 #else
-    frame->previous = fdn_current_frame;
+    frame->previous = fdn_frame_current_slot;
 #endif
     frame->package_name = package_name;
     frame->function_name = function_name;
@@ -176,7 +170,15 @@ void fdn_frame_enter(fdn_frame *frame, const char *package_name, const char *fun
 #if defined(FOUNDATION_FREESTANDING)
     context->fdn_reserved[0] = frame;
 #else
-    fdn_current_frame = frame;
+    fdn_frame_current_slot = frame;
+#endif
+}
+
+fdn_frame *fdn_frame_current(void) {
+#if defined(FOUNDATION_FREESTANDING)
+    return (fdn_frame *)fdn_hook_context()->fdn_reserved[0];
+#else
+    return fdn_frame_current_slot;
 #endif
 }
 
@@ -204,10 +206,10 @@ void fdn_frame_leave(fdn_frame *frame) {
     }
     context->fdn_reserved[0] = frame->previous;
 #else
-    if (fdn_current_frame != frame) {
+    if (fdn_frame_current_slot != frame) {
         fdn_panic_cstr("invalid frame chain");
     }
-    fdn_current_frame = frame->previous;
+    fdn_frame_current_slot = frame->previous;
 #endif
 }
 
@@ -246,7 +248,7 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
         (void)fwrite(message.data, 1, message.length, stderr);
     }
     fputc('\n', stderr);
-    for (frame = fdn_current_frame; frame != NULL; frame = frame->previous) {
+    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
         if (frame->native_boundary != 0) {
             fprintf(stderr, "  at [native] %s (%s:%u:%u)\n",
                     fdn_trace_value(frame->function_name), fdn_trace_value(frame->source_file),

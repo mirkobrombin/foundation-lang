@@ -96,6 +96,42 @@ foreach(symbol IN LISTS arithmetic_symbols)
     endif()
 endforeach()
 
+# Generated code links frames through the thread-local slot instead of calling
+# the runtime, with either backend.
+build_library(static-llvm static llvm)
+set(llvm_archive_work "${WORK}/static-llvm-members")
+file(MAKE_DIRECTORY "${llvm_archive_work}")
+execute_process(
+    COMMAND "${AR}" x "${WORK}/static-llvm/lib/libsample_native.a" foundation.o
+    WORKING_DIRECTORY "${llvm_archive_work}"
+    RESULT_VARIABLE llvm_extract_result
+    ERROR_VARIABLE llvm_extract_error
+)
+if(NOT llvm_extract_result EQUAL 0)
+    message(FATAL_ERROR "cannot extract the LLVM generated object:\n${llvm_extract_error}")
+endif()
+execute_process(
+    COMMAND "${NM}" --undefined-only "${llvm_archive_work}/foundation.o"
+    RESULT_VARIABLE llvm_symbols_result
+    OUTPUT_VARIABLE llvm_symbols
+    ERROR_VARIABLE llvm_symbols_error
+)
+if(NOT llvm_symbols_result EQUAL 0)
+    message(FATAL_ERROR "cannot list the LLVM generated object symbols:\n${llvm_symbols_error}")
+endif()
+foreach(symbol IN ITEMS fdn_frame_enter fdn_frame_enter_native fdn_frame_leave)
+    if(generated_symbols MATCHES " U _?${symbol}\n")
+        message(FATAL_ERROR "generated C still calls ${symbol}")
+    endif()
+    if(llvm_symbols MATCHES " U _?${symbol}\n")
+        message(FATAL_ERROR "generated LLVM still calls ${symbol}")
+    endif()
+endforeach()
+if(NOT generated_symbols MATCHES "fdn_frame_current_slot" OR
+   NOT llvm_symbols MATCHES "fdn_frame_current_slot")
+    message(FATAL_ERROR "generated code does not reach the thread-local frame slot")
+endif()
+
 # Position-independent x86-64 code reaches the frame chain through TLS
 # descriptors, so no shared library calls __tls_get_addr.
 if(SYSTEM_NAME STREQUAL "Linux" AND SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")

@@ -81,6 +81,20 @@ minor may give meaning to reserved context words only if zero stays their initia
 a hook only as an optional requirement. PII minor 4 records the freestanding triple, CPU,
 features, and required hooks. Hosted artifacts neither define nor reference the hooks.
 
+The runtime keeps the innermost source frame of each thread in `fdn_frame_current_slot`, a
+thread-local variable with hidden visibility declared in `foundation/runtime_core.h`. Each
+executable and shared library has its own slot and therefore its own chain; a library boundary is
+marked by a native frame as before. Code from a 1.2 or later toolchain links and unlinks frames
+through the slot without a call. `fdn_frame_enter`, `fdn_frame_enter_native`, and `fdn_frame_leave`
+stay in ABI 1 with their earlier behavior and update the same slot, so objects built by earlier
+toolchains form one chain with newer objects. Library ABI minor 2 adds the slot and
+`fdn_frame_current`, which returns the innermost frame of the calling thread in the calling
+executable or library, for native code that inspects the chain. The `fdn_frame` layout does not
+change. Generated code writes a frame's line and column only before calls and on the failure path of
+checked operations, so at every point where a trace or native code can read them they hold the same
+values as before. Freestanding code keeps the chain in the hook context and still calls the
+out-of-line functions.
+
 PII minor 5 records the targets that the package manifest declares as a sorted `targets` array after
 `target`. An interface for a package without `target` directives omits the field and keeps its
 minor level and bytes.

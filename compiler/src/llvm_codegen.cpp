@@ -1,6 +1,7 @@
 #include "foundation/llvm_codegen.hpp"
 
 #include "foundation/codegen.hpp"
+#include "foundation/lower.hpp"
 
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/StringRef.h>
@@ -9,6 +10,7 @@
 #include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/DataLayout.h>
@@ -43,6 +45,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -52,6 +55,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -227,6 +231,9 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(std::string triple,
     llvm::TargetOptions options;
     options.FunctionSections = sections;
     options.DataSections = sections;
+    const llvm::Triple parsed(triple);
+    options.EnableTLSDESC = positionIndependent && parsed.isOSBinFormatELF() &&
+                            (parsed.isX86() || parsed.isAArch64() || parsed.isRISCV());
     return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
         llvm::Triple(triple), cpu, features, options,
         positionIndependent ? llvm::Reloc::PIC_ : llvm::Reloc::Static, std::nullopt,
@@ -318,6 +325,13 @@ class LlvmEmitter {
         }
         if (!diagnostics_.hasErrors() && hasExplicitLayout_) {
             lowerUnderalignedAccesses();
+        }
+        if (!diagnostics_.hasErrors()) {
+            for (auto &function : module_) {
+                if (!function.isDeclaration()) {
+                    pruneLocationStores(function);
+                }
+            }
         }
         if (!diagnostics_.hasErrors() && debugBuilder_ != nullptr) {
             debugBuilder_->finalize();
@@ -447,6 +461,12 @@ class LlvmEmitter {
     }
 
     std::string debugTypeName(const Type &type) const {
+        const auto argument = [&](std::string_view prefix, std::string_view suffix) {
+            return std::string(prefix) +
+                   (type.arguments.size() == 1 ? debugTypeName(type.arguments.front())
+                                               : std::string("?")) +
+                   std::string(suffix);
+        };
         switch (type.kind) {
         case TypeKind::Struct:
             if (type.declaration < program_.structs.size()) {
@@ -463,16 +483,219 @@ class LlvmEmitter {
                 return program_.contracts[type.declaration].name;
             }
             break;
+        case TypeKind::Array:
+            return argument("[" + std::to_string(type.declaration) + "]", "");
+        case TypeKind::Slice:
+            return argument("[]", "");
+        case TypeKind::Raw:
+            return argument("*", "");
+        case TypeKind::RawConst:
+            return argument("*const ", "");
+        case TypeKind::Own:
+            return argument("own ", "");
+        case TypeKind::View:
+            return argument("view ", "");
+        case TypeKind::Edit:
+            return argument("edit ", "");
+        case TypeKind::Task:
+            return argument("Task<", ">");
+        case TypeKind::Channel:
+            return argument("Channel<", ">");
+        case TypeKind::Sender:
+            return argument("Sender<", ">");
+        case TypeKind::Receiver:
+            return argument("Receiver<", ">");
         default:
             break;
         }
         return typeName(type);
     }
 
+    static std::string debugTypeKey(const Type &type) {
+        auto key = std::to_string(static_cast<int>(type.kind)) + ":" +
+                   std::to_string(type.declaration) + "(";
+        for (const auto &argument : type.arguments) {
+            key += debugTypeKey(argument) + ",";
+        }
+        return key + ")";
+    }
+
+    llvm::DIDerivedType *debugMember(llvm::DIScope *scope, std::string_view name,
+                                     llvm::DIType *type, llvm::Type *layout,
+                                     std::uint64_t offset) {
+        const auto &dataLayout = module_.getDataLayout();
+        const auto bits =
+            layout == nullptr ? 0 : dataLayout.getTypeSizeInBits(layout).getFixedValue();
+        const auto alignment =
+            layout == nullptr ? 0 : dataLayout.getABITypeAlign(layout).value() * 8;
+        return debugBuilder_->createMemberType(scope, llvm::StringRef(name.data(), name.size()),
+                                               primaryDebugFile_, 0, bits,
+                                               static_cast<std::uint32_t>(alignment),
+                                               offset * 8, llvm::DINode::FlagZero, type);
+    }
+
+    struct DebugField {
+        std::string name;
+        Type type;
+        llvm::DIType *debugType{};
+        llvm::Type *layout{};
+        std::uint64_t offset{};
+    };
+
+    // Describes a Foundation aggregate as a structure with its Foundation name and members. The
+    // forward declaration stays in the cache while members are described, so a type that refers
+    // to itself through a pointer resolves to the same node.
+    llvm::DIType *debugStructure(const std::string &key, const std::string &name,
+                                 llvm::Type *layout, unsigned line,
+                                 const std::function<std::vector<DebugField>()> &fields) {
+        const auto &dataLayout = module_.getDataLayout();
+        const auto bits = dataLayout.getTypeSizeInBits(layout).getFixedValue();
+        const auto alignment =
+            static_cast<std::uint32_t>(dataLayout.getABITypeAlign(layout).value() * 8);
+        auto *forward = debugBuilder_->createReplaceableCompositeType(
+            llvm::dwarf::DW_TAG_structure_type, name, primaryDebugFile_, primaryDebugFile_, line,
+            0, bits, alignment);
+        debugTypes_[key] = forward;
+        std::vector<llvm::Metadata *> members;
+        for (auto &field : fields()) {
+            auto *memberType = field.debugType != nullptr ? field.debugType : debugType(field.type);
+            members.push_back(
+                debugMember(forward, field.name, memberType, field.layout, field.offset));
+        }
+        auto *complete = debugBuilder_->createStructType(
+            primaryDebugFile_, name, primaryDebugFile_, line, bits, alignment,
+            llvm::DINode::FlagZero, nullptr, debugBuilder_->getOrCreateArray(members));
+        complete = debugBuilder_->replaceTemporary(llvm::TempDIType(forward), complete);
+        debugTypes_[key] = complete;
+        return complete;
+    }
+
+    llvm::DIType *debugByteType() {
+        return debugBuilder_->createBasicType("u8", 8, llvm::dwarf::DW_ATE_unsigned_char);
+    }
+
+    llvm::DIType *debugAggregateType(const Type &type, const std::string &key) {
+        auto *layout = typeOf(type);
+        if (layout == nullptr || !layout->isSized()) {
+            return nullptr;
+        }
+        const auto &dataLayout = module_.getDataLayout();
+        const auto elementOffset = [&](unsigned index) {
+            return dataLayout.getStructLayout(llvm::cast<llvm::StructType>(layout))
+                ->getElementOffset(index);
+        };
+        switch (type.kind) {
+        case TypeKind::String:
+            return debugStructure(key, "String", layout, 0, [&] {
+                return std::vector<DebugField>{
+                    {"data", invalidType,
+                     debugBuilder_->createPointerType(debugByteType(),
+                                                      dataLayout.getPointerSizeInBits()),
+                     pointerType(), elementOffset(0)},
+                    {"length", Type{TypeKind::Usize}, nullptr, sizeType(), elementOffset(1)},
+                    {"owned", Type{TypeKind::U8}, nullptr, llvm::Type::getInt8Ty(context_),
+                     elementOffset(2)}};
+            });
+        case TypeKind::Slice:
+            if (type.arguments.size() != 1) {
+                return nullptr;
+            }
+            return debugStructure(key, debugTypeName(type), layout, 0, [&] {
+                return std::vector<DebugField>{
+                    {"data", invalidType,
+                     debugBuilder_->createPointerType(debugType(type.arguments.front()),
+                                                      dataLayout.getPointerSizeInBits()),
+                     pointerType(), elementOffset(0)},
+                    {"length", Type{TypeKind::Usize}, nullptr, sizeType(), elementOffset(1)}};
+            });
+        case TypeKind::Array: {
+            if (type.arguments.size() != 1) {
+                return nullptr;
+            }
+            auto *element = debugType(type.arguments.front());
+            if (element == nullptr) {
+                return nullptr;
+            }
+            auto *result = debugBuilder_->createArrayType(
+                dataLayout.getTypeSizeInBits(layout).getFixedValue(),
+                static_cast<std::uint32_t>(dataLayout.getABITypeAlign(layout).value() * 8),
+                element,
+                debugBuilder_->getOrCreateArray(
+                    {debugBuilder_->getOrCreateSubrange(
+                        0, static_cast<std::int64_t>(type.declaration))}));
+            debugTypes_[key] = result;
+            return result;
+        }
+        case TypeKind::Struct: {
+            if (type.declaration >= program_.structs.size()) {
+                return nullptr;
+            }
+            const auto &declaration = program_.structs[type.declaration];
+            return debugStructure(
+                key, debugTypeName(type), layout,
+                static_cast<unsigned>(declaration.sourceSpan.line), [&] {
+                    std::vector<DebugField> fields;
+                    for (FirFieldId field = 0; field < declaration.fields.size(); ++field) {
+                        const auto &source = declaration.fields[field];
+                        fields.push_back({source.name, source.type, nullptr,
+                                          typeOf(source.type),
+                                          structFieldOffset(type.declaration, field)});
+                    }
+                    return fields;
+                });
+        }
+        case TypeKind::Enum: {
+            if (type.declaration >= program_.enums.size()) {
+                return nullptr;
+            }
+            const auto &declaration = program_.enums[type.declaration];
+            return debugStructure(key, debugTypeName(type), layout, 0, [&] {
+                std::vector<DebugField> fields{{"tag", Type{TypeKind::U32}, nullptr,
+                                                llvm::Type::getInt32Ty(context_),
+                                                elementOffset(0)}};
+                for (FirVariantId variant = 0; variant < declaration.variants.size();
+                     ++variant) {
+                    const auto &source = declaration.variants[variant];
+                    if (!source.payload.has_value()) {
+                        continue;
+                    }
+                    fields.push_back({source.name, *source.payload, nullptr,
+                                      typeOf(*source.payload),
+                                      elementOffset(llvmIndex(variant + 1))});
+                }
+                return fields;
+            });
+        }
+        case TypeKind::Contract:
+            return debugStructure(key, debugTypeName(type), layout, 0, [&] {
+                auto *opaque = debugBuilder_->createPointerType(
+                    nullptr, dataLayout.getPointerSizeInBits());
+                return std::vector<DebugField>{
+                    {"data", invalidType, opaque, pointerType(), elementOffset(0)},
+                    {"methods", invalidType, opaque, pointerType(), elementOffset(1)}};
+            });
+        default:
+            return nullptr;
+        }
+    }
+
     llvm::DIType *debugType(const Type &type) {
         if (debugBuilder_ == nullptr || type.kind == TypeKind::Void ||
             type.kind == TypeKind::Never) {
             return nullptr;
+        }
+        const auto key = debugTypeKey(type);
+        if (const auto found = debugTypes_.find(key); found != debugTypes_.end()) {
+            return found->second;
+        }
+        if ((type.kind == TypeKind::View || type.kind == TypeKind::Edit) &&
+            type.arguments.size() == 1 &&
+            (type.arguments.front().kind == TypeKind::Slice ||
+             type.arguments.front().kind == TypeKind::Contract)) {
+            return debugType(type.arguments.front());
+        }
+        if (auto *aggregate = debugAggregateType(type, key); aggregate != nullptr) {
+            return aggregate;
         }
         auto *llvmType = typeOf(type);
         const auto bits = llvmType == nullptr
@@ -520,13 +743,19 @@ class LlvmEmitter {
         return debugBuilder_->createSubroutineType(debugBuilder_->getOrCreateTypeArray(types));
     }
 
+    static std::string debugFunctionName(const FirFunction &function) {
+        return (function.packageName.empty() ? std::string("main") : function.packageName) + "." +
+               traceFunctionName(function);
+    }
+
     void attachFunctionDebugInfo(const FirFunction &function) {
         if (debugBuilder_ == nullptr || llvmFunction_ == nullptr) {
             return;
         }
         auto *file = debugFile(function);
+        localDeclarations_.clear();
         currentSubprogram_ = debugBuilder_->createFunction(
-            file, traceFunctionName(function), llvmFunction_->getName(), file,
+            file, debugFunctionName(function), "", file,
             static_cast<unsigned>(function.sourceSpan.line), debugFunctionType(function),
             static_cast<unsigned>(function.sourceSpan.line), llvm::DINode::FlagPrototyped,
             llvm::DISubprogram::SPFlagDefinition |
@@ -552,24 +781,37 @@ class LlvmEmitter {
             std::find(function_->parameters.begin(), function_->parameters.end(), local);
         llvm::DILocalVariable *variable{};
         auto *file = debugFile(*function_);
+        const auto declaration = localDeclarationSpan(local);
+        const auto line = static_cast<unsigned>(declaration.line);
         if (parameter != function_->parameters.end()) {
             variable = debugBuilder_->createParameterVariable(
                 currentSubprogram_, source.name,
                 static_cast<unsigned>(std::distance(function_->parameters.begin(), parameter) +
                                       1),
-                file, static_cast<unsigned>(function_->sourceSpan.line), debugType(source.type),
-                true);
+                file, line, debugType(source.type), true);
         } else {
-            variable = debugBuilder_->createAutoVariable(
-                currentSubprogram_, source.name, file,
-                static_cast<unsigned>(function_->sourceSpan.line), debugType(source.type), true);
+            variable = debugBuilder_->createAutoVariable(currentSubprogram_, source.name, file,
+                                                         line, debugType(source.type), true);
         }
         debugBuilder_->insertDeclare(
             locals_[local], variable, debugBuilder_->createExpression(),
-            llvm::DILocation::get(context_, static_cast<unsigned>(function_->sourceSpan.line),
-                                  static_cast<unsigned>(function_->sourceSpan.column),
+            llvm::DILocation::get(context_, line, static_cast<unsigned>(declaration.column),
                                   currentSubprogram_),
             builder_.GetInsertBlock());
+    }
+
+    SourceSpan localDeclarationSpan(FirLocalId local) {
+        if (localDeclarations_.empty()) {
+            localDeclarations_.assign(function_->locals.size(), function_->sourceSpan);
+            for (const auto &statement : function_->statements) {
+                if (const auto *variable = std::get_if<FirVariableStatement>(&statement.value);
+                    variable != nullptr && variable->local < localDeclarations_.size() &&
+                    statement.span.line != 0) {
+                    localDeclarations_[variable->local] = statement.span;
+                }
+            }
+        }
+        return localDeclarations_[local];
     }
 
     void clearDebugLocation() {
@@ -3221,7 +3463,8 @@ class LlvmEmitter {
             builder_.CreateStore(&*argument, locals_[local]);
         }
         frame_ = nullptr;
-        if (!options_.optimize || !options_.libraryPackage.has_value()) {
+        if ((!options_.optimize || !options_.libraryPackage.has_value()) &&
+            !firFunctionOmitsFrame(program_, functionId_)) {
             frame_ = builder_.CreateAlloca(frameType_, nullptr, "frame");
             enterFrame();
         }
@@ -6816,14 +7059,8 @@ class LlvmEmitter {
         auto *functionNameValue =
             builder_.CreateGlobalString(traceFunctionName(*function_), "frame.function");
         auto *sourceName = builder_.CreateGlobalString(source, "frame.source");
-        builder_.CreateCall(
-            runtimeFunction("fdn_frame_enter", llvm::Type::getVoidTy(context_),
-                            {pointerType(), pointerType(), pointerType(), pointerType(),
-                             llvm::Type::getInt32Ty(context_), llvm::Type::getInt32Ty(context_)}),
-            {frame_, packageName, functionNameValue, sourceName,
-             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), function_->sourceSpan.line),
-             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_),
-                                    function_->sourceSpan.column)});
+        pushFrame(builder_, frame_, packageName, functionNameValue, sourceName,
+                  function_->sourceSpan, false);
     }
 
     void enterNativeFrame(std::string_view symbol, SourceSpan span) {
@@ -6831,22 +7068,99 @@ class LlvmEmitter {
             function_->sourcePath.empty() ? sourcePath_ : std::string_view(function_->sourcePath);
         auto *functionNameValue = builder_.CreateGlobalString(symbol, "frame.native.function");
         auto *sourceName = builder_.CreateGlobalString(source, "frame.native.source");
-        builder_.CreateCall(
-            runtimeFunction("fdn_frame_enter_native", llvm::Type::getVoidTy(context_),
-                            {pointerType(), pointerType(), pointerType(),
-                             llvm::Type::getInt32Ty(context_), llvm::Type::getInt32Ty(context_)}),
-            {frame_, functionNameValue, sourceName,
-             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), span.line),
-             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), span.column)});
+        pushFrame(builder_, frame_, llvm::ConstantPointerNull::get(pointerType()),
+                  functionNameValue, sourceName, span, true);
     }
 
     void leaveFrame() {
         if (frame_ == nullptr) {
             return;
         }
-        builder_.CreateCall(
-            runtimeFunction("fdn_frame_leave", llvm::Type::getVoidTy(context_), {pointerType()}),
-            {frame_});
+        popFrame(builder_, frame_);
+    }
+
+    llvm::GlobalVariable *frameSlot() {
+        if (frameSlot_ != nullptr) {
+            return frameSlot_;
+        }
+        frameSlot_ = new llvm::GlobalVariable(
+            module_, pointerType(), false, llvm::GlobalValue::ExternalLinkage, nullptr,
+            "fdn_frame_current_slot", nullptr,
+            options_.libraryPackage.has_value() ? llvm::GlobalValue::GeneralDynamicTLSModel
+                                                : llvm::GlobalValue::LocalExecTLSModel);
+        if (!llvm::Triple(module_.getTargetTriple()).isOSBinFormatCOFF()) {
+            frameSlot_->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        }
+        return frameSlot_;
+    }
+
+    llvm::FunctionCallee coldPanic() {
+        auto callee = runtimeFunction("fdn_panic_cstr", llvm::Type::getVoidTy(context_),
+                                      {pointerType()});
+        if (auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+            function->addFnAttr(llvm::Attribute::NoReturn);
+            function->addFnAttr(llvm::Attribute::Cold);
+        }
+        return callee;
+    }
+
+    void pushFrame(llvm::IRBuilder<> &builder, llvm::Value *frame, llvm::Constant *packageName,
+                   llvm::Constant *functionName, llvm::Constant *sourceName, SourceSpan span,
+                   bool native) {
+        auto *line = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), span.line);
+        auto *column = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), span.column);
+        if (options_.freestanding) {
+            if (native) {
+                frameCalls_.insert(builder.CreateCall(
+                    runtimeFunction("fdn_frame_enter_native", llvm::Type::getVoidTy(context_),
+                                    {pointerType(), pointerType(), pointerType(),
+                                     llvm::Type::getInt32Ty(context_),
+                                     llvm::Type::getInt32Ty(context_)}),
+                    {frame, functionName, sourceName, line, column}));
+                return;
+            }
+            frameCalls_.insert(builder.CreateCall(
+                runtimeFunction("fdn_frame_enter", llvm::Type::getVoidTy(context_),
+                                {pointerType(), pointerType(), pointerType(), pointerType(),
+                                 llvm::Type::getInt32Ty(context_),
+                                 llvm::Type::getInt32Ty(context_)}),
+                {frame, packageName, functionName, sourceName, line, column}));
+            return;
+        }
+        auto *slot = frameSlot();
+        auto *previous = builder.CreateLoad(pointerType(), slot, "frame.previous");
+        auto *fields = llvm::ConstantStruct::get(
+            frameType_, {llvm::ConstantPointerNull::get(pointerType()), packageName, functionName,
+                         sourceName, line, column,
+                         llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), native ? 1 : 0)});
+        builder.CreateStore(builder.CreateInsertValue(fields, previous, 0), frame);
+        builder.CreateStore(frame, slot);
+    }
+
+    void popFrame(llvm::IRBuilder<> &builder, llvm::Value *frame) {
+        if (options_.freestanding) {
+            frameCalls_.insert(builder.CreateCall(
+                runtimeFunction("fdn_frame_leave", llvm::Type::getVoidTy(context_),
+                                {pointerType()}),
+                {frame}));
+            return;
+        }
+        auto *slot = frameSlot();
+        auto *current = builder.CreateLoad(pointerType(), slot, "frame.current");
+        auto *owner = builder.GetInsertBlock()->getParent();
+        auto *invalid = llvm::BasicBlock::Create(context_, "frame.invalid", owner);
+        auto *valid = llvm::BasicBlock::Create(context_, "frame.valid", owner);
+        builder.CreateCondBr(builder.CreateICmpNE(current, frame), invalid, valid,
+                             llvm::MDBuilder(context_).createUnlikelyBranchWeights());
+        builder.SetInsertPoint(invalid);
+        auto *message = builder.CreateGlobalString("invalid frame chain", "frame.invalid.message");
+        auto *panic = builder.CreateCall(coldPanic(), {message});
+        panic->setDoesNotReturn();
+        frameCalls_.insert(panic);
+        builder.CreateUnreachable();
+        builder.SetInsertPoint(valid);
+        auto *previous = builder.CreateLoad(pointerType(), frame, "frame.previous");
+        builder.CreateStore(previous, slot);
     }
 
     void setLocation(SourceSpan span) {
@@ -6859,12 +7173,169 @@ class LlvmEmitter {
             builder_.GetInsertBlock()->getTerminator() != nullptr) {
             return;
         }
-        auto *line = builder_.CreateStructGEP(frameType_, frame_, 4);
-        auto *column = builder_.CreateStructGEP(frameType_, frame_, 5);
-        builder_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), span.line),
-                             line);
-        builder_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), span.column),
-                             column);
+        const auto line = static_cast<std::uint64_t>(static_cast<std::uint32_t>(span.line));
+        const auto column = static_cast<std::uint64_t>(static_cast<std::uint32_t>(span.column));
+        const auto combined = module_.getDataLayout().isLittleEndian() ? line | (column << 32)
+                                                                       : (line << 32) | column;
+        auto *store = builder_.CreateAlignedStore(
+            llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), combined),
+            builder_.CreateStructGEP(frameType_, frame_, 4, "frame.location"), llvm::Align(4));
+        locationStores_.insert(store);
+    }
+
+    bool observesFrameLocation(const llvm::Instruction &instruction) const {
+        const auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        if (call == nullptr || frameCalls_.contains(call)) {
+            return false;
+        }
+        const auto *callee = call->getCalledFunction();
+        return callee == nullptr || !callee->isIntrinsic();
+    }
+
+    // Removes frame location stores that no call can observe, then stores of the value the frame
+    // already holds on every path. A location is observable only by a call: the callee may panic,
+    // capture a trace, or read the chain from native code.
+    void pruneLocationStores(llvm::Function &function) {
+        enum class Event { None, Observe, Store };
+        const auto firstEvent = [&](llvm::BasicBlock::iterator begin,
+                                    llvm::BasicBlock::iterator end) {
+            for (auto instruction = begin; instruction != end; ++instruction) {
+                if (locationStores_.contains(&*instruction)) {
+                    return Event::Store;
+                }
+                if (observesFrameLocation(*instruction)) {
+                    return Event::Observe;
+                }
+            }
+            return Event::None;
+        };
+        std::unordered_map<const llvm::BasicBlock *, bool> liveIn;
+        for (auto &block : function) {
+            liveIn[&block] = false;
+        }
+        for (auto changed = true; changed;) {
+            changed = false;
+            for (auto &block : function) {
+                auto live = false;
+                switch (firstEvent(block.begin(), block.end())) {
+                case Event::Observe:
+                    live = true;
+                    break;
+                case Event::Store:
+                    break;
+                case Event::None:
+                    for (const auto *successor : llvm::successors(&block)) {
+                        live = live || liveIn[successor];
+                    }
+                    break;
+                }
+                if (live && !liveIn[&block]) {
+                    liveIn[&block] = true;
+                    changed = true;
+                }
+            }
+        }
+        std::vector<llvm::Instruction *> erased;
+        for (auto &block : function) {
+            for (auto &instruction : block) {
+                if (!locationStores_.contains(&instruction)) {
+                    continue;
+                }
+                auto live = false;
+                switch (firstEvent(std::next(instruction.getIterator()), block.end())) {
+                case Event::Observe:
+                    live = true;
+                    break;
+                case Event::Store:
+                    break;
+                case Event::None:
+                    for (const auto *successor : llvm::successors(&block)) {
+                        live = live || liveIn[successor];
+                    }
+                    break;
+                }
+                if (!live) {
+                    erased.push_back(&instruction);
+                }
+            }
+        }
+        for (auto *instruction : erased) {
+            eraseLocationStore(instruction);
+        }
+
+        constexpr std::uint64_t unknown = ~std::uint64_t{0};
+        const auto storedValue = [](const llvm::Instruction &instruction) {
+            return llvm::cast<llvm::ConstantInt>(
+                       llvm::cast<llvm::StoreInst>(instruction).getValueOperand())
+                ->getZExtValue();
+        };
+        std::unordered_map<const llvm::BasicBlock *, std::optional<std::uint64_t>> held;
+        std::unordered_map<const llvm::BasicBlock *, std::optional<std::uint64_t>> heldOut;
+        const auto transfer = [&](const llvm::BasicBlock &block, std::optional<std::uint64_t> value) {
+            for (const auto &instruction : block) {
+                if (locationStores_.contains(&instruction)) {
+                    value = storedValue(instruction);
+                }
+            }
+            return value;
+        };
+        const auto meet = [&](const llvm::BasicBlock &block) -> std::optional<std::uint64_t> {
+            if (&block == &function.getEntryBlock()) {
+                return unknown;
+            }
+            std::optional<std::uint64_t> result;
+            for (const auto *predecessor : llvm::predecessors(&block)) {
+                const auto incoming = heldOut[predecessor];
+                if (!incoming.has_value()) {
+                    continue;
+                }
+                if (!result.has_value()) {
+                    result = incoming;
+                } else if (*result != *incoming) {
+                    result = unknown;
+                }
+            }
+            return result;
+        };
+        for (auto changed = true; changed;) {
+            changed = false;
+            for (auto &block : function) {
+                const auto in = meet(block);
+                const auto out = transfer(block, in);
+                if (held[&block] != in || heldOut[&block] != out) {
+                    held[&block] = in;
+                    heldOut[&block] = out;
+                    changed = true;
+                }
+            }
+        }
+        erased.clear();
+        for (auto &block : function) {
+            auto value = held[&block];
+            for (auto &instruction : block) {
+                if (!locationStores_.contains(&instruction)) {
+                    continue;
+                }
+                const auto stored = storedValue(instruction);
+                if (value.has_value() && *value == stored) {
+                    erased.push_back(&instruction);
+                }
+                value = stored;
+            }
+        }
+        for (auto *instruction : erased) {
+            eraseLocationStore(instruction);
+        }
+    }
+
+    void eraseLocationStore(llvm::Instruction *instruction) {
+        auto *address = llvm::dyn_cast<llvm::Instruction>(
+            llvm::cast<llvm::StoreInst>(instruction)->getPointerOperand());
+        locationStores_.erase(instruction);
+        instruction->eraseFromParent();
+        if (address != nullptr && address->use_empty()) {
+            address->eraseFromParent();
+        }
     }
 
     void dropOwned(llvm::Value *value, const Type &type) {
@@ -7103,17 +7574,8 @@ class LlvmEmitter {
             function.sourcePath.empty() ? sourcePath_ : std::string_view(function.sourcePath);
         auto *symbol = builder.CreateGlobalString(*function.cSymbol, "native.symbol");
         auto *sourceName = builder.CreateGlobalString(source, "native.source");
-        builder.CreateCall(
-            module_.getOrInsertFunction(
-                "fdn_frame_enter_native",
-                llvm::FunctionType::get(llvm::Type::getVoidTy(context_),
-                                        {pointerType(), pointerType(), pointerType(),
-                                         llvm::Type::getInt32Ty(context_),
-                                         llvm::Type::getInt32Ty(context_)},
-                                        false)),
-            {frame, symbol, sourceName,
-             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), function.sourceSpan.line),
-             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), function.sourceSpan.column)});
+        pushFrame(builder, frame, llvm::ConstantPointerNull::get(pointerType()), symbol,
+                  sourceName, function.sourceSpan, true);
     }
 
     void emitNativeWrappers() {
@@ -7227,11 +7689,7 @@ class LlvmEmitter {
                 builder.CreateUnreachable();
                 return;
             }
-            builder.CreateCall(
-                module_.getOrInsertFunction("fdn_frame_leave",
-                                            llvm::FunctionType::get(llvm::Type::getVoidTy(context_),
-                                                                    {pointerType()}, false)),
-                {frame});
+            popFrame(builder, frame);
             if (function.returnType == voidType) {
                 builder.CreateRetVoid();
             } else if (indirectResult) {
@@ -7457,6 +7915,8 @@ class LlvmEmitter {
     llvm::DIFile *primaryDebugFile_{};
     llvm::DISubprogram *currentSubprogram_{};
     std::unordered_map<std::string, llvm::DIFile *> debugFiles_;
+    std::unordered_map<std::string, llvm::DIType *> debugTypes_;
+    std::vector<SourceSpan> localDeclarations_;
     std::vector<llvm::StructType *> structTypes_;
     enum class LayoutState { Pending, Active, Done };
     struct ExplicitLayout {
@@ -7490,6 +7950,9 @@ class LlvmEmitter {
     FirFunctionId functionId_{};
     llvm::Function *llvmFunction_{};
     llvm::AllocaInst *frame_{};
+    llvm::GlobalVariable *frameSlot_{};
+    std::unordered_set<const llvm::Instruction *> locationStores_;
+    std::unordered_set<const llvm::Instruction *> frameCalls_;
     std::vector<llvm::Value *> locals_;
     std::vector<llvm::Value *> captureAddresses_;
     std::vector<llvm::Value *> localActive_;

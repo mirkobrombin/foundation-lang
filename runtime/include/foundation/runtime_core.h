@@ -125,6 +125,7 @@ static inline void fdn_frame_location(fdn_frame *frame, uint32_t line, uint32_t 
     frame->line = line;
     frame->column = column;
 }
+fdn_frame *fdn_frame_current(void);
 
 fdn_string fdn_string_move(fdn_string *value);
 void fdn_string_drop(fdn_string *value);
@@ -152,6 +153,87 @@ _Noreturn void fdn_panic(fdn_string message);
 _Noreturn void fdn_panic_cstr(const char *message);
 _Noreturn void fdn_invalid_enum_tag(void);
 #endif
+
+/* Hosted code keeps the innermost frame of each executable or shared library in this hidden
+   thread-local slot. Generated code links and unlinks frames through it directly; native code
+   reads the chain through fdn_frame_current. Freestanding code keeps the chain in the hook
+   context, so the inline sequences call the out-of-line functions there. */
+#if defined(__GNUC__) || defined(__clang__)
+#define FDN_FRAME_UNLIKELY(condition) __builtin_expect(!!(condition), 0)
+#else
+#define FDN_FRAME_UNLIKELY(condition) (condition)
+#endif
+
+#if !defined(FOUNDATION_FREESTANDING)
+#if defined(_MSC_VER)
+#define FDN_FRAME_SLOT_STORAGE __declspec(thread)
+#elif defined(__cplusplus)
+#define FDN_FRAME_SLOT_STORAGE thread_local
+#else
+#define FDN_FRAME_SLOT_STORAGE _Thread_local
+#endif
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+#define FDN_FRAME_SLOT_VISIBILITY __attribute__((visibility("hidden")))
+#else
+#define FDN_FRAME_SLOT_VISIBILITY
+#endif
+extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE fdn_frame *fdn_frame_current_slot;
+#endif
+
+static inline void fdn_frame_push(fdn_frame *frame, const char *package_name,
+                                  const char *function_name, const char *source_file,
+                                  uint32_t line, uint32_t column) {
+#if defined(FOUNDATION_FREESTANDING)
+    fdn_frame_enter(frame, package_name, function_name, source_file, line, column);
+#else
+    frame->previous = fdn_frame_current_slot;
+    frame->package_name = package_name;
+    frame->function_name = function_name;
+    frame->source_file = source_file;
+    frame->line = line;
+    frame->column = column;
+    frame->native_boundary = 0;
+    fdn_frame_current_slot = frame;
+#endif
+}
+
+static inline void fdn_frame_push_native(fdn_frame *frame, const char *function_name,
+                                         const char *source_file, uint32_t line,
+                                         uint32_t column) {
+#if defined(FOUNDATION_FREESTANDING)
+    fdn_frame_enter_native(frame, function_name, source_file, line, column);
+#else
+    frame->previous = fdn_frame_current_slot;
+    frame->package_name = NULL;
+    frame->function_name = function_name;
+    frame->source_file = source_file;
+    frame->line = line;
+    frame->column = column;
+    frame->native_boundary = 1;
+    fdn_frame_current_slot = frame;
+#endif
+}
+
+static inline void fdn_frame_pop(fdn_frame *frame) {
+#if defined(FOUNDATION_FREESTANDING)
+    fdn_frame_leave(frame);
+#else
+    if (FDN_FRAME_UNLIKELY(fdn_frame_current_slot != frame)) {
+        fdn_panic_cstr("invalid frame chain");
+    }
+    fdn_frame_current_slot = frame->previous;
+#endif
+}
+
+static inline size_t fdn_bounds_check_at(size_t index, size_t length, fdn_frame *frame,
+                                         uint32_t line, uint32_t column) {
+    if (FDN_FRAME_UNLIKELY(index >= length)) {
+        fdn_frame_location(frame, line, column);
+        return fdn_bounds_check(index, length);
+    }
+    return index;
+}
+
 #include "foundation/runtime_arithmetic.h"
 fdn_string foundation_runtime_string_copy(const fdn_string *value);
 uint64_t foundation_runtime_string_byte_length(const fdn_string *value);
