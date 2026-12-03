@@ -637,6 +637,10 @@ add_custom_command(
     DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} ${FOUNDATION_SELFHOST_INPUTS}
     VERBATIM
 )
+add_library(foundation_selfhost_llvm_target OBJECT compiler/src/llvm_target.cpp)
+target_include_directories(foundation_selfhost_llvm_target SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_options(foundation_selfhost_llvm_target PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
+
 add_executable(foundationc_selfhost_stage1 EXCLUDE_FROM_ALL "${FOUNDATION_SELFHOST_STAGE1}")
 set_target_properties(foundationc_selfhost_stage1 PROPERTIES
     OUTPUT_NAME foundationc-selfhost-stage1
@@ -644,7 +648,7 @@ set_target_properties(foundationc_selfhost_stage1 PROPERTIES
 )
 target_include_directories(foundationc_selfhost_stage1 PRIVATE runtime/include)
 target_link_libraries(foundationc_selfhost_stage1 PRIVATE foundation_runtime
-    ${FOUNDATION_LLVM_LIBRARIES})
+    foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE2}"
     COMMAND ${CMAKE_COMMAND} -E env
@@ -661,7 +665,8 @@ set_target_properties(foundationc_selfhost PROPERTIES
     LINKER_LANGUAGE CXX
 )
 target_include_directories(foundationc_selfhost PRIVATE runtime/include)
-target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime ${FOUNDATION_LLVM_LIBRARIES})
+target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime
+    foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAMP}"
     BYPRODUCTS "${FOUNDATION_SELFHOST_STAGE3}"
@@ -763,7 +768,8 @@ add_custom_command(
 add_executable(foundation-ls "${FOUNDATION_LS_SOURCE}")
 target_include_directories(foundation-ls PRIVATE runtime/include)
 set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(foundation-ls PRIVATE foundation_runtime ${FOUNDATION_LLVM_LIBRARIES})
+target_link_libraries(foundation-ls PRIVATE foundation_runtime
+    foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
 if(MSVC)
     target_link_options(foundationc PRIVATE /STACK:16777216)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)

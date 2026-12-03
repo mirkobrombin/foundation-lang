@@ -3,36 +3,7 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-extern c fn llvmInitializeAArch64Info() void as LLVMInitializeAArch64TargetInfo
-extern c fn llvmInitializeAArch64Target() void as LLVMInitializeAArch64Target
-extern c fn llvmInitializeAArch64Machine() void as LLVMInitializeAArch64TargetMC
-extern c fn llvmInitializeAArch64Printer() void as LLVMInitializeAArch64AsmPrinter
-extern c fn llvmInitializeAArch64Parser() void as LLVMInitializeAArch64AsmParser
-extern c fn llvmInitializeArmInfo() void as LLVMInitializeARMTargetInfo
-extern c fn llvmInitializeArmTarget() void as LLVMInitializeARMTarget
-extern c fn llvmInitializeArmMachine() void as LLVMInitializeARMTargetMC
-extern c fn llvmInitializeArmPrinter() void as LLVMInitializeARMAsmPrinter
-extern c fn llvmInitializeArmParser() void as LLVMInitializeARMAsmParser
-extern c fn llvmInitializeAvrInfo() void as LLVMInitializeAVRTargetInfo
-extern c fn llvmInitializeAvrTarget() void as LLVMInitializeAVRTarget
-extern c fn llvmInitializeAvrMachine() void as LLVMInitializeAVRTargetMC
-extern c fn llvmInitializeAvrPrinter() void as LLVMInitializeAVRAsmPrinter
-extern c fn llvmInitializeAvrParser() void as LLVMInitializeAVRAsmParser
-extern c fn llvmInitializeRiscvInfo() void as LLVMInitializeRISCVTargetInfo
-extern c fn llvmInitializeRiscvTarget() void as LLVMInitializeRISCVTarget
-extern c fn llvmInitializeRiscvMachine() void as LLVMInitializeRISCVTargetMC
-extern c fn llvmInitializeRiscvPrinter() void as LLVMInitializeRISCVAsmPrinter
-extern c fn llvmInitializeRiscvParser() void as LLVMInitializeRISCVAsmParser
-extern c fn llvmInitializeWasmInfo() void as LLVMInitializeWebAssemblyTargetInfo
-extern c fn llvmInitializeWasmTarget() void as LLVMInitializeWebAssemblyTarget
-extern c fn llvmInitializeWasmMachine() void as LLVMInitializeWebAssemblyTargetMC
-extern c fn llvmInitializeWasmPrinter() void as LLVMInitializeWebAssemblyAsmPrinter
-extern c fn llvmInitializeWasmParser() void as LLVMInitializeWebAssemblyAsmParser
-extern c fn llvmInitializeX86Info() void as LLVMInitializeX86TargetInfo
-extern c fn llvmInitializeX86Target() void as LLVMInitializeX86Target
-extern c fn llvmInitializeX86Machine() void as LLVMInitializeX86TargetMC
-extern c fn llvmInitializeX86Printer() void as LLVMInitializeX86AsmPrinter
-extern c fn llvmInitializeX86Parser() void as LLVMInitializeX86AsmParser
+extern c fn llvmInitializeTargets() void as foundation_llvm_initialize_targets
 
 extern c fn llvmMemoryAllocate(size usize) *void as malloc
 extern c fn llvmMemoryRelease(pointer *void) void as free
@@ -49,10 +20,8 @@ extern c fn llvmCreateTargetMachine(
     triple *const u8,
     cpu *const u8,
     features *const u8,
-    level i32,
-    relocation i32,
-    model i32
-) *void as LLVMCreateTargetMachine
+    positionIndependent i32
+) *void as foundation_llvm_create_target_machine
 extern c fn llvmDisposeTargetMachine(machine *void) void as LLVMDisposeTargetMachine
 extern c fn llvmCreateDataLayout(machine *void) *void as LLVMCreateTargetDataLayout
 extern c fn llvmDisposeDataLayout(layout *void) void as LLVMDisposeTargetData
@@ -117,40 +86,6 @@ extern c fn llvmEmitToFile(
     kind i32,
     message **u8
 ) i32 as LLVMTargetMachineEmitToFile
-
-// Registers the code generators the SDK supports.
-fn llvmInitializeTargets() void {
-    llvmInitializeAArch64Info()
-    llvmInitializeAArch64Target()
-    llvmInitializeAArch64Machine()
-    llvmInitializeAArch64Printer()
-    llvmInitializeAArch64Parser()
-    llvmInitializeArmInfo()
-    llvmInitializeArmTarget()
-    llvmInitializeArmMachine()
-    llvmInitializeArmPrinter()
-    llvmInitializeArmParser()
-    llvmInitializeAvrInfo()
-    llvmInitializeAvrTarget()
-    llvmInitializeAvrMachine()
-    llvmInitializeAvrPrinter()
-    llvmInitializeAvrParser()
-    llvmInitializeRiscvInfo()
-    llvmInitializeRiscvTarget()
-    llvmInitializeRiscvMachine()
-    llvmInitializeRiscvPrinter()
-    llvmInitializeRiscvParser()
-    llvmInitializeWasmInfo()
-    llvmInitializeWasmTarget()
-    llvmInitializeWasmMachine()
-    llvmInitializeWasmPrinter()
-    llvmInitializeWasmParser()
-    llvmInitializeX86Info()
-    llvmInitializeX86Target()
-    llvmInitializeX86Machine()
-    llvmInitializeX86Printer()
-    llvmInitializeX86Parser()
-}
 
 // Copies text into a NUL-terminated buffer that the caller releases with llvmReleaseText.
 fn llvmCopyText(value String) *u8 {
@@ -303,8 +238,8 @@ fn llvmCreateMachine(request llvmMachineRequest) llvmMachine {
         llvmReleaseSlot(targetSlot)
         var handle = null<*void>()
         if !failed {
-            const relocation i32 = if request.positionIndependent { 2 } else { 1 }
-            handle = llvmCreateTargetMachine(target, triple, cpu, features, 2, relocation, 0)
+            const pic i32 = if request.positionIndependent { 1 } else { 0 }
+            handle = llvmCreateTargetMachine(target, triple, cpu, features, pic)
         }
         llvmReleaseText(triple)
         llvmReleaseText(cpu)
