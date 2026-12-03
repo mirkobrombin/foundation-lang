@@ -175,7 +175,8 @@ void linkJson(std::ostream& out, const PiiLinkLibrary& link) {
     out << '}';
 }
 void layoutJson(std::ostream& out, const PiiStructLayout& layout) {
-    out << "{\"kind\":\"struct\",\"foundation_name\":"
+    out << "{\"kind\":" << (layout.unionLayout ? "\"union\"" : "\"struct\"")
+        << ",\"foundation_name\":"
         << quote(layout.foundationName) << ",\"c_name\":" << quote(layout.cName)
         << ",\"fields\":[";
     for (std::size_t index{}; index < layout.fields.size(); ++index) {
@@ -183,7 +184,10 @@ void layoutJson(std::ostream& out, const PiiStructLayout& layout) {
             out << ',';
         const auto& field = layout.fields[index];
         out << "{\"foundation_name\":" << quote(field.foundationName)
-            << ",\"c_name\":" << quote(field.cName) << ",\"type\":";
+            << ",\"c_name\":" << quote(field.cName);
+        if (field.bits != 0)
+            out << ",\"bits\":" << static_cast<unsigned>(field.bits);
+        out << ",\"type\":";
         typeJson(out, field.type);
         out << '}';
     }
@@ -414,6 +418,7 @@ bool collectStructLayout(const FirProgram& program, const Type& type,
     PiiStructLayout layout;
     layout.foundationName = declaration.name;
     layout.cName = packageCTypeName(libraryName, declaration.name);
+    layout.unionLayout = declaration.cUnion;
     for (const auto& field : declaration.fields) {
         if (!field.exported) {
             diagnostics.error("FDN2120",
@@ -446,7 +451,8 @@ bool collectStructLayout(const FirProgram& program, const Type& type,
                                  diagnostics, declaration.sourceSpan)) {
             valid = false;
         }
-        layout.fields.push_back({field.name, field.name, piiType(program, field.type)});
+        layout.fields.push_back(
+            {field.name, field.name, piiType(program, field.type), field.bits});
     }
     states[type.declaration] = 2;
     if (valid)
@@ -789,6 +795,12 @@ std::optional<PackageInterface> buildPackageInterface(const FirProgram& source,
                                symbol.kind == FirDataSymbolKind::Constant, symbol.threadLocal,
                                symbol.section});
         result.abiMinor = std::max(result.abiMinor, 5U);
+    }
+    for (const auto& layout : result.layouts) {
+        if (layout.unionLayout ||
+            std::any_of(layout.fields.begin(), layout.fields.end(),
+                        [](const auto& field) { return field.bits != 0; }))
+            result.abiMinor = std::max(result.abiMinor, 6U);
     }
     for (const auto& foreign : lock.foreign) {
         result.foreign.push_back({ecosystem(foreign.ecosystem), foreign.identifier, foreign.version,

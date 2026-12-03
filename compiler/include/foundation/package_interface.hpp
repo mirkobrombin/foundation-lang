@@ -80,12 +80,14 @@ struct PiiLayoutField {
     std::string foundationName;
     std::string cName;
     PiiType type;
+    std::uint8_t bits{};
 };
 
 struct PiiStructLayout {
     std::string foundationName;
     std::string cName;
     std::vector<PiiLayoutField> fields;
+    bool unionLayout{};
 };
 
 struct PiiSourceSpan {

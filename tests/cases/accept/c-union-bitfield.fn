@@ -1,0 +1,141 @@
+import std.format
+
+@layout(c)
+struct Flags {
+    Kind u8
+    @bits(3) Mode u32
+    @bits(5) Level i32
+    @bits(20) Count u32
+    Tail u16
+    @bits(12) Wide u64
+    @bits(60) Huge u64
+}
+
+@layout(c)
+struct Point {
+    X i32
+    Y i32
+}
+
+@layout(c)
+union Value {
+    Integer i64
+    Real f64
+    Bytes [12]u8
+    Pair Point
+}
+
+@layout(c)
+struct Tagged {
+    Tag u32
+    Payload Value
+}
+
+@layout(c)
+@packed
+struct Packed {
+    Head u8
+    @bits(4) Low u16
+    @bits(9) High u16
+    Next u32
+}
+
+export c const defaults Flags as sample_flags_defaults = Flags {
+    Kind = 1
+    Mode = 7
+    Level = -16
+    Count = 1048575
+    Tail = 2
+    Wide = 1
+    Huge = 5
+}
+
+export c const valueDefault Value as sample_value_default = Value {
+    Pair = Point { X = 3 Y = 4 }
+}
+
+extern c fn referenceSize(which i32) usize as reference_size
+extern c fn referenceFill(flags *Flags) void as reference_fill
+extern c fn referenceRead(flags *const Flags, field i32) i64 as reference_read
+extern c fn referenceDefault(field i32) i64 as reference_default
+extern c fn referenceValueDefault() i64 as reference_value_default
+extern c fn referenceUnion(value *Value) void as reference_union
+extern c fn referencePacked(packed *const Packed) i64 as reference_packed
+
+fn n(value i64) String {
+    format.I64(value)
+}
+
+fn u(value u64) String {
+    format.U64(value)
+}
+
+fn describe(flags Flags) String {
+    u(u64.From(flags.Kind)) + " " + u(u64.From(flags.Mode)) + " " + n(i64.From(flags.Level)) +
+        " " + u(u64.From(flags.Count)) + " " + u(u64.From(flags.Tail)) + " " + u(flags.Wide) +
+        " " + u(flags.Huge)
+}
+
+fn sizes(label String, first usize, second usize, third usize) void {
+    print(label + " " + u(u64.From(first)) + " " + u(u64.From(second)) + " " +
+        u(u64.From(third)))
+}
+
+fn main() i32 {
+    sizes("flags", sizeOf<Flags>(), alignOf<Flags>(), offsetOf<Flags>("Tail"))
+    sizes("c flags", referenceSize(0), referenceSize(1), referenceSize(2))
+    sizes("value", sizeOf<Value>(), alignOf<Value>(), offsetOf<Tagged>("Payload"))
+    sizes("c value", referenceSize(3), referenceSize(4), referenceSize(5))
+    sizes("tagged", sizeOf<Tagged>(), referenceSize(6), offsetOf<Tagged>("Payload.Pair.Y"))
+    sizes("packed", sizeOf<Packed>(), offsetOf<Packed>("Next"), referenceSize(7))
+    var flags = Flags {
+        Kind = 9
+        Mode = 3
+        Level = 15
+        Count = 0
+        Tail = 7
+        Wide = 100
+        Huge = 1
+    }
+    flags.Count += 41
+    flags.Level -= 31
+    flags.Huge = 1152921504606846975
+    print(describe(flags))
+    var reads = ""
+    var field i32 = 0
+    // SAFETY: the pointer refers to the live local for each synchronous call.
+    unsafe {
+        while field < 7 {
+            if field != 0 { reads = reads + " " }
+            reads = reads + n(referenceRead(addressOf(flags), field))
+            field += 1
+        }
+        referenceFill(addressOf(flags))
+    }
+    print(reads)
+    print(describe(flags))
+    print(describe(defaults))
+    print("c defaults " + n(referenceDefault(1)) + " " + n(referenceDefault(2)) + " " +
+        n(referenceDefault(3)) + " " + n(referenceDefault(6)))
+    var value = Value { Integer = 0 }
+    value.Pair = Point { X = 5 Y = 6 }
+    var tagged = Tagged { Tag = 1 Payload = Value { Real = 0.0 } }
+    tagged.Payload.Bytes[0] = 255
+    // SAFETY: each union is read through bytes defined by its last write.
+    unsafe {
+        print("union " + n(value.Integer) + " " + n(i64.From(value.Pair.Y)) + " " +
+            u(u64.From(tagged.Payload.Bytes[0])) + " " + n(tagged.Payload.Integer))
+        referenceUnion(addressOf(value))
+        print("c union " + n(value.Integer) + " " + n(i64.From(valueDefault.Pair.X)) + " " +
+            n(referenceValueDefault()))
+    }
+    var packed = Packed { Head = 7 Low = 15 High = 511 Next = 3735928559 }
+    packed.Low -= 3
+    // SAFETY: the pointer refers to the live packed local for the call.
+    unsafe {
+        print("packed " + u(u64.From(packed.Head)) + " " + u(u64.From(packed.Low)) + " " +
+            u(u64.From(packed.High)) + " " + u(u64.From(packed.Next)) + " " +
+            n(referencePacked(addressOf(packed))))
+    }
+    0
+}

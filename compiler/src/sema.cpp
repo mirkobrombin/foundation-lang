@@ -668,6 +668,12 @@ class Analyzer {
             }
             const auto &declaration = program_.structs[type.declaration];
             const auto &semantic = model_.structs[type.declaration];
+            if (semantic.cUnion && literal->fields.size() != 1) {
+                diagnostics_.error("FDN2504",
+                                   "union literal " + declaration.name +
+                                       " must name exactly one field",
+                                   expression.span);
+            }
             result.kind = FirConstantKind::Struct;
             result.elements.resize(semantic.fieldTypes.size());
             for (std::size_t field = 0; field < semantic.fieldTypes.size(); ++field) {
@@ -688,11 +694,28 @@ class Analyzer {
                                        field.span);
                 }
                 result.elements[index] = constantValue(field.value, semantic.fieldTypes[index]);
+                if (index < semantic.fieldBits.size() && semantic.fieldBits[index] != 0 &&
+                    result.elements[index].kind == FirConstantKind::Integer &&
+                    !fitsBitfield(result.elements[index], semantic.fieldBits[index])) {
+                    diagnostics_.error("FDN2514",
+                                       "value does not fit in the " +
+                                           std::to_string(semantic.fieldBits[index]) +
+                                           " bits of field " + field.name,
+                                       field.span);
+                }
             }
             return result;
         }
         rejectConstant(id);
         return result;
+    }
+
+    static bool fitsBitfield(const FirConstant &constant, std::uint64_t width) {
+        if (isSignedInteger(constant.type)) {
+            const auto limit = std::uint64_t{1} << (width - 1);
+            return constant.negative ? constant.magnitude <= limit : constant.magnitude < limit;
+        }
+        return !constant.negative && (width >= 64 || constant.magnitude < (std::uint64_t{1} << width));
     }
 
     void declareStructs() {
@@ -868,15 +891,21 @@ class Analyzer {
                 }
             }
             if (!found) {
+                if (declaration.kind == StructKind::Union) {
+                    diagnostics_.error("FDN2500", "union " + declaration.name +
+                                                      " requires @layout(c)",
+                                       declaration.span);
+                }
                 continue;
             }
-            if (declaration.kind != StructKind::Struct || !declaration.typeParameters.empty()) {
+            if (declaration.kind == StructKind::Service || !declaration.typeParameters.empty()) {
                 diagnostics_.error("FDN2500",
                                    "@layout(c) requires a non-generic struct that is not a service",
                                    declaration.span);
                 continue;
             }
             model_.structs[index].cLayout = true;
+            model_.structs[index].cUnion = declaration.kind == StructKind::Union;
         }
         for (std::size_t index = 0; index < program_.structs.size(); ++index) {
             resolveLayoutAttributes(index);
@@ -898,12 +927,19 @@ class Analyzer {
                 }
                 const auto &type = semantic.fieldTypes[field];
                 std::unordered_set<std::string> active;
-                if (semantic.flexibleField == field) {
+                if (semantic.cUnion && requiresDrop(type)) {
+                    diagnostics_.error("FDN2504", "union field " + declaration.fields[field].name +
+                                                      " cannot hold a type that requires drop",
+                                       declaration.fields[field].span);
+                } else if (semantic.flexibleField == field) {
                     validateFlexibleMember(index, field);
                 } else if (!isCLayoutFieldType(type, active)) {
                     diagnostics_.error("FDN2500", "field " + declaration.fields[field].name +
                                                       " has no C representation",
                                        declaration.fields[field].span);
+                }
+                if (field < semantic.fieldBits.size() && semantic.fieldBits[field] != 0) {
+                    validateBitfield(index, field);
                 }
                 const auto nested = arrayElementType(type);
                 if (nested.kind == TypeKind::Struct && nested.declaration < model_.structs.size() &&
@@ -952,7 +988,53 @@ class Analyzer {
         return misalignedPackedField(*member->base);
     }
 
+    void markUnionWriteTargets(AstExpressionId id) {
+        while (true) {
+            unionWriteTargets_.insert(id);
+            const auto &expression = program_.expressions[id];
+            if (const auto *member = std::get_if<MemberExpression>(&expression.value);
+                member != nullptr && !member->invoked && member->base.has_value()) {
+                id = *member->base;
+                continue;
+            }
+            if (const auto *index = std::get_if<IndexExpression>(&expression.value)) {
+                id = index->base;
+                continue;
+            }
+            return;
+        }
+    }
+
+    std::optional<std::string> bitfieldPlace(AstExpressionId id) const {
+        const auto &expression = program_.expressions[id];
+        const auto *member = std::get_if<MemberExpression>(&expression.value);
+        if (member == nullptr || member->invoked || !member->base.has_value() ||
+            *member->base >= model_.expressionTypes.size() ||
+            id >= model_.expressionFields.size() || !model_.expressionFields[id].has_value()) {
+            return std::nullopt;
+        }
+        auto base = model_.expressionTypes[*member->base];
+        if ((base.kind == TypeKind::Own || base.kind == TypeKind::View ||
+             base.kind == TypeKind::Edit) &&
+            base.arguments.size() == 1) {
+            base = base.arguments.front();
+        }
+        const auto field = *model_.expressionFields[id];
+        if (base.kind == TypeKind::Struct && base.declaration < model_.structs.size() &&
+            field < model_.structs[base.declaration].fieldBits.size() &&
+            model_.structs[base.declaration].fieldBits[field] != 0) {
+            return member->member;
+        }
+        return std::nullopt;
+    }
+
     void rejectMisalignedBorrow(AstExpressionId place, SourceSpan span) {
+        if (const auto field = bitfieldPlace(place); field.has_value()) {
+            diagnostics_.error("FDN2506",
+                               "bitfield " + *field + " has no address and cannot be borrowed",
+                               span);
+            return;
+        }
         if (const auto field = misalignedPackedField(place); field.has_value()) {
             diagnostics_.error("FDN2508",
                                "field " + *field +
@@ -980,6 +1062,7 @@ class Analyzer {
         const auto &declaration = program_.structs[index];
         auto &semantic = model_.structs[index];
         semantic.fieldAlignments.assign(declaration.fields.size(), 0);
+        semantic.fieldBits.assign(declaration.fields.size(), 0);
         auto packedSeen = false;
         auto alignSeen = false;
         for (const auto &attribute : declaration.attributes) {
@@ -1009,7 +1092,20 @@ class Analyzer {
         for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
             auto fieldAlignSeen = false;
             auto flexibleSeen = false;
+            auto bitsSeen = false;
             for (const auto &attribute : declaration.fields[field].attributes) {
+                if (attribute.name == "bits") {
+                    if (bitsSeen) {
+                        diagnostics_.error("FDN2503", "field has more than one @bits",
+                                           attribute.span);
+                    }
+                    bitsSeen = true;
+                    const auto value = bitsArgument(attribute);
+                    if (requireCLayout(semantic, "@bits", attribute.span) && value != 0) {
+                        semantic.fieldBits[field] = static_cast<std::uint8_t>(value);
+                    }
+                    continue;
+                }
                 if (attribute.name == "align") {
                     if (fieldAlignSeen) {
                         diagnostics_.error("FDN2502", "field has more than one @align",
@@ -1030,7 +1126,10 @@ class Analyzer {
                                            attribute.span);
                     }
                     flexibleSeen = true;
-                    if (requireCLayout(semantic, "@flexible", attribute.span)) {
+                    if (semantic.cUnion) {
+                        diagnostics_.error("FDN2501", "a union cannot have a flexible member",
+                                           attribute.span);
+                    } else if (requireCLayout(semantic, "@flexible", attribute.span)) {
                         semantic.flexibleField = field;
                     }
                 }
@@ -1044,6 +1143,72 @@ class Analyzer {
             diagnostics_.error("FDN2500", std::string(attribute) + " requires @layout(c)", span);
         }
         return semantic.cLayout;
+    }
+
+    std::uint64_t bitsArgument(const AttributeApplication &attribute) {
+        const auto *integer =
+            attribute.arguments.size() == 1 && !attribute.arguments.front().name
+                ? std::get_if<IntegerExpression>(
+                      &program_.expressions[attribute.arguments.front().value].value)
+                : nullptr;
+        if (integer == nullptr || integer->negative) {
+            diagnostics_.error("FDN2503", "@bits expects one integer literal", attribute.span);
+            return 0;
+        }
+        if (integer->magnitude == 0 || integer->magnitude > 64) {
+            diagnostics_.error("FDN2503",
+                               "@bits width " + std::to_string(integer->magnitude) +
+                                   " must be between 1 and the field width",
+                               attribute.span);
+            return 0;
+        }
+        return integer->magnitude;
+    }
+
+    void validateBitfield(std::size_t index, std::size_t field) {
+        const auto &declaration = program_.structs[index];
+        const auto &semantic = model_.structs[index];
+        const auto &name = declaration.fields[field].name;
+        const auto &type = semantic.fieldTypes[field];
+        const auto width = semantic.fieldBits[field];
+        if (semantic.cUnion) {
+            diagnostics_.error("FDN2503", "union field " + name + " cannot be a bitfield",
+                               declaration.fields[field].span);
+            return;
+        }
+        if (!isInteger(type) || type.kind == TypeKind::Isize || type.kind == TypeKind::Usize) {
+            diagnostics_.error("FDN2503", "@bits requires a fixed-width integer field, but " + name +
+                                              " has type " + typeName(type),
+                               declaration.fields[field].span);
+            return;
+        }
+        if (width > integerBitWidth(type)) {
+            diagnostics_.error("FDN2503",
+                               "@bits width " + std::to_string(width) + " exceeds the " +
+                                   std::to_string(integerBitWidth(type)) + " bits of field " +
+                                   name,
+                               declaration.fields[field].span);
+        }
+        if (semantic.fieldAlignments[field] != 0) {
+            diagnostics_.error("FDN2503", "@align cannot target bitfield " + name,
+                               declaration.fields[field].span);
+        }
+    }
+
+    static std::uint64_t integerBitWidth(const Type &type) {
+        switch (type.kind) {
+        case TypeKind::I8:
+        case TypeKind::U8:
+            return 8;
+        case TypeKind::I16:
+        case TypeKind::U16:
+            return 16;
+        case TypeKind::I32:
+        case TypeKind::U32:
+            return 32;
+        default:
+            return 64;
+        }
     }
 
     std::uint64_t alignmentArgument(const AttributeApplication &attribute) {
@@ -1217,7 +1382,7 @@ class Analyzer {
         }
         const auto &declaration = program_.structs[type.declaration];
         const auto &semantic = model_.structs[type.declaration];
-        auto valid = declaration.exported && declaration.kind == StructKind::Struct &&
+        auto valid = declaration.exported && declaration.kind != StructKind::Service &&
                      declaration.typeParameters.empty() &&
                      declaration.fields.size() == semantic.fieldTypes.size();
         for (const auto &function : program_.functions) {
@@ -1248,7 +1413,7 @@ class Analyzer {
                                           const SourceSpan &span) {
         if (type.kind != TypeKind::Struct || type.declaration >= model_.structs.size() ||
             !model_.structs[type.declaration].cLayout) {
-            diagnostics_.error("FDN2505", "offsetOf requires a @layout(c) struct", span);
+            diagnostics_.error("FDN2505", "offsetOf requires a @layout(c) struct or union", span);
             return {};
         }
         std::vector<std::size_t> result;
@@ -1273,6 +1438,11 @@ class Analyzer {
                 return {};
             }
             const auto index = static_cast<std::size_t>(found - fields.begin());
+            if (index < model_.structs[current.declaration].fieldBits.size() &&
+                model_.structs[current.declaration].fieldBits[index] != 0) {
+                diagnostics_.error("FDN2505", "offsetOf cannot name bitfield " + name, span);
+                return {};
+            }
             result.push_back(index);
             current = model_.structs[current.declaration].fieldTypes[index];
             if (end == std::string::npos) {
@@ -2225,6 +2395,13 @@ class Analyzer {
             if (application.name == "align") {
                 if (target != FirAttributeTarget::Struct && target != FirAttributeTarget::Field) {
                     diagnostics_.error("FDN2502", "@align can only target a struct or a field",
+                                       application.span);
+                }
+                continue;
+            }
+            if (application.name == "bits") {
+                if (target != FirAttributeTarget::Field) {
+                    diagnostics_.error("FDN2503", "@bits can only target a field",
                                        application.span);
                 }
                 continue;
@@ -3419,6 +3596,8 @@ class Analyzer {
                 diagnostics_.error("FDN2139",
                                    "struct with custom drop cannot be destructured",
                                    statement.span);
+            } else if (model_.structs[source.declaration].cUnion) {
+                diagnostics_.error("FDN2504", "a union cannot be destructured", statement.span);
             }
 
             const auto type = source.kind == TypeKind::Struct ? source : invalidType;
@@ -3597,8 +3776,10 @@ class Analyzer {
                 return false;
             }
 
+            markUnionWriteTargets(assignment->target);
             const auto target = analyzeExpression(assignment->target, std::nullopt,
                                                   ExpressionUse::Inspect);
+            unionWriteTargets_.clear();
             const auto value = analyzeExpression(assignment->value, target);
             if (!editablePlace(assignment->target)) {
                 diagnostics_.error("FDN2077",
@@ -4726,6 +4907,9 @@ class Analyzer {
             diagnostics_.error("FDN2134", "replace requires a place", span);
         } else if (!editablePlace(replace.target)) {
             diagnostics_.error("FDN2135", "replace requires a mutable place", span);
+        } else if (const auto bitfield = bitfieldPlace(replace.target); bitfield.has_value()) {
+            diagnostics_.error("FDN2506", "bitfield " + *bitfield + " cannot be replaced; assign it",
+                               span);
         }
         if (containsBorrow(target)) {
             diagnostics_.error("FDN2136", "replace cannot target a borrow", span);
@@ -6340,7 +6524,12 @@ class Analyzer {
             inferType(semantic.fieldTypes[*field], value, inferred, initializer.span,
                       "field initializer");
         }
-        for (std::size_t field = 0; field < initialized.size(); ++field) {
+        if (semantic.cUnion && fields.size() != 1) {
+            diagnostics_.error("FDN2504",
+                               "union literal " + declaration.name + " must name exactly one field",
+                               span);
+        }
+        for (std::size_t field = 0; !semantic.cUnion && field < initialized.size(); ++field) {
             if (!initialized[field] && !declaration.fields[field].defaultFunction.has_value() &&
                 semantic.flexibleField != field) {
                 diagnostics_.error("FDN2027", "missing field " + declaration.fields[field].name,
@@ -6674,6 +6863,13 @@ class Analyzer {
         if (model_.structs[base.declaration].flexibleField == *resolved) {
             rejectFlexibleAccess(member.member, span);
             return invalidType;
+        }
+        if (model_.structs[base.declaration].cUnion && unsafeDepth_ == 0 &&
+            !unionWriteTargets_.contains(id)) {
+            diagnostics_.error("FDN2504",
+                               "reading union field " + member.member +
+                                   " requires an unsafe block",
+                               span);
         }
         model_.expressionFields[id] = *resolved;
         const auto result =
@@ -8936,6 +9132,7 @@ class Analyzer {
     std::vector<std::size_t> loopScopeBases_;
     std::size_t loopJumps_{};
     std::size_t unsafeDepth_{};
+    std::unordered_set<AstExpressionId> unionWriteTargets_;
     FirFunctionId currentFunction_{};
 };
 

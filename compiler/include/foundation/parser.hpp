@@ -57,6 +57,8 @@ class Parser {
                    std::vector<std::optional<TypeSyntax>>* constraints = nullptr);
     TypeSyntax typeSyntax(const char *code, const char *message);
     StructDeclaration structDeclaration(bool service = false);
+    StructDeclaration unionDeclaration();
+    [[nodiscard]] bool atUnionDeclaration() const;
     void methodsDeclaration();
     EnumDeclaration enumDeclaration();
     void stateMachineDeclaration();

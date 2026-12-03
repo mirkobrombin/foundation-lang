@@ -610,6 +610,7 @@ struct FirStructField {
     std::vector<FirAttributeUse> attributes;
     bool hasDefault{};
     std::uint64_t alignment{};
+    std::uint8_t bits{};
 };
 
 struct FirFlexibleMember {
@@ -633,6 +634,7 @@ struct FirStruct {
     bool packed{};
     std::uint64_t alignment{};
     std::optional<FirFlexibleMember> flexible{};
+    bool cUnion{};
 };
 
 struct FirEnumVariant {
