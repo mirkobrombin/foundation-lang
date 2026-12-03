@@ -399,6 +399,7 @@ elseif(APPLE)
 else()
     set(FOUNDATION_SELFHOST_TARGET linux)
 endif()
+find_program(FOUNDATION_GDB NAMES gdb)
 find_program(FOUNDATION_SELFHOST_CLANG
     NAMES clang-${LLVM_VERSION_MAJOR} clang
     HINTS "${LLVM_TOOLS_BINARY_DIR}"
@@ -510,6 +511,7 @@ add_custom_target(foundation_selfhost_verify
         -DNM=${CMAKE_NM}
         -DAR=${CMAKE_AR}
         -DREADELF=${CMAKE_READELF}
+        -DGDB=${FOUNDATION_GDB}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-selfhost.cmake
     VERBATIM
 )
@@ -7890,6 +7892,36 @@ if(BUILD_TESTING)
             -DSECOND=${CMAKE_CURRENT_BINARY_DIR}/closures-second.c
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deterministic.cmake
     )
+    if(FOUNDATION_GDB AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(
+            NAME compiler.debug.gdb
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/debug.fn
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-info-test
+                -DGDB=${FOUNDATION_GDB}
+                -DREADELF=${CMAKE_READELF}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-info.cmake
+        )
+    endif()
+    add_test(
+        NAME compiler.emit.frame-elision
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/elision.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/frame-elision-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-frame-elision.cmake
+    )
+    foreach(backend IN ITEMS c llvm)
+        add_test(
+            NAME compiler.run.panic-locations-${backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DDIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/locations
+                -DBACKEND=${backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-panic-locations.cmake
+        )
+    endforeach()
     add_test(
         NAME compiler.run.closure-panic-trace
         COMMAND ${CMAKE_COMMAND}

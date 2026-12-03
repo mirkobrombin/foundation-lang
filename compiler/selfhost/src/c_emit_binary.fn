@@ -30,7 +30,8 @@ fn cArithmeticValue(
     operation firBinaryOperator,
     &valueType semanticType,
     left String,
-    right String
+    right String,
+    location String
 ) String {
     match operation {
         Add: {
@@ -42,7 +43,7 @@ fn cArithmeticValue(
                 isSemanticFloating(&valueType) {
                 return left + " + " + right
             }
-            "fdn_" + cTypeTag(&valueType) + "_add(" + left + ", " + right + ")"
+            "fdn_" + cTypeTag(&valueType) + "_add_at(" + left + ", " + right + location + ")"
         }
         Subtract: {
             if valueType.kind.Matches("Raw") ||
@@ -50,27 +51,27 @@ fn cArithmeticValue(
                 isSemanticFloating(&valueType) {
                 return left + " - " + right
             }
-            "fdn_" + cTypeTag(&valueType) + "_subtract(" + left +
-                ", " + right + ")"
+            "fdn_" + cTypeTag(&valueType) + "_subtract_at(" + left +
+                ", " + right + location + ")"
         }
         Multiply: if isSemanticFloating(&valueType) {
             left + " * " + right
         } else {
-            "fdn_" + cTypeTag(&valueType) + "_multiply(" + left +
-                ", " + right + ")"
+            "fdn_" + cTypeTag(&valueType) + "_multiply_at(" + left +
+                ", " + right + location + ")"
         }
         Divide: if isSemanticFloating(&valueType) {
             left + " / " + right
         } else {
-            "fdn_" + cTypeTag(&valueType) + "_divide(" + left +
-                ", " + right + ")"
+            "fdn_" + cTypeTag(&valueType) + "_divide_at(" + left +
+                ", " + right + location + ")"
         }
-        Remainder: "fdn_" + cTypeTag(&valueType) + "_remainder(" +
-            left + ", " + right + ")"
-        ShiftLeft: "fdn_" + cTypeTag(&valueType) + "_shift_left(" +
-            left + ", " + right + ")"
-        ShiftRight: "fdn_" + cTypeTag(&valueType) + "_shift_right(" +
-            left + ", " + right + ")"
+        Remainder: "fdn_" + cTypeTag(&valueType) + "_remainder_at(" +
+            left + ", " + right + location + ")"
+        ShiftLeft: "fdn_" + cTypeTag(&valueType) + "_shift_left_at(" +
+            left + ", " + right + location + ")"
+        ShiftRight: "fdn_" + cTypeTag(&valueType) + "_shift_right_at(" +
+            left + ", " + right + location + ")"
         BitwiseAnd: left + " & " + right
         BitwiseXor: left + " ^ " + right
         BitwiseOr: left + " | " + right
@@ -147,9 +148,11 @@ fn cEmitBinaryExpression(
     if right.diverges return right
     const temporary = cNextTemporary(&state)
     if cBinaryArithmetic(binary.operation) {
-        cEmitLocation(&builder, span, depth)
+        if cArithmeticCalls(binary.operation, &valueType) {
+            cEmitLocation(&builder, span, depth)
+        }
         const arithmetic = cArithmeticValue(binary.operation, &valueType,
-            left.value, right.value)
+            left.value, right.value, cLocationArguments(span))
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = " + arithmetic + ";\n")
     } else {

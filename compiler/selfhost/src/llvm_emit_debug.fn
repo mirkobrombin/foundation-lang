@@ -1,0 +1,749 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+struct llvmDebugLayout {
+    size u64
+    alignment u64
+}
+
+struct llvmDebugRecord {
+    size u64
+    alignment u64
+    offsets own arena<u64>
+}
+
+struct llvmDebugFile {
+    path String
+    node String
+}
+
+fn llvmDebugString(value String) String {
+    const escaped = llvmEscapedBytes(value)
+    "\"" + llvmSlice(escaped, 0, text.ByteLen(escaped) - 3) + "\""
+}
+
+fn llvmDebugReserve(&module llvmModuleEmission) String {
+    const node = "!" + format.U64(module.debugNext)
+    module.debugNext += 1
+    node
+}
+
+fn llvmDebugNode(&module llvmModuleEmission, node String, value String) void {
+    llvmWrite(&module.debugNodes, node + " = " + value + "\n")
+}
+
+fn llvmDebugDirectory(path String) String {
+    var index = text.ByteLen(path)
+    while index > 0 {
+        const byte = text.ByteAt(path, index - 1) else error {
+            discard error
+            panic("invalid debug path byte offset")
+        }
+        if byte == 47 || byte == 92 {
+            if index == 1 return "/"
+            return llvmSlice(path, 0, index - 1)
+        }
+        index -= 1
+    }
+    "."
+}
+
+fn llvmDebugFilename(path String) String {
+    var index = text.ByteLen(path)
+    while index > 0 {
+        const byte = text.ByteAt(path, index - 1) else error {
+            discard error
+            panic("invalid debug path byte offset")
+        }
+        if byte == 47 || byte == 92 return llvmSlice(path, index, text.ByteLen(path))
+        index -= 1
+    }
+    if path == "" return "program.fn"
+    "" + path
+}
+
+fn llvmDebugFileText(path String) String {
+    "!DIFile(filename: " + llvmDebugString(llvmDebugFilename(path)) + ", directory: " +
+        llvmDebugString(llvmDebugDirectory(path)) + ")"
+}
+
+fn llvmDebugFileNode(&module llvmModuleEmission, path String) String {
+    var index u64 = 0
+    while index < module.debugFiles.len() {
+        const selected = match module.debugFiles.take(index) {
+            None: panic("LLVM debug file slot is empty")
+            Some(found): found
+        }
+        const same = selected.path == path
+        const node = "" + selected.node
+        module.debugFiles.restore(index, $selected)
+        if same return node
+        index += 1
+    }
+    const node = llvmDebugReserve(&module)
+    llvmDebugNode(&module, node, llvmDebugFileText(path))
+    discard module.debugFiles.add(llvmDebugFile {
+        path = "" + path
+        node = "" + node
+    })
+    node
+}
+
+fn llvmDebugScalar(size u64) llvmDebugLayout {
+    llvmDebugLayout {
+        size = size
+        alignment = size
+    }
+}
+
+fn llvmDebugAlign(value u64, alignment u64) u64 {
+    if alignment <= 1 return value
+    llvmAlignUp(value, alignment)
+}
+
+// Lays out members the way LLVM lays out a non-packed structure of the same element types.
+fn llvmDebugNatural(&members arena<llvmDebugLayout>) llvmDebugRecord {
+    var offsets = newArena<u64>()
+    var offset u64 = 0
+    var alignment u64 = 1
+    var index u64 = 0
+    while index < members.len() {
+        const member = match members.take(index) {
+            None: panic("LLVM debug member slot is empty")
+            Some(found): found
+        }
+        offset = llvmDebugAlign(offset, member.alignment)
+        discard offsets.add(offset)
+        offset += member.size
+        if member.alignment > alignment {
+            alignment = member.alignment
+        }
+        members.restore(index, $member)
+        index += 1
+    }
+    llvmDebugRecord {
+        size = llvmDebugAlign(offset, alignment)
+        alignment = alignment
+        offsets = offsets
+    }
+}
+
+fn llvmDebugStructRecord(&program firProgram, id u64) llvmDebugRecord {
+    var layout = llvmComputeStructLayout(&program, id)
+    if layout.explicit {
+        var offsets = newArena<u64>()
+        var index u64 = 0
+        while index < layout.fieldOffsets.len() {
+            discard offsets.add(cU64At(&layout.fieldOffsets, index))
+            index += 1
+        }
+        return llvmDebugRecord {
+            size = layout.size
+            alignment = layout.alignment
+            offsets = offsets
+        }
+    }
+    var declaration = cStructAt(&program, id)
+    var members = newArena<llvmDebugLayout>()
+    const dropFlag = monomorphU64Present(declaration.dropFunction)
+    if dropFlag {
+        discard members.add(llvmDebugScalar(1))
+    }
+    var field u64 = 0
+    while field < declaration.fields.len() {
+        var selected = match declaration.fields.take(field) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        discard members.add(llvmDebugLayoutOf(&program, &selected.type))
+        declaration.fields.restore(field, $selected)
+        field += 1
+    }
+    if members.len() == 0 {
+        discard members.add(llvmDebugScalar(1))
+    }
+    var natural = llvmDebugNatural(&members)
+    if !dropFlag return natural
+    var offsets = newArena<u64>()
+    var index u64 = 1
+    while index < natural.offsets.len() {
+        discard offsets.add(cU64At(&natural.offsets, index))
+        index += 1
+    }
+    llvmDebugRecord {
+        size = natural.size
+        alignment = natural.alignment
+        offsets = offsets
+    }
+}
+
+fn llvmDebugEnumRecord(&program firProgram, id u64) llvmDebugRecord {
+    var declaration = cEnumAt(&program, id)
+    var members = newArena<llvmDebugLayout>()
+    discard members.add(llvmDebugScalar(4))
+    var variant u64 = 0
+    while variant < declaration.variants.len() {
+        var selected = match declaration.variants.take(variant) {
+            None: panic("FIR enum variant slot is empty")
+            Some(found): found
+        }
+        match replace selected.payload with .None {
+            None: { discard members.add(llvmDebugScalar(1)) }
+            Some(payload): {
+                var value = payload
+                discard members.add(llvmDebugLayoutOf(&program, &value))
+                selected.payload = .Some(value)
+            }
+        }
+        declaration.variants.restore(variant, $selected)
+        variant += 1
+    }
+    llvmDebugNatural(&members)
+}
+
+fn llvmDebugBorrowsAggregate(&type semanticType) bool {
+    if type.arguments.len() != 1 return false
+    var target = semanticTypeArgument(&type, 0)
+    target.kind.Matches("Slice") || target.kind.Matches("ContractValue")
+}
+
+fn llvmDebugLayoutOf(&program firProgram, &type semanticType) llvmDebugLayout {
+    match type.kind {
+        Bool: llvmDebugScalar(1)
+        I8: llvmDebugScalar(1)
+        U8: llvmDebugScalar(1)
+        I16: llvmDebugScalar(2)
+        U16: llvmDebugScalar(2)
+        I32: llvmDebugScalar(4)
+        U32: llvmDebugScalar(4)
+        F32: llvmDebugScalar(4)
+        StringValue: llvmDebugLayout {
+            size = 24
+            alignment = 8
+        }
+        Slice: llvmDebugLayout {
+            size = 16
+            alignment = 8
+        }
+        ContractValue: llvmDebugLayout {
+            size = 16
+            alignment = 8
+        }
+        Channel: llvmDebugLayout {
+            size = 16
+            alignment = 8
+        }
+        Function: if isCSemanticFunction(&type) {
+            llvmDebugScalar(8)
+        } else {
+            llvmDebugLayout {
+                size = 24
+                alignment = 8
+            }
+        }
+        View: if llvmDebugBorrowsAggregate(&type) {
+            llvmDebugLayout {
+                size = 16
+                alignment = 8
+            }
+        } else {
+            llvmDebugScalar(8)
+        }
+        Edit: if llvmDebugBorrowsAggregate(&type) {
+            llvmDebugLayout {
+                size = 16
+                alignment = 8
+            }
+        } else {
+            llvmDebugScalar(8)
+        }
+        Array: {
+            if type.arguments.len() != 1 return llvmDebugScalar(1)
+            var element = semanticTypeArgument(&type, 0)
+            const layout = llvmDebugLayoutOf(&program, &element)
+            const length u64 = if type.declaration == 0 { 1 } else { type.declaration }
+            llvmDebugLayout {
+                size = layout.size * length
+                alignment = layout.alignment
+            }
+        }
+        StructValue: {
+            if type.declaration >= program.structs.len() return llvmDebugScalar(1)
+            const record = llvmDebugStructRecord(&program, type.declaration)
+            llvmDebugLayout {
+                size = record.size
+                alignment = record.alignment
+            }
+        }
+        EnumValue: {
+            if type.declaration >= program.enums.len() return llvmDebugScalar(1)
+            const record = llvmDebugEnumRecord(&program, type.declaration)
+            llvmDebugLayout {
+                size = record.size
+                alignment = record.alignment
+            }
+        }
+        Void: llvmDebugScalar(0)
+        Never: llvmDebugScalar(0)
+        Parameter: llvmDebugScalar(0)
+        Invalid: llvmDebugScalar(0)
+        _: llvmDebugScalar(8)
+    }
+}
+
+fn llvmDebugArgumentName(
+    &program firProgram,
+    &type semanticType,
+    prefix String,
+    suffix String
+) String {
+    if type.arguments.len() != 1 return prefix + "?" + suffix
+    var target = semanticTypeArgument(&type, 0)
+    prefix + llvmDebugTypeName(&program, &target) + suffix
+}
+
+// Spells a type the way Foundation source spells it.
+fn llvmDebugTypeName(&program firProgram, &type semanticType) String {
+    match type.kind {
+        StructValue: {
+            if type.declaration >= program.structs.len() return "struct"
+            const declaration = cStructAt(&program, type.declaration)
+            "" + declaration.name
+        }
+        EnumValue: {
+            if type.declaration >= program.enums.len() return "enum"
+            const declaration = cEnumAt(&program, type.declaration)
+            "" + declaration.name
+        }
+        ContractValue: {
+            if type.declaration >= program.contracts.len() return "contract"
+            const declaration = cContractAt(&program, type.declaration)
+            "" + declaration.name
+        }
+        Array: {
+            const length = format.U64(type.declaration)
+            llvmDebugArgumentName(&program, &type, "[" + length + "]", "")
+        }
+        Slice: llvmDebugArgumentName(&program, &type, "[]", "")
+        Raw: llvmDebugArgumentName(&program, &type, "*", "")
+        RawConst: llvmDebugArgumentName(&program, &type, "*const ", "")
+        Own: llvmDebugArgumentName(&program, &type, "own ", "")
+        View: llvmDebugArgumentName(&program, &type, "view ", "")
+        Edit: llvmDebugArgumentName(&program, &type, "edit ", "")
+        Task: llvmDebugArgumentName(&program, &type, "Task<", ">")
+        Channel: llvmDebugArgumentName(&program, &type, "Channel<", ">")
+        Sender: llvmDebugArgumentName(&program, &type, "Sender<", ">")
+        Receiver: llvmDebugArgumentName(&program, &type, "Receiver<", ">")
+        _: semanticTypeName(type.kind)
+    }
+}
+
+fn llvmDebugBasic(name String, bits u64, encoding String) String {
+    "!DIBasicType(name: " + llvmDebugString(name) + ", size: " + format.U64(bits) +
+        ", encoding: " + encoding + ")"
+}
+
+fn llvmDebugPointer(name String, target String) String {
+    "!DIDerivedType(tag: DW_TAG_pointer_type, name: " + llvmDebugString(name) +
+        ", baseType: " + target + ", size: 64)"
+}
+
+fn llvmDebugMember(name String, type String, layout llvmDebugLayout, offset u64) String {
+    "!DIDerivedType(tag: DW_TAG_member, name: " + llvmDebugString(name) + ", file: !1" +
+        ", baseType: " + type + ", size: " + format.U64(layout.size * 8) + ", align: " +
+        format.U64(layout.alignment * 8) + ", offset: " + format.U64(offset * 8) + ")"
+}
+
+fn llvmDebugStructure(name String, line u64, layout llvmDebugLayout, members String) String {
+    "!DICompositeType(tag: DW_TAG_structure_type, name: " + llvmDebugString(name) +
+        ", file: !1, line: " + format.U64(line) + ", size: " + format.U64(layout.size * 8) +
+        ", align: " + format.U64(layout.alignment * 8) + ", elements: !{" + members + "})"
+}
+
+fn llvmDebugTargetType(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &type semanticType
+) String {
+    if type.arguments.len() != 1 return "null"
+    var target = semanticTypeArgument(&type, 0)
+    llvmDebugType(&module, &program, &target)
+}
+
+fn llvmDebugStringType(&module llvmModuleEmission) String {
+    if module.debugString return "!4"
+    module.debugString = true
+    const bytes = llvmDebugPointer("*u8", llvmDebugBasic("u8", 8, "DW_ATE_unsigned_char"))
+    const length = llvmDebugBasic("usize", 64, "DW_ATE_unsigned")
+    const flag = llvmDebugBasic("u8", 8, "DW_ATE_unsigned")
+    llvmDebugNode(&module, "!4", llvmDebugStructure("String", 0, llvmDebugLayout {
+        size = 24
+        alignment = 8
+    }, llvmDebugMember("data", bytes, llvmDebugScalar(8), 0) + ", " +
+            llvmDebugMember("length", length, llvmDebugScalar(8), 8) + ", " +
+            llvmDebugMember("owned", flag, llvmDebugScalar(1), 16)))
+    "!4"
+}
+
+fn llvmDebugCachedNode(&cache arena<String>, id u64) String {
+    while cache.len() <= id {
+        discard cache.add("")
+    }
+    const value = match cache.take(id) {
+        None: panic("LLVM debug type slot is empty")
+        Some(found): found
+    }
+    const result = "" + value
+    cache.restore(id, $value)
+    result
+}
+
+fn llvmDebugCacheNode(&cache arena<String>, id u64, node String) void {
+    const previous = match cache.take(id) {
+        None: panic("LLVM debug type slot is empty")
+        Some(found): found
+    }
+    discard previous
+    cache.restore(id, "" + node)
+}
+
+fn llvmDebugStructType(&module llvmModuleEmission, &program firProgram, id u64) String {
+    const cached = llvmDebugCachedNode(&module.debugStructs, id)
+    if cached != "" return cached
+    const node = llvmDebugReserve(&module)
+    llvmDebugCacheNode(&module.debugStructs, id, node)
+    var declaration = cStructAt(&program, id)
+    var record = llvmDebugStructRecord(&program, id)
+    var members = ""
+    var field u64 = 0
+    while field < declaration.fields.len() && field < record.offsets.len() {
+        var selected = match declaration.fields.take(field) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        if field != 0 {
+            members = members + ", "
+        }
+        var fieldType = copySemanticType(&selected.type)
+        const memberType = llvmDebugType(&module, &program, &fieldType)
+        const memberLayout = llvmDebugLayoutOf(&program, &fieldType)
+        members = members + llvmDebugMember(selected.name, memberType, memberLayout,
+            cU64At(&record.offsets, field))
+        declaration.fields.restore(field, $selected)
+        field += 1
+    }
+    llvmDebugNode(&module, node, llvmDebugStructure(declaration.name,
+            declaration.sourceSpan.line, llvmDebugLayout {
+        size = record.size
+        alignment = record.alignment
+    }, members))
+    node
+}
+
+fn llvmDebugEnumType(&module llvmModuleEmission, &program firProgram, id u64) String {
+    const cached = llvmDebugCachedNode(&module.debugEnums, id)
+    if cached != "" return cached
+    const node = llvmDebugReserve(&module)
+    llvmDebugCacheNode(&module.debugEnums, id, node)
+    var declaration = cEnumAt(&program, id)
+    var record = llvmDebugEnumRecord(&program, id)
+    var members = llvmDebugMember("tag", llvmDebugBasic("u32", 32, "DW_ATE_unsigned"),
+        llvmDebugScalar(4), 0)
+    var variant u64 = 0
+    while variant < declaration.variants.len() {
+        var selected = match declaration.variants.take(variant) {
+            None: panic("FIR enum variant slot is empty")
+            Some(found): found
+        }
+        match replace selected.payload with .None {
+            None: {}
+            Some(payload): {
+                var value = payload
+                members = members + ", " + llvmDebugMember(selected.name,
+                    llvmDebugType(&module, &program, &value),
+                    llvmDebugLayoutOf(&program, &value),
+                    cU64At(&record.offsets, variant + 1))
+                selected.payload = .Some(value)
+            }
+        }
+        declaration.variants.restore(variant, $selected)
+        variant += 1
+    }
+    llvmDebugNode(&module, node, llvmDebugStructure(declaration.name, 0, llvmDebugLayout {
+        size = record.size
+        alignment = record.alignment
+    }, members))
+    node
+}
+
+fn llvmDebugSliceType(&module llvmModuleEmission, &program firProgram, &type semanticType) String {
+    const element = llvmDebugTargetType(&module, &program, &type)
+    llvmDebugStructure(llvmDebugTypeName(&program, &type), 0, llvmDebugLayout {
+        size = 16
+        alignment = 8
+    }, llvmDebugMember("data", llvmDebugPointer("", element), llvmDebugScalar(8), 0) + ", " +
+        llvmDebugMember("length", llvmDebugBasic("usize", 64, "DW_ATE_unsigned"),
+            llvmDebugScalar(8), 8))
+}
+
+fn llvmDebugArrayType(&module llvmModuleEmission, &program firProgram, &type semanticType) String {
+    if type.arguments.len() != 1 return "null"
+    var element = semanticTypeArgument(&type, 0)
+    const elementType = llvmDebugType(&module, &program, &element)
+    if elementType == "null" return "null"
+    const layout = llvmDebugLayoutOf(&program, &type)
+    "!DICompositeType(tag: DW_TAG_array_type, baseType: " + elementType + ", size: " +
+        format.U64(layout.size * 8) + ", align: " + format.U64(layout.alignment * 8) +
+        ", elements: !{!DISubrange(count: " + format.U64(type.declaration) + ")})"
+}
+
+fn llvmDebugContractType(&program firProgram, &type semanticType) String {
+    const opaque = "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: null, size: 64)"
+    llvmDebugStructure(llvmDebugTypeName(&program, &type), 0, llvmDebugLayout {
+        size = 16
+        alignment = 8
+    }, llvmDebugMember("data", opaque, llvmDebugScalar(8), 0) + ", " +
+        llvmDebugMember("methods", opaque, llvmDebugScalar(8), 8))
+}
+
+fn llvmDebugUnspecified(&program firProgram, &type semanticType) String {
+    "!DIBasicType(tag: DW_TAG_unspecified_type, name: " +
+        llvmDebugString(llvmDebugTypeName(&program, &type)) + ")"
+}
+
+fn llvmDebugPointerType(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &type semanticType
+) String {
+    llvmDebugPointer(llvmDebugTypeName(&program, &type),
+        llvmDebugTargetType(&module, &program, &type))
+}
+
+fn llvmDebugBorrowType(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &type semanticType
+) String {
+    if llvmDebugBorrowsAggregate(&type) return llvmDebugTargetType(&module, &program, &type)
+    llvmDebugPointerType(&module, &program, &type)
+}
+
+// Describes a Foundation type for the debugger. Structures and enums are numbered nodes, so a
+// type that refers to itself through a pointer resolves to the same node.
+fn llvmDebugType(&module llvmModuleEmission, &program firProgram, &type semanticType) String {
+    match type.kind {
+        Void: "null"
+        Never: "null"
+        I8: llvmDebugBasic("i8", 8, "DW_ATE_signed")
+        I16: llvmDebugBasic("i16", 16, "DW_ATE_signed")
+        I32: llvmDebugBasic("i32", 32, "DW_ATE_signed")
+        I64: llvmDebugBasic("i64", 64, "DW_ATE_signed")
+        Isize: llvmDebugBasic("isize", 64, "DW_ATE_signed")
+        U8: llvmDebugBasic("u8", 8, "DW_ATE_unsigned")
+        U16: llvmDebugBasic("u16", 16, "DW_ATE_unsigned")
+        U32: llvmDebugBasic("u32", 32, "DW_ATE_unsigned")
+        U64: llvmDebugBasic("u64", 64, "DW_ATE_unsigned")
+        Usize: llvmDebugBasic("usize", 64, "DW_ATE_unsigned")
+        F32: llvmDebugBasic("f32", 32, "DW_ATE_float")
+        F64: llvmDebugBasic("f64", 64, "DW_ATE_float")
+        Bool: llvmDebugBasic("bool", 8, "DW_ATE_boolean")
+        Raw: llvmDebugPointerType(&module, &program, &type)
+        RawConst: llvmDebugPointerType(&module, &program, &type)
+        Own: llvmDebugPointerType(&module, &program, &type)
+        Task: llvmDebugPointerType(&module, &program, &type)
+        Sender: llvmDebugPointerType(&module, &program, &type)
+        Receiver: llvmDebugPointerType(&module, &program, &type)
+        View: llvmDebugBorrowType(&module, &program, &type)
+        Edit: llvmDebugBorrowType(&module, &program, &type)
+        StringValue: llvmDebugStringType(&module)
+        Slice: llvmDebugSliceType(&module, &program, &type)
+        Array: llvmDebugArrayType(&module, &program, &type)
+        StructValue: {
+            if type.declaration >= program.structs.len() {
+                return llvmDebugUnspecified(&program, &type)
+            }
+            llvmDebugStructType(&module, &program, type.declaration)
+        }
+        EnumValue: {
+            if type.declaration >= program.enums.len() return llvmDebugUnspecified(&program, &type)
+            llvmDebugEnumType(&module, &program, type.declaration)
+        }
+        ContractValue: llvmDebugContractType(&program, &type)
+        _: llvmDebugUnspecified(&program, &type)
+    }
+}
+
+fn llvmDebugFunctionName(&function firFunction) String {
+    const packageName = if function.packageName == "" { "main" } else { "" + function.packageName }
+    match copyFirStringOption(function.testName) {
+        None: packageName + "." + semanticSourceName(function.name)
+        Some(name): packageName + ".test \"" + name + "\""
+    }
+}
+
+fn llvmDebugSourcePath(&function firFunction, sourcePath String) String {
+    if function.sourcePath == "" return "" + sourcePath
+    "" + function.sourcePath
+}
+
+// Opens the subprogram of a function definition and returns the attachment its define line carries.
+fn llvmDebugBeginFunction(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    sourcePath String
+) String {
+    const file = llvmDebugFileNode(&module, llvmDebugSourcePath(&function, sourcePath))
+    var types = if function.diverges {
+        "null"
+    } else {
+        llvmDebugType(&module, &program, &function.returnType)
+    }
+    var parameter u64 = 0
+    while parameter < function.parameters.len() {
+        const local = cU64At(&function.parameters, parameter)
+        var valueType = llvmLocalTypeAt(&function, local)
+        types = types + ", " + llvmDebugType(&module, &program, &valueType)
+        parameter += 1
+    }
+    const node = llvmDebugReserve(&module)
+    const line = format.U64(function.sourceSpan.line)
+    state.debugSubprogram = "distinct !DISubprogram(name: " +
+        llvmDebugString(llvmDebugFunctionName(&function)) + ", scope: " + file + ", file: " +
+        file + ", line: " + line + ", type: !DISubroutineType(types: !{" + types +
+        "}), scopeLine: " + line +
+        ", flags: DIFlagPrototyped, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0"
+    state.debugScope = "" + node
+    state.debugFile = "" + file
+    llvmSetLocation(&state, function.sourceSpan)
+    " !dbg " + node
+}
+
+fn llvmDebugLocation(&state llvmFunctionEmission, line u64, column u64) String {
+    "!DILocation(line: " + format.U64(line) + ", column: " + format.U64(column) + ", scope: " +
+        state.debugScope + ")"
+}
+
+fn llvmDebugAttachment(&state llvmFunctionEmission) String {
+    if state.debugScope == "" return ""
+    const line = state.locationLine
+    const column = state.locationColumn
+    ", !dbg " + llvmDebugLocation(&state, line, column)
+}
+
+fn llvmDebugDeclarations(&function firFunction) own arena<sourceSpan> {
+    var spans = newArena<sourceSpan>()
+    var local u64 = 0
+    while local < function.locals.len() {
+        discard spans.add(function.sourceSpan)
+        local += 1
+    }
+    var statement u64 = 0
+    while statement < function.statements.len() {
+        const selected = cStatementAt(&function, statement)
+        const firStatement { value span } = selected
+        match value {
+            Variable(payload): {
+                if payload.local < spans.len() && span.line != 0 {
+                    const previous = match spans.take(payload.local) {
+                        None: panic("LLVM debug declaration slot is empty")
+                        Some(found): found
+                    }
+                    discard previous
+                    spans.restore(payload.local, span)
+                }
+            }
+            _: {}
+        }
+        statement += 1
+    }
+    spans
+}
+
+fn llvmDebugArgument(&function firFunction, local u64) u64 {
+    var parameter u64 = 0
+    while parameter < function.parameters.len() {
+        if cU64At(&function.parameters, parameter) == local return parameter + 1
+        parameter += 1
+    }
+    0
+}
+
+fn llvmDebugDeclareLocal(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &declaration firLocal,
+    local u64,
+    argument u64,
+    span sourceSpan
+) String {
+    const type = llvmDebugType(&module, &program, &declaration.type)
+    const argumentText = if argument == 0 { "" } else { ", arg: " + format.U64(argument) }
+    const variable = llvmDebugReserve(&module)
+    llvmDebugNode(&module, variable, "!DILocalVariable(name: " +
+        llvmDebugString(declaration.name) + argumentText + ", scope: " + state.debugScope +
+        ", file: " + state.debugFile + ", line: " + format.U64(span.line) + ", type: " + type +
+        ")")
+    llvmWrite(&builder, "    #dbg_declare(ptr " + llvmLocal(&state, local) + ", " + variable +
+        ", !DIExpression(), " + llvmDebugLocation(&state, span.line, span.column) + ")\n")
+    variable
+}
+
+// Declares each named local and parameter at its stack slot, with the line that introduces it, and
+// writes the subprogram, which retains the variables the optimizer removes.
+fn llvmDebugDeclareLocals(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    if state.debugScope == "" return
+    var declarations = llvmDebugDeclarations(&function)
+    var retained = ""
+    var local u64 = 0
+    while local < function.locals.len() {
+        var declaration = cLocalAt(&function, local)
+        const span = match declarations.take(local) {
+            None: panic("LLVM debug declaration slot is empty")
+            Some(found): found
+        }
+        const declared = sourceSpan {
+            offset = span.offset
+            length = span.length
+            line = span.line
+            column = span.column
+            source = span.source
+        }
+        declarations.restore(local, span)
+        if declaration.name != "" && !declaration.captured {
+            const variable = llvmDebugDeclareLocal(&builder, &module, &program, &state,
+                &declaration, local, llvmDebugArgument(&function, local), declared)
+            retained = retained + if retained == "" { "" } else { ", " } + variable
+        }
+        local += 1
+    }
+    const scope = "" + state.debugScope
+    llvmDebugNode(&module, scope, state.debugSubprogram + ", retainedNodes: !{" + retained + "})")
+}
+
+// Writes the compile unit and module flags that every debug node refers to.
+fn llvmEmitDebugModule(&builder text.Builder, &module llvmModuleEmission, sourcePath String) void {
+    llvmWrite(&builder, "\n!llvm.dbg.cu = !{!0}\n!llvm.module.flags = !{!2, !3}\n")
+    llvmWrite(&builder, "!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, " +
+        "producer: \"Foundation Lang 1.1.1\", isOptimized: true, runtimeVersion: 0, " +
+        "emissionKind: FullDebug)\n")
+    llvmWrite(&builder, "!1 = " + llvmDebugFileText(sourcePath) + "\n")
+    llvmWrite(&builder, "!2 = !{i32 2, !\"Debug Info Version\", i32 3}\n")
+    match hostTargetPlatform() {
+        Windows: llvmWrite(&builder, "!3 = !{i32 2, !\"CodeView\", i32 1}\n")
+        _: llvmWrite(&builder, "!3 = !{i32 2, !\"Dwarf Version\", i32 5}\n")
+    }
+    llvmWrite(&builder, llvmFinish(&module.debugNodes))
+}

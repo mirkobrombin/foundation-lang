@@ -222,22 +222,9 @@ fn llvmEmitTaskLocation(
     &state llvmFunctionEmission,
     span sourceSpan
 ) void {
-    if state.frame == "" return
-    const traceFrame = "" + state.frame
-    const line = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, line +
-        " = getelementptr inbounds %fdn.frame, ptr " + traceFrame +
-        ", i32 0, i32 4")
-    var lineType = i32SemanticType()
-    llvmStore(&builder, &state, &lineType,
-        format.U64(span.line), line)
-    const column = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, column +
-        " = getelementptr inbounds %fdn.frame, ptr " + traceFrame +
-        ", i32 0, i32 5")
-    llvmStore(&builder, &state, &lineType,
-        format.U64(span.column), column)
+    discard builder
     discard module
+    llvmSetLocation(&state, span)
 }
 
 fn llvmEmitPendingTaskReturn(
@@ -1584,7 +1571,7 @@ fn llvmEmitTaskPoll(
 
     llvmPrepareTaskLocals(&builder, &program, &function,
         &state, id, "%fdn_frame")
-    llvmEmitFrameEnter(&builder, &module, &function, &state, sourcePath)
+    llvmEmitFrameEnter(&builder, &module, &program, &function, &state, sourcePath)
     const taskStateField = llvmTaskStateField(&function)
     const stateAddress = llvmTaskFrameField(&builder, &program, &state,
         id, "%fdn_frame", taskStateField)
@@ -1674,7 +1661,7 @@ fn llvmEmitBlockingWork(
     llvmBlock(&builder, &state, "entry")
     llvmPrepareTaskLocals(&builder, &program, &function,
         &state, id, "%fdn_frame")
-    llvmEmitFrameEnter(&builder, &module, &function, &state, sourcePath)
+    llvmEmitFrameEnter(&builder, &module, &program, &function, &state, sourcePath)
     llvmEmitTaskLocation(&builder, &module, &state, span)
     const symbol = llvmCallTargetSymbol(&program, blocking.function)
     const indirect = llvmUsesExternalResultPointer(&target)
@@ -1762,7 +1749,7 @@ fn llvmEmitCallbackWork(
     llvmBlock(&builder, &state, "entry")
     llvmPrepareTaskLocals(&builder, &program, &function,
         &state, id, "%fdn_frame")
-    llvmEmitFrameEnter(&builder, &module, &function, &state, sourcePath)
+    llvmEmitFrameEnter(&builder, &module, &program, &function, &state, sourcePath)
     llvmEmitTaskLocation(&builder, &module, &state, span)
     var invocation = "call void @" + symbol + "("
     var parameter u64 = 0

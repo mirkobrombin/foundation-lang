@@ -162,12 +162,16 @@ fn llvmEmitUnaryExpression(
                 llvmTypeName(&valueType) + " " + value)
         } else {
             const symbol = "fdn_" + llvmTypeTag(&valueType) + "_negate"
-            const signature = llvmTypeName(&valueType) + " @" + symbol +
-                "(" + llvmTypeName(&valueType) + ")"
-            llvmRequireExternal(&module, symbol, signature)
-            llvmInstruction(&builder, &state, result + " = call " +
-                llvmTypeName(&valueType) + " @" + symbol + "(" +
-                llvmTypeName(&valueType) + " " + value + ")")
+            const integerType = llvmTypeName(&valueType)
+            llvmRequireExternal(&module, symbol,
+                integerType + " @" + symbol + "(" + integerType + ")")
+            const minimum = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, minimum + " = icmp eq " + integerType + " " +
+                value + ", " + llvmSignedMinimum(integerType))
+            llvmEmitCheckedFailure(&builder, &state, minimum,
+                "call " + integerType + " @" + symbol + "(" + integerType + " " + value + ")")
+            llvmInstruction(&builder, &state,
+                result + " = sub nsw " + integerType + " 0, " + value)
         }
     } else {
         if cUnaryNot(unary.operation) || cUnaryBitwiseNot(unary.operation) {
@@ -399,10 +403,12 @@ fn llvmEmitIndexExpression(
         data = dataValue
         length = lengthValue
     }
-    const checked = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, checked +
-        " = call i64 @fdn_bounds_check(i64 " + index + ", i64 " +
-        length + ")")
+    const outside = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        outside + " = icmp uge i64 " + index + ", " + length)
+    llvmEmitCheckedFailure(&builder, &state, outside,
+        "call i64 @fdn_bounds_check(i64 " + index + ", i64 " + length + ")")
+    const checked = "" + index
     const result = if sequence.kind.Matches("Array") {
         llvmArrayElementAddress(
             &builder, &program, &state, data, &sequence, checked)
@@ -459,7 +465,26 @@ fn llvmEmitReplaceExpression(
     llvmEmitted(previous, copySemanticType(&valueType), false, false)
 }
 
+// Emits an expression with its source location current, then restores the location of the
+// enclosing expression, so each call and failure path reports the operation that performs it.
 fn llvmEmitExpression(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64
+) llvmEmittedValue {
+    const outerLine = state.locationLine
+    const outerColumn = state.locationColumn
+    const result = llvmEmitExpressionValue(
+        &builder, &module, &program, &function, &state, id)
+    state.locationLine = outerLine
+    state.locationColumn = outerColumn
+    result
+}
+
+fn llvmEmitExpressionValue(
     &builder text.Builder,
     &module llvmModuleEmission,
     &program firProgram,
@@ -469,7 +494,7 @@ fn llvmEmitExpression(
 ) llvmEmittedValue {
     const expression = llvmExpressionAt(&function, id)
     const firExpression { value type span } = expression
-    discard span
+    llvmSetLocation(&state, span)
     var valueType = type
     match value {
         Integer(integer): llvmEmitted(

@@ -323,6 +323,22 @@ foreach(backend IN ITEMS llvm c)
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-import-shared.out"
         "-DBACKEND=${backend}")
 endforeach()
+if(GDB AND SYSTEM_NAME STREQUAL "Linux")
+    run_selfhost_script("debug info" assert-debug-info.cmake
+        "-DSOURCE=${ROOT}/tests/cases/debug/debug.fn"
+        "-DWORK=${PARITY_DIRECTORY}/debug-info"
+        "-DGDB=${GDB}"
+        "-DREADELF=${READELF}")
+endif()
+run_selfhost_script("frame elision" assert-frame-elision.cmake
+    "-DSOURCE=${ROOT}/tests/cases/frames/elision.fn"
+    "-DWORK=${PARITY_DIRECTORY}/frame-elision")
+foreach(backend IN ITEMS llvm c)
+    run_selfhost_script("${backend} panic locations" assert-panic-locations.cmake
+        "-DDIRECTORY=${ROOT}/tests/cases/panic/locations"
+        "-DBACKEND=${backend}"
+        "-DSUFFIX=.selfhost")
+endforeach()
 foreach(backend IN ITEMS llvm c)
     run_checked("${backend} nested variant payload test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/variant-payload-nested.fn" --backend "${backend}")

@@ -1,0 +1,168 @@
+package foundation.compiler
+
+fn firFrameFreeType(&value semanticType) bool {
+    match value.kind {
+        Void: true
+        I8: true
+        I16: true
+        I32: true
+        I64: true
+        U8: true
+        U16: true
+        U32: true
+        U64: true
+        Isize: true
+        Usize: true
+        F32: true
+        F64: true
+        Bool: true
+        Raw: true
+        RawConst: true
+        View: true
+        Edit: true
+        _: false
+    }
+}
+
+fn firFrameFreeFloating(&value semanticType) bool {
+    match value.kind {
+        F32: true
+        F64: true
+        _: false
+    }
+}
+
+fn firFrameFreeComparison(&operand semanticType) bool {
+    match operand.kind {
+        View: false
+        Edit: false
+        _: firFrameFreeType(&operand)
+    }
+}
+
+fn firFrameFreeExpression(&function firFunction, id u64) bool {
+    const expression = cExpressionAt(&function, id)
+    const firExpression { value type span } = expression
+    discard span
+    var valueType = type
+    if !firFrameFreeType(&valueType) return false
+    match value {
+        Integer(payload): { discard payload true }
+        Floating(payload): { discard payload true }
+        Boolean(payload): { discard payload true }
+        Local(payload): { discard payload true }
+        Read(payload): { discard payload true }
+        Field(payload): { discard payload true }
+        Conditional(payload): { discard payload true }
+        Unary(payload): match payload.operation {
+            Not: true
+            BitwiseNot: true
+            Negate: firFrameFreeFloating(&valueType)
+            _: false
+        }
+        Binary(payload): {
+            var operand = cExpressionTypeAt(&function, payload.left)
+            match payload.operation {
+                Add: firFrameFreeFloating(&operand)
+                Subtract: firFrameFreeFloating(&operand)
+                Multiply: firFrameFreeFloating(&operand)
+                Divide: firFrameFreeFloating(&operand)
+                Remainder: false
+                ShiftLeft: false
+                ShiftRight: false
+                _: firFrameFreeComparison(&operand)
+            }
+        }
+        Call(payload): match payload.kind {
+            SizeOf: true
+            AlignOf: true
+            OffsetOf: true
+            _: false
+        }
+        _: false
+    }
+}
+
+fn firFrameFreeStatement(&function firFunction, id u64) bool {
+    const statement = cStatementAt(&function, id)
+    const firStatement { value span } = statement
+    discard span
+    match value {
+        Variable(payload): { discard payload true }
+        Expression(payload): { discard payload true }
+        IfValue(payload): { discard payload true }
+        WhileValue(payload): { discard payload true }
+        Assignment(payload): {
+            var target = cExpressionTypeAt(&function, payload.target)
+            match payload.operation {
+                Assign: firFrameFreeType(&target)
+                _: false
+            }
+        }
+        ReturnValue(payload): payload.drops.len() == 0
+        BreakValue(payload): payload.drops.len() == 0
+        ContinueValue(payload): payload.drops.len() == 0
+        _: false
+    }
+}
+
+// Reports whether a function can never appear in a trace: its body performs no call, no checked
+// operation, no panic, and no operation that can fail, so generated code may omit its frame.
+fn firFunctionOmitsFrame(&program firProgram, id u64) bool {
+    if id >= program.functions.len() || id == program.main return false
+    var function = cFunctionAt(&program, id)
+    if !function.hasBody || function.generic || function.taskFunction ||
+        function.blocking || function.callback || function.closure ||
+        function.diverges || function.variadic {
+        return false
+    }
+    if optionStringPresent(copyFirStringOption(function.testName)) ||
+        optionStringPresent(copyFirStringOption(function.cSymbol)) {
+        return false
+    }
+    match replace function.stateTransition with .None {
+        None: {}
+        Some(found): {
+            discard found
+            return false
+        }
+    }
+    match replace function.stateTimeout with .None {
+        None: {}
+        Some(found): {
+            discard found
+            return false
+        }
+    }
+    match replace function.workflow with .None {
+        None: {}
+        Some(found): {
+            discard found
+            return false
+        }
+    }
+    if !firFrameFreeType(&function.returnType) return false
+    var local u64 = 0
+    while local < function.locals.len() {
+        var declaration = cLocalAt(&function, local)
+        if declaration.captured || !firFrameFreeType(&declaration.type) return false
+        local += 1
+    }
+    var block u64 = 0
+    while block < function.blocks.len() {
+        const value = cBlockAt(&function, block)
+        if value.drops.len() != 0 return false
+        block += 1
+    }
+    var statement u64 = 0
+    while statement < function.statements.len() {
+        if !firFrameFreeStatement(&function, statement) return false
+        statement += 1
+    }
+    var expression u64 = 0
+    while expression < function.expressions.len() {
+        if !firFrameFreeExpression(&function, expression) return false
+        expression += 1
+    }
+    true
+}

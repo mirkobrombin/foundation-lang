@@ -89,13 +89,176 @@ fn llvmEmitArithmetic(
     }
     const symbol = "fdn_" + llvmTypeTag(&type) + "_" +
         llvmIntegerOperationName(operation)
-    const signature = llvmTypeName(&type) + " @" + symbol + "(" +
-        llvmTypeName(&type) + ", " + llvmTypeName(&type) + ")"
-    llvmRequireExternal(&module, symbol, signature)
-    llvmInstruction(&builder, &state, result + " = call " +
-        llvmTypeName(&type) + " @" + symbol + "(" + llvmTypeName(&type) +
-        " " + left + ", " + llvmTypeName(&type) + " " + right + ")")
+    const valueType = llvmTypeName(&type)
+    llvmRequireExternal(&module, symbol,
+        valueType + " @" + symbol + "(" + valueType + ", " + valueType + ")")
+    const failure = "call " + valueType + " @" + symbol + "(" + valueType + " " + left +
+        ", " + valueType + " " + right + ")"
+    const signed = llvmSignedInteger(&type)
+    match operation {
+        Add: llvmEmitOverflowOperation(&builder, &module, &state, valueType,
+            if signed { "sadd" } else { "uadd" }, left, right, failure)
+        Subtract: llvmEmitOverflowOperation(&builder, &module, &state, valueType,
+            if signed { "ssub" } else { "usub" }, left, right, failure)
+        Multiply: llvmEmitOverflowOperation(&builder, &module, &state, valueType,
+            if signed { "smul" } else { "umul" }, left, right, failure)
+        Divide: {
+            var zero = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state,
+                zero + " = icmp eq " + valueType + " " + right + ", 0")
+            if signed {
+                zero = llvmSignedOverflowDivisor(&builder, &state, valueType, left, right, zero)
+            }
+            llvmEmitCheckedFailure(&builder, &state, zero, failure)
+            llvmInstruction(&builder, &state, result + " = " +
+                if signed { "sdiv " } else { "udiv " } + valueType + " " + left + ", " + right)
+            result
+        }
+        Remainder: {
+            const zero = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state,
+                zero + " = icmp eq " + valueType + " " + right + ", 0")
+            llvmEmitCheckedFailure(&builder, &state, zero, failure)
+            if !signed {
+                llvmInstruction(&builder, &state,
+                    result + " = urem " + valueType + " " + left + ", " + right)
+                return result
+            }
+            const negativeOne = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state,
+                negativeOne + " = icmp eq " + valueType + " " + right + ", -1")
+            const divisor = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, divisor + " = select i1 " + negativeOne + ", " +
+                valueType + " 1, " + valueType + " " + right)
+            llvmInstruction(&builder, &state,
+                result + " = srem " + valueType + " " + left + ", " + divisor)
+            result
+        }
+        ShiftLeft: {
+            llvmEmitShiftRange(&builder, &state, valueType, right, failure)
+            llvmInstruction(&builder, &state,
+                result + " = shl " + valueType + " " + left + ", " + right)
+            const restored = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, restored + " = " +
+                if signed { "ashr " } else { "lshr " } + valueType + " " + result + ", " + right)
+            const overflow = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state,
+                overflow + " = icmp ne " + valueType + " " + restored + ", " + left)
+            llvmEmitCheckedFailure(&builder, &state, overflow, failure)
+            result
+        }
+        ShiftRight: {
+            llvmEmitShiftRange(&builder, &state, valueType, right, failure)
+            llvmInstruction(&builder, &state, result + " = " +
+                if signed { "ashr " } else { "lshr " } + valueType + " " + left + ", " + right)
+            result
+        }
+        _: panic("LLVM integer operation is invalid")
+    }
+}
+
+fn llvmSignedInteger(&value semanticType) bool {
+    match value.kind {
+        I8: true
+        I16: true
+        I32: true
+        I64: true
+        Isize: true
+        _: false
+    }
+}
+
+fn llvmSignedMinimum(valueType String) String {
+    if valueType == "i8" return "-128"
+    if valueType == "i16" return "-32768"
+    if valueType == "i32" return "-2147483648"
+    "-9223372036854775808"
+}
+
+fn llvmIntegerWidth(valueType String) String {
+    llvmSlice(valueType, 1, text.ByteLen(valueType))
+}
+
+// Branches to a cold block when the condition holds. The block stores the location and calls the
+// runtime operation, which reports the failure with its usual message and never returns.
+fn llvmEmitCheckedFailure(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    condition String,
+    failure String
+) void {
+    const failedBlock = llvmNextBlock(&state, "check.failed")
+    const validBlock = llvmNextBlock(&state, "check.valid")
+    llvmInstruction(&builder, &state, "br i1 " + condition + ", label %" + failedBlock +
+        ", label %" + validBlock + ", !prof !{!\"branch_weights\", i32 1, i32 1048575}")
+    state.terminated = true
+    llvmBlock(&builder, &state, failedBlock)
+    llvmInstruction(&builder, &state, failure + " cold noreturn")
+    llvmInstruction(&builder, &state, "unreachable")
+    state.terminated = true
+    llvmBlock(&builder, &state, validBlock)
+}
+
+fn llvmEmitOverflowOperation(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    valueType String,
+    operation String,
+    left String,
+    right String,
+    failure String
+) String {
+    const intrinsic = "llvm." + operation + ".with.overflow." + valueType
+    const pair = "{ " + valueType + ", i1 }"
+    llvmRequireExternal(&module, intrinsic,
+        pair + " @" + intrinsic + "(" + valueType + ", " + valueType + ")")
+    const checked = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, checked + " = call " + pair + " @" + intrinsic + "(" +
+        valueType + " " + left + ", " + valueType + " " + right + ")")
+    const overflow = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        overflow + " = extractvalue " + pair + " " + checked + ", 1")
+    llvmEmitCheckedFailure(&builder, &state, overflow, failure)
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        result + " = extractvalue " + pair + " " + checked + ", 0")
     result
+}
+
+fn llvmSignedOverflowDivisor(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    valueType String,
+    left String,
+    right String,
+    zero String
+) String {
+    const minimum = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, minimum + " = icmp eq " + valueType + " " + left +
+        ", " + llvmSignedMinimum(valueType))
+    const negativeOne = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        negativeOne + " = icmp eq " + valueType + " " + right + ", -1")
+    const overflow = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        overflow + " = and i1 " + minimum + ", " + negativeOne)
+    const failed = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, failed + " = or i1 " + zero + ", " + overflow)
+    failed
+}
+
+fn llvmEmitShiftRange(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    valueType String,
+    count String,
+    failure String
+) void {
+    const outside = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, outside + " = icmp uge " + valueType + " " + count +
+        ", " + llvmIntegerWidth(valueType))
+    llvmEmitCheckedFailure(&builder, &state, outside, failure)
 }
 
 fn llvmEmitComparison(

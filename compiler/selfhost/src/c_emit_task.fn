@@ -135,7 +135,7 @@ fn cEmitPendingTaskReturn(
     cWrite(&builder, cIndent(depth) +
         "fdn_task_cancellation_leave(fdn_previous_cancellation);\n")
     cWrite(&builder, cIndent(depth) +
-        "fdn_frame_leave(&fdn_frame_current);\n")
+        "fdn_frame_pop(&fdn_frame_current);\n")
     cWrite(&builder, cIndent(depth) + "return FDN_TASK_PENDING;\n")
 }
 
@@ -1110,7 +1110,7 @@ fn cEmitBlockingWorkDefinitions(
                 const framePackage = if function.packageName == "" {
                     "main"
                 } else { text.Copy(function.packageName) }
-                cWrite(&builder, "    fdn_frame_enter(&fdn_frame_current, " +
+                cWrite(&builder, "    fdn_frame_push(&fdn_frame_current, " +
                     cStringLiteral(framePackage) + ", " +
                     cStringLiteral(cTraceFunctionName(&function)) + ", " +
                     cStringLiteral(traceSource) + ", " +
@@ -1144,7 +1144,7 @@ fn cEmitBlockingWorkDefinitions(
                     }
                 }
                 cWrite(&builder,
-                    "    fdn_frame_leave(&fdn_frame_current);\n}\n\n")
+                    "    fdn_frame_pop(&fdn_frame_current);\n}\n\n")
             }
             _: {}
         }
@@ -1241,7 +1241,7 @@ fn cEmitCallbackWorkDefinitions(
                 cWrite(&builder, "    struct " + frame +
                     " *fdn_frame = (struct " + frame + " *)fdn_raw;\n")
                 cWrite(&builder, "    struct fdn_frame fdn_frame_current;\n")
-                cWrite(&builder, "    fdn_frame_enter_native(" +
+                cWrite(&builder, "    fdn_frame_push_native(" +
                     "&fdn_frame_current, " + cStringLiteral(symbol) + ", " +
                     cStringLiteral(traceSource) + ", " +
                     format.U64(span.line) + ", " +
@@ -1261,7 +1261,7 @@ fn cEmitCallbackWorkDefinitions(
                 }
                 cWrite(&builder, "fdn_operation);\n")
                 cWrite(&builder,
-                    "    fdn_frame_leave(&fdn_frame_current);\n}\n\n")
+                    "    fdn_frame_pop(&fdn_frame_current);\n}\n\n")
                 match replace target.callbackCancelSymbol with .None {
                     None: {}
                     Some(cancelSymbol): {
@@ -1276,7 +1276,7 @@ fn cEmitCallbackWorkDefinitions(
                             "\"callback cancellation has no operation\");\n    }\n")
                         cWrite(&builder,
                             "    struct fdn_frame fdn_frame_current;\n")
-                        cWrite(&builder, "    fdn_frame_enter_native(" +
+                        cWrite(&builder, "    fdn_frame_push_native(" +
                             "&fdn_frame_current, " +
                             cStringLiteral(cancelSymbol) + ", " +
                             cStringLiteral(traceSource) + ", " +
@@ -1286,7 +1286,7 @@ fn cEmitCallbackWorkDefinitions(
                             "(fdn_frame->" +
                             cCallbackOperationName(expressionID) + ");\n")
                         cWrite(&builder,
-                            "    fdn_frame_leave(&fdn_frame_current);\n}\n\n")
+                            "    fdn_frame_pop(&fdn_frame_current);\n}\n\n")
                     }
                 }
             }
@@ -1376,7 +1376,7 @@ fn cEmitTaskPoll(
         const framePackage = if function.packageName == "" {
             "main"
         } else { text.Copy(function.packageName) }
-        cWrite(&builder, "    fdn_frame_enter(&fdn_frame_current, " +
+        cWrite(&builder, "    fdn_frame_push(&fdn_frame_current, " +
             cStringLiteral(framePackage) + ", " +
             cStringLiteral(cTraceFunctionName(&function)) + ", " +
             cStringLiteral(traceSource) + ", " +
@@ -1417,7 +1417,7 @@ fn cEmitTaskPoll(
             if function.returnType.kind.Matches("Void") {
                 cWrite(&builder, "    fdn_task_cancellation_leave(" +
                     "fdn_previous_cancellation);\n")
-                cWrite(&builder, "    fdn_frame_leave(&fdn_frame_current);\n")
+                cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
                 cWrite(&builder, "    return FDN_TASK_READY;\n")
             } else {
                 cWrite(&builder,

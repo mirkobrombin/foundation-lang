@@ -38,6 +38,14 @@ struct llvmModuleEmission {
     globals own text.Builder
     functions own text.Builder
     nextString u64
+    frameSlot bool = false
+    library bool = false
+    debugNodes own text.Builder = text.NewBuilder()
+    debugNext u64 = 5
+    debugFiles own arena<llvmDebugFile> = newArena<llvmDebugFile>()
+    debugStructs own arena<String> = newArena<String>()
+    debugEnums own arena<String> = newArena<String>()
+    debugString bool = false
 }
 
 struct llvmFunctionEmission {
@@ -55,6 +63,14 @@ struct llvmFunctionEmission {
     terminated bool
     alignments own arena<llvmKnownAlignment> = newArena<llvmKnownAlignment>()
     stackSlots own arena<String> = newArena<String>()
+    frameLocation String = ""
+    locationLine u64 = 0
+    locationColumn u64 = 0
+    storedLine u64 = 0
+    storedColumn u64 = 0
+    debugScope String = ""
+    debugFile String = ""
+    debugSubprogram String = ""
 }
 
 fn newLlvmModuleEmission() own llvmModuleEmission {
@@ -150,7 +166,41 @@ fn llvmInstruction(
     if state.terminated {
         panic("LLVM instruction emitted after terminator")
     }
-    llvmWrite(&builder, "  " + instruction + "\n")
+    if state.frameLocation != "" && state.locationLine != 0 &&
+        llvmInstructionCalls(instruction) &&
+        (state.storedLine != state.locationLine ||
+        state.storedColumn != state.locationColumn) {
+        llvmWrite(&builder, "  store <2 x i32> <i32 " + format.U64(state.locationLine) +
+            ", i32 " + format.U64(state.locationColumn) + ">, ptr " + state.frameLocation +
+            ", align 4\n")
+        state.storedLine = state.locationLine
+        state.storedColumn = state.locationColumn
+    }
+    llvmWrite(&builder, "  " + instruction + llvmDebugAttachment(&state) + "\n")
+}
+
+// A call can observe the frame location: the callee may panic, capture a trace, or read the
+// chain from native code. LLVM intrinsics cannot.
+fn llvmInstructionCalls(instruction String) bool {
+    match text.Find(instruction, "call ") {
+        None: false
+        Some(position): {
+            discard position
+            match text.Find(instruction, "@llvm.") {
+                None: true
+                Some(intrinsic): {
+                    discard intrinsic
+                    false
+                }
+            }
+        }
+    }
+}
+
+fn llvmSetLocation(&state llvmFunctionEmission, span sourceSpan) void {
+    if span.line == 0 return
+    state.locationLine = span.line
+    state.locationColumn = span.column
 }
 
 fn llvmStackSlot(&state llvmFunctionEmission, address String, type String) void {
@@ -198,6 +248,8 @@ fn llvmBlock(
     llvmWrite(&builder, name + ":\n")
     state.currentBlock = "" + name
     state.terminated = false
+    state.storedLine = 0
+    state.storedColumn = 0
 }
 
 fn llvmBranch(

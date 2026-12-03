@@ -488,9 +488,26 @@ fn llvmEmitStatement(
     &state llvmFunctionEmission,
     id u64
 ) bool {
+    const outerLine = state.locationLine
+    const outerColumn = state.locationColumn
+    const result = llvmEmitStatementValue(
+        &builder, &module, &program, &function, &state, id)
+    state.locationLine = outerLine
+    state.locationColumn = outerColumn
+    result
+}
+
+fn llvmEmitStatementValue(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64
+) bool {
     const statement = cStatementAt(&function, id)
     const firStatement { value span } = statement
-    discard span
+    llvmSetLocation(&state, span)
     match value {
         Variable(variable): llvmEmitVariableStatement(&builder, &module,
             &program, &function, &state, variable)

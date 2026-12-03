@@ -36,6 +36,13 @@ LLVM emits the default native object. The platform compiler driver links it with
 and the native inputs declared by the package. `--backend c` selects the portable C11 backend, and
 `emit-c` writes that source without linking it.
 
+The LLVM backend always emits debug info: DWARF 5 on Linux and macOS and CodeView on Windows. It
+describes source files and lines, functions under their Foundation names such as `main.area`,
+parameters and local variables with the line that declares them, and Foundation types: integers,
+floats, `bool`, `String`, arrays, slices, structs, enums with their variant payloads, contracts,
+and pointers. Calls the optimizer inlines keep their own frames in the debugger. The C backend
+emits no debug info of its own.
+
 The root README states the LLVM version required by the current checkout. CMake owns exact version
 checks for LLVM and optional providers. Provider-specific source revisions belong in their build
 configuration and provider README, not in this implementation overview.
@@ -103,6 +110,13 @@ direct dispatch remains statically typed.
 Task waits lower to numbered states in an owned frame. The runtime removes a waiting task from the
 cooperative queue and wakes it when the child, channel, timer, blocking operation, or native
 callback becomes ready. The owning executor alone polls and destroys the frame.
+
+Each generated function that can appear in a panic trace links a source frame into the
+thread-local chain on entry and unlinks it on exit, through the runtime's frame slot and without a
+call. A function whose body cannot call, panic, or fail omits its frame. Line and column are written
+into the frame only before a call and on the failure path of a checked operation; checked integer
+arithmetic, shifts, negation, and index checks run inline and call the runtime only to report a
+failure, so traces keep the same locations.
 
 The compiler emits calls through the stable C runtime ABI. Standard-library and Foundation
 packages implement data-format and application policy in Foundation source. Detailed package

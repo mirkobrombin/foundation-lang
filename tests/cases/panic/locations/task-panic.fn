@@ -1,0 +1,21 @@
+fn fail(value i32) i32 {
+    if value > 2 {
+        panic("task failure")
+    }
+    value
+}
+
+task work(value i32) i32 {
+    var total i32 = 0
+    var index i32 = 0
+    while index < value {
+        total += fail(index)
+        index += 1
+    }
+    total
+}
+
+fn main() i32 {
+    const pending = spawn work(5)
+    $pending.wait()
+}

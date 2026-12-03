@@ -129,7 +129,7 @@ fn cEmitStateTransitionBody(
     cWrite(&builder, "        " + result + ".fdn_data." + cPayloadName(1) +
         " = fdn_transition_error;\n        " + result + ".fdn_tag = " +
         cEnumTag(function.returnType.declaration, 1) + ";\n    }\n")
-    cWrite(&builder, "    fdn_frame_leave(&fdn_frame_current);\n" +
+    cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n" +
         "    return " + result + ";\n")
 }
 
@@ -178,7 +178,7 @@ fn cEmitStateTimeoutBody(
         format.U64(timeoutValue.nanoseconds) + ");\n    } else {\n        " +
         result + ".fdn_tag = " +
         cEnumTag(function.returnType.declaration, 0) + ";\n    }\n")
-    cWrite(&builder, "    fdn_frame_leave(&fdn_frame_current);\n" +
+    cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n" +
         "    return " + result + ";\n")
 }
 
@@ -254,7 +254,7 @@ fn cEmitWorkflowReturnError(
     cWrite(&builder, cIndent(depth) + result + ".fdn_tag = " +
         cEnumTag(function.returnType.declaration, 1) + ";\n")
     cWrite(&builder, cIndent(depth) +
-        "fdn_frame_leave(&fdn_frame_current);\n")
+        "fdn_frame_pop(&fdn_frame_current);\n")
     cWrite(&builder, cIndent(depth) + "return " + result + ";\n")
 }
 
@@ -306,7 +306,7 @@ fn cEmitPipelineBody(
             cWrite(&builder, "    " + output + ".fdn_tag = " +
                 cEnumTag(function.returnType.declaration, 0) + ";\n")
             cWrite(&builder,
-                "    fdn_frame_leave(&fdn_frame_current);\n")
+                "    fdn_frame_pop(&fdn_frame_current);\n")
             cWrite(&builder, "    return " + output + ";\n")
             return
         }
@@ -404,7 +404,7 @@ fn cEmitSagaFailure(
     cWrite(&builder, "        " + result + ".fdn_tag = " +
         cEnumTag(function.returnType.declaration, 1) + ";\n")
     cWrite(&builder,
-        "        fdn_frame_leave(&fdn_frame_current);\n")
+        "        fdn_frame_pop(&fdn_frame_current);\n")
     cWrite(&builder, "        return " + result + ";\n")
 }
 
@@ -449,7 +449,7 @@ fn cEmitSagaBody(
             cWrite(&builder, "    " + output + ".fdn_tag = " +
                 cEnumTag(function.returnType.declaration, 0) + ";\n")
             cWrite(&builder,
-                "    fdn_frame_leave(&fdn_frame_current);\n")
+                "    fdn_frame_pop(&fdn_frame_current);\n")
             cWrite(&builder, "    return " + output + ";\n")
             return
         }

@@ -188,6 +188,18 @@ fn llvmEmitFunctionPrototypes(
     }
 }
 
+// Declares the hidden thread-local slot that holds the innermost frame. An executable contains the
+// runtime that defines it, so its accesses use the local-exec model.
+fn llvmEmitFrameSlot(&builder text.Builder, library bool) void {
+    const visibility = match hostTargetPlatform() {
+        Windows: ""
+        _: "hidden "
+    }
+    const model = if library { "" } else { "(localexec)" }
+    llvmWrite(&builder, "@fdn_frame_current_slot = external " + visibility + "thread_local" +
+        model + " global ptr\n\n")
+}
+
 fn emitSelfHostedLlvmImpl(
     &source firProgram,
     sourcePath String,
@@ -224,9 +236,13 @@ fn emitSelfHostedLlvmImpl(
     llvmEmitHeader(&builder)
     llvmEmitNamedTypes(&builder, &program, &collected)
     llvmEmitStringConstants(&builder, &module)
+    if module.frameSlot {
+        llvmEmitFrameSlot(&builder, libraryBuild)
+    }
     llvmWrite(&builder, llvmFinish(&module.globals))
     llvmWrite(&builder, llvmFinish(&module.functions))
     llvmEmitExternalDeclarations(&builder, &module)
+    llvmEmitDebugModule(&builder, &module, sourcePath)
     llvmFinish(&builder)
 }
 

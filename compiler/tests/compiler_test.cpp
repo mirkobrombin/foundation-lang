@@ -1519,7 +1519,7 @@ fn main() i32 {
     const auto generated = foundation::emitC(*result.fir, "panic.fn");
     expect(generated.find("fdn_panic") != std::string::npos,
            "panic lowers to the fatal runtime operation");
-    expect(generated.find("fdn_frame_enter") != std::string::npos,
+    expect(generated.find("fdn_frame_push") != std::string::npos,
            "generated functions enter Foundation frames");
     expect(generated.find("\"panic.fn\"") != std::string::npos,
            "generated frames retain the source path");
@@ -1565,7 +1565,7 @@ fn main() i32 {
            "divergence propagates through a user function call");
     expect(generated.find("fdn_i32_add") == std::string::npos,
            "code after a diverging operand is not emitted");
-    expect(generated.find("return;\n    fdn_frame_leave") == std::string::npos,
+    expect(generated.find("return;\n    fdn_frame_pop") == std::string::npos,
            "explicit return does not emit a second frame epilogue");
     const auto adapter = generated.find("_value_adapter(void *fdn_env) {");
     const auto adapterWarning = generated.rfind("#pragma warning(disable : 4702)", adapter);
@@ -2213,7 +2213,7 @@ fn main() i32 {
     const auto secondHeader = foundation::emitCHeader(*second.fir);
     expect(firstC == secondC, "C ABI source emission is deterministic");
     expect(firstHeader == secondHeader, "C ABI header emission is deterministic");
-    expect(firstC.find("fdn_frame_enter_native") != std::string::npos,
+    expect(firstC.find("fdn_frame_push_native") != std::string::npos,
            "C ABI wrappers add native trace frames");
     expect(firstC.find("foundation_native_add(int32_t, int32_t);") != std::string::npos,
            "C import receives a public C prototype");

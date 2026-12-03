@@ -259,7 +259,8 @@ fn compileCompilerLibraryObject(
 fn compileCompilerLibraryLlvm(
     generated String,
     output String,
-    positionIndependent bool
+    positionIndependent bool,
+    tlsDescriptors bool
 ) i32 {
     var command = match openCompilerProcess(compilerProgram(.Llvm)) {
         None: {
@@ -271,6 +272,9 @@ fn compileCompilerLibraryLlvm(
         compilerAddArgument(&command, "-Wno-override-module")
     if ready && positionIndependent {
         ready = compilerAddArgument(&command, "-fPIC")
+    }
+    if ready && tlsDescriptors {
+        ready = compilerAddArgument(&command, "-mtls-dialect=gnu2")
     }
     ready = ready && compilerAddArgument(&command, "-c") &&
         compilerAddArgument(&command, generated) && compilerAddArgument(&command, "-o") &&

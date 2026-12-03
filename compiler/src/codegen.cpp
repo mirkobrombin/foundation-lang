@@ -1,4 +1,5 @@
 #include "foundation/codegen.hpp"
+#include "foundation/lower.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1952,6 +1953,8 @@ class FunctionEmitter {
         : out_(out), program_(program), function_(program.functions[functionId]),
           functionId_(functionId), taskPoll_(taskPoll) {}
 
+    void omitFrame() { frameless_ = true; }
+
     bool emitBlock(FirBlockId id, unsigned int depth) {
         for (const auto statement : function_.blocks[id].statements) {
             if (taskPoll_ && emitSuspendingStatement(function_.statements[statement], depth)) {
@@ -2040,16 +2043,13 @@ class FunctionEmitter {
                 return {"(*(" + operand.value + "))", false};
             }
             const auto temporary = nextTemporary();
-            if (unary->operation == FirUnaryOperator::Negate) {
-                emitLocation(expression.span, depth);
-            }
             out_ << indentation(depth) << cType(expression.type) << ' ' << temporary << " = ";
             if (unary->operation == FirUnaryOperator::Negate) {
                 if (isFloating(expression.type)) {
                     out_ << '-' << operand.value << ";\n";
                 } else {
-                    out_ << "fdn_" << cTypeTag(expression.type) << "_negate("
-                         << operand.value << ");\n";
+                    out_ << "fdn_" << cTypeTag(expression.type) << "_negate_at("
+                         << operand.value << locationArguments(expression.span) << ");\n";
                 }
             } else if (unary->operation == FirUnaryOperator::Not) {
                 out_ << '!' << operand.value << ";\n";
@@ -2474,10 +2474,9 @@ class FunctionEmitter {
         }
         const auto length = sequence.kind == TypeKind::Array ? std::to_string(sequence.declaration)
                                                              : base.value + ".fdn_length";
-        emitLocation(span, depth);
         const auto checked = nextTemporary();
-        out_ << indentation(depth) << "size_t " << checked << " = fdn_bounds_check(" << value.value
-             << ", " << length << ");\n";
+        out_ << indentation(depth) << "size_t " << checked << " = fdn_bounds_check_at("
+             << value.value << ", " << length << locationArguments(span) << ");\n";
         return {access + '[' + checked + ']', false};
     }
 
@@ -2500,9 +2499,10 @@ class FunctionEmitter {
 
     std::string emitArithmetic(FirBinaryOperator operation, const Type &type, std::string_view left,
                                std::string_view right, SourceSpan span, unsigned int depth) {
-        if (type.kind != TypeKind::Raw && type.kind != TypeKind::RawConst) {
+        if (operation == FirBinaryOperator::Add && type == stringType) {
             emitLocation(span, depth);
         }
+        const auto checked = locationArguments(span);
         const auto temporary = nextTemporary();
         out_ << indentation(depth) << cType(type) << ' ' << temporary << " = ";
         switch (operation) {
@@ -2513,38 +2513,38 @@ class FunctionEmitter {
                        isFloating(type)) {
                 out_ << left << " + " << right;
             } else {
-                out_ << "fdn_" << cTypeTag(type) << "_add(" << left << ", " << right << ')';
+                out_ << "fdn_" << cTypeTag(type) << "_add_at(" << left << ", " << right << checked << ')';
             }
             break;
         case FirBinaryOperator::Subtract:
             if (type.kind == TypeKind::Raw || type.kind == TypeKind::RawConst || isFloating(type)) {
                 out_ << left << " - " << right;
             } else {
-                out_ << "fdn_" << cTypeTag(type) << "_subtract(" << left << ", " << right << ')';
+                out_ << "fdn_" << cTypeTag(type) << "_subtract_at(" << left << ", " << right << checked << ')';
             }
             break;
         case FirBinaryOperator::Multiply:
             if (isFloating(type)) {
                 out_ << left << " * " << right;
             } else {
-                out_ << "fdn_" << cTypeTag(type) << "_multiply(" << left << ", " << right << ')';
+                out_ << "fdn_" << cTypeTag(type) << "_multiply_at(" << left << ", " << right << checked << ')';
             }
             break;
         case FirBinaryOperator::Divide:
             if (isFloating(type)) {
                 out_ << left << " / " << right;
             } else {
-                out_ << "fdn_" << cTypeTag(type) << "_divide(" << left << ", " << right << ')';
+                out_ << "fdn_" << cTypeTag(type) << "_divide_at(" << left << ", " << right << checked << ')';
             }
             break;
         case FirBinaryOperator::Remainder:
-            out_ << "fdn_" << cTypeTag(type) << "_remainder(" << left << ", " << right << ')';
+            out_ << "fdn_" << cTypeTag(type) << "_remainder_at(" << left << ", " << right << checked << ')';
             break;
         case FirBinaryOperator::ShiftLeft:
-            out_ << "fdn_" << cTypeTag(type) << "_shift_left(" << left << ", " << right << ')';
+            out_ << "fdn_" << cTypeTag(type) << "_shift_left_at(" << left << ", " << right << checked << ')';
             break;
         case FirBinaryOperator::ShiftRight:
-            out_ << "fdn_" << cTypeTag(type) << "_shift_right(" << left << ", " << right << ')';
+            out_ << "fdn_" << cTypeTag(type) << "_shift_right_at(" << left << ", " << right << checked << ')';
             break;
         case FirBinaryOperator::BitwiseAnd:
             out_ << left << " & " << right;
@@ -3466,7 +3466,7 @@ class FunctionEmitter {
                  << blockingWorkName(program_, functionId_, expression) << ")) {\n";
             out_ << indentation(depth + 1)
                  << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-            out_ << indentation(depth + 1) << "fdn_frame_leave(&fdn_frame_current);\n";
+            out_ << indentation(depth + 1) << "fdn_frame_pop(&fdn_frame_current);\n";
             out_ << indentation(depth + 1) << "return FDN_TASK_PENDING;\n";
             out_ << indentation(depth) << "}\n";
 
@@ -3531,7 +3531,7 @@ class FunctionEmitter {
             out_ << ", &" << localValue(callback->resultStorage) << ")) {\n";
             out_ << indentation(depth + 1)
                  << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-            out_ << indentation(depth + 1) << "fdn_frame_leave(&fdn_frame_current);\n";
+            out_ << indentation(depth + 1) << "fdn_frame_pop(&fdn_frame_current);\n";
             out_ << indentation(depth + 1) << "return FDN_TASK_PENDING;\n";
             out_ << indentation(depth) << "}\n";
 
@@ -3571,7 +3571,7 @@ class FunctionEmitter {
             out_ << ")) {\n";
             out_ << indentation(depth + 1)
                  << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-            out_ << indentation(depth + 1) << "fdn_frame_leave(&fdn_frame_current);\n";
+            out_ << indentation(depth + 1) << "fdn_frame_pop(&fdn_frame_current);\n";
             out_ << indentation(depth + 1) << "return FDN_TASK_PENDING;\n";
             out_ << indentation(depth) << "}\n";
             if (typeRequiresDrop(program_, function_.locals[task->local].type)) {
@@ -3647,7 +3647,7 @@ class FunctionEmitter {
         out_ << indentation(depth) << "if (" << status << " == FDN_CHANNEL_PENDING) {\n";
         out_ << indentation(depth + 1)
              << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-        out_ << indentation(depth + 1) << "fdn_frame_leave(&fdn_frame_current);\n";
+        out_ << indentation(depth + 1) << "fdn_frame_pop(&fdn_frame_current);\n";
         out_ << indentation(depth + 1) << "return FDN_TASK_PENDING;\n";
         out_ << indentation(depth) << "}\n";
 
@@ -3842,7 +3842,7 @@ class FunctionEmitter {
         out_ << indentation(depth) << "if (" << status << " == FDN_CHANNEL_PENDING) {\n";
         out_ << indentation(depth + 1)
              << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-        out_ << indentation(depth + 1) << "fdn_frame_leave(&fdn_frame_current);\n";
+        out_ << indentation(depth + 1) << "fdn_frame_pop(&fdn_frame_current);\n";
         out_ << indentation(depth + 1) << "return FDN_TASK_PENDING;\n";
         out_ << indentation(depth) << "}\n";
 
@@ -4067,11 +4067,13 @@ class FunctionEmitter {
                     out_ << indentation(depth) << "fdn_frame->fdn_result_active = true;\n";
                     out_ << indentation(depth)
                          << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-                    out_ << indentation(depth) << "fdn_frame_leave(&fdn_frame_current);\n";
+                    out_ << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
                     out_ << indentation(depth) << "return FDN_TASK_READY;\n";
                     return true;
                 }
-                out_ << indentation(depth) << "fdn_frame_leave(&fdn_frame_current);\n";
+                if (!frameless_) {
+                    out_ << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
+                }
                 out_ << indentation(depth) << "return " << result << ";\n";
             } else {
                 emitDrops(returned->drops, depth);
@@ -4079,11 +4081,13 @@ class FunctionEmitter {
                 if (taskPoll_) {
                     out_ << indentation(depth)
                          << "fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-                    out_ << indentation(depth) << "fdn_frame_leave(&fdn_frame_current);\n";
+                    out_ << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
                     out_ << indentation(depth) << "return FDN_TASK_READY;\n";
                     return true;
                 }
-                out_ << indentation(depth) << "fdn_frame_leave(&fdn_frame_current);\n";
+                if (!frameless_) {
+                    out_ << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
+                }
                 out_ << indentation(depth) << "return;\n";
             }
             return true;
@@ -4232,7 +4236,15 @@ class FunctionEmitter {
         return false;
     }
 
+    std::string locationArguments(SourceSpan span) const {
+        return ", &fdn_frame_current, " + std::to_string(span.line) + ", " +
+               std::to_string(span.column);
+    }
+
     void emitLocation(SourceSpan span, unsigned int depth) {
+        if (frameless_) {
+            return;
+        }
         out_ << indentation(depth) << "fdn_frame_location(&fdn_frame_current, " << span.line
              << ", " << span.column << ");\n";
     }
@@ -4338,6 +4350,7 @@ class FunctionEmitter {
     std::vector<MatchCleanup> matchCleanups_;
     std::vector<std::size_t> loopCleanupDepths_;
     bool taskPoll_{};
+    bool frameless_{};
 };
 
 std::string cFieldDeclarator(const Type &type, const std::string &name, bool nativeArrays) {
@@ -5288,7 +5301,7 @@ void emitBlockingWorkDefinitions(std::ostringstream &out, const FirProgram &prog
                                       ? std::string_view("main")
                                       : std::string_view(function.packageName);
         const auto &expression = function.expressions[expressionId];
-        out << "    fdn_frame_enter(&fdn_frame_current, " << cString(framePackage) << ", "
+        out << "    fdn_frame_push(&fdn_frame_current, " << cString(framePackage) << ", "
             << cString(traceFunctionName(function)) << ", " << cString(traceSource) << ", "
             << expression.span.line << ", " << expression.span.column << ");\n";
         out << "    ";
@@ -5308,7 +5321,7 @@ void emitBlockingWorkDefinitions(std::ostringstream &out, const FirProgram &prog
             out << "    fdn_frame->fdn_local_" << *blocking->resultStorage
                 << "_active = true;\n";
         }
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "}\n\n";
     }
 }
@@ -5384,7 +5397,7 @@ void emitCallbackWorkDefinitions(std::ostringstream &out, const FirProgram &prog
         out << "    struct " << frame << " *fdn_frame = (struct " << frame
             << " *)fdn_raw;\n";
         out << "    struct fdn_frame fdn_frame_current;\n";
-        out << "    fdn_frame_enter_native(&fdn_frame_current, "
+        out << "    fdn_frame_push_native(&fdn_frame_current, "
             << cString(*target.cSymbol) << ", " << cString(traceSource) << ", "
             << expression.span.line << ", " << expression.span.column << ");\n";
         out << "    " << *target.cSymbol << '(';
@@ -5398,7 +5411,7 @@ void emitCallbackWorkDefinitions(std::ostringstream &out, const FirProgram &prog
             out << ", ";
         }
         out << "fdn_operation);\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "}\n\n";
 
         if (!target.callbackCancelSymbol.has_value()) {
@@ -5413,12 +5426,12 @@ void emitCallbackWorkDefinitions(std::ostringstream &out, const FirProgram &prog
         out << "        fdn_panic_cstr(\"callback cancellation has no operation\");\n";
         out << "    }\n";
         out << "    struct fdn_frame fdn_frame_current;\n";
-        out << "    fdn_frame_enter_native(&fdn_frame_current, "
+        out << "    fdn_frame_push_native(&fdn_frame_current, "
             << cString(*target.callbackCancelSymbol) << ", " << cString(traceSource) << ", "
             << expression.span.line << ", " << expression.span.column << ");\n";
         out << "    " << *target.callbackCancelSymbol << "(fdn_frame->"
             << callbackOperationName(expressionId) << ");\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "}\n\n";
     }
 }
@@ -5488,7 +5501,7 @@ void emitTaskSupport(std::ostringstream &out, const FirProgram &program, FirFunc
         const auto framePackage = function.packageName.empty()
                                       ? std::string_view("main")
                                       : std::string_view(function.packageName);
-        out << "    fdn_frame_enter(&fdn_frame_current, " << cString(framePackage) << ", "
+        out << "    fdn_frame_push(&fdn_frame_current, " << cString(framePackage) << ", "
             << cString(traceFunctionName(function)) << ", " << cString(traceSource) << ", "
             << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
         out << "    switch (fdn_frame->fdn_state) {\n";
@@ -5516,7 +5529,7 @@ void emitTaskSupport(std::ostringstream &out, const FirProgram &program, FirFunc
         if (!exits) {
             if (function.returnType == voidType) {
                 out << "    fdn_task_cancellation_leave(fdn_previous_cancellation);\n";
-                out << "    fdn_frame_leave(&fdn_frame_current);\n";
+                out << "    fdn_frame_pop(&fdn_frame_current);\n";
                 out << "    return FDN_TASK_READY;\n";
             } else {
                 out << "    fdn_panic_cstr(\"task completed without a result\");\n";
@@ -5826,7 +5839,7 @@ void emitVariadicWrapper(std::ostringstream &out, const FirProgram &program, Fir
     emitVariadicWrapperSignature(out, program, id, extras);
     out << " {\n";
     out << "    fdn_frame fdn_frame_current;\n";
-    out << "    fdn_frame_enter_native(&fdn_frame_current, " << cString(*function.cSymbol)
+    out << "    fdn_frame_push_native(&fdn_frame_current, " << cString(*function.cSymbol)
         << ", " << cString(sourceFramePath(function, sourcePath)) << ", "
         << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
     std::ostringstream invocation;
@@ -5844,11 +5857,11 @@ void emitVariadicWrapper(std::ostringstream &out, const FirProgram &program, Fir
         out << "    fdn_panic_cstr(\"C function returned\");\n";
     } else if (function.returnType == voidType) {
         out << "    " << invocation.str() << ";\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
     } else {
         out << "    " << cType(function.returnType) << " fdn_result = " << invocation.str()
             << ";\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "    return fdn_result;\n";
     }
     out << "}\n\n";
@@ -5860,21 +5873,21 @@ void emitImportedFunction(std::ostringstream &out, const FirProgram &program,
     emitSignature(out, program, id);
     out << " {\n";
     out << "    fdn_frame fdn_frame_current;\n";
-    out << "    fdn_frame_enter_native(&fdn_frame_current, " << cString(*function.cSymbol)
+    out << "    fdn_frame_push_native(&fdn_frame_current, " << cString(*function.cSymbol)
         << ", " << cString(sourceFramePath(function, sourcePath)) << ", "
         << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
     if (function.returnType == voidType) {
         out << "    " << *function.cSymbol << '(';
         emitCArguments(out, function, false);
         out << ");\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "    return;\n";
     } else {
         out << "    " << cType(function.returnType) << " fdn_result = " << *function.cSymbol
             << '(';
         emitCArguments(out, function, false);
         out << ");\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "    return fdn_result;\n";
     }
     out << "}\n";
@@ -5886,7 +5899,7 @@ void emitExportedWrapper(std::ostringstream &out, const FirProgram &program,
     emitCAbiSignature(out, function, true);
     out << " {\n";
     out << "    fdn_frame fdn_frame_current;\n";
-    out << "    fdn_frame_enter_native(&fdn_frame_current, " << cString(*function.cSymbol)
+    out << "    fdn_frame_push_native(&fdn_frame_current, " << cString(*function.cSymbol)
         << ", " << cString(sourceFramePath(function, sourcePath)) << ", "
         << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
     if (function.diverges) {
@@ -5897,14 +5910,14 @@ void emitExportedWrapper(std::ostringstream &out, const FirProgram &program,
         out << "    " << functionName(program, id) << '(';
         emitCArguments(out, function, true);
         out << ");\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "    return;\n";
     } else {
         out << "    " << cType(function.returnType) << " fdn_result = "
             << functionName(program, id) << '(';
         emitCArguments(out, function, true);
         out << ");\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "    return fdn_result;\n";
     }
     out << "}\n";
@@ -5994,7 +6007,7 @@ void emitStateTransitionBody(std::ostringstream &out, const FirProgram &program,
     out << "        " << result << ".fdn_tag = "
         << enumTag(function.returnType.declaration, 1) << ";\n";
     out << "    }\n";
-    out << "    fdn_frame_leave(&fdn_frame_current);\n";
+    out << "    fdn_frame_pop(&fdn_frame_current);\n";
     out << "    return " << result << ";\n";
 }
 
@@ -6040,7 +6053,7 @@ void emitStateTimeoutBody(std::ostringstream &out, const FirProgram &program,
     out << "        " << result << ".fdn_tag = "
         << enumTag(function.returnType.declaration, 0) << ";\n";
     out << "    }\n";
-    out << "    fdn_frame_leave(&fdn_frame_current);\n";
+    out << "    fdn_frame_pop(&fdn_frame_current);\n";
     out << "    return " << result << ";\n";
 }
 
@@ -6094,7 +6107,7 @@ void emitWorkflowReturnError(std::ostringstream &out, const FirProgram &program,
                        stepValue + ".fdn_data." + payloadName(1), depth);
     out << indentation(depth) << result << ".fdn_tag = "
         << enumTag(function.returnType.declaration, 1) << ";\n";
-    out << indentation(depth) << "fdn_frame_leave(&fdn_frame_current);\n";
+    out << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
     out << indentation(depth) << "return " << result << ";\n";
 }
 
@@ -6136,7 +6149,7 @@ void emitPipelineBody(std::ostringstream &out, const FirProgram &program,
             }
             out << "    " << output << ".fdn_tag = "
                 << enumTag(function.returnType.declaration, 0) << ";\n";
-            out << "    fdn_frame_leave(&fdn_frame_current);\n";
+            out << "    fdn_frame_pop(&fdn_frame_current);\n";
             out << "    return " << output << ";\n";
             return;
         }
@@ -6210,7 +6223,7 @@ void emitSagaFailure(std::ostringstream &out, const FirProgram &program,
                        result + ".fdn_data." + payloadName(1), failure, 2);
     out << "        " << result << ".fdn_tag = "
         << enumTag(function.returnType.declaration, 1) << ";\n";
-    out << "        fdn_frame_leave(&fdn_frame_current);\n";
+    out << "        fdn_frame_pop(&fdn_frame_current);\n";
     out << "        return " << result << ";\n";
 }
 
@@ -6247,7 +6260,7 @@ void emitSagaBody(std::ostringstream &out, const FirProgram &program,
         }
         out << "    " << output << ".fdn_tag = "
             << enumTag(function.returnType.declaration, 0) << ";\n";
-        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    fdn_frame_pop(&fdn_frame_current);\n";
         out << "    return " << output << ";\n";
     }
 }
@@ -6544,14 +6557,18 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         }
         emitSignature(out, program, index);
         out << " {\n";
-        out << "    fdn_frame fdn_frame_current;\n";
-        const auto traceSource = function.sourcePath.empty() ? sourcePath : function.sourcePath;
-        const auto framePackage = function.packageName.empty()
-                                      ? std::string_view("main")
-                                      : std::string_view(function.packageName);
-        out << "    fdn_frame_enter(&fdn_frame_current, " << cString(framePackage) << ", "
-            << cString(traceFunctionName(function)) << ", " << cString(traceSource) << ", "
-            << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
+        const auto frameless = firFunctionOmitsFrame(program, index);
+        if (!frameless) {
+            out << "    fdn_frame fdn_frame_current;\n";
+            const auto traceSource =
+                function.sourcePath.empty() ? sourcePath : function.sourcePath;
+            const auto framePackage = function.packageName.empty()
+                                          ? std::string_view("main")
+                                          : std::string_view(function.packageName);
+            out << "    fdn_frame_push(&fdn_frame_current, " << cString(framePackage) << ", "
+                << cString(traceFunctionName(function)) << ", " << cString(traceSource) << ", "
+                << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
+        }
         if (function.closure) {
             const auto hasCaptures = std::any_of(
                 function.locals.begin(), function.locals.end(),
@@ -6565,6 +6582,9 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
             }
         }
         FunctionEmitter emitter(out, program, index);
+        if (frameless) {
+            emitter.omitFrame();
+        }
         for (const auto parameter : function.parameters) {
             out << "    (void)" << localName(function, parameter) << ";\n";
         }
@@ -6600,8 +6620,8 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         } else {
             exits = emitter.emitBlock(function.body, 1);
         }
-        if (function.returnType == voidType && !exits) {
-            out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        if (function.returnType == voidType && !exits && !frameless) {
+            out << "    fdn_frame_pop(&fdn_frame_current);\n";
         }
         out << "}\n";
         if (index + 1 != program.functions.size()) {
