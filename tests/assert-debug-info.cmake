@@ -25,7 +25,8 @@ backtrace
 continue
 info locals
 print origin
-print *label
+printf "radius = %lld\n", radius
+ptype *label
 ptype origin
 up
 print values
@@ -46,7 +47,9 @@ foreach(expected IN ITEMS
         "scale = 21"
         "shifted = 9"
         "= {x = 4, y = 5}"
-        "length = 6"
+        "radius = 7"
+        "type = struct String"
+        "usize length;"
         "type = struct point {\n    i32 x;\n    i32 y;\n}"
         "= {1, 2, 3}"
         "= {tag = 1, Circle = 7}"

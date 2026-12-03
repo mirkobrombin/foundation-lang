@@ -473,20 +473,29 @@ fn llvmEmitAllocationCheck(
 
 fn llvmEmitMainWrapper(
     &module llvmModuleEmission,
-    &program firProgram
+    &program firProgram,
+    sourcePath String
 ) void {
     const mainFunction = program.main
     var function = cFunctionAt(&program, mainFunction)
     var builder = text.NewBuilder()
-    if function.parameters.len() != 0 {
-        llvmWrite(&builder, "define i32 @main(i32 %argc, ptr %argv) {\n")
-    } else {
-        llvmWrite(&builder, "define i32 @main() {\n")
-    }
     var state = newLlvmFunctionEmission(mainFunction, 0)
+    const acceptsArguments = function.parameters.len() != 0
+    const intType = llvmDebugBasic("i32", 32, "DW_ATE_signed")
+    const types = if acceptsArguments {
+        const argvType = "!DIBasicType(tag: DW_TAG_unspecified_type, name: \"char **\")"
+        intType + ", " + intType + ", " + argvType
+    } else {
+        intType
+    }
+    const attachment = llvmDebugBeginSubprogram(
+        &module, &function, &state, sourcePath, "main", types)
+    llvmDebugNode(&module, state.debugScope, state.debugSubprogram + ")")
+    const parameters = if acceptsArguments { "i32 %argc, ptr %argv" } else { "" }
+    llvmWrite(&builder, "define i32 @main(" + parameters + ")" + attachment + " {\n")
     llvmBlock(&builder, &state, "entry")
     var call = "call i32 @" + llvmFunctionName(&program, mainFunction) + "("
-    if function.parameters.len() != 0 {
+    if acceptsArguments {
         const parameter = cU64At(&function.parameters, 0)
         var parameterType = llvmLocalTypeAt(&function, parameter)
         const positiveBlock = llvmNextBlock(&state, "arguments.present")

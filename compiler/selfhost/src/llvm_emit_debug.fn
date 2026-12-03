@@ -597,7 +597,6 @@ fn llvmDebugBeginFunction(
     &state llvmFunctionEmission,
     sourcePath String
 ) String {
-    const file = llvmDebugFileNode(&module, llvmDebugSourcePath(&function, sourcePath))
     var types = if function.diverges {
         "null"
     } else {
@@ -610,10 +609,23 @@ fn llvmDebugBeginFunction(
         types = types + ", " + llvmDebugType(&module, &program, &valueType)
         parameter += 1
     }
+    const name = llvmDebugFunctionName(&function)
+    llvmDebugBeginSubprogram(&module, &function, &state, sourcePath, name, types)
+}
+
+fn llvmDebugBeginSubprogram(
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    sourcePath String,
+    name String,
+    types String
+) String {
+    const file = llvmDebugFileNode(&module, llvmDebugSourcePath(&function, sourcePath))
     const node = llvmDebugReserve(&module)
     const line = format.U64(function.sourceSpan.line)
     state.debugSubprogram = "distinct !DISubprogram(name: " +
-        llvmDebugString(llvmDebugFunctionName(&function)) + ", scope: " + file + ", file: " +
+        llvmDebugString(name) + ", scope: " + file + ", file: " +
         file + ", line: " + line + ", type: !DISubroutineType(types: !{" + types +
         "}), scopeLine: " + line +
         ", flags: DIFlagPrototyped, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0"
