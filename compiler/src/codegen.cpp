@@ -4377,7 +4377,7 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
                 << cFieldDeclarator(declaration.type,
                                     exportedName ? declaration.name : fieldName(field), true)
                 << ";\n";
-        } else if (exportedName) {
+        } else if (exportedName && !type.cLayout) {
             out << "    " << alignment << "union {\n";
             out << "        " << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays)
                 << ";\n";

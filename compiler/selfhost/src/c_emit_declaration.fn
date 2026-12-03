@@ -427,7 +427,8 @@ fn cEmitStructDefinition(
             cWrite(&builder, "    " + specifiers + cFieldDeclarator(&field.type, name, true) +
                 ";\n")
         }
-        if !publicNames && exportedName {
+        const aliased = exportedName && !declaration.cLayout
+        if !publicNames && aliased {
             cWrite(&builder, "    " + specifiers + "union {\n")
             cWrite(&builder, "        " +
                 cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
@@ -435,7 +436,7 @@ fn cEmitStructDefinition(
                 cFieldDeclarator(&field.type, publicName, nativeArrays) + ";\n")
             cWrite(&builder, "    };\n")
         }
-        if !publicNames && !exportedName {
+        if !publicNames && !aliased {
             cWrite(&builder, "    " + specifiers +
                 cFieldDeclarator(&field.type, storage, nativeArrays) + ";\n")
         }
