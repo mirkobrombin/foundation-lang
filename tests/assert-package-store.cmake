@@ -11,6 +11,17 @@ set(REGISTRY "${WORK}/registry")
 set(HOME_ROOT "${WORK}/home")
 set(STORE "${HOME_ROOT}/store/sha256")
 set(LOCKED_DIGEST "0bc682288bc50e8572e3deba8ff889750aeabcb836ab65dd5e0e1ccd121daa71")
+set(user_environment
+    "HOME=${WORK}/user"
+    "XDG_CACHE_HOME=${WORK}/user/cache"
+    "LOCALAPPDATA=${WORK}/user/appdata")
+if(CMAKE_HOST_APPLE)
+    set(platform_cache "Library/Caches/Foundation")
+elseif(CMAKE_HOST_WIN32)
+    set(platform_cache "appdata/Foundation")
+else()
+    set(platform_cache "cache/foundation")
+endif()
 file(COPY "${WORK}/fixture/registry/" DESTINATION "${REGISTRY}")
 
 # Runs the compiler with the given Foundation home and an isolated user
@@ -19,8 +30,7 @@ function(run_store label home)
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E env
                 "FOUNDATION_HOME=${home}"
-                "HOME=${WORK}/user"
-                "XDG_CACHE_HOME=${WORK}/user/cache"
+                ${user_environment}
                 "${PROGRAM}" ${ARGN}
         RESULT_VARIABLE status
         OUTPUT_VARIABLE output
@@ -169,13 +179,12 @@ if(NOT store_output STREQUAL "hello from cache\n42\n" OR
     message(FATAL_ERROR "a build did not fetch the exact locked release:\n${store_output}")
 endif()
 
-set(legacy "${WORK}/user/cache/foundation/packages")
+set(legacy "${WORK}/user/${platform_cache}/packages")
 require_store("populate a legacy cache" "${HOME_ROOT}"
     package fetch "${APP}" --cache "${legacy}")
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env --unset=FOUNDATION_HOME
-            "HOME=${WORK}/user"
-            "XDG_CACHE_HOME=${WORK}/user/cache"
+            ${user_environment}
             "${PROGRAM}" package fetch "${APP}"
     RESULT_VARIABLE migrated_status
     OUTPUT_VARIABLE migrated_output
@@ -183,7 +192,7 @@ execute_process(
 )
 if(NOT migrated_status EQUAL 0 OR
    NOT migrated_output MATCHES
-       "verified [^\n]*/user/cache/foundation/store/sha256/${LOCKED_DIGEST}" OR
+       "verified [^\n]*/user/${platform_cache}/store/sha256/${LOCKED_DIGEST}" OR
    migrated_output MATCHES "changed ")
     message(FATAL_ERROR
         "the legacy cache was not imported:\n${migrated_output}${migrated_error}")
