@@ -302,6 +302,9 @@ std::optional<std::string> zigFunctionType(const PiiType &type) {
         }
         output << *parameter;
     }
+    if (type.variadic) {
+        output << ", ...";
+    }
     output << ") callconv(.c) " << *result;
     return output.str();
 }
@@ -325,6 +328,9 @@ std::optional<std::string> rustFunctionType(const PiiType &type) {
             output << ", ";
         }
         output << *parameter;
+    }
+    if (type.variadic) {
+        output << ", ...";
     }
     output << ") -> " << *result;
     return output.str();
@@ -581,7 +587,7 @@ std::string goSourceTypeTag(Type type) {
 std::string piiTypeKey(const PiiType &type) {
     std::ostringstream output;
     output << static_cast<int>(type.kind) << ':' << type.name << ':' << type.abi << ':'
-           << type.nullable << '<';
+           << type.nullable << ':' << type.variadic << '<';
     for (const auto &argument : type.arguments) {
         output << piiTypeKey(argument) << ';';
     }
@@ -626,7 +632,7 @@ std::optional<std::string> goType(const PiiType &type, const GoCallbackTypes &ca
                                   bool dynamicFunction, bool layoutField = false);
 
 std::optional<std::string> goFunctionType(const PiiType &type, const GoCallbackTypes &callbacks) {
-    if (type.abi != "c11" || type.arguments.empty()) {
+    if (type.abi != "c11" || type.arguments.empty() || type.variadic) {
         return std::nullopt;
     }
     std::ostringstream output;

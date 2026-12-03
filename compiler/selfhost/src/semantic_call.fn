@@ -749,17 +749,7 @@ fn analyzeSemanticCallInner(
     index = parameterCount
     while variadic && index < actualTypes.len() {
         var extra = semanticTypeArenaAt(&actualTypes, index)
-        const scalar = isSemanticMachineScalar(&extra) && !extra.kind.Matches("Void") &&
-            !extra.kind.Matches("Never")
-        const pointer = (extra.kind.Matches("Raw") || extra.kind.Matches("RawConst")) &&
-            extra.arguments.len() == 1
-        if !extra.kind.Matches("Invalid") && !scalar && !pointer && !isCSemanticFunction(&extra) {
-            analyzer.diagnostics.reportError(
-                "FDN2510",
-                "variadic C argument must be a machine scalar, raw pointer, or C function pointer",
-                span
-            )
-        }
+        rejectSemanticVariadicExtra(&analyzer, &extra, span)
         index += 1
     }
     var typeParameterNames = semanticFunctionTypeParameters(&source, function)
@@ -963,9 +953,15 @@ fn analyzeSemanticFunctionValueCall(
             "FDN2043", "function value call does not accept type arguments", span)
     }
     const parameterCount = functionType.arguments.len() - 1
-    if arguments.len() != parameterCount {
+    const variadicValue = isVariadicCSemanticFunction(&functionType)
+    if (variadicValue && arguments.len() < parameterCount) ||
+        (!variadicValue && arguments.len() != parameterCount) {
         analyzer.diagnostics.reportError(
             "FDN2010", "wrong argument count for " + callee, span)
+    }
+    if variadicValue && analyzer.state.unsafeDepth == 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2213", "variadic C call requires an unsafe block", span)
     }
     var borrows = newArena<Option<semanticType>>()
     var conversions = newArena<Option<contractConversion>>()
@@ -1009,6 +1005,9 @@ fn analyzeSemanticFunctionValueCall(
                 Some(value): { conversion = .Some(value) }
             }
         }
+        if variadicValue && index >= parameterCount {
+            rejectSemanticVariadicExtra(&analyzer, &actual, span)
+        }
         discard conversions.add($conversion)
         discard parameters.add(index)
         index += 1
@@ -1020,6 +1019,24 @@ fn analyzeSemanticFunctionValueCall(
     target.argumentParameters = parameters
     setSemanticCallTarget(&analyzer, expression, $target)
     semanticTypeArgument(&functionType, 0)
+}
+
+fn rejectSemanticVariadicExtra(
+    &analyzer semanticAnalyzer,
+    &extra semanticType,
+    span sourceSpan
+) void {
+    const scalar = isSemanticMachineScalar(&extra) && !extra.kind.Matches("Void") &&
+        !extra.kind.Matches("Never")
+    const pointer = (extra.kind.Matches("Raw") || extra.kind.Matches("RawConst")) &&
+        extra.arguments.len() == 1
+    if !extra.kind.Matches("Invalid") && !scalar && !pointer && !isCSemanticFunction(&extra) {
+        analyzer.diagnostics.reportError(
+            "FDN2510",
+            "variadic C argument must be a machine scalar, raw pointer, or C function pointer",
+            span
+        )
+    }
 }
 
 fn semanticModeFromFunctionType(

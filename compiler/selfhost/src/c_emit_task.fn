@@ -419,6 +419,7 @@ fn cEmitChannelSuspension(
     receive Option<firChannelReceiveExpression>,
     resultLocal Option<u64>,
     discarded bool,
+    elseForm Option<cChannelElse>,
     depth u64
 ) void {
     var isSend = false
@@ -564,8 +565,73 @@ fn cEmitChannelSuspension(
                         cLocalValue(&function, resultStorage, true) + ";\n")
                 }
             } else {
-                panic("channel Result is neither bound nor discarded")
+                match elseForm {
+                    Some(form): cEmitChannelElse(&builder, &program, &function,
+                        &state, resultStorage, &resultType, form, depth)
+                    None: panic("channel Result is neither bound nor discarded")
+                }
             }
+        }
+    }
+}
+
+// How a `let ... else` or a Result `else` takes a channel operation's
+// result once the suspension completed.
+struct cChannelElse {
+    local Option<u64>
+    errorLocal u64
+    elseBlock u64
+}
+
+fn cEmitChannelElse(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    resultStorage u64,
+    &resultType semanticType,
+    form cChannelElse,
+    depth u64
+) void {
+    const storage = cLocalValue(&function, resultStorage, true)
+    const owned = cTypeRequiresDrop(&program, &resultType)
+    cWrite(&builder, cIndent(depth) + "if (" + storage + ".fdn_tag == " +
+        cEnumTag(resultType.declaration, 1) + ") {\n")
+    cWrite(&builder, cIndent(depth + 1) +
+        cLocalValue(&function, form.errorLocal, true) + " = " + storage +
+        ".fdn_data." + cPayloadName(1) + ";\n")
+    if owned {
+        cWrite(&builder, cIndent(depth + 1) +
+            cLocalActive(resultStorage) + " = false;\n")
+    }
+    cActivateLocal(&builder, &program, &function, &state,
+        form.errorLocal, depth + 1)
+    cWrite(&builder, cIndent(depth + 1) + "(void)" +
+        cLocalValue(&function, form.errorLocal, true) + ";\n")
+    discard cEmitBlock(&builder, &program, &function, &state,
+        form.elseBlock, depth + 1)
+    cWrite(&builder, cIndent(depth) + "}\n")
+    match form.local {
+        None: {
+            if owned {
+                cEmitLocalDrop(&builder, &program, &function,
+                    &state, resultStorage, depth)
+                return
+            }
+            cWrite(&builder, cIndent(depth) + "(void)" + storage + ";\n")
+        }
+        Some(local): {
+            cWrite(&builder, cIndent(depth) +
+                cLocalValue(&function, local, true) + " = " + storage +
+                ".fdn_data." + cPayloadName(0) + ";\n")
+            if owned {
+                cWrite(&builder, cIndent(depth) +
+                    cLocalActive(resultStorage) + " = false;\n")
+            }
+            cActivateLocal(&builder, &program, &function, &state,
+                local, depth)
+            cWrite(&builder, cIndent(depth) + "(void)" +
+                cLocalValue(&function, local, true) + ";\n")
         }
     }
 }
@@ -593,6 +659,48 @@ fn cEmitSuspendingStatement(
             &function, &state, expression.expression, .None, false, depth)
         Discard(discarded): cEmitSuspendingExpression(&builder, &program,
             &function, &state, discarded.expression, .None, true, depth)
+        LetElse(binding): cEmitSuspendingChannelElse(&builder, &program,
+            &function, &state, binding.initializer, cChannelElse {
+                local = .Some(binding.local)
+                errorLocal = binding.errorLocal
+                elseBlock = binding.elseBlock
+            }, depth)
+        ResultElse(binding): cEmitSuspendingChannelElse(&builder, &program,
+            &function, &state, binding.expression, cChannelElse {
+                local = .None
+                errorLocal = binding.errorLocal
+                elseBlock = binding.elseBlock
+            }, depth)
+        _: false
+    }
+}
+
+fn cEmitSuspendingChannelElse(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    expressionID u64,
+    form cChannelElse,
+    depth u64
+) bool {
+    const expression = cExpressionAt(&function, expressionID)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        ChannelSend(payload): {
+            cEmitChannelSuspension(&builder, &program, &function, &state,
+                expressionID, .Some($payload), .None, .None, false,
+                .Some(form), depth)
+            true
+        }
+        ChannelReceive(payload): {
+            cEmitChannelSuspension(&builder, &program, &function, &state,
+                expressionID, .None, .Some(payload), .None, false,
+                .Some(form), depth)
+            true
+        }
         _: false
     }
 }
@@ -630,13 +738,13 @@ fn cEmitSuspendingExpression(
         ChannelSend(payload): {
             cEmitChannelSuspension(&builder, &program, &function, &state,
                 expressionID, .Some($payload), .None,
-                resultLocal, discarded, depth)
+                resultLocal, discarded, .None, depth)
             true
         }
         ChannelReceive(payload): {
             cEmitChannelSuspension(&builder, &program, &function, &state,
                 expressionID, .None, .Some(payload),
-                resultLocal, discarded, depth)
+                resultLocal, discarded, .None, depth)
             true
         }
         _: false

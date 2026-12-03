@@ -81,6 +81,16 @@ class TypeLookahead {
         return true;
     }
 
+    bool matchEllipsis() {
+        if (current_ + 2 >= tokens_.size() || !check(TokenKind::Dot) ||
+            tokens_[current_ + 1].kind != TokenKind::Dot ||
+            tokens_[current_ + 2].kind != TokenKind::Dot) {
+            return false;
+        }
+        current_ += 3;
+        return true;
+    }
+
     bool scanType(std::size_t depth) {
         if (depth >= maxTypeDepth || !withinBudget()) {
             return false;
@@ -119,6 +129,9 @@ class TypeLookahead {
                     return false;
                 }
                 while (match(TokenKind::Comma)) {
+                    if (matchEllipsis()) {
+                        break;
+                    }
                     if (check(TokenKind::Ampersand) || check(TokenKind::Dollar)) {
                         ++current_;
                     }
@@ -715,6 +728,28 @@ TypeSyntax Parser::typeSyntax(const char *code, const char *message) {
         expect(TokenKind::LeftParen, "FDN1120", "expected ( in function type");
         if (!check(TokenKind::RightParen)) {
             do {
+                if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot &&
+                    peek(2).kind == TokenKind::Dot) {
+                    const auto ellipsis = advance();
+                    advance();
+                    advance();
+                    if (!cFunction) {
+                        diagnostics_.error("FDN2511",
+                                           "... ends only the parameters of an extern c fn type",
+                                           ellipsis.span);
+                    } else if (type.arguments.empty()) {
+                        diagnostics_.error("FDN2511",
+                                           "... follows at least one fixed parameter",
+                                           ellipsis.span);
+                    } else {
+                        type.name = "[c-variadic-function]";
+                    }
+                    if (!check(TokenKind::RightParen)) {
+                        diagnostics_.error("FDN2511", "... must be the last parameter",
+                                           ellipsis.span);
+                    }
+                    break;
+                }
                 auto mode = std::string{"[function-read]"};
                 auto modeSpan = current().span;
                 if (match(TokenKind::Ampersand)) {
@@ -2594,7 +2629,7 @@ AstExpressionId Parser::primary() {
             --current_;
             type = typeSyntax("FDN1063", "expected type");
         }
-        if (match(TokenKind::LeftParen)) {
+        if (continuesLine() && match(TokenKind::LeftParen)) {
             result = finishCall(name, std::move(type.arguments));
         } else if (structLiteralsAllowed_ && check(TokenKind::LeftBrace) &&
                    (peek(1).kind == TokenKind::RightBrace ||
@@ -2712,7 +2747,7 @@ AstExpressionId Parser::finishMember(std::optional<AstExpressionId> base) {
     std::vector<AstExpressionId> arguments;
     std::vector<std::optional<std::string>> argumentNames;
     std::vector<std::optional<SourceSpan>> argumentNameSpans;
-    if (match(TokenKind::LeftParen)) {
+    if (continuesLine() && match(TokenKind::LeftParen)) {
         invoked = true;
         if (!check(TokenKind::RightParen)) {
             do {

@@ -406,7 +406,7 @@ class LlvmEmitter {
             module_.addModuleFlag(llvm::Module::Warning, "Dwarf Version", 5);
         }
         debugBuilder_->createCompileUnit(
-            llvm::dwarf::DW_LANG_C11, primaryDebugFile_, "Foundation Lang 1.1.0",
+            llvm::dwarf::DW_LANG_C11, primaryDebugFile_, "Foundation Lang 1.1.1",
             options_.optimize, "", 0);
     }
 
@@ -1000,7 +1000,7 @@ class LlvmEmitter {
             }
             parameters.push_back(parameter);
         }
-        return llvm::FunctionType::get(result, parameters, false);
+        return llvm::FunctionType::get(result, parameters, isVariadicCFunction(type));
     }
 
     void declareCallableSupport() {
@@ -3143,6 +3143,9 @@ class LlvmEmitter {
             dropLocal(storage);
             return;
         }
+        if (keepSuspendedResult_) {
+            return;
+        }
         if (type != voidType) {
             fail(span, "LLVM task operation result is neither bound nor discarded");
         }
@@ -3652,6 +3655,13 @@ class LlvmEmitter {
                        std::get_if<FirDiscardStatement>(&statement.value)) {
             expression = discardStatement->expression;
             discarded = true;
+        } else if (const auto *letElse = std::get_if<FirLetElseStatement>(&statement.value)) {
+            return emitSuspendingChannelElse(letElse->initializer, letElse, nullptr,
+                                             statement.span);
+        } else if (const auto *resultElse =
+                       std::get_if<FirResultElseStatement>(&statement.value)) {
+            return emitSuspendingChannelElse(resultElse->expression, nullptr, resultElse,
+                                             statement.span);
         } else {
             return false;
         }
@@ -3675,6 +3685,40 @@ class LlvmEmitter {
             return emitSuspendingChannel(expression, nullptr, receive, resultLocal, discarded);
         }
         return false;
+    }
+
+    bool emitSuspendingChannelElse(FirExpressionId expression, const FirLetElseStatement *letElse,
+                                   const FirResultElseStatement *resultElse, SourceSpan span) {
+        if (expression >= function_->expressions.size()) {
+            return false;
+        }
+        const auto &value = function_->expressions[expression].value;
+        const auto *send = std::get_if<FirChannelSendExpression>(&value);
+        const auto *receive = std::get_if<FirChannelReceiveExpression>(&value);
+        if (send == nullptr && receive == nullptr) {
+            return false;
+        }
+        const auto resultStorage = send != nullptr ? send->resultStorage : receive->resultStorage;
+        keepSuspendedResult_ = true;
+        emitSuspendingChannel(expression, send, receive, std::nullopt, false);
+        keepSuspendedResult_ = false;
+        if (builder_.GetInsertBlock() == nullptr ||
+            builder_.GetInsertBlock()->getTerminator() != nullptr) {
+            return true;
+        }
+        const auto resultType = function_->locals[resultStorage].type;
+        deactivateLocal(resultStorage);
+        if (letElse != nullptr) {
+            static_cast<void>(
+                emitLetElseResult(*letElse, locals_[resultStorage], resultType, span));
+            return true;
+        }
+        if (emitResultElseResult(*resultElse, locals_[resultStorage], resultType, span)) {
+            return true;
+        }
+        activateLocal(resultStorage);
+        dropLocal(resultStorage);
+        return true;
     }
 
     bool emitStatement(FirStatementId id) {
@@ -5674,7 +5718,16 @@ class LlvmEmitter {
                 fail(span, "LLVM backend cannot lower this callable signature");
                 return {};
             }
-            if (isCFunction(callableTypeValue)) {
+            if (isVariadicCFunction(callableTypeValue)) {
+                const auto fixed = callableTypeValue.arguments.size() - 1;
+                for (auto index = fixed; index < values.size() && index < call.arguments.size();
+                     ++index) {
+                    const auto &extra = function_->expressions[call.arguments[index]].type;
+                    values[index] =
+                        promoteVariadic(builder_, toAbi(builder_, values[index], extra), extra);
+                }
+                result = builder_.CreateCall(signature, callable, values);
+            } else if (isCFunction(callableTypeValue)) {
                 result = builder_.CreateCall(signature, callable, values);
             } else {
                 auto *environment = builder_.CreateExtractValue(callable, 0);
@@ -7151,6 +7204,7 @@ class LlvmEmitter {
     std::vector<LoopTarget> loops_;
     std::vector<MatchCleanup> matchCleanups_;
     bool taskPoll_{};
+    bool keepSuspendedResult_{};
     TaskAdapter *taskAdapter_{};
     llvm::Value *taskFrame_{};
     llvm::Value *taskPreviousCancellation_{};

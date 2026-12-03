@@ -206,17 +206,20 @@ std::string displayTypeSyntax(const TypeSyntax &type) {
                displayTypeSyntax(type.arguments[0]);
     }
     if ((type.name == "[function]" || type.name == "[transferable-function]" ||
-         type.name == "[c-function]") &&
+         type.name == "[c-function]" || type.name == "[c-variadic-function]") &&
         !type.arguments.empty()) {
         std::string result = type.name == "[transferable-function]"
                                  ? "transferable fn("
-                             : type.name == "[c-function]" ? "extern c fn("
+                             : type.name != "[function]" ? "extern c fn("
                                                             : "fn(";
         for (std::size_t index = 1; index < type.arguments.size(); ++index) {
             if (index != 1) {
                 result += ", ";
             }
             result += displayTypeSyntax(type.arguments[index]);
+        }
+        if (type.name == "[c-variadic-function]") {
+            result += ", ...";
         }
         result += ") " + displayTypeSyntax(type.arguments[0]);
         return result;

@@ -65,6 +65,7 @@ struct PiiType {
     std::string name;
     std::string abi;
     bool nullable{};
+    bool variadic{};
     std::uint64_t length{};
     std::vector<PiiType> arguments;
 };

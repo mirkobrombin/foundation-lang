@@ -1,0 +1,28 @@
+import std.format
+
+@layout(c)
+struct Pair {
+    First i32
+    Second i32
+}
+
+fn slotOf(&values [Pair]) *Pair {
+    // SAFETY: the pointer is used only while the array behind the slice is alive.
+    unsafe {
+        return values.pointer
+    }
+}
+
+fn main() i32 {
+    var storage [1]Pair = [Pair { First = 0 Second = 0 }]
+    const slot = slotOf(&storage)
+    const first i32 = 3
+    const second i32 = 4
+    // SAFETY: `slot` points at the live element of `storage`.
+    unsafe {
+        (*slot).First = first
+        (*slot).Second = second
+    }
+    print(format.I32(storage[0].First + storage[0].Second))
+    0
+}

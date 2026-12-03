@@ -271,8 +271,16 @@ A bodyless import may end its parameters with `...` after at least one fixed par
 `extern c fn ioctl(fd i32, request u64, ...) i32 as ioctl`. Every call to it is unsafe and may pass
 extra arguments after the fixed ones. Each extra argument must be a machine scalar, a raw pointer,
 or a C function pointer, and positional; the compiler applies the C default argument promotions,
-so `i8`, `i16`, `u8`, `u16`, and `bool` travel as `i32` and `f32` as `f64`. A variadic import cannot
-be used as a function value, and Package Interface IR marks it with `"variadic":true`.
+so `i8`, `i16`, `u8`, `u16`, and `bool` travel as `i32` and `f32` as `f64`. Package Interface IR
+marks a variadic import with `"variadic":true`.
+
+`extern c fn(P, ...) R` is the variadic C function-pointer type. It needs at least one fixed
+parameter, and a call through it follows the rules of a call to a variadic import: it is unsafe and
+its extra arguments are promoted the same way. A variadic import is a function value only of this
+type, with the same fixed parameters and result, and `pointerCast` produces it from a raw pointer,
+such as an address returned by `dlsym`. Package Interface IR marks the type with
+`"variadic":true`; Zig and Rust bindings spell it with `...`, and Go bindings reject it because Go
+cannot call a variadic C function.
 
 For a declaration with a body, Foundation visibility also controls the native library contract. An
 uppercase Foundation name publishes the C symbol through Package Interface IR, generated public
@@ -1123,6 +1131,18 @@ lines produced by parallel tasks is unspecified.
 `Sender<T>` and `Receiver<T>` are directional channel endpoints. Inside a task,
 `sender.send(value)` returns `Result<void, ChannelError>` and `receiver.receive()` returns
 `Result<T, ChannelError>`. Both operations suspend the task instead of blocking the executor.
+Each one stands alone as a binding, a `discard`, the initializer of `const ... else`, or, for a
+send, the expression of an `else` statement:
+
+```foundation
+const message = receiver.receive() else error {
+    return
+}
+sender.send(message) else error {
+    return
+}
+```
+
 `ChannelError.Closed` reports that the opposite endpoint can no longer complete the operation,
 while `ChannelError.Cancelled` reports structured task cancellation. `Timeout` is reserved for the
 `select` timeout surface. A failed send consumes and drops its value, so ownership never becomes

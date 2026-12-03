@@ -220,7 +220,7 @@ set(llvm_binary "${OUTPUT_DIRECTORY}/hello-llvm${EXECUTABLE_SUFFIX}")
 set(c_binary "${OUTPUT_DIRECTORY}/hello-c${EXECUTABLE_SUFFIX}")
 
 run_checked("version" "${COMPILER}" version)
-if(NOT command_output STREQUAL "foundationc 1.1.0\n")
+if(NOT command_output STREQUAL "foundationc 1.1.1\n")
     message(FATAL_ERROR "version output mismatch:\n${command_output}")
 endif()
 
@@ -289,6 +289,18 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/raw-pointer-c-record.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/raw-pointer-c-record.out"
         "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} call on the next line run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/call-next-line.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/call-next-line.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} variadic C pointer cast run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-variadic-pointer-cast.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-variadic-pointer-cast.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} integer literal as floating run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/integer-literal-floating.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/integer-literal-floating.out"
+        "-DBACKEND=${backend}")
 endforeach()
 foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} C struct result run" assert-run-native-single.cmake
@@ -300,6 +312,11 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/c-variadic.fn"
         "-DNATIVE=${ROOT}/tests/fixtures/c_variadic.c"
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-variadic.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} variadic C pointer call run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-variadic-pointer.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_variadic.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-variadic-pointer.out"
         "-DBACKEND=${backend}")
     run_selfhost_script("${backend} shared C import run" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/c-import-shared.fn"
@@ -337,6 +354,10 @@ require_rejected_parity("c-variadic-body" 1 "FDN2511]: ... is valid only after a
     check "${ROOT}/tests/cases/reject/c-variadic-body.fn")
 require_rejected_parity("c-variadic-local" 1 "FDN2511]: ... ends only the parameters of an extern c fn"
     check "${ROOT}/tests/cases/reject/c-variadic-local.fn")
+require_rejected_parity("c-variadic-pointer-unsafe" 1 "FDN2213]: variadic C call requires an unsafe block"
+    check "${ROOT}/tests/cases/reject/c-variadic-pointer-unsafe.fn")
+require_rejected_parity("c-variadic-pointer-fixed" 1 "FDN2511]: variadic C function is a value only as a variadic extern c fn pointer"
+    check "${ROOT}/tests/cases/reject/c-variadic-pointer-fixed.fn")
 require_rejected_parity("c-array-plain-record" 1 "FDN2114]: parameter type is not C ABI safe"
     check "${ROOT}/tests/cases/reject/c-array-plain-record.fn")
 require_rejected_parity("c-layout-packed-borrow" 1 "FDN2508]: field Length of a packed struct may be misaligned"
@@ -395,7 +416,7 @@ if(NOT initialized_manifest MATCHES "language 1")
 endif()
 run_checked("package resolve" "${COMPILER}" package resolve "${initialized}")
 
-foreach(version IN ITEMS 0.1.0 1.0.0 1.0.1 1.0.2 1.1.0 2.0.0)
+foreach(version IN ITEMS 0.1.0 1.0.0 1.0.1 1.0.2 1.1.0 1.1.1 2.0.0)
     set(sdk_project "${OUTPUT_DIRECTORY}/package-sdk-${version}")
     file(MAKE_DIRECTORY "${sdk_project}/src")
     file(WRITE "${sdk_project}/foundation.package"
@@ -403,7 +424,7 @@ foreach(version IN ITEMS 0.1.0 1.0.0 1.0.1 1.0.2 1.1.0 2.0.0)
     file(WRITE "${sdk_project}/src/main.fn"
         "package selfhost.sdk\n\nfn main() i32 {\n    0\n}\n")
     if(version STREQUAL "2.0.0")
-        require_rejected_parity("future SDK requirement" 1 "SDK 1\\.1\\.0 does not satisfy"
+        require_rejected_parity("future SDK requirement" 1 "SDK 1\\.1\\.1 does not satisfy"
             package resolve "${sdk_project}")
     else()
         run_checked("stage0 SDK ${version}" "${STAGE0}" package resolve "${sdk_project}")

@@ -241,11 +241,15 @@ fn displayTypeSyntax(&type typeSyntax) String {
     const functionPrefix = if name == "[transferable-function]" {
         "transferable fn("
     } else {
-        "extern c fn(" if name == "[c-function]" else "fn("
+        "fn(" if name == "[function]" else "extern c fn("
     }
     if (name == "[function]" || name == "[transferable-function]" || name == "[c-function]") &&
         count != 0 {
         return functionPrefix + symbolJoin(&arguments, 1, ", ") + ") " +
+            symbolArgument(&arguments, 0)
+    }
+    if name == "[c-variadic-function]" && count != 0 {
+        return functionPrefix + symbolJoin(&arguments, 1, ", ") + ", ...) " +
             symbolArgument(&arguments, 0)
     }
     if count == 1 {

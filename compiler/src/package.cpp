@@ -24,6 +24,16 @@ struct LineTokens {
     std::string error;
 };
 
+bool nativeLibraryName(std::string_view value) {
+    if (value.empty() || value.front() == '-' || value.front() == '.') {
+        return false;
+    }
+    return std::all_of(value.begin(), value.end(), [](char character) {
+        return std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '_' ||
+               character == '-' || character == '.' || character == '+';
+    });
+}
+
 bool identifier(std::string_view value) {
     if (value.empty()) {
         return false;
@@ -770,7 +780,7 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
                                         ? parseTargetSelector(tokens[3])
                                         : std::optional<TargetSelector>{};
             const auto valid = (tokens.size() == 2 || tokens.size() == 4) &&
-                               identifier(tokens[1]) &&
+                               nativeLibraryName(tokens[1]) &&
                                (tokens.size() == 2 || linkTarget.has_value());
             const auto duplicate = valid &&
                                    std::find_if(manifest.nativeLinks.begin(),
@@ -933,11 +943,6 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
                       return std::tie(left.path, left.target) <
                              std::tie(right.path, right.target);
                   });
-        std::sort(manifest.nativeLinks.begin(), manifest.nativeLinks.end(),
-                  [](const auto &left, const auto &right) {
-                      return std::tie(left.library, left.target) <
-                             std::tie(right.library, right.target);
-                  });
         std::sort(manifest.dependencies.begin(), manifest.dependencies.end(),
                   [](const auto &left, const auto &right) {
                       return std::tie(left.name, left.target) <
@@ -1004,11 +1009,7 @@ std::string renderPackageManifest(const PackageManifest &manifest) {
         }
         output << '\n';
     }
-    auto nativeLinks = manifest.nativeLinks;
-    std::sort(nativeLinks.begin(), nativeLinks.end(), [](const auto &left, const auto &right) {
-        return std::tie(left.library, left.target) < std::tie(right.library, right.target);
-    });
-    for (const auto &link : nativeLinks) {
+    for (const auto &link : manifest.nativeLinks) {
         output << "native_link " << quote(link.library);
         if (link.target.has_value()) {
             output << " target " << targetSelectorName(*link.target);

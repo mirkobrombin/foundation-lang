@@ -1525,6 +1525,21 @@ class Analyzer {
         return false;
     }
 
+    void rejectVariadicExtra(const Type &extra, const SourceSpan &span) {
+        if (extra == invalidType) {
+            return;
+        }
+        if (!(isMachineScalar(extra) && extra != voidType && extra != neverType) &&
+            !isCFunction(extra) &&
+            !((extra.kind == TypeKind::Raw || extra.kind == TypeKind::RawConst) &&
+              extra.arguments.size() == 1)) {
+            diagnostics_.error("FDN2510",
+                               "variadic C argument must be a machine scalar, raw pointer, or C "
+                               "function pointer",
+                               span);
+        }
+    }
+
     // Checks the struct pointees of raw pointers met while the types were
     // still being declared, once every field and C layout is known.
     void checkRecordPointees() {
@@ -2817,6 +2832,7 @@ class Analyzer {
         loanStates_.clear();
         transferRoot_.reset();
         taskWaitRoot_.reset();
+        channelElseRoot_.reset();
         taskWaitVoidStatement_ = false;
         channelStorage_ = 0;
         blockingStorage_ = 0;
@@ -2972,14 +2988,19 @@ class Analyzer {
             }
             const auto hasElse = variable->elseBlock.has_value();
             const auto previousTaskWaitRoot = taskWaitRoot_;
+            const auto previousChannelElseRoot = channelElseRoot_;
             if (program_.functions[currentFunction_].task && !hasElse) {
                 taskWaitRoot_ = variable->initializer;
+            }
+            if (program_.functions[currentFunction_].task && hasElse) {
+                channelElseRoot_ = variable->initializer;
             }
             const auto initializer = analyzeExpression(
                 variable->initializer,
                 !hasElse && declared.kind != TypeKind::Invalid ? std::optional<Type>{declared}
                                                                : std::nullopt);
             taskWaitRoot_ = previousTaskWaitRoot;
+            channelElseRoot_ = previousChannelElseRoot;
             if (hasElse) {
                 if (!isResult(initializer) || initializer.arguments.size() != 2) {
                     diagnostics_.error("FDN2053", "const else requires a Result initializer",
@@ -4004,9 +4025,11 @@ class Analyzer {
                                        "callback function cannot be used as a function value",
                                        expression.span);
                 }
-                if (program_.functions[functionId].variadic) {
+                const auto variadicValue = program_.functions[functionId].variadic;
+                if (variadicValue && !(expected.has_value() && isVariadicCFunction(*expected))) {
                     diagnostics_.error("FDN2511",
-                                       "variadic C function cannot be used as a function value",
+                                       "variadic C function is a value only as a variadic extern "
+                                       "c fn pointer",
                                        expression.span);
                 }
                 if (expected.has_value() && isCFunction(*expected) &&
@@ -4056,7 +4079,8 @@ class Analyzer {
                     parts.push_back(functionValueParameterType(
                         substitute(signature.parameters[index], typeArguments), mode));
                 }
-                const auto qualifier = expected.has_value() && isCFunction(*expected)
+                const auto qualifier = variadicValue ? cVariadicFunctionQualifier
+                                       : expected.has_value() && isCFunction(*expected)
                                            ? cFunctionQualifier
                                        : expected.has_value() &&
                                                  isTransferableFunction(*expected)
@@ -5274,8 +5298,19 @@ class Analyzer {
                                    span);
             }
             const auto parameterCount = functionType.arguments.size() - 1;
-            if (arguments.size() != parameterCount) {
+            const auto variadicValue = isVariadicCFunction(functionType);
+            if (variadicValue ? arguments.size() < parameterCount
+                              : arguments.size() != parameterCount) {
                 diagnostics_.error("FDN2010", "wrong argument count for " + call.callee, span);
+            }
+            if (variadicValue) {
+                if (unsafeDepth_ == 0) {
+                    diagnostics_.error("FDN2213", "variadic C call requires an unsafe block",
+                                       span);
+                }
+                for (auto index = parameterCount; index < arguments.size(); ++index) {
+                    rejectVariadicExtra(arguments[index], span);
+                }
             }
             const auto count = std::min(arguments.size(), parameterCount);
             std::vector<std::optional<CallTarget::ContractConversion>> conversions(
@@ -5627,20 +5662,7 @@ class Analyzer {
                 rejectNamedArguments(call.argumentNames, "variadic C call", span);
             }
             for (auto index = signature.parameters.size(); index < arguments.size(); ++index) {
-                const auto &extra = arguments[index];
-                if (extra == invalidType) {
-                    continue;
-                }
-                if (!(isMachineScalar(extra) && extra != voidType && extra != neverType) &&
-                    !isCFunction(extra) &&
-                    !((extra.kind == TypeKind::Raw || extra.kind == TypeKind::RawConst) &&
-                      extra.arguments.size() == 1)) {
-                    diagnostics_.error(
-                        "FDN2510",
-                        "variadic C argument must be a machine scalar, raw pointer, or C "
-                        "function pointer",
-                        span);
-                }
+                rejectVariadicExtra(arguments[index], span);
             }
         }
         std::vector<std::optional<Type>> inferred(
@@ -6214,7 +6236,8 @@ class Analyzer {
                 model_.channelSenderClones[id] = true;
                 return sourceType;
             }
-            if (!program_.functions[currentFunction_].task || taskWaitRoot_ != id) {
+            if (!program_.functions[currentFunction_].task ||
+                (taskWaitRoot_ != id && channelElseRoot_ != id)) {
                 diagnostics_.error(
                     "FDN2168",
                     "suspending channel operation must be a standalone task binding or discard",
@@ -7547,6 +7570,8 @@ class Analyzer {
             base = Type{TypeKind::Function, transferableFunctionQualifier};
         } else if (syntax.name == "[c-function]") {
             base = Type{TypeKind::Function, cFunctionQualifier};
+        } else if (syntax.name == "[c-variadic-function]") {
+            base = Type{TypeKind::Function, cVariadicFunctionQualifier};
         } else if (syntax.name == "Task") {
             base = Type{TypeKind::Task};
         } else if (syntax.name == "Channel") {
@@ -8347,6 +8372,9 @@ class Analyzer {
                     name += displayType(parameter);
                 }
             }
+            if (isVariadicCFunction(type)) {
+                name += ", ...";
+            }
             name += ") ";
             name += displayType(type.arguments.front());
             return name;
@@ -8446,6 +8474,7 @@ class Analyzer {
     std::optional<AstExpressionId> spawnCall_;
     std::optional<AstExpressionId> transferRoot_;
     std::optional<AstExpressionId> taskWaitRoot_;
+    std::optional<AstExpressionId> channelElseRoot_;
     bool taskWaitVoidStatement_{};
     std::size_t channelStorage_{};
     std::size_t blockingStorage_{};

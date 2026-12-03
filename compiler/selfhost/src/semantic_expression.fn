@@ -618,9 +618,12 @@ fn semanticFunctionValueType(
         analyzer.diagnostics.reportError(
             "FDN2178", "blocking function cannot be used as a function value", span)
     }
-    if semanticFunctionVariadic(&source, function) {
+    const variadicValue = semanticFunctionVariadic(&source, function)
+    if variadicValue && !(expected.present && isVariadicCSemanticFunction(&expected.type)) {
         analyzer.diagnostics.reportError(
-            "FDN2511", "variadic C function cannot be used as a function value", span)
+            "FDN2511",
+            "variadic C function is a value only as a variadic extern c fn pointer",
+            span)
     }
     if suspension.callbackCall {
         analyzer.diagnostics.reportError(
@@ -726,8 +729,14 @@ fn semanticFunctionValueType(
         signature.parameters.restore(index, $parameterType)
         index += 1
     }
-    const qualifier u64 = expected.type.declaration if
+    var qualifier u64 = expected.type.declaration if
     expected.present && expected.type.kind.Matches("Function") else 0
+    if qualifier == 3 {
+        qualifier = 2
+    }
+    if variadicValue {
+        qualifier = 3
+    }
     var target Option<functionValueTarget> = .Some(functionValueTarget {
         function = function
         typeArguments = copySemanticTypeArena(&typeArguments)

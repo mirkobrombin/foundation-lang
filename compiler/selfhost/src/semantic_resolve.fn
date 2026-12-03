@@ -513,6 +513,10 @@ fn resolveSemanticType(
         base = declaredSemanticType(.Function, 2)
         found = true
     }
+    if syntax.name == "[c-variadic-function]" {
+        base = declaredSemanticType(.Function, 3)
+        found = true
+    }
     if syntax.name == "Task" { base = newSemanticType(.Task) found = true }
     if syntax.name == "Channel" { base = newSemanticType(.Channel) found = true }
     if syntax.name == "Sender" { base = newSemanticType(.Sender) found = true }
@@ -676,7 +680,7 @@ fn resolveSemanticType(
         base.arguments.len() != 0 {
         var pointee = semanticTypeArgument(&base, 0)
         const deferred = analyzer.state.deferRecordPointees &&
-            pointee.kind.Matches("Struct")
+            pointee.kind.Matches("StructValue")
         if deferred {
             discard analyzer.state.pendingRecordPointees.add(
                 copySemanticType(&pointee)

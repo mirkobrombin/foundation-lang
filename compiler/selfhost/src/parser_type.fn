@@ -122,10 +122,33 @@ methods parser {
                 discard self.advance()
             }
             var arguments = collections.NewList<typeSyntax>()
+            var variadicType = false
+            var fixedCount u64 = 0
             discard self.expectToken(
                 .LeftParen, "FDN1120", "expected ( in function type")
             if !self.check(.RightParen) {
                 var more = true
+                while more && self.atEllipsis() {
+                    const ellipsis = self.advance()
+                    discard self.advance()
+                    discard self.advance()
+                    more = false
+                    if !cFunction {
+                        self.diagnostics.reportError(
+                            "FDN2511",
+                            "... ends only the parameters of an extern c fn type",
+                            ellipsis.span)
+                    }
+                    if cFunction {
+                        self.diagnostics.reportError(
+                            "FDN2511", "... follows at least one fixed parameter",
+                            ellipsis.span)
+                    }
+                    if !self.check(.RightParen) {
+                        self.diagnostics.reportError(
+                            "FDN2511", "... must be the last parameter", ellipsis.span)
+                    }
+                }
                 while more {
                     var mode = "[function-read]"
                     var modeSpan = self.currentToken().span
@@ -147,7 +170,25 @@ methods parser {
                         span = modeSpan
                         arrayLength = 0
                     })
+                    fixedCount += 1
                     more = self.matchToken(.Comma)
+                    if more && self.atEllipsis() {
+                        const ellipsis = self.advance()
+                        discard self.advance()
+                        discard self.advance()
+                        more = false
+                        if !cFunction {
+                            self.diagnostics.reportError(
+                                "FDN2511",
+                                "... ends only the parameters of an extern c fn type",
+                                ellipsis.span)
+                        }
+                        variadicType = cFunction
+                        if !self.check(.RightParen) {
+                            self.diagnostics.reportError(
+                                "FDN2511", "... must be the last parameter", ellipsis.span)
+                        }
+                    }
                 }
             }
             discard self.expectToken(
@@ -159,7 +200,8 @@ methods parser {
             discard code
             discard message
             return typeSyntax {
-                name = "[c-function]" if cFunction else
+                name = "[c-variadic-function]" if variadicType else
+                "[c-function]" if cFunction else
                 "[transferable-function]" if transferableFunction else
                 "[function]"
                 arguments = ordered
@@ -346,6 +388,12 @@ methods parser {
                 current = parameter.next
                 while self.lookaheadCheck(start, current, .Comma) {
                     current += 1
+                    if self.lookaheadCheck(start, current, .Dot) &&
+                        self.lookaheadCheck(start, current + 1, .Dot) &&
+                        self.lookaheadCheck(start, current + 2, .Dot) {
+                        current += 3
+                        break
+                    }
                     if self.lookaheadCheck(start, current, .Ampersand) ||
                         self.lookaheadCheck(start, current, .Dollar) {
                         current += 1

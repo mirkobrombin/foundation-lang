@@ -83,6 +83,25 @@ fn llvmEmitResultElse(
     if initializer.diverges return true
     var resultType = llvmExpressionTypeAt(&function, expression)
     const result = llvmEnsureValue(&builder, &state, &initializer)
+    llvmEmitResultElseValue(&builder, &module, &program, &function, &state,
+        result, &resultType, successLocal, errorLocal, elseBlock)
+}
+
+// Branches on a Result value: binds the error and runs `elseBlock` when
+// it failed, and binds the success value to `successLocal` if one is
+// given.
+fn llvmEmitResultElseValue(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    result String,
+    &resultType semanticType,
+    successLocal Option<u64>,
+    errorLocal u64,
+    elseBlock u64
+) bool {
     const tag = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, tag + " = extractvalue " +
         llvmTypeName(&resultType) + " " + result + ", 0")

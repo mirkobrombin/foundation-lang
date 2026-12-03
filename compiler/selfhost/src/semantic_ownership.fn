@@ -78,6 +78,20 @@ fn semanticTaskWaitRootMatches(
     }
 }
 
+// Tells whether a channel operation stands where a task may suspend: as
+// a standalone binding or discard, or as the initializer of `const ...
+// else`.
+fn semanticChannelRootMatches(
+    &analyzer semanticAnalyzer,
+    expression u64
+) bool {
+    if semanticTaskWaitRootMatches(&analyzer, expression) return true
+    match analyzer.state.channelElseRoot {
+        None: false
+        Some(root): root == expression
+    }
+}
+
 fn setSemanticTaskWaitTarget(
     &analyzer semanticAnalyzer,
     expression u64,

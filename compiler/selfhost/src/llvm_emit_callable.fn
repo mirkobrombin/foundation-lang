@@ -176,10 +176,18 @@ fn llvmEmitFunctionValueCall(
         callable = llvmLoad(&builder, &state, &callableType, callable)
     }
     var invocation = text.NewBuilder()
-    if isCSemanticFunction(&callableType) {
+    const variadicValue = isVariadicCSemanticFunction(&callableType)
+    const fixed = callableType.arguments.len() - 1
+    if variadicValue {
+        llvmWrite(&invocation, "call " +
+            llvmVariadicCallType(llvmTypeName(&valueType), false, &types, fixed) + " " +
+            callable + "(")
+    }
+    if !variadicValue && isCSemanticFunction(&callableType) {
         llvmWrite(&invocation, "call " + llvmTypeName(&valueType) + " " +
             callable + "(")
-    } else {
+    }
+    if !isCSemanticFunction(&callableType) {
         const environment = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, environment +
             " = extractvalue %fdn.function " + callable + ", 0")
@@ -192,7 +200,12 @@ fn llvmEmitFunctionValueCall(
             llvmWrite(&invocation, ", ")
         }
     }
-    llvmAppendArguments(&invocation, &call, &types, &values, 0)
+    if variadicValue {
+        llvmAppendVariadicArguments(&builder, &invocation, &state, &call, &types, &values,
+            fixed)
+    } else {
+        llvmAppendArguments(&invocation, &call, &types, &values, 0)
+    }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
     if valueType.kind.Matches("Void") {

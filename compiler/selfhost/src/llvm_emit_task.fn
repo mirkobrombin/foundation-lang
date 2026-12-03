@@ -696,7 +696,8 @@ fn llvmFinishChannelSuspension(
     &state llvmFunctionEmission,
     resultStorage u64,
     resultLocal Option<u64>,
-    discarded bool
+    discarded bool,
+    elseForm Option<cChannelElse>
 ) void {
     match resultLocal {
         Some(local): llvmMoveTaskLocal(&builder, &program,
@@ -705,9 +706,52 @@ fn llvmFinishChannelSuspension(
             if discarded {
                 llvmEmitLocalDrop(&builder, &module, &program,
                     &function, &state, resultStorage)
-            } else {
-                panic("LLVM channel Result is neither bound nor discarded")
+                return
             }
+            match elseForm {
+                Some(form): llvmFinishChannelElse(&builder, &module, &program,
+                    &function, &state, resultStorage, form)
+                None: panic("LLVM channel Result is neither bound nor discarded")
+            }
+        }
+    }
+}
+
+fn llvmFinishChannelElse(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    resultStorage u64,
+    form cChannelElse
+) void {
+    var resultType = llvmLocalTypeAt(&function, resultStorage)
+    const address = llvmLocal(&state, resultStorage)
+    const result = llvmLoad(&builder, &state, &resultType, address)
+    match form.local {
+        None: {
+            discard llvmEmitResultElseValue(&builder, &module, &program,
+                &function, &state, result, &resultType, .None,
+                form.errorLocal, form.elseBlock)
+            llvmEmitLocalDrop(&builder, &module, &program,
+                &function, &state, resultStorage)
+        }
+        Some(local): {
+            if llvmTypeRequiresDrop(&program, &resultType) {
+                const empty = llvmZeroValue(&resultType)
+                llvmStore(&builder, &state, &resultType, empty, address)
+                match llvmActiveLocal(&state, resultStorage) {
+                    None: {}
+                    Some(active): {
+                        var boolean = boolSemanticType()
+                        llvmStore(&builder, &state, &boolean, "0", active)
+                    }
+                }
+            }
+            discard llvmEmitResultElseValue(&builder, &module, &program,
+                &function, &state, result, &resultType, .Some(local),
+                form.errorLocal, form.elseBlock)
         }
     }
 }
@@ -722,7 +766,8 @@ fn llvmEmitChannelSuspension(
     send Option<firChannelSendExpression>,
     receive Option<firChannelReceiveExpression>,
     resultLocal Option<u64>,
-    discarded bool
+    discarded bool,
+    elseForm Option<cChannelElse>
 ) void {
     var isSend = false
     var resultStorage u64 = 0
@@ -862,7 +907,7 @@ fn llvmEmitChannelSuspension(
     llvmEmitChannelStatusResult(&builder, &program,
         &function, &state, resultStorage, status)
     llvmFinishChannelSuspension(&builder, &module, &program, &function,
-        &state, resultStorage, resultLocal, discarded)
+        &state, resultStorage, resultLocal, discarded, elseForm)
 }
 
 fn llvmEmitSpawnExpression(
@@ -1381,13 +1426,13 @@ fn llvmEmitSuspendingExpression(
         ChannelSend(payload): {
             llvmEmitChannelSuspension(&builder, &module, &program,
                 &function, &state, expressionID, .Some(payload), .None,
-                resultLocal, discarded)
+                resultLocal, discarded, .None)
             true
         }
         ChannelReceive(payload): {
             llvmEmitChannelSuspension(&builder, &module, &program,
                 &function, &state, expressionID, .None, .Some(payload),
-                resultLocal, discarded)
+                resultLocal, discarded, .None)
             true
         }
         _: false
@@ -1420,6 +1465,50 @@ fn llvmEmitSuspendingStatement(
         Discard(discarded): llvmEmitSuspendingExpression(
             &builder, &module, &program, &function, &state,
             discarded.expression, .None, true)
+        LetElse(binding): llvmEmitSuspendingChannelElse(
+            &builder, &module, &program, &function, &state,
+            binding.initializer, cChannelElse {
+                local = .Some(binding.local)
+                errorLocal = binding.errorLocal
+                elseBlock = binding.elseBlock
+            })
+        ResultElse(binding): llvmEmitSuspendingChannelElse(
+            &builder, &module, &program, &function, &state,
+            binding.expression, cChannelElse {
+                local = .None
+                errorLocal = binding.errorLocal
+                elseBlock = binding.elseBlock
+            })
+        _: false
+    }
+}
+
+fn llvmEmitSuspendingChannelElse(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    expressionID u64,
+    form cChannelElse
+) bool {
+    const expression = cExpressionAt(&function, expressionID)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        ChannelSend(payload): {
+            llvmEmitChannelSuspension(&builder, &module, &program,
+                &function, &state, expressionID, .Some(payload), .None,
+                .None, false, .Some(form))
+            true
+        }
+        ChannelReceive(payload): {
+            llvmEmitChannelSuspension(&builder, &module, &program,
+                &function, &state, expressionID, .None, .Some(payload),
+                .None, false, .Some(form))
+            true
+        }
         _: false
     }
 }

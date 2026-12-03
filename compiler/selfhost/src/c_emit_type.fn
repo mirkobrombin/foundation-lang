@@ -181,10 +181,12 @@ fn cUnaryTypeTag(prefix String, &value semanticType) String {
 }
 
 fn cFunctionTypeTag(&value semanticType) String {
-    var result = if isCSemanticFunction(&value) {
-        "c_function"
-    } else {
-        "function"
+    var result = "function"
+    if isCSemanticFunction(&value) {
+        result = "c_function"
+    }
+    if isVariadicCSemanticFunction(&value) {
+        result = "c_variadic_function"
     }
     var index u64 = 0
     while index < value.arguments.len() {

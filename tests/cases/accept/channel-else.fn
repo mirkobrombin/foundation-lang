@@ -1,0 +1,65 @@
+task produce($sender Sender<String>) i32 {
+    sender.send("hello") else error {
+        return 10
+    }
+    sender.send("extra") else error {
+        return 11
+    }
+    0
+}
+
+task relay($receiver Receiver<String>, $sender Sender<String>) i32 {
+    const message = receiver.receive() else error {
+        return 20
+    }
+    sender.send(message + "!") else error {
+        return 21
+    }
+    const extra = receiver.receive() else error {
+        return 22
+    }
+    if extra != "extra" {
+        return 23
+    }
+    0
+}
+
+task consume($receiver Receiver<String>) i32 {
+    const message = receiver.receive() else error {
+        return 30
+    }
+    if message != "hello!" {
+        return 31
+    }
+    const late = receiver.receive() else error {
+        return match error {
+            Closed: 0
+            Cancelled: 32
+            Timeout: 33
+        }
+    }
+    discard late
+    34
+}
+
+fn main() i32 {
+    const Channel { sender as first receiver as firstEnd } = channel<String>(2)
+    const Channel { sender as second receiver as secondEnd } = channel<String>(0)
+    const producing = spawn produce($first)
+    const relaying = spawn relay($firstEnd, $second)
+    const consuming = spawn consume($secondEnd)
+    const produced = $producing.wait()
+    const relayed = $relaying.wait()
+    const consumed = $consuming.wait()
+    if produced != 0 {
+        return produced
+    }
+    if relayed != 0 {
+        return relayed
+    }
+    if consumed != 0 {
+        return consumed
+    }
+    print("channel else")
+    0
+}

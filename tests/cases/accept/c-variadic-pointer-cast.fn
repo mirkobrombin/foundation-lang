@@ -1,0 +1,23 @@
+import std.format
+
+struct Table {
+    present bool
+    print extern c fn(*const u8, ...) i32
+}
+
+fn emptyTable() Table {
+    // SAFETY: the null pointer is never called while `present` is false.
+    unsafe {
+        return Table {
+            present = false
+            print = pointerCast<extern c fn(*const u8, ...) i32>(null<*void>())
+        }
+    }
+    panic("unreachable")
+}
+
+fn main() i32 {
+    const table = emptyTable()
+    print(format.Bool(table.present))
+    0
+}

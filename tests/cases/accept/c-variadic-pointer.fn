@@ -1,0 +1,41 @@
+import std.format
+import std.io
+
+extern c fn Mix(pattern *const u8, ...) i64 as variadic_mix
+extern c fn Count(first i32, ...) i32 as variadic_count
+
+@layout(c)
+struct Counter {
+    Run extern c fn(i32, ...) i32
+}
+
+fn mixWith(mixer extern c fn(*const u8, ...) i64) i64 {
+    const small i8 = -5
+    const wide u16 = 60000
+    const flag = true
+    const half f32 = 2.5
+    const precise = 0.25
+    const big i64 = 9000000000
+    var mixed i64 = 0
+    // SAFETY: each extra argument has the type its format letter names.
+    unsafe {
+        mixed = mixer(cString("iuuddls"), small, wide, flag, half, precise, big, cString("four"))
+    }
+    mixed
+}
+
+fn main() i32 {
+    const mixer extern c fn(*const u8, ...) i64 = Mix
+    const counter = Counter { Run = Count }
+    const run = counter.Run
+    var counted i32 = 0
+    var empty i32 = 0
+    // SAFETY: every extra argument is an i32, as variadic_count reads them.
+    unsafe {
+        counted = run(3, 2, 1, 0)
+        empty = run(0)
+    }
+    discard io.WriteStdoutText(format.I64(mixWith(mixer)) + "\n")
+    discard io.WriteStdoutText(format.I32(counted) + " " + format.I32(empty) + "\n")
+    0
+}

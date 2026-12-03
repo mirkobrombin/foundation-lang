@@ -683,7 +683,7 @@ fn parsePackageManifest(
                                 }
                             }
                         }
-                        valid = valid && isValidPackageName(library) &&
+                        valid = valid && isNativeLibraryName(library) &&
                             !manifestHasNativeLink(&manifest, library, linkTarget)
                         if !valid {
                             addPackageError(&result.errors, filePath, lineNumber, 1,
@@ -874,7 +874,6 @@ fn parsePackageManifest(
     if result.errors.len() == 0 {
         sortArena<codeStandardRuleSetting>(&manifest.codeStandardRules, compareCodeStandardRule)
         sortArena<packageNativeSource>(&manifest.nativeSources, comparePackageNativeSource)
-        sortArena<packageNativeLink>(&manifest.nativeLinks, comparePackageNativeLink)
         sortArena<packageForeign>(&manifest.foreign, comparePackageForeign)
         sortArena<packageDependency>(&manifest.dependencies, comparePackageDependency)
         result.value = .Some(manifest)
@@ -1036,12 +1035,6 @@ fn compareCodeStandardRule(
     text.Compare(left.code, right.code)
 }
 
-fn comparePackageNativeLink(left packageNativeLink, right packageNativeLink) i32 {
-    const library = text.Compare(left.library, right.library)
-    if library != 0 return library
-    compareTargetOption(left.target, right.target)
-}
-
 fn comparePackageNativeSource(left packageNativeSource, right packageNativeSource) i32 {
     const source = text.Compare(left.path, right.path)
     if source != 0 return source
@@ -1091,7 +1084,6 @@ fn renderPackageManifest(&source packageManifest) String {
     var manifest = copyPackageManifest(&source)
     sortArena<codeStandardRuleSetting>(&manifest.codeStandardRules, compareCodeStandardRule)
     sortArena<packageNativeSource>(&manifest.nativeSources, comparePackageNativeSource)
-    sortArena<packageNativeLink>(&manifest.nativeLinks, comparePackageNativeLink)
     sortArena<packageForeign>(&manifest.foreign, comparePackageForeign)
     sortArena<packageDependency>(&manifest.dependencies, comparePackageDependency)
     var builder = text.NewBuilder()
@@ -1222,4 +1214,25 @@ fn renderPackageManifest(&source packageManifest) String {
 
 fn packageU32(value u32) String {
     format.U32(value)
+}
+
+fn isNativeLibraryName(value String) bool {
+    const size = text.ByteLen(value)
+    if size == 0 return false
+    var index u64 = 0
+    while index < size {
+        const byte = match text.ByteAt(value, index) {
+            Ok(found): found
+            Err(error): {
+                return false
+            }
+        }
+        const letter = (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90)
+        const digit = byte >= 48 && byte <= 57
+        const mark = byte == 95 || byte == 45 || byte == 46 || byte == 43
+        if !letter && !digit && !mark return false
+        if index == 0 && (byte == 45 || byte == 46) return false
+        index += 1
+    }
+    true
 }

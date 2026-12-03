@@ -173,7 +173,9 @@ std::string cTypeTag(const Type &type) {
     case TypeKind::Contract:
         return "contract_" + std::to_string(type.declaration);
     case TypeKind::Function: {
-        std::string result = isCFunction(type) ? "c_function" : "function";
+        std::string result = isVariadicCFunction(type) ? "c_variadic_function"
+                             : isCFunction(type)       ? "c_function"
+                                                       : "function";
         for (const auto &argument : type.arguments) {
             result += '_' + cTypeTag(argument);
         }
@@ -987,7 +989,7 @@ class Monomorphizer {
         }
         if (source.kind == TypeKind::Function) {
             Type result{TypeKind::Function,
-                        isCFunction(source) ? cFunctionQualifier : 0};
+                        isCFunction(source) ? source.declaration : 0};
             result.arguments.reserve(source.arguments.size());
             for (const auto &argument : source.arguments) {
                 result.arguments.push_back(instantiateType(argument));
@@ -3407,6 +3409,8 @@ class FunctionEmitter {
         std::optional<FirLocalId> resultLocal;
         bool discarded = false;
         FirExpressionId expression;
+        const auto *letElse = std::get_if<FirLetElseStatement>(&statement.value);
+        const auto *resultElse = std::get_if<FirResultElseStatement>(&statement.value);
         if (const auto *variable = std::get_if<FirVariableStatement>(&statement.value)) {
             expression = variable->initializer;
             resultLocal = variable->local;
@@ -3417,7 +3421,18 @@ class FunctionEmitter {
                        std::get_if<FirDiscardStatement>(&statement.value)) {
             expression = discardStatement->expression;
             discarded = true;
+        } else if (letElse != nullptr) {
+            expression = letElse->initializer;
+        } else if (resultElse != nullptr) {
+            expression = resultElse->expression;
         } else {
+            return false;
+        }
+        if ((letElse != nullptr || resultElse != nullptr) &&
+            !std::holds_alternative<FirChannelSendExpression>(
+                function_.expressions[expression].value) &&
+            !std::holds_alternative<FirChannelReceiveExpression>(
+                function_.expressions[expression].value)) {
             return false;
         }
         const auto *blocking =
@@ -3675,10 +3690,47 @@ class FunctionEmitter {
             } else {
                 out_ << indentation(depth) << "(void)" << localValue(resultStorage) << ";\n";
             }
+        } else if (letElse != nullptr || resultElse != nullptr) {
+            emitChannelElse(resultStorage, resultType, letElse, resultElse, depth);
         } else {
             internalError("channel Result is neither bound nor discarded");
         }
         return true;
+    }
+
+    void emitChannelElse(FirLocalId resultStorage, const Type &resultType,
+                         const FirLetElseStatement *letElse,
+                         const FirResultElseStatement *resultElse, unsigned int depth) {
+        const auto storage = localValue(resultStorage);
+        const auto errorLocal = letElse != nullptr ? letElse->errorLocal : resultElse->errorLocal;
+        const auto elseBlock = letElse != nullptr ? letElse->elseBlock : resultElse->elseBlock;
+        const auto owned = typeRequiresDrop(program_, resultType);
+        out_ << indentation(depth) << "if (" << storage << ".fdn_tag == "
+             << enumTag(resultType.declaration, 1) << ") {\n";
+        out_ << indentation(depth + 1) << localValue(errorLocal) << " = " << storage
+             << ".fdn_data." << payloadName(1) << ";\n";
+        if (owned) {
+            out_ << indentation(depth + 1) << localActive(resultStorage) << " = false;\n";
+        }
+        activateLocal(errorLocal, depth + 1);
+        out_ << indentation(depth + 1) << "(void)" << localValue(errorLocal) << ";\n";
+        static_cast<void>(emitBlock(elseBlock, depth + 1));
+        out_ << indentation(depth) << "}\n";
+        if (resultElse != nullptr) {
+            if (owned) {
+                emitLocalDrop(resultStorage, depth);
+            } else {
+                out_ << indentation(depth) << "(void)" << storage << ";\n";
+            }
+            return;
+        }
+        out_ << indentation(depth) << localValue(letElse->local) << " = " << storage
+             << ".fdn_data." << payloadName(0) << ";\n";
+        if (owned) {
+            out_ << indentation(depth) << localActive(resultStorage) << " = false;\n";
+        }
+        activateLocal(letElse->local, depth);
+        out_ << indentation(depth) << "(void)" << localValue(letElse->local) << ";\n";
     }
 
     void emitSelectSendCleanup(const FirSelectStatement &selection,
@@ -4377,7 +4429,7 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
                 << cFieldDeclarator(declaration.type,
                                     exportedName ? declaration.name : fieldName(field), true)
                 << ";\n";
-        } else if (exportedName) {
+        } else if (exportedName && !type.cLayout) {
             out << "    " << alignment << "union {\n";
             out << "        " << cFieldDeclarator(declaration.type, fieldName(field), nativeArrays)
                 << ";\n";
@@ -4544,6 +4596,9 @@ void emitFunctionTypeDefinition(std::ostringstream &out, const Type &type) {
                 if (index != 1)
                     out << ", ";
                 out << cType(type.arguments[index]);
+            }
+            if (isVariadicCFunction(type)) {
+                out << ", ...";
             }
         }
         out << ");\n\n";

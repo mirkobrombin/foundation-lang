@@ -84,6 +84,9 @@ fn exportZigFunctionType(&type piiType) Option<String> {
         parameters = parameters + mapped
         index += 1
     }
+    if type.variadic {
+        parameters = parameters + ", ..."
+    }
     .Some("*const fn (" + parameters + ") callconv(.c) " + result)
 }
 
@@ -143,6 +146,9 @@ fn exportRustFunctionType(&type piiType) Option<String> {
         parameters = parameters + mapped
         index += 1
     }
+    if type.variadic {
+        parameters = parameters + ", ..."
+    }
     .Some("unsafe extern \"C\" fn(" + parameters + ") -> " + result)
 }
 
@@ -178,7 +184,7 @@ fn exportRustType(&type piiType) Option<String> {
 }
 
 fn exportGoFunctionType(&type piiType, &callbacks arena<exportCallback>) Option<String> {
-    if type.abi != "c11" || type.arguments.len() == 0 return .None
+    if type.abi != "c11" || type.arguments.len() == 0 || type.variadic return .None
     var parameters = ""
     var index u64 = 1
     while index < type.arguments.len() {

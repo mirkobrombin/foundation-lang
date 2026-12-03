@@ -80,6 +80,8 @@ void typeJson(std::ostream& out, const PiiType& type) {
         out << ",\"abi\":" << quote(type.abi);
     if (type.nullable)
         out << ",\"nullable\":true";
+    if (type.variadic)
+        out << ",\"variadic\":true";
     if (type.kind == PiiTypeKind::Array)
         out << ",\"length\":" << type.length;
     if (!type.arguments.empty()) {
@@ -287,6 +289,7 @@ PiiType piiType(const FirProgram& program, const Type& type) {
         result.kind = PiiTypeKind::Function;
         if (isCFunction(type))
             result.abi = "c11";
+        result.variadic = isVariadicCFunction(type);
         break;
     case TypeKind::Task:
         result.kind = PiiTypeKind::Task;

@@ -25,6 +25,12 @@ bool hasCode(const std::vector<foundation::PackageError> &errors, std::string_vi
     return false;
 }
 
+std::size_t parsedLinks(const std::string &source) {
+    const auto parsed = foundation::parsePackageManifest("foundation.package", source);
+    return parsed.value.has_value() ? parsed.value->nativeLinks.size() : 0;
+}
+
+
 void versionsFollowSemanticOrdering() {
     const auto stable = foundation::parsePackageVersion("1.2.3");
     const auto prerelease = foundation::parsePackageVersion("1.2.3-rc.1+linux");
@@ -279,6 +285,34 @@ foreign c provider 1.0.0 path native abi c/v1
                hasCode(foundation::parsePackageManifest("foundation.package", invalidSource).errors,
                        "FDN4015"),
            "native sources must be unique C files inside declared foreign provenance");
+
+    const auto versionedLinks = std::string(hybrid) +
+                                "native_link pango-1.0 target linux\n"
+                                "native_link stdc++ target linux\n";
+    const auto optionLink = std::string(hybrid) + "native_link -lfoo target linux\n";
+    const auto pathLink = std::string(hybrid) + "native_link ../foo target linux\n";
+    expect(parsedLinks(versionedLinks) == 3 &&
+               hasCode(foundation::parsePackageManifest("foundation.package", optionLink).errors,
+                       "FDN4015") &&
+               hasCode(foundation::parsePackageManifest("foundation.package", pathLink).errors,
+                       "FDN4015"),
+           "native links accept versioned library names but no options or paths");
+    constexpr std::string_view ordered = R"(format foundation.package/v1
+name sample.hybrid
+version 1.0.0
+language 1
+source src
+native_source native/provider.c target linux
+native_link fuse target linux
+native_link cairo target linux
+foreign c provider 1.0.0 path native abi c/v1
+)";
+    const auto orderedManifest = foundation::parsePackageManifest("foundation.package", ordered);
+    expect(orderedManifest.value.has_value() &&
+               orderedManifest.value->nativeLinks.front().library == "fuse" &&
+               orderedManifest.value->nativeLinks.back().library == "cairo" &&
+               foundation::renderPackageManifest(*orderedManifest.value) == ordered,
+           "native links keep their declared order, which is the link order");
 
     constexpr std::string_view duplicateLink = R"(format foundation.package/v1
 name sample.native

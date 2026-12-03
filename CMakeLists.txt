@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.1.0 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.1.1 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -2791,6 +2791,15 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(
+        NAME compiler.run.llvm.channel-else
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/channel-else.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/channel-else.out
+            -DBACKEND=llvm
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
         NAME compiler.run.llvm.channel-select
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -3604,6 +3613,7 @@ if(BUILD_TESTING)
     )
     foreach(channel_case IN ITEMS
             channel-operations
+            channel-else
             channel-close-cancel
             channel-select
             channel-sender-clone)
@@ -3711,6 +3721,16 @@ if(BUILD_TESTING)
                 -DBACKEND=${c_variadic_backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
+        add_test(
+            NAME compiler.run.c-variadic-pointer.${c_variadic_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-variadic-pointer.fn
+                -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_variadic.c
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-variadic-pointer.out
+                -DBACKEND=${c_variadic_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
     endforeach()
     foreach(c_struct_backend IN ITEMS llvm c)
         add_test(
@@ -3743,6 +3763,39 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-pointer-field.fn
                 -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-pointer-field.out
                 -DBACKEND=${raw_pointer_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
+    foreach(next_line_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.call-next-line.${next_line_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/call-next-line.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/call-next-line.out
+                -DBACKEND=${next_line_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
+    foreach(variadic_cast_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.c-variadic-pointer-cast.${variadic_cast_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-variadic-pointer-cast.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-variadic-pointer-cast.out
+                -DBACKEND=${variadic_cast_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
+    foreach(literal_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.integer-literal-floating.${literal_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/integer-literal-floating.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/integer-literal-floating.out
+                -DBACKEND=${literal_backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
         )
     endforeach()
@@ -8063,7 +8116,9 @@ if(BUILD_TESTING)
             "c-variadic-string;FDN2510"
             "c-variadic-unsafe;FDN2213"
             "c-variadic-body;FDN2511"
-            "c-variadic-local;FDN2511")
+            "c-variadic-local;FDN2511"
+            "c-variadic-pointer-unsafe;FDN2213"
+            "c-variadic-pointer-fixed;FDN2511")
         list(GET c_abi_case 0 c_abi_name)
         list(GET c_abi_case 1 c_abi_code)
         add_test(
@@ -8099,6 +8154,14 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
         )
     endforeach()
+    add_test(
+        NAME compiler.emit-c.c-layout-plain-fields
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-plain-fields.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/c-layout-plain-fields.c
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-plain.cmake
+    )
     if(NOT MSVC)
         add_test(
             NAME compiler.emit-c.let-else-unused

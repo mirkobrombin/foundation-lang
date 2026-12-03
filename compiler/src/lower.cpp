@@ -581,7 +581,12 @@ class Lowerer {
         const auto &source = program_.expressions[id];
         FirExpressionValue value;
         if (const auto *integer = std::get_if<IntegerExpression>(&source.value)) {
-            value = FirIntegerExpression{integer->magnitude, integer->negative};
+            if (isFloating(model_.expressionTypes[id])) {
+                value = FirFloatingExpression{(integer->negative ? "-" : "") +
+                                              std::to_string(integer->magnitude) + ".0"};
+            } else {
+                value = FirIntegerExpression{integer->magnitude, integer->negative};
+            }
         } else if (const auto *floating =
                        std::get_if<FloatingExpression>(&source.value)) {
             value = FirFloatingExpression{floating->text};

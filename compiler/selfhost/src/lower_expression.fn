@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.collections
+import std.format
 import std.text
 
 fn lowerSemanticExpression(
@@ -25,14 +26,26 @@ fn lowerSemanticExpression(
     var lowered u64 = 0
     const restored = match value {
         Integer(payload): {
-            lowered = addFirExpression(
-                &function,
-                $firExpressionValue.Integer(firIntegerExpression {
-                magnitude = payload.magnitude negative = payload.negative
-            }),
-                lowerExpressionType(&model, expression),
-                span
-            )
+            var literalType = lowerExpressionType(&model, expression)
+            if isSemanticFloating(&literalType) {
+                lowered = addFirExpression(
+                    &function,
+                    $firExpressionValue.Floating(firFloatingExpression {
+                    text = lowerIntegerAsFloating(payload.magnitude, payload.negative)
+                }),
+                    $literalType,
+                    span
+                )
+            } else {
+                lowered = addFirExpression(
+                    &function,
+                    $firExpressionValue.Integer(firIntegerExpression {
+                    magnitude = payload.magnitude negative = payload.negative
+                }),
+                    $literalType,
+                    span
+                )
+            }
             expressionValue.Integer(payload)
         }
         Floating(payload): {
@@ -792,4 +805,9 @@ fn finishLowerSemanticCall(
     var restored Option<callTarget> = .Some(target)
     model.callTargets.restore(expression, $restored)
     lowered
+}
+
+fn lowerIntegerAsFloating(magnitude u64, negative bool) String {
+    if negative return "-" + format.U64(magnitude) + ".0"
+    format.U64(magnitude) + ".0"
 }
