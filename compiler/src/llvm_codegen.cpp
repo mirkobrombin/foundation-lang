@@ -2,6 +2,7 @@
 
 #include "foundation/codegen.hpp"
 #include "foundation/lower.hpp"
+#include "foundation/package.hpp"
 
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/StringRef.h>
@@ -429,8 +430,8 @@ class LlvmEmitter {
             module_.addModuleFlag(llvm::Module::Warning, "Dwarf Version", 5);
         }
         debugBuilder_->createCompileUnit(
-            llvm::dwarf::DW_LANG_C11, primaryDebugFile_, "Foundation Lang 1.1.1",
-            options_.optimize, "", 0);
+            llvm::dwarf::DW_LANG_C11, primaryDebugFile_,
+            "Foundation Lang " + packageSdkVersion().string(), options_.optimize, "", 0);
     }
 
     llvm::DIFile *debugFile(std::string_view source) {
