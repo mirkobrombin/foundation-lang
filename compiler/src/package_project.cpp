@@ -189,6 +189,10 @@ loadLockedPackageProject(const std::filesystem::path &manifestPath,
                  "package manifest does not support SDK " + sdk.string());
         return result;
     }
+    if (!packageSupportsTarget(*manifest.value, target)) {
+        result.errors.push_back(unsupportedPackageTarget(manifestPath, *manifest.value, target));
+        return result;
+    }
     const auto lockPath = *projectRoot / "foundation.lock";
     if (!realFile(lockPath)) {
         addError(result.errors, lockPath, "FDN4111", "package lock must be a regular file");
@@ -307,6 +311,12 @@ loadLockedPackageProject(const std::filesystem::path &manifestPath,
             !packageSdkAccepts(dependencyManifest.value->sdk, sdk)) {
             addError(result.errors, packageRoot / "foundation.package", "FDN4112",
                      "locked package identity or SDK requirement does not match");
+            return result;
+        }
+        if (!packageSupportsTarget(*dependencyManifest.value, target)) {
+            result.errors.push_back(unsupportedPackageTarget(
+                packageRoot / "foundation.package", *dependencyManifest.value, target,
+                project.manifest.name));
             return result;
         }
         if (package.kind != PackageLocationKind::Registry) {

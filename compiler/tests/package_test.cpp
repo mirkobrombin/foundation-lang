@@ -447,6 +447,46 @@ void locksRoundTripCanonically() {
            "legacy lock bytes remain unchanged without native metadata");
 }
 
+void manifestsDeclareSupportedTargets() {
+    const auto parsed = foundation::parsePackageManifest(
+        "foundation.package", "format foundation.package/v1\nname sample.native\n"
+                              "version 1.0.0\nlanguage 1\nsource src\ntarget windows\n"
+                              "target linux\n");
+    expect(parsed.value.has_value() && parsed.value->targets.size() == 2 &&
+               parsed.value->targets.front() == foundation::TargetSelector::Linux,
+           "target directives parse into canonical order");
+    if (!parsed.value.has_value()) {
+        return;
+    }
+    const auto rendered = foundation::renderPackageManifest(*parsed.value);
+    expect(rendered == "format foundation.package/v1\nname sample.native\nversion 1.0.0\n"
+                       "language 1\ntarget linux\ntarget windows\nsource src\n",
+           "target directives render canonically before the source directory");
+    expect(foundation::packageSupportsTarget(*parsed.value, foundation::TargetPlatform::Linux) &&
+               !foundation::packageSupportsTarget(*parsed.value,
+                                                  foundation::TargetPlatform::MacOS),
+           "declared targets limit package support");
+    const auto portable = foundation::parsePackageManifest(
+        "foundation.package",
+        "format foundation.package/v1\nname sample.portable\nversion 1.0.0\nlanguage 1\n"
+        "source src\n");
+    expect(portable.value.has_value() && portable.value->targets.empty() &&
+               foundation::packageSupportsTarget(*portable.value,
+                                                 foundation::TargetPlatform::Freestanding) &&
+               foundation::renderPackageManifest(*portable.value).find("target") ==
+                   std::string::npos,
+           "a manifest without target directives supports every target");
+    const auto prefix = std::string{"format foundation.package/v1\nname sample.bad\n"
+                                    "version 1.0.0\nlanguage 1\nsource src\n"};
+    for (const auto *invalid : {"target linux\ntarget linux\n", "target hosted\ntarget macos\n",
+                                "target plan9\n", "target\n", "target linux windows\n"}) {
+        const auto rejected = foundation::parsePackageManifest("foundation.package",
+                                                               prefix + invalid);
+        expect(!rejected.value.has_value() && hasCode(rejected.errors, "FDN4016"),
+               "invalid or overlapping target directives are rejected");
+    }
+}
+
 void packageInterfacesRenderCanonically() {
     foundation::PackageInterface packageInterface;
     packageInterface.package = "sample.native";
@@ -467,6 +507,16 @@ void packageInterfacesRenderCanonically() {
                first.find("\"kind\":\"path\"") != std::string::npos &&
                first.find("\"canonical_sha256\":\"sha256:") != std::string::npos,
            "package interface JSON is canonical and preserves resolver provenance");
+    expect(first.find("\"targets\"") == std::string::npos,
+           "package interfaces omit targets when the manifest declares none");
+    packageInterface.abiMinor = 5;
+    packageInterface.targets = {foundation::TargetSelector::Linux,
+                                foundation::TargetSelector::Windows};
+    const auto declared = foundation::renderPackageInterfaceJson(packageInterface);
+    expect(declared.find("\"abi_minor\":5") != std::string::npos &&
+               declared.find("\"target\":\"linux\",\"targets\":[\"linux\",\"windows\"],"
+                             "\"links\"") != std::string::npos,
+           "package interfaces record declared package targets");
 
     foundation::PiiType invalidFunction;
     invalidFunction.kind = foundation::PiiTypeKind::Function;
@@ -539,6 +589,7 @@ int main() {
     manifestsRejectInvalidCodeStandardRules();
     nativeManifestsRoundTripAndValidatePaths();
     locksRoundTripCanonically();
+    manifestsDeclareSupportedTargets();
     packageInterfacesRenderCanonically();
     locksRejectIncoherentGraphs();
     failures += runPackageCacheTests();

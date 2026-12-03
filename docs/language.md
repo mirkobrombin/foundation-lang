@@ -448,6 +448,16 @@ for `foundationc lint` and the language server. It defaults to `standard`; the l
 override it for one invocation with `--profile`. Style findings are warnings and do not change
 program meaning.
 
+The repeatable `target <selector>` manifest directive declares the targets a package supports. A
+selector is `linux`, `macos`, `windows`, `freestanding`, or `hosted`; each directive names one
+selector, and two directives cannot cover the same target (`FDN4016`). A manifest without `target`
+directives supports every target. Resolution skips releases that do not support the selected
+target and selects the newest release that does. Resolving, fetching, checking, or building for an
+unsupported target fails with `FDN4056`, which names the package, its declared targets, and, for a
+dependency, the path that requires it. The canonical manifest, and therefore the package digest,
+includes the declared targets. Manifests that use the directive require a toolchain that
+implements [proposal 0029](proposals/0029-package-targets.md).
+
 The optional `test_source tests` manifest directive names a test tree that cannot overlap the
 production source tree. `dependency example.testing 1.0.0 registry default scope test` declares a
 root test dependency. Production commands exclude both trees. `foundationc test` and language

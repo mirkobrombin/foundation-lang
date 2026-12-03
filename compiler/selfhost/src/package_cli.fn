@@ -452,7 +452,33 @@ fn staleLockedPackage(&locked packageLock, current lockedPackage) String {
     ""
 }
 
+fn rejectUnsupportedPackageTarget(project String, target targetPlatform) Option<i32> {
+    const manifestPath = packageManifestPath(project)
+    var parsed = readPackageManifest(manifestPath)
+    var manifest = match replace parsed.value with .None {
+        None: {
+            return .Some(printPackageErrors(&parsed.errors))
+        }
+        Some(value): value
+    }
+    if packageSupportsTarget(&manifest, target) return .None
+    var errors = newPackageErrors()
+    addUnsupportedPackageTarget(&errors, manifestPath, &manifest, target, "")
+    .Some(printPackageErrors(&errors))
+}
+
 fn fetchPackageCommand(&options packageOptions) i32 {
+    match options.target {
+        None: {}
+        Some(value): {
+            match rejectUnsupportedPackageTarget(options.project, value) {
+                None: {}
+                Some(status): {
+                    return status
+                }
+            }
+        }
+    }
     const lockPath = packageLockPath(options.project)
     var existingResult = readPackageLock(lockPath)
     var existing = match replace existingResult.value with .None {
@@ -685,6 +711,11 @@ fn packageRequirementsCommand(&options packageOptions) i32 {
     const target = match options.target {
         None: hostTargetPlatform()
         Some(value): value
+    }
+    if !packageSupportsTarget(&manifest, target) {
+        var errors = newPackageErrors()
+        addUnsupportedPackageTarget(&errors, manifestPath, &manifest, target, "")
+        return printPackageErrors(&errors)
     }
     var registries = newArena<packageRegistryRoot>()
     var collected = collectPackageCatalog(

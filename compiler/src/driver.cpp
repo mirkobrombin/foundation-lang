@@ -1543,7 +1543,7 @@ int emitPackageInterfaceFile(const std::filesystem::path &source,
             packageInterface.reset();
         }
         if (packageInterface.has_value() && selection.has_value()) {
-            packageInterface->abiMinor = 4;
+            packageInterface->abiMinor = std::max(packageInterface->abiMinor, 4U);
             packageInterface->freestanding = freestandingInterface(
                 fir, manifest.value->name, selection->triple, selection->cpu,
                 selection->features);
@@ -2007,7 +2007,7 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
             return 2;
         }
     }
-    packageInterface->abiMinor = 4;
+    packageInterface->abiMinor = std::max(packageInterface->abiMinor, 4U);
     packageInterface->freestanding = freestandingInterface(
         *fir, manifest.value->name, target->triple, target->cpu, target->features);
 

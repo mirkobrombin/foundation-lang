@@ -767,6 +767,11 @@ run_selfhost_script("package workflow" assert-package-workflow.cmake
     "-DFIXTURE=${ROOT}/tests/package-workflow"
     "-DWORK=${PARITY_DIRECTORY}/package-workflow"
     "-DHOST_TARGET=${package_workflow_target}")
+run_selfhost_script("package targets" assert-package-targets.cmake
+    "-DPROGRAM=${COMPILER}"
+    "-DFIXTURE=${ROOT}/tests/package-targets"
+    "-DWORK=${PARITY_DIRECTORY}/package-targets")
+require_snapshot_parity("target-snapshot" "${ROOT}/tests/package-targets/linux")
 if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
     run_selfhost_script("build-library artifacts" assert-library-artifacts.cmake
         "-DSOURCE=${ROOT}/tests/projects/native-interface"

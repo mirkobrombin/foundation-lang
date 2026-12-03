@@ -74,6 +74,19 @@ minor may give meaning to reserved context words only if zero stays their initia
 a hook only as an optional requirement. PII minor 4 records the freestanding triple, CPU,
 features, and required hooks. Hosted artifacts neither define nor reference the hooks.
 
+PII minor 5 records the targets that the package manifest declares as a sorted `targets` array after
+`target`. An interface for a package without `target` directives omits the field and keeps its
+minor level and bytes.
+
+## Package targets
+
+The `target` manifest directive is additive to `foundation.package/v1`. A manifest without it
+supports every target, and its digest, lock, and interface are unchanged. Toolchains released before
+the directive reject it as an unknown directive (`FDN4012`), so a package that declares targets
+requires a toolchain that implements it. Adding a `target` directive to a published package, or
+removing a target from one, is an incompatible package change for consumers on the removed targets;
+resolution selects an earlier release that supports their target when the requirement allows one.
+
 If Foundation needs an incompatible native boundary, it receives a new ABI major and new symbols.
 ABI major 1 remains available to future toolchains so an existing precompiled library does not
 need rebuilding merely because the compiler changed.

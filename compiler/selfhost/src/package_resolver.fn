@@ -406,6 +406,32 @@ fn moveResolverState(
     discard previousEdges
 }
 
+fn newestResolverCandidate(
+    &catalog arena<packageCandidate>,
+    current Option<u64>,
+    candidateIndex u64
+) u64 {
+    const currentIndex = match current {
+        None: {
+            return candidateIndex
+        }
+        Some(value): value
+    }
+    const held = match catalog.take(currentIndex) {
+        None: panic("package catalog slot is empty")
+        Some(value): value
+    }
+    const candidate = match catalog.take(candidateIndex) {
+        None: panic("package catalog slot is empty")
+        Some(value): value
+    }
+    const newer = comparePackageVersion(held.manifest.version, candidate.manifest.version) < 0
+    catalog.restore(currentIndex, $held)
+    catalog.restore(candidateIndex, $candidate)
+    if newer return candidateIndex
+    currentIndex
+}
+
 fn solvePackageGraph(
     &catalog arena<packageCandidate>,
     &preferred packageLock,
@@ -450,6 +476,7 @@ fn solvePackageGraph(
         Some(value): value
     }
     var choices = newArena<u64>()
+    var unsupported Option<u64> = .None
     var catalogIndex u64 = 0
     while catalogIndex < catalog.len() {
         var candidate = match catalog.take(catalogIndex) {
@@ -458,14 +485,32 @@ fn solvePackageGraph(
         }
         const matches = candidate.manifest.name == entry.name &&
             resolverCandidateMatches(candidate, &entry, sdk)
+        const supported = packageSupportsTarget(&candidate.manifest, target)
         catalog.restore(catalogIndex, $candidate)
-        if matches {
+        if matches && supported {
             discard choices.add(catalogIndex)
+        }
+        if matches && !supported {
+            unsupported = .Some(newestResolverCandidate(&catalog, unsupported, catalogIndex))
         }
         catalogIndex += 1
     }
     if choices.len() == 0 {
-        rememberPackageResolutionFailure(&failure, "FDN4052", packageConflictMessage(&entry))
+        match unsupported {
+            None: rememberPackageResolutionFailure(&failure, "FDN4052",
+                packageConflictMessage(&entry))
+            Some(candidateIndex): {
+                const requiredBy = shallowestConstraint(&entry)
+                var candidate = match catalog.take(candidateIndex) {
+                    None: panic("package catalog slot is empty")
+                    Some(value): value
+                }
+                rememberPackageResolutionFailure(&failure, "FDN4056",
+                    unsupportedPackageTargetMessage(&candidate.manifest, target,
+                        requiredBy.pathText))
+                catalog.restore(candidateIndex, $candidate)
+            }
+        }
         state.entries.restore(unresolvedIndex, $entry)
         return false
     }
@@ -700,6 +745,10 @@ fn resolvePackageGraphPreferring(
         addPackageError(&result.errors, rootManifestPath, 1, 1, "FDN4050",
             "SDK " + packageVersionString(sdk) + " does not satisfy root requirement " +
             packageRequirementString(root.sdk))
+        return result
+    }
+    if !packageSupportsTarget(&root, target) {
+        addUnsupportedPackageTarget(&result.errors, rootManifestPath, &root, target, "")
         return result
     }
     if catalog.len() > 65536 {

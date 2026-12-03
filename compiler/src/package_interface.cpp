@@ -560,6 +560,15 @@ std::string renderPackageInterfaceJson(PackageInterface value) {
         << ",\"sdk\":" << quote(value.sdk.string()) << ",\"library\":" << quote(value.library)
         << ",\"soversion\":" << value.soVersion
         << ",\"target\":" << quote(targetPlatformName(value.target));
+    if (!value.targets.empty()) {
+        out << ",\"targets\":[";
+        for (std::size_t index{}; index < value.targets.size(); ++index) {
+            if (index)
+                out << ',';
+            out << quote(targetSelectorName(value.targets[index]));
+        }
+        out << ']';
+    }
     if (value.freestanding.has_value()) {
         out << ",\"triple\":" << quote(value.freestanding->triple)
             << ",\"cpu\":" << quote(value.freestanding->cpu) << ",\"features\":[";
@@ -647,6 +656,9 @@ std::optional<PackageInterface> buildPackageInterface(const FirProgram& source,
     result.library = manifest.nativeName.value_or(manifest.name);
     result.soVersion = manifest.nativeSOVersion.value_or(0);
     result.target = lock.target;
+    result.targets = manifest.targets;
+    if (!result.targets.empty())
+        result.abiMinor = 5;
     for (const auto& link : manifest.nativeLinks)
         result.links.push_back({link.library, link.target});
     std::vector<unsigned char> publicLayoutStates(program.structs.size());
