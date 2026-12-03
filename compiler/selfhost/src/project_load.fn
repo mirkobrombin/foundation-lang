@@ -822,13 +822,11 @@ fn loadProjectInternal(
                     generatedDisplayPath,
                     contents
                 )
+                sortProjectGeneratedInput(&inputs, sdkRootOf(input))
             }
         }
     }
-    const sdkRoot = match findProjectSdkRoot(input) {
-        None: ""
-        Some(value): value
-    }
+    const sdkRoot = sdkRootOf(input)
     parseProjectInputs(
         &inputs,
         &seen,
@@ -899,4 +897,63 @@ fn loadProjectScope(
     completeSdk bool
 ) Option<own loadedProject> {
     loadProjectInternal(input, &diagnostics, mode, target, generated, completeSdk)
+}
+
+fn sdkRootOf(input String) String {
+    match findProjectSdkRoot(input) {
+        None: ""
+        Some(value): value
+    }
+}
+
+// Moves the generated source, added last, to its path order among the project
+// sources, which precede the SDK sources, as stage0 orders its inputs.
+fn sortProjectGeneratedInput(&inputs arena<projectInputFile>, sdkRoot String) void {
+    const last = inputs.len() - 1
+    const generated = match inputs.take(last) {
+        None: panic("project input slot is empty")
+        Some(value): value
+    }
+    var position = last
+    var index u64 = 0
+    while index < last && position == last {
+        const value = match inputs.take(index) {
+            None: panic("project input slot is empty")
+            Some(value): value
+        }
+        if projectSdkLibraryInput(sdkRoot, value.identity) ||
+            text.Compare(value.identity, generated.identity) > 0 {
+            position = index
+        }
+        inputs.restore(index, $value)
+        index += 1
+    }
+    var pending Option<projectInputFile> = .Some(generated)
+    var reordered = newArena<projectInputFile>()
+    index = 0
+    while index <= last {
+        if index == position {
+            match replace pending with .None {
+                None: {}
+                Some(moved): { discard reordered.add($moved) }
+            }
+        }
+        if index < last {
+            const value = match inputs.take(index) {
+                None: panic("project input slot is empty")
+                Some(value): value
+            }
+            discard reordered.add($value)
+        }
+        index += 1
+    }
+    index = 0
+    while index <= last {
+        const value = match reordered.take(index) {
+            None: panic("project input slot is empty")
+            Some(value): value
+        }
+        inputs.restore(index, $value)
+        index += 1
+    }
 }
