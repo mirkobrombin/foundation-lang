@@ -913,7 +913,7 @@ fn instantiateMonomorphFunctionSpecialized(
         key = key + "#default:" + semanticTypeKey(&receiver.concrete) + ":" +
             semanticTypeKey(&receiver.contractType)
     }
-    match findMonomorphEntry(&state.functions, key) {
+    match findSemanticTableSymbol(&state.functions, key) {
         Some(id): { return id }
         None: {}
     }
@@ -924,7 +924,7 @@ fn instantiateMonomorphFunctionSpecialized(
         panic("monomorphization function limit exceeded")
     }
     const id = state.result.functions.len()
-    addMonomorphEntry(&state.functions, key, id)
+    discard addSemanticTableSymbol(&state.functions, key, id)
     discard state.result.functions.add(newFirFunction())
     const selected = match source.functions.take(function) {
         None: panic("source function slot is empty")
