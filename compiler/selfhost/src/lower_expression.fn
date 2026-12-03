@@ -471,12 +471,54 @@ fn lowerSemanticEmptyExpression(
     lowered
 }
 
+fn lowerSemanticDataSymbolName(
+    &model semanticModel,
+    &function firFunction,
+    expression u64,
+    symbol u64,
+    span sourceSpan
+) u64 {
+    var selected = firDataSymbolAt(&model.dataSymbols, symbol)
+    const address = addFirExpression(
+        &function,
+        $firExpressionValue.Call(firCallExpression {
+        kind = .DataAddress
+        function = symbol
+        typeArguments = newArena<semanticType>()
+        arguments = newArena<u64>()
+        argumentDrops = newArena<bool>()
+        contractID = 0
+        method = 0
+        local = 0
+        argumentParameters = newArena<u64>()
+        constrainedType = invalidSemanticType()
+    }),
+        $unarySemanticType(.Raw, copySemanticType(&selected.type)),
+        span
+    )
+    addFirExpression(
+        &function,
+        $firExpressionValue.Unary(firUnaryExpression {
+        operation = .Dereference
+        operand = address
+    }),
+        lowerExpressionType(&model, expression),
+        span
+    )
+}
+
 fn lowerSemanticNameExpression(
     &model semanticModel,
     &function firFunction,
     expression u64,
     span sourceSpan
 ) u64 {
+    match lowerOptionalIDAt(&model.expressionDataSymbols, expression) {
+        None: {}
+        Some(symbol): {
+            return lowerSemanticDataSymbolName(&model, &function, expression, symbol, span)
+        }
+    }
     const selected = model.functionValueTargets.take(expression)
     const target = match selected {
         None: panic("function value target slot is empty")
@@ -544,6 +586,14 @@ fn lowerCallKind(kind callTargetKind) firCallKind {
         OffsetOf: .OffsetOf
         PointerCast: .PointerCast
         Syscall: .Syscall
+        AddressOf: .AddressOf
+        VolatileRead: .VolatileRead
+        VolatileWrite: .VolatileWrite
+        PointerFromAddress: .PointerFromAddress
+        PointerAddress: .PointerAddress
+        CopyMemory: .CopyMemory
+        SetMemory: .SetMemory
+        DataAddress: .DataAddress
         Channel: .Function
         NumericConversion: .NumericConversion
     }

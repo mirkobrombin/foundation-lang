@@ -182,6 +182,16 @@ fn collectFormatContractTypes(&source program, &starts arena<u64>) void {
         source.attributeDeclarations.restore(index, $declaration)
         index += 1
     }
+    index = 0
+    while index < source.dataSymbols.len() {
+        var declaration = match source.dataSymbols.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(found): found
+        }
+        collectFormatTypeStarts(&declaration.type, &starts)
+        source.dataSymbols.restore(index, $declaration)
+        index += 1
+    }
 }
 
 fn collectFormatFunctionTypes(&source program, &starts arena<u64>) void {

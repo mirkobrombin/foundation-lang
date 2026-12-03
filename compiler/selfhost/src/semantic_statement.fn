@@ -812,7 +812,19 @@ fn analyzeSemanticAssignment(
     }
 
     const name = semanticNameAt(&source, assignment.target)
+    var dataTarget = false
     if name.matched {
+        match lookupSemanticLocal(&analyzer.state, name.name) {
+            Some(local): { discard local }
+            None: {
+                match findSemanticDataSymbol(&analyzer, &source, name.name) {
+                    None: {}
+                    Some(symbol): { discard symbol dataTarget = true }
+                }
+            }
+        }
+    }
+    if name.matched && !dataTarget {
         const selected = findSemanticLocal(&analyzer, name.name, span)
         var localFound = false
         var local u64 = 0

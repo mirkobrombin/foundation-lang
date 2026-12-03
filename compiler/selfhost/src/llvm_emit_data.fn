@@ -1,0 +1,218 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+struct llvmDataLeaf {
+    offset u64
+    size u64
+    type String
+    value String
+}
+
+fn llvmAddDataLeaf(
+    &leaves arena<llvmDataLeaf>,
+    offset u64,
+    size u64,
+    type String,
+    value String
+) void {
+    discard leaves.add(llvmDataLeaf {
+        offset = offset size = size type = text.Copy(type) value = text.Copy(value)
+    })
+}
+
+fn llvmCollectDataConstant(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &constant firConstant,
+    offset u64,
+    &leaves arena<llvmDataLeaf>
+) void {
+    match constant.kind {
+        Zero: {}
+        Integer: {
+            llvmAddDataLeaf(&leaves, offset, llvmMemberSize(&program, &constant.type),
+                llvmTypeName(&constant.type), llvmIntegerConstant(firIntegerExpression {
+                magnitude = constant.magnitude negative = constant.negative
+            }))
+        }
+        Floating: {
+            llvmAddDataLeaf(&leaves, offset, llvmMemberSize(&program, &constant.type),
+                llvmTypeName(&constant.type), text.Copy(constant.text))
+        }
+        Boolean: {
+            llvmAddDataLeaf(&leaves, offset, 1, "i8", "1" if constant.boolean else "0")
+        }
+        Null: llvmAddDataLeaf(&leaves, offset, 8, "ptr", "null")
+        CString: {
+            llvmAddDataLeaf(&leaves, offset, 8, "ptr",
+                llvmStringConstantName(&module, constant.text))
+        }
+        Function: {
+            llvmAddDataLeaf(&leaves, offset, 8, "ptr",
+                "@" + cDataFunctionSymbol(&program, constant.function))
+        }
+        Array: {
+            var element = semanticTypeArgument(&constant.type, 0)
+            const stride = llvmMemberSize(&program, &element)
+            var index u64 = 0
+            while index < constant.elements.len() {
+                var selected = match constant.elements.take(index) {
+                    None: panic("constant element slot is empty")
+                    Some(value): value
+                }
+                llvmCollectDataConstant(
+                    &module, &program, &selected, offset + index * stride, &leaves)
+                constant.elements.restore(index, $selected)
+                index += 1
+            }
+        }
+        Struct: {
+            var field u64 = 0
+            while field < constant.elements.len() {
+                var selected = match constant.elements.take(field) {
+                    None: panic("constant element slot is empty")
+                    Some(value): value
+                }
+                const fieldOffset = offset +
+                    llvmStructFieldOffset(&program, constant.type.declaration, field)
+                llvmCollectDataConstant(&module, &program, &selected, fieldOffset, &leaves)
+                constant.elements.restore(field, $selected)
+                field += 1
+            }
+        }
+    }
+}
+
+fn llvmDataInitializer(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &constant firConstant,
+    size u64
+) llvmDataLeaf {
+    var leaves = newArena<llvmDataLeaf>()
+    llvmCollectDataConstant(&module, &program, &constant, 0, &leaves)
+    var types = ""
+    var values = ""
+    var position u64 = 0
+    var remaining = leaves.len()
+    while remaining != 0 {
+        var best u64 = 0
+        var bestOffset u64 = 0
+        var found = false
+        var index u64 = 0
+        while index < leaves.len() {
+            const leaf = match leaves.take(index) {
+                None: panic("LLVM data leaf slot is empty")
+                Some(value): value
+            }
+            if leaf.size != 0 && (!found || leaf.offset < bestOffset) {
+                best = index
+                bestOffset = leaf.offset
+                found = true
+            }
+            leaves.restore(index, $leaf)
+            index += 1
+        }
+        var leaf = match leaves.take(best) {
+            None: panic("LLVM data leaf slot is empty")
+            Some(value): value
+        }
+        if leaf.offset > position {
+            types = types + (", " if !text.IsEmpty(types) else "") + "[" +
+                format.U64(leaf.offset - position) + " x i8]"
+            values = values + (", " if !text.IsEmpty(values) else "") + "[" +
+                format.U64(leaf.offset - position) + " x i8] zeroinitializer"
+        }
+        types = types + (", " if !text.IsEmpty(types) else "") + leaf.type
+        values = values + (", " if !text.IsEmpty(values) else "") + leaf.type + " " + leaf.value
+        position = leaf.offset + leaf.size
+        leaf.size = 0
+        leaves.restore(best, $leaf)
+        remaining -= 1
+    }
+    if size > position {
+        types = types + (", " if !text.IsEmpty(types) else "") + "[" +
+            format.U64(size - position) + " x i8]"
+        values = values + (", " if !text.IsEmpty(values) else "") + "[" +
+            format.U64(size - position) + " x i8] zeroinitializer"
+    }
+    llvmDataLeaf {
+        offset = 0
+        size = size
+        type = "<{ " + types + " }>"
+        value = "<{ " + values + " }>"
+    }
+}
+
+fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
+    var used = ""
+    var usedCount u64 = 0
+    var index u64 = 0
+    while index < program.dataSymbols.len() {
+        var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        var storage = llvmTypeName(&symbol.type)
+        if symbol.type.kind.Matches("Bool") {
+            storage = "i8"
+        }
+        const alignment = ", align " + format.U64(llvmMemberAlignment(&program, &symbol.type))
+        const threadLocal = "thread_local " if symbol.threadLocal else ""
+        if symbol.kind.Matches("Import") {
+            llvmWrite(&module.globals, "@" + symbol.cSymbol + " = external " + threadLocal +
+                "global " + storage + alignment + "\n")
+        } else {
+            const size = llvmMemberSize(&program, &symbol.type)
+            var initializer = "<{ [" + format.U64(size) + " x i8] }> zeroinitializer"
+            match replace symbol.initializer with .None {
+                None: {}
+                Some(value): {
+                    var constant = value
+                    const built = llvmDataInitializer(&module, &program, &constant, size)
+                    initializer = built.type + " " + built.value
+                }
+            }
+            var section = ""
+            match replace symbol.section with .None {
+                None: {}
+                Some(value): { section = ", section \"" + value + "\"" }
+            }
+            const kind = "constant " if symbol.kind.Matches("Constant") else "global "
+            llvmWrite(&module.globals, "@" + symbol.cSymbol + " = " + threadLocal + kind +
+                initializer + section + alignment + "\n")
+            used = used + (", " if usedCount != 0 else "") + "ptr @" + symbol.cSymbol
+            usedCount += 1
+        }
+        index += 1
+    }
+    if usedCount != 0 {
+        llvmWrite(&module.globals, "@llvm.used = appending global [" + format.U64(usedCount) +
+            " x ptr] [" + used + "], section \"llvm.metadata\"\n")
+    }
+    if program.dataSymbols.len() != 0 {
+        llvmWrite(&module.globals, "\n")
+    }
+}
+
+fn llvmEmitDataAddress(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &valueType semanticType
+) llvmEmittedValue {
+    if call.function >= program.dataSymbols.len() {
+        panic("LLVM backend received an unknown data symbol")
+    }
+    var symbol = firDataSymbolAt(&program.dataSymbols, call.function)
+    if !symbol.threadLocal {
+        return llvmEmitted("@" + symbol.cSymbol, copySemanticType(&valueType), false, false)
+    }
+    llvmRequireExternal(&module, "llvm.threadlocal.address.p0",
+        "ptr @llvm.threadlocal.address.p0(ptr)")
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result +
+        " = call ptr @llvm.threadlocal.address.p0(ptr @" + symbol.cSymbol + ")")
+    llvmEmitted(result, copySemanticType(&valueType), false, false)
+}

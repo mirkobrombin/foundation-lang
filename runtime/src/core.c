@@ -176,6 +176,16 @@ void fdn_frame_enter_native(fdn_frame *frame, const char *function_name, const c
     frame->native_boundary = 1;
 }
 
+#if !defined(__GNUC__) && !defined(__clang__)
+void fdn_memory_copy(void *destination, const void *source, size_t length) {
+    memcpy(destination, source, length);
+}
+
+void fdn_memory_set(void *destination, uint8_t value, size_t length) {
+    memset(destination, value, length);
+}
+#endif
+
 void fdn_frame_leave(fdn_frame *frame) {
 #if defined(FOUNDATION_FREESTANDING)
     fdn_context *context = fdn_hook_context();

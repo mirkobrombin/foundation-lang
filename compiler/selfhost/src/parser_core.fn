@@ -337,6 +337,18 @@ methods parser {
                 }
                 continue
             }
+            if self.atDataSymbol() {
+                var declaration = self.parseDataSymbol()
+                declaration.attributes = declarationAttributes
+                if declarationSelected {
+                    discard self.program.dataSymbols.add($declaration)
+                } else {
+                    discard declaration
+                    self.restoreProgram(
+                        expressionCount, statementCount, blockCount, functionCount)
+                }
+                continue
+            }
             if self.check(.Fn) || self.check(.Task) || self.check(.Extern) {
                 const external = self.check(.Extern)
                 const taskFunction = self.check(.Task)

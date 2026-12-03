@@ -104,6 +104,18 @@ static inline intptr_t fdn_syscall(intptr_t number, intptr_t a1, intptr_t a2, in
 }
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+static inline void fdn_memory_copy(void *destination, const void *source, size_t length) {
+    __builtin_memcpy(destination, source, length);
+}
+static inline void fdn_memory_set(void *destination, uint8_t value, size_t length) {
+    __builtin_memset(destination, value, length);
+}
+#else
+void fdn_memory_copy(void *destination, const void *source, size_t length);
+void fdn_memory_set(void *destination, uint8_t value, size_t length);
+#endif
+
 void fdn_frame_enter(fdn_frame *frame, const char *package_name, const char *function_name,
                      const char *source_file, uint32_t line, uint32_t column);
 void fdn_frame_enter_native(fdn_frame *frame, const char *function_name, const char *source_file,

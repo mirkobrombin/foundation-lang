@@ -186,6 +186,7 @@ fn newPackageInterface(&project nativeLibraryProject) own packageInterface {
         layouts = newArena<piiStructLayout>()
         imports = newArena<piiFunction>()
         exports = newArena<piiFunction>()
+        data = newArena<piiDataSymbol>()
         foreign = piiLockForeign(&project.lock)
     }
 }
@@ -246,6 +247,23 @@ fn buildPackageInterface(
                 discard lowered
             }
         }
+    }
+    index = 0
+    while index < program.dataSymbols.len() {
+        var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        index += 1
+        if symbol.kind.Matches("Import") || symbol.packageName != packageName continue
+        const span = piiCopySpan(symbol.span)
+        collectPiiBoundaryLayouts(&program, &symbol.type, library, &result.layouts,
+            &publicStates, &found, span)
+        discard result.data.add(piiDataSymbol {
+            foundationName = semanticDataSymbolKey(symbol.packageName, symbol.name)
+            cSymbol = text.Copy(symbol.cSymbol)
+            type = piiTypeFor(&program, &symbol.type)
+            constant = symbol.kind.Matches("Constant")
+            threadLocal = symbol.threadLocal
+            section = copyFirStringOption(symbol.section)
+        })
     }
     if found.hasErrors() return .None
     sortArena<piiFunction>(&result.imports, comparePiiFunction)

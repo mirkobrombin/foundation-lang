@@ -395,6 +395,8 @@ class Analyzer {
         model_.contracts.resize(program.contracts.size());
         model_.attributeDeclarations.resize(program.attributeDeclarations.size());
         model_.functions.resize(program.functions.size());
+        model_.dataSymbols.resize(program.dataSymbols.size());
+        model_.expressionDataSymbols.resize(program.expressions.size());
     }
 
     std::optional<SemanticModel> run() {
@@ -411,6 +413,7 @@ class Analyzer {
         checkRecordPointees();
         resolveAttributeDeclarations();
         declareFunctions();
+        declareDataSymbols();
         resolveAppliedAttributes();
         verifyImplementations();
         for (std::size_t index = 0; index < program_.functions.size(); ++index) {
@@ -429,6 +432,269 @@ class Analyzer {
     }
 
   private:
+    static std::string qualifiedName(std::string_view packageName, std::string_view name) {
+        return packageName.empty() ? std::string(name)
+                                   : std::string(packageName) + '.' + std::string(name);
+    }
+
+    void declareDataSymbols() {
+        std::unordered_set<std::string> functionSymbols;
+        for (const auto &function : program_.functions) {
+            if (function.cSymbol.has_value()) {
+                functionSymbols.insert(*function.cSymbol);
+            }
+        }
+        std::unordered_set<std::string> dataSymbolNames;
+        for (std::size_t index = 0; index < program_.dataSymbols.size(); ++index) {
+            const auto &declaration = program_.dataSymbols[index];
+            auto &symbol = model_.dataSymbols[index];
+            currentPackageOverride_ = declaration.packageName;
+            setTypeParameters({}, {});
+            symbol.name = declaration.name;
+            symbol.packageName = declaration.packageName;
+            symbol.cSymbol = declaration.cSymbol;
+            symbol.span = declaration.span;
+            symbol.kind = declaration.kind == DataSymbolKind::Import ? FirDataSymbolKind::Import
+                          : declaration.kind == DataSymbolKind::Constant
+                              ? FirDataSymbolKind::Constant
+                              : FirDataSymbolKind::Variable;
+            symbol.type = resolveType(declaration.type);
+            const auto key = qualifiedName(declaration.packageName, declaration.name);
+            if (functions_.contains(key) || !dataSymbols_.emplace(key, index).second) {
+                diagnostics_.error("FDN2001", "duplicate data symbol " + declaration.name,
+                                   declaration.span);
+            }
+            std::unordered_set<std::string> active;
+            if (symbol.type != invalidType && !isCLayoutFieldType(symbol.type, active)) {
+                diagnostics_.error("FDN2500",
+                                   "data symbol " + declaration.name + " has no C representation",
+                                   declaration.type.span);
+            }
+            const auto imported = declaration.kind == DataSymbolKind::Import;
+            if (!isCIdentifier(declaration.cSymbol)) {
+                diagnostics_.error("FDN2110", "invalid C or C++ symbol " + declaration.cSymbol,
+                                   declaration.span);
+            } else if (functionSymbols.contains(declaration.cSymbol) ||
+                       !dataSymbolNames.insert(declaration.cSymbol).second) {
+                diagnostics_.error("FDN2111", "duplicate C symbol " + declaration.cSymbol,
+                                   declaration.span);
+            }
+            if (imported ? isReservedCImport(declaration.cSymbol)
+                         : isReservedCSymbol(declaration.cSymbol)) {
+                diagnostics_.error("FDN2115", "C ABI symbol is reserved " + declaration.cSymbol,
+                                   declaration.span);
+            }
+            for (const auto &application : declaration.attributes) {
+                if (application.name == "threadlocal") {
+                    if (!application.arguments.empty() || application.parenthesized) {
+                        diagnostics_.error("FDN2516", "@threadlocal does not accept arguments",
+                                           application.span);
+                    }
+                    if (declaration.kind == DataSymbolKind::Constant) {
+                        diagnostics_.error("FDN2516",
+                                           "@threadlocal requires an extern c var or export c var",
+                                           application.span);
+                    }
+                    symbol.threadLocal = true;
+                    continue;
+                }
+                if (application.name == "section") {
+                    const auto *literal =
+                        application.arguments.size() == 1 &&
+                                !application.arguments.front().name.has_value()
+                            ? std::get_if<StringExpression>(
+                                  &program_.expressions[application.arguments.front().value].value)
+                            : nullptr;
+                    if (literal == nullptr || literal->value.empty()) {
+                        diagnostics_.error("FDN2516", "@section expects one section name literal",
+                                           application.span);
+                    } else if (imported) {
+                        diagnostics_.error("FDN2516",
+                                           "@section requires an export c const or export c var",
+                                           application.span);
+                    } else {
+                        symbol.section = literal->value;
+                    }
+                    continue;
+                }
+                diagnostics_.error("FDN2516",
+                                   "@" + application.name + " cannot target a C data symbol",
+                                   application.span);
+            }
+            if (symbol.threadLocal && symbol.section.has_value()) {
+                diagnostics_.error("FDN2516", "a thread-local data symbol cannot name a section",
+                                   declaration.span);
+            }
+            if (declaration.initializer.has_value() && symbol.type != invalidType) {
+                symbol.initializer = constantValue(*declaration.initializer, symbol.type);
+            }
+        }
+        currentPackageOverride_ = {};
+    }
+
+    std::optional<std::size_t> dataSymbolNamed(const std::string &name) const {
+        if (name.find('.') != std::string::npos) {
+            return std::nullopt;
+        }
+        const auto found = dataSymbols_.find(qualifiedName(currentPackage(), name));
+        if (found == dataSymbols_.end()) {
+            return std::nullopt;
+        }
+        return found->second;
+    }
+
+    void rejectConstant(AstExpressionId id) {
+        diagnostics_.error("FDN2514", "exported data initializer is not a compile-time constant",
+                           program_.expressions[id].span);
+    }
+
+    FirConstant constantValue(AstExpressionId id, const Type &type) {
+        const auto &expression = program_.expressions[id];
+        FirConstant result;
+        result.type = type;
+        auto integer = std::get_if<IntegerExpression>(&expression.value);
+        auto negated = false;
+        if (const auto *unary = std::get_if<UnaryExpression>(&expression.value);
+            unary != nullptr && unary->operation == UnaryOperator::Negate) {
+            integer = std::get_if<IntegerExpression>(&program_.expressions[unary->operand].value);
+            negated = integer != nullptr;
+            if (const auto *floating =
+                    std::get_if<FloatingExpression>(&program_.expressions[unary->operand].value);
+                floating != nullptr && isFloating(type)) {
+                result.kind = FirConstantKind::Floating;
+                result.text = "-" + floating->text;
+                return result;
+            }
+        }
+        if (integer != nullptr && isNumeric(type)) {
+            const auto negative = integer->negative != negated && integer->magnitude != 0;
+            if (isFloating(type)) {
+                result.kind = FirConstantKind::Floating;
+                result.text = (negative ? "-" : "") + std::to_string(integer->magnitude) + ".0";
+                return result;
+            }
+            if (!integerLiteralFits(type, integer->magnitude, negative)) {
+                diagnostics_.error("FDN2005",
+                                   "integer literal does not fit " + std::string(typeName(type)),
+                                   expression.span);
+            }
+            result.kind = FirConstantKind::Integer;
+            result.magnitude = integer->magnitude;
+            result.negative = negative;
+            return result;
+        }
+        if (const auto *floating = std::get_if<FloatingExpression>(&expression.value);
+            floating != nullptr && isFloating(type)) {
+            result.kind = FirConstantKind::Floating;
+            result.text = floating->text;
+            return result;
+        }
+        if (const auto *boolean = std::get_if<BooleanExpression>(&expression.value);
+            boolean != nullptr && type == boolType) {
+            result.kind = FirConstantKind::Boolean;
+            result.boolean = boolean->value;
+            return result;
+        }
+        if (const auto *call = std::get_if<CallExpression>(&expression.value)) {
+            if (call->callee == "cString" && call->arguments.size() == 1 &&
+                call->typeArguments.empty() && type == Type{TypeKind::RawConst, 0, {u8Type}}) {
+                if (const auto *literal = std::get_if<StringExpression>(
+                        &program_.expressions[call->arguments.front()].value)) {
+                    result.kind = FirConstantKind::CString;
+                    result.text = literal->value;
+                    return result;
+                }
+            }
+            if (call->callee == "null" && call->arguments.empty() &&
+                call->typeArguments.size() == 1 &&
+                (type.kind == TypeKind::Raw || type.kind == TypeKind::RawConst ||
+                 isCFunction(type))) {
+                if (resolveType(call->typeArguments.front()) != type) {
+                    diagnostics_.error("FDN2514", "null type does not match the data type",
+                                       expression.span);
+                }
+                result.kind = FirConstantKind::Null;
+                return result;
+            }
+        }
+        if (const auto *name = std::get_if<NameExpression>(&expression.value);
+            name != nullptr && isCFunction(type) && name->typeArguments.empty()) {
+            auto found = functions_.find(qualifiedName(currentPackageOverride_, name->name));
+            if (found == functions_.end()) {
+                found = functions_.find(name->name);
+            }
+            if (found == functions_.end() ||
+                !program_.functions[found->second].cSymbol.has_value()) {
+                diagnostics_.error("FDN2215",
+                                   "C function pointer requires a function declared with extern c",
+                                   expression.span);
+                return result;
+            }
+            const auto &signature = signatures_[found->second];
+            Type functionType{TypeKind::Function,
+                              program_.functions[found->second].variadic
+                                  ? cVariadicFunctionQualifier
+                                  : cFunctionQualifier,
+                              {signature.returnType}};
+            functionType.arguments.insert(functionType.arguments.end(),
+                                          signature.parameters.begin(),
+                                          signature.parameters.end());
+            requireSame(type, functionType, expression.span, "exported data function");
+            result.kind = FirConstantKind::Function;
+            result.function = found->second;
+            return result;
+        }
+        if (const auto *array = std::get_if<ArrayExpression>(&expression.value);
+            array != nullptr && type.kind == TypeKind::Array && type.arguments.size() == 1) {
+            if (array->elements.size() != type.declaration) {
+                diagnostics_.error("FDN2514",
+                                   "array initializer needs " + std::to_string(type.declaration) +
+                                       " elements",
+                                   expression.span);
+            }
+            result.kind = FirConstantKind::Array;
+            for (const auto element : array->elements) {
+                result.elements.push_back(constantValue(element, type.arguments.front()));
+            }
+            return result;
+        }
+        if (const auto *literal = std::get_if<StructExpression>(&expression.value);
+            literal != nullptr && type.kind == TypeKind::Struct &&
+            type.declaration < program_.structs.size()) {
+            if (resolveType(literal->type) != type) {
+                diagnostics_.error("FDN2514", "struct initializer does not match the data type",
+                                   expression.span);
+                return result;
+            }
+            const auto &declaration = program_.structs[type.declaration];
+            const auto &semantic = model_.structs[type.declaration];
+            result.kind = FirConstantKind::Struct;
+            result.elements.resize(semantic.fieldTypes.size());
+            for (std::size_t field = 0; field < semantic.fieldTypes.size(); ++field) {
+                result.elements[field].type = semantic.fieldTypes[field];
+            }
+            for (const auto &field : literal->fields) {
+                const auto found = std::find_if(
+                    declaration.fields.begin(), declaration.fields.end(),
+                    [&](const StructField &candidate) { return candidate.name == field.name; });
+                const auto index =
+                    static_cast<std::size_t>(std::distance(declaration.fields.begin(), found));
+                if (found == declaration.fields.end() || index >= semantic.fieldTypes.size()) {
+                    diagnostics_.error("FDN2025", "unknown field " + field.name, field.span);
+                    continue;
+                }
+                if (result.elements[index].kind != FirConstantKind::Zero) {
+                    diagnostics_.error("FDN2026", "duplicate field initializer " + field.name,
+                                       field.span);
+                }
+                result.elements[index] = constantValue(field.value, semantic.fieldTypes[index]);
+            }
+            return result;
+        }
+        rejectConstant(id);
+        return result;
+    }
+
     void declareStructs() {
         for (std::size_t index = 0; index < program_.structs.size(); ++index) {
             const auto &declaration = program_.structs[index];
@@ -3273,7 +3539,9 @@ class Analyzer {
                 return false;
             }
             const auto &targetExpression = program_.expressions[assignment->target];
-            if (const auto *name = std::get_if<NameExpression>(&targetExpression.value)) {
+            if (const auto *name = std::get_if<NameExpression>(&targetExpression.value);
+                name != nullptr && (lookupLocal(name->name).has_value() ||
+                                    !dataSymbolNamed(name->name).has_value())) {
                 const auto local = findLocal(name->name, statement.span);
                 std::optional<Type> expected;
                 if (local.has_value()) {
@@ -3992,6 +4260,16 @@ class Analyzer {
                 }
                 if (isResult(type)) {
                     resultOutstanding_[*local] = false;
+                }
+            } else if (const auto data = dataSymbolNamed(name->name); data.has_value()) {
+                const auto &symbol = model_.dataSymbols[*data];
+                model_.expressionDataSymbols[id] = *data;
+                type = symbol.type;
+                if (symbol.kind != FirDataSymbolKind::Constant && unsafeDepth_ == 0) {
+                    diagnostics_.error("FDN2213",
+                                       "C data symbol " + name->name +
+                                           " requires an unsafe block",
+                                       expression.span);
                 }
             } else {
                 auto function = functions_.end();
@@ -5258,12 +5536,34 @@ class Analyzer {
         const auto layoutOrKernelBuiltin =
             !declaredHere && (call.callee == "alignOf" || call.callee == "offsetOf" ||
                               call.callee == "syscall");
+        const auto memoryBuiltin = !declaredHere && isRawMemoryBuiltin(call.callee);
+        if (memoryBuiltin) {
+            rejectNamedArguments(call.argumentNames, call.callee, span);
+            if (call.callee == "pointerFromAddress" && !argumentExpectations.empty()) {
+                argumentExpectations.front() = usizeType;
+            }
+            if (call.callee == "copyMemory" && argumentExpectations.size() == 3) {
+                argumentExpectations[2] = usizeType;
+            }
+            if (call.callee == "setMemory" && argumentExpectations.size() == 3) {
+                argumentExpectations[1] = u8Type;
+                argumentExpectations[2] = usizeType;
+            }
+        }
         const auto inspectsArguments = call.callee == "print" || call.callee == "panic" ||
                                        call.callee == "len" || call.callee == "isNull" ||
                                        call.callee == "cString" || call.callee == "pointerCast" ||
-                                       (layoutOrKernelBuiltin && call.callee != "alignOf");
+                                       (layoutOrKernelBuiltin && call.callee != "alignOf") ||
+                                       memoryBuiltin;
         for (std::size_t index = 0; index < call.arguments.size(); ++index) {
             const auto argument = call.arguments[index];
+            if (memoryBuiltin && call.callee == "volatileWrite" && index == 1 &&
+                !arguments.empty() &&
+                (arguments.front().kind == TypeKind::Raw ||
+                 arguments.front().kind == TypeKind::RawConst) &&
+                arguments.front().arguments.size() == 1) {
+                argumentExpectations[index] = arguments.front().arguments.front();
+            }
             arguments.push_back(
                 inspectsArguments
                     ? analyzeExpression(argument, argumentExpectations[index],
@@ -5585,6 +5885,9 @@ class Analyzer {
             target.fieldPath = std::move(numbers);
             model_.callTargets[id] = std::move(target);
             return isizeType;
+        }
+        if (memoryBuiltin) {
+            return analyzeRawMemoryCall(id, call, explicitTypes, arguments, span);
         }
         if (call.callee == "pointerCast") {
             if (explicitTypes.size() != 1) {
@@ -6842,6 +7145,10 @@ class Analyzer {
             if (id >= model_.expressionTypes.size()) {
                 return false;
             }
+            if (model_.expressionDataSymbols[id].has_value()) {
+                return model_.dataSymbols[*model_.expressionDataSymbols[id]].kind !=
+                       FirDataSymbolKind::Constant;
+            }
             if (model_.expressionTypes[id].kind == TypeKind::Edit) {
                 return true;
             }
@@ -6914,6 +7221,151 @@ class Analyzer {
             }
         }
         return invalidType;
+    }
+
+    static bool isRawMemoryBuiltin(std::string_view name) {
+        return name == "addressOf" || name == "volatileRead" || name == "volatileWrite" ||
+               name == "pointerFromAddress" || name == "pointerAddress" ||
+               name == "copyMemory" || name == "setMemory";
+    }
+
+    static bool isRawPointer(const Type &type) {
+        return (type.kind == TypeKind::Raw || type.kind == TypeKind::RawConst) &&
+               type.arguments.size() == 1;
+    }
+
+    bool isRawPointee(const Type &type) const {
+        return type == voidType || (isMachineScalar(type) && type != neverType) ||
+               isCRecordType(type) || isRawPointer(type);
+    }
+
+    Type analyzeRawMemoryCall(AstExpressionId id, const CallExpression &call,
+                              const std::vector<Type> &explicitTypes,
+                              const std::vector<Type> &arguments, SourceSpan span) {
+        const auto &name = call.callee;
+        const auto expectedArguments =
+            name == "copyMemory" || name == "setMemory" ? std::size_t{3}
+            : name == "volatileWrite"                     ? std::size_t{2}
+                                                          : std::size_t{1};
+        const auto expectsType = name == "pointerFromAddress";
+        if (explicitTypes.size() != (expectsType ? 1U : 0U)) {
+            diagnostics_.error("FDN2043",
+                               expectsType ? name + " expects one type argument"
+                                           : name + " does not accept type arguments",
+                               span);
+        }
+        if (arguments.size() != expectedArguments) {
+            diagnostics_.error("FDN2010", "wrong argument count for " + name, span);
+        }
+        if (name != "pointerAddress" && unsafeDepth_ == 0) {
+            diagnostics_.error("FDN2213", name + " requires an unsafe block", span);
+        }
+        CallTarget target;
+        target.typeArguments = arguments;
+        auto result = voidType;
+        const auto argument = [&](std::size_t index) {
+            return index < arguments.size() ? arguments[index] : invalidType;
+        };
+        if (name == "addressOf") {
+            target.kind = CallTargetKind::AddressOf;
+            result = addressOfType(call, argument(0), span);
+        } else if (name == "volatileRead" || name == "volatileWrite") {
+            target.kind = name == "volatileRead" ? CallTargetKind::VolatileRead
+                                                 : CallTargetKind::VolatileWrite;
+            const auto pointer = argument(0);
+            if (pointer == invalidType) {
+                result = invalidType;
+            } else if (!isRawPointer(pointer) ||
+                       (name == "volatileWrite" && pointer.kind != TypeKind::Raw)) {
+                diagnostics_.error("FDN2507",
+                                   name == "volatileRead"
+                                       ? "volatileRead requires a raw pointer"
+                                       : "volatileWrite requires a mutable raw pointer",
+                                   span);
+                result = invalidType;
+            } else if (const auto &pointee = pointer.arguments.front();
+                       !(isMachineScalar(pointee) && pointee != voidType &&
+                         pointee != neverType) &&
+                       !isRawPointer(pointee)) {
+                diagnostics_.error("FDN2507",
+                                   name + " requires a machine scalar or raw pointer pointee",
+                                   span);
+                result = invalidType;
+            } else if (name == "volatileRead") {
+                result = pointee;
+            } else if (arguments.size() == 2 && argument(1) != invalidType) {
+                requireSame(pointee, argument(1), span, "volatileWrite value");
+            }
+        } else if (name == "pointerFromAddress") {
+            target.kind = CallTargetKind::PointerFromAddress;
+            const auto destination = explicitTypes.size() == 1 ? explicitTypes.front() : invalidType;
+            if (destination != invalidType && !isRawPointer(destination) &&
+                !isCFunction(destination)) {
+                diagnostics_.error("FDN2214",
+                                   "pointerFromAddress produces a raw or C function pointer", span);
+            }
+            if (argument(0) != invalidType) {
+                requireSame(usizeType, argument(0), span, "pointerFromAddress address");
+            }
+            target.typeArguments = {usizeType, destination};
+            result = destination;
+        } else if (name == "pointerAddress") {
+            target.kind = CallTargetKind::PointerAddress;
+            if (argument(0) != invalidType && !isRawPointer(argument(0)) &&
+                !isCFunction(argument(0))) {
+                diagnostics_.error("FDN2214",
+                                   "pointerAddress requires a raw or C function pointer", span);
+            }
+            result = usizeType;
+        } else {
+            target.kind = name == "copyMemory" ? CallTargetKind::CopyMemory
+                                               : CallTargetKind::SetMemory;
+            if (argument(0) != invalidType && argument(0).kind != TypeKind::Raw) {
+                diagnostics_.error("FDN2214", name + " requires a mutable raw destination",
+                                   span);
+            }
+            if (name == "copyMemory") {
+                if (argument(1) != invalidType && !isRawPointer(argument(1))) {
+                    diagnostics_.error("FDN2214", "copyMemory requires a raw source", span);
+                }
+            } else if (argument(1) != invalidType) {
+                requireSame(u8Type, argument(1), span, "setMemory value");
+            }
+            if (argument(2) != invalidType) {
+                requireSame(usizeType, argument(2), span, name + " length");
+            }
+        }
+        model_.callTargets[id] = std::move(target);
+        return result;
+    }
+
+    Type addressOfType(const CallExpression &call, Type place, SourceSpan span) {
+        if (call.arguments.size() != 1 || place == invalidType) {
+            return invalidType;
+        }
+        const auto argument = call.arguments.front();
+        if (!isPlaceExpression(argument)) {
+            diagnostics_.error("FDN2506", "addressOf requires a local, field, or array element",
+                               span);
+            return invalidType;
+        }
+        auto mutablePlace = editablePlace(argument);
+        if ((place.kind == TypeKind::View || place.kind == TypeKind::Edit) &&
+            place.arguments.size() == 1) {
+            mutablePlace = place.kind == TypeKind::Edit;
+            place = place.arguments.front();
+            if (std::holds_alternative<NameExpression>(program_.expressions[argument].value)) {
+                model_.expressionTypes[argument] = place;
+                model_.expressionReads[argument] = true;
+            }
+        }
+        if (!isRawPointee(place) || place == voidType) {
+            diagnostics_.error("FDN2506",
+                               "addressOf requires a place with a C representation", span);
+            return invalidType;
+        }
+        rejectMisalignedBorrow(argument, span);
+        return Type{mutablePlace ? TypeKind::Raw : TypeKind::RawConst, 0, {place}};
     }
 
     std::optional<FirLocalId> placeRootLocal(AstExpressionId id) const {
@@ -8457,6 +8909,7 @@ class Analyzer {
     std::unordered_map<std::string, std::size_t> contracts_;
     std::unordered_map<std::string, FirAttributeId> attributes_;
     std::unordered_map<std::string, FirFunctionId> functions_;
+    std::unordered_map<std::string, std::size_t> dataSymbols_;
     std::vector<std::unordered_map<std::string, FirFunctionId>> methods_;
     std::unordered_map<std::string, std::size_t> typeParameters_;
     std::vector<std::string> currentTypeParameterNames_;

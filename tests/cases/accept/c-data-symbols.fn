@@ -1,0 +1,98 @@
+import std.format
+
+@layout(c)
+struct PluginDesc {
+    MajorVersion i32
+    MinorVersion i32
+    Name *const u8
+    Init extern c fn(*void) i32
+    Scale f64
+    Enabled bool
+    Reserved [4]u64
+}
+
+extern c fn pthread_create(
+    thread *u64,
+    attributes *const void,
+    start extern c fn(*void) *void,
+    argument *void
+) i32 as pthread_create
+extern c fn pthread_join(thread u64, result **void) i32 as pthread_join
+
+extern c var optind i32 as optind
+extern c var registryStart u8 as __start_sample_registry
+extern c var registryStop u8 as __stop_sample_registry
+
+@threadlocal
+export c var perThread i32 as sample_per_thread = 5
+
+export c var counter u32 as sample_counter = 40
+
+@section("sample_registry")
+export c const first u64 as sample_registry_first = 11
+
+@section("sample_registry")
+export c const second u64 as sample_registry_second = 31
+
+export c const pluginDesc PluginDesc as sample_plugin_desc = PluginDesc {
+    MajorVersion = 1
+    MinorVersion = -24
+    Name = cString("sample")
+    Init = pluginInit
+    Scale = 0.5
+    Enabled = true
+    Reserved = [1, 2, 3, 4]
+}
+
+extern c fn pluginInit(plugin *void) i32 as sample_plugin_init {
+    discard plugin
+    7
+}
+
+extern c fn worker(argument *void) *void as sample_worker {
+    // SAFETY: the variable is thread-local, so this thread writes only its own copy.
+    unsafe {
+        perThread = 9
+        counter += 1
+    }
+    argument
+}
+
+fn main() i32 {
+    var thread u64 = 0
+    var registry usize = 0
+    var seen i32 = 0
+    var length usize = 0
+    // SAFETY: the thread is joined before main reads its data and the linker bounds the section.
+    unsafe {
+        optind = optind + 2
+        seen = optind
+        if pthread_create(addressOf(thread), null<*const void>(), worker, null<*void>()) != 0 {
+            return 1
+        }
+        var result = null<*void>()
+        discard pthread_join(thread, addressOf(result))
+        registry = pointerAddress(addressOf(registryStop)) -
+            pointerAddress(addressOf(registryStart))
+        while *(pluginDesc.Name + length) != 0 {
+            length += 1
+        }
+        print("thread " + format.I64(i64.From(perThread)) + " counter " +
+            format.U64(u64.From(counter)))
+    }
+    const init = pluginDesc.Init
+    var initialized i32 = 0
+    // SAFETY: the descriptor's function pointer refers to pluginInit, which ignores its argument.
+    unsafe {
+        initialized = init(null<*void>())
+    }
+    print("optind " + format.I64(i64.From(seen)))
+    print("registry bytes " + format.U64(u64.From(registry)))
+    print("desc " + format.I64(i64.From(pluginDesc.MajorVersion)) + " " +
+        format.I64(i64.From(pluginDesc.MinorVersion)) + " " + format.U64(u64.From(length)) + " " +
+        format.I64(i64.From(initialized)) + " " + format.U64(pluginDesc.Reserved[3]))
+    if pluginDesc.Enabled && pluginDesc.Scale == 0.5 {
+        print("flags ok")
+    }
+    0
+}

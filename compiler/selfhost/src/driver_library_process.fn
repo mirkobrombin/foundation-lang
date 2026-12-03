@@ -145,7 +145,8 @@ fn compilerLibraryRuntimeSymbols(prefix String, suffix String) String {
 fn compilerLibraryExportSymbols(
     &described packageInterface,
     prefix String,
-    suffix String
+    suffix String,
+    dataSuffix String
 ) String {
     var result = ""
     var index u64 = 0
@@ -158,6 +159,16 @@ fn compilerLibraryExportSymbols(
         described.exports.restore(index, $function)
         index += 1
     }
+    index = 0
+    while index < described.data.len() {
+        const symbol = match described.data.take(index) {
+            None: panic("PII data symbol slot is empty")
+            Some(found): found
+        }
+        result += prefix + symbol.cSymbol + dataSuffix
+        described.data.restore(index, $symbol)
+        index += 1
+    }
     result
 }
 
@@ -167,20 +178,20 @@ fn compilerLibraryExportSymbols(
 @target(linux)
 fn compilerLibraryControl(&described packageInterface) String {
     "FOUNDATION_1 {\n    global:\n" +
-        compilerLibraryExportSymbols(&described, "        ", ";\n") +
+        compilerLibraryExportSymbols(&described, "        ", ";\n", ";\n") +
         compilerLibraryRuntimeSymbols("        ", ";\n") + "    local:\n        *;\n};\n"
 }
 
 @target(macos)
 fn compilerLibraryControl(&described packageInterface) String {
-    compilerLibraryExportSymbols(&described, "_", "\n") +
+    compilerLibraryExportSymbols(&described, "_", "\n", "\n") +
         compilerLibraryRuntimeSymbols("_", "\n")
 }
 
 @target(windows)
 fn compilerLibraryControl(&described packageInterface) String {
     "LIBRARY " + described.library + "\nEXPORTS\n" +
-        compilerLibraryExportSymbols(&described, "    ", "\n") +
+        compilerLibraryExportSymbols(&described, "    ", "\n", " DATA\n") +
         compilerLibraryRuntimeSymbols("    ", "\n")
 }
 

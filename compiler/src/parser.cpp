@@ -359,6 +359,19 @@ Program Parser::parse() {
             }
             continue;
         }
+        if ((check(TokenKind::Extern) && peek(1).kind == TokenKind::Identifier &&
+             peek(2).kind == TokenKind::Var) ||
+            (check(TokenKind::Identifier) && current().text == "export" &&
+             peek(1).kind == TokenKind::Identifier && peek(1).text == "c")) {
+            auto declaration = dataSymbol();
+            declaration.attributes = std::move(parsedAttributes.applications);
+            if (parsedAttributes.selected) {
+                program_.dataSymbols.push_back(std::move(declaration));
+            } else {
+                restoreProgram(expressions, statements, blocks, functions);
+            }
+            continue;
+        }
         if (check(TokenKind::Extern)) {
             auto declaration = function(true);
             declaration.attributes = std::move(parsedAttributes.applications);
@@ -394,7 +407,7 @@ Parser::ParsedAttributes Parser::attributes(bool allowTarget) {
         const auto [name, span] =
             qualifiedName("FDN1140", "expected attribute name after @");
         if ((name == "blocking" || name == "callback" || name == "packed" ||
-             name == "flexible") &&
+             name == "flexible" || name == "threadlocal") &&
             !check(TokenKind::LeftParen)) {
             result.applications.push_back({name, {}, span, false});
             continue;
@@ -1559,6 +1572,35 @@ AttributeDeclaration Parser::attributeDeclaration() {
     }
     return {name.text, std::move(parameters), std::move(targetList), repeatable,
             isExported(name.text), start.span, {}};
+}
+
+DataSymbolDeclaration Parser::dataSymbol() {
+    const auto start = advance();
+    const auto imported = start.kind == TokenKind::Extern;
+    const auto abi = expect(TokenKind::Identifier, "FDN1113",
+                            imported ? "expected c after extern" : "expected c after export");
+    if (abi.text != "c") {
+        diagnostics_.error("FDN1113", "only the c external ABI is supported", abi.span);
+    }
+    auto kind = DataSymbolKind::Import;
+    if (!imported && match(TokenKind::Const)) {
+        kind = DataSymbolKind::Constant;
+    } else {
+        expect(TokenKind::Var, "FDN1116",
+               imported ? "expected var after extern c" : "expected const or var after export c");
+        kind = imported ? DataSymbolKind::Import : DataSymbolKind::Variable;
+    }
+    const auto name = expect(TokenKind::Identifier, "FDN1003", "expected data symbol name");
+    auto type = typeSyntax("FDN1007", "expected data symbol type");
+    expect(TokenKind::As, "FDN1114", "expected as before C symbol");
+    const auto symbol =
+        expect(TokenKind::Identifier, "FDN1115", "expected C symbol after as").text;
+    std::optional<AstExpressionId> initializer;
+    if (!imported) {
+        expect(TokenKind::Equal, "FDN1117", "expected = before the exported data initializer");
+        initializer = expression();
+    }
+    return {name.text, std::move(type), symbol, kind, initializer, start.span, {}, {}, {}};
 }
 
 Function Parser::function(bool external, bool task) {

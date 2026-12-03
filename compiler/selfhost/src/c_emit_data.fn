@@ -1,0 +1,142 @@
+package foundation.compiler
+
+import std.text
+
+fn cDataFunctionSymbol(&program firProgram, function u64) String {
+    var declaration = match program.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(value): value
+    }
+    var result = ""
+    match replace declaration.cSymbol with .None {
+        None: panic("C data initializer names a function without a C symbol")
+        Some(symbol): {
+            result = text.Copy(symbol)
+            declaration.cSymbol = .Some(symbol)
+        }
+    }
+    program.functions.restore(function, $declaration)
+    result
+}
+
+fn cDataConstant(&program firProgram, &constant firConstant) String {
+    match constant.kind {
+        Zero: {
+            if constant.type.kind.Matches("StructValue") || constant.type.kind.Matches("Array") {
+                return "{0}"
+            }
+            "0"
+        }
+        Integer: cIntegerConstant(
+            firIntegerExpression { magnitude = constant.magnitude negative = constant.negative },
+            &constant.type)
+        Floating: {
+            if constant.type.kind.Matches("F32") return constant.text + "f"
+            text.Copy(constant.text)
+        }
+        Boolean: "true" if constant.boolean else "false"
+        Null: "NULL"
+        CString: "(const uint8_t *)" + cStringLiteral(constant.text)
+        Function: "(" + cTypeName(&constant.type) + ")" +
+            cDataFunctionSymbol(&program, constant.function)
+        Array: {
+            var result = "{ .fdn_data = { "
+            var index u64 = 0
+            while index < constant.elements.len() {
+                var element = match constant.elements.take(index) {
+                    None: panic("constant element slot is empty")
+                    Some(value): value
+                }
+                if index != 0 {
+                    result = result + ", "
+                }
+                result = result + cDataConstant(&program, &element)
+                constant.elements.restore(index, $element)
+                index += 1
+            }
+            result + " } }"
+        }
+        Struct: {
+            var result = "{ "
+            var first = true
+            var field u64 = 0
+            while field < constant.elements.len() {
+                var element = match constant.elements.take(field) {
+                    None: panic("constant element slot is empty")
+                    Some(value): value
+                }
+                if !element.kind.Matches("Zero") {
+                    result = result + ("." if first else ", .") + cFieldName(field) + " = " +
+                        cDataConstant(&program, &element)
+                    first = false
+                }
+                constant.elements.restore(field, $element)
+                field += 1
+            }
+            if first return "{0}"
+            result + " }"
+        }
+    }
+}
+
+fn cEmitDataSymbols(&builder text.Builder, &program firProgram) void {
+    if program.dataSymbols.len() == 0 return
+    cWrite(&builder, "#if defined(_MSC_VER)\n" +
+        "#define FDN_DATA_THREAD_LOCAL __declspec(thread)\n" +
+        "#define FDN_DATA_USED\n" +
+        "#define FDN_DATA_SECTION(name) __pragma(section(name, read, write)) " +
+        "__declspec(allocate(name))\n" +
+        "#else\n" +
+        "#define FDN_DATA_THREAD_LOCAL _Thread_local\n" +
+        "#define FDN_DATA_USED __attribute__((used))\n" +
+        "#define FDN_DATA_SECTION(name) __attribute__((section(name)))\n" +
+        "#endif\n\n")
+    var index u64 = 0
+    while index < program.dataSymbols.len() {
+        var symbol = match program.dataSymbols.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        const threadLocal = "FDN_DATA_THREAD_LOCAL " if symbol.threadLocal else ""
+        if symbol.kind.Matches("Import") {
+            cWrite(&builder, "extern " + threadLocal + cTypeName(&symbol.type) + " " +
+                symbol.cSymbol + ";\n")
+        } else {
+            match replace symbol.section with .None {
+                None: {}
+                Some(section): {
+                    cWrite(&builder, "FDN_DATA_SECTION(" + cStringLiteral(section) + ")\n")
+                    symbol.section = .Some(section)
+                }
+            }
+            var initializer = "{0}"
+            match replace symbol.initializer with .None {
+                None: {}
+                Some(value): {
+                    var constant = value
+                    initializer = cDataConstant(&program, &constant)
+                    symbol.initializer = .Some(constant)
+                }
+            }
+            const qualifier = "const " if symbol.kind.Matches("Constant") else ""
+            cWrite(&builder, threadLocal + "FDN_DATA_USED " + qualifier +
+                cTypeName(&symbol.type) + " " + symbol.cSymbol + " = " + initializer + ";\n")
+        }
+        program.dataSymbols.restore(index, $symbol)
+        index += 1
+    }
+    cWrite(&builder, "\n")
+}
+
+fn cDataSymbolName(&program firProgram, symbol u64) String {
+    if symbol >= program.dataSymbols.len() {
+        panic("C data symbol is unknown")
+    }
+    const selected = match program.dataSymbols.take(symbol) {
+        None: panic("data symbol slot is empty")
+        Some(value): value
+    }
+    const result = text.Copy(selected.cSymbol)
+    program.dataSymbols.restore(symbol, $selected)
+    result
+}

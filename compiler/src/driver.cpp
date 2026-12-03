@@ -801,6 +801,9 @@ std::string renderElfVersionScript(const PackageInterface &packageInterface) {
     for (const auto &function : packageInterface.exports) {
         output << "        " << function.cSymbol << ";\n";
     }
+    for (const auto &symbol : packageInterface.data) {
+        output << "        " << symbol.cSymbol << ";\n";
+    }
     output << "        fdn_alloc;\n"
               "        fdn_dealloc;\n"
               "        fdn_string_drop;\n"
@@ -820,6 +823,9 @@ std::string renderExportList(const PackageInterface &packageInterface, bool lead
     for (const auto &function : packageInterface.exports) {
         output << prefix << function.cSymbol << '\n';
     }
+    for (const auto &symbol : packageInterface.data) {
+        output << prefix << symbol.cSymbol << '\n';
+    }
     output << prefix << "fdn_alloc\n"
            << prefix << "fdn_dealloc\n"
            << prefix << "fdn_string_drop\n"
@@ -835,6 +841,9 @@ std::string renderWindowsDefinition(const PackageInterface &packageInterface) {
     output << "LIBRARY " << packageInterface.library << "\nEXPORTS\n";
     for (const auto &function : packageInterface.exports) {
         output << "    " << function.cSymbol << '\n';
+    }
+    for (const auto &symbol : packageInterface.data) {
+        output << "    " << symbol.cSymbol << " DATA\n";
     }
     output << "    fdn_alloc\n"
               "    fdn_dealloc\n"
@@ -1453,14 +1462,15 @@ int emitPackageInterfaceFile(const std::filesystem::path &source,
         const auto fir = lower(analysis.program, *analysis.semantic);
         packageInterface = buildPackageInterface(fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
-        if (packageInterface.has_value() && packageInterface->exports.empty()) {
+        if (packageInterface.has_value() && packageInterface->exports.empty() &&
+            packageInterface->data.empty()) {
             analysis.diagnostics.error("FDN2122",
                                        missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
             packageInterface.reset();
         }
         if (packageInterface.has_value() && selection.has_value()) {
-            packageInterface->abiMinor = 4;
+            packageInterface->abiMinor = std::max(packageInterface->abiMinor, 4U);
             packageInterface->freestanding = freestandingInterface(
                 fir, manifest.value->name, selection->triple, selection->cpu,
                 selection->features);
@@ -1901,7 +1911,8 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
         fir = lower(analysis.program, *analysis.semantic);
         packageInterface = buildPackageInterface(*fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
-        if (packageInterface.has_value() && packageInterface->exports.empty()) {
+        if (packageInterface.has_value() && packageInterface->exports.empty() &&
+            packageInterface->data.empty()) {
             analysis.diagnostics.error("FDN2122",
                                        missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
@@ -1924,7 +1935,7 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
             return 2;
         }
     }
-    packageInterface->abiMinor = 4;
+    packageInterface->abiMinor = std::max(packageInterface->abiMinor, 4U);
     packageInterface->freestanding = freestandingInterface(
         *fir, manifest.value->name, target->triple, target->cpu, target->features);
 
@@ -2109,7 +2120,8 @@ int buildLibrary(const std::filesystem::path &source,
         fir = lower(analysis.program, *analysis.semantic);
         packageInterface = buildPackageInterface(*fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
-        if (packageInterface.has_value() && packageInterface->exports.empty()) {
+        if (packageInterface.has_value() && packageInterface->exports.empty() &&
+            packageInterface->data.empty()) {
             analysis.diagnostics.error("FDN2122",
                                        missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});
@@ -2368,7 +2380,7 @@ int exportPackage(const std::filesystem::path &source,
         packageInterface = buildPackageInterface(*fir, *manifest.value, *lock.value,
                                                  analysis.diagnostics);
         if (format != PackageExportFormat::GoSource && packageInterface.has_value() &&
-            packageInterface->exports.empty()) {
+            packageInterface->exports.empty() && packageInterface->data.empty()) {
             analysis.diagnostics.error("FDN2122",
                                        missingExportsMessage(analysis.sources, *manifest.value),
                                        {0, 0, 1, 1});

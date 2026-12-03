@@ -1030,6 +1030,28 @@ from a pointer without proving alignment, lifetime, bounds, and exclusivity. Tho
 at the boundary when a safe value leaves the block. `unsafe` does not disable type checking,
 ownership, Result must-use, or target checks.
 
+Seven builtins work on raw memory and, except `pointerAddress`, are valid only in `unsafe`
+(`FDN2213`):
+
+- `addressOf(place)` returns `*T` for a mutable local, field, or array element of type `T`, and
+  `*const T` for a read-only one. For an edit or read parameter it is the address of the referent.
+  `T` must be a valid raw pointee. The pointer is valid while the place is alive and not moved.
+  A temporary or a place without a C representation is rejected with `FDN2506`; a field of a packed
+  struct whose alignment is below its natural alignment is rejected with `FDN2508`.
+- `volatileRead(pointer)` and `volatileWrite(pointer, value)` perform one access of a machine
+  scalar or raw pointer that the optimizer does not remove, merge, or reorder against other
+  volatile accesses. `volatileWrite` needs a mutable pointer. Other pointee types and pointers are
+  rejected with `FDN2507`.
+- `pointerFromAddress<P>(address usize) P` produces a raw or C function pointer from an integer
+  address, and `pointerAddress(pointer) usize` returns the address of one without dereferencing it.
+- `copyMemory(destination, source, length usize)` copies bytes between regions that do not
+  overlap, and `setMemory(destination, value u8, length usize)` fills bytes. They have `memcpy` and
+  `memset` semantics and lower to the compiler's memory intrinsics, which a `freestanding` target
+  resolves through the memory primitives every C toolchain provides.
+
+A package that declares a function with one of these names in the same package calls its own
+function instead of the builtin.
+
 ## Tasks, channels, and selection
 
 A `task` is a suspendable typed function lowered to a stackless state machine. It has no implicit
@@ -1669,6 +1691,57 @@ extern c fn FoundationApply(point *const NativePoint, value i32) i32 as sample_a
 }
 ```
 
+C data symbols are declared at package level. `extern c var name T as symbol` imports a C global,
+`export c const name T as symbol = value` exports read-only data, and
+`export c var name T as symbol = value` exports a mutable global. `T` must have a C representation
+as a `@layout(c)` field does, or `FDN2500` is reported. The symbol follows the C ABI symbol rules
+above. Reading or writing an imported or exported `var` is valid only in `unsafe` (`FDN2213`); an
+exported `const` is read anywhere and cannot be assigned (`FDN2077`). A data symbol is a place, so
+its fields and elements can be read, assigned, and passed to `addressOf`. The Foundation name of a
+data symbol is visible only inside its package; other packages reach the data through the C
+symbol.
+
+The initializer of an export is evaluated at compile time. It may be an integer, floating, or
+`bool` literal, `null<P>()`, `cString("text")` for a `*const u8`, the name of an `extern c fn` for
+a C function pointer, a fixed array literal with exactly `N` elements, or a struct literal whose
+omitted fields are zero. Any other expression is rejected with `FDN2514`.
+
+`@threadlocal` on an `extern c var` or `export c var` gives each thread its own instance, as C
+`_Thread_local`. `@section("name")` on an export places it in the named object section and keeps
+it even when nothing in the program refers to it, so linker-collected registries and descriptors
+survive. A thread-local symbol cannot name a section. Misused data attributes are rejected with
+`FDN2516`.
+
+```foundation
+@layout(c)
+struct PluginDesc {
+    MajorVersion i32
+    MinorVersion i32
+    Name *const u8
+    Init extern c fn(*void) i32
+}
+
+extern c fn pluginInit(plugin *void) i32 as sample_plugin_init {
+    discard plugin
+    1
+}
+
+export c const descriptor PluginDesc as gst_plugin_desc = PluginDesc {
+    MajorVersion = 1
+    MinorVersion = 0
+    Name = cString("sample")
+    Init = pluginInit
+}
+
+@threadlocal
+export c var lastError i32 as sample_last_error = 0
+
+extern c var optind i32 as optind
+```
+
+A shared library exports its exported data symbols next to its C functions, and the package
+interface lists them under `data` with ABI minor 5.
+
 Every imported call and exported wrapper adds a native frame to the panic trace. A C function may
 call the runtime panic entry points; panic remains fatal and does not unwind C or Foundation
 frames.
@@ -1683,13 +1756,14 @@ separator.
 
 A package that declares `native_library c` and `native_name` can emit its checked Package
 Interface IR with `foundationc emit-pii <project> -o <file.json>`. The command requires a current
-target lock and at least one exported C function. The canonical JSON contains package-relative
-source locations, specialized imports and exports, ownership, ABI conventions, and locked foreign
-provenance. ABI minor 1 models compiler-owned `@callback` imports with the
+target lock and at least one exported C function or data symbol. The canonical JSON contains
+package-relative source locations, specialized imports and exports, ownership, ABI conventions,
+and locked foreign provenance. ABI minor 1 models compiler-owned `@callback` imports with the
 `foundation_reactor_v1` protocol, completion status, once lifetime, reactor context, and optional
 cancel symbol. ABI minor 2 adds target-specific native links, checked nominal C layouts, and direct
 C function-pointer types. ABI minor 3 records the Foundation language level. ABI minor 4 records
-the freestanding triple, CPU, sorted features, and required hooks. Layout values remain
+the freestanding triple, CPU, sorted features, and required hooks. ABI minor 5 adds exported data
+symbols with their type, mutability, thread-local flag, and section. Layout values remain
 pointer-only at the boundary.
 
 `foundationc build-library <project> -o <directory> --kind static|shared` builds the same checked

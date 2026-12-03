@@ -148,6 +148,14 @@ enum class FirCallKind {
     OffsetOf,
     PointerCast,
     Syscall,
+    AddressOf,
+    VolatileRead,
+    VolatileWrite,
+    PointerFromAddress,
+    PointerAddress,
+    CopyMemory,
+    SetMemory,
+    DataAddress,
     NumericConversion,
 };
 
@@ -668,6 +676,47 @@ struct FirContract {
     std::vector<Type> parents;
 };
 
+enum class FirConstantKind {
+    Zero,
+    Integer,
+    Floating,
+    Boolean,
+    Null,
+    CString,
+    Function,
+    Struct,
+    Array,
+};
+
+struct FirConstant {
+    FirConstantKind kind{FirConstantKind::Zero};
+    Type type{invalidType};
+    std::uint64_t magnitude{};
+    bool negative{};
+    bool boolean{};
+    std::string text;
+    FirFunctionId function{};
+    std::vector<FirConstant> elements;
+};
+
+enum class FirDataSymbolKind {
+    Import,
+    Constant,
+    Variable,
+};
+
+struct FirDataSymbol {
+    std::string name;
+    std::string packageName;
+    std::string cSymbol;
+    Type type{invalidType};
+    FirDataSymbolKind kind{FirDataSymbolKind::Import};
+    bool threadLocal{};
+    std::optional<std::string> section;
+    std::optional<FirConstant> initializer;
+    SourceSpan span;
+};
+
 struct FirProgram {
     std::vector<FirStruct> structs;
     std::vector<FirEnum> enums;
@@ -675,6 +724,7 @@ struct FirProgram {
     std::vector<FirAttributeDeclaration> attributeDeclarations;
     std::vector<FirFunction> functions;
     FirFunctionId main{};
+    std::vector<FirDataSymbol> dataSymbols;
 };
 
 } // namespace foundation

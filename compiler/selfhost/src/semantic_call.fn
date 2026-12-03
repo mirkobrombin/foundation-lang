@@ -553,7 +553,8 @@ fn analyzeSemanticCallInner(
         }
     }
     var declaredHere = false
-    if call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" {
+    if call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" ||
+        isSemanticRawMemoryBuiltin(call.callee) {
         match semanticCallFunction(&analyzer, &source, call.callee) {
             None: {}
             Some(declared): {
@@ -563,14 +564,16 @@ fn analyzeSemanticCallInner(
         }
     }
     const layoutOrKernelBuiltin = !declaredHere &&
-        (call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall")
+        (call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" ||
+        isSemanticRawMemoryBuiltin(call.callee))
     if call.callee == "print" || call.callee == "panic" ||
         call.callee == "len" || call.callee == "channel" ||
         call.callee == "null" || call.callee == "isNull" ||
         call.callee == "cString" || call.callee == "sizeOf" ||
         call.callee == "pointerCast" || layoutOrKernelBuiltin {
         if call.callee == "print" || call.callee == "panic" ||
-            call.callee == "channel" || call.callee == "len" {
+            call.callee == "channel" || call.callee == "len" ||
+            isSemanticRawMemoryBuiltin(call.callee) {
             rejectSemanticNamedArguments(
                 &analyzer, &argumentNames, call.callee, span)
         }
@@ -1072,6 +1075,9 @@ fn analyzeSemanticBuiltinCall(
             var capacity = u64SemanticType()
             expected = expectedSemanticType(&capacity)
         }
+        if isSemanticRawMemoryBuiltin(callee) {
+            expected = semanticRawMemoryExpected(callee, index, &types)
+        }
         discard types.add(analyzeSemanticExpression(
                 &analyzer, &source, argument, $expected, .Inspect))
         index += 1
@@ -1333,6 +1339,10 @@ fn analyzeSemanticBuiltinCall(
         target.fieldPath = numbers
         setSemanticCallTarget(&analyzer, expression, $target)
         return newSemanticType(.Isize)
+    }
+    if isSemanticRawMemoryBuiltin(callee) {
+        return analyzeSemanticRawMemoryCall(
+            &analyzer, &source, expression, callee, &arguments, &explicitTypes, &types, span)
     }
     if callee == "pointerCast" {
         if explicitTypes.len() != 1 || types.len() != 1 {

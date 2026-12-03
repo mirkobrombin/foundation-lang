@@ -541,6 +541,63 @@ methods parser {
         }
     }
 
+    fn atDataSymbol(&self) bool {
+        const first = self.currentToken()
+        const second = self.peekToken(1)
+        const third = self.peekToken(2)
+        if self.check(.Extern) {
+            return tokenCode(second.kind) == tokenCode(.Identifier) &&
+                tokenCode(third.kind) == tokenCode(.Var)
+        }
+        self.check(.Identifier) && first.text == "export" &&
+            tokenCode(second.kind) == tokenCode(.Identifier) && second.text == "c"
+    }
+
+    fn parseDataSymbol(&self) dataSymbolDeclaration {
+        const start = self.advance()
+        const imported = tokenCode(start.kind) == tokenCode(.Extern)
+        const abi = self.expectToken(
+            .Identifier, "FDN1113",
+            "expected c after extern" if imported else "expected c after export")
+        if abi.text != "c" {
+            self.diagnostics.reportError(
+                "FDN1113", "only the c external ABI is supported", abi.span)
+        }
+        var kind dataSymbolKind = .Import
+        if !imported && self.matchToken(.Const) {
+            kind = .Constant
+        } else {
+            discard self.expectToken(
+                .Var, "FDN1116",
+                "expected var after extern c" if imported
+                else "expected const or var after export c")
+            kind = .Import if imported else .Variable
+        }
+        const name = self.expectToken(
+            .Identifier, "FDN1003", "expected data symbol name")
+        const type = self.parseTypeSyntax("FDN1007", "expected data symbol type")
+        discard self.expectToken(.As, "FDN1114", "expected as before C symbol")
+        const symbol = self.expectToken(
+            .Identifier, "FDN1115", "expected C symbol after as")
+        var initializer Option<u64> = .None
+        if !imported {
+            discard self.expectToken(
+                .Equal, "FDN1117", "expected = before the exported data initializer")
+            initializer = .Some(self.parseExpression())
+        }
+        dataSymbolDeclaration {
+            name = text.Copy(name.text)
+            type = type
+            cSymbol = text.Copy(symbol.text)
+            kind = kind
+            initializer = initializer
+            span = start.span
+            packageName = ""
+            sourcePath = ""
+            attributes = collections.NewList<attributeApplication>()
+        }
+    }
+
     fn atEllipsis(&self) bool {
         const second = self.peekToken(1)
         const third = self.peekToken(2)

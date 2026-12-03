@@ -1,0 +1,143 @@
+package foundation.compiler
+
+import std.text
+
+enum firConstantKind {
+    Zero
+    Integer
+    Floating
+    Boolean
+    Null
+    CString
+    Function
+    Struct
+    Array
+}
+
+methods firConstantKind {
+    fn Name(self) String {
+        match self {
+            Zero: "Zero"
+            Integer: "Integer"
+            Floating: "Floating"
+            Boolean: "Boolean"
+            Null: "Null"
+            CString: "CString"
+            Function: "Function"
+            Struct: "Struct"
+            Array: "Array"
+        }
+    }
+
+    fn Matches(self, name String) bool {
+        self.Name() == name
+    }
+}
+
+struct firConstant {
+    kind firConstantKind
+    type semanticType
+    magnitude u64
+    negative bool
+    boolean bool
+    text String
+    function u64
+    elements own arena<firConstant>
+}
+
+struct firDataSymbol {
+    name String
+    packageName String
+    cSymbol String
+    type semanticType
+    kind dataSymbolKind
+    threadLocal bool
+    section Option<String>
+    initializer Option<firConstant>
+    span sourceSpan
+}
+
+fn newFirConstant(&type semanticType) firConstant {
+    firConstant {
+        kind = .Zero
+        type = copySemanticType(&type)
+        magnitude = 0
+        negative = false
+        boolean = false
+        text = ""
+        function = 0
+        elements = newArena<firConstant>()
+    }
+}
+
+fn copyFirConstant(&source firConstant) firConstant {
+    var elements = newArena<firConstant>()
+    var index u64 = 0
+    while index < source.elements.len() {
+        var element = match source.elements.take(index) {
+            None: panic("constant element slot is empty")
+            Some(value): value
+        }
+        discard elements.add(copyFirConstant(&element))
+        source.elements.restore(index, $element)
+        index += 1
+    }
+    firConstant {
+        kind = source.kind
+        type = copySemanticType(&source.type)
+        magnitude = source.magnitude
+        negative = source.negative
+        boolean = source.boolean
+        text = text.Copy(source.text)
+        function = source.function
+        elements = elements
+    }
+}
+
+fn copyFirDataSymbol(&source firDataSymbol) firDataSymbol {
+    var initializer Option<firConstant> = .None
+    match replace source.initializer with .None {
+        None: {}
+        Some(value): {
+            var found = value
+            initializer = .Some(copyFirConstant(&found))
+            source.initializer = .Some(found)
+        }
+    }
+    firDataSymbol {
+        name = text.Copy(source.name)
+        packageName = text.Copy(source.packageName)
+        cSymbol = text.Copy(source.cSymbol)
+        type = copySemanticType(&source.type)
+        kind = source.kind
+        threadLocal = source.threadLocal
+        section = copyFirStringOption(source.section)
+        initializer = initializer
+        span = source.span
+    }
+}
+
+fn copyFirDataSymbolArena(&source arena<firDataSymbol>) own arena<firDataSymbol> {
+    var result = newArena<firDataSymbol>()
+    var index u64 = 0
+    while index < source.len() {
+        var symbol = match source.take(index) {
+            None: panic("data symbol slot is empty")
+            Some(value): value
+        }
+        discard result.add(copyFirDataSymbol(&symbol))
+        source.restore(index, $symbol)
+        index += 1
+    }
+    result
+}
+
+fn firDataSymbolAt(&symbols arena<firDataSymbol>, index u64) firDataSymbol {
+    var symbol = match symbols.take(index) {
+        None: panic("data symbol slot is empty")
+        Some(value): value
+    }
+    const result = copyFirDataSymbol(&symbol)
+    symbols.restore(index, $symbol)
+    result
+}

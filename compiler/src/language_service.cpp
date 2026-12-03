@@ -1712,7 +1712,9 @@ bool reservedIdentifier(std::string_view name) {
         "bool", "String", "void", "never", "Option", "Result", "ChannelError", "NumberError",
         "Task",
         "Channel", "Sender", "Receiver", "channel", "null", "isNull", "cString",
-        "sizeOf", "alignOf", "offsetOf", "pointerCast", "syscall"};
+        "sizeOf", "alignOf", "offsetOf", "pointerCast", "syscall", "addressOf",
+        "volatileRead", "volatileWrite", "pointerFromAddress", "pointerAddress", "copyMemory",
+        "setMemory"};
     return reserved.contains(name);
 }
 

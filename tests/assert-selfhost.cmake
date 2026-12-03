@@ -280,7 +280,33 @@ if(SYSTEM_NAME STREQUAL "Linux" AND SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64|a
             "-DBACKEND=${backend}")
     endforeach()
 endif()
+foreach(raw_memory_case IN ITEMS "address-of-temporary;FDN2506" "address-of-safe;FDN2213"
+        "volatile-read-type;FDN2507" "volatile-write-const;FDN2507"
+        "c-data-initializer;FDN2514" "c-data-unsafe;FDN2213"
+        "c-data-threadlocal-const;FDN2516" "c-data-type;FDN2500" "c-data-const-write;FDN2077")
+    list(GET raw_memory_case 0 raw_memory_name)
+    list(GET raw_memory_case 1 raw_memory_code)
+    require_rejected_parity("${raw_memory_name}" 1 "${raw_memory_code}"
+        check "${ROOT}/tests/cases/reject/${raw_memory_name}.fn")
+endforeach()
 foreach(backend IN ITEMS llvm c)
+    run_selfhost_script("${backend} raw memory run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/raw-memory.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/raw-memory.out"
+        "-DBACKEND=${backend}")
+    if(SYSTEM_NAME STREQUAL "Linux")
+        run_selfhost_script("${backend} C data symbols run" assert-run.cmake
+            "-DSOURCE=${ROOT}/tests/cases/accept/c-data-symbols.fn"
+            "-DEXPECTED=${ROOT}/tests/cases/accept/c-data-symbols.out"
+            "-DBACKEND=${backend}")
+        if(GST_INSPECT)
+            run_selfhost_script("${backend} GStreamer plugin" assert-gstreamer-plugin.cmake
+                "-DPROJECT=${ROOT}/tests/projects/gstreamer-plugin"
+                "-DWORK=${PARITY_DIRECTORY}/gstreamer-plugin-${backend}"
+                "-DINSPECT=${GST_INSPECT}"
+                "-DBACKEND=${backend}")
+        endif()
+    endif()
     run_selfhost_script("${backend} raw pointer field run" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/raw-pointer-field.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/raw-pointer-field.out"

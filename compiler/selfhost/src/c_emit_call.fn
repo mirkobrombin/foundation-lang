@@ -68,6 +68,102 @@ fn cSyscallNumber(shifted u64) String {
     format.U64(shifted - 1)
 }
 
+fn cCallKindRawMemory(value firCallKind) bool {
+    match value {
+        AddressOf: true
+        VolatileRead: true
+        VolatileWrite: true
+        PointerFromAddress: true
+        PointerAddress: true
+        CopyMemory: true
+        SetMemory: true
+        _: false
+    }
+}
+
+fn cCallKindAddressOf(value firCallKind) bool {
+    match value { AddressOf: true _: false }
+}
+
+fn cCallKindVolatileRead(value firCallKind) bool {
+    match value { VolatileRead: true _: false }
+}
+
+fn cCallKindVolatileWrite(value firCallKind) bool {
+    match value { VolatileWrite: true _: false }
+}
+
+fn cCallKindPointerFromAddress(value firCallKind) bool {
+    match value { PointerFromAddress: true _: false }
+}
+
+fn cCallKindPointerAddress(value firCallKind) bool {
+    match value { PointerAddress: true _: false }
+}
+
+fn cCallKindCopyMemory(value firCallKind) bool {
+    match value { CopyMemory: true _: false }
+}
+
+fn cCallKindDataAddress(value firCallKind) bool {
+    match value { DataAddress: true _: false }
+}
+
+fn cCallKindSetMemory(value firCallKind) bool {
+    match value { SetMemory: true _: false }
+}
+
+fn cEmitRawMemoryCall(
+    &builder text.Builder,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &call firCallExpression,
+    &arguments arena<String>,
+    &valueType semanticType,
+    depth u64
+) cEmittedExpression {
+    if cCallKindCopyMemory(call.kind) || cCallKindSetMemory(call.kind) {
+        if arguments.len() != 3 {
+            panic("memory operation has invalid arguments")
+        }
+        const copy = cCallKindCopyMemory(call.kind)
+        cWrite(&builder, cIndent(depth) +
+            ("fdn_memory_copy((void *)" if copy else "fdn_memory_set((void *)") +
+            cOrderedArgument(&call, &arguments, 0) +
+            (", (const void *)" if copy else ", ") + cOrderedArgument(&call, &arguments, 1) +
+            ", (size_t)" + cOrderedArgument(&call, &arguments, 2) + ");\n")
+        return cEmitted("", false)
+    }
+    if cCallKindVolatileWrite(call.kind) {
+        if arguments.len() != 2 {
+            panic("volatileWrite has invalid arguments")
+        }
+        var written = cExpressionTypeAt(&function, cU64At(&call.arguments, 1))
+        cWrite(&builder, cIndent(depth) + "*(volatile " + cTypeName(&written) + " *)" +
+            cOrderedArgument(&call, &arguments, 0) + " = " +
+            cOrderedArgument(&call, &arguments, 1) + ";\n")
+        return cEmitted("", false)
+    }
+    if arguments.len() != 1 {
+        panic("raw memory call has invalid arguments")
+    }
+    const argument = cOrderedArgument(&call, &arguments, 0)
+    const temporary = cNextTemporary(&state)
+    if cCallKindAddressOf(call.kind) {
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary + " = &(" +
+            argument + ");\n")
+        return cEmitted($temporary, false)
+    }
+    if cCallKindVolatileRead(call.kind) {
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
+            " = *(volatile " + cTypeName(&valueType) + " *)" + argument + ";\n")
+        return cEmitted($temporary, false)
+    }
+    cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary + " = (" +
+        cTypeName(&valueType) + ")(uintptr_t)" + argument + ";\n")
+    cEmitted($temporary, false)
+}
+
 fn cCallKindNumericConversion(value firCallKind) bool {
     match value { NumericConversion: true _: false }
 }
@@ -678,6 +774,16 @@ fn cEmitCallExpression(
         }
         cWrite(&builder, line + ");\n")
         return cEmitted($temporary, false)
+    }
+    if cCallKindDataAddress(call.kind) {
+        const temporary = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary + " = (" +
+            cTypeName(&valueType) + ")&" + cDataSymbolName(&program, call.function) + ";\n")
+        return cEmitted($temporary, false)
+    }
+    if cCallKindRawMemory(call.kind) {
+        return cEmitRawMemoryCall(
+            &builder, &function, &state, &call, &arguments, &valueType, depth)
     }
     if cCallKindPointerCast(call.kind) {
         if arguments.len() != 1 || call.typeArguments.len() != 1 {

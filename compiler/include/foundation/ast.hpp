@@ -538,6 +538,24 @@ struct AttributeDeclaration {
     std::string packageName;
 };
 
+enum class DataSymbolKind {
+    Import,
+    Constant,
+    Variable,
+};
+
+struct DataSymbolDeclaration {
+    std::string name;
+    TypeSyntax type;
+    std::string cSymbol;
+    DataSymbolKind kind{DataSymbolKind::Import};
+    std::optional<AstExpressionId> initializer;
+    SourceSpan span;
+    std::string packageName;
+    std::string sourcePath;
+    std::vector<AttributeApplication> attributes;
+};
+
 struct ImportDeclaration {
     std::string packageName;
     std::string alias;
@@ -556,6 +574,7 @@ struct Program {
     std::vector<ContractDeclaration> contracts;
     std::vector<AttributeDeclaration> attributeDeclarations;
     std::vector<Function> functions;
+    std::vector<DataSymbolDeclaration> dataSymbols;
 };
 
 } // namespace foundation

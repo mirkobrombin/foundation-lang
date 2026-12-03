@@ -265,6 +265,7 @@ class Lowerer {
         for (std::size_t index = 0; index < program_.functions.size(); ++index) {
             result.functions.push_back(lowerFunction(index));
         }
+        result.dataSymbols = model_.dataSymbols;
         std::unordered_map<std::string, FirStructId> structs;
         for (std::size_t index = 0; index < program_.structs.size(); ++index) {
             structs.emplace(program_.structs[index].name, index);
@@ -601,6 +602,18 @@ class Lowerer {
                 elements.push_back(lowerExpression(element));
             }
             value = FirArrayExpression{std::move(elements)};
+        } else if (std::holds_alternative<NameExpression>(source.value) &&
+                   model_.expressionDataSymbols[id].has_value()) {
+            const auto symbol = *model_.expressionDataSymbols[id];
+            const auto address = current_->expressions.size();
+            FirCallExpression call;
+            call.kind = FirCallKind::DataAddress;
+            call.function = symbol;
+            current_->expressions.push_back(
+                {std::move(call),
+                 Type{TypeKind::Raw, 0, {model_.dataSymbols[symbol].type}},
+                 source.span});
+            value = FirUnaryExpression{FirUnaryOperator::Dereference, address};
         } else if (std::holds_alternative<NameExpression>(source.value)) {
             if (model_.functionValueTargets[id].has_value()) {
                 const auto &target = *model_.functionValueTargets[id];
@@ -748,6 +761,30 @@ class Lowerer {
                     break;
                 case CallTargetKind::Syscall:
                     kind = FirCallKind::Syscall;
+                    break;
+                case CallTargetKind::AddressOf:
+                    kind = FirCallKind::AddressOf;
+                    break;
+                case CallTargetKind::VolatileRead:
+                    kind = FirCallKind::VolatileRead;
+                    break;
+                case CallTargetKind::VolatileWrite:
+                    kind = FirCallKind::VolatileWrite;
+                    break;
+                case CallTargetKind::PointerFromAddress:
+                    kind = FirCallKind::PointerFromAddress;
+                    break;
+                case CallTargetKind::PointerAddress:
+                    kind = FirCallKind::PointerAddress;
+                    break;
+                case CallTargetKind::CopyMemory:
+                    kind = FirCallKind::CopyMemory;
+                    break;
+                case CallTargetKind::SetMemory:
+                    kind = FirCallKind::SetMemory;
+                    break;
+                case CallTargetKind::DataAddress:
+                    kind = FirCallKind::DataAddress;
                     break;
                 case CallTargetKind::NumericConversion:
                     kind = FirCallKind::NumericConversion;

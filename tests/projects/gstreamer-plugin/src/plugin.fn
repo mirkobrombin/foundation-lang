@@ -1,0 +1,52 @@
+package sample.gstplugin
+
+@layout(c)
+struct PluginDesc {
+    MajorVersion i32
+    MinorVersion i32
+    Name *const u8
+    Description *const u8
+    Init extern c fn(*void) i32
+    Version *const u8
+    License *const u8
+    Source *const u8
+    Package *const u8
+    Origin *const u8
+    ReleaseDateTime *const u8
+    Reserved [4]*void
+}
+
+extern c fn gstPluginGetName(plugin *void) *const u8 as gst_plugin_get_name
+extern c fn gstPluginAddDependencySimple(
+    plugin *void,
+    variables *const u8,
+    paths *const u8,
+    names *const u8,
+    flags i32
+) void as gst_plugin_add_dependency_simple
+
+extern c fn pluginInit(plugin *void) i32 as sample_plugin_init {
+    // SAFETY: GStreamer passes a live GstPlugin to the init function.
+    unsafe {
+        const name = gstPluginGetName(plugin)
+        if isNull(name) {
+            return 0
+        }
+        gstPluginAddDependencySimple(plugin, cString("SAMPLE_AUDIO_PATH"),
+            null<*const u8>(), null<*const u8>(), 0)
+    }
+    1
+}
+
+export c const pluginDescription PluginDesc as gst_plugin_desc = PluginDesc {
+    MajorVersion = 1
+    MinorVersion = 0
+    Name = cString("sampleaudio")
+    Description = cString("Sample audio plugin written in Foundation")
+    Init = pluginInit
+    Version = cString("1.0.0")
+    License = cString("LGPL")
+    Source = cString("sampleaudio")
+    Package = cString("Foundation sample")
+    Origin = cString("https://example.org")
+}

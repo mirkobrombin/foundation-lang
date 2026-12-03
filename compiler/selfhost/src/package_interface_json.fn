@@ -147,6 +147,46 @@ fn piiFunctionJSON(&function piiFunction) String {
         ",\"column\":" + format.U64(function.source.column) + "}}"
 }
 
+fn comparePiiDataSymbol(left piiDataSymbol, right piiDataSymbol) i32 {
+    const symbol = text.Compare(left.cSymbol, right.cSymbol)
+    if symbol != 0 return symbol
+    text.Compare(left.foundationName, right.foundationName)
+}
+
+fn piiDataJSON(&symbols arena<piiDataSymbol>) String {
+    if symbols.len() == 0 return ""
+    sortArena<piiDataSymbol>(&symbols, comparePiiDataSymbol)
+    var result = ",\"data\":["
+    var index u64 = 0
+    while index < symbols.len() {
+        var symbol = match symbols.take(index) {
+            None: panic("PII data symbol slot is empty")
+            Some(value): value
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += "{\"foundation_name\":" + applicationJSONString(symbol.foundationName) +
+            ",\"c_symbol\":" + applicationJSONString(symbol.cSymbol) + ",\"mutability\":" +
+            applicationJSONString("constant" if symbol.constant else "variable") +
+            ",\"type\":" + piiTypeJSON(&symbol.type)
+        if symbol.threadLocal {
+            result += ",\"thread_local\":true"
+        }
+        match replace symbol.section with .None {
+            None: {}
+            Some(section): {
+                result += ",\"section\":" + applicationJSONString(section)
+                symbol.section = .Some(section)
+            }
+        }
+        result += "}"
+        symbols.restore(index, $symbol)
+        index += 1
+    }
+    result + "]"
+}
+
 fn piiFunctionsJSON(&functions arena<piiFunction>) String {
     var result = "["
     var index u64 = 0
@@ -263,7 +303,8 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
     sortArena<piiForeign>(&value.foreign, comparePiiForeign)
     sortArena<piiLinkLibrary>(&value.links, comparePiiLink)
     sortArena<piiStructLayout>(&value.layouts, comparePiiLayout)
-    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":3,\"package\":" +
+    const abiMinor = "5" if value.data.len() != 0 else "3"
+    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":" + abiMinor + ",\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +
         format.U32(value.language) + ",\"sdk\":" +
@@ -273,6 +314,7 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
         applicationJSONString(targetPlatformName(value.target)) + ",\"links\":" +
         piiLinksJSON(&value.links) + ",\"layouts\":" + piiLayoutsJSON(&value.layouts) +
         ",\"imports\":" + piiFunctionsJSON(&value.imports) + ",\"exports\":" +
-        piiFunctionsJSON(&value.exports) + ",\"foreign\":" + piiForeignJSON(&value.foreign)
+        piiFunctionsJSON(&value.exports) + piiDataJSON(&value.data) + ",\"foreign\":" +
+        piiForeignJSON(&value.foreign)
     body + ",\"canonical_sha256\":" + applicationJSONString(packageSha256Text(body + "}")) + "}"
 }

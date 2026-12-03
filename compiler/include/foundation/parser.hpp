@@ -87,6 +87,7 @@ class Parser {
     AstStatementId unsafeStatement(const Token &start);
     AstBlockId selectArmBlock();
     AstStatementId expressionStatement();
+    DataSymbolDeclaration dataSymbol();
     AstExpressionId expression();
     AstExpressionId conditional();
     AstExpressionId logicalOr();
