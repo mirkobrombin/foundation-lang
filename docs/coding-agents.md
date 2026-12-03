@@ -45,7 +45,7 @@ Use `library` as the last argument to create a library. Both templates declare
 `language 1` and `fcs strict`, generate a lock for the current host, and include
 `src/`, `tests/`, a short `AGENTS.md`, and a GitHub Actions workflow. The
 workflow installs the same SDK version and runs the same verification command
-before running tests. CI resolves a Linux lock when the starter was created
+before running tests with the runner's C toolchain. CI resolves a Linux lock when the starter was created
 on another target.
 
 The compiler reads the source and test roots from the manifest. Existing
