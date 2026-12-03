@@ -8310,7 +8310,15 @@ if(BUILD_TESTING)
             "c-data-unsafe;FDN2213"
             "c-data-threadlocal-const;FDN2516"
             "c-data-type;FDN2500"
-            "c-data-const-write;FDN2077")
+            "c-data-const-write;FDN2077"
+            "union-layout;FDN2500"
+            "union-read-safe;FDN2504"
+            "union-literal-fields;FDN2504"
+            "union-drop;FDN2504"
+            "bits-width;FDN2503"
+            "bits-type;FDN2503"
+            "bitfield-address;FDN2506"
+            "offsetof-bitfield;FDN2505")
         list(GET raw_pointer_case 0 raw_pointer_name)
         list(GET raw_pointer_case 1 raw_pointer_code)
         add_test(
@@ -8529,6 +8537,25 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
         add_test(
+            NAME compiler.run.c-union-bitfield-${c_layout_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-union-bitfield.fn
+                -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_union_bitfield.c
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-union-bitfield.out
+                -DBACKEND=${c_layout_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
+        add_test(
+            NAME compiler.run.bitfield-overflow-${c_layout_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/bitfield-overflow.fn
+                -DPATTERN=bitfield.overflow
+                -DBACKEND=${c_layout_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-fail.cmake
+        )
+        add_test(
             NAME compiler.run.c-layout-packed-${c_layout_backend}
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -8559,6 +8586,17 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-packed-header.fn
                 -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_layout_packed_header.c
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/c-layout-packed-header
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-header.cmake
+        )
+        add_test(
+            NAME compiler.emit-c-header.c-data-header
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-data-header.fn
+                -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_data_header.c
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/c-data-header
                 -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-header.cmake
         )

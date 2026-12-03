@@ -23,6 +23,11 @@
 #define FDN_PACKED_END
 #define FDN_PACKED __attribute__((packed))
 #endif
+#if defined(__GNUC__) || defined(__clang__)
+#define FDN_BITFIELD __extension__
+#else
+#define FDN_BITFIELD
+#endif
 #endif
 
 #ifdef __cplusplus

@@ -141,6 +141,8 @@ struct SemanticStruct {
     std::uint64_t alignment{};
     std::vector<std::uint64_t> fieldAlignments{};
     std::optional<std::size_t> flexibleField{};
+    bool cUnion{};
+    std::vector<std::uint8_t> fieldBits{};
 };
 
 struct SemanticEnum {

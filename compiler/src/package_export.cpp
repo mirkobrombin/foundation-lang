@@ -942,6 +942,15 @@ bool validateMappedTypes(const PackageInterface &packageInterface, PackageExport
         return std::optional<std::string>{};
     };
     for (const auto &layout : packageInterface.layouts) {
+        if (layout.unionLayout ||
+            std::any_of(layout.fields.begin(), layout.fields.end(),
+                        [](const auto &field) { return field.bits != 0; })) {
+            diagnostics.error("FDN2130",
+                              "package export cannot map union or bitfield layout " +
+                                  layout.foundationName + "; consume it through the C header",
+                              {0, 0, 1, 1});
+            return false;
+        }
         for (const auto &field : layout.fields) {
             if (!mapped(field.type).has_value()) {
                 const auto sourceMode = format == PackageExportFormat::GoSource;

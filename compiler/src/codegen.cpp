@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -1117,9 +1118,11 @@ class Monomorphizer {
                 instance.fields.push_back({field.name,
                                            instantiateType(
                                                substitute(field.type, source.arguments)),
-                                           field.exported, {}, false, field.alignment});
+                                           field.exported, {}, false, field.alignment,
+                                           field.bits});
             }
             instance.cLayout = declaration.cLayout;
+            instance.cUnion = declaration.cUnion;
             instance.packed = declaration.packed;
             instance.alignment = declaration.alignment;
             if (declaration.flexible.has_value()) {
@@ -3212,10 +3215,26 @@ class FunctionEmitter {
         out_ << indentation(depth) << cType(literal.type) << ' ' << temporary << " = {0};\n";
         if (literal.type.kind == TypeKind::Struct &&
             literal.type.declaration < program_.structs.size() &&
+            program_.structs[literal.type.declaration].cUnion) {
+            out_ << indentation(depth) << "fdn_memory_set((void *)&" << temporary << ", 0, sizeof("
+                 << temporary << "));\n";
+        }
+        if (literal.type.kind == TypeKind::Struct &&
+            literal.type.declaration < program_.structs.size() &&
             program_.structs[literal.type.declaration].dropFunction.has_value()) {
             out_ << indentation(depth) << temporary << ".fdn_drop_active = true;\n";
         }
         for (std::size_t index = 0; index < literal.fields.size(); ++index) {
+            if (literal.type.kind == TypeKind::Struct &&
+                literal.type.declaration < program_.structs.size()) {
+                const auto &field =
+                    program_.structs[literal.type.declaration].fields[literal.fields[index].field];
+                if (field.bits != 0) {
+                    emitBitfieldCheck(field.type, field.bits, values[index],
+                                      function_.expressions[literal.fields[index].value].span,
+                                      depth);
+                }
+            }
             out_ << indentation(depth) << temporary << '.'
                  << fieldName(literal.fields[index].field) << " = " << values[index] << ";\n";
         }
@@ -4064,6 +4083,36 @@ class FunctionEmitter {
             return false;
         }
         if (const auto *assignment = std::get_if<FirAssignmentStatement>(&statement.value)) {
+            if (const auto bits = bitfieldWidth(assignment->target); bits != 0) {
+                const auto type = function_.expressions[assignment->target].type;
+                const auto compound = assignment->operation != FirAssignmentOperator::Assign;
+                std::optional<EmittedExpression> first;
+                if (!compound) {
+                    first = emitExpression(assignment->value, depth);
+                    if (first->diverges) {
+                        return true;
+                    }
+                }
+                const auto target = emitExpression(assignment->target, depth);
+                if (target.diverges) {
+                    return true;
+                }
+                const auto value = compound ? emitExpression(assignment->value, depth) : *first;
+                if (value.diverges) {
+                    return true;
+                }
+                auto result = value.value;
+                if (assignment->operation != FirAssignmentOperator::Assign) {
+                    const auto previous = nextTemporary();
+                    out_ << indentation(depth) << cType(type) << ' ' << previous << " = "
+                         << target.value << ";\n";
+                    result = emitArithmetic(assignmentBinary(assignment->operation), type,
+                                            previous, value.value, statement.span, depth);
+                }
+                emitBitfieldCheck(type, bits, result, statement.span, depth);
+                out_ << indentation(depth) << target.value << " = " << result << ";\n";
+                return false;
+            }
             if (assignment->operation != FirAssignmentOperator::Assign) {
                 const auto target = emitExpression(assignment->target, depth);
                 if (target.diverges) {
@@ -4318,6 +4367,47 @@ class FunctionEmitter {
         return false;
     }
 
+    std::uint8_t bitfieldWidth(FirExpressionId id) const {
+        const auto *field = std::get_if<FirFieldExpression>(&function_.expressions[id].value);
+        if (field == nullptr) {
+            return 0;
+        }
+        auto base = function_.expressions[field->base].type;
+        if ((base.kind == TypeKind::Own || base.kind == TypeKind::View ||
+             base.kind == TypeKind::Edit) &&
+            base.arguments.size() == 1) {
+            base = base.arguments.front();
+        }
+        if (base.kind != TypeKind::Struct || base.declaration >= program_.structs.size() ||
+            field->field >= program_.structs[base.declaration].fields.size()) {
+            return 0;
+        }
+        return program_.structs[base.declaration].fields[field->field].bits;
+    }
+
+    void emitBitfieldCheck(const Type &type, std::uint8_t bits, const std::string &value,
+                           SourceSpan span, unsigned int depth) {
+        const auto width = bits;
+        if (isSignedInteger(type)) {
+            if (width >= 64) {
+                return;
+            }
+            const auto limit = "(INT64_C(1) << " + std::to_string(width - 1) + ")";
+            out_ << indentation(depth) << "if ((int64_t)(" << value << ") < -" << limit
+                 << " || (int64_t)(" << value << ") > " << limit << " - 1) {\n";
+        } else {
+            if (width >= 64) {
+                return;
+            }
+            out_ << indentation(depth) << "if ((uint64_t)(" << value << ") > (UINT64_C(1) << "
+                 << static_cast<unsigned>(width) << ") - 1) {\n";
+        }
+        emitLocation(span, depth + 1);
+        out_ << indentation(depth + 1)
+             << "fdn_panic_cstr(\"arithmetic error: bitfield overflow\");\n";
+        out_ << indentation(depth) << "}\n";
+    }
+
     void emitLocation(SourceSpan span, unsigned int depth) {
         out_ << indentation(depth) << "fdn_frame_location(&fdn_frame_current, " << span.line
              << ", " << span.column << ");\n";
@@ -4498,7 +4588,7 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
     if (type.packed) {
         out << "FDN_PACKED_BEGIN\n";
     }
-    out << "struct fdn_struct_" << id << " {\n";
+    out << (type.cUnion ? "union" : "struct") << " fdn_struct_" << id << " {\n";
     if (type.dropFunction.has_value()) {
         out << "    bool fdn_drop_active;\n";
     }
@@ -4510,7 +4600,11 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
         const auto &declaration = type.fields[field];
         const auto alignment = fieldAlignment(program, id, field, nativeArrays);
         const auto exportedName = declaration.exported && declaration.name != fieldName(field);
-        if (publicNames) {
+        if (declaration.bits != 0) {
+            out << "    FDN_BITFIELD " << cType(declaration.type) << ' '
+                << (publicNames && exportedName ? declaration.name : fieldName(field)) << " : "
+                << static_cast<unsigned>(declaration.bits) << ";\n";
+        } else if (publicNames) {
             out << "    " << alignment
                 << cFieldDeclarator(declaration.type,
                                     exportedName ? declaration.name : fieldName(field), true)
@@ -6491,7 +6585,8 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         out << "} fdn_channel_pair;\n\n";
     }
     for (std::size_t index = 0; index < program.structs.size(); ++index) {
-        out << "typedef struct fdn_struct_" << index << " fdn_struct_" << index << ";\n";
+        out << "typedef " << (program.structs[index].cUnion ? "union" : "struct")
+            << " fdn_struct_" << index << " fdn_struct_" << index << ";\n";
     }
     for (std::size_t index = 0; index < program.enums.size(); ++index) {
         out << "typedef struct fdn_enum_" << index << " fdn_enum_" << index << ";\n";
@@ -6827,6 +6922,7 @@ std::string emitTestC(const FirProgram &source, FirFunctionId test,
 
 void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
                             const std::vector<const FirFunction *> &exports,
+                            const std::vector<const FirDataSymbol *> &data,
                             std::string_view libraryName) {
     std::unordered_set<FirStructId> layouts;
     const auto collectLayout = [&](const auto &self, const Type &type) -> void {
@@ -6849,10 +6945,14 @@ void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
             collectLayout(collectLayout, function->locals[parameter].type);
         }
     }
+    for (const auto *symbol : data) {
+        collectLayout(collectLayout, symbol->type);
+    }
     std::vector<FirStructId> orderedLayouts(layouts.begin(), layouts.end());
     std::sort(orderedLayouts.begin(), orderedLayouts.end());
     for (const auto id : orderedLayouts) {
-        out << "typedef struct fdn_struct_" << id << " fdn_struct_" << id << ";\n";
+        out << "typedef " << (program.structs[id].cUnion ? "union" : "struct")
+            << " fdn_struct_" << id << " fdn_struct_" << id << ";\n";
         if (!libraryName.empty()) {
             out << "typedef fdn_struct_" << id << ' '
                 << packageCTypeName(libraryName, program.structs[id].name) << ";\n";
@@ -6868,6 +6968,9 @@ void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
         for (const auto parameter : function->parameters) {
             collectFunctionType(function->locals[parameter].type, foundFunctionTypes);
         }
+    }
+    for (const auto *symbol : data) {
+        collectFunctionType(symbol->type, foundFunctionTypes);
     }
     for (const auto id : orderedLayouts) {
         for (const auto &member : layoutMemberTypes(program.structs[id])) {
@@ -6915,6 +7018,49 @@ void emitCLayoutDefinitions(std::ostringstream &out, const FirProgram &program,
     }
 }
 
+std::vector<const FirDataSymbol *> exportedDataSymbols(const FirProgram &program,
+                                                       std::optional<std::string_view> package) {
+    std::vector<const FirDataSymbol *> result;
+    for (const auto &symbol : program.dataSymbols) {
+        if (symbol.kind != FirDataSymbolKind::Import &&
+            (!package.has_value() || symbol.packageName == *package)) {
+            result.push_back(&symbol);
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const auto *left, const auto *right) {
+        return left->cSymbol < right->cSymbol;
+    });
+    return result;
+}
+
+void emitHeaderThreadLocal(std::ostringstream &out,
+                           const std::vector<const FirDataSymbol *> &data) {
+    if (std::none_of(data.begin(), data.end(),
+                     [](const auto *symbol) { return symbol->threadLocal; })) {
+        return;
+    }
+    out << "#if !defined(FOUNDATION_HEADER_THREAD_LOCAL)\n"
+           "#if defined(__cplusplus)\n"
+           "#define FOUNDATION_HEADER_THREAD_LOCAL thread_local\n"
+           "#elif defined(_MSC_VER)\n"
+           "#define FOUNDATION_HEADER_THREAD_LOCAL __declspec(thread)\n"
+           "#else\n"
+           "#define FOUNDATION_HEADER_THREAD_LOCAL _Thread_local\n"
+           "#endif\n"
+           "#endif\n\n";
+}
+
+std::string cHeaderDataType(const Type &type, const std::string &name,
+                            const std::function<std::string(const Type &)> &named) {
+    std::string dimensions;
+    auto element = type;
+    while (element.kind == TypeKind::Array && element.arguments.size() == 1) {
+        dimensions += '[' + std::to_string(element.declaration) + ']';
+        element = element.arguments.front();
+    }
+    return named(element) + ' ' + name + dimensions;
+}
+
 std::string emitCHeader(const FirProgram &source, bool freestanding) {
     const auto program = prepareFirForBackend(source);
     std::vector<const FirFunction *> exports;
@@ -6923,6 +7069,7 @@ std::string emitCHeader(const FirProgram &source, bool freestanding) {
             exports.push_back(&function);
         }
     }
+    const auto data = exportedDataSymbols(program, std::nullopt);
     std::sort(exports.begin(), exports.end(), [](const auto *left, const auto *right) {
         return *left->cSymbol < *right->cSymbol;
     });
@@ -6934,7 +7081,8 @@ std::string emitCHeader(const FirProgram &source, bool freestanding) {
     out << "#include <stdint.h>\n";
     out << (freestanding ? "#include \"foundation/runtime_core.h\"\n\n"
                          : "#include \"foundation/runtime.h\"\n\n");
-    emitCLayoutDefinitions(out, program, exports, {});
+    emitCLayoutDefinitions(out, program, exports, data, {});
+    emitHeaderThreadLocal(out, data);
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";
     out << "#endif\n\n";
@@ -6943,6 +7091,16 @@ std::string emitCHeader(const FirProgram &source, bool freestanding) {
         out << ";\n";
     }
     if (!exports.empty()) {
+        out << '\n';
+    }
+    for (const auto *symbol : data) {
+        out << "extern " << (symbol->threadLocal ? "FOUNDATION_HEADER_THREAD_LOCAL " : "")
+            << (symbol->kind == FirDataSymbolKind::Constant ? "const " : "")
+            << cHeaderDataType(symbol->type, symbol->cSymbol,
+                               [](const Type &type) { return cType(type); })
+            << ";\n";
+    }
+    if (!data.empty()) {
         out << '\n';
     }
     out << "#ifdef __cplusplus\n";
@@ -6965,6 +7123,7 @@ std::string emitPackageCHeader(const FirProgram &source, std::string_view packag
         return *left->cSymbol < *right->cSymbol;
     });
 
+    const auto data = exportedDataSymbols(program, packageName);
     const auto guard = cHeaderGuard(libraryName);
     std::ostringstream out;
     out << "#ifndef " << guard << "\n";
@@ -6983,7 +7142,8 @@ std::string emitPackageCHeader(const FirProgram &source, std::string_view packag
     out << "#define FOUNDATION_LIBRARY_API\n";
     out << "#endif\n\n";
 
-    emitCLayoutDefinitions(out, program, exports, libraryName);
+    emitCLayoutDefinitions(out, program, exports, data, libraryName);
+    emitHeaderThreadLocal(out, data);
 
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";
@@ -7020,6 +7180,21 @@ std::string emitPackageCHeader(const FirProgram &source, std::string_view packag
         out << ";\n";
     }
     if (!exports.empty()) {
+        out << '\n';
+    }
+    for (const auto *symbol : data) {
+        const auto named = [&](const Type &type) -> std::string {
+            if (type.kind == TypeKind::Struct && type.declaration < program.structs.size()) {
+                return packageCTypeName(libraryName, program.structs[type.declaration].name);
+            }
+            return cType(type);
+        };
+        out << "extern FOUNDATION_LIBRARY_API "
+            << (symbol->threadLocal ? "FOUNDATION_HEADER_THREAD_LOCAL " : "")
+            << (symbol->kind == FirDataSymbolKind::Constant ? "const " : "")
+            << cHeaderDataType(symbol->type, symbol->cSymbol, named) << ";\n";
+    }
+    if (!data.empty()) {
         out << '\n';
     }
     out << "#ifdef __cplusplus\n";

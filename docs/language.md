@@ -1677,6 +1677,45 @@ struct Event {
 }
 ```
 
+`union Name { ... }` at package scope declares a C union. A union requires `@layout(c)`, or
+`FDN2500` is reported; `union` is a keyword only in this declaration position, so existing
+identifiers named `union` keep working. Every field starts at offset 0. The union has the size of
+its largest field rounded up to its alignment, which is the strictest field alignment. `@packed`
+and `@align(N)` apply as they do to a struct; `@flexible` and `@bits` do not. A union literal names
+exactly one field and zeroes every other byte. Writing a field is safe; reading one, including
+through a compound assignment, a borrow, or `replace`, is valid only in `unsafe`, because the
+compiler cannot know which field was last written. A union cannot be destructured, and its fields
+cannot hold a type that requires drop. These rules are reported with `FDN2504`. `offsetOf` accepts a
+union and paths through union fields.
+
+`@bits(W)` on a field of a `@layout(c)` struct declares a C bitfield of `W` bits. The field type
+must be a fixed-width integer (`i8` through `u64`), and `W` is between 1 and its width; other uses
+are rejected with `FDN2503`. Adjacent bitfields are allocated with the C rules of the target: the
+System V and AAPCS64 rule, where a bitfield starts a new unit of its declared type only when it would
+straddle one, on Linux and macOS, and the Microsoft rule, where bitfields share a unit only with
+neighbours of the same type size, on Windows. `@packed` removes the unit alignment. Reading a
+bitfield is safe and sign-extends signed fields. Writing one, by assignment, compound assignment,
+or a struct literal, checks the value and panics with `arithmetic error: bitfield overflow` when
+it does not fit in `W` bits. A bitfield has no address: `addressOf`, borrows, and `replace` are
+rejected with `FDN2506`, and `offsetOf` with `FDN2505`. A data symbol initializer that does not fit
+is rejected with `FDN2514`. Generated headers spell bitfields as C bitfields of the declared type,
+marked `FDN_BITFIELD` so that `-Wpedantic` accepts the non-`int` types that GCC and Clang support.
+
+```foundation
+@layout(c)
+struct InputFlags {
+    Kind u8
+    @bits(3) Mode u32
+    @bits(5) Level i32
+}
+
+@layout(c)
+union SocketAddress {
+    Family u16
+    Bytes [128]u8
+}
+```
+
 `extern c fn(P) R` is the direct C function-pointer type. It has no Foundation closure environment,
 is copied like a native pointer, and may appear in checked C layouts and C ABI parameters or
 results. Only a named function declared with `extern c` can initialize it. A managed named function
@@ -1750,7 +1789,11 @@ extern c var optind i32 as optind
 ```
 
 A shared library exports its exported data symbols next to its C functions, and the package
-interface lists them under `data` with ABI minor 5.
+interface lists them under `data` with ABI minor 5. `emit-c-header` and the header of a native
+library bundle declare every exported data symbol of the package as an `extern` object of its C
+type, `const` for `export c const`, with `FOUNDATION_HEADER_THREAD_LOCAL` for a thread-local one;
+fixed arrays are declared as C arrays. The layouts the data reaches are emitted with the
+functions' layouts.
 
 Every imported call and exported wrapper adds a native frame to the panic trace. A C function may
 call the runtime panic entry points; panic remains fatal and does not unwind C or Foundation
@@ -1773,7 +1816,10 @@ and locked foreign provenance. ABI minor 1 models compiler-owned `@callback` imp
 cancel symbol. ABI minor 2 adds target-specific native links, checked nominal C layouts, and direct
 C function-pointer types. ABI minor 3 records the Foundation language level. ABI minor 4 records
 the freestanding triple, CPU, sorted features, and required hooks. ABI minor 5 adds exported data
-symbols with their type, mutability, thread-local flag, and section. Layout values remain
+symbols with their type, mutability, thread-local flag, and section. ABI minor 6 adds union
+layouts, recorded with `"kind":"union"`, and bitfield widths, recorded as `"bits"` on a layout
+field. The `zig`, `rust`, and `go` package export formats do not map union or bitfield layouts yet
+and reject them with `FDN2130`; C consumers use the generated header. Layout values remain
 pointer-only at the boundary.
 
 `foundationc build-library <project> -o <directory> --kind static|shared` builds the same checked

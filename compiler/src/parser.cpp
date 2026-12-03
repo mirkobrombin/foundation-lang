@@ -242,6 +242,16 @@ Program Parser::parse() {
             }
             continue;
         }
+        if (atUnionDeclaration()) {
+            auto declaration = unionDeclaration();
+            declaration.attributes = std::move(parsedAttributes.applications);
+            if (parsedAttributes.selected) {
+                program_.structs.push_back(std::move(declaration));
+            } else {
+                restoreProgram(expressions, statements, blocks, functions);
+            }
+            continue;
+        }
         if (check(TokenKind::Service)) {
             auto declaration = structDeclaration(true);
             declaration.attributes = std::move(parsedAttributes.applications);
@@ -950,6 +960,39 @@ StructDeclaration Parser::structDeclaration(bool service) {
                              StructKind::Struct, {}};
     result.kind = service ? StructKind::Service : StructKind::Struct;
     return result;
+}
+
+bool Parser::atUnionDeclaration() const {
+    return check(TokenKind::Identifier) && current().text == "union" &&
+           peek(1).kind == TokenKind::Identifier && peek(2).kind == TokenKind::LeftBrace;
+}
+
+StructDeclaration Parser::unionDeclaration() {
+    const auto start = advance();
+    const auto name = expect(TokenKind::Identifier, "FDN1032", "expected union name");
+    expect(TokenKind::LeftBrace, "FDN1033", "expected { after union name");
+    std::vector<StructField> fields;
+    while (!check(TokenKind::RightBrace) && !atEnd()) {
+        auto parsedAttributes = attributes(false);
+        if (!check(TokenKind::Identifier)) {
+            diagnostics_.error("FDN1034", "expected union field name", current().span);
+            advance();
+            continue;
+        }
+        const auto field = advance();
+        auto type = typeSyntax("FDN1036", "expected union field type");
+        if (check(TokenKind::Equal)) {
+            diagnostics_.error("FDN2504", "union field " + field.text + " cannot have a default",
+                               current().span);
+            advance();
+            static_cast<void>(expression());
+        }
+        fields.push_back({field.text, std::move(type), isExported(field.text), field.span,
+                          std::move(parsedAttributes.applications), std::nullopt, std::nullopt});
+    }
+    expect(TokenKind::RightBrace, "FDN1037", "expected } after union declaration");
+    return StructDeclaration{name.text, {}, {}, std::move(fields), isExported(name.text),
+                             start.span, {}, {}, StructKind::Union, {}};
 }
 
 void Parser::methodsDeclaration() {

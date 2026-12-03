@@ -444,6 +444,7 @@ struct Function {
 enum class StructKind {
     Struct,
     Service,
+    Union,
 };
 
 struct StructField {

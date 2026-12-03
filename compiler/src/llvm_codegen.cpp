@@ -48,6 +48,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -690,7 +691,105 @@ class LlvmEmitter {
         structTypes_[id]->setBody(fields);
     }
 
+    bool byteAddressedLayout(FirStructId id) const {
+        const auto &declaration = program_.structs[id];
+        return declaration.cUnion ||
+               std::any_of(declaration.fields.begin(), declaration.fields.end(),
+                           [](const auto &field) { return field.bits != 0; });
+    }
+
+    void layOutByteAddressedStruct(FirStructId id) {
+        const auto &declaration = program_.structs[id];
+        const auto &layout = module_.getDataLayout();
+        const llvm::Triple triple(module_.getTargetTriple());
+        const auto microsoft = triple.isOSWindows();
+        ExplicitLayout result;
+        result.byteAddressed = true;
+        std::uint64_t bits{};
+        std::uint64_t size{};
+        std::uint64_t alignment = 1;
+        std::uint64_t unitStart{};
+        std::uint64_t unitBits{};
+        for (const auto &field : declaration.fields) {
+            auto *type = layoutMemberType(id, field.type);
+            const auto storage = layout.getTypeAllocSize(type).getFixedValue();
+            auto fieldAlignment =
+                declaration.packed ? std::uint64_t{1} : layout.getABITypeAlign(type).value();
+            fieldAlignment = std::max(fieldAlignment, field.alignment);
+            alignment = std::max(alignment, fieldAlignment);
+            if (declaration.cUnion) {
+                result.fieldOffsets.push_back(0);
+                result.fieldBitOffsets.push_back(0);
+                size = std::max(size, storage);
+                continue;
+            }
+            if (field.bits == 0) {
+                unitBits = 0;
+                const auto offset = llvm::alignTo((bits + 7) / 8, fieldAlignment);
+                result.fieldOffsets.push_back(offset);
+                result.fieldBitOffsets.push_back(offset * 8);
+                bits = (offset + storage) * 8;
+                continue;
+            }
+            if (microsoft) {
+                if (unitBits != storage * 8 || bits + field.bits > unitStart * 8 + unitBits) {
+                    unitStart = llvm::alignTo((bits + 7) / 8, fieldAlignment);
+                    unitBits = storage * 8;
+                    bits = unitStart * 8;
+                }
+                result.fieldOffsets.push_back(unitStart);
+                result.fieldBitOffsets.push_back(bits);
+                bits += field.bits;
+                if (bits == unitStart * 8 + unitBits) {
+                    bits = (unitStart + storage) * 8;
+                    unitBits = 0;
+                }
+                continue;
+            }
+            const auto unit = storage * 8;
+            if (!declaration.packed && bits / unit != (bits + field.bits - 1) / unit) {
+                bits = llvm::alignTo(bits, fieldAlignment * 8);
+            }
+            result.fieldOffsets.push_back(bits / 8);
+            result.fieldBitOffsets.push_back(bits);
+            bits += field.bits;
+        }
+        if (microsoft && unitBits != 0) {
+            bits = (unitStart + unitBits / 8) * 8;
+        }
+        if (!declaration.cUnion) {
+            size = (bits + 7) / 8;
+        }
+        if (declaration.fields.empty()) {
+            size = 1;
+        }
+        alignment = std::max(alignment, declaration.alignment);
+        size = llvm::alignTo(std::max<std::uint64_t>(size, 1), alignment);
+        auto *byte = llvm::Type::getInt8Ty(context_);
+        auto *carrier = alignmentCarrier(alignment);
+        if (carrier == nullptr) {
+            fail(declaration.sourceSpan, "LLVM target cannot express alignment " +
+                                             std::to_string(alignment) + " of " +
+                                             declaration.name);
+            carrier = byte;
+        }
+        structTypes_[id]->setBody(
+            {llvm::ArrayType::get(carrier, 0),
+             llvm::StructType::get(context_, {llvm::ArrayType::get(byte, size)}, true)});
+        if (layout.getTypeAllocSize(structTypes_[id]).getFixedValue() != size ||
+            layout.getABITypeAlign(structTypes_[id]).value() != alignment) {
+            fail(declaration.sourceSpan,
+                 "LLVM backend cannot reproduce the C layout of " + declaration.name);
+        }
+        explicitLayouts_[id] = std::move(result);
+        hasExplicitLayout_ = true;
+    }
+
     void layOutExplicitStruct(FirStructId id) {
+        if (byteAddressedLayout(id)) {
+            layOutByteAddressedStruct(id);
+            return;
+        }
         const auto &declaration = program_.structs[id];
         const auto &layout = module_.getDataLayout();
         auto *byte = llvm::Type::getInt8Ty(context_);
@@ -782,9 +881,11 @@ class LlvmEmitter {
         explicitLayoutNeeded_[id] = false;
         const auto &declaration = program_.structs[id];
         auto needed = declaration.cLayout &&
-                      (declaration.packed || declaration.alignment != 0 ||
+                      (declaration.packed || declaration.alignment != 0 || declaration.cUnion ||
                        std::any_of(declaration.fields.begin(), declaration.fields.end(),
-                                   [](const auto &field) { return field.alignment != 0; }));
+                                   [](const auto &field) {
+                                       return field.alignment != 0 || field.bits != 0;
+                                   }));
         const auto nestedNeedsLayout = [&](Type type) {
             while (type.kind == TypeKind::Array && type.arguments.size() == 1) {
                 type = type.arguments.front();
@@ -811,9 +912,21 @@ class LlvmEmitter {
         return {structFieldIndex(type, field)};
     }
 
+    bool isByteAddressed(FirStructId type) const {
+        return type < explicitLayouts_.size() && explicitLayouts_[type].has_value() &&
+               explicitLayouts_[type]->byteAddressed;
+    }
+
     llvm::Value *structFieldPointer(llvm::IRBuilderBase &builder, FirStructId type,
                                     llvm::Value *address, FirFieldId field,
                                     const llvm::Twine &name) {
+        if (isByteAddressed(type)) {
+            return builder.CreateInBoundsGEP(
+                structTypes_[type], address,
+                {builder.getInt32(0), builder.getInt32(explicitBodyIndex), builder.getInt32(0),
+                 builder.getInt64(explicitLayouts_[type]->fieldOffsets[field])},
+                name);
+        }
         std::vector<llvm::Value *> indices{builder.getInt32(0)};
         for (const auto index : structFieldPath(type, field)) {
             indices.push_back(builder.getInt32(index));
@@ -1442,6 +1555,32 @@ class LlvmEmitter {
                 return false;
             }
             const auto &declaration = program_.structs[type.declaration];
+            if (isByteAddressed(type.declaration)) {
+                for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
+                    const auto offset = base + structFieldOffset(type.declaration, field);
+                    if (declaration.fields[field].bits != 0) {
+                        auto *unit = typeOf(declaration.fields[field].type);
+                        const auto size = layout.getTypeStoreSize(unit).getFixedValue();
+                        pieces.push_back({offset / size * size, size, false});
+                        continue;
+                    }
+                    if (!flattenCPieces(declaration.fields[field].type, offset, pieces)) {
+                        return false;
+                    }
+                }
+                std::sort(pieces.begin(), pieces.end(), [](const auto &left, const auto &right) {
+                    return std::tie(left.offset, left.size, left.floating) <
+                           std::tie(right.offset, right.size, right.floating);
+                });
+                pieces.erase(std::unique(pieces.begin(), pieces.end(),
+                                         [](const auto &left, const auto &right) {
+                                             return left.offset == right.offset &&
+                                                    left.size == right.size &&
+                                                    left.floating == right.floating;
+                                         }),
+                             pieces.end());
+                return true;
+            }
             for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
                 std::vector<llvm::Value *> indices{
                     llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0)};
@@ -1758,6 +1897,29 @@ class LlvmEmitter {
         }
         case FirConstantKind::Struct:
             for (std::size_t field = 0; field < constant.elements.size(); ++field) {
+                if (bitfieldWidth(constant.type, field) != 0) {
+                    const auto &element = constant.elements[field];
+                    if (element.kind != FirConstantKind::Integer) {
+                        continue;
+                    }
+                    const auto width = program_.structs[constant.type.declaration].fields[field].bits;
+                    auto value = element.negative ? ~element.magnitude + 1 : element.magnitude;
+                    if (width < 64) {
+                        value &= (std::uint64_t{1} << width) - 1;
+                    }
+                    const auto start =
+                        offset * 8 +
+                        explicitLayouts_[constant.type.declaration]->fieldBitOffsets[field];
+                    for (unsigned bit = 0; bit < width; ++bit) {
+                        if (((value >> bit) & 1U) != 0) {
+                            constantBitBytes_[(start + bit) / 8] |=
+                                static_cast<std::uint8_t>(1U << ((start + bit) % 8));
+                        } else {
+                            constantBitBytes_.try_emplace((start + bit) / 8, 0);
+                        }
+                    }
+                    continue;
+                }
                 collectConstant(constant.elements[field],
                                 offset + structFieldOffset(constant.type.declaration, field),
                                 leaves);
@@ -1769,7 +1931,13 @@ class LlvmEmitter {
     llvm::Constant *dataInitializer(const FirConstant &constant, llvm::Type *storage) {
         const auto &layout = module_.getDataLayout();
         std::vector<std::pair<std::uint64_t, llvm::Constant *>> leaves;
+        constantBitBytes_.clear();
         collectConstant(constant, 0, leaves);
+        for (const auto &[offset, byte] : constantBitBytes_) {
+            leaves.emplace_back(offset,
+                                llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), byte));
+        }
+        constantBitBytes_.clear();
         std::stable_sort(leaves.begin(), leaves.end(),
                          [](const auto &left, const auto &right) { return left.first < right.first; });
         std::vector<llvm::Constant *> members;
@@ -3931,6 +4099,51 @@ class LlvmEmitter {
                        std::get_if<FirStructDestructureStatement>(&statement.value)) {
             emitStructDestructure(*destructure, statement.span);
         } else if (const auto *assignment = std::get_if<FirAssignmentStatement>(&statement.value)) {
+            if (const auto *field = std::get_if<FirFieldExpression>(
+                    &function_->expressions[assignment->target].value)) {
+                auto recordType = function_->expressions[field->base].type;
+                const auto pointer = (recordType.kind == TypeKind::Own ||
+                                      recordType.kind == TypeKind::View ||
+                                      recordType.kind == TypeKind::Edit) &&
+                                     recordType.arguments.size() == 1;
+                if (pointer) {
+                    recordType = recordType.arguments.front();
+                }
+                if (bitfieldWidth(recordType, field->field) != 0) {
+                    const auto compound = assignment->operation != FirAssignmentOperator::Assign;
+                    EmittedValue right;
+                    if (!compound) {
+                        right = emitExpression(assignment->value);
+                        if (right.diverges || right.value == nullptr) {
+                            return true;
+                        }
+                    }
+                    auto *record =
+                        pointer ? emitExpression(field->base).value : emitAddress(field->base);
+                    if (record == nullptr) {
+                        return true;
+                    }
+                    if (compound) {
+                        right = emitExpression(assignment->value);
+                        if (right.diverges || right.value == nullptr) {
+                            return true;
+                        }
+                    }
+                    auto *result = right.value;
+                    if (assignment->operation != FirAssignmentOperator::Assign) {
+                        result = emitArithmetic(
+                            assignmentBinary(assignment->operation),
+                            function_->expressions[assignment->target].type,
+                            emitBitfieldLoad(record, recordType, field->field), right.value,
+                            statement.span);
+                        if (result == nullptr) {
+                            return true;
+                        }
+                    }
+                    emitBitfieldStore(record, recordType, field->field, result, statement.span);
+                    return false;
+                }
+            }
             if (assignment->operation != FirAssignmentOperator::Assign) {
                 auto* address = emitAddress(assignment->target);
                 if (address == nullptr) {
@@ -4163,6 +4376,12 @@ class LlvmEmitter {
             if (binding.local >= locals_.size()) {
                 fail(span, "LLVM backend received an invalid destructure binding");
                 return;
+            }
+            if (bitfieldWidth(sourceType, binding.field) != 0) {
+                builder_.CreateStore(emitBitfieldLoad(source, sourceType, binding.field),
+                                     locals_[binding.local]);
+                activateLocal(binding.local);
+                continue;
             }
             auto *field = structFieldAddress(source, sourceType, binding.field, span);
             if (field == nullptr) {
@@ -4993,6 +5212,29 @@ class LlvmEmitter {
         }
         llvm::Value *value = llvm::Constant::getNullValue(layout);
         const auto &declaration = program_.structs[literal.type.declaration];
+        if (isByteAddressed(literal.type.declaration)) {
+            auto *storage = createEntryAlloca(layout, "record.literal");
+            builder_.CreateStore(value, storage);
+            for (const auto &field : literal.fields) {
+                if (field.field >= declaration.fields.size()) {
+                    fail(span, "LLVM backend received an invalid struct field");
+                    return {};
+                }
+                const auto emitted = emitExpression(field.value);
+                if (emitted.diverges) {
+                    return emitted;
+                }
+                if (declaration.fields[field.field].bits != 0) {
+                    emitBitfieldStore(storage, literal.type, field.field, emitted.value,
+                                      function_->expressions[field.value].span);
+                    continue;
+                }
+                builder_.CreateStore(emitted.value,
+                                     structFieldPointer(builder_, literal.type.declaration,
+                                                        storage, field.field, "record.field"));
+            }
+            return {builder_.CreateLoad(layout, storage, "record.value"), false};
+        }
         if (declaration.dropFunction.has_value()) {
             value = builder_.CreateInsertValue(value, llvm::ConstantInt::getTrue(context_), 0);
         }
@@ -5013,6 +5255,45 @@ class LlvmEmitter {
 
     EmittedValue emitField(const FirFieldExpression &field, const Type &type, SourceSpan span) {
         const auto baseType = function_->expressions[field.base].type;
+        const auto recordType = (baseType.kind == TypeKind::Own || baseType.kind == TypeKind::View ||
+                                 baseType.kind == TypeKind::Edit) &&
+                                        baseType.arguments.size() == 1
+                                    ? baseType.arguments.front()
+                                    : baseType;
+        if (recordType.kind == TypeKind::Struct && isByteAddressed(recordType.declaration) &&
+            field.field < program_.structs[recordType.declaration].fields.size()) {
+            llvm::Value *address{};
+            std::vector<EmittedCleanup> cleanups;
+            if (recordType != baseType) {
+                auto base = emitExpression(field.base);
+                if (base.diverges) {
+                    return base;
+                }
+                address = base.value;
+                cleanups = std::move(base.cleanups);
+            } else if (isPlaceExpression(field.base)) {
+                address = emitAddress(field.base);
+            } else {
+                auto base = emitExpression(field.base);
+                if (base.diverges) {
+                    return base;
+                }
+                address = valueAddress(base.value, baseType, "record.temporary");
+                cleanups = std::move(base.cleanups);
+            }
+            if (address == nullptr) {
+                return {};
+            }
+            if (bitfieldWidth(recordType, field.field) != 0) {
+                return {emitBitfieldLoad(address, recordType, field.field), false,
+                        std::move(cleanups)};
+            }
+            auto *fieldAddress =
+                structFieldPointer(builder_, recordType.declaration, address, field.field,
+                                   "field.address");
+            return {builder_.CreateLoad(typeOf(type), fieldAddress, "field.value"), false,
+                    std::move(cleanups)};
+        }
         if (baseType.kind == TypeKind::Own || baseType.kind == TypeKind::View ||
             baseType.kind == TypeKind::Edit) {
             if (baseType.arguments.size() != 1) {
@@ -6520,6 +6801,74 @@ class LlvmEmitter {
                               : 0));
     }
 
+    std::uint8_t bitfieldWidth(const Type &type, FirFieldId field) const {
+        if (type.kind != TypeKind::Struct || type.declaration >= program_.structs.size() ||
+            field >= program_.structs[type.declaration].fields.size()) {
+            return 0;
+        }
+        return program_.structs[type.declaration].fields[field].bits;
+    }
+
+    struct BitfieldAccess {
+        llvm::Value *pointer{};
+        llvm::IntegerType *carrier{};
+        unsigned shift{};
+        unsigned width{};
+    };
+
+    BitfieldAccess bitfieldAccess(llvm::Value *address, FirStructId type, FirFieldId field) {
+        const auto width = program_.structs[type].fields[field].bits;
+        const auto bitOffset = explicitLayouts_[type]->fieldBitOffsets[field];
+        const auto shift = static_cast<unsigned>(bitOffset % 8);
+        const auto bytes = (shift + width + 7) / 8;
+        auto *pointer = builder_.CreateInBoundsGEP(
+            structTypes_[type], address,
+            {builder_.getInt32(0), builder_.getInt32(explicitBodyIndex), builder_.getInt32(0),
+             builder_.getInt64(bitOffset / 8)},
+            "bitfield.address");
+        return {pointer, llvm::IntegerType::get(context_, static_cast<unsigned>(bytes * 8)), shift,
+                width};
+    }
+
+    llvm::Value *emitBitfieldLoad(llvm::Value *address, const Type &type, FirFieldId field) {
+        const auto access = bitfieldAccess(address, type.declaration, field);
+        const auto &fieldType = program_.structs[type.declaration].fields[field].type;
+        auto *load = builder_.CreateLoad(access.carrier, access.pointer, "bitfield.unit");
+        load->setAlignment(llvm::Align(1));
+        llvm::Value *value = builder_.CreateLShr(load, access.shift, "bitfield.shifted");
+        value = builder_.CreateTrunc(value, llvm::IntegerType::get(context_, access.width),
+                                     "bitfield.bits");
+        return isSignedInteger(fieldType)
+                   ? builder_.CreateSExt(value, typeOf(fieldType), "bitfield.value")
+                   : builder_.CreateZExt(value, typeOf(fieldType), "bitfield.value");
+    }
+
+    void emitBitfieldStore(llvm::Value *address, const Type &type, FirFieldId field,
+                           llvm::Value *value, SourceSpan span) {
+        const auto access = bitfieldAccess(address, type.declaration, field);
+        const auto &fieldType = program_.structs[type.declaration].fields[field].type;
+        auto *bits = builder_.CreateTrunc(value, llvm::IntegerType::get(context_, access.width),
+                                          "bitfield.bits");
+        if (access.width < value->getType()->getIntegerBitWidth()) {
+            auto *restored = isSignedInteger(fieldType)
+                                 ? builder_.CreateSExt(bits, value->getType())
+                                 : builder_.CreateZExt(bits, value->getType());
+            emitFailureCheck(builder_.CreateICmpNE(restored, value, "bitfield.overflow"),
+                             "arithmetic error: bitfield overflow", span);
+        }
+        auto *load = builder_.CreateLoad(access.carrier, access.pointer, "bitfield.unit");
+        load->setAlignment(llvm::Align(1));
+        const auto mask = llvm::APInt::getBitsSet(access.carrier->getBitWidth(), access.shift,
+                                                  access.shift + access.width);
+        auto *cleared = builder_.CreateAnd(load, llvm::ConstantInt::get(access.carrier, ~mask),
+                                           "bitfield.cleared");
+        auto *placed = builder_.CreateShl(builder_.CreateZExt(bits, access.carrier),
+                                          access.shift, "bitfield.placed");
+        auto *store = builder_.CreateStore(builder_.CreateOr(cleared, placed, "bitfield.unit"),
+                                           access.pointer);
+        store->setAlignment(llvm::Align(1));
+    }
+
     llvm::Value *structFieldAddress(llvm::Value *address, const Type &type, FirFieldId field,
                                     SourceSpan span) {
         if (type.kind != TypeKind::Struct || type.declaration >= program_.structs.size() ||
@@ -7463,9 +7812,12 @@ class LlvmEmitter {
         std::vector<unsigned> fieldElements;
         std::vector<std::uint64_t> fieldOffsets;
         std::uint64_t flexibleOffset{};
+        bool byteAddressed{};
+        std::vector<std::uint64_t> fieldBitOffsets;
     };
     static constexpr unsigned explicitBodyIndex = 1;
     std::vector<std::optional<ExplicitLayout>> explicitLayouts_;
+    std::map<std::uint64_t, std::uint8_t> constantBitBytes_;
     std::vector<std::optional<bool>> explicitLayoutNeeded_;
     std::vector<LayoutState> layoutStates_;
     bool hasExplicitLayout_{};

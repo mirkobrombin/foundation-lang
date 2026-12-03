@@ -189,6 +189,7 @@ class Lowerer {
             type.cLayout = semantic.cLayout;
             type.packed = semantic.packed;
             type.alignment = semantic.alignment;
+            type.cUnion = semantic.cUnion;
             type.fields.reserve(program_.structs[index].fields.size());
             for (std::size_t field = 0; field < program_.structs[index].fields.size(); ++field) {
                 if (semantic.flexibleField == field) {
@@ -205,7 +206,10 @@ class Lowerer {
                                            .defaultFunction.has_value(),
                                        field < semantic.fieldAlignments.size()
                                            ? semantic.fieldAlignments[field]
-                                           : 0});
+                                           : 0,
+                                       field < semantic.fieldBits.size()
+                                           ? semantic.fieldBits[field]
+                                           : std::uint8_t{}});
             }
             result.structs.push_back(std::move(type));
         }

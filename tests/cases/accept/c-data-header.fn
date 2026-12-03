@@ -1,0 +1,36 @@
+@layout(c)
+struct Flags {
+    Kind u8
+    @bits(3) Mode u32
+    @bits(5) Level i32
+    Tail u16
+}
+
+@layout(c)
+union Value {
+    Integer i64
+    Bytes [12]u8
+}
+
+export c const flags Flags as sample_header_flags = Flags {
+    Kind = 1
+    Mode = 2
+    Level = -3
+    Tail = 4
+}
+
+export c var value Value as sample_header_value = Value { Integer = 5 }
+
+@threadlocal
+export c var perThread i32 as sample_header_thread = 6
+
+export c const table [4]u16 as sample_header_table = [1, 2, 3, 4]
+
+extern c fn ReadFlags(flags *const Flags) i32 as sample_read_flags {
+    discard flags
+    0
+}
+
+fn main() i32 {
+    0
+}
