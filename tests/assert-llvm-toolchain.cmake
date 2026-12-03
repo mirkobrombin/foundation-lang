@@ -6,7 +6,14 @@ if(NOT DEFINED EXECUTABLE_SUFFIX)
 endif()
 
 file(REMOVE_RECURSE "${WORK}")
-file(MAKE_DIRECTORY "${WORK}/empty-path" "${WORK}/isolated")
+set(linker_path "${WORK}/linker-path")
+file(MAKE_DIRECTORY "${linker_path}" "${WORK}/isolated")
+if(CMAKE_HOST_APPLE)
+    # Homebrew puts Clang and lld in separate packages.
+    get_filename_component(clang_directory "${CLANG}" DIRECTORY)
+    find_program(lld NAMES ld64.lld HINTS "${clang_directory}" REQUIRED)
+    file(CREATE_LINK "${lld}" "${linker_path}/ld64.lld" SYMBOLIC)
+endif()
 
 function(require_hello label executable)
     execute_process(
@@ -21,7 +28,7 @@ function(require_hello label executable)
 endfunction()
 
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "PATH=${WORK}/empty-path" "FOUNDATION_CLANG=${CLANG}"
+    COMMAND "${CMAKE_COMMAND}" -E env "PATH=${linker_path}" "FOUNDATION_CLANG=${CLANG}"
         "${COMPILER}" build "${SOURCE}" -o "${WORK}/hello${EXECUTABLE_SUFFIX}"
     RESULT_VARIABLE status
     OUTPUT_VARIABLE output
