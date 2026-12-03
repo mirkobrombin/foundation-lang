@@ -926,39 +926,48 @@ set(export_project "${export_work}/project")
 file(MAKE_DIRECTORY "${export_project}")
 file(COPY "${ROOT}/tests/projects/native-interface/" DESTINATION "${export_project}")
 run_checked("export package resolve" "${STAGE0}" package resolve "${export_project}")
-foreach(format IN ITEMS zig rust go-cgo go-dynamic)
-    require_report_parity("package export ${format}" "${export_work}" package export
-        "${export_project}" -o "${export_work}/<side>-${format}" --format ${format}
-        --native "${export_project}/native/libfuse/increment.c")
-    package_export_files(${format} sample_native export_files)
-    foreach(file IN LISTS export_files ITEMS native/include/sample_native.h
-            native/share/foundation/sample_native.pii.json)
-        require_same_file("package export ${format} ${file}"
-            "${export_work}/stage0-${format}/${file}" "${export_work}/selfhost-${format}/${file}")
-    endforeach()
-endforeach()
 set(layout_work "${PARITY_DIRECTORY}/layout-export")
 set(layout_project "${layout_work}/project")
 file(MAKE_DIRECTORY "${layout_project}")
 file(COPY "${ROOT}/tests/projects/c-layout-interface/" DESTINATION "${layout_project}")
 run_checked("layout package resolve" "${STAGE0}" package resolve "${layout_project}")
-foreach(format IN ITEMS zig rust go-cgo)
-    require_report_parity("layout package export ${format}" "${layout_work}" package export
-        "${layout_project}" -o "${layout_work}/<side>-${format}" --format ${format})
-    package_export_files(${format} sample_layout layout_files)
-    foreach(file IN LISTS layout_files ITEMS native/include/sample_layout.h
-            native/share/foundation/sample_layout.pii.json)
-        require_same_file("layout package export ${format} ${file}"
-            "${layout_work}/stage0-${format}/${file}" "${layout_work}/selfhost-${format}/${file}")
+if(SYSTEM_NAME STREQUAL "Linux")
+    foreach(format IN ITEMS zig rust go-cgo go-dynamic)
+        require_report_parity("package export ${format}" "${export_work}" package export
+            "${export_project}" -o "${export_work}/<side>-${format}" --format ${format}
+            --native "${export_project}/native/libfuse/increment.c")
+        package_export_files(${format} sample_native export_files)
+        foreach(file IN LISTS export_files ITEMS native/include/sample_native.h
+                native/share/foundation/sample_native.pii.json)
+            require_same_file("package export ${format} ${file}"
+                "${export_work}/stage0-${format}/${file}" "${export_work}/selfhost-${format}/${file}")
+        endforeach()
     endforeach()
-endforeach()
-file(READ "${layout_work}/selfhost-zig/native/share/foundation/sample_layout.pii.json" layout_pii)
-if(NOT layout_pii MATCHES "\"kind\":\"array\",\"length\":3")
-    message(FATAL_ERROR "PII does not record the array length:\n${layout_pii}")
+    foreach(format IN ITEMS zig rust go-cgo)
+        require_report_parity("layout package export ${format}" "${layout_work}" package export
+            "${layout_project}" -o "${layout_work}/<side>-${format}" --format ${format})
+        package_export_files(${format} sample_layout layout_files)
+        foreach(file IN LISTS layout_files ITEMS native/include/sample_layout.h
+                native/share/foundation/sample_layout.pii.json)
+            require_same_file("layout package export ${format} ${file}"
+                "${layout_work}/stage0-${format}/${file}" "${layout_work}/selfhost-${format}/${file}")
+        endforeach()
+    endforeach()
+    file(READ "${layout_work}/selfhost-zig/native/share/foundation/sample_layout.pii.json" layout_pii)
+    if(NOT layout_pii MATCHES "\"kind\":\"array\",\"length\":3")
+        message(FATAL_ERROR "PII does not record the array length:\n${layout_pii}")
+    endif()
+    require_rejected_parity("layout package export go-dynamic" 1
+        "go-dynamic cannot return a struct by value" package export "${layout_project}"
+        -o "${layout_work}/dynamic" --format go-dynamic)
+else()
+    foreach(format IN ITEMS zig rust go-cgo go-dynamic vala)
+        require_rejected_parity("package export ${format} without a sandbox" 1
+            "FDN4141: generator ${format} cannot run: the generator sandbox is not available"
+            package export "${export_project}"
+            -o "${export_work}/${format}" --format ${format})
+    endforeach()
 endif()
-require_rejected_parity("layout package export go-dynamic" 1
-    "go-dynamic cannot return a struct by value" package export "${layout_project}"
-    -o "${layout_work}/dynamic" --format go-dynamic)
 require_command_parity("package export format" package export "${export_project}"
     -o "${export_work}/invalid" --format cobol)
 foreach(directive IN ITEMS "binding_generator Bad" "binding_generator a library dll"
@@ -1018,7 +1027,7 @@ endif()
 find_program(selfhost_zig NAMES zig HINTS "$ENV{HOME}/.local/zig-0.16.0")
 find_program(selfhost_cargo NAMES cargo)
 find_program(selfhost_go NAMES go go.exe)
-if(CMAKE_HOST_UNIX AND selfhost_zig AND selfhost_cargo AND selfhost_go)
+if(SYSTEM_NAME STREQUAL "Linux" AND selfhost_zig AND selfhost_cargo AND selfhost_go)
     run_selfhost_script("package export" assert-package-export.cmake
         "-DSOURCE=${ROOT}/tests/projects/native-interface"
         "-DWORK=${PARITY_DIRECTORY}/package-export"
