@@ -8907,6 +8907,10 @@ if(BUILD_TESTING)
             -DCODE=FDN2501
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
     )
+    set(bitfield_expected "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-union-bitfield.out")
+    if(WIN32)
+        set(bitfield_expected "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-union-bitfield.windows.out")
+    endif()
     foreach(c_layout_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.c-layout-${c_layout_backend}
@@ -8924,7 +8928,7 @@ if(BUILD_TESTING)
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-union-bitfield.fn
                 -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_union_bitfield.c
-                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-union-bitfield.out
+                -DEXPECTED=${bitfield_expected}
                 -DBACKEND=${c_layout_backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )

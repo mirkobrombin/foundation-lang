@@ -447,6 +447,10 @@ require_rejected_parity("c-layout-packed-layout" 1 "FDN2500]: @packed requires @
     check "${ROOT}/tests/cases/reject/c-layout-packed-layout.fn")
 require_rejected_parity("c-layout-flexible-alone" 1 "FDN2501]: flexible member Data needs another field before it"
     check "${ROOT}/tests/cases/reject/c-layout-flexible-alone.fn")
+set(bitfield_expected "${ROOT}/tests/cases/accept/c-union-bitfield.out")
+if(SYSTEM_NAME STREQUAL "Windows")
+    set(bitfield_expected "${ROOT}/tests/cases/accept/c-union-bitfield.windows.out")
+endif()
 foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} C layout run" assert-run-native-single.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/c-layout.fn"
@@ -456,7 +460,7 @@ foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} C union and bitfield run" assert-run-native-single.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/c-union-bitfield.fn"
         "-DNATIVE=${ROOT}/tests/fixtures/c_union_bitfield.c"
-        "-DEXPECTED=${ROOT}/tests/cases/accept/c-union-bitfield.out"
+        "-DEXPECTED=${bitfield_expected}"
         "-DBACKEND=${backend}")
     run_selfhost_script("${backend} bitfield overflow run" assert-run-fail.cmake
         "-DSOURCE=${ROOT}/tests/cases/reject/bitfield-overflow.fn"
