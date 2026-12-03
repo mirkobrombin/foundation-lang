@@ -285,14 +285,48 @@ fn compilerSDKRoot(input String) Option<String> {
     }
 }
 
-fn runCompilerEmitLlvm(input String, outputPath String) i32 {
-    const selected = loadLoweredProgram(
-        input,
-        true,
-        .Production,
-        hostTargetPlatform()
-    )
-    var lowered = match selected {
+// Writes the textual LLVM module of a program for the target. A freestanding target emits the C
+// exports of the package project instead, with the reproducible manifest name as source path.
+fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOptions) i32 {
+    var target = match resolveCompilerBuildTarget(input, options) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    const emission = compilerEmissionTarget(&target)
+    if sameTarget(target.platform, .Freestanding) {
+        const manifestPath = match discoverPackageManifest(input) {
+            None: {
+                compilerProcessFailure("a freestanding emit-llvm requires a package project")
+                return 2
+            }
+            Some(value): value
+        }
+        var manifestResult = readPackageManifest(manifestPath)
+        const manifest = match replace manifestResult.value with .None {
+            None: {
+                reportCompilerPackageErrors(&manifestResult.errors)
+                return 1
+            }
+            Some(value): value
+        }
+        const packageName = text.Copy(manifest.name)
+        discard manifest
+        var lowered = match loadLoweredProgram(input, false, .Production, .Freestanding) {
+            None: {
+                return 1
+            }
+            Some(value): value
+        }
+        return writeCompilerOutput(
+            outputPath,
+            compilerTargetModuleHeader(&target, options) +
+            emitSelfHostedTargetLlvm(
+                &lowered.program, path.FileName(manifestPath), .None, .Some(packageName),
+                emission))
+    }
+    var lowered = match loadLoweredProgram(input, true, .Production, target.platform) {
         None: {
             return 1
         }
@@ -300,8 +334,20 @@ fn runCompilerEmitLlvm(input String, outputPath String) i32 {
     }
     writeCompilerOutput(
         outputPath,
-        emitSelfHostedLlvm(&lowered.program, input)
+        compilerTargetModuleHeader(&target, options) +
+        emitSelfHostedTargetLlvm(&lowered.program, input, .None, .None, emission)
     )
+}
+
+// Names the target of an emitted module when target options selected one.
+fn compilerTargetModuleHeader(&target compilerBuildTarget, options compilerTargetOptions) String {
+    if compilerTargetOptionsEmpty(options) return ""
+    llvmTargetHeader(llvmMachineRequest {
+        triple = text.Copy(target.selection.triple)
+        cpu = if target.selection.cpuSelected { text.Copy(target.selection.cpu) } else { "" }
+        features = compilerFeatureString(&target.selection.features)
+        positionIndependent = false
+    })
 }
 
 fn reportCompilerPackageErrors(&errors arena<packageError>) void {
@@ -346,6 +392,7 @@ fn addCompilerNativeInput(&inputs arena<String>, $value String) void {
 fn addCompilerPackageNativeOptions(
     input String,
     mode projectMode,
+    target targetPlatform,
     &options compilerNativeOptions
 ) bool {
     const manifestPath = match discoverPackageManifest(input) {
@@ -355,7 +402,6 @@ fn addCompilerPackageNativeOptions(
         Some(value): value
     }
     const sdk = packageSDKVersion()
-    const target = hostTargetPlatform()
     var loaded = loadLockedPackageProject(
         manifestPath,
         sdk,
@@ -415,17 +461,60 @@ fn addCompilerPackageNativeOptions(
     true
 }
 
+// Writes the generated program for the backend: C source, or an object file that LLVM emits for
+// the target. Yields the path the C compiler receives, or none after a reported failure.
+fn writeCompilerGeneratedProgram(
+    input String,
+    &program firProgram,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions,
+    directory String,
+    name String,
+    testEntry Option<u64>
+) Option<String> {
+    const llvmBackend = match options.backend {
+        Llvm: true
+        C: false
+    }
+    if llvmBackend {
+        const extension = compilerObjectExtensionFor(target.platform) if target.toolchain else ".bc"
+        const object = path.Join(directory, name + extension)
+        const module = emitSelfHostedTargetLlvm(
+            &program, input, testEntry, .None, compilerEmissionTarget(&target))
+        const bitcode = !target.toolchain
+        if !writeCompilerObject(input, &target, module, object, false, bitcode) return .None
+        return .Some(object)
+    }
+    const generated = path.Join(directory, name + ".c")
+    const unit = match testEntry {
+        None: emitSelfHostedC(&program, input)
+        Some(entry): emitSelfHostedTestC(&program, entry, input)
+    }
+    if writeCompilerOutput(generated, unit) != 0 return .None
+    .Some(generated)
+}
+
 fn runCompilerBuild(
     input String,
     outputPath String,
     &options compilerNativeOptions
 ) i32 {
-    if !addCompilerPackageNativeOptions(input, .Production, &options) return 1
+    var target = match resolveCompilerBuildTarget(input, options.target) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    if sameTarget(target.platform, .Freestanding) {
+        compilerProcessFailure("executables cannot target freestanding; use build-library")
+        return 2
+    }
+    if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
     const selected = loadLoweredProgram(
         input,
         true,
         .Production,
-        hostTargetPlatform()
+        target.platform
     )
     var lowered = match selected {
         None: {
@@ -445,23 +534,20 @@ fn runCompilerBuild(
         }
         Some(value): value
     }
-    const llvmBackend = match options.backend {
-        Llvm: true
-        C: false
+    const compiler = match selectCompilerLinker(input, &target, root, false, temporary) {
+        None: {
+            removeCompilerTempDirectory(temporary)
+            return 1
+        }
+        Some(value): value
     }
-    const generated = path.Join(
-        temporary,
-        if llvmBackend { "program.ll" } else { "program.c" }
-    )
-    const output = if llvmBackend {
-        emitSelfHostedLlvm(&lowered.program, input)
-    } else {
-        emitSelfHostedC(&lowered.program, input)
-    }
-    const written = writeCompilerOutput(generated, output)
-    if written != 0 {
-        removeCompilerTempDirectory(temporary)
-        return written
+    const generated = match writeCompilerGeneratedProgram(
+        input, &lowered.program, &target, &options, temporary, "program", .None) {
+        None: {
+            removeCompilerTempDirectory(temporary)
+            return 1
+        }
+        Some(value): value
     }
     fs.CreateDirectory(path.Parent(outputPath)) else error {
         discard error
@@ -469,13 +555,8 @@ fn runCompilerBuild(
         compilerProcessFailure("cannot create output directory")
         return 1
     }
-    const status = if llvmBackend {
-        compileGeneratedLlvm(
-            generated, outputPath, root, &options, false)
-    } else {
-        compileGeneratedC(
-            generated, outputPath, root, &options, false)
-    }
+    const status = compileGeneratedProgram(
+        compiler, &target, generated, outputPath, root, &options, false)
     removeCompilerTempDirectory(temporary)
     status
 }
@@ -485,6 +566,22 @@ fn runCompilerRun(
     &options compilerNativeOptions,
     &arguments arena<String>
 ) i32 {
+    var target = match resolveCompilerBuildTarget(input, options.target) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    if target.cross {
+        var found = newDiagnostics()
+        found.reportError(
+            "FDN8011",
+            "run cannot execute code built for " + target.selection.triple + " on this host",
+            compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+        return 1
+    }
+    discard target
     const temporary = match createCompilerTempDirectory() {
         None: {
             return 1
@@ -512,16 +609,43 @@ fn compilerTestName(&program firProgram, function u64) Option<String> {
     result
 }
 
+fn compilerTargetExecutableName(platform targetPlatform, name String) String {
+    if sameTarget(platform, .Windows) return name + ".exe"
+    text.Copy(name)
+}
+
 fn runCompilerTests(
     input String,
     &options compilerNativeOptions
 ) i32 {
-    if !addCompilerPackageNativeOptions(input, .Test, &options) return 1
+    var target = match resolveCompilerBuildTarget(input, options.target) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    const noRunOutput = copyFirStringOption(options.noRunOutput)
+    const noRun = optionStringPresent(copyFirStringOption(noRunOutput))
+    if target.cross && !noRun {
+        var found = newDiagnostics()
+        found.reportError(
+            "FDN8011",
+            "test cannot execute code built for " + target.selection.triple +
+            " on this host; use --no-run",
+            compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+        return 1
+    }
+    if sameTarget(target.platform, .Freestanding) {
+        compilerProcessFailure("tests cannot target freestanding")
+        return 2
+    }
+    if !addCompilerPackageNativeOptions(input, .Test, target.platform, &options) return 1
     const selected = loadLoweredProgram(
         input,
         false,
         .Test,
-        hostTargetPlatform()
+        target.platform
     )
     var lowered = match selected {
         None: {
@@ -541,6 +665,25 @@ fn runCompilerTests(
         }
         Some(value): value
     }
+    const compiler = match selectCompilerLinker(input, &target, root, false, temporary) {
+        None: {
+            removeCompilerTempDirectory(temporary)
+            return 1
+        }
+        Some(value): value
+    }
+    const executableDirectory = match noRunOutput {
+        None: text.Copy(temporary)
+        Some(value): value
+    }
+    if noRun {
+        fs.CreateDirectory(executableDirectory) else error {
+            discard error
+            removeCompilerTempDirectory(temporary)
+            compilerProcessFailure("cannot create test output directory")
+            return 1
+        }
+    }
     var passed u64 = 0
     var tests u64 = 0
     var function u64 = 0
@@ -549,39 +692,29 @@ fn runCompilerTests(
         match selectedName {
             None: {}
             Some(name): {
-                const llvmBackend = match options.backend {
-                    Llvm: true
-                    C: false
+                const stem = "test-" + format.U64(tests)
+                const executable = path.Join(
+                    executableDirectory, compilerTargetExecutableName(target.platform, stem))
+                const generated = match writeCompilerGeneratedProgram(
+                    input, &lowered.program, &target, &options, temporary, stem,
+                    .Some(function)) {
+                    None: {
+                        removeCompilerTempDirectory(temporary)
+                        return 1
+                    }
+                    Some(value): value
                 }
-                const generated = path.Join(temporary,
-                    "test-" + format.U64(tests) +
-                    if llvmBackend { ".ll" } else { ".c" })
-                const executable = compilerExecutablePath(
-                    temporary,
-                    "test-" + format.U64(tests)
-                )
-                const output = if llvmBackend {
-                    emitSelfHostedTestLlvm(
-                        &lowered.program, function, input)
-                } else {
-                    emitSelfHostedTestC(
-                        &lowered.program, function, input)
-                }
-                const written = writeCompilerOutput(generated, output)
-                if written != 0 {
-                    removeCompilerTempDirectory(temporary)
-                    return written
-                }
-                const compiled = if llvmBackend {
-                    compileGeneratedLlvm(
-                        generated, executable, root, &options, true)
-                } else {
-                    compileGeneratedC(
-                        generated, executable, root, &options, true)
-                }
+                const compiled = compileGeneratedProgram(
+                    compiler, &target, generated, executable, root, &options, true)
                 if compiled != 0 {
                     removeCompilerTempDirectory(temporary)
                     return compiled
+                }
+                if noRun {
+                    discard io.WriteStdoutText("built " + name + " " + executable + "\n")
+                    tests += 1
+                    function += 1
+                    continue
                 }
                 discard io.WriteStdoutText("test " + name + "\n")
                 var arguments = newArena<String>()
@@ -598,6 +731,10 @@ fn runCompilerTests(
         function += 1
     }
     removeCompilerTempDirectory(temporary)
+    if noRun {
+        discard io.WriteStdoutText(format.U64(tests) + " built\n")
+        return 0
+    }
     discard io.WriteStdoutText(
         format.U64(passed) + " passed; " +
         format.U64(tests - passed) + " failed\n"

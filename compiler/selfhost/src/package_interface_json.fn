@@ -350,6 +350,31 @@ fn piiLayoutOrderJSON(&layouts arena<piiStructLayout>) String {
     result + "]"
 }
 
+fn piiStringsJSON(&values arena<String>) String {
+    var result = "["
+    var index u64 = 0
+    while index < values.len() {
+        const entry = match values.take(index) {
+            None: panic("PII string slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += applicationJSONString(entry)
+        values.restore(index, $entry)
+        index += 1
+    }
+    result + "]"
+}
+
+fn piiFreestandingJSON(&value packageInterface) String {
+    if !value.freestanding return ""
+    ",\"triple\":" + applicationJSONString(value.triple) + ",\"cpu\":" +
+        applicationJSONString(value.cpu) + ",\"features\":" + piiStringsJSON(&value.features) +
+        ",\"freestanding_hooks\":" + piiStringsJSON(&value.hooks)
+}
+
 // Renders the canonical interface document. The declaration order is taken
 // before every record list is sorted in place; the trailing digest covers
 // the document without itself.
@@ -363,7 +388,7 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
     sortArena<piiLinkLibrary>(&value.links, comparePiiLink)
     sortArena<piiStructLayout>(&value.layouts, comparePiiLayout)
     sortArena<targetSelector>(&value.targets, compareTargetSelector)
-    const abiMinor = if value.targets.len() == 0 && value.data.len() == 0 { "3" } else { "5" }
+    const abiMinor = if value.targets.len() == 0 && value.data.len() == 0 { "4" if value.freestanding else "3" } else { "5" }
     const body = "{\"schema\":\"foundation.pii/v1\",\"format\":1,\"abi_major\":1,\"abi_minor\":" + abiMinor + ",\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +
@@ -372,6 +397,7 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
         applicationJSONString(value.library) + ",\"soversion\":" +
         format.U32(value.soVersion) + ",\"target\":" +
         applicationJSONString(targetPlatformName(value.target)) + piiTargetsJSON(&value.targets) +
+        piiFreestandingJSON(&value) +
         ",\"links\":" +
         piiLinksJSON(&value.links) + ",\"layouts\":" + piiLayoutsJSON(&value.layouts) +
         ",\"imports\":" + piiFunctionsJSON(&value.imports) + ",\"exports\":" +

@@ -51,6 +51,35 @@ bool hostedTargetPlatform(TargetPlatform target) {
            target == TargetPlatform::Windows;
 }
 
+std::optional<TargetPlatform> tripleTargetPlatform(std::string_view triple) {
+    std::size_t start{};
+    for (auto component = 0; component < 2; ++component) {
+        const auto separator = triple.find('-', start);
+        if (separator == std::string_view::npos) {
+            return std::nullopt;
+        }
+        start = separator + 1;
+    }
+    auto system = triple.substr(start);
+    system = system.substr(0, system.find('-'));
+    const auto named = [&](std::string_view name) {
+        return system.size() >= name.size() && system.substr(0, name.size()) == name;
+    };
+    if (named("linux")) {
+        return TargetPlatform::Linux;
+    }
+    if (named("darwin") || named("macos")) {
+        return TargetPlatform::MacOS;
+    }
+    if (named("windows") || named("win32")) {
+        return TargetPlatform::Windows;
+    }
+    if (system == "none" || system == "unknown" || system == "elf") {
+        return TargetPlatform::Freestanding;
+    }
+    return std::nullopt;
+}
+
 std::optional<TargetSelector> parseTargetSelector(std::string_view value) {
     if (value == "hosted") {
         return TargetSelector::Hosted;

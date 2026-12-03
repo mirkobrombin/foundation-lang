@@ -227,10 +227,38 @@ therefore cannot introduce duplicate names, imports, types, or C symbols on anot
 The compiler uses its host platform by default. `check`, `documentation`, `emit-c`,
 `emit-c-header`, and `emit-metadata` accept `--target linux`, `--target macos`,
 `--target windows`, or `--target freestanding`. The target is deterministic compiler input and must
-match a package lock. `build`, `run`, and `test` use the host C toolchain; cross-compilation passes
-emitted C11 and the runtime to a matching target toolchain. The
-[freestanding target](#freestanding-target) never requires `main` and builds static libraries.
-Programs use portable packages such as `std.platform` and do not use C preprocessor conditions.
+match a package lock. The [freestanding target](#freestanding-target) never requires `main` and
+builds static libraries. Programs use portable packages such as `std.platform` and do not use C
+preprocessor conditions.
+
+`build`, `build-library`, `run`, `test`, and `emit-llvm` also accept the target options:
+
+```text
+--target <platform> --triple <llvm-triple> --cpu <name> --features <list>
+--sysroot <directory> --cc <clang>
+```
+
+Without them, every command uses the host triple, the host CPU, and the configured C compiler. LLVM
+normalizes `--triple`, and the platform follows its operating system: `linux` is Linux, `darwin`
+and `macos` are macOS, `windows` is Windows, and `none`, `unknown`, and `elf` are freestanding.
+`--target freestanding` accepts any triple. Another operating system, a `--target` that differs
+from the triple's platform, or a package lock for another platform reports `FDN8009`. `--cpu` and
+`--features` follow the rules of the [freestanding target](#freestanding-target) and report
+`FDN8006` and `FDN8007`.
+
+A triple other than the host triple is a cross build. The LLVM backend emits the object for that
+triple in process, and Clang links it with the runtime for the target through `lld`. The C backend
+compiles the emitted C11 with Clang for the same triple. `--sysroot` names the target C library
+and is required for a hosted cross build; it must hold `crt1.o` and `crti.o` for Linux, `crt2.o`
+for `windows-gnu`, and `libSystem.tbd` for macOS (`FDN8010`). `--cc` selects the Clang, which the
+compiler identifies with `--version` and a probe compilation (`FDN8008`). Otherwise the compiler
+uses `FOUNDATION_CLANG`, the Clang of the SDK, or `clang` on the search path. A host build with
+`--triple` set to the host triple produces the same output as a build without it.
+
+`run`, and `test` without `--no-run`, report `FDN8011` for a cross build because the host cannot
+execute the result. `test --no-run -o <directory>` builds one executable per test as
+`<directory>/test-<index>`, prints `built <name> <path>` for each, and ends with `<count> built`.
+`emit-llvm` writes the module with the triple and data layout of the selected target.
 
 ## Entry point and functions
 
@@ -1948,9 +1976,9 @@ executor, and no host services:
 
 ```text
 foundationc package resolve <project> --target freestanding
-foundationc build-library <project> -o <directory> --kind static --target freestanding
-    --triple <llvm-triple> [--cpu <name>] [--features <list>] [--cc <clang>]
-    [--backend <llvm|c>] [--pic]
+foundationc build-library <project> -o <directory> --kind static [--target freestanding]
+    --triple <llvm-triple> [--cpu <name>] [--features <list>] [--sysroot <directory>]
+    [--cc <clang>] [--backend <llvm|c>] [--pic]
 foundationc emit-pii <project> -o <file.json> --triple <llvm-triple> [--cpu <name>]
     [--features <list>]
 ```
@@ -1964,7 +1992,9 @@ with `FDN3012`. Only `std.prelude`, `std.text`, `std.align`, `std.path`, `std.pa
 and a numeric conversion involving either is infallible only when it is infallible at both 32 and
 64 bits. Runtime arithmetic and `sizeOf` use the triple's width.
 
-LLVM normalizes `--triple`. `--cpu` must name a CPU of that triple (`FDN8006`). Without it, the
+A triple whose operating system is `none`, `unknown`, or `elf` selects the freestanding target
+without `--target freestanding`. LLVM normalizes `--triple`. `--cpu` must name a CPU of that triple
+(`FDN8006`). Without it, the
 LLVM backend uses `generic` and C compilations keep the Clang default for the triple. `--features`
 takes comma-separated `+name` or `-name` entries that the LLVM target knows, each name at most once
 (`FDN8007`); the entries are sorted by name. A pointer width other than 32 or 64 bits reports

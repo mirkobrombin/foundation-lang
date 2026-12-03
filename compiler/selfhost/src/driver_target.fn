@@ -1,0 +1,628 @@
+package foundation.compiler
+
+import std.fs
+import std.path
+import std.process
+import std.text
+
+// The target options of build, build-library, run, test, emit-llvm, and emit-pii. Without any
+// of them every command builds for the host exactly as it did before targets existed.
+struct compilerTargetOptions {
+    platform Option<targetPlatform>
+    triple Option<String>
+    cpu Option<String>
+    features Option<String>
+    sysroot Option<String>
+    compiler Option<String>
+}
+
+fn newCompilerTargetOptions() compilerTargetOptions {
+    compilerTargetOptions {
+        platform = .None
+        triple = .None
+        cpu = .None
+        features = .None
+        sysroot = .None
+        compiler = .None
+    }
+}
+
+fn compilerTargetPlatformPresent(value Option<targetPlatform>) bool {
+    match value {
+        None: false
+        Some(found): {
+            discard found
+            true
+        }
+    }
+}
+
+fn compilerTargetOptionsEmpty(options compilerTargetOptions) bool {
+    !compilerTargetPlatformPresent(options.platform) &&
+        !optionStringPresent(copyFirStringOption(options.triple)) &&
+        !optionStringPresent(copyFirStringOption(options.cpu)) &&
+        !optionStringPresent(copyFirStringOption(options.features)) &&
+        !optionStringPresent(copyFirStringOption(options.sysroot)) &&
+        !optionStringPresent(copyFirStringOption(options.compiler))
+}
+
+enum compilerTargetOptionStatus {
+    Other
+    Accepted
+    Rejected
+}
+
+fn compilerAssignTargetOption(&slot Option<String>, value String) compilerTargetOptionStatus {
+    if optionStringPresent(copyFirStringOption(slot)) return .Rejected
+    slot = .Some(text.Copy(value))
+    .Accepted
+}
+
+// Reads one target option. Each option may appear once; `--target` takes a platform name or, when
+// the value contains a hyphen, an LLVM triple that is the same as `--triple`.
+fn parseCompilerTargetOption(
+    option String,
+    value String,
+    &options compilerTargetOptions
+) compilerTargetOptionStatus {
+    if option == "--target" {
+        match parseTargetPlatformText(value) {
+            Some(platform): {
+                if compilerTargetPlatformPresent(options.platform) return .Rejected
+                options.platform = .Some(platform)
+                return .Accepted
+            }
+            None: {}
+        }
+        if !text.Contains(value, "-") return .Rejected
+        return compilerAssignTargetOption(&options.triple, value)
+    }
+    if option == "--triple" return compilerAssignTargetOption(&options.triple, value)
+    if option == "--cpu" return compilerAssignTargetOption(&options.cpu, value)
+    if option == "--features" return compilerAssignTargetOption(&options.features, value)
+    if option == "--sysroot" return compilerAssignTargetOption(&options.sysroot, value)
+    if option == "--cc" return compilerAssignTargetOption(&options.compiler, value)
+    .Other
+}
+
+// A platform without a triple names the host, and the freestanding platform always needs a
+// triple.
+fn compilerTargetOptionsComplete(&options compilerTargetOptions) bool {
+    if optionStringPresent(copyFirStringOption(options.triple)) return true
+    match options.platform {
+        None: true
+        Some(platform): !sameTarget(platform, .Freestanding) &&
+            sameTarget(platform, hostTargetPlatform())
+    }
+}
+
+// The resolved code generation target of one command. A host target without target options keeps
+// every build step as it was before targets existed; any other target compiles C and links
+// through Clang.
+struct compilerBuildTarget {
+    selection own compilerTargetSelection
+    platform targetPlatform
+    cross bool
+    toolchain bool
+    sysroot Option<String>
+    compiler Option<String>
+}
+
+fn hostCompilerBuildTarget() own compilerBuildTarget {
+    own compilerBuildTarget {
+        selection = own compilerTargetSelection {
+            triple = llvmHostTriple()
+            cpu = "generic"
+            cpuSelected = false
+            features = newArena<String>()
+            coff = sameTarget(hostTargetPlatform(), .Windows)
+            pointerBits = 64
+        }
+        platform = hostTargetPlatform()
+        cross = false
+        toolchain = false
+        sysroot = .None
+        compiler = .None
+    }
+}
+
+fn compilerTargetFailure(input String, $found own diagnostics) void {
+    var sources = newArena<projectSource>()
+    writeCompilerDiagnostics($found, &sources, input)
+}
+
+// Validates the triple, CPU, and features, maps the triple to its platform, and requires the lock
+// of a package project to target that platform. With `--target freestanding` every triple
+// generates code without an operating system. Reports FDN8002, FDN8005, FDN8006, FDN8007, or
+// FDN8009.
+fn resolveCompilerBuildTarget(
+    input String,
+    options compilerTargetOptions
+) Option<own compilerBuildTarget> {
+    if compilerTargetOptionsEmpty(options) return .Some(hostCompilerBuildTarget())
+    var found = newDiagnostics()
+    const requested = match copyFirStringOption(options.triple) {
+        None: llvmHostTriple()
+        Some(value): value
+    }
+    const selected = selectCompilerLlvmTarget(
+        requested, copyFirStringOption(options.cpu), copyFirStringOption(options.features), &found)
+    var selection = match selected {
+        None: {
+            compilerTargetFailure(input, $found)
+            return .None
+        }
+        Some(value): value
+    }
+    const requestedFreestanding = match options.platform {
+        None: false
+        Some(value): sameTarget(value, .Freestanding)
+    }
+    const mapped = if requestedFreestanding {
+        Option<targetPlatform>.Some(.Freestanding)
+    } else {
+        tripleTargetPlatform(selection.triple)
+    }
+    const platform = match mapped {
+        None: {
+            found.reportError(
+                "FDN8009",
+                "triple " + selection.triple +
+                " names an operating system without a Foundation target",
+                compilerTargetSpan())
+            compilerTargetFailure(input, $found)
+            return .None
+        }
+        Some(value): value
+    }
+    match options.platform {
+        None: {}
+        Some(requestedPlatform): {
+            if !sameTarget(requestedPlatform, platform) {
+                found.reportError(
+                    "FDN8009",
+                    "triple " + selection.triple + " builds for " +
+                    targetPlatformName(platform) + ", not --target " +
+                    targetPlatformName(requestedPlatform),
+                    compilerTargetSpan())
+                compilerTargetFailure(input, $found)
+                return .None
+            }
+        }
+    }
+    if optionStringPresent(copyFirStringOption(options.triple)) {
+        match compilerLockTarget(input) {
+            None: {}
+            Some(locked): {
+                if !sameTarget(locked, platform) {
+                    found.reportError(
+                        "FDN8009",
+                        "triple " + selection.triple + " builds for " +
+                        targetPlatformName(platform) + " but the lock targets " +
+                        targetPlatformName(locked),
+                        compilerTargetSpan())
+                    compilerTargetFailure(input, $found)
+                    return .None
+                }
+            }
+        }
+    }
+    discard found
+    const cross = selection.triple != llvmHostTriple()
+    const toolchain = cross || optionStringPresent(copyFirStringOption(options.cpu)) ||
+        optionStringPresent(copyFirStringOption(options.features)) ||
+        optionStringPresent(copyFirStringOption(options.sysroot)) ||
+        optionStringPresent(copyFirStringOption(options.compiler)) ||
+        sameTarget(platform, .Freestanding)
+    .Some(own compilerBuildTarget {
+        selection = selection
+        platform = platform
+        cross = cross
+        toolchain = toolchain
+        sysroot = copyFirStringOption(options.sysroot)
+        compiler = copyFirStringOption(options.compiler)
+    })
+}
+
+// Reads the lock target of the package that contains input, when there is one.
+fn compilerLockTarget(input String) Option<targetPlatform> {
+    const manifestPath = match discoverPackageManifest(input) {
+        None: {
+            return .None
+        }
+        Some(value): value
+    }
+    var lockResult = readPackageLock(path.Join(path.Parent(manifestPath), "foundation.lock"))
+    match replace lockResult.value with .None {
+        None: .None
+        Some(lock): .Some(lock.target)
+    }
+}
+
+// The architecture and object format conventions the LLVM emitter needs.
+fn compilerEmissionTarget(&target compilerBuildTarget) llvmEmissionTarget {
+    if !target.toolchain && !target.cross return hostLlvmEmissionTarget()
+    llvmEmissionTarget {
+        architecture = tripleArchitecture(target.selection.triple)
+        windows = sameTarget(target.platform, .Windows)
+        pointerBits = target.selection.pointerBits
+    }
+}
+
+fn compilerObjectRequest(
+    &target compilerBuildTarget,
+    module String,
+    output String,
+    positionIndependent bool
+) llvmObjectRequest {
+    llvmObjectRequest {
+        module = text.Copy(module)
+        output = text.Copy(output)
+        triple = text.Copy(target.selection.triple)
+        cpu = if target.selection.cpuSelected { text.Copy(target.selection.cpu) } else { "" }
+        features = compilerFeatureString(&target.selection.features)
+        positionIndependent = positionIndependent
+        freestanding = sameTarget(target.platform, .Freestanding)
+    }
+}
+
+// Writes the object file of a textual module for the target and reports a failure.
+fn writeCompilerObject(
+    input String,
+    &target compilerBuildTarget,
+    module String,
+    output String,
+    positionIndependent bool,
+    bitcode bool
+) bool {
+    const request = compilerObjectRequest(&target, module, output, positionIndependent)
+    match llvmWriteObject(request, bitcode) {
+        None: true
+        Some(failure): {
+            const llvmFailure { code message } = failure
+            var found = newDiagnostics()
+            found.reportError($code, $message, compilerTargetSpan())
+            compilerTargetFailure(input, $found)
+            false
+        }
+    }
+}
+
+fn compilerObjectExtensionFor(platform targetPlatform) String {
+    if sameTarget(platform, .Windows) return ".obj"
+    ".o"
+}
+
+@target(linux)
+fn compilerClangFileName() String {
+    "clang"
+}
+
+@target(macos)
+fn compilerClangFileName() String {
+    "clang"
+}
+
+@target(windows)
+fn compilerClangFileName() String {
+    "clang.exe"
+}
+
+// The Clang that belongs to the compiler's LLVM: FOUNDATION_CLANG when set, the SDK's bin/clang
+// when the SDK ships one, and otherwise clang from PATH.
+fn compilerToolchainClang(sdkRoot String) String {
+    match packageEnvironment("FOUNDATION_CLANG") {
+        None: {}
+        Some(value): {
+            if !text.IsEmpty(value) return compilerToolPath(value)
+        }
+    }
+    const shipped = path.Join(path.Join(sdkRoot, "bin"), compilerClangFileName())
+    if isRegularFile(shipped) return shipped
+    compilerToolPath("clang")
+}
+
+// Adds the options every Clang invocation for a target receives: the triple, the sysroot, the
+// linker of a cross build, and the CPU and features after every option the driver derives from
+// the triple, so explicit entries take precedence. A freestanding archive for Linux on ARM64
+// cannot depend on the outlined atomics of compiler-rt.
+fn compilerAddTargetOptions(
+    &command process.Command,
+    &target compilerBuildTarget,
+    link bool
+) bool {
+    if !compilerAddArgument(&command, "--target=" + target.selection.triple) return false
+    match copyFirStringOption(target.sysroot) {
+        None: {}
+        Some(value): {
+            if !compilerAddArgument(&command, "--sysroot=" + value) return false
+        }
+    }
+    if link && target.cross && !compilerAddArgument(&command, "-fuse-ld=lld") return false
+    if target.selection.coff &&
+        !compilerAddArgument(&command, "-mno-incremental-linker-compatible") {
+        return false
+    }
+    const architecture = tripleArchitecture(target.selection.triple)
+    if sameTarget(target.platform, .Freestanding) &&
+        (text.StartsWith(architecture, "aarch64") || text.StartsWith(architecture, "arm64")) &&
+        text.StartsWith(tripleSystem(target.selection.triple), "linux") &&
+        !compilerAddArgument(&command, "-mno-outline-atomics") {
+        return false
+    }
+    if target.selection.cpuSelected {
+        if !compilerAddArgument(&command, "-Xclang") ||
+            !compilerAddArgument(&command, "-target-cpu") ||
+            !compilerAddArgument(&command, "-Xclang") ||
+            !compilerAddArgument(&command, target.selection.cpu) {
+            return false
+        }
+    }
+    var index u64 = 0
+    while index < target.selection.features.len() {
+        const entry = match target.selection.features.take(index) {
+            None: panic("feature slot is empty")
+            Some(value): value
+        }
+        const added = compilerAddArgument(&command, "-Xclang") &&
+            compilerAddArgument(&command, "-target-feature") &&
+            compilerAddArgument(&command, "-Xclang") && compilerAddArgument(&command, entry)
+        target.selection.features.restore(index, $entry)
+        if !added return false
+        index += 1
+    }
+    true
+}
+
+// Adds the options of one C compilation for the target: the freestanding option set or the hosted
+// one.
+fn compilerAddTargetObjectOptions(
+    &command process.Command,
+    &target compilerBuildTarget,
+    sdkRoot String,
+    positionIndependent bool,
+    source String,
+    output String,
+    generatedInclude String
+) bool {
+    if !compilerAddTargetOptions(&command, &target, false) return false
+    const freestanding = sameTarget(target.platform, .Freestanding)
+    var ready = compilerAddArgument(&command, "-std=c11")
+    if freestanding {
+        ready = ready && compilerAddArgument(&command, "-ffreestanding") &&
+            compilerAddArgument(&command, "-nostdlibinc")
+    }
+    ready = ready && compilerAddArgument(&command, "-O2") &&
+        compilerAddArgument(&command, "-Wall") && compilerAddArgument(&command, "-Wextra") &&
+        compilerAddArgument(&command, "-Wpedantic") && compilerAddArgument(&command, "-Werror")
+    if freestanding {
+        ready = ready && compilerAddArgument(&command, "-ffunction-sections") &&
+            compilerAddArgument(&command, "-fdata-sections") &&
+            compilerAddArgument(&command, "-DFOUNDATION_FREESTANDING=1") &&
+            compilerAddArgument(&command, "-DFOUNDATION_LIBRARY_STATIC=1")
+    }
+    ready = ready && compilerAddPrefixMap(&command, sdkRoot, "foundation-sdk") &&
+        compilerAddPrefixMap(&command, path.Parent(source), "source")
+    if positionIndependent {
+        ready = ready && compilerAddArgument(&command, "-fPIC")
+    }
+    ready && compilerAddArgument(&command, "-I") &&
+        compilerAddArgument(&command, path.Join(path.Join(sdkRoot, "runtime"), "include")) &&
+        compilerAddArgument(&command, "-I") && compilerAddArgument(&command, generatedInclude) &&
+        compilerAddArgument(&command, "-c") && compilerAddArgument(&command, source) &&
+        compilerAddArgument(&command, "-o") && compilerAddArgument(&command, output)
+}
+
+fn compileCompilerTargetObject(
+    compiler String,
+    &target compilerBuildTarget,
+    sdkRoot String,
+    positionIndependent bool,
+    source String,
+    output String,
+    generatedInclude String
+) i32 {
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    if !compilerAddTargetObjectOptions(
+        &command, &target, sdkRoot, positionIndependent, source, output, generatedInclude) {
+        return 1
+    }
+    compilerRunCommand($command, false)
+}
+
+// Names the C runtime objects a cross link takes from the sysroot.
+fn compilerSysrootObjects(&target compilerBuildTarget) own arena<String> {
+    var result = newArena<String>()
+    if sameTarget(target.platform, .Linux) {
+        discard result.add("crt1.o")
+        discard result.add("crti.o")
+    }
+    if sameTarget(target.platform, .Windows) && text.Contains(target.selection.triple, "-gnu") {
+        discard result.add("crt2.o")
+    }
+    if sameTarget(target.platform, .MacOS) {
+        discard result.add("libSystem.tbd")
+    }
+    result
+}
+
+fn compilerLineBreak(value u64) bool {
+    value == 10 || value == 13
+}
+
+fn compilerPrintFileName(compiler String, &target compilerBuildTarget, name String) String {
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return ""
+        }
+        Some(found): found
+    }
+    if !compilerAddTargetOptions(&command, &target, false) ||
+        !compilerAddArgument(&command, "-print-file-name=" + name) {
+        return ""
+    }
+    const output = command.Capture() else error {
+        discard error
+        return ""
+    }
+    if output.ExitCode != 0 return ""
+    const printed = output.StdoutText() else error {
+        discard error
+        return ""
+    }
+    var end = text.ByteLen(printed)
+    while end > 0 && compilerLineBreak(packageByteAt(printed, end - 1)) {
+        end -= 1
+    }
+    packageSlice(printed, 0, end)
+}
+
+// Requires a cross build of a hosted target to name a sysroot that holds the C runtime objects.
+// Reports FDN8010.
+fn compilerSysrootProvidesRuntime(
+    compiler String,
+    &target compilerBuildTarget,
+    &found diagnostics
+) bool {
+    if !target.cross || sameTarget(target.platform, .Freestanding) return true
+    const sysroot = match copyFirStringOption(target.sysroot) {
+        None: {
+            found.reportError(
+                "FDN8010",
+                "cross build for " + target.selection.triple +
+                " requires --sysroot <directory> holding the target C library",
+                compilerTargetSpan())
+            return false
+        }
+        Some(value): value
+    }
+    const exists = match fs.IsDirectory(sysroot) {
+        Ok(value): value
+        Err(error): {
+            discard error
+            false
+        }
+    }
+    if !exists {
+        found.reportError(
+            "FDN8010", "sysroot directory " + sysroot + " does not exist", compilerTargetSpan())
+        return false
+    }
+    var objects = compilerSysrootObjects(&target)
+    var index u64 = 0
+    while index < objects.len() {
+        const name = match objects.take(index) {
+            None: panic("sysroot object slot is empty")
+            Some(value): value
+        }
+        const printed = compilerPrintFileName(compiler, &target, name)
+        const present = printed != name && !text.IsEmpty(printed) && isRegularFile(printed)
+        if !present {
+            found.reportError(
+                "FDN8010",
+                "sysroot " + sysroot + " lacks " + name + " for " + target.selection.triple,
+                compilerTargetSpan())
+            return false
+        }
+        objects.restore(index, $name)
+        index += 1
+    }
+    true
+}
+
+fn compilerReportsClangVersion(compiler String) bool {
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return false
+        }
+        Some(found): found
+    }
+    if !compilerAddArgument(&command, "--version") return false
+    const output = command.Capture() else error {
+        discard error
+        return false
+    }
+    if output.ExitCode != 0 return false
+    const printed = output.StdoutText() else error {
+        discard error
+        return false
+    }
+    const firstLine = match text.Find(printed, "\n") {
+        None: printed
+        Some(end): packageSlice(printed, 0, end)
+    }
+    const marker = match text.Find(firstLine, "clang version ") {
+        None: {
+            return false
+        }
+        Some(value): value
+    }
+    const digit = marker + 14
+    if digit >= text.ByteLen(firstLine) return false
+    const value = packageByteAt(firstLine, digit)
+    value >= 48 && value <= 57
+}
+
+// Identifies the target C compiler as Clang, checks the sysroot of a cross build, and compiles a
+// probe with the complete option set. Reports FDN8008 or FDN8010.
+fn selectCompilerTargetClang(
+    input String,
+    &target compilerBuildTarget,
+    sdkRoot String,
+    positionIndependent bool,
+    directory String
+) Option<String> {
+    var found = newDiagnostics()
+    const compiler = match copyFirStringOption(target.compiler) {
+        None: compilerToolchainClang(sdkRoot)
+        Some(value): compilerToolPath(value)
+    }
+    if !compilerReportsClangVersion(compiler) {
+        found.reportError(
+            "FDN8008",
+            "C compiler " + compiler +
+            " failed Clang identification: --version did not report a clang version",
+            compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+        return .None
+    }
+    if !compilerSysrootProvidesRuntime(compiler, &target, &found) {
+        compilerTargetFailure(input, $found)
+        return .None
+    }
+    const probe = path.Join(directory, "probe.c")
+    const freestanding = sameTarget(target.platform, .Freestanding)
+    const kind = "freestanding" if freestanding else "target"
+    if writeCompilerOutput(probe, "typedef int foundation_target_probe;\n") != 0 ||
+        compileCompilerTargetObject(
+        compiler, &target, sdkRoot, positionIndependent, probe,
+        path.Join(directory, "probe.o"), directory) != 0 {
+        found.reportError(
+            "FDN8008",
+            "C compiler " + compiler + " failed the " + kind + " probe for " +
+            target.selection.triple,
+            compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+        return .None
+    }
+    discard found
+    .Some(compiler)
+}
+
+// Selects the C compiler that compiles the runtime and links: the configured C compiler for the
+// host without target options, and the identified target Clang otherwise.
+fn selectCompilerLinker(
+    input String,
+    &target compilerBuildTarget,
+    sdkRoot String,
+    positionIndependent bool,
+    directory String
+) Option<String> {
+    if !target.toolchain return .Some(compilerProgram(.C))
+    selectCompilerTargetClang(input, &target, sdkRoot, positionIndependent, directory)
+}

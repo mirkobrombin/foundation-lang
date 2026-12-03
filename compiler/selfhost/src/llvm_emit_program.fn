@@ -51,13 +51,13 @@ fn llvmFunctionSignature(
     const result = if function.diverges || indirect {
         "void"
     } else {
-        llvmTypeName(&function.returnType)
+        llvmTypeName(&program, &function.returnType)
     }
     llvmWrite(&builder, result + "(")
     var wrote = false
     if indirect {
         llvmWrite(&builder, "ptr sret(" +
-            llvmTypeName(&function.returnType) + ")")
+            llvmTypeName(&program, &function.returnType) + ")")
         wrote = true
     }
     if function.closure && !native {
@@ -80,7 +80,7 @@ fn llvmFunctionSignature(
         if wrote {
             llvmWrite(&builder, ", ")
         }
-        llvmWrite(&builder, llvmTypeName(&declaration.type))
+        llvmWrite(&builder, llvmTypeName(&program, &declaration.type))
         wrote = true
         function.locals.restore(local, $declaration)
         function.parameters.restore(parameter, local)
@@ -109,7 +109,7 @@ fn llvmNamedFunctionSignature(
         "void"
     } else {
         if structResult.direct == "" {
-            llvmTypeName(&function.returnType)
+            llvmTypeName(&program, &function.returnType)
         } else {
             text.Copy(structResult.direct)
         }
@@ -118,7 +118,7 @@ fn llvmNamedFunctionSignature(
     var wrote = false
     if indirect {
         llvmWrite(&builder, "ptr sret(" +
-            llvmTypeName(&function.returnType) + ")")
+            llvmTypeName(&program, &function.returnType) + ")")
         wrote = true
     }
     if function.closure && !native {
@@ -141,7 +141,7 @@ fn llvmNamedFunctionSignature(
         if wrote {
             llvmWrite(&builder, ", ")
         }
-        llvmWrite(&builder, llvmTypeName(&declaration.type))
+        llvmWrite(&builder, llvmTypeName(&program, &declaration.type))
         wrote = true
         function.locals.restore(local, $declaration)
         function.parameters.restore(parameter, local)
@@ -190,24 +190,37 @@ fn llvmEmitFunctionPrototypes(
 
 // Declares the hidden thread-local slot that holds the innermost frame. An executable contains the
 // runtime that defines it, so its accesses use the local-exec model.
-fn llvmEmitFrameSlot(&builder text.Builder, library bool) void {
-    const visibility = match hostTargetPlatform() {
-        Windows: ""
-        _: "hidden "
-    }
+fn llvmEmitFrameSlot(&builder text.Builder, &program firProgram, library bool) void {
+    const visibility = "" if program.targetWindows else "hidden "
     const model = if library { "" } else { "(localexec)" }
     llvmWrite(&builder, "@fdn_frame_current_slot = external " + visibility + "thread_local" +
         model + " global ptr\n\n")
+}
+
+// Selects the architecture and object format conventions of the generated module. An empty
+// architecture selects the host.
+struct llvmEmissionTarget {
+    architecture String
+    windows bool
+    pointerBits u64
+}
+
+fn hostLlvmEmissionTarget() llvmEmissionTarget {
+    llvmEmissionTarget { architecture = "" windows = false pointerBits = 64 }
 }
 
 fn emitSelfHostedLlvmImpl(
     &source firProgram,
     sourcePath String,
     testEntry Option<u64>,
-    library Option<String>
+    library Option<String>,
+    target llvmEmissionTarget
 ) String {
     const libraryBuild = optionStringPresent(library)
     var program = cBackendProgram(&source, testEntry, library)
+    program.targetArchitecture = text.Copy(target.architecture)
+    program.targetWindows = target.windows
+    program.pointerBits = target.pointerBits
     var collected = cCollectTypes(&program)
     var contractUses = cCollectContractUses(&program)
     var module = newLlvmModuleEmission()
@@ -238,7 +251,7 @@ fn emitSelfHostedLlvmImpl(
     llvmEmitNamedTypes(&builder, &program, &collected)
     llvmEmitStringConstants(&builder, &module)
     if module.frameSlot {
-        llvmEmitFrameSlot(&builder, libraryBuild)
+        llvmEmitFrameSlot(&builder, &program, libraryBuild)
     }
     llvmWrite(&builder, llvmFinish(&module.globals))
     llvmWrite(&builder, llvmFinish(&module.functions))
@@ -251,7 +264,18 @@ fn emitSelfHostedLlvm(
     &source firProgram,
     sourcePath String
 ) String {
-    emitSelfHostedLlvmImpl(&source, sourcePath, .None, .None)
+    emitSelfHostedLlvmImpl(&source, sourcePath, .None, .None, hostLlvmEmissionTarget())
+}
+
+// Emits the LLVM module of a program, of one test, or of a native library for a selected target.
+fn emitSelfHostedTargetLlvm(
+    &source firProgram,
+    sourcePath String,
+    testEntry Option<u64>,
+    library Option<String>,
+    target llvmEmissionTarget
+) String {
+    emitSelfHostedLlvmImpl(&source, sourcePath, testEntry, library, target)
 }
 
 fn emitSelfHostedTestLlvm(
@@ -259,7 +283,7 @@ fn emitSelfHostedTestLlvm(
     test u64,
     sourcePath String
 ) String {
-    emitSelfHostedLlvmImpl(&source, sourcePath, .Some(test), .None)
+    emitSelfHostedLlvmImpl(&source, sourcePath, .Some(test), .None, hostLlvmEmissionTarget())
 }
 
 // Emits the LLVM module of a native library: the C exports of one package
@@ -269,5 +293,6 @@ fn emitSelfHostedLibraryLlvm(
     packageName String,
     sourcePath String
 ) String {
-    emitSelfHostedLlvmImpl(&source, sourcePath, .None, .Some(text.Copy(packageName)))
+    emitSelfHostedLlvmImpl(
+        &source, sourcePath, .None, .Some(text.Copy(packageName)), hostLlvmEmissionTarget())
 }

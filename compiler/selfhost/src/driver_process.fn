@@ -16,6 +16,8 @@ struct compilerNativeOptions {
     backendSeen bool
     inputs own arena<String>
     links own arena<String>
+    target compilerTargetOptions
+    noRunOutput Option<String>
 }
 
 fn newCompilerNativeOptions() own compilerNativeOptions {
@@ -24,6 +26,8 @@ fn newCompilerNativeOptions() own compilerNativeOptions {
         backendSeen = false
         inputs = newArena<String>()
         links = newArena<String>()
+        target = newCompilerTargetOptions()
+        noRunOutput = .None
     }
 }
 
@@ -272,52 +276,57 @@ fn compilerAddArenaArguments(
     true
 }
 
-@target(linux)
-fn compilerAddPlatformLinks(&command process.Command) bool {
+// Adds the system libraries every program links for the target platform.
+fn compilerAddTargetPlatformLinks(
+    &command process.Command,
+    &target compilerBuildTarget
+) bool {
+    if sameTarget(target.platform, .Windows) {
+        const stack = "-Wl,/STACK:16777216" if target.selection.coff else "-Wl,--stack,16777216"
+        return compilerAddArgument(&command, stack) &&
+            compilerAddArgument(&command, "-lbcrypt") &&
+            compilerAddArgument(&command, "-lgdi32") &&
+            compilerAddArgument(&command, "-liphlpapi") &&
+            compilerAddArgument(&command, "-luser32") &&
+            compilerAddArgument(&command, "-lws2_32")
+    }
+    if sameTarget(target.platform, .MacOS) {
+        return compilerAddArgument(&command, "-pthread") &&
+            compilerAddArgument(&command, "-lm") &&
+            compilerAddArgument(&command, "-framework") &&
+            compilerAddArgument(&command, "ApplicationServices")
+    }
     compilerAddArgument(&command, "-pthread") &&
         compilerAddArgument(&command, "-ldl") &&
         compilerAddArgument(&command, "-lm")
 }
 
-@target(macos)
-fn compilerAddPlatformLinks(&command process.Command) bool {
-    compilerAddArgument(&command, "-pthread") &&
-        compilerAddArgument(&command, "-lm") &&
-        compilerAddArgument(&command, "-framework") &&
-        compilerAddArgument(&command, "ApplicationServices")
-}
-
-@target(windows)
-fn compilerAddPlatformLinks(&command process.Command) bool {
-    compilerAddArgument(&command, "-Wl,/STACK:16777216") &&
-        compilerAddArgument(&command, "-lbcrypt") &&
-        compilerAddArgument(&command, "-lgdi32") &&
-        compilerAddArgument(&command, "-liphlpapi") &&
-        compilerAddArgument(&command, "-luser32") &&
-        compilerAddArgument(&command, "-lws2_32")
-}
-
-fn compileGeneratedC(
+// Compiles the generated C source or links the LLVM object with the runtime, the native inputs,
+// and the libraries into one executable for the target.
+fn compileGeneratedProgram(
+    compiler String,
+    &target compilerBuildTarget,
     generated String,
     outputPath String,
     sdkRoot String,
     &options compilerNativeOptions,
     verifyAllocations bool
 ) i32 {
-    const processOptions = process.Options {
-        WorkingDirectory = .None
-        InheritEnvironment = true
-        OutputLimit = 67108864
+    const llvmBackend = match options.backend {
+        Llvm: true
+        C: false
     }
-    const opened = process.Open(
-        compilerProgram(options.backend),
-        $processOptions
-    ) else error {
-        discard error
-        compilerProcessFailure("cannot prepare native compiler")
-        return 1
+    if llvmBackend && !target.toolchain {
+        return compileGeneratedLlvm(
+            generated, outputPath, sdkRoot, &options, verifyAllocations, &target)
     }
-    var command = opened
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
     if !compilerAddArgument(&command, "-std=c11") ||
         !compilerAddArgument(&command, "-O2") ||
         !compilerAddArgument(&command, "-Wall") ||
@@ -340,7 +349,7 @@ fn compileGeneratedC(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
     ) || !compilerAddArenaArguments(&command, &options.inputs) ||
-        !compilerAddPlatformLinks(&command) {
+        !compilerAddTargetPlatformLinks(&command, &target) {
         return 1
     }
     var linkIndex u64 = 0
@@ -359,67 +368,6 @@ fn compileGeneratedC(
         return 1
     }
     compilerRunCommand($command, true)
-}
-
-fn emitLlvmFromC(
-    generated String,
-    outputPath String,
-    sdkRoot String
-) i32 {
-    const processOptions = process.Options {
-        WorkingDirectory = .None
-        InheritEnvironment = true
-        OutputLimit = 67108864
-    }
-    const opened = process.Open(
-        compilerProgram(.Llvm),
-        $processOptions
-    ) else error {
-        discard error
-        compilerProcessFailure("cannot prepare LLVM compiler")
-        return 1
-    }
-    var command = opened
-    const ready = compilerAddArgument(&command, "-std=c11") &&
-        compilerAddArgument(&command, "-O2") &&
-        compilerAddArgument(&command, "-S") &&
-        compilerAddArgument(&command, "-emit-llvm") &&
-        compilerAddArgument(&command, generated) &&
-        compilerAddArgument(&command, "-I") &&
-        compilerAddArgument(
-        &command,
-        path.Join(path.Join(sdkRoot, "runtime"), "include")
-    ) && compilerAddArgument(&command, "-o") &&
-        compilerAddArgument(&command, outputPath)
-    if !ready return 1
-    compilerRunCommand($command, true)
-}
-
-@target(linux)
-fn compilerClangName() String {
-    "clang"
-}
-
-@target(macos)
-fn compilerClangName() String {
-    "clang"
-}
-
-@target(windows)
-fn compilerClangName() String {
-    "clang.exe"
-}
-
-fn compilerClangProgram(sdkRoot String) String {
-    match packageEnvironment("FOUNDATION_CLANG") {
-        None: {}
-        Some(value): {
-            if !text.IsEmpty(value) return compilerToolPath(value)
-        }
-    }
-    const bundled = path.Join(path.Join(sdkRoot, "bin"), compilerClangName())
-    if isRegularFile(bundled) return bundled
-    compilerToolPath("clang")
 }
 
 fn compilerLineText(value String) String {
@@ -492,9 +440,10 @@ fn compileGeneratedLlvm(
     outputPath String,
     sdkRoot String,
     &options compilerNativeOptions,
-    verifyAllocations bool
+    verifyAllocations bool,
+    &target compilerBuildTarget
 ) i32 {
-    const clang = compilerClangProgram(sdkRoot)
+    const clang = compilerToolchainClang(sdkRoot)
     const triple = match compilerClangTriple(clang) {
         None: {
             discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
@@ -551,7 +500,7 @@ fn compileGeneratedLlvm(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
     ) || !compilerAddArenaArguments(&command, &options.inputs) ||
-        !compilerAddPlatformLinks(&command) {
+        !compilerAddTargetPlatformLinks(&command, &target) {
         return 1
     }
     var linkIndex u64 = 0

@@ -105,11 +105,11 @@ fn llvmEmitClosureExpression(
         const size = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, size + " = ptrtoint ptr getelementptr (" +
             llvmClosureEnvironmentName(&program, closure.function) +
-            ", ptr null, i32 1) to i64")
-        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(i64)")
+            ", ptr null, i32 1) to " + llvmSizeType(&program))
+        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
         const allocated = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, allocated +
-            " = call ptr @fdn_alloc(i64 " + size + ")")
+            " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " + size + ")")
         environment = allocated
         drop = "@" + llvmClosureDropName(&program, closure.function)
         var captureIndex u64 = 0
@@ -132,11 +132,12 @@ fn llvmEmitClosureExpression(
                     sourceAddress + ", ptr " + destination)
             } else {
                 const sourceValue = llvmLoad(
+                    &program,
                     &builder, &state, &sourceType, sourceAddress)
-                llvmStore(&builder, &state, &sourceType, sourceValue, destination)
+                llvmStore(&program, &builder, &state, &sourceType, sourceValue, destination)
                 if llvmCaptureOwn(selected.mode) {
                     const empty = llvmZeroValue(&sourceType)
-                    llvmStore(&builder, &state, &sourceType,
+                    llvmStore(&program, &builder, &state, &sourceType,
                         empty, sourceAddress)
                 }
             }
@@ -158,6 +159,7 @@ fn llvmEmitClosureExpression(
 }
 
 fn llvmEmitFunctionValueCall(
+    &program firProgram,
     &builder text.Builder,
     &function firFunction,
     &state llvmFunctionEmission,
@@ -168,23 +170,24 @@ fn llvmEmitFunctionValueCall(
 ) llvmEmittedValue {
     var callableType = llvmLocalTypeAt(&function, call.local)
     const local = llvmLocal(&state, call.local)
-    var callable = llvmLoad(&builder, &state, &callableType, local)
+    var callable = llvmLoad(&program, &builder, &state, &callableType, local)
     if (callableType.kind.Matches("View") ||
         callableType.kind.Matches("Edit")) &&
         callableType.arguments.len() == 1 {
         callableType = semanticTypeArgument(&callableType, 0)
-        callable = llvmLoad(&builder, &state, &callableType, callable)
+        callable = llvmLoad(&program, &builder, &state, &callableType, callable)
     }
     var invocation = text.NewBuilder()
     const variadicValue = isVariadicCSemanticFunction(&callableType)
     const fixed = callableType.arguments.len() - 1
     if variadicValue {
+        const resultName = llvmTypeName(&program, &valueType)
         llvmWrite(&invocation, "call " +
-            llvmVariadicCallType(llvmTypeName(&valueType), false, &types, fixed) + " " +
+            llvmVariadicCallType(&program, resultName, false, &types, fixed) + " " +
             callable + "(")
     }
     if !variadicValue && isCSemanticFunction(&callableType) {
-        llvmWrite(&invocation, "call " + llvmTypeName(&valueType) + " " +
+        llvmWrite(&invocation, "call " + llvmTypeName(&program, &valueType) + " " +
             callable + "(")
     }
     if !isCSemanticFunction(&callableType) {
@@ -194,17 +197,17 @@ fn llvmEmitFunctionValueCall(
         const target = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, target +
             " = extractvalue %fdn.function " + callable + ", 1")
-        llvmWrite(&invocation, "call " + llvmTypeName(&valueType) + " " +
+        llvmWrite(&invocation, "call " + llvmTypeName(&program, &valueType) + " " +
             target + "(ptr " + environment)
         if values.len() != 0 {
             llvmWrite(&invocation, ", ")
         }
     }
     if variadicValue {
-        llvmAppendVariadicArguments(&builder, &invocation, &state, &call, &types, &values,
+        llvmAppendVariadicArguments(&program, &builder, &invocation, &state, &call, &types, &values,
             fixed)
     } else {
-        llvmAppendArguments(&invocation, &call, &types, &values, 0)
+        llvmAppendArguments(&program, &invocation, &call, &types, &values, 0)
     }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
@@ -232,16 +235,16 @@ fn llvmEmitContractExpression(
     var contractType = copySemanticType(&contractValue.contractType)
     var concreteType = copySemanticType(&contractValue.concreteType)
     const table = "@" + cVtableName(&contractType, &concreteType)
-    const data = llvmEnsureValue(&builder, &state, &emitted)
+    const data = llvmEnsureValue(&program, &builder, &state, &emitted)
     const first = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, first + " = insertvalue " +
-        llvmTypeName(&contractType) + " zeroinitializer, ptr " + data + ", 0")
+        llvmTypeName(&program, &contractType) + " zeroinitializer, ptr " + data + ", 0")
     const contractResult = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, contractResult + " = insertvalue " +
-        llvmTypeName(&contractType) + " " + first + ", ptr " + table + ", 1")
+        llvmTypeName(&program, &contractType) + " " + first + ", ptr " + table + ", 1")
     if valueType.kind.Matches("Own") {
-        const storage = llvmAllocate(&builder, &module, &state, &contractType)
-        llvmStore(&builder, &state, &contractType, contractResult, storage)
+        const storage = llvmAllocate(&program, &builder, &module, &state, &contractType)
+        llvmStore(&program, &builder, &state, &contractType, contractResult, storage)
         return llvmEmitted(
             storage, copySemanticType(&valueType), false, false)
     }
@@ -270,14 +273,14 @@ fn llvmEmitContractCall(
     var receiver = llvmOrderedArgument(&call, &values, 0)
     var contractType = declaredSemanticType(.ContractValue, call.contractID)
     if receiverType.kind.Matches("Own") {
-        receiver = llvmLoad(&builder, &state, &contractType, receiver)
+        receiver = llvmLoad(&program, &builder, &state, &contractType, receiver)
     }
     const data = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, data + " = extractvalue " +
-        llvmTypeName(&contractType) + " " + receiver + ", 0")
+        llvmTypeName(&program, &contractType) + " " + receiver + ", 0")
     const table = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, table + " = extractvalue " +
-        llvmTypeName(&contractType) + " " + receiver + ", 1")
+        llvmTypeName(&program, &contractType) + " " + receiver + ", 1")
     const methodAddress = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, methodAddress +
         " = getelementptr inbounds %fdn.contract." +
@@ -287,12 +290,12 @@ fn llvmEmitContractCall(
     llvmInstruction(&builder, &state, target + " = load ptr, ptr " +
         methodAddress)
     var invocation = text.NewBuilder()
-    llvmWrite(&invocation, "call " + llvmTypeName(&valueType) + " " +
+    llvmWrite(&invocation, "call " + llvmTypeName(&program, &valueType) + " " +
         target + "(ptr " + data)
     var parameter u64 = 1
     while parameter < values.len() {
         var type = semanticTypeArenaAt(&types, parameter)
-        llvmWrite(&invocation, ", " + llvmTypeName(&type) + " " +
+        llvmWrite(&invocation, ", " + llvmTypeName(&program, &type) + " " +
             llvmOrderedArgument(&call, &values, parameter))
         parameter += 1
     }
@@ -308,7 +311,7 @@ fn llvmEmitContractCall(
                 "call void @fdn_dealloc(ptr " +
                 llvmOrderedArgument(&call, &values, 0) + ")")
             if !text.IsEmpty(receiverAddress) {
-                llvmStore(&builder, &state, &receiverType,
+                llvmStore(&program, &builder, &state, &receiverType,
                     "null", receiverAddress)
             }
         }
@@ -320,7 +323,7 @@ fn llvmEmitContractCall(
         llvmInstruction(&builder, &state, "call void @fdn_dealloc(ptr " +
             llvmOrderedArgument(&call, &values, 0) + ")")
         if !text.IsEmpty(receiverAddress) {
-            llvmStore(&builder, &state, &receiverType,
+            llvmStore(&program, &builder, &state, &receiverType,
                 "null", receiverAddress)
         }
     }

@@ -89,7 +89,7 @@ fn llvmCFlatten(&program firProgram, &type semanticType, base u64, &pieces llvmC
 // SysV x86-64 splits it into two eightbytes, AAPCS64 returns homogeneous
 // float aggregates in vector registers and other aggregates up to 16 bytes
 // in general registers, and Windows x64 returns only 1, 2, 4 or 8 byte
-// aggregates in a register.
+// aggregates in a register. Other architectures keep the struct type.
 fn llvmCClassify(&program firProgram, &type semanticType) llvmCResult {
     var pieces = llvmCPieces {
         offsets = newArena<u64>()
@@ -99,15 +99,15 @@ fn llvmCClassify(&program firProgram, &type semanticType) llvmCResult {
     llvmCFlatten(&program, &type, 0, &pieces)
     const size = llvmMemberSize(&program, &type)
     const alignment = llvmMemberAlignment(&program, &type)
-    const architecture = llvmHostArchitecture()
+    const architecture = llvmTargetArchitecture(&program)
     if architecture == "x86_64" || architecture == "amd64" {
-        if llvmCTargetWindows() return llvmCWindowsResult(size)
+        if llvmTargetWindows(&program) return llvmCWindowsResult(size)
         return llvmCSysvResult(&pieces, size)
     }
     if architecture == "aarch64" || architecture == "arm64" {
         return llvmCAapcsResult(&pieces, size, alignment)
     }
-    panic("C struct results are lowered only on x86_64 and aarch64")
+    llvmCDirect("")
 }
 
 fn llvmCIndirect() llvmCResult {

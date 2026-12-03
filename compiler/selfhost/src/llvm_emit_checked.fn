@@ -1,8 +1,9 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
-fn llvmIntegerWidth(&type semanticType) String {
+fn llvmIntegerWidth(&program firProgram, &type semanticType) String {
     match type.kind {
         I8: "8"
         U8: "8"
@@ -10,15 +11,18 @@ fn llvmIntegerWidth(&type semanticType) String {
         U16: "16"
         I32: "32"
         U32: "32"
+        Isize: format.U64(program.pointerBits)
+        Usize: format.U64(program.pointerBits)
         _: "64"
     }
 }
 
-fn llvmSignedMinimum(&type semanticType) String {
+fn llvmSignedMinimum(&program firProgram, &type semanticType) String {
     match type.kind {
         I8: "-128"
         I16: "-32768"
         I32: "-2147483648"
+        Isize: "-2147483648" if program.pointerBits == 32 else "-9223372036854775808"
         _: "-9223372036854775808"
     }
 }
@@ -51,6 +55,7 @@ fn llvmEmitFailureCheck(
 }
 
 fn llvmEmitOverflowIntrinsic(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -59,7 +64,7 @@ fn llvmEmitOverflowIntrinsic(
     left String,
     right String
 ) String {
-    const typeName = llvmTypeName(&type)
+    const typeName = llvmTypeName(&program, &type)
     const pair = "{ " + typeName + ", i1 }"
     const symbol = "llvm." + operation + ".with.overflow." + typeName
     llvmRequireExternal(&module, symbol, pair + " @" + symbol + "(" +
@@ -80,6 +85,7 @@ fn llvmEmitOverflowIntrinsic(
 }
 
 fn llvmEmitCompare(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     predicate String,
@@ -89,11 +95,12 @@ fn llvmEmitCompare(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = icmp " + predicate + " " +
-        llvmTypeName(&type) + " " + left + ", " + right)
+        llvmTypeName(&program, &type) + " " + left + ", " + right)
     result
 }
 
 fn llvmEmitIntegerInstruction(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     opcode String,
@@ -103,11 +110,12 @@ fn llvmEmitIntegerInstruction(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = " + opcode + " " +
-        llvmTypeName(&type) + " " + left + ", " + right)
+        llvmTypeName(&program, &type) + " " + left + ", " + right)
     result
 }
 
 fn llvmEmitCheckedNegate(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -115,19 +123,20 @@ fn llvmEmitCheckedNegate(
     value String
 ) String {
     llvmEmitOverflowIntrinsic(
-        &builder, &module, &state, "ssub", &type, "0", value)
+        &program, &builder, &module, &state, "ssub", &type, "0", value)
 }
 
 fn llvmEmitBoundsCheck(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
     index String,
     length String
 ) void {
-    var size = u64SemanticType()
+    var size = usizeSemanticType()
     const outside = llvmEmitCompare(
-        &builder, &state, "uge", &size, index, length)
+        &program, &builder, &state, "uge", &size, index, length)
     llvmEmitFailureCheck(
         &builder, &module, &state, outside, "index out of bounds")
 }
@@ -135,6 +144,7 @@ fn llvmEmitBoundsCheck(
 // Lowers checked integer arithmetic inline with the semantics and panic
 // messages of the runtime's ABI 1 arithmetic entry points.
 fn llvmEmitCheckedInteger(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -145,21 +155,21 @@ fn llvmEmitCheckedInteger(
 ) String {
     const signed = isSignedSemanticInteger(&type)
     match operation {
-        Add: llvmEmitOverflowIntrinsic(&builder, &module, &state,
+        Add: llvmEmitOverflowIntrinsic(&program, &builder, &module, &state,
             if signed { "sadd" } else { "uadd" }, &type, left, right)
-        Subtract: llvmEmitOverflowIntrinsic(&builder, &module, &state,
+        Subtract: llvmEmitOverflowIntrinsic(&program, &builder, &module, &state,
             if signed { "ssub" } else { "usub" }, &type, left, right)
-        Multiply: llvmEmitOverflowIntrinsic(&builder, &module, &state,
+        Multiply: llvmEmitOverflowIntrinsic(&program, &builder, &module, &state,
             if signed { "smul" } else { "umul" }, &type, left, right)
         Divide: llvmEmitCheckedDivide(
-            &builder, &module, &state, &type, signed, left, right)
+            &program, &builder, &module, &state, &type, signed, left, right)
         Remainder: llvmEmitCheckedRemainder(
-            &builder, &module, &state, &type, signed, left, right)
+            &program, &builder, &module, &state, &type, signed, left, right)
         ShiftLeft: llvmEmitCheckedShiftLeft(
-            &builder, &module, &state, &type, signed, left, right)
+            &program, &builder, &module, &state, &type, signed, left, right)
         ShiftRight: {
-            llvmEmitShiftRange(&builder, &module, &state, &type, right)
-            llvmEmitIntegerInstruction(&builder, &state,
+            llvmEmitShiftRange(&program, &builder, &module, &state, &type, right)
+            llvmEmitIntegerInstruction(&program, &builder, &state,
                 if signed { "ashr" } else { "lshr" }, &type, left, right)
         }
         _: panic("LLVM integer operation is invalid")
@@ -167,6 +177,7 @@ fn llvmEmitCheckedInteger(
 }
 
 fn llvmEmitCheckedDivide(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -175,26 +186,27 @@ fn llvmEmitCheckedDivide(
     left String,
     right String
 ) String {
-    const zero = llvmEmitCompare(&builder, &state, "eq", &type, right, "0")
+    const zero = llvmEmitCompare(&program, &builder, &state, "eq", &type, right, "0")
     llvmEmitFailureCheck(&builder, &module, &state, zero,
         "arithmetic error: division by zero")
     if !signed {
         return llvmEmitIntegerInstruction(
-            &builder, &state, "udiv", &type, left, right)
+            &program, &builder, &state, "udiv", &type, left, right)
     }
-    const smallest = llvmSignedMinimum(&type)
+    const smallest = llvmSignedMinimum(&program, &type)
     const minimum = llvmEmitCompare(
-        &builder, &state, "eq", &type, left, smallest)
-    const negative = llvmEmitCompare(&builder, &state, "eq", &type, right, "-1")
+        &program, &builder, &state, "eq", &type, left, smallest)
+    const negative = llvmEmitCompare(&program, &builder, &state, "eq", &type, right, "-1")
     const overflow = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, overflow + " = and i1 " + minimum +
         ", " + negative)
     llvmEmitFailureCheck(&builder, &module, &state, overflow,
         "arithmetic error: " + llvmTypeTag(&type) + " overflow")
-    llvmEmitIntegerInstruction(&builder, &state, "sdiv", &type, left, right)
+    llvmEmitIntegerInstruction(&program, &builder, &state, "sdiv", &type, left, right)
 }
 
 fn llvmEmitCheckedRemainder(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -203,35 +215,37 @@ fn llvmEmitCheckedRemainder(
     left String,
     right String
 ) String {
-    const zero = llvmEmitCompare(&builder, &state, "eq", &type, right, "0")
+    const zero = llvmEmitCompare(&program, &builder, &state, "eq", &type, right, "0")
     llvmEmitFailureCheck(&builder, &module, &state, zero,
         "arithmetic error: remainder by zero")
     if !signed {
         return llvmEmitIntegerInstruction(
-            &builder, &state, "urem", &type, left, right)
+            &program, &builder, &state, "urem", &type, left, right)
     }
-    const negative = llvmEmitCompare(&builder, &state, "eq", &type, right, "-1")
+    const negative = llvmEmitCompare(&program, &builder, &state, "eq", &type, right, "-1")
     const divisor = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, divisor + " = select i1 " + negative +
-        ", " + llvmTypeName(&type) + " 1, " + llvmTypeName(&type) + " " + right)
-    llvmEmitIntegerInstruction(&builder, &state, "srem", &type, left, divisor)
+        ", " + llvmTypeName(&program, &type) + " 1, " + llvmTypeName(&program, &type) + " " + right)
+    llvmEmitIntegerInstruction(&program, &builder, &state, "srem", &type, left, divisor)
 }
 
 fn llvmEmitShiftRange(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
     &type semanticType,
     right String
 ) void {
-    const width = llvmIntegerWidth(&type)
+    const width = llvmIntegerWidth(&program, &type)
     const outside = llvmEmitCompare(
-        &builder, &state, "uge", &type, right, width)
+        &program, &builder, &state, "uge", &type, right, width)
     llvmEmitFailureCheck(&builder, &module, &state, outside,
         "arithmetic error: shift count out of range")
 }
 
 fn llvmEmitCheckedShiftLeft(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -240,12 +254,12 @@ fn llvmEmitCheckedShiftLeft(
     left String,
     right String
 ) String {
-    llvmEmitShiftRange(&builder, &module, &state, &type, right)
+    llvmEmitShiftRange(&program, &builder, &module, &state, &type, right)
     const shifted = llvmEmitIntegerInstruction(
-        &builder, &state, "shl", &type, left, right)
-    const restored = llvmEmitIntegerInstruction(&builder, &state,
+        &program, &builder, &state, "shl", &type, left, right)
+    const restored = llvmEmitIntegerInstruction(&program, &builder, &state,
         if signed { "ashr" } else { "lshr" }, &type, shifted, right)
-    const lost = llvmEmitCompare(&builder, &state, "ne", &type, restored, left)
+    const lost = llvmEmitCompare(&program, &builder, &state, "ne", &type, restored, left)
     llvmEmitFailureCheck(&builder, &module, &state, lost,
         "arithmetic error: " + llvmTypeTag(&type) + " overflow")
     shifted

@@ -1,0 +1,374 @@
+package foundation.compiler
+
+import std.format
+import std.fs
+import std.io
+import std.path
+import std.text
+
+@target(linux)
+extern c fn llvmDuplicateDescriptor(descriptor i32) i32 as dup
+@target(linux)
+extern c fn llvmReplaceDescriptor(source i32, target i32) i32 as dup2
+@target(linux)
+extern c fn llvmCloseDescriptor(descriptor i32) i32 as close
+@target(linux)
+extern c fn llvmCreateFile(file *const u8, mode u32) i32 as creat
+@target(macos)
+extern c fn llvmDuplicateDescriptor(descriptor i32) i32 as dup
+@target(macos)
+extern c fn llvmReplaceDescriptor(source i32, target i32) i32 as dup2
+@target(macos)
+extern c fn llvmCloseDescriptor(descriptor i32) i32 as close
+@target(macos)
+extern c fn llvmCreateFile(file * const u8, mode u32) i32 as creat
+@target(windows)
+extern c fn llvmDuplicateDescriptor(descriptor i32) i32 as _dup
+@target(windows)
+extern c fn llvmReplaceDescriptor(source i32, target i32) i32 as _dup2
+@target(windows)
+extern c fn llvmCloseDescriptor(descriptor i32) i32 as _close
+@target(windows)
+extern c fn llvmCreateFile(file * const u8, mode u32) i32 as _creat
+
+// The validated LLVM target of one command: the normalized triple, the CPU, the sorted feature
+// entries, and the pointer width of its data layout.
+struct compilerTargetSelection {
+    triple String
+    cpu String
+    cpuSelected bool
+    features own arena<String>
+    coff bool
+    pointerBits u64
+}
+
+fn compilerTargetSpan() sourceSpan {
+    sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 }
+}
+
+fn compilerFeatureNameValid(name String) bool {
+    const length = text.ByteLen(name)
+    if length == 0 return false
+    var index u64 = 0
+    while index < length {
+        const value = packageByteAt(name, index)
+        const alphanumeric = (value >= 97 && value <= 122) || (value >= 65 && value <= 90) ||
+            (value >= 48 && value <= 57)
+        if index == 0 && !alphanumeric return false
+        if !alphanumeric && value != 46 && value != 95 && value != 45 return false
+        index += 1
+    }
+    true
+}
+
+fn compilerFeatureName(entry String) String {
+    packageSlice(entry, 1, text.ByteLen(entry))
+}
+
+// The feature entries before the first syntax violation, and the message of that violation.
+struct compilerParsedFeatures {
+    entries own arena<String>
+    failure Option<String>
+}
+
+// Splits and checks the feature list syntax: one or more signed entries, each named once. Parsing
+// stops at the first violation, so the entries before it can still be checked against the target.
+fn compilerParseFeatures(list String) own compilerParsedFeatures {
+    var entries = newArena<String>()
+    const length = text.ByteLen(list)
+    var start u64 = 0
+    var end u64 = 0
+    while end <= length {
+        if end == length || packageByteAt(list, end) == 44 {
+            const entry = packageSlice(list, start, end)
+            var sign u64 = 0
+            if text.ByteLen(entry) != 0 {
+                sign = packageByteAt(entry, 0)
+            }
+            if text.ByteLen(entry) < 2 || (sign != 43 && sign != 45) ||
+                !compilerFeatureNameValid(compilerFeatureName(entry)) {
+                return own compilerParsedFeatures {
+                    entries = entries
+                    failure = .Some("malformed LLVM feature entry \"" + entry + "\"")
+                }
+            }
+            const name = compilerFeatureName(entry)
+            var index u64 = 0
+            while index < entries.len() {
+                const existing = match entries.take(index) {
+                    None: panic("feature slot is empty")
+                    Some(value): value
+                }
+                const duplicate = compilerFeatureName(existing) == name
+                entries.restore(index, $existing)
+                if duplicate {
+                    return own compilerParsedFeatures {
+                        entries = entries
+                        failure = .Some("LLVM feature " + name + " appears more than once")
+                    }
+                }
+                index += 1
+            }
+            discard entries.add($entry)
+            start = end + 1
+        }
+        end += 1
+    }
+    own compilerParsedFeatures { entries = entries failure = .None }
+}
+
+// Orders feature entries by name, which makes the effective feature string independent of the
+// command-line order.
+fn compilerSortFeatures(&entries arena<String>) own arena<String> {
+    var result = newArena<String>()
+    var used = newArena<bool>()
+    var index u64 = 0
+    while index < entries.len() {
+        discard used.add(false)
+        index += 1
+    }
+    var round u64 = 0
+    while round < entries.len() {
+        var best u64 = entries.len()
+        var bestName = ""
+        var candidate u64 = 0
+        while candidate < entries.len() {
+            const taken = match used.take(candidate) {
+                None: panic("feature flag slot is empty")
+                Some(value): value
+            }
+            used.restore(candidate, taken)
+            if !taken {
+                const entry = match entries.take(candidate) {
+                    None: panic("feature slot is empty")
+                    Some(value): value
+                }
+                const name = compilerFeatureName(entry)
+                entries.restore(candidate, $entry)
+                if best == entries.len() || text.Compare(name, bestName) < 0 {
+                    best = candidate
+                    bestName = name
+                }
+            }
+            candidate += 1
+        }
+        const chosen = match entries.take(best) {
+            None: panic("feature slot is empty")
+            Some(value): value
+        }
+        discard result.add(text.Copy(chosen))
+        entries.restore(best, $chosen)
+        discard used.take(best)
+        used.restore(best, true)
+        round += 1
+    }
+    result
+}
+
+fn compilerFeatureString(&entries arena<String>) String {
+    var result = ""
+    var index u64 = 0
+    while index < entries.len() {
+        const entry = match entries.take(index) {
+            None: panic("feature slot is empty")
+            Some(value): value
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += entry
+        entries.restore(index, $entry)
+        index += 1
+    }
+    result
+}
+
+// Creates the target machine with standard error redirected to a file, so that LLVM's warnings
+// about an unknown CPU or feature can be read back. Yields the machine and the warnings.
+struct compilerProbedMachine {
+    machine llvmMachine
+    warnings String
+}
+
+fn compilerProbeMachine(request llvmMachineRequest) compilerProbedMachine {
+    const directory = match fs.CreateTempDirectory(compilerTempRoot(), "foundationc-target-") {
+        Ok(value): value
+        Err(error): {
+            discard error
+            return compilerProbedMachine { machine = llvmCreateMachine(request) warnings = "" }
+        }
+    }
+    const capturePath = path.Join(directory, "llvm.txt")
+    const file = llvmCopyText(capturePath)
+    var machine = llvmNoMachine()
+    // SAFETY: the file name is NUL-terminated; standard error is restored before the block ends and every descriptor opened here is closed.
+    unsafe {
+        const descriptor = llvmCreateFile(file, 384)
+        const saved = llvmDuplicateDescriptor(2)
+        if descriptor >= 0 && saved >= 0 {
+            discard llvmReplaceDescriptor(descriptor, 2)
+            machine = llvmCreateMachine(request)
+            if !isNull(machine.handle) {
+                llvmProbeSubtarget(machine)
+            }
+            discard llvmReplaceDescriptor(saved, 2)
+        } else {
+            machine = llvmCreateMachine(request)
+        }
+        if saved >= 0 {
+            discard llvmCloseDescriptor(saved)
+        }
+        if descriptor >= 0 {
+            discard llvmCloseDescriptor(descriptor)
+        }
+    }
+    llvmReleaseText(file)
+    const warnings = match fs.ReadTextSync(capturePath, 1048576) {
+        Ok(value): value
+        Err(error): {
+            discard error
+            ""
+        }
+    }
+    removeCompilerTempDirectory(directory)
+    compilerProbedMachine { machine = machine warnings = warnings }
+}
+
+// Validates a triple, CPU, and feature list. Reports FDN8002, FDN8005, FDN8006, or FDN8007 and
+// yields the normalized triple and sorted features.
+fn selectCompilerLlvmTarget(
+    requested String,
+    cpu Option<String>,
+    features Option<String>,
+    &found diagnostics
+) Option<own compilerTargetSelection> {
+    const triple = llvmNormalize(requested)
+    var parsed = match features {
+        None: own compilerParsedFeatures { entries = newArena<String>() failure = .None }
+        Some(list): compilerParseFeatures(list)
+    }
+    var entries = compilerSortFeatures(&parsed.entries)
+    const cpuSelected = optionStringPresent(copyFirStringOption(cpu))
+    const cpuName = match cpu {
+        None: "generic"
+        Some(value): text.Copy(value)
+    }
+    const probed = compilerProbeMachine(llvmMachineRequest {
+        triple = text.Copy(triple)
+        cpu = if cpuSelected { text.Copy(cpuName) } else { "" }
+        features = compilerFeatureString(&entries)
+        positionIndependent = false
+    })
+    const compilerProbedMachine { machine warnings } = probed
+    // SAFETY: the handle is only inspected for null here.
+    unsafe {
+        if isNull(machine.handle) {
+            found.reportError(
+                "FDN8002", "LLVM target lookup failed: " + machine.message, compilerTargetSpan())
+            return .None
+        }
+    }
+    if cpuSelected && text.Contains(warnings, "is not a recognized processor") {
+        llvmDisposeMachine(machine)
+        found.reportError(
+            "FDN8006", "unknown CPU " + cpuName + " for " + triple, compilerTargetSpan())
+        return .None
+    }
+    var index u64 = 0
+    while index < parsed.entries.len() {
+        const entry = match parsed.entries.take(index) {
+            None: panic("feature slot is empty")
+            Some(value): value
+        }
+        const unknown = text.Contains(warnings, "'" + entry + "' is not a recognized feature")
+        const name = compilerFeatureName(entry)
+        parsed.entries.restore(index, $entry)
+        if unknown {
+            llvmDisposeMachine(machine)
+            found.reportError(
+                "FDN8007",
+                "unknown LLVM feature " + name + " for " + triple,
+                compilerTargetSpan())
+            return .None
+        }
+        index += 1
+    }
+    match copyFirStringOption(parsed.failure) {
+        None: {}
+        Some(message): {
+            llvmDisposeMachine(machine)
+            found.reportError("FDN8007", $message, compilerTargetSpan())
+            return .None
+        }
+    }
+    if !text.IsEmpty(warnings) {
+        discard io.WriteStderrText(warnings)
+    }
+    const pointerBits = llvmMachinePointerBits(machine)
+    llvmDisposeMachine(machine)
+    if pointerBits != 32 && pointerBits != 64 {
+        found.reportError(
+            "FDN8005",
+            "triple " + triple + " has " + format.U64(pointerBits) +
+            "-bit pointers; Foundation requires 32 or 64",
+            compilerTargetSpan())
+        return .None
+    }
+    const platform = tripleTargetPlatform(triple)
+    const coff = match platform {
+        None: false
+        Some(value): sameTarget(value, .Windows) && !text.EndsWith(triple, "-elf")
+    }
+    .Some(own compilerTargetSelection {
+        triple = triple
+        cpu = cpuName
+        cpuSelected = cpuSelected
+        features = entries
+        coff = coff
+        pointerBits = pointerBits
+    })
+}
+
+// Maps the operating system of a normalized LLVM triple to the platform its sources and lock use:
+// `linux` to Linux, `darwin` and `macos` to MacOS, `windows` to Windows, and `none`, `unknown`,
+// and `elf` to Freestanding. Any other operating system has no platform.
+fn tripleTargetPlatform(triple String) Option<targetPlatform> {
+    const system = tripleSystem(triple)
+    if text.StartsWith(system, "linux") return .Some(.Linux)
+    if text.StartsWith(system, "darwin") || text.StartsWith(system, "macos") return .Some(.MacOS)
+    if text.StartsWith(system, "windows") || text.StartsWith(system, "win32") {
+        return .Some(.Windows)
+    }
+    if system == "none" || system == "unknown" || system == "elf" return .Some(.Freestanding)
+    .None
+}
+
+// Yields the operating system component of a normalized triple, or an empty string.
+fn tripleSystem(triple String) String {
+    const length = text.ByteLen(triple)
+    var start u64 = 0
+    var separators u64 = 0
+    var index u64 = 0
+    while index < length && separators < 2 {
+        if packageByteAt(triple, index) == 45 {
+            separators += 1
+            start = index + 1
+        }
+        index += 1
+    }
+    if separators < 2 return ""
+    var end = start
+    while end < length && packageByteAt(triple, end) != 45 {
+        end += 1
+    }
+    packageSlice(triple, start, end)
+}
+
+// Yields the architecture component of a triple.
+fn tripleArchitecture(triple String) String {
+    var end u64 = 0
+    while end < text.ByteLen(triple) && packageByteAt(triple, end) != 45 {
+        end += 1
+    }
+    packageSlice(triple, 0, end)
+}

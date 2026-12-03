@@ -33,24 +33,24 @@ fn llvmCollectDataConstant(
         Zero: {}
         Integer: {
             llvmAddDataLeaf(&leaves, offset, llvmMemberSize(&program, &constant.type),
-                llvmTypeName(&constant.type), llvmIntegerConstant(firIntegerExpression {
+                llvmTypeName(&program, &constant.type), llvmIntegerConstant(firIntegerExpression {
                 magnitude = constant.magnitude negative = constant.negative
             }))
         }
         Floating: {
             llvmAddDataLeaf(&leaves, offset, llvmMemberSize(&program, &constant.type),
-                llvmTypeName(&constant.type), text.Copy(constant.text))
+                llvmTypeName(&program, &constant.type), text.Copy(constant.text))
         }
         Boolean: {
             llvmAddDataLeaf(&leaves, offset, 1, "i8", "1" if constant.boolean else "0")
         }
-        Null: llvmAddDataLeaf(&leaves, offset, 8, "ptr", "null")
+        Null: llvmAddDataLeaf(&leaves, offset, llvmPointerBytes(&program), "ptr", "null")
         CString: {
-            llvmAddDataLeaf(&leaves, offset, 8, "ptr",
+            llvmAddDataLeaf(&leaves, offset, llvmPointerBytes(&program), "ptr",
                 llvmStringConstantName(&module, constant.text))
         }
         Function: {
-            llvmAddDataLeaf(&leaves, offset, 8, "ptr",
+            llvmAddDataLeaf(&leaves, offset, llvmPointerBytes(&program), "ptr",
                 "@" + cDataFunctionSymbol(&program, constant.function))
         }
         Array: {
@@ -152,7 +152,7 @@ fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
     var index u64 = 0
     while index < program.dataSymbols.len() {
         var symbol = firDataSymbolAt(&program.dataSymbols, index)
-        var storage = llvmTypeName(&symbol.type)
+        var storage = llvmTypeName(&program, &symbol.type)
         if symbol.type.kind.Matches("Bool") {
             storage = "i8"
         }

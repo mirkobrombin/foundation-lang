@@ -50,7 +50,8 @@ fn llvmMemberSize(&program firProgram, &type semanticType) u64 {
         const layout = llvmComputeStructLayout(&program, type.declaration)
         return layout.size
     }
-    8
+    if kind.Matches("I64") || kind.Matches("U64") || kind.Matches("F64") return 8
+    llvmPointerBytes(&program)
 }
 
 fn llvmMemberAlignment(&program firProgram, &type semanticType) u64 {
@@ -134,7 +135,7 @@ fn llvmComputeStructLayout(&program firProgram, id u64) llvmStructLayout {
         offset = aligned
         discard fieldOffsets.add(offset)
         discard fieldElements.add(elements)
-        body = body + ("" if elements == 0 else ", ") + llvmTypeName(&field.type)
+        body = body + ("" if elements == 0 else ", ") + llvmTypeName(&program, &field.type)
         elements += 1
         offset += size
         declaration.fields.restore(index, $field)
@@ -161,7 +162,7 @@ fn llvmComputeStructLayout(&program firProgram, id u64) llvmStructLayout {
             }
             flexibleOffset = llvmAlignUp(offset, elementAlignment)
             if !explicit {
-                body = body + ", [0 x " + llvmTypeName(&element) + "]"
+                body = body + ", [0 x " + llvmTypeName(&program, &element) + "]"
             }
         }
     }
