@@ -6,7 +6,7 @@ struct Pair {
     Right i32
 }
 
-extern c fn memcpy(destination *void, source *const void, length usize) *void as memcpy
+extern c fn memcmp(left *const void, right *const void, length usize) i32 as memcmp
 
 fn bump(&counter u32) void {
     // SAFETY: the pointer refers to the edited counter for the duration of the call.
@@ -18,18 +18,15 @@ fn bump(&counter u32) void {
 
 fn main() i32 {
     const sent = Pair { Left = 7 Right = -3 }
-    var received = Pair { Left = 0 Right = 0 }
     var copied = Pair { Left = 0 Right = 0 }
     var register u32 = 0
     var bytes [6]u8 = [1, 2, 3, 4, 5, 6]
     // SAFETY: every pointer refers to a live local of the stated size.
     unsafe {
-        const destination = addressOf(received)
-        const copiedBytes = memcpy(destination, addressOf(sent), sizeOf<Pair>())
-        if pointerAddress(copiedBytes) != pointerAddress(destination) {
+        copyMemory(addressOf(copied), addressOf(sent), sizeOf<Pair>())
+        if memcmp(addressOf(copied), addressOf(sent), sizeOf<Pair>()) != 0 {
             return 1
         }
-        copyMemory(addressOf(copied), addressOf(received), sizeOf<Pair>())
         setMemory(addressOf(bytes[1]), 255, 3)
         const pointer = addressOf(register)
         volatileWrite(pointer, 41)
