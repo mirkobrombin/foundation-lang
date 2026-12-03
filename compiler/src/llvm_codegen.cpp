@@ -4,13 +4,14 @@
 #include "foundation/lower.hpp"
 #include "foundation/package.hpp"
 
+#include <llvm-c/BitWriter.h>
+
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/BinaryFormat/Dwarf.h>
-#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DIBuilder.h>
@@ -8568,15 +8569,12 @@ bool emitLlvmBitcode(const FirProgram &program, const std::filesystem::path &out
     if (!generated.has_value()) {
         return false;
     }
-    std::error_code error;
-    llvm::raw_fd_ostream bitcode(output.string(), error, llvm::sys::fs::OF_None);
-    if (error) {
+    int descriptor{};
+    if (const auto error = llvm::sys::fs::openFileForWrite(output.string(), descriptor); error) {
         diagnostics.error("FDN8004", "cannot create LLVM bitcode: " + error.message(), {});
         return false;
     }
-    llvm::WriteBitcodeToFile(*generated->module, bitcode);
-    bitcode.flush();
-    if (bitcode.has_error()) {
+    if (LLVMWriteBitcodeToFD(llvm::wrap(generated->module.get()), descriptor, 1, 0) != 0) {
         diagnostics.error("FDN8004", "LLVM failed while writing the bitcode file", {});
         return false;
     }
