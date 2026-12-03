@@ -60,16 +60,16 @@ the same compiler for existing scripts and will be removed in a later release.
 
 ## Build and output
 
-`build`, `run`, and `test` use the LLVM backend unless `--backend c` is given. The backend writes
-the program as LLVM bitcode and links it with the runtime bitcode through link-time optimization,
-so checked arithmetic, string operations, and allocation from the runtime inline into the program
-and unreachable runtime code is removed. The runtime bitcode is built by the SDK build for the
-host triple and installed as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from
-its build tree finds it next to its executable. Without bitcode for the triple, the runtime C
-sources join the same link. Clang drives the link with `lld`, so no system C compiler takes part;
-Clang compiles C only for the native sources a package declares. `FOUNDATION_CLANG` selects the
-Clang driver; otherwise the SDK's `bin/clang` is used when present, then the configured Clang.
-`FDN8014` reports a triple without runtime bitcode when no Clang can build it.
+`build`, `run`, and `test` use the LLVM backend unless `--backend c` is given. For host builds,
+the SDK uses Clang and `lld` from the same LLVM major version for link-time optimization when
+available. Otherwise, LLVM emits native objects and the host C compiler builds the runtime and
+links the program. `FOUNDATION_CLANG` explicitly selects the Clang driver for LTO.
+
+With LTO, the linker inlines checked arithmetic, string operations, and allocation from the
+runtime into the program and removes unreachable code. The SDK build installs runtime bitcode
+as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from its build tree finds it
+next to its executable. Without bitcode for the triple, the runtime C sources join the same
+link. An unavailable explicitly selected Clang is reported as `FDN8014`.
 
 Checked integer arithmetic lowers to the `llvm.*.with.overflow` intrinsics and inline comparisons
 for division, remainder, shifts, negation, and index bounds. The failure branch is unlikely and

@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.format
 import std.fs
 import std.io
 import std.path
@@ -305,6 +306,7 @@ fn compilerAddTargetPlatformLinks(
 // and the libraries into one executable for the target.
 fn compileGeneratedProgram(
     compiler String,
+    ltoClang String,
     &target compilerBuildTarget,
     generated String,
     outputPath String,
@@ -312,13 +314,9 @@ fn compileGeneratedProgram(
     &options compilerNativeOptions,
     verifyAllocations bool
 ) i32 {
-    const llvmBackend = match options.backend {
-        Llvm: true
-        C: false
-    }
-    if llvmBackend && !target.toolchain {
+    if !text.IsEmpty(ltoClang) {
         return compileGeneratedLlvm(
-            generated, outputPath, sdkRoot, &options, verifyAllocations, &target)
+            ltoClang, generated, outputPath, sdkRoot, &options, verifyAllocations, &target)
     }
     var command = match openCompilerProcess(compiler) {
         None: {
@@ -379,18 +377,18 @@ fn compilerLineText(value String) String {
     packageSlice(value, 0, end)
 }
 
-fn compilerClangTriple(clang String) Option<String> {
+fn compilerToolLine(program String, argument String) Option<String> {
     const processOptions = process.Options {
         WorkingDirectory = .None
         InheritEnvironment = true
         OutputLimit = 65536
     }
-    const opened = process.Open(clang, $processOptions) else error {
+    const opened = process.Open(program, $processOptions) else error {
         discard error
         return .None
     }
     var command = opened
-    if !compilerAddArgument(&command, "-dumpmachine") return .None
+    if !compilerAddArgument(&command, argument) return .None
     const output = command.Capture() else error {
         discard error
         return .None
@@ -400,9 +398,49 @@ fn compilerClangTriple(clang String) Option<String> {
         discard error
         return .None
     }
-    const triple = compilerLineText(stdout)
-    if text.IsEmpty(triple) return .None
-    .Some(triple)
+    const line = compilerLineText(stdout)
+    if text.IsEmpty(line) return .None
+    .Some(line)
+}
+
+// Use native objects when the automatically selected Clang cannot read the SDK's bitcode.
+fn compilerHostLtoClang(
+    sdkRoot String,
+    &target compilerBuildTarget,
+    backend compilerBackend
+) String {
+    if target.toolchain return ""
+    match backend {
+        C: {
+            return ""
+        }
+        Llvm: {}
+    }
+    const clang = compilerToolchainClang(sdkRoot)
+    if !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_CLANG", "")) return clang
+    const version = match compilerToolLine(clang, "-dumpversion") {
+        None: {
+            return ""
+        }
+        Some(found): found
+    }
+    const major = format.U64(u64.From(llvmMajorVersion()))
+    if version != major && !text.StartsWith(version, major + ".") return ""
+    const linkerName = match target.platform {
+        Windows: "lld-link"
+        MacOS: "ld64.lld"
+        _: "ld.lld"
+    }
+    const linker = match compilerToolLine(clang, "-print-prog-name=" + linkerName) {
+        None: {
+            return ""
+        }
+        Some(found): found
+    }
+    match compilerToolLine(compilerToolPath(linker), "--version") {
+        None: ""
+        Some(found): clang if text.Contains(found, "LLD " + major + ".") else ""
+    }
 }
 
 fn compilerExecutableRuntimeBitcode(relative String) Option<String> {
@@ -436,6 +474,7 @@ fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
 // declares. Without runtime bitcode for the triple, the runtime sources join
 // the same link.
 fn compileGeneratedLlvm(
+    clang String,
     generated String,
     outputPath String,
     sdkRoot String,
@@ -443,8 +482,7 @@ fn compileGeneratedLlvm(
     verifyAllocations bool,
     &target compilerBuildTarget
 ) i32 {
-    const clang = compilerToolchainClang(sdkRoot)
-    const triple = match compilerClangTriple(clang) {
+    const triple = match compilerToolLine(clang, "-dumpmachine") {
         None: {
             discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
                 "no runtime bitcode for the host triple and no Clang to build it: " +

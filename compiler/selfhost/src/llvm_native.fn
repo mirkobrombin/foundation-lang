@@ -7,6 +7,7 @@ extern c fn llvmInitializeTargets() void as foundation_llvm_initialize_targets
 
 extern c fn llvmMemoryAllocate(size usize) *void as malloc
 extern c fn llvmMemoryRelease(pointer *void) void as free
+extern c fn llvmGetVersion(major *u32, minor *u32, patch *u32) void as LLVMGetVersion
 extern c fn llvmDisposeMessage(message *u8) void as LLVMDisposeMessage
 extern c fn llvmDefaultTriple() *u8 as LLVMGetDefaultTargetTriple
 extern c fn llvmNormalizeTriple(triple *const u8) *u8 as LLVMNormalizeTargetTriple
@@ -113,6 +114,18 @@ fn llvmReleaseText(value *u8) void {
     // SAFETY: value came from llvmCopyText and is released once.
     unsafe {
         llvmMemoryRelease(pointerCast<*void>(value))
+    }
+}
+
+fn llvmMajorVersion() u32 {
+    const slot = llvmNewSlot()
+    // SAFETY: the aligned slot holds a u32, and LLVM accepts null for the other components.
+    unsafe {
+        const major = pointerCast<*u32>(slot)
+        llvmGetVersion(major, null<*u32>(), null<*u32>())
+        const result = *major
+        llvmReleaseSlot(slot)
+        return result
     }
 }
 

@@ -484,18 +484,18 @@ fn writeCompilerGeneratedProgram(
     &options compilerNativeOptions,
     directory String,
     name String,
-    testEntry Option<u64>
+    testEntry Option<u64>,
+    bitcode bool
 ) Option<String> {
     const llvmBackend = match options.backend {
         Llvm: true
         C: false
     }
     if llvmBackend {
-        const extension = compilerObjectExtensionFor(target.platform) if target.toolchain else ".bc"
+        const extension = ".bc" if bitcode else compilerObjectExtensionFor(target.platform)
         const object = path.Join(directory, name + extension)
         const module = emitSelfHostedTargetLlvm(
             &program, input, testEntry, .None, compilerEmissionTarget(&target))
-        const bitcode = !target.toolchain
         if !writeCompilerObject(input, &target, module, object, true, bitcode) return .None
         return .Some(object)
     }
@@ -555,8 +555,10 @@ fn runCompilerBuild(
         }
         Some(value): value
     }
+    const ltoClang = compilerHostLtoClang(root, &target, options.backend)
     const generated = match writeCompilerGeneratedProgram(
-        input, &lowered.program, &target, &options, temporary, "program", .None) {
+        input, &lowered.program, &target, &options, temporary, "program", .None,
+        !text.IsEmpty(ltoClang)) {
         None: {
             removeCompilerTempDirectory(temporary)
             return 1
@@ -570,7 +572,7 @@ fn runCompilerBuild(
         return 1
     }
     const status = compileGeneratedProgram(
-        compiler, &target, generated, outputPath, root, &options, false)
+        compiler, ltoClang, &target, generated, outputPath, root, &options, false)
     removeCompilerTempDirectory(temporary)
     status
 }
@@ -698,6 +700,7 @@ fn runCompilerTests(
             return 1
         }
     }
+    const ltoClang = compilerHostLtoClang(root, &target, options.backend)
     var passed u64 = 0
     var tests u64 = 0
     var function u64 = 0
@@ -711,7 +714,7 @@ fn runCompilerTests(
                     executableDirectory, compilerTargetExecutableName(target.platform, stem))
                 const generated = match writeCompilerGeneratedProgram(
                     input, &lowered.program, &target, &options, temporary, stem,
-                    .Some(function)) {
+                    .Some(function), !text.IsEmpty(ltoClang)) {
                     None: {
                         removeCompilerTempDirectory(temporary)
                         return 1
@@ -719,7 +722,7 @@ fn runCompilerTests(
                     Some(value): value
                 }
                 const compiled = compileGeneratedProgram(
-                    compiler, &target, generated, executable, root, &options, true)
+                    compiler, ltoClang, &target, generated, executable, root, &options, true)
                 if compiled != 0 {
                     removeCompilerTempDirectory(temporary)
                     return compiled
