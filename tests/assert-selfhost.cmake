@@ -285,6 +285,10 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/raw-pointer-field.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/raw-pointer-field.out"
         "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} raw pointer C record run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/raw-pointer-c-record.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/raw-pointer-c-record.out"
+        "-DBACKEND=${backend}")
 endforeach()
 foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} C struct result run" assert-run-native-single.cmake

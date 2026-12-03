@@ -1,0 +1,40 @@
+import std.format
+
+@layout(c)
+struct Holder {
+    Items *Record
+    Count u32
+}
+
+@layout(c)
+struct Record {
+    Id u32
+    Name [4]u8
+}
+
+fn hold(&values [Record]) Holder {
+    // SAFETY: the holder is used only while the array behind the slice is alive.
+    unsafe {
+        return Holder { Items = values.pointer Count = 2 }
+    }
+}
+
+fn main() i32 {
+    var storage [2]Record = [
+        Record { Id = 7 Name = [65, 66, 0, 0] },
+        Record { Id = 9 Name = [67, 0, 0, 0] }
+    ]
+    const held = hold(&storage)
+    var total u64 = 0
+    // SAFETY: the holder covers the two live records of storage.
+    unsafe {
+        var at usize = 0
+        while at < usize.From(held.Count) {
+            const record = *(held.Items + at)
+            total += u64.From(record.Id) + u64.From(record.Name[0])
+            at += 1
+        }
+    }
+    print("total " + format.U64(total))
+    0
+}

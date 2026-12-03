@@ -179,11 +179,44 @@ fn analyzeSemanticFunctions(
     }
 }
 
+// Checks the struct pointees of raw pointers met while the types were still
+// being declared, once every field and C layout is known.
+fn checkSemanticRecordPointees(
+    &analyzer semanticAnalyzer,
+    &source program
+) void {
+    analyzer.state.deferRecordPointees = false
+    var index u64 = 0
+    while index < analyzer.state.pendingRecordPointees.len() {
+        var pointee = match analyzer.state.pendingRecordPointees.take(index) {
+            None: panic("pending pointee slot is empty")
+            Some(pointee): pointee
+        }
+        var span = match analyzer.state.pendingRecordPointeeSpans.take(index) {
+            None: panic("pending pointee span slot is empty")
+            Some(span): span
+        }
+        if !isSemanticCRecordType(&analyzer, &source, &pointee) {
+            analyzer.diagnostics.reportError(
+                "FDN2214",
+                "raw pointer pointee must be a C ABI scalar or pointer",
+                span
+            )
+        }
+        analyzer.state.pendingRecordPointees.restore(index, $pointee)
+        analyzer.state.pendingRecordPointeeSpans.restore(index, span)
+        index += 1
+    }
+    analyzer.state.pendingRecordPointees.clear()
+    analyzer.state.pendingRecordPointeeSpans.clear()
+}
+
 fn analyzeProgram(
     &source program,
     options analyzeOptions
 ) semanticAnalysis {
     var analyzer = newSemanticAnalyzer(&source, options)
+    analyzer.state.deferRecordPointees = true
     declareSemanticTypes(&analyzer, &source)
     declareSemanticDropOwners(&analyzer, &source)
     resolveSemanticContracts(&analyzer, &source)
@@ -191,6 +224,7 @@ fn analyzeProgram(
     resolveSemanticEnums(&analyzer, &source)
     rejectSemanticTypeCycles(&analyzer, &source)
     resolveSemanticCLayouts(&analyzer, &source)
+    checkSemanticRecordPointees(&analyzer, &source)
     resolveSemanticAttributeDeclarations(&analyzer, &source)
     declareSemanticFunctions(&analyzer, &source)
     resolveSemanticAppliedAttributes(&analyzer, &source)

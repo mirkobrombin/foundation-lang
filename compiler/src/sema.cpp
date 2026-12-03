@@ -398,6 +398,7 @@ class Analyzer {
     }
 
     std::optional<SemanticModel> run() {
+        deferRecordPointees_ = true;
         declareStructs();
         declareEnums();
         declareContracts();
@@ -407,6 +408,7 @@ class Analyzer {
         resolveEnums();
         rejectTypeCycles();
         resolveCLayouts();
+        checkRecordPointees();
         resolveAttributeDeclarations();
         declareFunctions();
         resolveAppliedAttributes();
@@ -1521,6 +1523,19 @@ class Analyzer {
             }
         }
         return false;
+    }
+
+    // Checks the struct pointees of raw pointers met while the types were
+    // still being declared, once every field and C layout is known.
+    void checkRecordPointees() {
+        deferRecordPointees_ = false;
+        for (const auto &[pointee, span] : pendingRecordPointees_) {
+            if (!isCRecordType(pointee)) {
+                diagnostics_.error("FDN2214",
+                                   "raw pointer pointee must be a C ABI scalar or pointer", span);
+            }
+        }
+        pendingRecordPointees_.clear();
     }
 
     void resolveStructs() {
@@ -7639,7 +7654,11 @@ class Analyzer {
         } else if ((base->kind == TypeKind::Raw || base->kind == TypeKind::RawConst) &&
                    !base->arguments.empty()) {
             const auto &pointee = base->arguments.front();
-            const auto supported = pointee == voidType ||
+            const auto deferred = deferRecordPointees_ && pointee.kind == TypeKind::Struct;
+            if (deferred) {
+                pendingRecordPointees_.emplace_back(pointee, syntax.span);
+            }
+            const auto supported = deferred || pointee == voidType ||
                                    (isMachineScalar(pointee) && pointee != neverType) ||
                                    isCRecordType(pointee) ||
                                    ((pointee.kind == TypeKind::Raw ||
@@ -8403,6 +8422,8 @@ class Analyzer {
     Diagnostics &diagnostics_;
     AnalyzeOptions options_;
     SemanticModel model_;
+    bool deferRecordPointees_{};
+    std::vector<std::pair<Type, SourceSpan>> pendingRecordPointees_;
     std::unordered_map<std::string, FirStructId> structs_;
     std::unordered_map<std::string, FirEnumId> enums_;
     std::unordered_map<std::string, std::size_t> contracts_;

@@ -675,7 +675,15 @@ fn resolveSemanticType(
     if (base.kind.Matches("Raw") || base.kind.Matches("RawConst")) &&
         base.arguments.len() != 0 {
         var pointee = semanticTypeArgument(&base, 0)
-        var supported = pointee.kind.Matches("Void") ||
+        const deferred = analyzer.state.deferRecordPointees &&
+            pointee.kind.Matches("Struct")
+        if deferred {
+            discard analyzer.state.pendingRecordPointees.add(
+                copySemanticType(&pointee)
+            )
+            discard analyzer.state.pendingRecordPointeeSpans.add(syntax.span)
+        }
+        var supported = deferred || pointee.kind.Matches("Void") ||
             (isSemanticMachineScalar(&pointee) && !pointee.kind.Matches("Never")) ||
             isSemanticCRecordType(&analyzer, &source, &pointee)
         if (pointee.kind.Matches("Raw") || pointee.kind.Matches("RawConst")) &&
