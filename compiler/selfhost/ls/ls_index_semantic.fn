@@ -1,0 +1,567 @@
+package foundation.compiler
+
+import std.text
+
+fn lsSemanticFunctionCount(&model semanticModel) u64 {
+    model.functions.len()
+}
+
+fn lsSemanticLocalCount(&model semanticModel, function u64) u64 {
+    if function >= model.functions.len() return 0
+    const value = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    const count = value.locals.len()
+    model.functions.restore(function, $value)
+    count
+}
+
+// One semantic local as the language server reads it.
+struct lsLocalInfo {
+    name String
+    type semanticType
+    readBinding bool
+}
+
+fn lsSemanticLocal(&model semanticModel, function u64, local u64) Option<lsLocalInfo> {
+    if function >= model.functions.len() return .None
+    var value = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var result Option<lsLocalInfo> = .None
+    if local < value.locals.len() {
+        var declaration = match value.locals.take(local) {
+            None: panic("semantic local slot is empty")
+            Some(found): found
+        }
+        result = .Some(lsLocalInfo {
+            name = text.Copy(declaration.name)
+            type = copySemanticType(&declaration.type)
+            readBinding = declaration.readBinding
+        })
+        value.locals.restore(local, $declaration)
+    }
+    model.functions.restore(function, $value)
+    result
+}
+
+fn lsSemanticParameters(&model semanticModel, function u64) own arena<u64> {
+    var result = newArena<u64>()
+    if function >= model.functions.len() return result
+    var value = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var index u64 = 0
+    while index < value.parameters.len() {
+        discard result.add(lsU64At(&value.parameters, index))
+        index += 1
+    }
+    model.functions.restore(function, $value)
+    result
+}
+
+fn lsSemanticReturnType(&model semanticModel, function u64) semanticType {
+    var value = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    const result = copySemanticType(&value.returnType)
+    model.functions.restore(function, $value)
+    result
+}
+
+fn lsSemanticStructFields(&model semanticModel, declaration u64) own arena<semanticType> {
+    var result = newArena<semanticType>()
+    if declaration >= model.structs.len() return result
+    var value = match model.structs.take(declaration) {
+        None: panic("semantic struct slot is empty")
+        Some(found): found
+    }
+    var index u64 = 0
+    while index < value.fieldTypes.len() {
+        discard result.add(lsTypeAt(&value.fieldTypes, index))
+        index += 1
+    }
+    model.structs.restore(declaration, $value)
+    result
+}
+
+fn lsSemanticEnumPayloads(&model semanticModel, declaration u64) own arena<Option<semanticType>> {
+    var result = newArena<Option<semanticType>>()
+    if declaration >= model.enums.len() return result
+    var value = match model.enums.take(declaration) {
+        None: panic("semantic enum slot is empty")
+        Some(found): found
+    }
+    var index u64 = 0
+    while index < value.payloadTypes.len() {
+        var payload = match value.payloadTypes.take(index) {
+            None: panic("semantic payload slot is empty")
+            Some(found): found
+        }
+        match replace payload with .None {
+            None: {
+                discard result.add(.None)
+            }
+            Some(found): {
+                var typed = found
+                discard result.add(.Some(copySemanticType(&typed)))
+                payload = .Some(typed)
+            }
+        }
+        value.payloadTypes.restore(index, $payload)
+        index += 1
+    }
+    model.enums.restore(declaration, $value)
+    result
+}
+
+fn lsOptionTypeAt(&values arena<Option<semanticType>>, index u64) Option<semanticType> {
+    var value = match values.take(index) {
+        None: panic("optional type slot is empty")
+        Some(found): found
+    }
+    var result Option<semanticType> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var typed = found
+            result = .Some(copySemanticType(&typed))
+            value = .Some(typed)
+        }
+    }
+    values.restore(index, $value)
+    result
+}
+
+fn lsExpressionType(&model semanticModel, expression u64) semanticType {
+    lsTypeAt(&model.expressionTypes, expression)
+}
+
+fn lsProgramStructName(&syntax program, declaration u64) String {
+    const value = match syntax.structs.take(declaration) {
+        None: panic("struct slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value.name)
+    syntax.structs.restore(declaration, $value)
+    result
+}
+
+fn lsProgramEnumName(&syntax program, declaration u64) String {
+    const value = match syntax.enums.take(declaration) {
+        None: panic("enum slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value.name)
+    syntax.enums.restore(declaration, $value)
+    result
+}
+
+fn lsProgramContractName(&syntax program, declaration u64) String {
+    const value = match syntax.contracts.take(declaration) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value.name)
+    syntax.contracts.restore(declaration, $value)
+    result
+}
+
+fn lsFunctionTypeParameters(&syntax program, function u64) own arena<String> {
+    var value = match syntax.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = symbolStringArena(&value.typeParameters)
+    syntax.functions.restore(function, $value)
+    result
+}
+
+struct lsActiveType {
+    kind String
+    declaration u64
+}
+
+fn lsActiveContains(&active arena<lsActiveType>, kind String, declaration u64) bool {
+    var index u64 = 0
+    while index < active.len() {
+        const value = match active.take(index) {
+            None: panic("active type slot is empty")
+            Some(found): found
+        }
+        const same = value.kind == kind && value.declaration == declaration
+        active.restore(index, $value)
+        if same return true
+        index += 1
+    }
+    false
+}
+
+fn lsActiveRemove(&active arena<lsActiveType>, kind String, declaration u64) void {
+    var kept = newArena<lsActiveType>()
+    var index u64 = 0
+    while index < active.len() {
+        const value = match active.take(index) {
+            None: panic("active type slot is empty")
+            Some(found): found
+        }
+        if !(value.kind == kind && value.declaration == declaration) {
+            discard kept.add($value)
+        }
+        index += 1
+    }
+    active.clear()
+    index = 0
+    while index < kept.len() {
+        const value = match kept.take(index) {
+            None: panic("active type slot is empty")
+            Some(found): found
+        }
+        discard active.add($value)
+        index += 1
+    }
+}
+
+methods lsIndexBuilder {
+    fn HasDrop(&self, name String) bool {
+        match self.dropOwners.Find(name) {
+            None: false
+            Some(found): {
+                discard found
+                true
+            }
+        }
+    }
+
+    fn IsCopyParameterType(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &type semanticType,
+        &active arena<lsActiveType>
+    ) bool {
+        if isSemanticNumeric(&type) || type.kind.Matches("Bool") return true
+        if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+            return type.arguments.len() == 1
+        }
+        if type.kind.Matches("Array") && type.arguments.len() == 1 {
+            var element = lsTypeAt(&type.arguments, 0)
+            return self.IsCopyParameterType(&syntax, &model, &element, &active)
+        }
+        const structType = type.kind.Matches("StructValue")
+        if !structType && !type.kind.Matches("EnumValue") return false
+        const kind = type.kind.Name()
+        if lsActiveContains(&active, kind, type.declaration) return true
+        discard active.add(lsActiveType { kind = text.Copy(kind) declaration = type.declaration })
+        var copy = true
+        if structType && type.declaration < model.structs.len() {
+            if self.HasDrop(lsProgramStructName(&syntax, type.declaration)) {
+                copy = false
+            }
+            if copy {
+                var fields = lsSemanticStructFields(&model, type.declaration)
+                var index u64 = 0
+                while index < fields.len() {
+                    var field = lsTypeAt(&fields, index)
+                    var substituted = substituteSemanticType(&field, &type.arguments)
+                    if !self.IsCopyParameterType(&syntax, &model, &substituted, &active) {
+                        copy = false
+                        break
+                    }
+                    index += 1
+                }
+            }
+        }
+        if structType && type.declaration >= model.structs.len() {
+            copy = true
+        }
+        if !structType && type.declaration >= model.enums.len() {
+            copy = false
+        }
+        if !structType && type.declaration < model.enums.len() {
+            var payloads = lsSemanticEnumPayloads(&model, type.declaration)
+            var index u64 = 0
+            while index < payloads.len() {
+                match lsOptionTypeAt(&payloads, index) {
+                    None: {}
+                    Some(payload): {
+                        var payloadType = payload
+                        var substituted = substituteSemanticType(&payloadType, &type.arguments)
+                        if !self.IsCopyParameterType(&syntax, &model, &substituted, &active) {
+                            copy = false
+                        }
+                    }
+                }
+                if !copy break
+                index += 1
+            }
+        }
+        lsActiveRemove(&active, kind, type.declaration)
+        copy
+    }
+
+    fn DisplayType(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &type semanticType,
+        &typeParameters arena<String>
+    ) String {
+        if type.kind.Matches("Parameter") && type.declaration < typeParameters.len() {
+            return lsStringAt(&typeParameters, type.declaration)
+        }
+        const count = type.arguments.len()
+        if (type.kind.Matches("Own") || type.kind.Matches("View") || type.kind.Matches("Edit")) &&
+            count == 1 {
+            var inner = lsTypeAt(&type.arguments, 0)
+            return lsKindName(type.kind) + " " +
+                self.DisplayType(&syntax, &model, &inner, &typeParameters)
+        }
+        if (type.kind.Matches("Raw") || type.kind.Matches("RawConst")) && count == 1 {
+            var inner = lsTypeAt(&type.arguments, 0)
+            const prefix = "*" if type.kind.Matches("Raw") else "*const "
+            return prefix + self.DisplayType(&syntax, &model, &inner, &typeParameters)
+        }
+        if type.kind.Matches("Array") && count == 1 {
+            var inner = lsTypeAt(&type.arguments, 0)
+            return "[" + lsDecimal(type.declaration) + "]" +
+                self.DisplayType(&syntax, &model, &inner, &typeParameters)
+        }
+        if type.kind.Matches("Slice") && count == 1 {
+            var inner = lsTypeAt(&type.arguments, 0)
+            return "[" + self.DisplayType(&syntax, &model, &inner, &typeParameters) + "]"
+        }
+        if type.kind.Matches("Function") && count != 0 {
+            var result = "fn("
+            if isTransferableSemanticFunction(&type) {
+                result = "transferable fn("
+            }
+            if isCSemanticFunction(&type) {
+                result = "extern c fn("
+            }
+            var index u64 = 1
+            while index < count {
+                if index != 1 {
+                    result += ", "
+                }
+                var parameter = lsTypeAt(&type.arguments, index)
+                result += self.DisplayFunctionParameter(
+                    &syntax, &model, &parameter, &typeParameters)
+                index += 1
+            }
+            var returned = lsTypeAt(&type.arguments, 0)
+            return result + ") " + self.DisplayType(&syntax, &model, &returned, &typeParameters)
+        }
+        if type.kind.Matches("Task") && count == 1 {
+            var inner = lsTypeAt(&type.arguments, 0)
+            return "Task<" + self.DisplayType(&syntax, &model, &inner, &typeParameters) + ">"
+        }
+        if (type.kind.Matches("Channel") || type.kind.Matches("Sender") ||
+            type.kind.Matches("Receiver")) && count == 1 {
+            var inner = lsTypeAt(&type.arguments, 0)
+            return lsKindName(type.kind) + "<" +
+                self.DisplayType(&syntax, &model, &inner, &typeParameters) + ">"
+        }
+        var result = lsKindName(type.kind)
+        if type.kind.Matches("StructValue") && type.declaration < syntax.structs.len() {
+            result = metadataShortName(lsProgramStructName(&syntax, type.declaration))
+        }
+        if type.kind.Matches("EnumValue") && type.declaration < syntax.enums.len() {
+            result = metadataShortName(lsProgramEnumName(&syntax, type.declaration))
+        }
+        if type.kind.Matches("ContractValue") && type.declaration < syntax.contracts.len() {
+            result = metadataShortName(lsProgramContractName(&syntax, type.declaration))
+        }
+        if count == 0 return result
+        result += "<"
+        var index u64 = 0
+        while index < count {
+            if index != 0 {
+                result += ", "
+            }
+            var argument = lsTypeAt(&type.arguments, index)
+            result += self.DisplayType(&syntax, &model, &argument, &typeParameters)
+            index += 1
+        }
+        result + ">"
+    }
+
+    fn DisplayFunctionParameter(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &parameter semanticType,
+        &typeParameters arena<String>
+    ) String {
+        if parameter.kind.Matches("View") && parameter.declaration == 1 &&
+            parameter.arguments.len() == 1 {
+            var inner = lsTypeAt(&parameter.arguments, 0)
+            return self.DisplayType(&syntax, &model, &inner, &typeParameters)
+        }
+        if parameter.kind.Matches("Edit") && parameter.arguments.len() == 1 {
+            var inner = lsTypeAt(&parameter.arguments, 0)
+            return "&" + self.DisplayType(&syntax, &model, &inner, &typeParameters)
+        }
+        var active = newArena<lsActiveType>()
+        if !parameter.kind.Matches("Own") &&
+            !self.IsCopyParameterType(&syntax, &model, &parameter, &active) {
+            return "$" + self.DisplayType(&syntax, &model, &parameter, &typeParameters)
+        }
+        self.DisplayType(&syntax, &model, &parameter, &typeParameters)
+    }
+
+    fn DeclareLocal(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        function u64,
+        local u64,
+        kind u64,
+        span sourceSpan,
+        renameable bool,
+        addDefinition bool,
+        documentation String
+    ) void {
+        if function >= self.localSymbols.len() ||
+            local >= lsLocalCount(&self.localSymbols, function) ||
+            function >= syntax.functions.len() {
+            return
+        }
+        const declaration = match lsSemanticLocal(&model, function, local) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const lsLocalInfo { name type readBinding } = declaration
+        var displayed = type
+        if readBinding && (displayed.kind.Matches("View") || displayed.kind.Matches("Edit")) &&
+            displayed.arguments.len() == 1 {
+            displayed = lsTypeAt(&displayed.arguments, 0)
+        }
+        const symbol = lsId(kind, function, local)
+        lsSetLocalSymbol(&self.localSymbols, function, local, .Some(symbol))
+        var typeParameters = lsFunctionTypeParameters(&syntax, function)
+        const detail = name + " " + self.DisplayType(&syntax, &model, &displayed, &typeParameters)
+        const pendingSymbol = lsSymbol {
+            id = symbol
+            name = text.Copy(name)
+            detail = detail
+            scope = "local:" + lsDecimal(function)
+            definition = span
+            renameable = renameable && !lsSourceIsStandard(&sources, span)
+            documentation = text.Copy(documentation)
+        }
+        self.AddSymbol(
+            &sources,
+            $pendingSymbol,
+            addDefinition,
+            false
+        )
+    }
+
+    fn PrepareLocals(&self, &model semanticModel) void {
+        var function u64 = 0
+        while function < model.functions.len() {
+            const count = lsSemanticLocalCount(&model, function)
+            var symbols = newArena<Option<lsSymbolId>>()
+            var aliases = newArena<Option<lsLocalRef>>()
+            while symbols.len() < count {
+                discard symbols.add(.None)
+                discard aliases.add(.None)
+            }
+            discard self.localSymbols.add($symbols)
+            discard self.localAliases.add($aliases)
+            function += 1
+        }
+    }
+
+    fn ElseStart(&self, &sources arena<projectSource>, span sourceSpan) u64 {
+        if span.source >= sources.len() return span.offset
+        const source = compilerProjectSourceContents(&sources, span.source)
+        match lsFindFrom(source, "else", span.offset) {
+            None: span.offset
+            Some(found): found + 4
+        }
+    }
+
+    fn AddParameterLocals(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        function u64
+    ) void {
+        var declaration = match syntax.functions.take(function) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        const timedOut = lsHasStateTimeout(&declaration)
+        if timedOut {
+            syntax.functions.restore(function, $declaration)
+            return
+        }
+        const functionSpan = declaration.span
+        const functionName = metadataShortName(declaration.name)
+        var parameters = lsListTake<parameter>(&declaration.parameters)
+        syntax.functions.restore(function, $declaration)
+        var semanticParameters = lsSemanticParameters(&model, function)
+        var documentation = newArena<String>()
+        var names = newArena<String>()
+        var spans = newArena<sourceSpan>()
+        var index u64 = 0
+        while index < parameters.len() {
+            var value = match parameters.take(index) {
+                None: panic("parameter slot is empty")
+                Some(found): found
+            }
+            discard names.add(text.Copy(value.name))
+            discard spans.add(value.span)
+            const parameterText = "" if value.name == "self" else
+            symbolParameterDocumentation(&sources, &value)
+            discard documentation.add($parameterText)
+            parameters.restore(index, $value)
+            index += 1
+        }
+        var restoring = match syntax.functions.take(function) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        lsListRestore<parameter>(&restoring.parameters, $parameters)
+        syntax.functions.restore(function, $restoring)
+        index = 0
+        while index < names.len() && index < semanticParameters.len() {
+            const name = lsStringAt(&names, index)
+            const receiver = name == "self"
+            const span = lsIdentifierSpan(&sources, functionSpan, functionName, 0) if receiver else
+            lsSpanAt(&spans, index)
+            self.DeclareLocal(
+                &syntax,
+                &model,
+                &sources,
+                function,
+                lsU64At(&semanticParameters, index),
+                lsKindParameter(),
+                span,
+                !receiver,
+                !receiver,
+                lsStringAt(&documentation, index)
+            )
+            index += 1
+        }
+    }
+}
+
+fn lsSpanAt(&values arena<sourceSpan>, index u64) sourceSpan {
+    const value = match values.take(index) {
+        None: panic("span slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}

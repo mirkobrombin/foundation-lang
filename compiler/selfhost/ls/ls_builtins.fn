@@ -1,0 +1,170 @@
+package foundation.compiler
+
+// A compiler builtin as editors present it: its signature, completion
+// snippet, documentation, and parameter label.
+struct lsBuiltin {
+    name String
+    signature String
+    insertText String
+    documentation String
+    parameter String
+}
+
+fn lsBuiltinInfo(name String) Option<lsBuiltin> {
+    if name == "print" {
+        return .Some(lsBuiltin {
+            name = "print"
+            signature = "fn print(value String) void"
+            insertText = "print(${1:value})"
+            documentation = "Writes one UTF-8 String followed by a newline. The call " +
+                "reads its argument without consuming an owned String."
+            parameter = "value String"
+        })
+    }
+    if name == "panic" {
+        return .Some(lsBuiltin {
+            name = "panic"
+            signature = "fn panic(message String) never"
+            insertText = "panic(${1:message})"
+            documentation = "Terminates the program with a complete Foundation source " +
+                "trace. Panic does not unwind or run drop glue; recoverable " +
+                "failures use `Result<T, E>`."
+            parameter = "message String"
+        })
+    }
+    if name == "len" {
+        return .Some(lsBuiltin {
+            name = "len"
+            signature = "fn len(value String | [N]T | [T]) usize"
+            insertText = "len(${1:value})"
+            documentation = "Returns the encoded byte length of a String or the element " +
+                "count of an array or slice. The call reads its argument " +
+                "without consuming it."
+            parameter = "value String | [N]T | [T]"
+        })
+    }
+    if name == "null" {
+        return .Some(lsBuiltin {
+            name = "null"
+            signature = "fn null<P>() P"
+            insertText = "null<${1:*void}>()"
+            documentation = "Constructs a null raw pointer of the explicit pointer " +
+                "type, for example `null<*void>()`. This is available only " +
+                "inside `unsafe`."
+            parameter = ""
+        })
+    }
+    if name == "isNull" {
+        return .Some(lsBuiltin {
+            name = "isNull"
+            signature = "fn isNull(pointer P) bool"
+            insertText = "isNull(${1:pointer})"
+            documentation = "Checks a raw or C function pointer without dereferencing " +
+                "it and is safe outside `unsafe`."
+            parameter = "pointer P"
+        })
+    }
+    if name == "cString" {
+        return .Some(lsBuiltin {
+            name = "cString"
+            signature = "fn cString(literal String) *const u8"
+            insertText = "cString(${1:\"value\"})"
+            documentation = "Returns a process-lifetime, null-terminated pointer for a " +
+                "string literal. This is available only inside `unsafe`."
+            parameter = "literal String"
+        })
+    }
+    if name == "sizeOf" {
+        return .Some(lsBuiltin {
+            name = "sizeOf"
+            signature = "fn sizeOf<T>() usize"
+            insertText = "sizeOf<${1:T}>()"
+            documentation = "Returns the storage size of `T` for the current compilation target."
+            parameter = ""
+        })
+    }
+    if name == "alignOf" {
+        return .Some(lsBuiltin {
+            name = "alignOf"
+            signature = "fn alignOf<T>() usize"
+            insertText = "alignOf<${1:T}>()"
+            documentation = "Returns the alignment of `T` for the current compilation target."
+            parameter = ""
+        })
+    }
+    if name == "offsetOf" {
+        return .Some(lsBuiltin {
+            name = "offsetOf"
+            signature = "fn offsetOf<T>(field String) usize"
+            insertText = "offsetOf<${1:T}>(\"${2:field}\")"
+            documentation = "Returns the byte offset of a field of the `@layout(c)` " +
+                "struct `T`. The field is a string literal and may name a " +
+                "nested field with dots."
+            parameter = "field String"
+        })
+    }
+    if name == "pointerCast" {
+        return .Some(lsBuiltin {
+            name = "pointerCast"
+            signature = "fn pointerCast<P>(pointer R) P"
+            insertText = "pointerCast<${1:P}>(${2:pointer})"
+            documentation = "Converts a raw pointer to another raw pointer type or a C " +
+                "function pointer. This is available only inside `unsafe`."
+            parameter = "pointer R"
+        })
+    }
+    if name == "syscall" {
+        return .Some(lsBuiltin {
+            name = "syscall"
+            signature = "fn syscall(number usize, arguments...) isize"
+            insertText = "syscall(${1:number})"
+            documentation = "Performs a raw Linux system call with up to six integer or " +
+                "raw pointer arguments. A result between -4095 and -1 is a " +
+                "negated errno. This is available only inside `unsafe` on " +
+                "the linux target."
+            parameter = "number usize"
+        })
+    }
+    if name == "channel" {
+        return .Some(lsBuiltin {
+            name = "channel"
+            signature = "fn channel<T>(capacity u64) Channel<T>"
+            insertText = "channel<${1:T}>(${2:capacity})"
+            documentation = "Creates owned directional sender and receiver endpoints. " +
+                "Capacity zero creates a rendezvous channel; a positive " +
+                "capacity creates a bounded FIFO."
+            parameter = "capacity u64"
+        })
+    }
+    .None
+}
+
+fn lsBuiltinNames() own arena<String> {
+    var result = newArena<String>()
+    discard result.add("print")
+    discard result.add("panic")
+    discard result.add("len")
+    discard result.add("null")
+    discard result.add("isNull")
+    discard result.add("cString")
+    discard result.add("sizeOf")
+    discard result.add("alignOf")
+    discard result.add("offsetOf")
+    discard result.add("pointerCast")
+    discard result.add("syscall")
+    discard result.add("channel")
+    result
+}
+
+fn lsBuiltinHover(&builtin lsBuiltin) String {
+    "```foundation\n" + builtin.signature + "\n```\n\n" + builtin.documentation
+}
+
+fn lsBuiltinDefinitionUri(&builtin lsBuiltin) String {
+    "foundation-builtin://foundation/" + builtin.name + ".fn"
+}
+
+fn lsBuiltinDocument(&builtin lsBuiltin) String {
+    "// Built into the Foundation compiler.\n// " + builtin.documentation + "\n\n" +
+        builtin.signature + "\n"
+}

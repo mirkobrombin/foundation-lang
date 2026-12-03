@@ -30,7 +30,7 @@ methods parser {
                 var canTransfer = false
                 if self.check(.Identifier) &&
                     self.currentToken().text == "transferable" {
-                    discard self.advance()
+                    self.skip()
                     canTransfer = true
                 }
                 transferable.PushFront($canTransfer)
@@ -107,19 +107,19 @@ methods parser {
         }
         const cFunction = self.check(.Extern) &&
             self.peekToken(1).text == "c" &&
-            sameTokenKind(self.peekToken(2).kind, .Fn)
+            self.peekIs(2, .Fn)
         const transferableFunction = self.check(.Identifier) &&
             self.currentToken().text == "transferable" &&
-            sameTokenKind(self.peekToken(1).kind, .Fn)
+            self.peekIs(1, .Fn)
         if cFunction || transferableFunction || self.matchToken(.Fn) {
             const start = self.advance() if cFunction || transferableFunction
             else self.previousToken()
             if cFunction {
-                discard self.advance()
-                discard self.advance()
+                self.skip()
+                self.skip()
             }
             if transferableFunction {
-                discard self.advance()
+                self.skip()
             }
             var arguments = collections.NewList<typeSyntax>()
             var variadicType = false
@@ -130,8 +130,8 @@ methods parser {
                 var more = true
                 while more && self.atEllipsis() {
                     const ellipsis = self.advance()
-                    discard self.advance()
-                    discard self.advance()
+                    self.skip()
+                    self.skip()
                     more = false
                     if !cFunction {
                         self.diagnostics.reportError(
@@ -151,14 +151,14 @@ methods parser {
                 }
                 while more {
                     var mode = "[function-read]"
-                    var modeSpan = self.currentToken().span
+                    var modeSpan = self.currentSpan()
                     if self.matchToken(.Ampersand) {
                         mode = "[function-edit]"
-                        modeSpan = self.previousToken().span
+                        modeSpan = self.previousSpan()
                     }
                     if mode == "[function-read]" && self.matchToken(.Dollar) {
                         mode = "[function-transfer]"
-                        modeSpan = self.previousToken().span
+                        modeSpan = self.previousSpan()
                     }
                     var inner = self.parseTypeSyntax(
                         "FDN1121", "expected function parameter type")
@@ -174,8 +174,8 @@ methods parser {
                     more = self.matchToken(.Comma)
                     if more && self.atEllipsis() {
                         const ellipsis = self.advance()
-                        discard self.advance()
-                        discard self.advance()
+                        self.skip()
+                        self.skip()
                         more = false
                         if !cFunction {
                             self.diagnostics.reportError(
@@ -460,7 +460,7 @@ methods parser {
         kind tokenKind
     ) bool {
         self.lookaheadWithinBudget(start, position) &&
-            sameTokenKind(self.tokens.snapshot(position).kind, kind)
+            self.tokens.kindIs(position, kind)
     }
 }
 

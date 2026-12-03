@@ -1,0 +1,1170 @@
+package foundation.compiler
+
+import std.text
+
+// Symbol kinds in the order that sorts symbols, occurrences, and calls.
+fn lsKindFunction() u64 {
+    0
+}
+
+fn lsKindMethod() u64 {
+    1
+}
+
+fn lsKindStruct() u64 {
+    2
+}
+
+fn lsKindField() u64 {
+    3
+}
+
+fn lsKindEnum() u64 {
+    4
+}
+
+fn lsKindEnumVariant() u64 {
+    5
+}
+
+fn lsKindEnumPayload() u64 {
+    6
+}
+
+fn lsKindContract() u64 {
+    7
+}
+
+fn lsKindContractMethod() u64 {
+    8
+}
+
+fn lsKindAttribute() u64 {
+    9
+}
+
+fn lsKindParameter() u64 {
+    10
+}
+
+fn lsKindLocal() u64 {
+    11
+}
+
+// Identifies one symbol: a declaration kind, the declaration that owns it,
+// and the member within that declaration.
+struct lsSymbolId {
+    kind u64
+    owner u64
+    member u64
+}
+
+fn lsId(kind u64, owner u64, member u64) lsSymbolId {
+    lsSymbolId { kind = kind owner = owner member = member }
+}
+
+fn lsSameId(left lsSymbolId, right lsSymbolId) bool {
+    left.kind == right.kind && left.owner == right.owner && left.member == right.member
+}
+
+fn lsCompareId(left lsSymbolId, right lsSymbolId) i32 {
+    if left.kind != right.kind return -1 if left.kind < right.kind else 1
+    if left.owner != right.owner return -1 if left.owner < right.owner else 1
+    if left.member != right.member return -1 if left.member < right.member else 1
+    0
+}
+
+struct lsSymbol {
+    id lsSymbolId
+    name String
+    detail String
+    scope String
+    definition sourceSpan
+    renameable bool
+    documentation String
+}
+
+struct lsOccurrence {
+    symbol lsSymbolId
+    span sourceSpan
+    definition bool
+}
+
+struct lsCall {
+    caller lsSymbolId
+    callee lsSymbolId
+    span sourceSpan
+}
+
+struct lsTypeLink {
+    symbol lsSymbolId
+    type lsSymbolId
+}
+
+// The symbols of one analysis and every place that names them.
+struct lsIndex {
+    symbols own arena<lsSymbol>
+    occurrences own arena<lsOccurrence>
+    calls own arena<lsCall>
+    typeLinks own arena<lsTypeLink>
+}
+
+fn newLsIndex() own lsIndex {
+    own lsIndex {
+        symbols = newArena<lsSymbol>()
+        occurrences = newArena<lsOccurrence>()
+        calls = newArena<lsCall>()
+        typeLinks = newArena<lsTypeLink>()
+    }
+}
+
+fn lsOccurrenceAt(&values arena<lsOccurrence>, index u64) lsOccurrence {
+    const value = match values.take(index) {
+        None: panic("occurrence slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsCallAt(&values arena<lsCall>, index u64) lsCall {
+    const value = match values.take(index) {
+        None: panic("call slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsTypeLinkAt(&values arena<lsTypeLink>, index u64) lsTypeLink {
+    const value = match values.take(index) {
+        None: panic("type link slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsCopySymbol(&value lsSymbol) lsSymbol {
+    lsSymbol {
+        id = value.id
+        name = text.Copy(value.name)
+        detail = text.Copy(value.detail)
+        scope = text.Copy(value.scope)
+        definition = value.definition
+        renameable = value.renameable
+        documentation = text.Copy(value.documentation)
+    }
+}
+
+fn lsSymbolAt(&values arena<lsSymbol>, index u64) lsSymbol {
+    var value = match values.take(index) {
+        None: panic("symbol slot is empty")
+        Some(found): found
+    }
+    const result = lsCopySymbol(&value)
+    values.restore(index, $value)
+    result
+}
+
+fn lsSymbolIdAt(&values arena<lsSymbol>, index u64) lsSymbolId {
+    const value = match values.take(index) {
+        None: panic("symbol slot is empty")
+        Some(found): found
+    }
+    const result = value.id
+    values.restore(index, $value)
+    result
+}
+
+methods lsIndex {
+    // Finds a symbol by id with a binary search over the sorted symbols.
+    fn Find(&self, id lsSymbolId) Option<u64> {
+        var low u64 = 0
+        var high = self.symbols.len()
+        while low < high {
+            const middle = low + (high - low) / 2
+            if lsCompareId(lsSymbolIdAt(&self.symbols, middle), id) < 0 {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        if low < self.symbols.len() && lsSameId(lsSymbolIdAt(&self.symbols, low), id) {
+            return .Some(low)
+        }
+        .None
+    }
+
+    fn Symbol(&self, id lsSymbolId) Option<lsSymbol> {
+        match self.Find(id) {
+            None: .None
+            Some(index): .Some(lsSymbolAt(&self.symbols, index))
+        }
+    }
+
+    // Returns the narrowest occurrence covering one offset, preferring a
+    // definition among occurrences of equal length.
+    fn OccurrenceAt(&self, source u64, offset u64) Option<lsOccurrence> {
+        var result Option<lsOccurrence> = .None
+        var index u64 = 0
+        while index < self.occurrences.len() {
+            const occurrence = lsOccurrenceAt(&self.occurrences, index)
+            index += 1
+            if occurrence.span.source != source || offset < occurrence.span.offset ||
+                offset >= occurrence.span.offset + occurrence.span.length {
+                continue
+            }
+            const better = match result {
+                None: true
+                Some(current): occurrence.span.length < current.span.length ||
+                    (occurrence.span.length == current.span.length && occurrence.definition)
+            }
+            if better {
+                result = .Some(occurrence)
+            }
+        }
+        result
+    }
+
+    fn References(&self, id lsSymbolId, includeDefinition bool) own arena<lsOccurrence> {
+        var result = newArena<lsOccurrence>()
+        var index u64 = 0
+        while index < self.occurrences.len() {
+            const occurrence = lsOccurrenceAt(&self.occurrences, index)
+            if lsSameId(occurrence.symbol, id) && (includeDefinition || !occurrence.definition) {
+                discard result.add(occurrence)
+            }
+            index += 1
+        }
+        result
+    }
+
+    fn IncomingCalls(&self, id lsSymbolId) own arena<lsCall> {
+        var result = newArena<lsCall>()
+        var index u64 = 0
+        while index < self.calls.len() {
+            const call = lsCallAt(&self.calls, index)
+            if lsSameId(call.callee, id) {
+                discard result.add(call)
+            }
+            index += 1
+        }
+        result
+    }
+
+    fn OutgoingCalls(&self, id lsSymbolId) own arena<lsCall> {
+        var result = newArena<lsCall>()
+        var index u64 = 0
+        while index < self.calls.len() {
+            const call = lsCallAt(&self.calls, index)
+            if lsSameId(call.caller, id) {
+                discard result.add(call)
+            }
+            index += 1
+        }
+        result
+    }
+
+    fn TypeDefinition(&self, id lsSymbolId) Option<lsSymbol> {
+        var low u64 = 0
+        var high = self.typeLinks.len()
+        while low < high {
+            const middle = low + (high - low) / 2
+            if lsCompareId(lsTypeLinkAt(&self.typeLinks, middle).symbol, id) < 0 {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        if low >= self.typeLinks.len() return .None
+        const link = lsTypeLinkAt(&self.typeLinks, low)
+        if !lsSameId(link.symbol, id) return .None
+        self.Symbol(link.type)
+    }
+
+    fn CanRename(&self, id lsSymbolId, name String) bool {
+        const current = match self.Symbol(id) {
+            None: {
+                return false
+            }
+            Some(found): found
+        }
+        if !current.renameable || !lsValidIdentifier(name) || lsReservedIdentifier(name) {
+            return false
+        }
+        const wasExported = !text.IsEmpty(current.name) && lsUpper(lsByte(current.name, 0))
+        const willExport = lsUpper(lsByte(name, 0))
+        if wasExported != willExport return false
+        var index u64 = 0
+        while index < self.symbols.len() {
+            const candidate = match self.symbols.take(index) {
+                None: panic("symbol slot is empty")
+                Some(found): found
+            }
+            const conflict = !lsSameId(candidate.id, id) && candidate.scope == current.scope &&
+                candidate.name == name
+            self.symbols.restore(index, $candidate)
+            if conflict return false
+            index += 1
+        }
+        true
+    }
+}
+
+fn lsValidIdentifier(name String) bool {
+    if text.IsEmpty(name) return false
+    const first = lsByte(name, 0)
+    if !(first >= 97 && first <= 122) && !(first >= 65 && first <= 90) && first != 95 {
+        return false
+    }
+    var index u64 = 1
+    while index < text.ByteLen(name) {
+        if !lsIdentifierByte(lsByte(name, index)) return false
+        index += 1
+    }
+    true
+}
+
+fn lsReservedIdentifier(name String) bool {
+    const reserved = [
+        "package", "import", "as", "extern", "struct", "service", "enum", "contract",
+        "attribute", "implements", "extends", "delegate", "fn", "ctor", "action", "task",
+        "test", "spawn", "const", "var", "return", "discard", "if", "else", "while", "for",
+        "in", "break", "continue", "select", "timeout", "unsafe", "match", "capture",
+        "replace", "with", "new", "own", "view", "edit", "true", "false", "print", "panic",
+        "len", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "f32",
+        "f64", "bool", "String", "void", "never", "Option", "Result", "ChannelError",
+        "NumberError", "Task", "Channel", "Sender", "Receiver", "channel", "null", "isNull",
+        "cString", "sizeOf", "alignOf", "offsetOf", "pointerCast", "syscall"
+    ]
+    for value in reserved {
+        if value == name return true
+    }
+    false
+}
+
+// Locates a declared name within 1024 bytes after its anchor and after
+// start, falling back to the anchor.
+fn lsIdentifierSpan(
+    &sources arena<projectSource>,
+    anchor sourceSpan,
+    name String,
+    start u64
+) sourceSpan {
+    if anchor.source >= sources.len() return anchor
+    const identifier = metadataShortName(name)
+    const length = text.ByteLen(identifier)
+    const source = compilerProjectSourceContents(&sources, anchor.source)
+    const size = text.ByteLen(source)
+    var offset = anchor.offset if anchor.offset > start else start
+    const limit = size if offset + 1024 > size else offset + 1024
+    while offset < limit {
+        const found = match lsFindFrom(source, identifier, offset) {
+            None: {
+                return anchor
+            }
+            Some(position): position
+        }
+        if found >= limit return anchor
+        const end = found + length
+        const left = found == 0 || !lsIdentifierByte(lsByte(source, found - 1))
+        const right = end == size || !lsIdentifierByte(lsByte(source, end))
+        if left && right {
+            return sourceSpan {
+                offset = found
+                length = length
+                line = anchor.line
+                column = anchor.column
+                source = anchor.source
+            }
+        }
+        offset = found + 1
+    }
+    anchor
+}
+
+fn lsSourceIsStandard(&sources arena<projectSource>, span sourceSpan) bool {
+    if span.source >= sources.len() return false
+    const pathValue = lsSourcePath(&sources, span.source)
+    pathValue == "std" || lsStartsWith(pathValue, "std/")
+}
+
+// A hashed map from symbol ids to integers.
+struct lsIdMap {
+    keys own arena<lsSymbolId>
+    values own arena<u64>
+    buckets own arena<own arena<u64>>
+
+    fn Find(&self, key lsSymbolId) Option<u64> {
+        const bucket = lsIdBucket(key)
+        var slot = match self.buckets.take(bucket) {
+            None: panic("id map bucket is empty")
+            Some(found): found
+        }
+        var result Option<u64> = .None
+        var index u64 = 0
+        while index < slot.len() {
+            const entry = lsU64At(&slot, index)
+            const stored = match self.keys.take(entry) {
+                None: panic("id map key is empty")
+                Some(found): found
+            }
+            self.keys.restore(entry, stored)
+            if lsSameId(stored, key) {
+                result = .Some(lsU64At(&self.values, entry))
+                break
+            }
+            index += 1
+        }
+        self.buckets.restore(bucket, $slot)
+        result
+    }
+
+    fn Insert(&self, key lsSymbolId, value u64) void {
+        match self.Find(key) {
+            None: {}
+            Some(found): {
+                discard found
+                return
+            }
+        }
+        const bucket = lsIdBucket(key)
+        var slot = match self.buckets.take(bucket) {
+            None: panic("id map bucket is empty")
+            Some(found): found
+        }
+        const entry = self.keys.add(key)
+        discard self.values.add(value)
+        discard slot.add(entry)
+        self.buckets.restore(bucket, $slot)
+    }
+}
+
+fn lsIdBucket(key lsSymbolId) u64 {
+    ((key.kind * 1000003 + key.owner % 1000003) * 31 + key.member % 1000003) % 4096
+}
+
+fn newLsIdMap() own lsIdMap {
+    var buckets = newArena<own arena<u64>>()
+    while buckets.len() < 4096 {
+        discard buckets.add($newArena<u64>())
+    }
+    own lsIdMap { keys = newArena<lsSymbolId>() values = newArena<u64>() buckets = buckets }
+}
+
+fn lsEncodeId(id lsSymbolId) u64 {
+    id.kind * 4294967296 + id.owner
+}
+
+fn lsDecodeId(value u64) lsSymbolId {
+    lsId(value / 4294967296, value % 4294967296, 0)
+}
+
+// A local that a closure captures, named by the enclosing function and the
+// local there.
+struct lsLocalRef {
+    function u64
+    local u64
+}
+
+struct lsIndexBuilder {
+    symbols own arena<lsSymbol>
+    symbolOffsets own lsIdMap
+    occurrences own arena<lsOccurrence>
+    calls own arena<lsCall>
+    typeLinks own arena<lsTypeLink>
+    expressionOwners own arena<Option<u64>>
+    statementOwners own arena<Option<u64>>
+    localSymbols own arena<own arena<Option<lsSymbolId>>>
+    localAliases own arena<own arena<Option<lsLocalRef>>>
+    typeSymbols own lsNameMap
+    attributeSymbols own lsNameMap
+    functionSymbols own arena<Option<lsSymbolId>>
+    generatedWorkflowTypes own lsNameMap
+    contractNames own lsNameMap
+    dropOwners own lsNameMap
+}
+
+fn newLsIndexBuilder(&syntax program) own lsIndexBuilder {
+    var expressionOwners = newArena<Option<u64>>()
+    while expressionOwners.len() < syntax.expressions.len() {
+        discard expressionOwners.add(.None)
+    }
+    var statementOwners = newArena<Option<u64>>()
+    while statementOwners.len() < syntax.statements.len() {
+        discard statementOwners.add(.None)
+    }
+    var functionSymbols = newArena<Option<lsSymbolId>>()
+    while functionSymbols.len() < syntax.functions.len() {
+        discard functionSymbols.add(.None)
+    }
+    var generated = newLsNameMap()
+    var names = symbolGeneratedWorkflowTypes(&syntax)
+    var index u64 = 0
+    while index < names.len() {
+        discard generated.Insert(lsStringAt(&names, index), 0)
+        index += 1
+    }
+    var contractNames = newLsNameMap()
+    index = 0
+    while index < syntax.contracts.len() {
+        const contractValue = match syntax.contracts.take(index) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        discard contractNames.Insert(contractValue.name, index)
+        syntax.contracts.restore(index, $contractValue)
+        index += 1
+    }
+    var dropOwners = newLsNameMap()
+    index = 0
+    while index < syntax.functions.len() {
+        const function = match syntax.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        if lsEndsWith(function.name, ".drop") {
+            discard dropOwners.Insert(function.ownerType, index)
+        }
+        syntax.functions.restore(index, $function)
+        index += 1
+    }
+    own lsIndexBuilder {
+        symbols = newArena<lsSymbol>()
+        symbolOffsets = newLsIdMap()
+        occurrences = newArena<lsOccurrence>()
+        calls = newArena<lsCall>()
+        typeLinks = newArena<lsTypeLink>()
+        expressionOwners = expressionOwners
+        statementOwners = statementOwners
+        localSymbols = newArena<own arena<Option<lsSymbolId>>>()
+        localAliases = newArena<own arena<Option<lsLocalRef>>>()
+        typeSymbols = newLsNameMap()
+        attributeSymbols = newLsNameMap()
+        functionSymbols = functionSymbols
+        generatedWorkflowTypes = generated
+        contractNames = contractNames
+        dropOwners = dropOwners
+    }
+}
+
+fn lsFunctionSymbolAt(&values arena<Option<lsSymbolId>>, index u64) Option<lsSymbolId> {
+    if index >= values.len() return .None
+    const value = match values.take(index) {
+        None: panic("function symbol slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsSetFunctionSymbol(&values arena<Option<lsSymbolId>>, index u64, id lsSymbolId) void {
+    if index >= values.len() return
+    discard values.take(index)
+    values.restore(index, .Some(id))
+}
+
+fn lsSetOwner(&values arena<Option<u64>>, index u64, owner u64) void {
+    if index >= values.len() return
+    discard values.take(index)
+    values.restore(index, .Some(owner))
+}
+
+fn lsLocalSymbolAt(
+    &values arena<own arena<Option<lsSymbolId>>>,
+    function u64,
+    local u64
+) Option<lsSymbolId> {
+    if function >= values.len() return .None
+    var row = match values.take(function) {
+        None: panic("local symbol row is empty")
+        Some(found): found
+    }
+    var result Option<lsSymbolId> = .None
+    if local < row.len() {
+        const value = match row.take(local) {
+            None: panic("local symbol slot is empty")
+            Some(found): found
+        }
+        row.restore(local, value)
+        result = value
+    }
+    values.restore(function, $row)
+    result
+}
+
+fn lsSetLocalSymbol(
+    &values arena<own arena<Option<lsSymbolId>>>,
+    function u64,
+    local u64,
+    value Option<lsSymbolId>
+) void {
+    if function >= values.len() return
+    var row = match values.take(function) {
+        None: panic("local symbol row is empty")
+        Some(found): found
+    }
+    if local < row.len() {
+        discard row.take(local)
+        row.restore(local, value)
+    }
+    values.restore(function, $row)
+}
+
+fn lsLocalCount(&values arena<own arena<Option<lsSymbolId>>>, function u64) u64 {
+    if function >= values.len() return 0
+    const row = match values.take(function) {
+        None: panic("local symbol row is empty")
+        Some(found): found
+    }
+    const count = row.len()
+    values.restore(function, $row)
+    count
+}
+
+fn lsLocalAliasAt(
+    &values arena<own arena<Option<lsLocalRef>>>,
+    function u64,
+    local u64
+) Option<lsLocalRef> {
+    if function >= values.len() return .None
+    var row = match values.take(function) {
+        None: panic("local alias row is empty")
+        Some(found): found
+    }
+    var result Option<lsLocalRef> = .None
+    if local < row.len() {
+        const value = match row.take(local) {
+            None: panic("local alias slot is empty")
+            Some(found): found
+        }
+        row.restore(local, value)
+        result = value
+    }
+    values.restore(function, $row)
+    result
+}
+
+fn lsAliasCount(&values arena<own arena<Option<lsLocalRef>>>, function u64) u64 {
+    if function >= values.len() return 0
+    const row = match values.take(function) {
+        None: panic("local alias row is empty")
+        Some(found): found
+    }
+    const count = row.len()
+    values.restore(function, $row)
+    count
+}
+
+fn lsSetLocalAlias(
+    &values arena<own arena<Option<lsLocalRef>>>,
+    function u64,
+    local u64,
+    value lsLocalRef
+) void {
+    if function >= values.len() return
+    var row = match values.take(function) {
+        None: panic("local alias row is empty")
+        Some(found): found
+    }
+    if local < row.len() {
+        discard row.take(local)
+        row.restore(local, .Some(value))
+    }
+    values.restore(function, $row)
+}
+
+methods lsIndexBuilder {
+    fn AddSymbol(
+        &self,
+        &sources arena<projectSource>,
+        $value lsSymbol,
+        addDefinition bool,
+        inferDocumentation bool
+    ) void {
+        if value.definition.source >= sources.len() return
+        var symbol = value
+        if inferDocumentation && text.IsEmpty(symbol.documentation) {
+            symbol.documentation = symbolDocumentationBefore(
+                compilerProjectSourceContents(&sources, symbol.definition.source),
+                symbol.definition.offset)
+        }
+        if addDefinition {
+            discard self.occurrences.add(lsOccurrence {
+                symbol = symbol.id span = symbol.definition definition = true
+            })
+        }
+        const id = symbol.id
+        const position = self.symbols.add($symbol)
+        self.symbolOffsets.Insert(id, position)
+    }
+
+    fn AddOccurrence(&self, &sources arena<projectSource>, id lsSymbolId, span sourceSpan) void {
+        if span.source >= sources.len() || span.length == 0 return
+        discard self.occurrences.add(lsOccurrence { symbol = id span = span definition = false })
+    }
+
+    fn SymbolName(&self, id lsSymbolId) Option<String> {
+        const position = match self.symbolOffsets.Find(id) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const symbol = match self.symbols.take(position) {
+            None: panic("symbol slot is empty")
+            Some(found): found
+        }
+        const name = text.Copy(symbol.name)
+        self.symbols.restore(position, $symbol)
+        .Some(name)
+    }
+
+    fn AddNamedOccurrence(
+        &self,
+        &sources arena<projectSource>,
+        id lsSymbolId,
+        anchor sourceSpan,
+        start u64
+    ) void {
+        match self.SymbolName(id) {
+            None: {}
+            Some(name): {
+                const span = lsIdentifierSpan(&sources, anchor, name, start)
+                self.AddOccurrence(&sources, id, span)
+            }
+        }
+    }
+
+    fn VisitBlock(&self, &syntax program, id u64, function u64) void {
+        if id >= syntax.blocks.len() return
+        var statements = lsBlockStatements(&syntax, id)
+        var index u64 = 0
+        while index < statements.len() {
+            self.VisitStatement(&syntax, lsU64At(&statements, index), function)
+            index += 1
+        }
+    }
+
+    fn VisitStatement(&self, &syntax program, id u64, function u64) void {
+        if id >= syntax.statements.len() return
+        lsSetOwner(&self.statementOwners, id, function)
+        var info = lsStatement(&syntax, id)
+        if info.kind == "UnsafeValue" || info.kind == "BreakValue" ||
+            info.kind == "ContinueValue" {
+            return
+        }
+        if info.kind == "SelectValue" {
+            var expression u64 = 0
+            var block u64 = 0
+            while expression < info.selectSpans.len() {
+                self.VisitExpression(&syntax, lsU64At(&info.children, expression), function)
+                self.VisitBlock(&syntax, lsU64At(&info.blocks, block), function)
+                expression += 1
+                block += 1
+            }
+            while expression < info.children.len() {
+                self.VisitExpression(&syntax, lsU64At(&info.children, expression), function)
+                expression += 1
+            }
+            while block < info.blocks.len() {
+                self.VisitBlock(&syntax, lsU64At(&info.blocks, block), function)
+                block += 1
+            }
+            return
+        }
+        var index u64 = 0
+        while index < info.children.len() {
+            self.VisitExpression(&syntax, lsU64At(&info.children, index), function)
+            index += 1
+        }
+        index = 0
+        while index < info.blocks.len() {
+            self.VisitBlock(&syntax, lsU64At(&info.blocks, index), function)
+            index += 1
+        }
+    }
+
+    fn VisitExpression(&self, &syntax program, id u64, function u64) void {
+        if id >= syntax.expressions.len() return
+        lsSetOwner(&self.expressionOwners, id, function)
+        var info = lsExpression(&syntax, id)
+        if info.kind == "Spawn" || info.kind == "FunctionValue" return
+        var index u64 = 0
+        while index < info.children.len() {
+            self.VisitExpression(&syntax, lsU64At(&info.children, index), function)
+            index += 1
+        }
+        index = 0
+        while index < info.blocks.len() {
+            self.VisitBlock(&syntax, lsU64At(&info.blocks, index), function)
+            index += 1
+        }
+    }
+
+    fn AssignOwners(&self, &syntax program) void {
+        var function u64 = 0
+        while function < syntax.functions.len() {
+            const declaration = match syntax.functions.take(function) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            const visit = declaration.hasBody && declaration.body < syntax.blocks.len()
+            const body = declaration.body
+            syntax.functions.restore(function, $declaration)
+            if visit {
+                self.VisitBlock(&syntax, body, function)
+            }
+            function += 1
+        }
+    }
+
+    fn Generated(&self, name String) bool {
+        match self.generatedWorkflowTypes.Find(name) {
+            None: false
+            Some(found): {
+                discard found
+                true
+            }
+        }
+    }
+
+    fn AddStructDeclarations(&self, &syntax program, &sources arena<projectSource>) void {
+        var id u64 = 0
+        while id < syntax.structs.len() {
+            var declaration = match syntax.structs.take(id) {
+                None: panic("struct slot is empty")
+                Some(found): found
+            }
+            const generated = self.Generated(declaration.name)
+            const symbol = lsId(lsKindStruct(), id, 0)
+            self.typeSymbols.Set(declaration.name, lsEncodeId(symbol))
+            const kind = "service " if declaration.kind.Matches("Service") else "struct "
+            const pendingSymbol = lsSymbol {
+                id = symbol
+                name = metadataShortName(declaration.name)
+                detail = kind + metadataShortName(declaration.name) +
+                    symbolTypeParameters(&declaration.typeParameters)
+                scope = "type:" + declaration.packageName
+                definition = lsIdentifierSpan(&sources, declaration.span, declaration.name, 0)
+                renameable = !lsSourceIsStandard(&sources, declaration.span) && !generated
+                documentation = ""
+            }
+            self.AddSymbol(
+                &sources,
+                $pendingSymbol,
+                !generated,
+                !generated
+            )
+            var fields = lsListTake<structField>(&declaration.fields)
+            var field u64 = 0
+            while field < fields.len() {
+                var value = match fields.take(field) {
+                    None: panic("field slot is empty")
+                    Some(found): found
+                }
+                const pendingSymbol = lsSymbol {
+                    id = lsId(lsKindField(), id, field)
+                    name = text.Copy(value.name)
+                    detail = symbolFieldDetail(&sources, &value)
+                    scope = "field:" + lsDecimal(id)
+                    definition = value.span
+                    renameable = !lsSourceIsStandard(&sources, value.span) && !generated
+                    documentation = ""
+                }
+                self.AddSymbol(
+                    &sources,
+                    $pendingSymbol,
+                    !generated,
+                    !generated
+                )
+                fields.restore(field, $value)
+                field += 1
+            }
+            lsListRestore<structField>(&declaration.fields, $fields)
+            syntax.structs.restore(id, $declaration)
+            id += 1
+        }
+    }
+
+    fn AddEnumDeclarations(&self, &syntax program, &sources arena<projectSource>) void {
+        var id u64 = 0
+        while id < syntax.enums.len() {
+            var declaration = match syntax.enums.take(id) {
+                None: panic("enum slot is empty")
+                Some(found): found
+            }
+            if !declaration.builtin.Matches("None") {
+                syntax.enums.restore(id, $declaration)
+                id += 1
+                continue
+            }
+            const generated = self.Generated(declaration.name)
+            const symbol = lsId(lsKindEnum(), id, 0)
+            self.typeSymbols.Set(declaration.name, lsEncodeId(symbol))
+            const kind = "state_machine " if declaration.stateMachine else "enum "
+            const pendingSymbol = lsSymbol {
+                id = symbol
+                name = metadataShortName(declaration.name)
+                detail = kind + metadataShortName(declaration.name) +
+                    symbolTypeParameters(&declaration.typeParameters)
+                scope = "type:" + declaration.packageName
+                definition = lsIdentifierSpan(&sources, declaration.span, declaration.name, 0)
+                renameable = !lsSourceIsStandard(&sources, declaration.span) && !generated
+                documentation = ""
+            }
+            self.AddSymbol(
+                &sources,
+                $pendingSymbol,
+                !generated,
+                !generated
+            )
+            var variants = lsListTake<enumVariant>(&declaration.variants)
+            var variant u64 = 0
+            while variant < variants.len() {
+                var value = match variants.take(variant) {
+                    None: panic("variant slot is empty")
+                    Some(found): found
+                }
+                const pendingSymbol = lsSymbol {
+                    id = lsId(lsKindEnumVariant(), id, variant)
+                    name = text.Copy(value.name)
+                    detail = symbolEnumVariantDetail(&value)
+                    scope = "variant:" + lsDecimal(id)
+                    definition = value.span
+                    renameable = !lsSourceIsStandard(&sources, value.span) && !generated
+                    documentation = ""
+                }
+                self.AddSymbol(
+                    &sources,
+                    $pendingSymbol,
+                    !generated,
+                    !generated
+                )
+                const payloadName = copyFirStringOption(value.payloadName)
+                const payloadSpan = value.payloadNameSpan
+                match replace value.payloadType with .None {
+                    None: {}
+                    Some(found): {
+                        var payloadType = found
+                        match payloadName {
+                            None: {}
+                            Some(name): {
+                                match payloadSpan {
+                                    None: {}
+                                    Some(span): {
+                                        const pendingSymbol = lsSymbol {
+                                            id = lsId(lsKindEnumPayload(), id, variant)
+                                            name = text.Copy(name)
+                                            detail = name + " " + displayTypeSyntax(&payloadType)
+                                            scope = "enum-payload:" + lsDecimal(id) + ":" +
+                                                lsDecimal(variant)
+                                            definition = span
+                                            renameable = !lsSourceIsStandard(&sources, span) &&
+                                                !generated
+                                            documentation = ""
+                                        }
+                                        self.AddSymbol(
+                                            &sources,
+                                            $pendingSymbol,
+                                            !generated,
+                                            !generated
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        value.payloadType = .Some(payloadType)
+                    }
+                }
+                variants.restore(variant, $value)
+                variant += 1
+            }
+            lsListRestore<enumVariant>(&declaration.variants, $variants)
+            syntax.enums.restore(id, $declaration)
+            id += 1
+        }
+    }
+
+    fn AddContractDeclarations(&self, &syntax program, &sources arena<projectSource>) void {
+        var id u64 = 0
+        while id < syntax.contracts.len() {
+            var declaration = match syntax.contracts.take(id) {
+                None: panic("contract slot is empty")
+                Some(found): found
+            }
+            const symbol = lsId(lsKindContract(), id, 0)
+            self.typeSymbols.Set(declaration.name, lsEncodeId(symbol))
+            const pendingSymbol = lsSymbol {
+                id = symbol
+                name = metadataShortName(declaration.name)
+                detail = "contract " + metadataShortName(declaration.name) +
+                    symbolTypeParameters(&declaration.typeParameters)
+                scope = "type:" + declaration.packageName
+                definition = lsIdentifierSpan(&sources, declaration.span, declaration.name, 0)
+                renameable = !lsSourceIsStandard(&sources, declaration.span)
+                documentation = ""
+            }
+            self.AddSymbol(
+                &sources,
+                $pendingSymbol,
+                true,
+                true
+            )
+            var methodItems = lsListTake<contractMethod>(&declaration.methodList)
+            var method u64 = 0
+            while method < methodItems.len() {
+                var value = match methodItems.take(method) {
+                    None: panic("contract method slot is empty")
+                    Some(found): found
+                }
+                const methodSymbol = lsId(lsKindContractMethod(), id, method)
+                const pendingSymbol = lsSymbol {
+                    id = methodSymbol
+                    name = text.Copy(value.name)
+                    detail = symbolContractMethodDetail(&value)
+                    scope = "contract-method:" + lsDecimal(id)
+                    definition = lsIdentifierSpan(&sources, value.span, value.name, 0)
+                    renameable = !lsSourceIsStandard(&sources, value.span)
+                    documentation = ""
+                }
+                self.AddSymbol(
+                    &sources,
+                    $pendingSymbol,
+                    true,
+                    true
+                )
+                match value.defaultFunction {
+                    None: {}
+                    Some(function): {
+                        lsSetFunctionSymbol(&self.functionSymbols, function, methodSymbol)
+                    }
+                }
+                methodItems.restore(method, $value)
+                method += 1
+            }
+            lsListRestore<contractMethod>(&declaration.methodList, $methodItems)
+            syntax.contracts.restore(id, $declaration)
+            id += 1
+        }
+    }
+
+    fn AddAttributeDeclarations(&self, &syntax program, &sources arena<projectSource>) void {
+        var id u64 = 0
+        while id < syntax.attributeDeclarations.len() {
+            var declaration = match syntax.attributeDeclarations.take(id) {
+                None: panic("attribute slot is empty")
+                Some(found): found
+            }
+            var detail = "attribute " + metadataShortName(declaration.name) + "("
+            var parameters = lsListTake<parameter>(&declaration.parameters)
+            var index u64 = 0
+            while index < parameters.len() {
+                var value = match parameters.take(index) {
+                    None: panic("parameter slot is empty")
+                    Some(found): found
+                }
+                if index != 0 {
+                    detail += ", "
+                }
+                detail += value.name + " " + displayTypeSyntax(&value.type)
+                parameters.restore(index, $value)
+                index += 1
+            }
+            lsListRestore<parameter>(&declaration.parameters, $parameters)
+            detail += ")"
+            const symbol = lsId(lsKindAttribute(), id, 0)
+            self.attributeSymbols.Set(declaration.name, lsEncodeId(symbol))
+            const pendingSymbol = lsSymbol {
+                id = symbol
+                name = metadataShortName(declaration.name)
+                detail = detail
+                scope = "attribute:" + declaration.packageName
+                definition = lsIdentifierSpan(&sources, declaration.span, declaration.name, 0)
+                renameable = !lsSourceIsStandard(&sources, declaration.span)
+                documentation = ""
+            }
+            self.AddSymbol(
+                &sources,
+                $pendingSymbol,
+                true,
+                true
+            )
+            syntax.attributeDeclarations.restore(id, $declaration)
+            id += 1
+        }
+    }
+
+    fn ContractOwner(&self, name String) bool {
+        match self.contractNames.Find(name) {
+            None: false
+            Some(found): {
+                discard found
+                true
+            }
+        }
+    }
+
+    fn AddFunctionDeclarations(&self, &syntax program, &sources arena<projectSource>) void {
+        var id u64 = 0
+        while id < syntax.functions.len() {
+            var function = match syntax.functions.take(id) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            const receiver = match function.receiver {
+                None: false
+                Some(kind): {
+                    discard kind
+                    true
+                }
+            }
+            const tested = optionStringPresent(function.testName)
+            if function.closure || tested || lsContains(function.name, "$field_default.") ||
+                (receiver && self.ContractOwner(function.ownerType)) {
+                syntax.functions.restore(id, $function)
+                id += 1
+                continue
+            }
+            const typeMember = !text.IsEmpty(function.ownerType)
+            const kind = lsKindMethod() if typeMember else lsKindFunction()
+            const symbol = lsId(kind, id, 0)
+            lsSetFunctionSymbol(&self.functionSymbols, id, symbol)
+            const scope = "method:" + function.ownerType if typeMember else
+            "function:" + function.packageName
+            const name = metadataShortName(function.name)
+            const timedOut = lsHasStateTimeout(&function)
+            const definition = function.span if timedOut else
+            lsIdentifierSpan(&sources, function.span, name, 0)
+            const detail = symbolFunctionDetail(&function)
+            const renameable = !lsSourceIsStandard(&sources, function.span) && name != "main" &&
+                name != "drop"
+            syntax.functions.restore(id, $function)
+            const pendingSymbol = lsSymbol {
+                id = symbol
+                name = name
+                detail = detail
+                scope = scope
+                definition = definition
+                renameable = renameable
+                documentation = ""
+            }
+            self.AddSymbol(
+                &sources,
+                $pendingSymbol,
+                !timedOut,
+                true
+            )
+            id += 1
+        }
+    }
+
+    fn AddDeclarations(&self, &syntax program, &sources arena<projectSource>) void {
+        self.AddStructDeclarations(&syntax, &sources)
+        self.AddEnumDeclarations(&syntax, &sources)
+        self.AddContractDeclarations(&syntax, &sources)
+        self.AddAttributeDeclarations(&syntax, &sources)
+        self.AddFunctionDeclarations(&syntax, &sources)
+    }
+}

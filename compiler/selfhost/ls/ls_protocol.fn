@@ -1,0 +1,1055 @@
+package foundation.compiler
+
+import std.bytes
+import std.collections
+import std.fs
+import std.format
+import std.io
+import std.path
+import std.text
+
+enum lsReadStatus {
+    Message(String)
+    End
+    Invalid
+}
+
+// Reads standard input one framed message at a time. eof records that the
+// input ended, as the header reader must see it once.
+struct lsInput {
+    eof bool
+}
+
+fn lsReadByte(&input lsInput) Option<u64> {
+    if input.eof return .None
+    const chunk = io.ReadStdinBytes(1) else error {
+        discard error
+        input.eof = true
+        return .None
+    }
+    const length = chunk.Len() else error {
+        discard error
+        input.eof = true
+        return .None
+    }
+    if length == 0 {
+        input.eof = true
+        return .None
+    }
+    const value = chunk.At(0) else error {
+        discard error
+        input.eof = true
+        return .None
+    }
+    .Some(value)
+}
+
+// One header line: its bytes without the newline, and whether any byte or
+// newline was read at all.
+struct lsHeaderLine {
+    content own arena<u64>
+    read bool
+}
+
+fn lsReadHeaderLine(&input lsInput) lsHeaderLine {
+    var content = newArena<u64>()
+    var read = false
+    while true {
+        const value = match lsReadByte(&input) {
+            None: {
+                break
+            }
+            Some(found): found
+        }
+        read = true
+        if value == 10 break
+        discard content.add(value)
+    }
+    lsHeaderLine { content = content read = read }
+}
+
+fn lsLowerByte(value u64) u64 {
+    if value >= 65 && value <= 90 return value + 32
+    value
+}
+
+fn lsHeaderIsContentLength(&content arena<u64>, separator u64) bool {
+    const expected = "content-length"
+    if separator != text.ByteLen(expected) return false
+    var index u64 = 0
+    while index < separator {
+        if lsLowerByte(lsU64At(&content, index)) != lsByte(expected, index) return false
+        index += 1
+    }
+    true
+}
+
+// Parses a decimal length as std::from_chars does: digits only, no sign,
+// and no overflow.
+fn lsParseLength(&content arena<u64>, start u64) Option<u64> {
+    if start >= content.len() return .None
+    var result u64 = 0
+    var index = start
+    while index < content.len() {
+        const value = lsU64At(&content, index)
+        if value < 48 || value > 57 return .None
+        const digit = value - 48
+        if result > (18446744073709551615 - digit) / 10 return .None
+        result = result * 10 + digit
+        index += 1
+    }
+    .Some(result)
+}
+
+// Reads one Content-Length framed message body. Header names compare
+// without case, other headers are ignored, and a body over 16 MiB, a
+// repeated length, or a malformed header makes the stream invalid.
+fn lsReadMessage(&input lsInput) lsReadStatus {
+    var contentLength Option<u64> = .None
+    var lastEmpty = true
+    var failed = false
+    while true {
+        var line = lsReadHeaderLine(&input)
+        if !line.read {
+            failed = true
+            lastEmpty = true
+            break
+        }
+        const lineLength = line.content.len()
+        if lineLength != 0 && lsU64At(&line.content, lineLength - 1) == 13 {
+            line.content.truncate(lineLength - 1)
+        }
+        if line.content.len() == 0 {
+            lastEmpty = true
+            break
+        }
+        lastEmpty = false
+        var separator Option<u64> = .None
+        var index u64 = 0
+        while index < line.content.len() {
+            if lsU64At(&line.content, index) == 58 {
+                separator = .Some(index)
+                break
+            }
+            index += 1
+        }
+        const split = match separator {
+            None: {
+                return .Invalid
+            }
+            Some(found): found
+        }
+        if !lsHeaderIsContentLength(&line.content, split) continue
+        var start = split + 1
+        while start < line.content.len() && lsU64At(&line.content, start) == 32 {
+            start += 1
+        }
+        const parsed = match lsParseLength(&line.content, start) {
+            None: {
+                return .Invalid
+            }
+            Some(found): found
+        }
+        if parsed > 16777216 || optionU64Present(contentLength) return .Invalid
+        contentLength = .Some(parsed)
+    }
+    if failed && lastEmpty && !optionU64Present(contentLength) {
+        return .End if input.eof else .Invalid
+    }
+    const length = match contentLength {
+        None: {
+            return .Invalid
+        }
+        Some(found): found
+    }
+    if length == 0 return .Message("")
+    if input.eof return .Invalid
+    const body = io.ReadStdinBytes(length) else error {
+        discard error
+        return .Invalid
+    }
+    const received = body.Len() else error {
+        discard error
+        return .Invalid
+    }
+    if received != length {
+        input.eof = true
+        return .Invalid
+    }
+    const contents = body.Text() else error {
+        discard error
+        return .Message("")
+    }
+    .Message(contents)
+}
+
+fn lsSendMessage(message String) void {
+    discard io.WriteStdoutText(
+        "Content-Length: " + lsDecimal(text.ByteLen(message)) + "\r\n\r\n" + message)
+}
+
+fn lsResponse(id String, result String) String {
+    var object = newLsJsonObject()
+    object.Set("jsonrpc", lsJsonQuote("2.0"))
+    object.Set("id", id)
+    object.Set("result", result)
+    object.Render()
+}
+
+fn lsErrorResponse(id String, code i64, message String) String {
+    var error = newLsJsonObject()
+    error.Set("code", format.I64(code))
+    error.Set("message", lsJsonQuote(message))
+    var object = newLsJsonObject()
+    object.Set("jsonrpc", lsJsonQuote("2.0"))
+    object.Set("id", id)
+    object.Set("error", error.Render())
+    object.Render()
+}
+
+fn lsHexValue(value u64) Option<u64> {
+    lsHexDigit(value)
+}
+
+// Converts a file URI to a path, decoding percent escapes; any other scheme
+// or a malformed escape gives None.
+fn lsFileUriToPath(uri String) Option<String> {
+    if !text.StartsWith(uri, "file://") return .None
+    const size = text.ByteLen(uri)
+    const opened = bytes.NewBuilder(size + 1) else error {
+        discard error
+        return .None
+    }
+    var builder = opened
+    var index u64 = 7
+    while index < size {
+        const current = lsByte(uri, index)
+        if current != 37 {
+            builder.WriteByte(current) else error {
+                discard error
+                return .None
+            }
+            index += 1
+            continue
+        }
+        if index + 2 >= size return .None
+        const high = match lsHexValue(lsByte(uri, index + 1)) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const low = match lsHexValue(lsByte(uri, index + 2)) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        builder.WriteByte(high * 16 + low) else error {
+            discard error
+            return .None
+        }
+        index += 3
+    }
+    const finished = builder.Finish() else error {
+        discard error
+        return .None
+    }
+    const decoded = finished.Text() else error {
+        discard error
+        return .None
+    }
+    .Some(decoded)
+}
+
+fn lsUnreservedUriByte(value u64) bool {
+    (value >= 97 && value <= 122) || (value >= 65 && value <= 90) ||
+        (value >= 48 && value <= 57) || value == 45 || value == 46 || value == 95 ||
+        value == 126 || value == 47 || value == 58
+}
+
+fn lsAbsolutePath(value String) String {
+    if path.IsAbsolute(value) return path.Normalize(value)
+    const current = fs.Canonicalize(".") else error {
+        discard error
+        return path.Normalize(value)
+    }
+    path.Normalize(path.Join(current, value))
+}
+
+// Spells a path as a file URI with every byte outside the unreserved set
+// percent-encoded in upper-case hex.
+fn lsPathToFileUri(value String) String {
+    const absolute = lsAbsolutePath(value)
+    const digits = "0123456789ABCDEF"
+    var result = "file://"
+    var start u64 = 0
+    var index u64 = 0
+    const size = text.ByteLen(absolute)
+    while index < size {
+        const current = lsByte(absolute, index)
+        if lsUnreservedUriByte(current) {
+            index += 1
+            continue
+        }
+        result += lsSlice(absolute, start, index) + "%" +
+            lsSlice(digits, current / 16, current / 16 + 1) +
+            lsSlice(digits, current % 16, current % 16 + 1)
+        index += 1
+        start = index
+    }
+    result + lsSlice(absolute, start, size)
+}
+
+// Resolves a path as weakly_canonical does: the longest existing prefix is
+// canonicalized and the rest is appended in normal form.
+fn lsNormalizedPath(value String) String {
+    const absolute = lsAbsolutePath(value)
+    const canonical = fs.Canonicalize(absolute) else error {
+        discard error
+        return lsWeaklyCanonical(absolute)
+    }
+    canonical
+}
+
+fn lsWeaklyCanonical(absolute String) String {
+    var prefix = text.Copy(absolute)
+    var suffix = ""
+    while true {
+        const parent = path.Parent(prefix)
+        if parent == prefix || text.IsEmpty(parent) return text.Copy(absolute)
+        const name = path.FileName(prefix)
+        suffix = name if text.IsEmpty(suffix) else path.Join(name, suffix)
+        prefix = parent
+        const canonical = fs.Canonicalize(prefix) else error {
+            discard error
+            continue
+        }
+        return path.Normalize(path.Join(canonical, suffix))
+    }
+    text.Copy(absolute)
+}
+
+// Reports whether path lies inside root after both are normalized.
+fn lsContainsPath(root String, value String) bool {
+    const base = lsNormalizedPath(root)
+    const target = lsNormalizedPath(value)
+    if base == target return true
+    const separator = "" if text.EndsWith(base, "/") else "/"
+    text.StartsWith(target, base + separator)
+}
+
+// A protocol position: a line and a UTF-16 column.
+struct lsPosition {
+    line u64
+    character u64
+}
+
+fn lsUtf8Length(lead u64) u64 {
+    if lead < 128 return 1
+    if lead >= 192 && lead < 224 return 2
+    if lead >= 224 && lead < 240 return 3
+    if lead >= 240 && lead < 248 return 4
+    1
+}
+
+fn lsPositionAt(source String, offset u64) lsPosition {
+    const size = text.ByteLen(source)
+    const target = offset if offset < size else size
+    var line u64 = 0
+    var character u64 = 0
+    var index u64 = 0
+    while index < target {
+        const current = lsByte(source, index)
+        if current == 10 {
+            line += 1
+            character = 0
+            index += 1
+            continue
+        }
+        var length = lsUtf8Length(current)
+        if length > target - index {
+            length = target - index
+        }
+        character += 2 if length == 4 else 1
+        index += length
+    }
+    lsPosition { line = line character = character }
+}
+
+fn lsPositionJson(position lsPosition) String {
+    var object = newLsJsonObject()
+    object.Set("line", lsJsonInt(position.line))
+    object.Set("character", lsJsonInt(position.character))
+    object.Render()
+}
+
+fn lsRangeJson(start lsPosition, end lsPosition) String {
+    var object = newLsJsonObject()
+    object.Set("start", lsPositionJson(start))
+    object.Set("end", lsPositionJson(end))
+    object.Render()
+}
+
+// Spells the range of a span, widening an empty span to one byte.
+fn lsSpanRange(source String, span sourceSpan) String {
+    const length u64 = 1 if span.length == 0 else span.length
+    lsRangeJson(lsPositionAt(source, span.offset), lsPositionAt(source, span.offset + length))
+}
+
+struct lsTextLine {
+    offset u64
+    length u64
+}
+
+fn lsTextLines(source String) own arena<lsTextLine> {
+    var result = newArena<lsTextLine>()
+    const size = text.ByteLen(source)
+    var start u64 = 0
+    while start <= size {
+        var newline Option<u64> = .None
+        var index = start
+        while index < size {
+            if lsByte(source, index) == 10 {
+                newline = .Some(index)
+                break
+            }
+            index += 1
+        }
+        var end = match newline {
+            None: size
+            Some(found): found
+        }
+        if end != start && lsByte(source, end - 1) == 13 {
+            end -= 1
+        }
+        discard result.add(lsTextLine { offset = start length = end - start })
+        match newline {
+            None: {
+                break
+            }
+            Some(found): {
+                start = found + 1
+            }
+        }
+    }
+    result
+}
+
+fn lsTextLineAt(&values arena<lsTextLine>, index u64) lsTextLine {
+    const value = match values.take(index) {
+        None: panic("text line slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+// Finds a whole-word name within 512 bytes after a declaration, falling back
+// to the declaration span.
+fn lsNameSpan(source String, declaration sourceSpan, name String) sourceSpan {
+    const size = text.ByteLen(source)
+    const start = declaration.offset if declaration.offset < size else size
+    const limit = size if start + 512 > size else start + 512
+    const length = text.ByteLen(name)
+    var found = lsFindFrom(source, name, start)
+    while true {
+        const offset = match found {
+            None: {
+                return declaration
+            }
+            Some(value): value
+        }
+        if offset >= limit return declaration
+        const left = offset == 0 || !lsIdentifierByte(lsByte(source, offset - 1))
+        const end = offset + length
+        const right = end == size || !lsIdentifierByte(lsByte(source, end))
+        if left && right {
+            return sourceSpan {
+                offset = offset
+                length = length
+                line = declaration.line
+                column = declaration.column
+                source = declaration.source
+            }
+        }
+        found = lsFindFrom(source, name, offset + 1)
+    }
+    declaration
+}
+
+fn lsTypeSyntaxArguments(&type typeSyntax) own arena<String> {
+    var items = lsListTake<typeSyntax>(&type.arguments)
+    var result = newArena<String>()
+    var index u64 = 0
+    while index < items.len() {
+        var item = match items.take(index) {
+            None: panic("type argument slot is empty")
+            Some(found): found
+        }
+        discard result.add(lsTypeText(&item))
+        items.restore(index, $item)
+        index += 1
+    }
+    lsListRestore<typeSyntax>(&type.arguments, $items)
+    result
+}
+
+// Spells a type the way the protocol handlers present it. Unlike the symbol
+// index, it keeps the internal names of function parameter modes.
+fn lsTypeText(&type typeSyntax) String {
+    var arguments = lsTypeSyntaxArguments(&type)
+    const count = arguments.len()
+    const name = text.Copy(type.name)
+    if name == "[array]" && count == 1 {
+        return "[" + lsDecimal(type.arrayLength) + "]" + lsStringAt(&arguments, 0)
+    }
+    if name == "[slice]" && count == 1 return "[" + lsStringAt(&arguments, 0) + "]"
+    if name == "[raw]" && count == 1 return "*" + lsStringAt(&arguments, 0)
+    if name == "[raw-const]" && count == 1 return "*const " + lsStringAt(&arguments, 0)
+    if (name == "[function]" || name == "[transferable-function]" || name == "[c-function]" ||
+        name == "[c-variadic-function]") && count != 0 {
+        var result = "extern c fn("
+        if name == "[function]" {
+            result = "fn("
+        }
+        if name == "[transferable-function]" {
+            result = "transferable fn("
+        }
+        result += symbolJoin(&arguments, 1, ", ")
+        if name == "[c-variadic-function]" {
+            result += ", ..."
+        }
+        return result + ") " + lsStringAt(&arguments, 0)
+    }
+    if (name == "own" || name == "view" || name == "edit") && count == 1 {
+        return name + " " + lsStringAt(&arguments, 0)
+    }
+    const result = metadataShortName(name)
+    if count == 0 return result
+    result + "<" + symbolJoin(&arguments, 0, ", ") + ">"
+}
+
+fn lsVariantDetail(&variant enumVariant) String {
+    var payload = match replace variant.payloadType with .None {
+        None: {
+            return text.Copy(variant.name)
+        }
+        Some(found): found
+    }
+    var result = variant.name + "("
+    match copyFirStringOption(variant.payloadName) {
+        None: {}
+        Some(name): {
+            result += name + " "
+        }
+    }
+    result += lsTypeText(&payload) + ")"
+    variant.payloadType = .Some(payload)
+    result
+}
+
+fn lsParameterDetail(&value parameter) String {
+    var result = symbolAttributeDetails(&value.attributes, false)
+    if value.mode.Matches("Edit") {
+        result += "&"
+    }
+    if value.mode.Matches("Transfer") {
+        result += "$"
+    }
+    result + value.name + " " + lsTypeText(&value.type)
+}
+
+fn lsFunctionTypeParameterText(&function functionDeclaration) String {
+    var names = symbolStringArena(&function.typeParameters)
+    if names.len() == 0 return ""
+    var transferable = lsListTake<bool>(&function.transferableTypeParameters)
+    var constraints = lsListTake<Option<typeSyntax>>(&function.typeParameterConstraints)
+    var result = "<"
+    var index u64 = 0
+    while index < names.len() {
+        if index != 0 {
+            result += ", "
+        }
+        result += lsStringAt(&names, index)
+        if index < transferable.len() && lsBoolAt(&transferable, index) {
+            result += " transferable"
+        }
+        if index < constraints.len() {
+            var constraint = match constraints.take(index) {
+                None: panic("constraint slot is empty")
+                Some(found): found
+            }
+            match replace constraint with .None {
+                None: {}
+                Some(found): {
+                    var value = found
+                    result += " " + lsTypeText(&value)
+                    constraint = .Some(value)
+                }
+            }
+            constraints.restore(index, $constraint)
+        }
+        index += 1
+    }
+    lsListRestore<bool>(&function.transferableTypeParameters, $transferable)
+    lsListRestore<Option<typeSyntax>>(&function.typeParameterConstraints, $constraints)
+    result + ">"
+}
+
+// Spells a function signature as the protocol handlers present it, without
+// workflow prefixes.
+fn lsFunctionDetail(&function functionDeclaration) String {
+    var prefix = "fn "
+    if optionStringPresent(function.cSymbol) {
+        prefix = "extern c fn "
+    }
+    if function.taskFunction {
+        prefix = "task "
+    }
+    if function.constructor {
+        prefix = "ctor "
+    }
+    if function.actionFunction {
+        prefix = "action "
+    }
+    if function.blocking {
+        prefix = "@blocking " + prefix
+    }
+    if !function.blocking && function.callback {
+        prefix = "@callback " + prefix
+    }
+    prefix = symbolAttributeDetails(&function.attributes, true) + prefix
+    const receiver = match function.receiver {
+        None: false
+        Some(kind): {
+            discard kind
+            true
+        }
+    }
+    var receiverText = ""
+    match function.receiver {
+        None: {}
+        Some(kind): {
+            receiverText = symbolReceiverDetail(kind)
+        }
+    }
+    var parameters = lsListTake<parameter>(&function.parameters)
+    var list = ""
+    var index u64 = 0
+    while index < parameters.len() {
+        var value = match parameters.take(index) {
+            None: panic("parameter slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            list += ", "
+        }
+        if receiver && index == 0 {
+            list += text.Copy(receiverText)
+        }
+        if !receiver || index != 0 {
+            list += lsParameterDetail(&value)
+        }
+        parameters.restore(index, $value)
+        index += 1
+    }
+    lsListRestore<parameter>(&function.parameters, $parameters)
+    var result = prefix + metadataShortName(function.name) +
+        lsFunctionTypeParameterText(&function) + "(" + list + ")"
+    if !function.constructor return result + " " + lsTypeText(&function.returnType)
+    var arguments = lsTypeSyntaxArguments(&function.returnType)
+    if function.returnType.name == "Result" && arguments.len() == 2 {
+        result += " Result<" + lsStringAt(&arguments, 1) + ">"
+    }
+    result
+}
+
+fn lsContractMethodDetail(&method contractMethod) String {
+    var result = "fn " + method.name + "(" + symbolReceiverDetail(method.receiver)
+    var parameters = lsListTake<parameter>(&method.parameters)
+    var index u64 = 0
+    while index < parameters.len() {
+        var value = match parameters.take(index) {
+            None: panic("parameter slot is empty")
+            Some(found): found
+        }
+        result += ", " + lsParameterDetail(&value)
+        parameters.restore(index, $value)
+        index += 1
+    }
+    lsListRestore<parameter>(&method.parameters, $parameters)
+    result + ") " + lsTypeText(&method.returnType)
+}
+
+// Builds a snippet that calls name with one placeholder per parameter after
+// first.
+fn lsCallSnippet(name String, &parameters collections.List<parameter>, first u64) String {
+    var items = lsListTake<parameter>(&parameters)
+    var result = name + "("
+    var placeholder u64 = 1
+    var index = first
+    while index < items.len() {
+        var value = match items.take(index) {
+            None: panic("parameter slot is empty")
+            Some(found): found
+        }
+        if index != first {
+            result += ", "
+        }
+        const typeName = text.Copy(value.type.name)
+        const argumentCount = lsTypeSyntaxArgumentCount(&value.type)
+        if value.mode.Matches("Edit") {
+            result += "&"
+        }
+        if value.mode.Matches("Transfer") {
+            result += "$"
+        }
+        if value.mode.Matches("View") &&
+            (typeName == "own" || typeName == "view" || typeName == "edit") &&
+            argumentCount == 1 {
+            result += typeName + " "
+        }
+        result += "${" + lsDecimal(placeholder) + ":" + value.name + "}"
+        placeholder += 1
+        items.restore(index, $value)
+        index += 1
+    }
+    lsListRestore<parameter>(&parameters, $items)
+    result + ")$0"
+}
+
+fn lsFunctionCallSnippet(&function functionDeclaration, name String) String {
+    const first u64 = match function.receiver {
+        None: 0
+        Some(kind): {
+            discard kind
+            1
+        }
+    }
+    lsCallSnippet(name, &function.parameters, first)
+}
+
+fn lsMachineScalarName(name String) bool {
+    name == "i8" || name == "i16" || name == "i32" || name == "i64" || name == "u8" ||
+        name == "u16" || name == "u32" || name == "u64" || name == "isize" ||
+        name == "usize" || name == "f32" || name == "f64"
+}
+
+// Spells a semantic type with generic parameters numbered T0, T1, and so on.
+fn lsSemanticTypeText(&syntax program, &type semanticType) String {
+    const count = type.arguments.len()
+    if type.kind.Matches("Parameter") return "T" + lsDecimal(type.declaration)
+    if (type.kind.Matches("Own") || type.kind.Matches("View") || type.kind.Matches("Edit")) &&
+        count == 1 {
+        var inner = lsTypeAt(&type.arguments, 0)
+        return lsKindName(type.kind) + " " + lsSemanticTypeText(&syntax, &inner)
+    }
+    if (type.kind.Matches("Raw") || type.kind.Matches("RawConst")) && count == 1 {
+        var inner = lsTypeAt(&type.arguments, 0)
+        const prefix = "*" if type.kind.Matches("Raw") else "*const "
+        return prefix + lsSemanticTypeText(&syntax, &inner)
+    }
+    if type.kind.Matches("Array") && count == 1 {
+        var inner = lsTypeAt(&type.arguments, 0)
+        return "[" + lsDecimal(type.declaration) + "]" + lsSemanticTypeText(&syntax, &inner)
+    }
+    if type.kind.Matches("Slice") && count == 1 {
+        var inner = lsTypeAt(&type.arguments, 0)
+        return "[" + lsSemanticTypeText(&syntax, &inner) + "]"
+    }
+    if type.kind.Matches("Function") && count != 0 {
+        var result = "fn("
+        if isTransferableSemanticFunction(&type) {
+            result = "transferable fn("
+        }
+        if isCSemanticFunction(&type) {
+            result = "extern c fn("
+        }
+        var index u64 = 1
+        while index < count {
+            if index != 1 {
+                result += ", "
+            }
+            var argument = lsTypeAt(&type.arguments, index)
+            result += lsSemanticTypeText(&syntax, &argument)
+            index += 1
+        }
+        var returned = lsTypeAt(&type.arguments, 0)
+        return result + ") " + lsSemanticTypeText(&syntax, &returned)
+    }
+    var result = lsKindName(type.kind)
+    if type.kind.Matches("StructValue") && type.declaration < syntax.structs.len() {
+        result = metadataShortName(lsProgramStructName(&syntax, type.declaration))
+    }
+    if type.kind.Matches("EnumValue") && type.declaration < syntax.enums.len() {
+        result = metadataShortName(lsProgramEnumName(&syntax, type.declaration))
+    }
+    if type.kind.Matches("ContractValue") && type.declaration < syntax.contracts.len() {
+        result = metadataShortName(lsProgramContractName(&syntax, type.declaration))
+    }
+    if count == 0 return result
+    result += "<"
+    var index u64 = 0
+    while index < count {
+        if index != 0 {
+            result += ", "
+        }
+        var argument = lsTypeAt(&type.arguments, index)
+        result += lsSemanticTypeText(&syntax, &argument)
+        index += 1
+    }
+    result + ">"
+}
+
+fn lsOffsetAt(source String, target lsPosition) Option<u64> {
+    const size = text.ByteLen(source)
+    var line u64 = 0
+    var character u64 = 0
+    var offset u64 = 0
+    while offset < size {
+        if line == target.line && character >= target.character return .Some(offset)
+        const current = lsByte(source, offset)
+        if current == 10 {
+            if line == target.line return .Some(offset)
+            line += 1
+            character = 0
+            offset += 1
+            continue
+        }
+        var length = lsUtf8Length(current)
+        if length > size - offset {
+            length = size - offset
+        }
+        const width u64 = 2 if length == 4 else 1
+        if line == target.line && character + width > target.character return .Some(offset)
+        character += width
+        offset += length
+    }
+    if line == target.line && character == target.character return .Some(offset)
+    .None
+}
+
+fn lsWordAt(source String, position lsPosition, sourceId u64) Option<sourceSpan> {
+    const requested = match lsOffsetAt(source, position) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const size = text.ByteLen(source)
+    if size == 0 return .None
+    var offset = requested if requested < size - 1 else size - 1
+    if !lsIdentifierByte(lsByte(source, offset)) && offset != 0 &&
+        lsIdentifierByte(lsByte(source, offset - 1)) {
+        offset -= 1
+    }
+    if !lsIdentifierByte(lsByte(source, offset)) return .None
+    var start = offset
+    while start != 0 && lsIdentifierByte(lsByte(source, start - 1)) {
+        start -= 1
+    }
+    var end = offset + 1
+    while end < size && lsIdentifierByte(lsByte(source, end)) {
+        end += 1
+    }
+    .Some(sourceSpan {
+        offset = start
+        length = end - start
+        line = position.line + 1
+        column = position.character + 1
+        source = sourceId
+    })
+}
+
+// A matched bracket pair: the opening token kind and the span from the
+// opening token through the closing one.
+struct lsDelimiter {
+    opening String
+    span sourceSpan
+}
+
+fn lsTokenKindName(kind tokenKind) String {
+    if sameTokenKind(kind, .LeftBrace) return "LeftBrace"
+    if sameTokenKind(kind, .LeftParen) return "LeftParen"
+    if sameTokenKind(kind, .LeftBracket) return "LeftBracket"
+    if sameTokenKind(kind, .RightBrace) return "RightBrace"
+    if sameTokenKind(kind, .RightParen) return "RightParen"
+    if sameTokenKind(kind, .RightBracket) return "RightBracket"
+    if sameTokenKind(kind, .Eof) return "Eof"
+    ""
+}
+
+fn lsCloses(opening String, closing String) bool {
+    (opening == "LeftBrace" && closing == "RightBrace") ||
+        (opening == "LeftParen" && closing == "RightParen") ||
+        (opening == "LeftBracket" && closing == "RightBracket")
+}
+
+// One scanned token reduced to the parts the language server reads.
+struct lsToken {
+    kind String
+    span sourceSpan
+}
+
+fn lsScanTokens(source String, sourceId u64) own arena<lsToken> {
+    const scanned = scan(text.Copy(source), sourceId)
+    const scanResult { tokens diagnostics } = scanned
+    discard diagnostics
+    var list = tokens
+    var result = newArena<lsToken>()
+    while !list.IsEmpty() {
+        const token = match list.PopFront() {
+            None: panic("token list invariant failed")
+            Some(found): found
+        }
+        discard result.add(lsToken { kind = lsTokenKindName(token.kind) span = token.span })
+    }
+    result
+}
+
+fn lsTokenAt(&values arena<lsToken>, index u64) lsToken {
+    const value = match values.take(index) {
+        None: panic("token slot is empty")
+        Some(found): found
+    }
+    const result = lsToken { kind = text.Copy(value.kind) span = value.span }
+    values.restore(index, $value)
+    result
+}
+
+fn lsDelimiterRanges(source String, sourceId u64) own arena<lsDelimiter> {
+    var tokens = lsScanTokens(source, sourceId)
+    var stack = newArena<lsToken>()
+    var result = newArena<lsDelimiter>()
+    var index u64 = 0
+    while index < tokens.len() {
+        const token = lsTokenAt(&tokens, index)
+        index += 1
+        if token.kind == "LeftBrace" || token.kind == "LeftParen" || token.kind == "LeftBracket" {
+            discard stack.add($token)
+            continue
+        }
+        if token.kind != "RightBrace" && token.kind != "RightParen" &&
+            token.kind != "RightBracket" {
+            continue
+        }
+        if stack.len() == 0 continue
+        const depth = stack.len()
+        const top = lsTokenAt(&stack, depth - 1)
+        if !lsCloses(top.kind, token.kind) continue
+        stack.truncate(depth - 1)
+        discard result.add(lsDelimiter {
+            opening = text.Copy(top.kind)
+            span = sourceSpan {
+                offset = top.span.offset
+                length = token.span.offset + token.span.length - top.span.offset
+                line = top.span.line
+                column = top.span.column
+                source = sourceId
+            }
+        })
+    }
+    result
+}
+
+fn lsDelimiterAt(&values arena<lsDelimiter>, index u64) lsDelimiter {
+    const value = match values.take(index) {
+        None: panic("delimiter slot is empty")
+        Some(found): found
+    }
+    const result = lsDelimiter { opening = text.Copy(value.opening) span = value.span }
+    values.restore(index, $value)
+    result
+}
+
+fn lsLineStartBefore(source String, offset u64) u64 {
+    const limit u64 = 0 if offset == 0 else offset - 1
+    match lsFindLastBefore(source, 10, limit) {
+        None: 0
+        Some(found): found + 1
+    }
+}
+
+fn lsDeclarationPrefixStart(source String, offset u64) u64 {
+    var start = lsLineStartBefore(source, offset)
+    while start != 0 {
+        const previousEnd = start - 1
+        const lineStart = lsLineStartBefore(source, previousEnd)
+        var line = lsSlice(source, lineStart, previousEnd)
+        var trim u64 = 0
+        while trim < text.ByteLen(line) &&
+            (lsByte(line, trim) == 32 || lsByte(line, trim) == 9) {
+            trim += 1
+        }
+        line = lsSlice(line, trim, text.ByteLen(line))
+        if text.StartsWith(line, "//") || text.StartsWith(line, "@") {
+            start = lineStart
+            continue
+        }
+        break
+    }
+    start
+}
+
+fn lsCodeLensAnchor(source String, declaration sourceSpan) sourceSpan {
+    const start = lsDeclarationPrefixStart(source, declaration.offset)
+    const position = lsPositionAt(source, start)
+    sourceSpan {
+        offset = start
+        length = 0
+        line = position.line + 1
+        column = position.character + 1
+        source = declaration.source
+    }
+}
+
+fn lsDeclarationExtent(source String, declaration sourceSpan) Option<sourceSpan> {
+    var delimiters = lsDelimiterRanges(source, declaration.source)
+    var body Option<sourceSpan> = .None
+    var index u64 = 0
+    while index < delimiters.len() {
+        const candidate = lsDelimiterAt(&delimiters, index)
+        index += 1
+        if candidate.opening != "LeftBrace" || candidate.span.offset < declaration.offset {
+            continue
+        }
+        const better = match body {
+            None: true
+            Some(current): candidate.span.offset < current.offset
+        }
+        if better {
+            body = .Some(candidate.span)
+        }
+    }
+    const selected = match body {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const start = lsDeclarationPrefixStart(source, declaration.offset)
+    const end = selected.offset + selected.length
+    const position = lsPositionAt(source, start)
+    .Some(sourceSpan {
+        offset = start
+        length = end - start
+        line = position.line + 1
+        column = position.character + 1
+        source = declaration.source
+    })
+}
+
+fn lsTokenSpanAt(source String, offset u64, sourceId u64) Option<sourceSpan> {
+    var tokens = lsScanTokens(source, sourceId)
+    var index u64 = 0
+    while index < tokens.len() {
+        const token = lsTokenAt(&tokens, index)
+        index += 1
+        if token.kind == "Eof" break
+        if token.span.offset <= offset && offset < token.span.offset + token.span.length {
+            return .Some(token.span)
+        }
+    }
+    .None
+}

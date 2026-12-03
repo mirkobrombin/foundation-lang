@@ -403,13 +403,13 @@ fn setSemanticTypeParameters(
         }
         discard analyzer.state.currentTypeParameterNames.add(text.Copy(name))
         const shadows = name == "transferable" || isBuiltinSemanticType(name) ||
-            match findSemanticSymbol(&analyzer.state.structs, name) {
+            match findSemanticTableSymbol(&analyzer.state.structs, name) {
             None: false
             Some(id): { discard id true }
-        } || match findSemanticSymbol(&analyzer.state.enums, name) {
+        } || match findSemanticTableSymbol(&analyzer.state.enums, name) {
             None: false
             Some(id): { discard id true }
-        } || match findSemanticSymbol(&analyzer.state.contracts, name) {
+        } || match findSemanticTableSymbol(&analyzer.state.contracts, name) {
             None: false
             Some(id): { discard id true }
         }
@@ -528,19 +528,19 @@ fn resolveSemanticType(
         }
     }
     if !found {
-        match findSemanticSymbol(&analyzer.state.structs, syntax.name) {
+        match findSemanticTableSymbol(&analyzer.state.structs, syntax.name) {
             None: {}
             Some(id): { base = declaredSemanticType(.StructValue, id) found = true }
         }
     }
     if !found {
-        match findSemanticSymbol(&analyzer.state.enums, syntax.name) {
+        match findSemanticTableSymbol(&analyzer.state.enums, syntax.name) {
             None: {}
             Some(id): { base = declaredSemanticType(.EnumValue, id) found = true }
         }
     }
     if !found {
-        match findSemanticSymbol(&analyzer.state.contracts, syntax.name) {
+        match findSemanticTableSymbol(&analyzer.state.contracts, syntax.name) {
             None: {}
             Some(id): { base = declaredSemanticType(.ContractValue, id) found = true }
         }
@@ -755,7 +755,7 @@ fn declareSemanticTypes(
             Some(declaration): declaration
         }
         if isBuiltinSemanticType(declaration.name) ||
-            !addSemanticSymbol(&analyzer.state.structs, declaration.name, index) {
+            !addSemanticTableSymbol(&analyzer.state.structs, declaration.name, index) {
             analyzer.diagnostics.reportError(
                 "FDN2020",
                 "duplicate type " + declaration.name,
@@ -778,11 +778,11 @@ fn declareSemanticTypes(
         if declaration.builtin.Matches("None") && isBuiltinSemanticType(declaration.name) {
             conflict = true
         }
-        match findSemanticSymbol(&analyzer.state.structs, declaration.name) {
+        match findSemanticTableSymbol(&analyzer.state.structs, declaration.name) {
             None: {}
             Some(id): { discard id conflict = true }
         }
-        if !addSemanticSymbol(&analyzer.state.enums, declaration.name, index) {
+        if !addSemanticTableSymbol(&analyzer.state.enums, declaration.name, index) {
             conflict = true
         }
         if conflict {
@@ -812,15 +812,15 @@ fn declareSemanticTypes(
             Some(declaration): declaration
         }
         var conflict = isBuiltinSemanticType(declaration.name)
-        match findSemanticSymbol(&analyzer.state.structs, declaration.name) {
+        match findSemanticTableSymbol(&analyzer.state.structs, declaration.name) {
             None: {}
             Some(id): { discard id conflict = true }
         }
-        match findSemanticSymbol(&analyzer.state.enums, declaration.name) {
+        match findSemanticTableSymbol(&analyzer.state.enums, declaration.name) {
             None: {}
             Some(id): { discard id conflict = true }
         }
-        if !addSemanticSymbol(&analyzer.state.contracts, declaration.name, index) {
+        if !addSemanticTableSymbol(&analyzer.state.contracts, declaration.name, index) {
             conflict = true
         }
         if conflict {
@@ -858,7 +858,7 @@ fn declareSemanticTypes(
                 declaration.span
             )
         }
-        if !addSemanticSymbol(&analyzer.state.attributes, declaration.name, index) {
+        if !addSemanticTableSymbol(&analyzer.state.attributes, declaration.name, index) {
             analyzer.diagnostics.reportError(
                 "FDN2150",
                 "duplicate attribute " + declaration.name,
@@ -3362,11 +3362,11 @@ fn declareSemanticFunctions(
         const receiverPresent = semanticReceiverHasValue(function.receiver)
         if !testNamePresent && !function.closure {
             if !text.IsEmpty(function.ownerType) {
-                const structOwner = findSemanticSymbol(
+                const structOwner = findSemanticTableSymbol(
                     &analyzer.state.structs,
                     function.ownerType
                 )
-                const enumOwner = findSemanticSymbol(
+                const enumOwner = findSemanticTableSymbol(
                     &analyzer.state.enums,
                     function.ownerType
                 )
@@ -3479,7 +3479,7 @@ fn declareSemanticFunctions(
                             }
                         }
                     }
-                    if !receiverPresent && !addSemanticSymbol(
+                    if !receiverPresent && !addSemanticTableSymbol(
                         &analyzer.state.functions,
                         function.ownerType + "." + methodName,
                         index
@@ -3493,7 +3493,7 @@ fn declareSemanticFunctions(
                 }
                 if !ownerFound {
                     var contractOwner = false
-                    match findSemanticSymbol(&analyzer.state.contracts, function.ownerType) {
+                    match findSemanticTableSymbol(&analyzer.state.contracts, function.ownerType) {
                         None: {}
                         Some(id): { discard id contractOwner = true }
                     }
@@ -3510,7 +3510,7 @@ fn declareSemanticFunctions(
                     }
                 }
             }
-            if text.IsEmpty(function.ownerType) && !addSemanticSymbol(
+            if text.IsEmpty(function.ownerType) && !addSemanticTableSymbol(
                 &analyzer.state.functions,
                 function.name,
                 index

@@ -1,0 +1,340 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// A member listed beneath a document symbol.
+struct lsSymbolLeaf {
+    name String
+    detail String
+    kind u64
+    span sourceSpan
+}
+
+// One top-level declaration of a document with its members.
+struct lsSymbolItem {
+    name String
+    detail String
+    kind u64
+    span sourceSpan
+    children own arena<lsSymbolLeaf>
+}
+
+fn compareLsSymbolLeaf(left lsSymbolLeaf, right lsSymbolLeaf) i32 {
+    if left.span.offset < right.span.offset return -1
+    if left.span.offset > right.span.offset return 1
+    0
+}
+
+fn newLsSymbolItem(name String, detail String, kind u64, span sourceSpan) own lsSymbolItem {
+    own lsSymbolItem {
+        name = text.Copy(name)
+        detail = text.Copy(detail)
+        kind = kind
+        span = span
+        children = newArena<lsSymbolLeaf>()
+    }
+}
+
+fn lsNamesSuffix(&names collections.List<String>) String {
+    var values = symbolStringArena(&names)
+    if values.len() == 0 return ""
+    "<" + symbolJoin(&values, 0, ", ") + ">"
+}
+
+fn lsAddStructMembers(&syntax program, &item lsSymbolItem, &fields collections.List<structField>) void {
+    var items = lsListTake<structField>(&fields)
+    var index u64 = 0
+    while index < items.len() {
+        var field = match items.take(index) {
+            None: panic("field slot is empty")
+            Some(found): found
+        }
+        discard item.children.add(lsSymbolLeaf {
+            name = text.Copy(field.name)
+            detail = field.name + " " + lsTypeText(&field.type)
+            kind = 8
+            span = field.span
+        })
+        items.restore(index, $field)
+        index += 1
+    }
+    lsListRestore<structField>(&fields, $items)
+    var function u64 = 0
+    while function < syntax.functions.len() {
+        var candidate = match syntax.functions.take(function) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        if !text.IsEmpty(candidate.ownerType) && candidate.ownerType == item.name {
+            const kind u64 = 9 if candidate.constructor else 6
+            discard item.children.add(lsSymbolLeaf {
+                name = metadataShortName(candidate.name)
+                detail = lsFunctionDetail(&candidate)
+                kind = kind
+                span = candidate.span
+            })
+        }
+        syntax.functions.restore(function, $candidate)
+        function += 1
+    }
+}
+
+fn lsAttributeDeclarationDetail(&declaration attributeDeclaration) String {
+    var detail = "attribute " + metadataShortName(declaration.name) + "("
+    var items = lsListTake<parameter>(&declaration.parameters)
+    var index u64 = 0
+    while index < items.len() {
+        var value = match items.take(index) {
+            None: panic("parameter slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            detail += ", "
+        }
+        detail += value.name + " " + lsTypeText(&value.type)
+        items.restore(index, $value)
+        index += 1
+    }
+    lsListRestore<parameter>(&declaration.parameters, $items)
+    detail + ")"
+}
+
+fn lsAddStructSymbols(&syntax program, sourceId u64, &result arena<own lsSymbolItem>) void {
+    var index u64 = 0
+    while index < syntax.structs.len() {
+        var declaration = match syntax.structs.take(index) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        if declaration.span.source == sourceId {
+            const detail = "struct " + metadataShortName(declaration.name) +
+                lsNamesSuffix(&declaration.typeParameters)
+            var item = newLsSymbolItem(declaration.name, detail, 23, declaration.span)
+            lsAddStructMembers(&syntax, &item, &declaration.fields)
+            item.name = metadataShortName(item.name)
+            discard result.add($item)
+        }
+        syntax.structs.restore(index, $declaration)
+        index += 1
+    }
+}
+
+fn lsAddEnumSymbols(&syntax program, sourceId u64, &result arena<own lsSymbolItem>) void {
+    var index u64 = 0
+    while index < syntax.enums.len() {
+        var declaration = match syntax.enums.take(index) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        if declaration.builtin.Matches("None") && declaration.span.source == sourceId {
+            const detail = "enum " + metadataShortName(declaration.name) +
+                lsNamesSuffix(&declaration.typeParameters)
+            var item = newLsSymbolItem(
+                metadataShortName(declaration.name), detail, 10, declaration.span)
+            var variants = lsListTake<enumVariant>(&declaration.variants)
+            var variant u64 = 0
+            while variant < variants.len() {
+                var value = match variants.take(variant) {
+                    None: panic("variant slot is empty")
+                    Some(found): found
+                }
+                discard item.children.add(lsSymbolLeaf {
+                    name = text.Copy(value.name)
+                    detail = lsVariantDetail(&value)
+                    kind = 22
+                    span = value.span
+                })
+                variants.restore(variant, $value)
+                variant += 1
+            }
+            lsListRestore<enumVariant>(&declaration.variants, $variants)
+            discard result.add($item)
+        }
+        syntax.enums.restore(index, $declaration)
+        index += 1
+    }
+}
+
+fn lsAddContractSymbols(&syntax program, sourceId u64, &result arena<own lsSymbolItem>) void {
+    var index u64 = 0
+    while index < syntax.contracts.len() {
+        var declaration = match syntax.contracts.take(index) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        if declaration.span.source == sourceId {
+            const detail = "contract " + metadataShortName(declaration.name) +
+                lsNamesSuffix(&declaration.typeParameters)
+            var item = newLsSymbolItem(
+                metadataShortName(declaration.name), detail, 11, declaration.span)
+            var methodItems = lsListTake<contractMethod>(&declaration.methodList)
+            var method u64 = 0
+            while method < methodItems.len() {
+                var value = match methodItems.take(method) {
+                    None: panic("method slot is empty")
+                    Some(found): found
+                }
+                discard item.children.add(lsSymbolLeaf {
+                    name = text.Copy(value.name)
+                    detail = lsContractMethodDetail(&value)
+                    kind = 6
+                    span = value.span
+                })
+                methodItems.restore(method, $value)
+                method += 1
+            }
+            lsListRestore<contractMethod>(&declaration.methodList, $methodItems)
+            discard result.add($item)
+        }
+        syntax.contracts.restore(index, $declaration)
+        index += 1
+    }
+}
+
+fn lsAddAttributeSymbols(&syntax program, sourceId u64, &result arena<own lsSymbolItem>) void {
+    var index u64 = 0
+    while index < syntax.attributeDeclarations.len() {
+        var declaration = match syntax.attributeDeclarations.take(index) {
+            None: panic("attribute slot is empty")
+            Some(found): found
+        }
+        if declaration.span.source == sourceId {
+            const detail = lsAttributeDeclarationDetail(&declaration)
+            discard result.add(newLsSymbolItem(
+                    metadataShortName(declaration.name), detail, 12, declaration.span))
+        }
+        syntax.attributeDeclarations.restore(index, $declaration)
+        index += 1
+    }
+}
+
+fn lsAddFunctionSymbols(&syntax program, sourceId u64, &result arena<own lsSymbolItem>) void {
+    var index u64 = 0
+    while index < syntax.functions.len() {
+        var function = match syntax.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        if function.span.source == sourceId && text.IsEmpty(function.ownerType) &&
+            !function.closure {
+            match copyFirStringOption(function.testName) {
+                None: {
+                    const detail = lsFunctionDetail(&function)
+                    discard result.add(newLsSymbolItem(
+                            metadataShortName(function.name), detail, 12, function.span))
+                }
+                Some(name): {
+                    const span = match function.testNameSpan {
+                        None: function.span
+                        Some(found): found
+                    }
+                    discard result.add(newLsSymbolItem(
+                            name, "test \"" + name + "\"", 6, span))
+                }
+            }
+        }
+        syntax.functions.restore(index, $function)
+        index += 1
+    }
+}
+
+// Lists the declarations of one source as the document outline presents
+// them, ordered by position with members nested beneath their owner.
+fn lsDocumentSymbols(&syntax program, sourceId u64) own arena<own lsSymbolItem> {
+    var result = newArena<own lsSymbolItem>()
+    lsAddStructSymbols(&syntax, sourceId, &result)
+    lsAddEnumSymbols(&syntax, sourceId, &result)
+    lsAddContractSymbols(&syntax, sourceId, &result)
+    lsAddAttributeSymbols(&syntax, sourceId, &result)
+    lsAddFunctionSymbols(&syntax, sourceId, &result)
+    var order = newArena<lsOrderKey>()
+    var index u64 = 0
+    while index < result.len() {
+        const item = match result.take(index) {
+            None: panic("symbol slot is empty")
+            Some(found): found
+        }
+        discard order.add(lsOrderKey { offset = item.span.offset index = index })
+        result.restore(index, $item)
+        index += 1
+    }
+    lsSortArena<lsOrderKey>(&order, compareLsOrderKey)
+    var sorted = newArena<own lsSymbolItem>()
+    index = 0
+    while index < order.len() {
+        const key = match order.take(index) {
+            None: panic("order slot is empty")
+            Some(found): found
+        }
+        var item = match result.take(key.index) {
+            None: panic("symbol slot is empty")
+            Some(found): found
+        }
+        lsSortArena<lsSymbolLeaf>(&item.children, compareLsSymbolLeaf)
+        discard sorted.add($item)
+        order.restore(index, key)
+        index += 1
+    }
+    sorted
+}
+
+// A position-ordered reference to an owned item that cannot move while it
+// is sorted.
+struct lsOrderKey {
+    offset u64
+    index u64
+}
+
+fn compareLsOrderKey(left lsOrderKey, right lsOrderKey) i32 {
+    if left.offset < right.offset return -1
+    if left.offset > right.offset return 1
+    0
+}
+
+fn lsSymbolEntryJson(name String, detail String, kind u64, span sourceSpan, source String, children String) String {
+    const selection = lsNameSpan(source, span, name)
+    var object = newLsJsonObject()
+    object.Set("name", lsJsonQuote(name))
+    object.Set("detail", lsJsonQuote(detail))
+    object.Set("kind", lsJsonInt(kind))
+    object.Set("range", lsSpanRange(source, selection))
+    object.Set("selectionRange", lsSpanRange(source, selection))
+    object.Set("children", children)
+    object.Render()
+}
+
+fn lsSymbolItemJson(&item lsSymbolItem, source String) String {
+    var children = newLsJsonArray()
+    var index u64 = 0
+    while index < item.children.len() {
+        const child = match item.children.take(index) {
+            None: panic("symbol child slot is empty")
+            Some(found): found
+        }
+        children.Add(lsSymbolEntryJson(child.name, child.detail, child.kind, child.span, source, "[]"))
+        item.children.restore(index, $child)
+        index += 1
+    }
+    lsSymbolEntryJson(item.name, item.detail, item.kind, item.span, source, children.Render())
+}
+
+// Finds the analyzed source whose identity names the same file as uri.
+fn lsSourceIdForUri(&sources arena<projectSource>, uri String) Option<u64> {
+    const requested = match lsFileUriToPath(uri) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const requestedPath = lsNormalizedPath(requested)
+    var index u64 = 0
+    while index < sources.len() {
+        const identity = lsSourceIdentity(&sources, index)
+        if !text.IsEmpty(identity) && lsNormalizedPath(identity) == requestedPath {
+            return .Some(index)
+        }
+        index += 1
+    }
+    .None
+}

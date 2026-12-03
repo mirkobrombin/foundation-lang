@@ -1,0 +1,623 @@
+package foundation.compiler
+
+import std.io
+import std.path
+import std.text
+
+// An open editor document. path is the normalized file path the uri names.
+struct lsDocument {
+    uri String
+    path String
+    contents String
+    version f64
+}
+
+// One analyzed project root with the symbol index built on first use. A
+// completion analysis also records the document and edited text it was
+// built from.
+struct lsCachedAnalysis {
+    key String
+    document String
+    contents String
+    analysis own compilerAnalysis
+    index Option<own lsIndex>
+}
+
+// The language server state: workspace roots, open documents, analyses
+// cached until the next change, and the URIs that last received diagnostics.
+struct lsServer {
+    roots own arena<String>
+    documents own arena<lsDocument>
+    cache own arena<own lsCachedAnalysis>
+    completion Option<own lsCachedAnalysis>
+    published own arena<String>
+    initialized bool
+    shutdown bool
+    cleanExit bool
+}
+
+fn newLsServer() own lsServer {
+    own lsServer {
+        roots = newArena<String>()
+        documents = newArena<lsDocument>()
+        cache = newArena<own lsCachedAnalysis>()
+        completion = .None
+        published = newArena<String>()
+        initialized = false
+        shutdown = false
+        cleanExit = false
+    }
+}
+
+fn lsCompletionSlot() u64 {
+    18446744073709551615
+}
+
+fn lsDocumentAt(&values arena<lsDocument>, index u64) lsDocument {
+    const value = match values.take(index) {
+        None: panic("document slot is empty")
+        Some(found): found
+    }
+    const result = lsDocument {
+        uri = text.Copy(value.uri)
+        path = text.Copy(value.path)
+        contents = text.Copy(value.contents)
+        version = value.version
+    }
+    values.restore(index, $value)
+    result
+}
+
+// Inserts value into a sorted string set; false when it was present.
+fn lsSetInsert(&values arena<String>, value String) bool {
+    var index u64 = 0
+    while index < values.len() {
+        const current = lsStringAt(&values, index)
+        const order = text.Compare(current, value)
+        if order == 0 return false
+        if order > 0 break
+        index += 1
+    }
+    var copied = text.Copy(value)
+    lsArenaInsert<String>(&values, index, $copied)
+    true
+}
+
+// Inserts value at index, moving the later items up by one.
+fn lsArenaInsert<T>(&values arena<T>, index u64, $value T) void {
+    const count = values.len()
+    if index >= count {
+        discard values.add($value)
+        return
+    }
+    var last = match values.take(count - 1) {
+        None: panic("arena slot is empty")
+        Some(found): found
+    }
+    discard values.add($last)
+    var position = count - 1
+    while position > index {
+        var moved = match values.take(position - 1) {
+            None: panic("arena slot is empty")
+            Some(found): found
+        }
+        values.restore(position, $moved)
+        position -= 1
+    }
+    values.restore(index, $value)
+}
+
+fn lsSetContains(&values arena<String>, value String) bool {
+    arenaContainsString(&values, value)
+}
+
+fn lsSetErase(&values arena<String>, value String) void {
+    var kept = newArena<String>()
+    var index u64 = 0
+    while index < values.len() {
+        const current = lsStringAt(&values, index)
+        if current != value {
+            discard kept.add($current)
+        }
+        index += 1
+    }
+    values.clear()
+    index = 0
+    while index < kept.len() {
+        discard values.add(lsStringAt(&kept, index))
+        index += 1
+    }
+}
+
+fn lsParamsTextDocument(&request lsJsonDocument, params Option<u64>) Option<u64> {
+    lsJsonField(&request, params, "textDocument")
+}
+
+fn lsParamsUri(&request lsJsonDocument, params Option<u64>) Option<String> {
+    const textDocument = lsParamsTextDocument(&request, params)
+    lsJsonStringField(&request, textDocument, "uri")
+}
+
+fn lsJsonPosition(&request lsJsonDocument, value Option<u64>) Option<lsPosition> {
+    if !optionU64Present(value) return .None
+    const lineField = lsJsonField(&request, value, "line")
+    const line = match lsJsonNonNegative(&request, lineField) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const characterField = lsJsonField(&request, value, "character")
+    const character = match lsJsonNonNegative(&request, characterField) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    .Some(lsPosition { line = line character = character })
+}
+
+fn lsRequestPosition(&request lsJsonDocument, params Option<u64>) Option<lsPosition> {
+    const position = lsJsonField(&request, params, "position")
+    lsJsonPosition(&request, position)
+}
+
+fn lsDiagnosticJson(source String, value diagnostic) String {
+    const severity u64 = 1 if isErrorSeverity(value.severity) else 2
+    var object = newLsJsonObject()
+    object.Set("range", lsSpanRange(source, value.span))
+    object.Set("severity", lsJsonInt(severity))
+    object.Set("code", lsJsonQuote(value.code))
+    object.Set("source", lsJsonQuote("foundation"))
+    object.Set("message", lsJsonQuote(value.message))
+    object.Render()
+}
+
+// Diagnostics grouped by the URI they are published to, ordered by URI.
+struct lsDiagnosticGroups {
+    uris own arena<String>
+    items own arena<own lsJsonArray>
+}
+
+fn newLsDiagnosticGroups() own lsDiagnosticGroups {
+    own lsDiagnosticGroups { uris = newArena<String>() items = newArena<own lsJsonArray>() }
+}
+
+methods lsDiagnosticGroups {
+    fn Ensure(&self, uri String) void {
+        if arenaContainsString(&self.uris, uri) return
+        discard self.uris.add(text.Copy(uri))
+        discard self.items.add(newLsJsonArray())
+    }
+
+    fn Add(&self, uri String, value String) void {
+        self.Ensure(uri)
+        var index u64 = 0
+        while index < self.uris.len() {
+            if lsStringAt(&self.uris, index) == uri {
+                var items = match self.items.take(index) {
+                    None: panic("diagnostic group slot is empty")
+                    Some(found): found
+                }
+                items.Add(value)
+                self.items.restore(index, $items)
+                return
+            }
+            index += 1
+        }
+    }
+}
+
+methods lsServer {
+    fn FindDocument(&self, uri String) Option<u64> {
+        var index u64 = 0
+        while index < self.documents.len() {
+            const document = match self.documents.take(index) {
+                None: panic("document slot is empty")
+                Some(found): found
+            }
+            const same = document.uri == uri
+            self.documents.restore(index, $document)
+            if same return .Some(index)
+            index += 1
+        }
+        .None
+    }
+
+    fn SetDocument(&self, $value lsDocument) void {
+        var index u64 = 0
+        while index < self.documents.len() {
+            const current = lsDocumentAt(&self.documents, index)
+            const order = text.Compare(current.uri, value.uri)
+            if order == 0 {
+                discard self.documents.take(index)
+                self.documents.restore(index, $value)
+                return
+            }
+            if order > 0 break
+            index += 1
+        }
+        lsArenaInsert<lsDocument>(&self.documents, index, $value)
+    }
+
+    fn EraseDocument(&self, uri String) void {
+        var kept = newArena<lsDocument>()
+        var index u64 = 0
+        while index < self.documents.len() {
+            const current = lsDocumentAt(&self.documents, index)
+            if current.uri != uri {
+                discard kept.add($current)
+            }
+            index += 1
+        }
+        self.documents.clear()
+        index = 0
+        while index < kept.len() {
+            discard self.documents.add(lsDocumentAt(&kept, index))
+            index += 1
+        }
+    }
+
+    fn AddWorkspaceRoot(&self, rootPath String) void {
+        if arenaContainsString(&self.roots, rootPath) return
+        discard self.roots.add(text.Copy(rootPath))
+    }
+
+    fn AddWorkspaceUri(&self, uri Option<String>) void {
+        var value = ""
+        match uri {
+            None: {
+                return
+            }
+            Some(found): {
+                value = text.Copy(found)
+            }
+        }
+        match lsFileUriToPath(value) {
+            None: {}
+            Some(found): {
+                self.AddWorkspaceRoot(lsNormalizedPath(found))
+            }
+        }
+    }
+
+    fn AnalysisRoot(&self, documentPath String) String {
+        var best = ""
+        var hasBest = false
+        var index u64 = 0
+        while index < self.roots.len() {
+            const root = lsStringAt(&self.roots, index)
+            index += 1
+            if !lsContainsPath(root, documentPath) continue
+            if !hasBest || text.ByteLen(root) > text.ByteLen(best) {
+                best = text.Copy(root)
+                hasBest = true
+            }
+        }
+        const manifest = discoverPackageManifest(documentPath)
+        if hasBest {
+            match manifest {
+                None: {}
+                Some(found): {
+                    const parent = path.Parent(found)
+                    if lsContainsPath(best, parent) return lsNormalizedPath(parent)
+                }
+            }
+            return best
+        }
+        match manifest {
+            None: path.Parent(documentPath)
+            Some(found): lsNormalizedPath(path.Parent(found))
+        }
+    }
+
+    fn Overlays(&self) own arena<projectOverlay> {
+        var result = newArena<projectOverlay>()
+        var index u64 = 0
+        while index < self.documents.len() {
+            const document = lsDocumentAt(&self.documents, index)
+            discard result.add(newProjectOverlay(document.path, document.contents))
+            index += 1
+        }
+        result
+    }
+
+    fn SourceUri(&self, value String) String {
+        const normalized = lsNormalizedPath(value)
+        var index u64 = 0
+        while index < self.documents.len() {
+            const document = lsDocumentAt(&self.documents, index)
+            if document.path == normalized return text.Copy(document.uri)
+            index += 1
+        }
+        lsPathToFileUri(value)
+    }
+
+    fn InvalidateAnalyses(&self) void {
+        self.cache.clear()
+        self.completion = .None
+    }
+
+    fn FindCached(&self, key String) Option<u64> {
+        var index u64 = 0
+        while index < self.cache.len() {
+            const entry = match self.cache.take(index) {
+                None: panic("analysis slot is empty")
+                Some(found): found
+            }
+            const same = entry.key == key
+            self.cache.restore(index, $entry)
+            if same return .Some(index)
+            index += 1
+        }
+        .None
+    }
+
+    // Analyzes the project at root once per change, appending the code
+    // standard findings when the project has no compiler errors.
+    fn AnalyzeRoot(&self, root String) u64 {
+        const key = lsNormalizedPath(root)
+        match self.FindCached(key) {
+            None: {}
+            Some(found): {
+                return found
+            }
+        }
+        var overlays = self.Overlays()
+        var analysis = analyzeCompilerProjectWithOverlays(
+            root, false, false, .Test, hostTargetPlatform(), true, &overlays)
+        lsRetainInvalidModel(&analysis)
+        if !compilerDiagnosticsHaveErrors(&analysis.diagnostics) {
+            lsAppendLintFindings(root, &analysis)
+        }
+        discard self.cache.add(own lsCachedAnalysis {
+            key = key
+            document = ""
+            contents = ""
+            analysis = analysis
+            index = .None
+        })
+        self.cache.len() - 1
+    }
+
+    fn AnalyzeUri(&self, uri String) Option<u64> {
+        const found = match self.FindDocument(uri) {
+            None: {
+                return .None
+            }
+            Some(value): value
+        }
+        const document = lsDocumentAt(&self.documents, found)
+        .Some(self.AnalyzeRoot(self.AnalysisRoot(document.path)))
+    }
+
+    fn TakeCached(&self, slot u64) own lsCachedAnalysis {
+        if slot == lsCompletionSlot() {
+            return match replace self.completion with .None {
+                None: panic("completion analysis is missing")
+                Some(found): found
+            }
+        }
+        match self.cache.take(slot) {
+            None: panic("analysis slot is empty")
+            Some(found): found
+        }
+    }
+
+    fn RestoreCached(&self, slot u64, $entry own lsCachedAnalysis) void {
+        if slot == lsCompletionSlot() {
+            self.completion = .Some(entry)
+            return
+        }
+        self.cache.restore(slot, $entry)
+    }
+
+    fn SendDiagnostics(&self, uri String, items String) void {
+        var params = newLsJsonObject()
+        params.Set("uri", lsJsonQuote(uri))
+        params.Set("diagnostics", items)
+        var object = newLsJsonObject()
+        object.Set("jsonrpc", lsJsonQuote("2.0"))
+        object.Set("method", lsJsonQuote("textDocument/publishDiagnostics"))
+        object.Set("params", params.Render())
+        lsSendMessage(object.Render())
+    }
+
+    // Publishes the diagnostics of the project that contains requestedUri to
+    // every open document of that project, clearing URIs that no longer
+    // report anything.
+    fn PublishDiagnostics(&self, requestedUri String) void {
+        const found = match self.FindDocument(requestedUri) {
+            None: {
+                self.SendDiagnostics(requestedUri, "[]")
+                lsSetErase(&self.published, requestedUri)
+                return
+            }
+            Some(value): value
+        }
+        const requested = lsDocumentAt(&self.documents, found)
+        const root = self.AnalysisRoot(requested.path)
+        const slot = self.AnalyzeRoot(root)
+        var entry = self.TakeCached(slot)
+        var groups = newLsDiagnosticGroups()
+        groups.Ensure(requestedUri)
+        var index u64 = 0
+        while index < self.documents.len() {
+            const document = lsDocumentAt(&self.documents, index)
+            if self.AnalysisRoot(document.path) == root {
+                groups.Ensure(document.uri)
+            }
+            index += 1
+        }
+        index = 0
+        while index < entry.analysis.diagnostics.len() {
+            const value = match entry.analysis.diagnostics.take(index) {
+                None: panic("diagnostic slot is empty")
+                Some(found): found
+            }
+            const copied = diagnostic {
+                code = text.Copy(value.code)
+                message = text.Copy(value.message)
+                span = value.span
+                severity = value.severity
+            }
+            entry.analysis.diagnostics.restore(index, $value)
+            index += 1
+            if copied.span.source >= entry.analysis.loaded.sources.len() {
+                groups.Add(requestedUri, lsDiagnosticJson(requested.contents, copied))
+                continue
+            }
+            const identity = lsSourceIdentity(&entry.analysis.loaded.sources, copied.span.source)
+            const contents = lsSourceText(&entry.analysis.loaded.sources, copied.span.source)
+            var uri = text.Copy(requestedUri)
+            if !text.IsEmpty(identity) {
+                uri = self.SourceUri(identity)
+            }
+            groups.Add(uri, lsDiagnosticJson(contents, copied))
+        }
+        self.RestoreCached(slot, $entry)
+        var stale = newArena<String>()
+        index = 0
+        while index < self.published.len() {
+            const uri = lsStringAt(&self.published, index)
+            index += 1
+            if arenaContainsString(&groups.uris, uri) continue
+            match lsFileUriToPath(uri) {
+                None: {}
+                Some(found): {
+                    if lsContainsPath(root, found) {
+                        discard stale.add(text.Copy(uri))
+                    }
+                }
+            }
+        }
+        index = 0
+        while index < stale.len() {
+            const uri = lsStringAt(&stale, index)
+            self.SendDiagnostics(uri, "[]")
+            lsSetErase(&self.published, uri)
+            index += 1
+        }
+        var order = lsSortedIndexes(&groups.uris)
+        index = 0
+        while index < order.len() {
+            const position = lsU64At(&order, index)
+            const uri = lsStringAt(&groups.uris, position)
+            var items = match groups.items.take(position) {
+                None: panic("diagnostic group slot is empty")
+                Some(found): found
+            }
+            self.SendDiagnostics(uri, items.Render())
+            groups.items.restore(position, $items)
+            discard lsSetInsert(&self.published, uri)
+            index += 1
+        }
+    }
+}
+
+// The positions of values in byte-wise string order.
+fn lsSortedIndexes(&values arena<String>) own arena<u64> {
+    var names = newArena<String>()
+    var index u64 = 0
+    while index < values.len() {
+        discard lsSetInsert(&names, lsStringAt(&values, index))
+        index += 1
+    }
+    var result = newArena<u64>()
+    index = 0
+    while index < names.len() {
+        const name = lsStringAt(&names, index)
+        var position u64 = 0
+        while position < values.len() {
+            if lsStringAt(&values, position) == name {
+                discard result.add(position)
+                break
+            }
+            position += 1
+        }
+        index += 1
+    }
+    result
+}
+
+// Keeps a semantic model for tooling when analysis rejected the program, so
+// editor features still see the declarations that did resolve.
+fn lsRetainInvalidModel(&analysis compilerAnalysis) void {
+    if lsHasModel(&analysis) return
+    if analysis.loaded.program.functions.len() == 0 return
+    const result = analyzeProgram(
+        &analysis.loaded.program,
+        analyzeOptions {
+        requireMain = false
+        retainInvalidModel = true
+        target = hostTargetPlatform()
+    }
+    )
+    const semanticAnalysis { model diagnostics } = result
+    discard diagnostics
+    analysis.model = model
+}
+
+fn lsAppendLintFindings(root String, &analysis compilerAnalysis) void {
+    var profile codeStandardProfile = .Standard
+    var settings = newArena<codeStandardRuleSetting>()
+    match discoverPackageManifest(root) {
+        None: {}
+        Some(manifestPath): {
+            var parsed = readPackageManifest(manifestPath)
+            match replace parsed.value with .None {
+                None: {}
+                Some(found): {
+                    var manifest = found
+                    profile = manifest.codeStandard
+                    copyCodeStandardRules(&manifest.codeStandardRules, &settings)
+                }
+            }
+        }
+    }
+    var syntax = replace analysis.loaded.program with newProgram()
+    var sources = replace analysis.loaded.sources with newArena<projectSource>()
+    var roots = compilerRootSources(root, &sources)
+    var findings = match replace analysis.model with .None {
+        None: lintProject(&syntax, &sources, .None, profile, &roots, &settings)
+        Some(found): {
+            var model = found
+            const result = lintAnalyzedProject(
+                &syntax, &sources, &model, profile, &roots, &settings)
+            analysis.model = .Some(model)
+            result
+        }
+    }
+    analysis.loaded.program = syntax
+    analysis.loaded.sources = sources
+    var index u64 = 0
+    while index < findings.len() {
+        const finding = match findings.take(index) {
+            None: panic("lint finding slot is empty")
+            Some(found): found
+        }
+        discard analysis.diagnostics.add($finding)
+        index += 1
+    }
+}
+
+fn lsEnsureIndex(&entry lsCachedAnalysis) void {
+    match replace entry.index with .None {
+        None: {}
+        Some(found): {
+            entry.index = .Some(found)
+            return
+        }
+    }
+    entry.index = .Some(buildLsIndex(&entry.analysis))
+}
+
+fn lsHasModel(&analysis compilerAnalysis) bool {
+    match replace analysis.model with .None {
+        None: false
+        Some(found): {
+            analysis.model = .Some(found)
+            true
+        }
+    }
+}

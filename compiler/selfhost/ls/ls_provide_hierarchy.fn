@@ -1,0 +1,568 @@
+package foundation.compiler
+
+import std.text
+
+fn lsIndexSymbols(&entry lsCachedAnalysis) own arena<lsSymbol> {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    var result = newArena<lsSymbol>()
+    var position u64 = 0
+    while position < index.symbols.len() {
+        discard result.add(lsSymbolAt(&index.symbols, position))
+        position += 1
+    }
+    entry.index = .Some(index)
+    result
+}
+
+fn lsIndexCalls(&entry lsCachedAnalysis, id lsSymbolId, incoming bool) own arena<lsCall> {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    var result = newArena<lsCall>()
+    if incoming {
+        result = index.IncomingCalls(id)
+    }
+    if !incoming {
+        result = index.OutgoingCalls(id)
+    }
+    entry.index = .Some(index)
+    result
+}
+
+fn lsIndexCanRename(&entry lsCachedAnalysis, id lsSymbolId, name String) bool {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    const result = index.CanRename(id, name)
+    entry.index = .Some(index)
+    result
+}
+
+fn compareLsSymbolDefinition(left lsSymbol, right lsSymbol) i32 {
+    if left.definition.offset < right.definition.offset return -1
+    if left.definition.offset > right.definition.offset return 1
+    0
+}
+
+fn lsReferenceLocations(&entry lsCachedAnalysis, &references arena<lsOccurrence>) own lsJsonArray {
+    var result = newLsJsonArray()
+    var index u64 = 0
+    while index < references.len() {
+        const reference = lsOccurrenceAt(&references, index)
+        index += 1
+        if reference.span.source >= entry.analysis.loaded.sources.len() continue
+        const identity = lsSourceIdentity(&entry.analysis.loaded.sources, reference.span.source)
+        const contents = lsSourceText(&entry.analysis.loaded.sources, reference.span.source)
+        result.Add(lsLocationJson(lsPathToFileUri(identity), contents, reference.span))
+    }
+    result
+}
+
+fn lsLensJson(range String, title String, command String, arguments String) String {
+    var value = newLsJsonObject()
+    value.Set("title", lsJsonQuote(title))
+    value.Set("command", lsJsonQuote(command))
+    value.Set("arguments", arguments)
+    var object = newLsJsonObject()
+    object.Set("range", range)
+    object.Set("command", value.Render())
+    object.Render()
+}
+
+// A located hierarchy item and the analysis that defines it.
+struct lsHierarchyContext {
+    slot u64
+    symbol lsSymbol
+}
+
+methods lsServer {
+    fn CodeLensesIn(&self, &entry lsCachedAnalysis, uri String) String {
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var all = lsIndexSymbols(&entry)
+        var symbols = newArena<lsSymbol>()
+        var index u64 = 0
+        while index < all.len() {
+            const symbol = lsSymbolAt(&all, index)
+            index += 1
+            const kind = symbol.id.kind
+            if symbol.definition.source == sourceId && kind != lsKindParameter() &&
+                kind != lsKindEnumPayload() && kind != lsKindLocal() {
+                discard symbols.add($symbol)
+            }
+        }
+        lsSortArena<lsSymbol>(&symbols, compareLsSymbolDefinition)
+        const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+        var result = newLsJsonArray()
+        index = 0
+        while index < symbols.len() {
+            const symbol = lsSymbolAt(&symbols, index)
+            index += 1
+            const anchor = lsSpanRange(contents, lsCodeLensAnchor(contents, symbol.definition))
+            const position = lsPositionJson(lsPositionAt(contents, symbol.definition.offset))
+            if symbol.id.kind == lsKindStruct() {
+                result.Add(lsLensJson(
+                        anchor,
+                        "Peek Composite Type",
+                        "foundation.openCompositeType",
+                        "[" + lsJsonQuote(uri) + "," + position + "]"
+                    ))
+            }
+            var references = lsIndexReferences(&entry, symbol.id, false)
+            var locations = lsReferenceLocations(&entry, &references)
+            const count = locations.Len()
+            const title = lsDecimal(count) + (" reference" if count == 1 else " references")
+            result.Add(lsLensJson(
+                    anchor,
+                    title,
+                    "editor.action.showReferences",
+                    "[" + lsJsonQuote(uri) + "," + position + "," + locations.Render() + "]"
+                ))
+        }
+        result.Render()
+    }
+
+    fn HierarchyItem(&self, &entry lsCachedAnalysis, symbol lsSymbol, call bool) String {
+        if symbol.definition.source >= entry.analysis.loaded.sources.len() return "null"
+        const identity = lsSourceIdentity(&entry.analysis.loaded.sources, symbol.definition.source)
+        const contents = lsSourceText(&entry.analysis.loaded.sources, symbol.definition.source)
+        const uri = self.SourceUri(identity)
+        const kind = symbol.id.kind
+        var kindName = "contract"
+        var kindNumber u64 = 11
+        if kind == lsKindStruct() {
+            kindName = "struct"
+            kindNumber = 23
+        }
+        if call {
+            kindName = "contractMethod"
+            kindNumber = 6
+            if kind == lsKindFunction() {
+                kindName = "function"
+                kindNumber = 12
+            }
+            if kind == lsKindMethod() {
+                kindName = "method"
+            }
+        }
+        var data = newLsJsonObject()
+        data.Set("kind", lsJsonQuote(kindName))
+        data.Set("name", lsJsonQuote(symbol.name))
+        data.Set("scope", lsJsonQuote(symbol.scope))
+        data.Set("uri", lsJsonQuote(uri))
+        var object = newLsJsonObject()
+        object.Set("name", lsJsonQuote(symbol.name))
+        object.Set("kind", lsJsonInt(kindNumber))
+        object.Set("detail", lsJsonQuote(symbol.detail))
+        object.Set("uri", lsJsonQuote(uri))
+        object.Set("range", lsSpanRange(contents, symbol.definition))
+        object.Set("selectionRange", lsSpanRange(contents, symbol.definition))
+        object.Set("data", data.Render())
+        object.Render()
+    }
+
+    fn HierarchyContext(
+        &self,
+        &request lsJsonDocument,
+        params Option<u64>,
+        call bool
+    ) Option<lsHierarchyContext> {
+        const item = lsJsonField(&request, params, "item")
+        const data = lsJsonField(&request, item, "data")
+        const kind = match lsJsonStringField(&request, data, "kind") {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const name = match lsJsonStringField(&request, data, "name") {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const scope = match lsJsonStringField(&request, data, "scope") {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const uri = match lsJsonStringField(&request, data, "uri") {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const documentPath = match lsFileUriToPath(uri) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const slot = self.AnalyzeRoot(self.AnalysisRoot(lsNormalizedPath(documentPath)))
+        var symbolKind = lsKindLocal()
+        if !call && kind == "struct" {
+            symbolKind = lsKindStruct()
+        }
+        if !call && kind == "contract" {
+            symbolKind = lsKindContract()
+        }
+        if call && kind == "function" {
+            symbolKind = lsKindFunction()
+        }
+        if call && kind == "method" {
+            symbolKind = lsKindMethod()
+        }
+        if call && kind == "contractMethod" {
+            symbolKind = lsKindContractMethod()
+        }
+        var entry = self.TakeCached(slot)
+        var symbols = lsIndexSymbols(&entry)
+        self.RestoreCached(slot, $entry)
+        var index u64 = 0
+        while index < symbols.len() {
+            const symbol = lsSymbolAt(&symbols, index)
+            index += 1
+            if symbol.id.kind == symbolKind && symbol.name == name && symbol.scope == scope {
+                return .Some(lsHierarchyContext { slot = slot symbol = symbol })
+            }
+        }
+        .None
+    }
+
+    fn PrepareHierarchyIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>,
+        call bool
+    ) String {
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        const symbol = match lsIndexSymbol(&entry, found.id) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        const kind = symbol.id.kind
+        if !call && kind != lsKindStruct() && kind != lsKindContract() return "null"
+        if call && kind != lsKindFunction() && kind != lsKindMethod() &&
+            kind != lsKindContractMethod() {
+            return "null"
+        }
+        "[" + self.HierarchyItem(&entry, symbol, call) + "]"
+    }
+
+    fn TypeHierarchy(&self, &request lsJsonDocument, params Option<u64>, supertypes bool) String {
+        const context = match self.HierarchyContext(&request, params, false) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var entry = self.TakeCached(context.slot)
+        var result = newLsJsonArray()
+        if lsHasModel(&entry.analysis) {
+            var model = match replace entry.analysis.model with .None {
+                None: panic("semantic model is missing")
+                Some(found): found
+            }
+            var items = newArena<lsSymbolId>()
+            if supertypes {
+                lsSupertypeIds(&model, context.symbol, &items)
+            }
+            if !supertypes && context.symbol.id.kind == lsKindContract() {
+                lsSubtypeIds(&model, context.symbol.id.owner, &items)
+            }
+            entry.analysis.model = .Some(model)
+            var index u64 = 0
+            while index < items.len() {
+                const id = match items.take(index) {
+                    None: panic("hierarchy slot is empty")
+                    Some(found): found
+                }
+                items.restore(index, id)
+                index += 1
+                match lsIndexSymbol(&entry, id) {
+                    None: {}
+                    Some(symbol): {
+                        result.Add(self.HierarchyItem(&entry, symbol, false))
+                    }
+                }
+            }
+        }
+        self.RestoreCached(context.slot, $entry)
+        result.Render()
+    }
+
+    fn CallHierarchy(&self, &request lsJsonDocument, params Option<u64>, incoming bool) String {
+        const context = match self.HierarchyContext(&request, params, true) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var entry = self.TakeCached(context.slot)
+        var calls = lsIndexCalls(&entry, context.symbol.id, incoming)
+        var groups = newArena<lsSymbol>()
+        var spans = newArena<own arena<sourceSpan>>()
+        var index u64 = 0
+        while index < calls.len() {
+            const call = lsCallAt(&calls, index)
+            index += 1
+            const target = call.caller if incoming else call.callee
+            const symbol = match lsIndexSymbol(&entry, target) {
+                None: {
+                    continue
+                }
+                Some(found): found
+            }
+            var group u64 = 0
+            var placed = false
+            while group < groups.len() {
+                const current = lsSymbolAt(&groups, group)
+                if lsSameId(current.id, symbol.id) {
+                    var ranges = match spans.take(group) {
+                        None: panic("call group slot is empty")
+                        Some(found): found
+                    }
+                    discard ranges.add(call.span)
+                    spans.restore(group, $ranges)
+                    placed = true
+                    break
+                }
+                group += 1
+            }
+            if !placed {
+                discard groups.add($symbol)
+                var ranges = newArena<sourceSpan>()
+                discard ranges.add(call.span)
+                discard spans.add($ranges)
+            }
+        }
+        var result = newLsJsonArray()
+        index = 0
+        while index < groups.len() {
+            const symbol = lsSymbolAt(&groups, index)
+            var ranges = match spans.take(index) {
+                None: panic("call group slot is empty")
+                Some(found): found
+            }
+            var rendered = newLsJsonArray()
+            var range u64 = 0
+            while range < ranges.len() {
+                const span = lsSpanAt(&ranges, range)
+                range += 1
+                if span.source < entry.analysis.loaded.sources.len() {
+                    rendered.Add(lsSpanRange(
+                            lsSourceText(&entry.analysis.loaded.sources, span.source), span))
+                }
+            }
+            spans.restore(index, $ranges)
+            var object = newLsJsonObject()
+            object.Set("from" if incoming else "to", self.HierarchyItem(&entry, symbol, true))
+            object.Set("fromRanges", rendered.Render())
+            result.Add(object.Render())
+            index += 1
+        }
+        self.RestoreCached(context.slot, $entry)
+        result.Render()
+    }
+
+    fn ReferencesIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "[]"
+            }
+            Some(value): value
+        }
+        var includeDefinition = true
+        const context = lsJsonField(&request, params, "context")
+        const flag = lsJsonField(&request, context, "includeDeclaration")
+        match lsJsonBooleanValue(&request, flag) {
+            None: {}
+            Some(value): {
+                includeDefinition = value
+            }
+        }
+        var references = lsIndexReferences(&entry, found.id, includeDefinition)
+        var locations = lsReferenceLocations(&entry, &references)
+        locations.Render()
+    }
+
+    fn PrepareRenameIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        const symbol = match lsIndexSymbol(&entry, found.id) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        if !symbol.renameable return "null"
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        var object = newLsJsonObject()
+        object.Set(
+            "range", lsSpanRange(lsSourceText(&entry.analysis.loaded.sources, sourceId), found.word))
+        object.Set("placeholder", lsJsonQuote(symbol.name))
+        object.Render()
+    }
+
+    fn RenameIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const newName = match lsJsonStringField(&request, params, "newName") {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        if !lsIndexCanRename(&entry, found.id, newName) return "null"
+        var references = lsIndexReferences(&entry, found.id, true)
+        var groups = newLsDiagnosticGroups()
+        var index u64 = 0
+        while index < references.len() {
+            const occurrence = lsOccurrenceAt(&references, index)
+            index += 1
+            if occurrence.span.source >= entry.analysis.loaded.sources.len() continue
+            const identity = lsSourceIdentity(&entry.analysis.loaded.sources, occurrence.span.source)
+            const contents = lsSourceText(&entry.analysis.loaded.sources, occurrence.span.source)
+            var change = newLsJsonObject()
+            change.Set("range", lsSpanRange(contents, occurrence.span))
+            change.Set("newText", lsJsonQuote(newName))
+            groups.Add(lsPathToFileUri(identity), change.Render())
+        }
+        var changes = newLsJsonObject()
+        index = 0
+        while index < groups.uris.len() {
+            const key = lsStringAt(&groups.uris, index)
+            var items = match groups.items.take(index) {
+                None: panic("change group slot is empty")
+                Some(found): found
+            }
+            changes.Set(key, items.Render())
+            groups.items.restore(index, $items)
+            index += 1
+        }
+        var object = newLsJsonObject()
+        object.Set("changes", changes.Render())
+        object.Render()
+    }
+}
+
+fn lsSupertypeIds(&model semanticModel, symbol lsSymbol, &items arena<lsSymbolId>) void {
+    var parents = newArena<semanticType>()
+    const owner = symbol.id.owner
+    if symbol.id.kind == lsKindStruct() && owner < model.structs.len() {
+        var value = match model.structs.take(owner) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        parents = copySemanticTypeArena(&value.implementations)
+        model.structs.restore(owner, $value)
+    }
+    if symbol.id.kind == lsKindContract() && owner < model.contracts.len() {
+        var value = match model.contracts.take(owner) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        parents = copySemanticTypeArena(&value.parents)
+        model.contracts.restore(owner, $value)
+    }
+    var index u64 = 0
+    while index < parents.len() {
+        const parent = lsTypeAt(&parents, index)
+        index += 1
+        if parent.kind.Matches("ContractValue") {
+            discard items.add(lsId(lsKindContract(), parent.declaration, 0))
+        }
+    }
+}
+
+fn lsDirectlyNames(&types arena<semanticType>, contractId u64) bool {
+    var index u64 = 0
+    while index < types.len() {
+        const type = lsTypeAt(&types, index)
+        index += 1
+        if type.kind.Matches("ContractValue") && type.declaration == contractId return true
+    }
+    false
+}
+
+fn lsSubtypeIds(&model semanticModel, contractId u64, &items arena<lsSymbolId>) void {
+    var declaration u64 = 0
+    while declaration < model.contracts.len() {
+        var value = match model.contracts.take(declaration) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        const direct = lsDirectlyNames(&value.parents, contractId)
+        model.contracts.restore(declaration, $value)
+        if direct {
+            discard items.add(lsId(lsKindContract(), declaration, 0))
+        }
+        declaration += 1
+    }
+    declaration = 0
+    while declaration < model.structs.len() {
+        var value = match model.structs.take(declaration) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const direct = lsDirectlyNames(&value.implementations, contractId)
+        model.structs.restore(declaration, $value)
+        if direct {
+            discard items.add(lsId(lsKindStruct(), declaration, 0))
+        }
+        declaration += 1
+    }
+}

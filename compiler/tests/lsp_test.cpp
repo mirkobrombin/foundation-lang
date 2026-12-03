@@ -15,6 +15,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/wait.h>
 #endif
 
 namespace {
@@ -79,6 +81,87 @@ void writeFile(const std::filesystem::path &path, std::string_view contents) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream output(path, std::ios::binary);
     output << contents;
+}
+
+std::string readFile(const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    return contents.str();
+}
+
+struct ServerRun {
+    int status{};
+    std::string output;
+    std::string errors;
+};
+
+ServerRun runExternalServer(const std::string &server, const std::string &request) {
+    const auto root = temporaryRoot();
+    std::filesystem::create_directories(root);
+    const auto input = root / "input";
+    const auto output = root / "output";
+    const auto errors = root / "errors";
+    writeFile(input, request);
+    const auto quote = [](const std::filesystem::path &path) {
+        return '"' + path.string() + '"';
+    };
+    auto command = quote(server) + " < " + quote(input) + " > " + quote(output) + " 2> " +
+                   quote(errors);
+#ifdef _WIN32
+    command = '"' + command + '"';
+#endif
+    const auto result = std::system(command.c_str());
+    ServerRun run;
+#ifdef _WIN32
+    run.status = result;
+#else
+    run.status = WIFEXITED(result) ? WEXITSTATUS(result) : -1;
+#endif
+    run.output = readFile(output);
+    run.errors = readFile(errors);
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    return run;
+}
+
+void reportDifference(std::string_view stream, const std::string &expected,
+                      const std::string &actual) {
+    std::size_t offset{};
+    while (offset < expected.size() && offset < actual.size() &&
+           expected[offset] == actual[offset]) {
+        ++offset;
+    }
+    const auto start = offset < 160 ? 0 : offset - 160;
+    std::cerr << "FAIL: " << stream << " differs at byte " << offset << "\n"
+              << "  stage0: " << expected.substr(start, 480) << "\n"
+              << "  server: " << actual.substr(start, 480) << '\n';
+    ++failures;
+}
+
+int runServer(std::istream &input, std::ostream &output, std::ostream &errors) {
+    const auto *server = std::getenv("FOUNDATION_LS_SERVER");
+    if (server == nullptr || *server == '\0') {
+        return foundation::runLanguageServer(input, output, errors);
+    }
+    std::ostringstream request;
+    request << input.rdbuf();
+    std::istringstream referenceInput(request.str());
+    std::ostringstream referenceOutput;
+    std::ostringstream referenceErrors;
+    const auto referenceStatus =
+        foundation::runLanguageServer(referenceInput, referenceOutput, referenceErrors);
+    const auto run = runExternalServer(server, request.str());
+    expect(run.status == referenceStatus, "language server exit status matches stage0");
+    if (run.output != referenceOutput.str()) {
+        reportDifference("language server responses", referenceOutput.str(), run.output);
+    }
+    if (run.errors != referenceErrors.str()) {
+        reportDifference("language server errors", referenceErrors.str(), run.errors);
+    }
+    output << run.output;
+    errors << run.errors;
+    return run.status;
 }
 
 class PackageCacheOverride {
@@ -265,7 +348,7 @@ void diagnosticsUseUnsavedCompilerInput() {
                              frame(outgoingCalls) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "shutdown followed by exit succeeds");
@@ -392,7 +475,7 @@ void namedArgumentsSelectDeclaredSignatureParameter() {
         frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "named argument signature transcript exits cleanly");
@@ -464,7 +547,7 @@ void namedEnumPayloadsExposeEditorDetails() {
         frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "named enum payload transcript exits cleanly");
@@ -525,7 +608,7 @@ void testDeclarationsExposeEditorDetails() {
                              frame(completion) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto symbolResponse = responseFor(transcript, 221);
     const auto completionResponse = responseFor(transcript, 222);
@@ -552,7 +635,7 @@ void malformedJsonGetsProtocolError() {
     std::istringstream input(frame(malformed));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
 
     expect(status == 1, "end of stream without shutdown is not a clean exit");
     expect(output.str().find("-32700") != std::string::npos,
@@ -576,7 +659,7 @@ void lifecycleRejectsInvalidRequestOrder() {
                              frame(validShutdown) + frame(afterShutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "valid shutdown and exit complete after lifecycle errors");
@@ -596,7 +679,7 @@ void invalidJsonRpcEnvelopeIsRejected() {
     std::istringstream input(frame(wrongVersion) + frame(invalidId));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 1, "invalid envelopes do not produce a clean lifecycle exit");
@@ -629,7 +712,7 @@ void unopenedLibraryDoesNotRequireMain() {
     std::istringstream input(frame(initialize) + frame(open) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
 
     expect(status == 0, "an overlay-only library document is accepted");
     expect(output.str().find("FDN2006") == std::string::npos,
@@ -690,7 +773,7 @@ void importedPackagesExposeHoverAndAllDefinitions() {
                              frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 70);
     const auto definitions = responseFor(transcript, 71);
@@ -820,7 +903,7 @@ void completionsRespectScopesAndMemberAccess() {
                              frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto scopedResponse = responseFor(transcript, 75);
     const auto packageResponse = responseFor(transcript, 76);
@@ -913,7 +996,7 @@ void numericConversionsExposeEditorDetails() {
         frame(request(85, "signatureHelp", 3, 29)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto completion = responseFor(transcript, 83);
     const auto hover = responseFor(transcript, 84);
@@ -974,7 +1057,7 @@ void fieldDefaultsExposeEditorDetails() {
                              frame(symbols) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hoverResponse = responseFor(transcript, 86);
     const auto symbolResponse = responseFor(transcript, 87);
@@ -1035,7 +1118,7 @@ void foldingAndSelectionRangesFollowCompilerTokens() {
                              frame(selection) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto initialized = responseFor(transcript, 1);
     const auto folds = responseFor(transcript, 73);
@@ -1112,7 +1195,7 @@ void semanticNavigationSeparatesHomonyms() {
                              frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto leftDefinitionResponse = responseFor(transcript, 10);
     const auto rightDefinitionResponse = responseFor(transcript, 11);
@@ -1218,7 +1301,7 @@ void formatsUnsavedDocumentsAndRanges() {
                              frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto initialized = responseFor(transcript, 1);
     const auto documentEdit = responseFor(transcript, 27);
@@ -1303,7 +1386,7 @@ void offersCompilerBackedDiscardQuickFixes() {
                              frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto initialized = responseFor(transcript, 1);
     const auto action = responseFor(transcript, 30);
@@ -1411,7 +1494,7 @@ void contractImplementationsIncludeInheritedAndDelegatedTypes() {
                              frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto contracts = responseFor(transcript, 17);
     const auto methods = responseFor(transcript, 18);
@@ -1494,7 +1577,7 @@ void callHierarchySeparatesHomonymousMethods() {
                              frame(incoming) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto prepared = responseFor(transcript, 22);
     const auto callers = responseFor(transcript, 23);
@@ -1628,7 +1711,7 @@ void lockedPackageWorkspaceLoadsCachedDependencies() {
                              frame(definition) + frame(symbols) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "locked package language server transcript exits cleanly");
@@ -1687,7 +1770,7 @@ void workspaceFoldersAreIndependentAndDynamic() {
                              frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto beforeResponse = responseFor(transcript, 20);
     const auto afterResponse = responseFor(transcript, 21);
@@ -1747,7 +1830,7 @@ void diagnosticsStayScopedToTheirWorkspace() {
                              frame(watchedChange) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     auto firstCleared = false;
     auto firstDiagnosticCount = 0;
@@ -1817,7 +1900,7 @@ void semanticIntelliSenseKeepsDocumentationTextual() {
         frame(request(83, "hover", 5, 22)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 80);
     const auto signature = responseFor(transcript, 81);
@@ -1988,7 +2071,7 @@ void distributedMethodsExposeDocumentationAndParameters() {
                              frame(samePackageCompletion) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 90);
     const auto completion = responseFor(transcript, 91);
@@ -2097,7 +2180,7 @@ void channelOperationsExposeEditorDetails() {
                              frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 101);
     const auto signature = responseFor(transcript, 102);
@@ -2167,7 +2250,7 @@ void selectExposesEditorDetails() {
         frame(request(114, "definition", 3, 52)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto selectHover = responseFor(transcript, 111);
     const auto timeoutHover = responseFor(transcript, 112);
@@ -2233,7 +2316,7 @@ void matchGuardsExposeEditorDetails() {
                              frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "match guard language server transcript exits cleanly");
@@ -2292,7 +2375,7 @@ void forLoopsExposeEditorDetails() {
         frame(request(119, "completion", 5, 12)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto indexHover = responseFor(transcript, 115);
     const auto valueHover = responseFor(transcript, 116);
@@ -2359,7 +2442,7 @@ void blockingImportsExposeEditorDetails() {
         frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto completion = responseFor(transcript, 121);
     const auto attributeHover = responseFor(transcript, 122);
@@ -2422,7 +2505,7 @@ void callbackImportsExposeEditorDetails() {
         frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto completion = responseFor(transcript, 131);
     const auto attributeHover = responseFor(transcript, 132);
@@ -2501,7 +2584,7 @@ void functionValuesExposeTargetOwnershipModes() {
                              frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto checkHover = responseFor(transcript, 141);
     const auto editorHover = responseFor(transcript, 142);
@@ -2594,7 +2677,7 @@ void pluginPackageExposesEditorDetails() {
         frame(request(149, "hover", 14, 38)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 141);
     const auto loaderHover = responseFor(transcript, 142);
@@ -2677,7 +2760,7 @@ void supervisorPackageExposesEditorDetails() {
         frame(request(144, "definition", 6, 32)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 141);
     const auto constructorHover = responseFor(transcript, 142);
@@ -2742,7 +2825,7 @@ void parallelPoolExposesEditorDetails() {
         frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto constructorHover = responseFor(transcript, 151);
     const auto startHover = responseFor(transcript, 152);
@@ -2857,7 +2940,7 @@ void schedulerPackageExposesEditorDetails() {
         frame(request(257, "completion", 22, 11)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 251);
     const auto jobHover = responseFor(transcript, 252);
@@ -2972,7 +3055,7 @@ void cachingPackageExposesEditorDetails() {
         frame(request(267, "completion", 14, 11)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 261);
     const auto constructorHover = responseFor(transcript, 262);
@@ -3089,7 +3172,7 @@ void adaptersPackageExposesEditorDetails() {
         frame(request(277, "completion", 13, 11)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 271);
     const auto constructorHover = responseFor(transcript, 272);
@@ -3247,7 +3330,7 @@ void fsmPackageExposesEditorDetails() {
         frame(request(807, "completion", 29, 11)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 801);
     const auto machineHover = responseFor(transcript, 802);
@@ -3341,7 +3424,7 @@ void secretsPackageExposesEditorDetails() {
         frame(request(265, "hover", 10, 28)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 261);
     const auto constructorHover = responseFor(transcript, 262);
@@ -3423,7 +3506,7 @@ void rawPointersExposeEditorDetails() {
         frame(request(167, "signatureHelp", 17, 18)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto globalCompletion = responseFor(transcript, 161);
     const auto memberCompletion = responseFor(transcript, 162);
@@ -3507,7 +3590,7 @@ void compilerBuiltinsExposeEditorDetails() {
         frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "builtin language server transcript exits cleanly");
@@ -3593,7 +3676,7 @@ void preludeUUIDExposesEditorDetails() {
         frame(request(190, "signatureHelp", 2, 16)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "UUID language server transcript exits cleanly");
@@ -3649,7 +3732,7 @@ void parseBoolExposesEditorDetails() {
         frame(request(197, "signatureHelp", 3, 34)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 196);
     const auto signature = responseFor(transcript, 197);
@@ -3703,7 +3786,7 @@ void emptyTestsExposeResolvedMeaning() {
                              frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hoverResponse = responseFor(transcript, 201);
     const auto hintResponse = responseFor(transcript, 202);
@@ -3769,7 +3852,7 @@ void servicesAndActionsExposeEditorDetails() {
         frame(request(173, "signatureHelp", 17, 17)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto serviceHover = responseFor(transcript, 171);
     const auto actionHover = responseFor(transcript, 172);
@@ -3843,7 +3926,7 @@ void derivedValidationExposesEditorDetails() {
         frame(request(215, "signatureHelp", 9, 32)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 211);
     const auto signature = responseFor(transcript, 212);
@@ -3944,7 +4027,7 @@ void derivedGuardExposesEditorDetails() {
         frame(request(220, "hover", 19, 8)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 216);
     const auto signature = responseFor(transcript, 217);
@@ -4031,7 +4114,7 @@ void derivedSerializerExposesEditorDetails() {
         frame(request(221, "signatureHelp", 6, 28)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 216);
     const auto signature = responseFor(transcript, 217);
@@ -4108,7 +4191,7 @@ void openAPIAttributesExposeEditorDetails() {
         frame(request(218, "hover", 8, 43)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto summaryHover = responseFor(transcript, 216);
     const auto summarySignature = responseFor(transcript, 217);
@@ -4183,7 +4266,7 @@ void authenticationPackagesExposeEditorDetails() {
         frame(request(225, "hover", 17, 30)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto bytesHover = responseFor(transcript, 221);
     const auto authHover = responseFor(transcript, 222);
@@ -4280,7 +4363,7 @@ void resiliencyPackagesExposeEditorDetails() {
         frame(request(237, "hover", 29, 35)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto limiterHover = responseFor(transcript, 231);
     const auto limiterSignature = responseFor(transcript, 232);
@@ -4400,7 +4483,7 @@ void runtimePipelinePackageExposesEditorDetails() {
         frame(request(271, "completion", 18, 10)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 266);
     const auto newHover = responseFor(transcript, 267);
@@ -4501,7 +4584,7 @@ void ringPackageExposesEditorDetails() {
         frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto newHover = responseFor(transcript, 241);
     const auto newSignature = responseFor(transcript, 242);
@@ -4572,7 +4655,7 @@ void alignPackageExposesEditorDetails() {
         frame(request(250, "hover", 6, 26)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 246);
     const auto upHover = responseFor(transcript, 247);
@@ -4691,7 +4774,7 @@ void webActivationExposesEditorDetails() {
         frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto response = responseFor(output.str(), 221);
     const auto middlewareResponse = responseFor(output.str(), 222);
     const auto constructorResponse = responseFor(output.str(), 223);
@@ -4800,7 +4883,7 @@ void manualWebMiddlewareExposesEditorDetails() {
         frame(request(225, "completion", 5, 11)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto hover = responseFor(transcript, 223);
     const auto signature = responseFor(transcript, 224);
@@ -4894,7 +4977,7 @@ void stateMachinesExposeEditorDetails() {
         frame(request(185, "hover", 6, 40)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto machineHover = responseFor(transcript, 181);
     const auto transitionHover = responseFor(transcript, 182);
@@ -4982,7 +5065,7 @@ void workflowsExposeEditorDetails() {
         frame(request(195, "signatureHelp", 21, 29)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto pipelineHover = responseFor(transcript, 191);
     const auto stepHover = responseFor(transcript, 192);
@@ -5053,7 +5136,7 @@ void codeStandardWarningsFollowTheManifestProfile() {
     std::istringstream input(frame(initialize) + frame(open) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
 
     expect(status == 0, "FCS language server transcript exits cleanly");
@@ -5123,7 +5206,7 @@ void cpioPackageExposesEditorDetails() {
         frame(request(906, "completion", 11, 11)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 901);
     const auto writerHover = responseFor(transcript, 902);
@@ -5205,7 +5288,7 @@ void hooksPackageExposesEditorDetails() {
         frame(change) + frame(request(912, "completion", 10, 27)) + frame(shutdown) + frame(exit));
     std::ostringstream output;
     std::ostringstream errors;
-    const auto status = foundation::runLanguageServer(input, output, errors);
+    const auto status = runServer(input, output, errors);
     const auto transcript = output.str();
     const auto packageHover = responseFor(transcript, 907);
     const auto newHover = responseFor(transcript, 908);

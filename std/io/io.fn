@@ -34,6 +34,10 @@ extern c fn readStdinLineNative(
     &result String,
     &eof bool
 ) i32 as foundation_runtime_io_read_stdin_line
+extern c fn readStdinBytesNative(
+    limit u64,
+    &result u64
+) i32 as foundation_runtime_io_read_stdin_bytes
 
 fn errorFor(status i32) Error {
     if status == 1 return .Closed
@@ -78,4 +82,18 @@ task ReadStdinLine() Result<Option<String>, Error> {
     if status != 0 return .Err(errorFor(status))
     if eof return .Ok(.None)
     .Ok(.Some(result))
+}
+
+// Reads up to limit bytes from standard input without text conversion. The
+// result is shorter than limit only at end of input and is empty when no byte
+// remains.
+fn ReadStdinBytes(limit u64) Result<own bytes.Bytes, Error> {
+    var handle u64 = 0
+    const status = readStdinBytesNative(limit, &handle)
+    if status != 0 return .Err(errorFor(status))
+    const claimed = bytes.ClaimRuntimeHandle(handle) else error {
+        discard error
+        return .Err(.Io)
+    }
+    .Ok(claimed)
 }

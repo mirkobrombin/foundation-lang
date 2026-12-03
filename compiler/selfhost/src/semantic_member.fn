@@ -472,7 +472,7 @@ fn analyzeSemanticStruct(
     &literal structExpression,
     span sourceSpan
 ) semanticType {
-    const selectedType = findSemanticSymbol(
+    const selectedType = findSemanticTableSymbol(
         &analyzer.state.structs, literal.type.name)
     const type = match selectedType {
         None: {
@@ -790,10 +790,10 @@ fn analyzeSemanticMember(
             }
         }
         var owner = text.Copy(probe.name)
-        var ownerFound = semanticOptionIDPresent(findSemanticSymbol(
+        var ownerFound = semanticOptionIDPresent(findSemanticTableSymbol(
                 &analyzer.state.structs, owner))
         if !ownerFound {
-            ownerFound = semanticOptionIDPresent(findSemanticSymbol(
+            ownerFound = semanticOptionIDPresent(findSemanticTableSymbol(
                     &analyzer.state.enums, owner))
         }
         if !ownerFound && !text.Contains(owner, ".") {
@@ -803,13 +803,13 @@ fn analyzeSemanticMember(
             }
         }
         const associated = owner + "." + member.member
-        match findSemanticSymbol(&analyzer.state.functions, associated) {
+        match findSemanticTableSymbol(&analyzer.state.functions, associated) {
             None: {}
             Some(function): {
-                ownerFound = semanticOptionIDPresent(findSemanticSymbol(
+                ownerFound = semanticOptionIDPresent(findSemanticTableSymbol(
                         &analyzer.state.structs, owner))
                 if !ownerFound {
-                    ownerFound = semanticOptionIDPresent(findSemanticSymbol(
+                    ownerFound = semanticOptionIDPresent(findSemanticTableSymbol(
                             &analyzer.state.enums, owner))
                 }
                 if ownerFound && semanticFunctionAssociated(&source, function) {
@@ -847,7 +847,7 @@ fn analyzeSemanticMember(
             }
         }
         var enumName = text.Copy(probe.name)
-        var enumFound = semanticOptionIDPresent(findSemanticSymbol(
+        var enumFound = semanticOptionIDPresent(findSemanticTableSymbol(
                 &analyzer.state.enums, enumName))
         if !enumFound && !text.Contains(enumName, ".") {
             const packageName = currentSemanticPackage(&analyzer, &source)
@@ -855,7 +855,7 @@ fn analyzeSemanticMember(
                 enumName = packageName + "." + enumName
             }
         }
-        match findSemanticSymbol(&analyzer.state.enums, enumName) {
+        match findSemanticTableSymbol(&analyzer.state.enums, enumName) {
             None: {}
             Some(type): {
                 return analyzeSemanticNamedEnumConstructor(
@@ -872,6 +872,7 @@ fn analyzeSemanticMember(
     }
     var sourceType = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, baseExpression, .Inspect)
+    if sourceType.kind.Matches("Invalid") return invalidSemanticType()
     var sliceType = copySemanticType(&sourceType)
     if (sliceType.kind.Matches("View") || sliceType.kind.Matches("Edit")) &&
         sliceType.arguments.len() == 1 {

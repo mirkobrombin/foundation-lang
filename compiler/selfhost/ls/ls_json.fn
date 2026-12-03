@@ -1,0 +1,827 @@
+package foundation.compiler
+
+import std.format
+import std.parse
+import std.text
+
+enum lsJsonKind {
+    Null
+    Boolean
+    Number
+    Text
+    ArrayValue
+    ObjectValue
+}
+
+// One parsed JSON value. Arrays keep their element ids in items; objects keep
+// their member names in keys and the member value ids in items.
+struct lsJsonNode {
+    kind lsJsonKind
+    flag bool
+    number f64
+    value String
+    keys own arena<String>
+    items own arena<u64>
+}
+
+// A parsed JSON message. Every value lives in nodes and refers to its
+// children by id.
+struct lsJsonDocument {
+    nodes own arena<lsJsonNode>
+    root u64
+}
+
+struct lsJsonParser {
+    source String
+    size u64
+    offset u64
+}
+
+fn lsByte(value String, index u64) u64 {
+    const selected = text.ByteAt(value, index) else error {
+        discard error
+        panic("language server byte offset is invalid")
+    }
+    selected
+}
+
+fn lsSlice(value String, start u64, end u64) String {
+    const selected = text.Slice(value, start, end) else error {
+        discard error
+        panic("language server text boundary is invalid")
+    }
+    selected
+}
+
+fn newLsJsonNode(kind lsJsonKind) lsJsonNode {
+    lsJsonNode {
+        kind = kind
+        flag = false
+        number = 0.0
+        value = ""
+        keys = newArena<String>()
+        items = newArena<u64>()
+    }
+}
+
+fn newLsJsonDocument() own lsJsonDocument {
+    own lsJsonDocument { nodes = newArena<lsJsonNode>() root = 0 }
+}
+
+fn lsJsonSkipWhitespace(&parser lsJsonParser) void {
+    while parser.offset < parser.size {
+        const value = lsByte(parser.source, parser.offset)
+        if value != 32 && value != 9 && value != 13 && value != 10 return
+        parser.offset += 1
+    }
+}
+
+fn lsJsonLiteral(&parser lsJsonParser, expected String) bool {
+    const length = text.ByteLen(expected)
+    if parser.offset + length > parser.size return false
+    if lsSlice(parser.source, parser.offset, parser.offset + length) != expected return false
+    parser.offset += length
+    true
+}
+
+fn lsHexDigit(value u64) Option<u64> {
+    if value >= 48 && value <= 57 return .Some(value - 48)
+    if value >= 97 && value <= 102 return .Some(value - 87)
+    if value >= 65 && value <= 70 return .Some(value - 55)
+    .None
+}
+
+fn lsJsonHexUnit(&parser lsJsonParser) Option<u64> {
+    if parser.offset + 4 > parser.size return .None
+    var result u64 = 0
+    var index u64 = 0
+    while index < 4 {
+        const digit = match lsHexDigit(lsByte(parser.source, parser.offset)) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        parser.offset += 1
+        result = result * 16 + digit
+        index += 1
+    }
+    .Some(result)
+}
+
+fn lsBuilderWrite(&builder text.Builder, value String) bool {
+    const written = builder.Write(value) else error {
+        discard error
+        return false
+    }
+    discard written
+    true
+}
+
+fn lsBuilderCodePoint(&builder text.Builder, value u64) bool {
+    const written = builder.WriteCodePoint(value) else error {
+        discard error
+        return false
+    }
+    discard written
+    true
+}
+
+fn lsJsonEscape(&parser lsJsonParser, &builder text.Builder) bool {
+    if parser.offset >= parser.size return false
+    const escaped = lsByte(parser.source, parser.offset)
+    parser.offset += 1
+    if escaped == 34 return lsBuilderCodePoint(&builder, 34)
+    if escaped == 92 return lsBuilderCodePoint(&builder, 92)
+    if escaped == 47 return lsBuilderCodePoint(&builder, 47)
+    if escaped == 98 return lsBuilderCodePoint(&builder, 8)
+    if escaped == 102 return lsBuilderCodePoint(&builder, 12)
+    if escaped == 110 return lsBuilderCodePoint(&builder, 10)
+    if escaped == 114 return lsBuilderCodePoint(&builder, 13)
+    if escaped == 116 return lsBuilderCodePoint(&builder, 9)
+    if escaped != 117 return false
+    var codePoint = match lsJsonHexUnit(&parser) {
+        None: {
+            return false
+        }
+        Some(found): found
+    }
+    if codePoint >= 55296 && codePoint <= 56319 {
+        if parser.offset + 2 > parser.size || lsByte(parser.source, parser.offset) != 92 ||
+            lsByte(parser.source, parser.offset + 1) != 117 {
+            return false
+        }
+        parser.offset += 2
+        const low = match lsJsonHexUnit(&parser) {
+            None: {
+                return false
+            }
+            Some(found): found
+        }
+        if low < 56320 || low > 57343 return false
+        codePoint = 65536 + (codePoint - 55296) * 1024 + (low - 56320)
+        return lsBuilderCodePoint(&builder, codePoint)
+    }
+    if codePoint >= 56320 && codePoint <= 57343 return false
+    lsBuilderCodePoint(&builder, codePoint)
+}
+
+fn lsJsonString(&parser lsJsonParser) Option<String> {
+    if parser.offset >= parser.size || lsByte(parser.source, parser.offset) != 34 {
+        return .None
+    }
+    parser.offset += 1
+    var builder = text.NewBuilder()
+    var start = parser.offset
+    while parser.offset < parser.size {
+        const current = lsByte(parser.source, parser.offset)
+        if current == 34 {
+            if !lsBuilderWrite(&builder, lsSlice(parser.source, start, parser.offset)) {
+                return .None
+            }
+            parser.offset += 1
+            const finished = builder.Finish() else error {
+                discard error
+                return .None
+            }
+            return .Some(finished)
+        }
+        if current < 32 return .None
+        if current == 92 {
+            if !lsBuilderWrite(&builder, lsSlice(parser.source, start, parser.offset)) {
+                return .None
+            }
+            parser.offset += 1
+            if !lsJsonEscape(&parser, &builder) return .None
+            start = parser.offset
+            continue
+        }
+        parser.offset += 1
+    }
+    .None
+}
+
+fn lsJsonDigit(&parser lsJsonParser) bool {
+    if parser.offset >= parser.size return false
+    const value = lsByte(parser.source, parser.offset)
+    value >= 48 && value <= 57
+}
+
+fn lsJsonNumber(&parser lsJsonParser, &document lsJsonDocument) Option<u64> {
+    const start = parser.offset
+    if parser.offset < parser.size && lsByte(parser.source, parser.offset) == 45 {
+        parser.offset += 1
+    }
+    if parser.offset >= parser.size return .None
+    const lead = lsByte(parser.source, parser.offset)
+    if lead == 48 {
+        parser.offset += 1
+    } else {
+        if lead < 49 || lead > 57 return .None
+        while lsJsonDigit(&parser) {
+            parser.offset += 1
+        }
+    }
+    if parser.offset < parser.size && lsByte(parser.source, parser.offset) == 46 {
+        parser.offset += 1
+        const fraction = parser.offset
+        while lsJsonDigit(&parser) {
+            parser.offset += 1
+        }
+        if fraction == parser.offset return .None
+    }
+    if parser.offset < parser.size &&
+        (lsByte(parser.source, parser.offset) == 101 ||
+        lsByte(parser.source, parser.offset) == 69) {
+        parser.offset += 1
+        if parser.offset < parser.size &&
+            (lsByte(parser.source, parser.offset) == 43 ||
+            lsByte(parser.source, parser.offset) == 45) {
+            parser.offset += 1
+        }
+        const exponent = parser.offset
+        while lsJsonDigit(&parser) {
+            parser.offset += 1
+        }
+        if exponent == parser.offset return .None
+    }
+    const value = parse.F64(lsSlice(parser.source, start, parser.offset)) else error {
+        discard error
+        return .None
+    }
+    var node = newLsJsonNode(.Number)
+    node.number = value
+    .Some(document.nodes.add($node))
+}
+
+fn lsJsonArray(&parser lsJsonParser, &document lsJsonDocument, depth u64) Option<u64> {
+    parser.offset += 1
+    var node = newLsJsonNode(.ArrayValue)
+    lsJsonSkipWhitespace(&parser)
+    if parser.offset < parser.size && lsByte(parser.source, parser.offset) == 93 {
+        parser.offset += 1
+        return .Some(document.nodes.add($node))
+    }
+    while parser.offset < parser.size {
+        const item = match lsJsonValue(&parser, &document, depth) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        discard node.items.add(item)
+        lsJsonSkipWhitespace(&parser)
+        if parser.offset < parser.size && lsByte(parser.source, parser.offset) == 93 {
+            parser.offset += 1
+            return .Some(document.nodes.add($node))
+        }
+        if parser.offset >= parser.size || lsByte(parser.source, parser.offset) != 44 {
+            return .None
+        }
+        parser.offset += 1
+    }
+    .None
+}
+
+fn lsJsonObject(&parser lsJsonParser, &document lsJsonDocument, depth u64) Option<u64> {
+    parser.offset += 1
+    var node = newLsJsonNode(.ObjectValue)
+    lsJsonSkipWhitespace(&parser)
+    if parser.offset < parser.size && lsByte(parser.source, parser.offset) == 125 {
+        parser.offset += 1
+        return .Some(document.nodes.add($node))
+    }
+    while parser.offset < parser.size {
+        lsJsonSkipWhitespace(&parser)
+        const name = match lsJsonString(&parser) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        lsJsonSkipWhitespace(&parser)
+        if parser.offset >= parser.size || lsByte(parser.source, parser.offset) != 58 {
+            return .None
+        }
+        parser.offset += 1
+        const item = match lsJsonValue(&parser, &document, depth) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if arenaContainsString(&node.keys, name) return .None
+        discard node.keys.add($name)
+        discard node.items.add(item)
+        lsJsonSkipWhitespace(&parser)
+        if parser.offset < parser.size && lsByte(parser.source, parser.offset) == 125 {
+            parser.offset += 1
+            return .Some(document.nodes.add($node))
+        }
+        if parser.offset >= parser.size || lsByte(parser.source, parser.offset) != 44 {
+            return .None
+        }
+        parser.offset += 1
+    }
+    .None
+}
+
+fn lsJsonValue(&parser lsJsonParser, &document lsJsonDocument, depth u64) Option<u64> {
+    if depth > 256 return .None
+    lsJsonSkipWhitespace(&parser)
+    if parser.offset >= parser.size return .None
+    const lead = lsByte(parser.source, parser.offset)
+    if lead == 110 {
+        if !lsJsonLiteral(&parser, "null") return .None
+        return .Some(document.nodes.add(newLsJsonNode(.Null)))
+    }
+    if lead == 116 || lead == 102 {
+        if !lsJsonLiteral(&parser, "true" if lead == 116 else "false") return .None
+        var node = newLsJsonNode(.Boolean)
+        node.flag = lead == 116
+        return .Some(document.nodes.add($node))
+    }
+    if lead == 34 {
+        const value = match lsJsonString(&parser) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        var node = newLsJsonNode(.Text)
+        node.value = value
+        return .Some(document.nodes.add($node))
+    }
+    if lead == 91 return lsJsonArray(&parser, &document, depth + 1)
+    if lead == 123 return lsJsonObject(&parser, &document, depth + 1)
+    lsJsonNumber(&parser, &document)
+}
+
+// Parses one complete JSON text, or returns None when it is malformed, nests
+// deeper than 256 levels, or repeats an object member.
+fn parseLsJson(source String) Option<own lsJsonDocument> {
+    var parser = lsJsonParser { source = text.Copy(source) size = text.ByteLen(source) offset = 0 }
+    var document = newLsJsonDocument()
+    const root = match lsJsonValue(&parser, &document, 0) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    lsJsonSkipWhitespace(&parser)
+    if parser.offset != parser.size return .None
+    document.root = root
+    .Some(document)
+}
+
+fn lsJsonKindIs(&document lsJsonDocument, id u64, expected String) bool {
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    const kind = match node.kind {
+        Null: "Null"
+        Boolean: "Boolean"
+        Number: "Number"
+        Text: "Text"
+        ArrayValue: "ArrayValue"
+        ObjectValue: "ObjectValue"
+    }
+    document.nodes.restore(id, $node)
+    kind == expected
+}
+
+// Finds one member of an object value.
+fn lsJsonField(&document lsJsonDocument, value Option<u64>, name String) Option<u64> {
+    const id = match value {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    if !lsJsonKindIs(&document, id, "ObjectValue") return .None
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    var result Option<u64> = .None
+    var index u64 = 0
+    while index < node.keys.len() {
+        const key = match node.keys.take(index) {
+            None: panic("JSON key slot is empty")
+            Some(found): found
+        }
+        const same = key == name
+        node.keys.restore(index, $key)
+        if same {
+            result = .Some(arenaU64(&node.items, index))
+            break
+        }
+        index += 1
+    }
+    document.nodes.restore(id, $node)
+    result
+}
+
+fn arenaU64(&values arena<u64>, index u64) u64 {
+    const value = match values.take(index) {
+        None: panic("integer slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsJsonText(&document lsJsonDocument, value Option<u64>) Option<String> {
+    const id = match value {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    if !lsJsonKindIs(&document, id, "Text") return .None
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(node.value)
+    document.nodes.restore(id, $node)
+    .Some(result)
+}
+
+// Reads a string member, as an absent or non-string member reads None.
+fn lsJsonStringField(&document lsJsonDocument, value Option<u64>, name String) Option<String> {
+    const field = lsJsonField(&document, value, name)
+    lsJsonText(&document, field)
+}
+
+fn lsJsonNumberValue(&document lsJsonDocument, value Option<u64>) Option<f64> {
+    const id = match value {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    if !lsJsonKindIs(&document, id, "Number") return .None
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    const result = node.number
+    document.nodes.restore(id, $node)
+    .Some(result)
+}
+
+fn lsJsonBooleanValue(&document lsJsonDocument, value Option<u64>) Option<bool> {
+    const id = match value {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    if !lsJsonKindIs(&document, id, "Boolean") return .None
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    const result = node.flag
+    document.nodes.restore(id, $node)
+    .Some(result)
+}
+
+// Returns the element ids of an array value, or None for any other value.
+fn lsJsonArrayItems(&document lsJsonDocument, value Option<u64>) Option<own arena<u64>> {
+    const id = match value {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    if !lsJsonKindIs(&document, id, "ArrayValue") return .None
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    var result = newArena<u64>()
+    var index u64 = 0
+    while index < node.items.len() {
+        discard result.add(arenaU64(&node.items, index))
+        index += 1
+    }
+    document.nodes.restore(id, $node)
+    .Some(result)
+}
+
+// Converts a non-negative integral number to an offset, as positions require.
+fn lsJsonNonNegative(&document lsJsonDocument, value Option<u64>) Option<u64> {
+    const number = match lsJsonNumberValue(&document, value) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    if number < 0.0 return .None
+    const converted = u64.From(number) else error {
+        discard error
+        return .None
+    }
+    .Some(converted)
+}
+
+// Renders a parsed value again, as request ids are echoed.
+fn lsJsonRender(&document lsJsonDocument, id u64) String {
+    var node = match document.nodes.take(id) {
+        None: panic("JSON node slot is empty")
+        Some(found): found
+    }
+    const result = match node.kind {
+        Null: "null"
+        Boolean: "true" if node.flag else "false"
+        Number: lsJsonNumberText(node.number)
+        Text: lsJsonQuote(node.value)
+        ArrayValue: lsJsonRenderArray(&document, &node)
+        ObjectValue: lsJsonRenderObject(&document, &node)
+    }
+    document.nodes.restore(id, $node)
+    result
+}
+
+fn lsJsonRenderArray(&document lsJsonDocument, &node lsJsonNode) String {
+    var result = newLsJsonArray()
+    var index u64 = 0
+    while index < node.items.len() {
+        result.Add(lsJsonRender(&document, arenaU64(&node.items, index)))
+        index += 1
+    }
+    result.Render()
+}
+
+fn lsJsonRenderObject(&document lsJsonDocument, &node lsJsonNode) String {
+    var result = newLsJsonObject()
+    var index u64 = 0
+    while index < node.keys.len() {
+        const key = match node.keys.take(index) {
+            None: panic("JSON key slot is empty")
+            Some(found): found
+        }
+        result.Set(key, lsJsonRender(&document, arenaU64(&node.items, index)))
+        node.keys.restore(index, $key)
+        index += 1
+    }
+    result.Render()
+}
+
+// Spells a number the way the protocol writes it: integral values as
+// integers and every other value with 17 significant digits.
+fn lsJsonNumberText(value f64) String {
+    const integral = i64.From(value) else error {
+        discard error
+        return format.F64(value)
+    }
+    format.I64(integral)
+}
+
+fn lsHexText(value u64) String {
+    const digits = "0123456789abcdef"
+    "\\u00" + lsSlice(digits, value / 16, value / 16 + 1) +
+        lsSlice(digits, value % 16, value % 16 + 1)
+}
+
+// Quotes a string with the escapes the protocol writer uses.
+fn lsJsonQuote(value String) String {
+    var builder = text.NewBuilder()
+    discard lsBuilderCodePoint(&builder, 34)
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    var index u64 = 0
+    while index < size {
+        const current = lsByte(value, index)
+        if current >= 32 && current != 34 && current != 92 {
+            index += 1
+            continue
+        }
+        discard lsBuilderWrite(&builder, lsSlice(value, start, index))
+        var escaped = lsHexText(current)
+        if current == 34 {
+            escaped = "\\\""
+        }
+        if current == 92 {
+            escaped = "\\\\"
+        }
+        if current == 8 {
+            escaped = "\\b"
+        }
+        if current == 12 {
+            escaped = "\\f"
+        }
+        if current == 10 {
+            escaped = "\\n"
+        }
+        if current == 13 {
+            escaped = "\\r"
+        }
+        if current == 9 {
+            escaped = "\\t"
+        }
+        discard lsBuilderWrite(&builder, escaped)
+        index += 1
+        start = index
+    }
+    discard lsBuilderWrite(&builder, lsSlice(value, start, size))
+    discard lsBuilderCodePoint(&builder, 34)
+    const result = builder.Finish() else error {
+        discard error
+        panic("JSON string builder failed")
+    }
+    result
+}
+
+fn lsJsonInt(value u64) String {
+    format.U64(value)
+}
+
+fn lsJsonBool(value bool) String {
+    "true" if value else "false"
+}
+
+// A JSON object under construction. Members render in byte order of their
+// names, and the first value set for a name is kept.
+struct lsJsonObject {
+    keys own arena<String>
+    values own arena<String>
+
+    fn Has(&self, key String) bool {
+        arenaContainsString(&self.keys, key)
+    }
+
+    fn Set(&self, key String, value String) void {
+        if arenaContainsString(&self.keys, key) return
+        discard self.keys.add(text.Copy(key))
+        discard self.values.add(text.Copy(value))
+    }
+
+    fn Render(&self) String {
+        var order = newArena<lsJsonMember>()
+        var index u64 = 0
+        while index < self.keys.len() {
+            discard order.add(lsJsonMember {
+                key = arenaStringAt(&self.keys, index)
+                value = arenaStringAt(&self.values, index)
+            })
+            index += 1
+        }
+        lsSortArena<lsJsonMember>(&order, compareLsJsonMember)
+        var builder = text.NewBuilder()
+        discard lsBuilderCodePoint(&builder, 123)
+        index = 0
+        while index < order.len() {
+            const member = match order.take(index) {
+                None: panic("JSON member slot is empty")
+                Some(found): found
+            }
+            if index != 0 {
+                discard lsBuilderCodePoint(&builder, 44)
+            }
+            discard lsBuilderWrite(&builder, lsJsonQuote(member.key))
+            discard lsBuilderCodePoint(&builder, 58)
+            discard lsBuilderWrite(&builder, member.value)
+            index += 1
+        }
+        discard lsBuilderCodePoint(&builder, 125)
+        const result = builder.Finish() else error {
+            discard error
+            panic("JSON object builder failed")
+        }
+        result
+    }
+}
+
+struct lsJsonMember {
+    key String
+    value String
+}
+
+fn compareLsJsonMember(left lsJsonMember, right lsJsonMember) i32 {
+    text.Compare(left.key, right.key)
+}
+
+fn newLsJsonObject() own lsJsonObject {
+    own lsJsonObject { keys = newArena<String>() values = newArena<String>() }
+}
+
+// A JSON array under construction from rendered values.
+struct lsJsonArray {
+    values own arena<String>
+
+    fn Add(&self, value String) void {
+        discard self.values.add(text.Copy(value))
+    }
+
+    fn Len(self) u64 {
+        self.values.len()
+    }
+
+    fn Render(&self) String {
+        var builder = text.NewBuilder()
+        discard lsBuilderCodePoint(&builder, 91)
+        var index u64 = 0
+        while index < self.values.len() {
+            const value = match self.values.take(index) {
+                None: panic("JSON array slot is empty")
+                Some(found): found
+            }
+            if index != 0 {
+                discard lsBuilderCodePoint(&builder, 44)
+            }
+            discard lsBuilderWrite(&builder, value)
+            self.values.restore(index, $value)
+            index += 1
+        }
+        discard lsBuilderCodePoint(&builder, 93)
+        const result = builder.Finish() else error {
+            discard error
+            panic("JSON array builder failed")
+        }
+        result
+    }
+}
+
+fn newLsJsonArray() own lsJsonArray {
+    own lsJsonArray { values = newArena<String>() }
+}
+
+fn arenaStringAt(&values arena<String>, index u64) String {
+    const value = match values.take(index) {
+        None: panic("text slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value)
+    values.restore(index, $value)
+    result
+}
+
+// Sorts an arena stably in O(n log n) with a three-way comparison.
+fn lsSortArena<T>(&values arena<T>, compare fn(T, T) i32) void {
+    const count = values.len()
+    if count < 2 return
+    var current = newArena<T>()
+    var index u64 = 0
+    while index < count {
+        const value = match values.take(index) {
+            None: panic("sort slot is empty")
+            Some(found): found
+        }
+        discard current.add($value)
+        index += 1
+    }
+    var width u64 = 1
+    while width < count {
+        var merged = newArena<T>()
+        var start u64 = 0
+        while start < count {
+            const middle = count if start + width > count else start + width
+            const end = count if middle + width > count else middle + width
+            var left = start
+            var right = middle
+            while left < middle || right < end {
+                var takeLeft = right >= end
+                if left < middle && right < end {
+                    const leftValue = match current.take(left) {
+                        None: panic("sort slot is empty")
+                        Some(found): found
+                    }
+                    const rightValue = match current.take(right) {
+                        None: panic("sort slot is empty")
+                        Some(found): found
+                    }
+                    takeLeft = compare(leftValue, rightValue) <= 0
+                    current.restore(left, $leftValue)
+                    current.restore(right, $rightValue)
+                }
+                const selected = left if takeLeft else right
+                const value = match current.take(selected) {
+                    None: panic("sort slot is empty")
+                    Some(found): found
+                }
+                discard merged.add($value)
+                if takeLeft {
+                    left += 1
+                } else {
+                    right += 1
+                }
+            }
+            start = end
+        }
+        current = merged
+        width = width * 2
+    }
+    index = 0
+    while index < count {
+        const value = match current.take(index) {
+            None: panic("sort slot is empty")
+            Some(found): found
+        }
+        values.restore(index, $value)
+        index += 1
+    }
+}

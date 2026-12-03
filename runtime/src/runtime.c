@@ -31,6 +31,8 @@ _Static_assert(sizeof(uintptr_t) <= sizeof(uint64_t), "runtime handles require a
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#include <fcntl.h>
+#include <io.h>
 #include <share.h>
 #include <wchar.h>
 #include <windows.h>
@@ -286,6 +288,64 @@ int32_t foundation_runtime_io_read_stdin_line(fdn_string *result, bool *eof) {
     result->data = data;
     result->length = length;
     result->owned = data != NULL ? 1 : 0;
+    return 0;
+}
+
+int32_t foundation_runtime_io_read_stdin_bytes(uint64_t limit, uint64_t *result) {
+    uint8_t *data = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+    if (result == NULL || limit > (uint64_t)SIZE_MAX) {
+        return 1;
+    }
+    *result = 0;
+#if defined(_WIN32)
+    AcquireSRWLockExclusive(&fdn_stdin_lock);
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+#else
+    flockfile(stdin);
+#endif
+    while (length < (size_t)limit) {
+        size_t chunk = (size_t)limit - length;
+        size_t received;
+        if (chunk > 65536) {
+            chunk = 65536;
+        }
+        if (length + chunk > capacity) {
+            const size_t next_capacity = length + chunk;
+            uint8_t *grown = fdn_alloc(next_capacity);
+            if (length != 0) {
+                memcpy(grown, data, length);
+            }
+            fdn_dealloc(data);
+            data = grown;
+            capacity = next_capacity;
+        }
+        received = fread(data + length, 1, chunk, stdin);
+        length += received;
+        if (received != chunk) {
+            break;
+        }
+    }
+    if (length < (size_t)limit && ferror(stdin) != 0) {
+        clearerr(stdin);
+#if defined(_WIN32)
+        ReleaseSRWLockExclusive(&fdn_stdin_lock);
+#else
+        funlockfile(stdin);
+#endif
+        fdn_dealloc(data);
+        return 2;
+    }
+#if defined(_WIN32)
+    ReleaseSRWLockExclusive(&fdn_stdin_lock);
+#else
+    funlockfile(stdin);
+#endif
+    if (fdn_bytes_adopt(data, length, capacity, result) != 0) {
+        fdn_dealloc(data);
+        return 2;
+    }
     return 0;
 }
 

@@ -158,6 +158,177 @@ fn appendProjectSourceRoot(
     true
 }
 
+struct projectRootEntry {
+    key String
+    fullPath String
+}
+
+fn compareProjectRootEntry(left projectRootEntry, right projectRootEntry) i32 {
+    text.Compare(left.key, right.key)
+}
+
+fn projectOverlayWithin(&overlay projectOverlay, directory String) bool {
+    path.Extension(overlay.path) == ".fn" &&
+        projectPathWithin(overlay.identity, path.Normalize(directory))
+}
+
+// Appends the sources beneath one project or package root together with the
+// overlays that add unsaved files beneath it, in relative path order.
+fn appendProjectOverlaidSourceRoot(
+    &inputs arena<projectInputFile>,
+    &seen arena<String>,
+    sourceRoot String,
+    packageRoot String,
+    displayPrefix String,
+    description String,
+    &overlays arena<projectOverlay>,
+    &diagnostics diagnostics
+) bool {
+    var entries = newArena<projectRootEntry>()
+    const opened = fs.OpenTree(sourceRoot, 100000, 4096) else error {
+        discard error
+        diagnostics.reportError(
+            "FDN3001", "cannot discover " + description + " sources",
+            sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 })
+        return false
+    }
+    var reader = opened
+    var done = false
+    while !done {
+        const selected = reader.Next() else error {
+            discard error
+            diagnostics.reportError(
+                "FDN3001", "cannot discover " + description + " sources",
+                sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 })
+            return false
+        }
+        match selected {
+            None: {
+                done = true
+            }
+            Some(entry): {
+                if projectTreeEntryIsFile(entry.Kind) &&
+                    path.Extension(entry.Path) == ".fn" {
+                    const fullPath = path.Join(sourceRoot, entry.Path)
+                    discard entries.add(projectRootEntry {
+                        key = projectPortablePath(projectRelativePath(packageRoot, fullPath))
+                        fullPath = fullPath
+                    })
+                }
+            }
+        }
+    }
+    var index u64 = 0
+    while index < overlays.len() {
+        var overlay = match overlays.take(index) {
+            None: panic("project overlay slot is empty")
+            Some(value): value
+        }
+        if projectOverlayWithin(&overlay, sourceRoot) {
+            discard entries.add(projectRootEntry {
+                key = projectPortablePath(projectRelativePath(packageRoot, overlay.path))
+                fullPath = text.Copy(overlay.path)
+            })
+        }
+        overlays.restore(index, $overlay)
+        index += 1
+    }
+    sortArena<projectRootEntry>(&entries, compareProjectRootEntry)
+    index = 0
+    while index < entries.len() {
+        const entry = match entries.take(index) {
+            None: panic("project root entry slot is empty")
+            Some(value): value
+        }
+        const projectRootEntry { key fullPath } = entry
+        const display = key if text.IsEmpty(displayPrefix) else
+        projectPortablePath(displayPrefix) + "/" + key
+        addProjectInputFile(&inputs, &seen, fullPath, display)
+        index += 1
+    }
+    true
+}
+
+fn appendProjectRootSources(
+    &inputs arena<projectInputFile>,
+    &seen arena<String>,
+    sourceRoot String,
+    packageRoot String,
+    displayPrefix String,
+    description String,
+    &overlays arena<projectOverlay>,
+    &diagnostics diagnostics
+) bool {
+    if overlays.len() == 0 {
+        return appendProjectSourceRoot(
+            &inputs, &seen, sourceRoot, packageRoot, displayPrefix, description, &diagnostics)
+    }
+    appendProjectOverlaidSourceRoot(
+        &inputs,
+        &seen,
+        sourceRoot,
+        packageRoot,
+        displayPrefix,
+        description,
+        &overlays,
+        &diagnostics
+    )
+}
+
+struct projectFileEntry {
+    identity String
+    pathValue String
+}
+
+fn compareProjectFileEntry(left projectFileEntry, right projectFileEntry) i32 {
+    text.Compare(left.identity, right.identity)
+}
+
+// Appends a single source file together with the overlays that add unsaved
+// files beside it, in identity order.
+fn appendProjectFileSources(
+    &inputs arena<projectInputFile>,
+    &seen arena<String>,
+    input String,
+    &overlays arena<projectOverlay>
+) void {
+    if overlays.len() == 0 {
+        addProjectInputFile(&inputs, &seen, input, input)
+        return
+    }
+    const inputIdentity = projectSourceIdentity(input)
+    const directory = path.Parent(inputIdentity)
+    var entries = newArena<projectFileEntry>()
+    discard entries.add(projectFileEntry {
+        identity = text.Copy(inputIdentity) pathValue = text.Copy(input)
+    })
+    var index u64 = 0
+    while index < overlays.len() {
+        const overlay = match overlays.take(index) {
+            None: panic("project overlay slot is empty")
+            Some(value): value
+        }
+        if path.Extension(overlay.path) == ".fn" && overlay.identity != inputIdentity &&
+            path.Parent(overlay.identity) == directory {
+            discard entries.add(projectFileEntry {
+                identity = text.Copy(overlay.identity) pathValue = text.Copy(overlay.path)
+            })
+        }
+        overlays.restore(index, $overlay)
+        index += 1
+    }
+    sortArena<projectFileEntry>(&entries, compareProjectFileEntry)
+    index = 0
+    while index < entries.len() {
+        const entry = match entries.take(index) {
+            None: panic("project file entry slot is empty")
+            Some(value): value
+        }
+        addProjectInputFile(&inputs, &seen, entry.pathValue, entry.pathValue)
+        index += 1
+    }
+}
+
 fn projectSdkRootValid(root String) bool {
     const standard = fs.Kind(path.Join(root, "std"))
     match standard {
@@ -461,6 +632,7 @@ fn collectLockedProjectInputs(
     &seen arena<String>,
     &project lockedPackageProject,
     mode projectMode,
+    &overlays arena<projectOverlay>,
     &diagnostics diagnostics
 ) bool {
     var sourceIndex u64 = 0
@@ -476,13 +648,14 @@ fn collectLockedProjectInputs(
         if include {
             const prefix = "" if sourceIndex == 0 else
             path.Join("packages", source.name)
-            if !appendProjectSourceRoot(
+            if !appendProjectRootSources(
                 &inputs,
                 &seen,
                 source.sourceRoot,
                 source.packageRoot,
                 prefix,
                 "locked package",
+                &overlays,
                 &diagnostics
             ) {
                 project.sources.restore(sourceIndex, $source)
@@ -493,13 +666,14 @@ fn collectLockedProjectInputs(
                     None: {}
                     Some(testSource): {
                         const testRoot = path.Join(source.packageRoot, testSource)
-                        if !appendProjectSourceRoot(
+                        if !appendProjectRootSources(
                             &inputs,
                             &seen,
                             testRoot,
                             source.packageRoot,
                             prefix,
                             "locked package",
+                            &overlays,
                             &diagnostics
                         ) {
                             project.sources.restore(sourceIndex, $source)
@@ -520,6 +694,7 @@ fn collectProjectInputs(
     mode projectMode,
     target targetPlatform,
     completeSdk bool,
+    &overlays arena<projectOverlay>,
     &diagnostics diagnostics
 ) Option<own arena<projectInputFile>> {
     const kindResult = fs.Kind(input)
@@ -564,7 +739,7 @@ fn collectProjectInputs(
                 Some(value): value
             }
             if !collectLockedProjectInputs(
-                &inputs, &seen, &project, mode, &diagnostics) {
+                &inputs, &seen, &project, mode, &overlays, &diagnostics) {
                 return .None
             }
             if inputs.len() == 0 {
@@ -579,8 +754,8 @@ fn collectProjectInputs(
         }
         None: {
             if directoryInput {
-                if !appendProjectSourceRoot(
-                    &inputs, &seen, input, input, "", "project", &diagnostics) {
+                if !appendProjectRootSources(
+                    &inputs, &seen, input, input, "", "project", &overlays, &diagnostics) {
                     return .None
                 }
                 if inputs.len() == 0 {
@@ -592,7 +767,7 @@ fn collectProjectInputs(
                     return .None
                 }
             } else {
-                addProjectInputFile(&inputs, &seen, input, input)
+                appendProjectFileSources(&inputs, &seen, input, &overlays)
             }
             true
         }
@@ -648,6 +823,7 @@ fn parseProjectInputs(
     sdkRoot String,
     directoryOrPackage bool,
     target targetPlatform,
+    &overlays arena<projectOverlay>,
     &loaded loadedProject,
     &files arena<own parsedProjectFile>,
     &diagnostics diagnostics
@@ -661,7 +837,11 @@ fn parseProjectInputs(
         const projectInputFile { identity displayPath contents as provided } = input
         var contents = ""
         var readable = true
-        match provided {
+        var overlaid = provided
+        if !optionStringPresent(overlaid) {
+            overlaid = projectOverlayContents(&overlays, identity)
+        }
+        match overlaid {
             Some(value): {
                 contents = value
             }
@@ -773,13 +953,15 @@ fn loadProjectInternal(
     mode projectMode,
     target targetPlatform,
     generated Option<String>,
-    completeSdk bool
+    completeSdk bool,
+    &overlays arena<projectOverlay>
 ) Option<own loadedProject> {
     var loaded = own loadedProject {
         program = newProgram()
         sources = newArena<projectSource>()
     }
-    const selected = collectProjectInputs(input, mode, target, completeSdk, &diagnostics)
+    const selected = collectProjectInputs(
+        input, mode, target, completeSdk, &overlays, &diagnostics)
     var inputs = match selected {
         None: {
             return .None
@@ -835,6 +1017,7 @@ fn loadProjectInternal(
         sdkRoot,
         projectInputIsDirectoryOrPackage(input),
         target,
+        &overlays,
         &loaded,
         &files,
         &diagnostics
@@ -866,7 +1049,8 @@ fn loadProject(
     mode projectMode,
     target targetPlatform
 ) Option<own loadedProject> {
-    loadProjectInternal(input, &diagnostics, mode, target, .None, false)
+    var overlays = newArena<projectOverlay>()
+    loadProjectInternal(input, &diagnostics, mode, target, .None, false, &overlays)
 }
 
 fn loadProjectWithGenerated(
@@ -876,13 +1060,15 @@ fn loadProjectWithGenerated(
     target targetPlatform,
     generated String
 ) Option<own loadedProject> {
+    var overlays = newArena<projectOverlay>()
     loadProjectInternal(
         input,
         &diagnostics,
         mode,
         target,
         .Some(text.Copy(generated)),
-        false
+        false,
+        &overlays
     )
 }
 
@@ -898,5 +1084,46 @@ fn loadProjectScope(
     generated Option<String>,
     completeSdk bool
 ) Option<own loadedProject> {
-    loadProjectInternal(input, &diagnostics, mode, target, generated, completeSdk)
+    var overlays = newArena<projectOverlay>()
+    loadProjectInternal(input, &diagnostics, mode, target, generated, completeSdk, &overlays)
+}
+
+// Loads a project the way tooling sees it with unsaved editor text: each
+// overlay replaces the source with the same identity or adds a source file
+// beneath a project root. A complete SDK load parses every standard library
+// and framework source.
+fn loadProjectWithOverlays(
+    input String,
+    &diagnostics diagnostics,
+    mode projectMode,
+    target targetPlatform,
+    &overlays arena<projectOverlay>,
+    completeSdk bool
+) Option<own loadedProject> {
+    loadProjectInternal(input, &diagnostics, mode, target, .None, completeSdk, &overlays)
+}
+
+fn projectOverlayContents(&overlays arena<projectOverlay>, identity String) Option<String> {
+    var index u64 = 0
+    while index < overlays.len() {
+        const overlay = match overlays.take(index) {
+            None: panic("project overlay slot is empty")
+            Some(value): value
+        }
+        const found = overlay.identity == identity
+        const contents = text.Copy(overlay.contents)
+        overlays.restore(index, $overlay)
+        if found return .Some(contents)
+        index += 1
+    }
+    .None
+}
+
+// Creates an overlay for one unsaved source file.
+fn newProjectOverlay(pathValue String, contents String) projectOverlay {
+    projectOverlay {
+        path = text.Copy(pathValue)
+        identity = projectSourceIdentity(pathValue)
+        contents = text.Copy(contents)
+    }
 }

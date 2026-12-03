@@ -1,0 +1,1258 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+fn lsStatementTargetBindings(&model semanticModel, statement u64) Option<own arena<u64>> {
+    if statement >= model.statementStructTargets.len() return .None
+    var value = match model.statementStructTargets.take(statement) {
+        None: panic("struct target slot is empty")
+        Some(found): found
+    }
+    var result Option<own arena<u64>> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var bindings = newArena<u64>()
+            var index u64 = 0
+            while index < target.bindings.len() {
+                discard bindings.add(lsU64At(&target.bindings, index))
+                index += 1
+            }
+            result = .Some(bindings)
+            value = .Some(target)
+        }
+    }
+    model.statementStructTargets.restore(statement, $value)
+    result
+}
+
+// The struct type and fields a destructuring statement resolved to.
+struct lsStructFieldTarget {
+    type semanticType
+    fields own arena<u64>
+}
+
+fn lsStatementTargetFields(&model semanticModel, statement u64) Option<lsStructFieldTarget> {
+    if statement >= model.statementStructTargets.len() return .None
+    var value = match model.statementStructTargets.take(statement) {
+        None: panic("struct target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsStructFieldTarget> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var fields = newArena<u64>()
+            var index u64 = 0
+            while index < target.fields.len() {
+                discard fields.add(lsU64At(&target.fields, index))
+                index += 1
+            }
+            result = .Some(lsStructFieldTarget {
+                type = copySemanticType(&target.type) fields = fields
+            })
+            value = .Some(target)
+        }
+    }
+    model.statementStructTargets.restore(statement, $value)
+    result
+}
+
+fn lsLiteralTargetFields(&model semanticModel, expression u64) Option<lsStructFieldTarget> {
+    if expression >= model.structTargets.len() return .None
+    var value = match model.structTargets.take(expression) {
+        None: panic("struct literal target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsStructFieldTarget> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var fields = newArena<u64>()
+            var index u64 = 0
+            while index < target.fields.len() {
+                discard fields.add(lsU64At(&target.fields, index))
+                index += 1
+            }
+            result = .Some(lsStructFieldTarget {
+                type = copySemanticType(&target.type) fields = fields
+            })
+            value = .Some(target)
+        }
+    }
+    model.structTargets.restore(expression, $value)
+    result
+}
+
+// The locals a loop binds.
+struct lsForInfo {
+    index u64
+    value u64
+}
+
+fn lsForTarget(&model semanticModel, statement u64) Option<lsForInfo> {
+    if statement >= model.forTargets.len() return .None
+    var value = match model.forTargets.take(statement) {
+        None: panic("for target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsForInfo> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            result = .Some(lsForInfo { index = target.index value = target.value })
+            value = .Some(target)
+        }
+    }
+    model.forTargets.restore(statement, $value)
+    result
+}
+
+// The locals a select statement binds.
+struct lsSelectInfo {
+    bindings own arena<Option<u64>>
+    errorLocal u64
+}
+
+fn lsSelectTarget(&model semanticModel, statement u64) Option<lsSelectInfo> {
+    if statement >= model.selectTargets.len() return .None
+    var value = match model.selectTargets.take(statement) {
+        None: panic("select target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsSelectInfo> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var bindings = newArena<Option<u64>>()
+            var index u64 = 0
+            while index < target.bindings.len() {
+                discard bindings.add(lsOptionU64At(&target.bindings, index))
+                index += 1
+            }
+            result = .Some(lsSelectInfo { bindings = bindings errorLocal = target.errorLocal })
+            value = .Some(target)
+        }
+    }
+    model.selectTargets.restore(statement, $value)
+    result
+}
+
+// The enum type and locals a match expression resolved to.
+struct lsMatchInfo {
+    type semanticType
+    variants own arena<u64>
+    bindings own arena<Option<u64>>
+    guardBindings own arena<Option<u64>>
+}
+
+fn lsMatchTarget(&model semanticModel, expression u64) Option<lsMatchInfo> {
+    if expression >= model.matchTargets.len() return .None
+    var value = match model.matchTargets.take(expression) {
+        None: panic("match target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsMatchInfo> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var variants = newArena<u64>()
+            var bindings = newArena<Option<u64>>()
+            var guards = newArena<Option<u64>>()
+            var index u64 = 0
+            while index < target.variants.len() {
+                discard variants.add(lsU64At(&target.variants, index))
+                index += 1
+            }
+            index = 0
+            while index < target.bindings.len() {
+                discard bindings.add(lsOptionU64At(&target.bindings, index))
+                index += 1
+            }
+            index = 0
+            while index < target.guardBindings.len() {
+                discard guards.add(lsOptionU64At(&target.guardBindings, index))
+                index += 1
+            }
+            result = .Some(lsMatchInfo {
+                type = copySemanticType(&target.type)
+                variants = variants
+                bindings = bindings
+                guardBindings = guards
+            })
+            value = .Some(target)
+        }
+    }
+    model.matchTargets.restore(expression, $value)
+    result
+}
+
+fn lsClosureCaptures(&model semanticModel, expression u64) Option<own arena<u64>> {
+    if expression >= model.closureTargets.len() return .None
+    var value = match model.closureTargets.take(expression) {
+        None: panic("closure target slot is empty")
+        Some(found): found
+    }
+    var result Option<own arena<u64>> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var captures = newArena<u64>()
+            var index u64 = 0
+            while index < target.captures.len() {
+                discard captures.add(lsU64At(&target.captures, index))
+                index += 1
+            }
+            result = .Some(captures)
+            value = .Some(target)
+        }
+    }
+    model.closureTargets.restore(expression, $value)
+    result
+}
+
+// The parts of a call target the language server reads.
+struct lsCallInfo {
+    kind String
+    function u64
+    contractID u64
+    method u64
+    local u64
+    argumentParameters own arena<u64>
+    receiverType semanticType
+    typeArguments own arena<semanticType>
+}
+
+fn lsCallTarget(&model semanticModel, expression u64) Option<lsCallInfo> {
+    if expression >= model.callTargets.len() return .None
+    var value = match model.callTargets.take(expression) {
+        None: panic("call target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsCallInfo> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            var parameters = newArena<u64>()
+            var index u64 = 0
+            while index < target.argumentParameters.len() {
+                discard parameters.add(lsU64At(&target.argumentParameters, index))
+                index += 1
+            }
+            var target2 = target
+            result = .Some(lsCallInfo {
+                kind = lsCallKindName(target2.kind)
+                function = target2.function
+                contractID = target2.contractID
+                method = target2.method
+                local = target2.local
+                argumentParameters = parameters
+                receiverType = copySemanticType(&target2.receiverType)
+                typeArguments = copySemanticTypeArena(&target2.typeArguments)
+            })
+            value = .Some(target2)
+        }
+    }
+    model.callTargets.restore(expression, $value)
+    result
+}
+
+fn lsFunctionValueTarget(&model semanticModel, expression u64) Option<u64> {
+    if expression >= model.functionValueTargets.len() return .None
+    var value = match model.functionValueTargets.take(expression) {
+        None: panic("function value target slot is empty")
+        Some(found): found
+    }
+    var result Option<u64> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            result = .Some(target.function)
+            value = .Some(target)
+        }
+    }
+    model.functionValueTargets.restore(expression, $value)
+    result
+}
+
+// The enum variant a member expression constructs.
+struct lsEnumInfo {
+    declaration u64
+    variant u64
+}
+
+fn lsEnumTarget(&model semanticModel, expression u64) Option<lsEnumInfo> {
+    if expression >= model.enumTargets.len() return .None
+    var value = match model.enumTargets.take(expression) {
+        None: panic("enum target slot is empty")
+        Some(found): found
+    }
+    var result Option<lsEnumInfo> = .None
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            result = .Some(lsEnumInfo {
+                declaration = target.type.declaration variant = target.variant
+            })
+            value = .Some(target)
+        }
+    }
+    model.enumTargets.restore(expression, $value)
+    result
+}
+
+fn lsTypeSyntaxArgumentCount(&type typeSyntax) u64 {
+    var items = lsListTake<typeSyntax>(&type.arguments)
+    const count = items.len()
+    lsListRestore<typeSyntax>(&type.arguments, $items)
+    count
+}
+
+fn lsTypeSyntaxArgument(&type typeSyntax, index u64) typeSyntax {
+    var items = lsListTake<typeSyntax>(&type.arguments)
+    var item = match items.take(index) {
+        None: panic("type argument slot is empty")
+        Some(found): found
+    }
+    const result = copyTypeSyntax(&item)
+    items.restore(index, $item)
+    lsListRestore<typeSyntax>(&type.arguments, $items)
+    result
+}
+
+methods lsIndexBuilder {
+    fn AddStatementLocals(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var statement u64 = 0
+        while statement < syntax.statements.len() {
+            const owner = lsOptionU64At(&self.statementOwners, statement)
+            const function = match owner {
+                None: {
+                    statement += 1
+                    continue
+                }
+                Some(found): found
+            }
+            var info = lsStatement(&syntax, statement)
+            self.AddStatementLocal(&syntax, &model, &sources, statement, function, &info)
+            statement += 1
+        }
+    }
+
+    fn AddStatementLocal(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        statement u64,
+        function u64,
+        &info lsStmtInfo
+    ) void {
+        if info.kind == "Variable" {
+            match lsOptionU64At(&model.statementLocals, statement) {
+                None: {}
+                Some(local): {
+                    const hoistedSpan = lsIdentifierSpan(&sources, info.span, info.name, 0)
+                    self.DeclareLocal(
+                        &syntax, &model, &sources, function, local, lsKindLocal(),
+                        hoistedSpan, true, true, "")
+                }
+            }
+            match copyFirStringOption(info.elseBinding) {
+                None: {}
+                Some(binding): {
+                    match lsOptionU64At(&model.statementElseLocals, statement) {
+                        None: {}
+                        Some(local): {
+                            const start = self.ElseStart(&sources, info.span)
+                            const hoistedSpan = lsIdentifierSpan(&sources, info.span, binding, start)
+                            self.DeclareLocal(
+                                &syntax, &model, &sources, function, local, lsKindLocal(),
+                                hoistedSpan, true, true,
+                                "")
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if info.kind == "ResultElse" {
+            match copyFirStringOption(info.elseBinding) {
+                None: {}
+                Some(binding): {
+                    match lsOptionU64At(&model.statementElseLocals, statement) {
+                        None: {}
+                        Some(local): {
+                            const start = self.ElseStart(&sources, info.span)
+                            const hoistedSpan = lsIdentifierSpan(&sources, info.span, binding, start)
+                            self.DeclareLocal(
+                                &syntax, &model, &sources, function, local, lsKindLocal(),
+                                hoistedSpan, true, true,
+                                "")
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if info.kind == "StructDestructure" {
+            var bindings = match lsStatementTargetBindings(&model, statement) {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            var field u64 = 0
+            while field < info.patterns.len() && field < bindings.len() {
+                const pattern = match info.patterns.take(field) {
+                    None: panic("pattern slot is empty")
+                    Some(found): found
+                }
+                const start = pattern.span.offset + text.ByteLen(pattern.field)
+                const hoistedSpan = lsIdentifierSpan(&sources, pattern.span, pattern.binding, start)
+                self.DeclareLocal(
+                    &syntax,
+                    &model,
+                    &sources,
+                    function,
+                    lsU64At(&bindings, field),
+                    lsKindLocal(),
+                    hoistedSpan,
+                    pattern.binding != pattern.field,
+                    true,
+                    ""
+                )
+                info.patterns.restore(field, $pattern)
+                field += 1
+            }
+            return
+        }
+        if info.kind == "ForValue" {
+            const target = match lsForTarget(&model, statement) {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            var valueStart = info.span.offset
+            match copyFirStringOption(info.indexBinding) {
+                None: {}
+                Some(binding): {
+                    const indexSpan = lsIdentifierSpan(&sources, info.span, binding, valueStart)
+                    self.DeclareLocal(
+                        &syntax, &model, &sources, function, target.index, lsKindLocal(),
+                        indexSpan, true, true, "")
+                    valueStart = indexSpan.offset + indexSpan.length
+                }
+            }
+            const hoistedSpan = lsIdentifierSpan(&sources, info.span, info.name, valueStart)
+            self.DeclareLocal(
+                &syntax, &model, &sources, function, target.value, lsKindLocal(),
+                hoistedSpan, true, true, "")
+            return
+        }
+        if info.kind != "SelectValue" return
+        var target = match lsSelectTarget(&model, statement) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        var arm u64 = 0
+        while arm < info.selectBindings.len() && arm < target.bindings.len() {
+            match lsOptionStringAt(&info.selectBindings, arm) {
+                None: {}
+                Some(binding): {
+                    match lsOptionU64At(&target.bindings, arm) {
+                        None: {}
+                        Some(local): {
+                            const hoistedSpan = lsIdentifierSpan(&sources, lsSpanAt(&info.selectSpans, arm), binding, 0)
+                            self.DeclareLocal(
+                                &syntax, &model, &sources, function, local, lsKindLocal(),
+                                hoistedSpan,
+                                true, true, "")
+                        }
+                    }
+                }
+            }
+            arm += 1
+        }
+        const errorStart = self.ElseStart(&sources, info.span)
+        const hoistedSpan = lsIdentifierSpan(&sources, info.span, info.name, errorStart)
+        self.DeclareLocal(
+            &syntax, &model, &sources, function, target.errorLocal, lsKindLocal(),
+            hoistedSpan, true, true, "")
+    }
+
+    fn AddMatchLocals(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var expression u64 = 0
+        while expression < syntax.expressions.len() {
+            const owner = lsOptionU64At(&self.expressionOwners, expression)
+            const function = match owner {
+                None: {
+                    expression += 1
+                    continue
+                }
+                Some(found): found
+            }
+            var info = lsExpression(&syntax, expression)
+            if info.kind != "MatchValue" {
+                expression += 1
+                continue
+            }
+            var target = match lsMatchTarget(&model, expression) {
+                None: {
+                    expression += 1
+                    continue
+                }
+                Some(found): found
+            }
+            var arm u64 = 0
+            while arm < info.arms.len() && arm < target.bindings.len() {
+                const value = match info.arms.take(arm) {
+                    None: panic("arm slot is empty")
+                    Some(found): found
+                }
+                const bindingName = copyFirStringOption(value.binding)
+                const armSpan = value.span
+                const variantLength = text.ByteLen(value.variant)
+                info.arms.restore(arm, $value)
+                const local = lsOptionU64At(&target.bindings, arm)
+                match bindingName {
+                    None: {}
+                    Some(binding): {
+                        match local {
+                            None: {}
+                            Some(bound): {
+                                const hoistedSpan = lsIdentifierSpan(&sources, armSpan, binding, armSpan.offset + variantLength)
+                                self.DeclareLocal(
+                                    &syntax, &model, &sources, function, bound, lsKindLocal(),
+                                    hoistedSpan,
+                                    true, true, "")
+                                self.AliasGuard(function, bound, &target, arm)
+                            }
+                        }
+                    }
+                }
+                arm += 1
+            }
+            expression += 1
+        }
+    }
+
+    fn AliasGuard(&self, function u64, bound u64, &target lsMatchInfo, arm u64) void {
+        if arm >= target.guardBindings.len() return
+        const guard = match lsOptionU64At(&target.guardBindings, arm) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const count = lsLocalCount(&self.localSymbols, function)
+        if bound >= count || guard >= count return
+        const symbol = lsLocalSymbolAt(&self.localSymbols, function, bound)
+        lsSetLocalSymbol(&self.localSymbols, function, guard, symbol)
+    }
+
+    fn AddLocalDeclarations(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var function u64 = 0
+        while function < syntax.functions.len() && function < model.functions.len() {
+            self.AddParameterLocals(&syntax, &model, &sources, function)
+            function += 1
+        }
+        self.AddStatementLocals(&syntax, &model, &sources)
+        self.AddMatchLocals(&syntax, &model, &sources)
+    }
+
+    fn TypeSymbolOf(&self, &type semanticType) Option<lsSymbolId> {
+        var current = copySemanticType(&type)
+        while (current.kind.Matches("Own") || current.kind.Matches("View") ||
+            current.kind.Matches("Edit") || current.kind.Matches("Array") ||
+            current.kind.Matches("Slice") || current.kind.Matches("Raw") ||
+            current.kind.Matches("RawConst")) && current.arguments.len() == 1 {
+            current = lsTypeAt(&current.arguments, 0)
+        }
+        if current.kind.Matches("StructValue") {
+            return .Some(lsId(lsKindStruct(), current.declaration, 0))
+        }
+        if current.kind.Matches("EnumValue") {
+            return .Some(lsId(lsKindEnum(), current.declaration, 0))
+        }
+        if current.kind.Matches("ContractValue") {
+            return .Some(lsId(lsKindContract(), current.declaration, 0))
+        }
+        .None
+    }
+
+    fn TypeSyntaxSymbol(&self, &type typeSyntax) Option<lsSymbolId> {
+        if (type.name == "own" || type.name == "view" || type.name == "edit" ||
+            type.name == "[array]" || type.name == "[slice]" || type.name == "[raw]" ||
+            type.name == "[raw-const]") && lsTypeSyntaxArgumentCount(&type) == 1 {
+            var inner = lsTypeSyntaxArgument(&type, 0)
+            return self.TypeSyntaxSymbol(&inner)
+        }
+        match self.typeSymbols.Find(type.name) {
+            None: .None
+            Some(found): .Some(lsDecodeId(found))
+        }
+    }
+
+    fn AddTypeLink(&self, symbol lsSymbolId, type Option<lsSymbolId>) void {
+        match type {
+            None: {}
+            Some(found): {
+                discard self.typeLinks.add(lsTypeLink { symbol = symbol type = found })
+            }
+        }
+    }
+
+    fn AddTypeLinks(&self, &syntax program, &model semanticModel) void {
+        var declaration u64 = 0
+        while declaration < syntax.structs.len() {
+            const owner = lsId(lsKindStruct(), declaration, 0)
+            self.AddTypeLink(owner, .Some(owner))
+            if declaration < model.structs.len() {
+                var fields = lsSemanticStructFields(&model, declaration)
+                var field u64 = 0
+                while field < fields.len() {
+                    var type = lsTypeAt(&fields, field)
+                    self.AddTypeLink(lsId(lsKindField(), declaration, field), self.TypeSymbolOf(&type))
+                    field += 1
+                }
+            }
+            declaration += 1
+        }
+        declaration = 0
+        while declaration < syntax.enums.len() {
+            const owner = lsId(lsKindEnum(), declaration, 0)
+            self.AddTypeLink(owner, .Some(owner))
+            if declaration < model.enums.len() {
+                var payloads = lsSemanticEnumPayloads(&model, declaration)
+                var names = lsEnumPayloadNamed(&syntax, declaration)
+                var variant u64 = 0
+                while variant < payloads.len() {
+                    match lsOptionTypeAt(&payloads, variant) {
+                        None: {}
+                        Some(found): {
+                            var payload = found
+                            self.AddTypeLink(
+                                lsId(lsKindEnumVariant(), declaration, variant),
+                                self.TypeSymbolOf(&payload))
+                            if variant < names.len() && lsBoolAt(&names, variant) {
+                                self.AddTypeLink(
+                                    lsId(lsKindEnumPayload(), declaration, variant),
+                                    self.TypeSymbolOf(&payload))
+                            }
+                        }
+                    }
+                    variant += 1
+                }
+            }
+            declaration += 1
+        }
+        declaration = 0
+        while declaration < syntax.contracts.len() {
+            const owner = lsId(lsKindContract(), declaration, 0)
+            self.AddTypeLink(owner, .Some(owner))
+            var contractValue = match syntax.contracts.take(declaration) {
+                None: panic("contract slot is empty")
+                Some(found): found
+            }
+            var methodItems = lsListTake<contractMethod>(&contractValue.methodList)
+            var method u64 = 0
+            while method < methodItems.len() {
+                var value = match methodItems.take(method) {
+                    None: panic("contract method slot is empty")
+                    Some(found): found
+                }
+                const type = self.TypeSyntaxSymbol(&value.returnType)
+                methodItems.restore(method, $value)
+                self.AddTypeLink(lsId(lsKindContractMethod(), declaration, method), type)
+                method += 1
+            }
+            lsListRestore<contractMethod>(&contractValue.methodList, $methodItems)
+            syntax.contracts.restore(declaration, $contractValue)
+            declaration += 1
+        }
+        var function u64 = 0
+        while function < model.functions.len() {
+            match lsFunctionSymbolAt(&self.functionSymbols, function) {
+                None: {}
+                Some(callable): {
+                    var returned = lsSemanticReturnType(&model, function)
+                    self.AddTypeLink(callable, self.TypeSymbolOf(&returned))
+                }
+            }
+            const count = lsLocalCount(&self.localSymbols, function)
+            var local u64 = 0
+            while local < count {
+                match lsLocalSymbolAt(&self.localSymbols, function, local) {
+                    None: {}
+                    Some(symbol): {
+                        match lsSemanticLocal(&model, function, local) {
+                            None: {}
+                            Some(found): {
+                                var declared = found
+                                self.AddTypeLink(symbol, self.TypeSymbolOf(&declared.type))
+                            }
+                        }
+                    }
+                }
+                local += 1
+            }
+            function += 1
+        }
+    }
+
+    fn ResolveLocal(&self, function u64, local u64) Option<lsSymbolId> {
+        var seen = newArena<lsLocalRef>()
+        var currentFunction = function
+        var currentLocal = local
+        while true {
+            if currentFunction >= self.localSymbols.len() ||
+                currentLocal >= lsLocalCount(&self.localSymbols, currentFunction) {
+                return .None
+            }
+            match lsLocalSymbolAt(&self.localSymbols, currentFunction, currentLocal) {
+                None: {}
+                Some(found): {
+                    return .Some(found)
+                }
+            }
+            var index u64 = 0
+            while index < seen.len() {
+                const value = match seen.take(index) {
+                    None: panic("seen local slot is empty")
+                    Some(found): found
+                }
+                seen.restore(index, value)
+                if value.function == currentFunction && value.local == currentLocal return .None
+                index += 1
+            }
+            discard seen.add(lsLocalRef { function = currentFunction local = currentLocal })
+            const alias = match lsLocalAliasAt(&self.localAliases, currentFunction, currentLocal) {
+                None: {
+                    return .None
+                }
+                Some(found): found
+            }
+            currentFunction = alias.function
+            currentLocal = alias.local
+        }
+        .None
+    }
+
+    fn BindCaptures(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var pass u64 = 0
+        while pass < 2 {
+            var expression u64 = 0
+            while expression < syntax.expressions.len() {
+                self.BindCapture(&syntax, &model, &sources, expression, pass == 1)
+                expression += 1
+            }
+            pass += 1
+        }
+    }
+
+    fn BindCapture(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        expression u64,
+        reference bool
+    ) void {
+        const outer = match lsOptionU64At(&self.expressionOwners, expression) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const info = lsExpression(&syntax, expression)
+        if info.kind != "FunctionValue" return
+        const closure = info.function
+        if closure >= self.localAliases.len() return
+        var captures = match lsClosureCaptures(&model, expression) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const aliases = lsAliasCount(&self.localAliases, closure)
+        const count = captures.len() if captures.len() < aliases else aliases
+        var spans = newArena<sourceSpan>()
+        if reference {
+            var declaration = match syntax.functions.take(closure) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            var items = lsListTake<closureCapture>(&declaration.captures)
+            var index u64 = 0
+            while index < items.len() {
+                const captured = match items.take(index) {
+                    None: panic("capture slot is empty")
+                    Some(found): found
+                }
+                discard spans.add(captured.span)
+                items.restore(index, $captured)
+                index += 1
+            }
+            lsListRestore<closureCapture>(&declaration.captures, $items)
+            syntax.functions.restore(closure, $declaration)
+        }
+        var slot u64 = 0
+        while slot < count {
+            const local = lsU64At(&captures, slot)
+            if !reference {
+                lsSetLocalAlias(
+                    &self.localAliases,
+                    closure,
+                    slot,
+                    lsLocalRef { function = outer local = local }
+                )
+            }
+            if reference {
+                match self.ResolveLocal(outer, local) {
+                    None: {}
+                    Some(symbol): {
+                        if slot < spans.len() {
+                            self.AddOccurrence(&sources, symbol, lsSpanAt(&spans, slot))
+                        }
+                    }
+                }
+            }
+            slot += 1
+        }
+    }
+
+    fn AddTypeReference(&self, &sources arena<projectSource>, &type typeSyntax) void {
+        match self.typeSymbols.Find(type.name) {
+            None: {}
+            Some(found): {
+                const hoistedSpan = lsIdentifierSpan(&sources, type.span, type.name, 0)
+                self.AddOccurrence(
+                    &sources, lsDecodeId(found), hoistedSpan)
+            }
+        }
+        var items = lsListTake<typeSyntax>(&type.arguments)
+        var index u64 = 0
+        while index < items.len() {
+            var item = match items.take(index) {
+                None: panic("type argument slot is empty")
+                Some(found): found
+            }
+            self.AddTypeReference(&sources, &item)
+            items.restore(index, $item)
+            index += 1
+        }
+        lsListRestore<typeSyntax>(&type.arguments, $items)
+    }
+
+    fn AddTypeReferences(&self, &sources arena<projectSource>, &types arena<typeSyntax>) void {
+        var index u64 = 0
+        while index < types.len() {
+            var item = match types.take(index) {
+                None: panic("type slot is empty")
+                Some(found): found
+            }
+            self.AddTypeReference(&sources, &item)
+            types.restore(index, $item)
+            index += 1
+        }
+    }
+
+    fn AddAttributes(
+        &self,
+        &sources arena<projectSource>,
+        &attributes collections.List<attributeApplication>
+    ) void {
+        var items = lsListTake<attributeApplication>(&attributes)
+        var index u64 = 0
+        while index < items.len() {
+            const application = match items.take(index) {
+                None: panic("attribute slot is empty")
+                Some(found): found
+            }
+            match self.attributeSymbols.Find(application.name) {
+                None: {}
+                Some(found): {
+                    const hoistedSpan = lsIdentifierSpan(&sources, application.span, application.name, 0)
+                    self.AddOccurrence(
+                        &sources,
+                        lsDecodeId(found),
+                        hoistedSpan
+                    )
+                }
+            }
+            items.restore(index, $application)
+            index += 1
+        }
+        lsListRestore<attributeApplication>(&attributes, $items)
+    }
+
+    fn AddParameterReferences(
+        &self,
+        &sources arena<projectSource>,
+        &parameters collections.List<parameter>,
+        withAttributes bool
+    ) void {
+        var items = lsListTake<parameter>(&parameters)
+        var index u64 = 0
+        while index < items.len() {
+            var value = match items.take(index) {
+                None: panic("parameter slot is empty")
+                Some(found): found
+            }
+            self.AddTypeReference(&sources, &value.type)
+            if withAttributes {
+                self.AddAttributes(&sources, &value.attributes)
+            }
+            items.restore(index, $value)
+            index += 1
+        }
+        lsListRestore<parameter>(&parameters, $items)
+    }
+
+    fn AddDeclarationTypeReferences(&self, &syntax program, &sources arena<projectSource>) void {
+        var id u64 = 0
+        while id < syntax.structs.len() {
+            var declaration = match syntax.structs.take(id) {
+                None: panic("struct slot is empty")
+                Some(found): found
+            }
+            self.AddAttributes(&sources, &declaration.attributes)
+            var fields = lsListTake<structField>(&declaration.fields)
+            var index u64 = 0
+            while index < fields.len() {
+                var field = match fields.take(index) {
+                    None: panic("field slot is empty")
+                    Some(found): found
+                }
+                self.AddTypeReference(&sources, &field.type)
+                self.AddAttributes(&sources, &field.attributes)
+                fields.restore(index, $field)
+                index += 1
+            }
+            lsListRestore<structField>(&declaration.fields, $fields)
+            var implementations = lsListTake<structImplementation>(&declaration.implementations)
+            index = 0
+            while index < implementations.len() {
+                var implementation = match implementations.take(index) {
+                    None: panic("implementation slot is empty")
+                    Some(found): found
+                }
+                self.AddTypeReference(&sources, &implementation.contractType)
+                implementations.restore(index, $implementation)
+                index += 1
+            }
+            lsListRestore<structImplementation>(&declaration.implementations, $implementations)
+            syntax.structs.restore(id, $declaration)
+            id += 1
+        }
+        id = 0
+        while id < syntax.enums.len() {
+            var declaration = match syntax.enums.take(id) {
+                None: panic("enum slot is empty")
+                Some(found): found
+            }
+            self.AddAttributes(&sources, &declaration.attributes)
+            var variants = lsListTake<enumVariant>(&declaration.variants)
+            var index u64 = 0
+            while index < variants.len() {
+                var variant = match variants.take(index) {
+                    None: panic("variant slot is empty")
+                    Some(found): found
+                }
+                match replace variant.payloadType with .None {
+                    None: {}
+                    Some(found): {
+                        var payload = found
+                        self.AddTypeReference(&sources, &payload)
+                        variant.payloadType = .Some(payload)
+                    }
+                }
+                self.AddAttributes(&sources, &variant.attributes)
+                variants.restore(index, $variant)
+                index += 1
+            }
+            lsListRestore<enumVariant>(&declaration.variants, $variants)
+            syntax.enums.restore(id, $declaration)
+            id += 1
+        }
+        id = 0
+        while id < syntax.contracts.len() {
+            var declaration = match syntax.contracts.take(id) {
+                None: panic("contract slot is empty")
+                Some(found): found
+            }
+            self.AddAttributes(&sources, &declaration.attributes)
+            var parents = lsListTake<typeSyntax>(&declaration.parents)
+            self.AddTypeReferences(&sources, &parents)
+            lsListRestore<typeSyntax>(&declaration.parents, $parents)
+            var methodItems = lsListTake<contractMethod>(&declaration.methodList)
+            var index u64 = 0
+            while index < methodItems.len() {
+                var method = match methodItems.take(index) {
+                    None: panic("contract method slot is empty")
+                    Some(found): found
+                }
+                self.AddParameterReferences(&sources, &method.parameters, true)
+                self.AddTypeReference(&sources, &method.returnType)
+                self.AddAttributes(&sources, &method.attributes)
+                methodItems.restore(index, $method)
+                index += 1
+            }
+            lsListRestore<contractMethod>(&declaration.methodList, $methodItems)
+            syntax.contracts.restore(id, $declaration)
+            id += 1
+        }
+        id = 0
+        while id < syntax.attributeDeclarations.len() {
+            var declaration = match syntax.attributeDeclarations.take(id) {
+                None: panic("attribute slot is empty")
+                Some(found): found
+            }
+            self.AddParameterReferences(&sources, &declaration.parameters, false)
+            syntax.attributeDeclarations.restore(id, $declaration)
+            id += 1
+        }
+        id = 0
+        while id < syntax.functions.len() {
+            var function = match syntax.functions.take(id) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            self.AddAttributes(&sources, &function.attributes)
+            self.AddParameterReferences(&sources, &function.parameters, true)
+            self.AddTypeReference(&sources, &function.returnType)
+            syntax.functions.restore(id, $function)
+            id += 1
+        }
+    }
+
+    fn ContractMethodSymbol(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        contractValue u64,
+        method u64
+    ) Option<lsSymbolId> {
+        if contractValue >= model.contracts.len() return .None
+        var semantic = match model.contracts.take(contractValue) {
+            None: panic("semantic contract slot is empty")
+            Some(found): found
+        }
+        if method >= semantic.methodList.len() {
+            model.contracts.restore(contractValue, $semantic)
+            return .None
+        }
+        const value = match semantic.methodList.take(method) {
+            None: panic("semantic contract method slot is empty")
+            Some(found): found
+        }
+        const origin = value.originContract
+        const name = text.Copy(value.name)
+        const span = value.span
+        semantic.methodList.restore(method, $value)
+        model.contracts.restore(contractValue, $semantic)
+        if origin >= syntax.contracts.len() return .None
+        var declaration = match syntax.contracts.take(origin) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        var methodItems = lsListTake<contractMethod>(&declaration.methodList)
+        var result Option<lsSymbolId> = .None
+        var index u64 = 0
+        while index < methodItems.len() {
+            const candidate = match methodItems.take(index) {
+                None: panic("contract method slot is empty")
+                Some(found): found
+            }
+            const same = candidate.name == name && candidate.span.source == span.source &&
+                candidate.span.offset == span.offset
+            methodItems.restore(index, $candidate)
+            if same {
+                result = .Some(lsId(lsKindContractMethod(), origin, index))
+                break
+            }
+            index += 1
+        }
+        lsListRestore<contractMethod>(&declaration.methodList, $methodItems)
+        syntax.contracts.restore(origin, $declaration)
+        result
+    }
+
+    fn AddCallReference(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        expression u64,
+        &target lsCallInfo,
+        span sourceSpan
+    ) void {
+        var callee Option<lsSymbolId> = .None
+        if target.kind == "Function" || target.kind == "Method" {
+            callee = lsFunctionSymbolAt(&self.functionSymbols, target.function)
+        }
+        if target.kind == "ContractMethod" {
+            callee = self.ContractMethodSymbol(&syntax, &model, target.contractID, target.method)
+        }
+        if target.kind == "FunctionValue" {
+            match lsOptionU64At(&self.expressionOwners, expression) {
+                None: {}
+                Some(owner): {
+                    match self.ResolveLocal(owner, target.local) {
+                        None: {}
+                        Some(symbol): {
+                            self.AddNamedOccurrence(&sources, symbol, span, 0)
+                        }
+                    }
+                }
+            }
+        }
+        const found = match callee {
+            None: {
+                return
+            }
+            Some(value): value
+        }
+        const name = match self.SymbolName(found) {
+            None: {
+                return
+            }
+            Some(value): value
+        }
+        self.AddNamedOccurrence(&sources, found, span, 0)
+        match lsOptionU64At(&self.expressionOwners, expression) {
+            None: {}
+            Some(owner): {
+                match lsFunctionSymbolAt(&self.functionSymbols, owner) {
+                    None: {}
+                    Some(caller): {
+                        discard self.calls.add(lsCall {
+                            caller = caller
+                            callee = found
+                            span = lsIdentifierSpan(&sources, span, name, 0)
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    fn AddNamedArgumentReferences(
+        &self,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        &target lsCallInfo,
+        &names arena<Option<String>>,
+        &spans arena<Option<sourceSpan>>
+    ) void {
+        if (target.kind != "Function" && target.kind != "Method") ||
+            target.function >= model.functions.len() {
+            return
+        }
+        var parameters = lsSemanticParameters(&model, target.function)
+        var source u64 = 0
+        while source < names.len() && source < spans.len() &&
+            source < target.argumentParameters.len() {
+            const name = lsOptionStringAt(&names, source)
+            const span = lsOptionSpanAt(&spans, source)
+            var parameter = lsU64At(&target.argumentParameters, source)
+            source += 1
+            if !optionStringPresent(name) continue
+            const argumentSpan = match span {
+                None: {
+                    continue
+                }
+                Some(found): found
+            }
+            if target.kind == "Method" {
+                parameter += 1
+            }
+            if parameter >= parameters.len() continue
+            match self.ResolveLocal(target.function, lsU64At(&parameters, parameter)) {
+                None: {}
+                Some(symbol): {
+                    self.AddOccurrence(&sources, symbol, argumentSpan)
+                }
+            }
+        }
+    }
+}
+
+fn lsEnumPayloadNamed(&syntax program, declaration u64) own arena<bool> {
+    var result = newArena<bool>()
+    var value = match syntax.enums.take(declaration) {
+        None: panic("enum slot is empty")
+        Some(found): found
+    }
+    var variants = lsListTake<enumVariant>(&value.variants)
+    var index u64 = 0
+    while index < variants.len() {
+        const variant = match variants.take(index) {
+            None: panic("variant slot is empty")
+            Some(found): found
+        }
+        discard result.add(optionStringPresent(variant.payloadName))
+        variants.restore(index, $variant)
+        index += 1
+    }
+    lsListRestore<enumVariant>(&value.variants, $variants)
+    syntax.enums.restore(declaration, $value)
+    result
+}
+
+fn lsCallKindName(kind callTargetKind) String {
+    match kind {
+        Function: "Function"
+        FunctionValue: "FunctionValue"
+        Method: "Method"
+        ContractMethod: "ContractMethod"
+        ConstrainedMethod: "ConstrainedMethod"
+        Print: "Print"
+        Panic: "Panic"
+        Len: "Len"
+        Null: "Null"
+        IsNull: "IsNull"
+        CString: "CString"
+        SizeOf: "SizeOf"
+        AlignOf: "AlignOf"
+        OffsetOf: "OffsetOf"
+        PointerCast: "PointerCast"
+        Syscall: "Syscall"
+        Channel: "Channel"
+        NumericConversion: "NumericConversion"
+    }
+}
