@@ -2637,6 +2637,17 @@ if(BUILD_TESTING)
             -DREADELF=${CMAKE_READELF}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-artifacts.cmake
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(
+            NAME compiler.build.library-dependency-link
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/library-dependency-link
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/library-dependency-link-test
+                -DREADELF=${CMAKE_READELF}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-dependency-link.cmake
+        )
+    endif()
     if(NOT MSVC)
         add_test(
             NAME compiler.build.library-runtime-model

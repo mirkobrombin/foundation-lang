@@ -864,9 +864,21 @@ bool linkSharedLibrary(const std::filesystem::path &output,
                        const std::vector<std::filesystem::path> &objects,
                        const PackageInterface &packageInterface,
                        const std::filesystem::path &controlFile,
-                       const std::filesystem::path &importLibrary) {
+                       const std::filesystem::path &importLibrary,
+                       const std::vector<std::string> &nativeLinks) {
     static_cast<void>(packageInterface);
     static_cast<void>(importLibrary);
+    std::vector<std::string> links;
+    for (const auto &link : packageInterface.links) {
+        if (!link.target.has_value() || targetSelected(*link.target, packageInterface.target)) {
+            links.push_back(link.name);
+        }
+    }
+    for (const auto &link : nativeLinks) {
+        if (std::find(links.begin(), links.end(), link) == links.end()) {
+            links.push_back(link);
+        }
+    }
     std::vector<std::string> arguments{FOUNDATION_C_COMPILER};
     const std::string compilerId = FOUNDATION_C_COMPILER_ID;
     if (compilerId == "MSVC") {
@@ -874,11 +886,8 @@ bool linkSharedLibrary(const std::filesystem::path &output,
         for (const auto &object : objects) {
             arguments.push_back(object.string());
         }
-        for (const auto &link : packageInterface.links) {
-            if (!link.target.has_value() ||
-                targetSelected(*link.target, packageInterface.target)) {
-                arguments.push_back(link.name + ".lib");
-            }
+        for (const auto &link : links) {
+            arguments.push_back(link + ".lib");
         }
         arguments.insert(arguments.end(), {"bcrypt.lib", "gdi32.lib", "iphlpapi.lib",
                                            "user32.lib", "ws2_32.lib", "/link", "/Brepro",
@@ -908,10 +917,8 @@ bool linkSharedLibrary(const std::filesystem::path &output,
                                        "-Wl,--version-script," + controlFile.string(),
                                        "-pthread", "-ldl"});
 #endif
-    for (const auto &link : packageInterface.links) {
-        if (!link.target.has_value() || targetSelected(*link.target, packageInterface.target)) {
-            arguments.push_back("-l" + link.name);
-        }
+    for (const auto &link : links) {
+        arguments.push_back("-l" + link);
     }
     arguments.insert(arguments.end(), {"-o", output.string()});
     return runProcess(arguments, ProcessOutput::StdoutToStderrOnFailure) == 0;
@@ -2234,7 +2241,8 @@ int buildLibrary(const std::filesystem::path &source,
         const auto controlContents = renderElfVersionScript(*packageInterface);
 #endif
         if (!writeFile(control, controlContents) ||
-            !linkSharedLibrary(artifact, objects, *packageInterface, control, importLibrary)) {
+            !linkSharedLibrary(artifact, objects, *packageInterface, control, importLibrary,
+                               native->links)) {
             return 1;
         }
     }
