@@ -140,7 +140,9 @@ struct piiLinkLibrary {
 }
 
 // The C ABI package interface of one native library. Records keep the order
-// in which they were collected; rendering sorts copies of them.
+// in which they were collected; rendering sorts copies of them. A freestanding
+// interface also records the triple, CPU, sorted features, and the hooks the
+// archive requires.
 struct packageInterface {
     packageName String
     version packageVersion
@@ -154,6 +156,11 @@ struct packageInterface {
     imports own arena<piiFunction>
     exports own arena<piiFunction>
     foreign own arena<piiForeign>
+    freestanding bool
+    triple String
+    cpu String
+    features own arena<String>
+    hooks own arena<String>
 }
 
 fn newPiiType(kind piiTypeKind) piiType {

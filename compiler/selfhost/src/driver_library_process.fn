@@ -5,57 +5,29 @@ import std.path
 import std.process
 import std.text
 
-@target(linux)
-fn compilerObjectExtension() String {
-    ".o"
-}
-
-@target(macos)
-fn compilerObjectExtension() String {
-    ".o"
-}
-
-@target(windows)
-fn compilerObjectExtension() String {
-    ".obj"
-}
-
-@target(linux)
-fn compilerSharedLibraryFilename(name String, soVersion u32) String {
+fn compilerSharedLibraryFilename(platform targetPlatform, name String, soVersion u32) String {
+    if sameTarget(platform, .Windows) return name + ".dll"
     const suffix = "" if soVersion == 0 else "." + format.U32(soVersion)
+    if sameTarget(platform, .MacOS) return "lib" + name + suffix + ".dylib"
     "lib" + name + ".so" + suffix
 }
 
-@target(macos)
-fn compilerSharedLibraryFilename(name String, soVersion u32) String {
-    const suffix = "" if soVersion == 0 else "." + format.U32(soVersion)
-    "lib" + name + suffix + ".dylib"
-}
-
-@target(windows)
-fn compilerSharedLibraryFilename(name String, soVersion u32) String {
-    discard soVersion
-    name + ".dll"
-}
-
-@target(linux)
-fn compilerSharedLibraryLinkFilename(name String) String {
+fn compilerSharedLibraryLinkFilename(platform targetPlatform, name String) String {
+    if sameTarget(platform, .Windows) return name + ".dll"
+    if sameTarget(platform, .MacOS) return "lib" + name + ".dylib"
     "lib" + name + ".so"
-}
-
-@target(macos)
-fn compilerSharedLibraryLinkFilename(name String) String {
-    "lib" + name + ".dylib"
-}
-
-@target(windows)
-fn compilerSharedLibraryLinkFilename(name String) String {
-    name + ".dll"
 }
 
 fn compilerStaticLibraryFilename(name String, msvc bool) String {
     if msvc return name + ".lib"
     "lib" + name + ".a"
+}
+
+// Reports whether the library uses MSVC names: the configured C compiler targets MSVC for a host
+// build without target options, and the triple names the MSVC environment otherwise.
+fn compilerLibraryMsvcNames(&target compilerBuildTarget) Option<bool> {
+    if !target.toolchain return compilerLibraryUsesMsvc()
+    .Some(sameTarget(target.platform, .Windows) && text.Contains(target.selection.triple, "-msvc"))
 }
 
 @target(linux)
@@ -161,42 +133,27 @@ fn compilerLibraryExportSymbols(
     result
 }
 
-// Names the linker control file and its contents: an ELF version script, a
-// Mach-O export list, or a Windows module definition. Each exports the C ABI
-// functions and the runtime entry points consumers release memory with.
-@target(linux)
-fn compilerLibraryControl(&described packageInterface) String {
-    "FOUNDATION_1 {\n    global:\n" +
-        compilerLibraryExportSymbols(&described, "        ", ";\n") +
+// Names the linker control file and its contents: an ELF version script, a Mach-O export list, or a
+// Windows module definition. Each exports the C ABI functions and the runtime entry points
+// consumers release memory with.
+fn compilerLibraryControl(platform targetPlatform, &described packageInterface) String {
+    if sameTarget(platform, .Windows) {
+        return "LIBRARY " + described.library + "\nEXPORTS\n" +
+            compilerLibraryExportSymbols(&described, "    ", "\n") +
+            compilerLibraryRuntimeSymbols("    ", "\n")
+    }
+    if sameTarget(platform, .MacOS) {
+        return compilerLibraryExportSymbols(&described, "_", "\n") +
+            compilerLibraryRuntimeSymbols("_", "\n")
+    }
+    "FOUNDATION_1 {\n    global:\n" + compilerLibraryExportSymbols(&described, "        ", ";\n") +
         compilerLibraryRuntimeSymbols("        ", ";\n") + "    local:\n        *;\n};\n"
 }
 
-@target(macos)
-fn compilerLibraryControl(&described packageInterface) String {
-    compilerLibraryExportSymbols(&described, "_", "\n") +
-        compilerLibraryRuntimeSymbols("_", "\n")
-}
-
-@target(windows)
-fn compilerLibraryControl(&described packageInterface) String {
-    "LIBRARY " + described.library + "\nEXPORTS\n" +
-        compilerLibraryExportSymbols(&described, "    ", "\n") +
-        compilerLibraryRuntimeSymbols("    ", "\n")
-}
-
-@target(linux)
-fn compilerLibraryControlName() String {
+fn compilerLibraryControlName(platform targetPlatform) String {
+    if sameTarget(platform, .Windows) return "exports.def"
+    if sameTarget(platform, .MacOS) return "exports.list"
     "exports.map"
-}
-
-@target(macos)
-fn compilerLibraryControlName() String {
-    "exports.list"
-}
-
-@target(windows)
-fn compilerLibraryControlName() String {
-    "exports.def"
 }
 
 fn openCompilerProcess(program String) Option<own process.Command> {
@@ -221,6 +178,8 @@ fn compilerAddPrefixMap(&command process.Command, directory String, replacement 
 }
 
 fn compileCompilerLibraryObject(
+    compiler String,
+    &target compilerBuildTarget,
     source String,
     output String,
     generatedInclude String,
@@ -228,7 +187,11 @@ fn compileCompilerLibraryObject(
     positionIndependent bool,
     tlsDescriptors bool
 ) i32 {
-    var command = match openCompilerProcess(compilerProgram(.C)) {
+    if target.toolchain {
+        return compileCompilerTargetObject(
+            compiler, &target, sdkRoot, positionIndependent, source, output, generatedInclude)
+    }
+    var command = match openCompilerProcess(compiler) {
         None: {
             return 1
         }
@@ -256,27 +219,51 @@ fn compileCompilerLibraryObject(
     compilerRunCommand($command, false)
 }
 
-fn compileCompilerLibraryLlvm(
-    generated String,
+// The llvm-ar beside the target Clang, or llvm-ar from PATH.
+fn compilerToolchainArchiver(compiler String) String {
+    const directory = path.Parent(compiler)
+    if !text.IsEmpty(directory) {
+        const sibling = path.Join(directory, compilerLlvmArchiverName())
+        if isRegularFile(sibling) return sibling
+    }
+    compilerToolPath("llvm-ar")
+}
+
+@target(linux)
+fn compilerLlvmArchiverName() String {
+    "llvm-ar"
+}
+
+@target(macos)
+fn compilerLlvmArchiverName() String {
+    "llvm-ar"
+}
+
+@target(windows)
+fn compilerLlvmArchiverName() String {
+    "llvm-ar.exe"
+}
+
+// Writes a deterministic archive for the target with llvm-ar: zero timestamps, owners, and modes,
+// a symbol table, and the BSD layout for Mach-O targets.
+fn archiveCompilerTargetLibrary(
+    compiler String,
+    &target compilerBuildTarget,
     output String,
-    positionIndependent bool
+    &objects arena<String>
 ) i32 {
-    var command = match openCompilerProcess(compilerProgram(.Llvm)) {
+    var command = match openCompilerProcess(compilerToolchainArchiver(compiler)) {
         None: {
             return 1
         }
         Some(found): found
     }
-    var ready = compilerAddArgument(&command, "-O2") &&
-        compilerAddArgument(&command, "-Wno-override-module")
-    if ready && positionIndependent {
-        ready = compilerAddArgument(&command, "-fPIC")
+    const darwin = sameTarget(target.platform, .MacOS)
+    const layout = "--format=darwin" if darwin else "--format=gnu"
+    if !compilerAddArgument(&command, layout) || !compilerAddArgument(&command, "rcsD") ||
+        !compilerAddArgument(&command, output) || !compilerAddArenaArguments(&command, &objects) {
+        return 1
     }
-    ready = ready && compilerAddArgument(&command, "-c") &&
-        compilerAddArgument(&command, generated) && compilerAddArgument(&command, "-o") &&
-        compilerAddArgument(&command, output) &&
-        compilerAddPrefixMap(&command, path.Parent(generated), "source")
-    if !ready return 1
     compilerRunCommand($command, false)
 }
 
@@ -303,72 +290,55 @@ fn archiveCompilerLibrary(output String, &objects arena<String>, msvc bool) i32 
     compilerRunCommand($command, false)
 }
 
-@target(linux)
 fn addCompilerSharedLinkOptions(
     &command process.Command,
+    platform targetPlatform,
     artifactName String,
     control String,
     importLibrary String,
     msvc bool
 ) bool {
-    discard importLibrary
-    discard msvc
+    if sameTarget(platform, .Windows) {
+        if msvc {
+            return compilerAddArgument(&command, "-Xlinker") &&
+                compilerAddArgument(&command, "/Brepro") &&
+                compilerAddArgument(&command, "-Xlinker") &&
+                compilerAddArgument(&command, "/DEF:" + control) &&
+                compilerAddArgument(&command, "-Xlinker") &&
+                compilerAddArgument(&command, "/IMPLIB:" + importLibrary) &&
+                compilerAddArgument(&command, "-lbcrypt") &&
+                compilerAddArgument(&command, "-lgdi32") &&
+                compilerAddArgument(&command, "-liphlpapi") &&
+                compilerAddArgument(&command, "-luser32") &&
+                compilerAddArgument(&command, "-lws2_32")
+        }
+        return compilerAddArgument(&command, "-Wl,--no-undefined") &&
+            compilerAddArgument(&command, control) &&
+            compilerAddArgument(&command, "-Wl,--out-implib," + importLibrary) &&
+            compilerAddArgument(&command, "-lbcrypt") && compilerAddArgument(&command, "-lgdi32") &&
+            compilerAddArgument(&command, "-liphlpapi") &&
+            compilerAddArgument(&command, "-luser32") && compilerAddArgument(&command, "-lws2_32")
+    }
+    if sameTarget(platform, .MacOS) {
+        return compilerAddArgument(&command, "-Wl,-undefined,error") &&
+            compilerAddArgument(&command, "-Wl,-install_name,@rpath/" + artifactName) &&
+            compilerAddArgument(&command, "-Wl,-exported_symbols_list," + control) &&
+            compilerAddArgument(&command, "-Wl,-S") && compilerAddArgument(&command, "-pthread") &&
+            compilerAddArgument(&command, "-framework") &&
+            compilerAddArgument(&command, "ApplicationServices")
+    }
     compilerAddArgument(&command, "-Wl,--no-undefined") &&
         compilerAddArgument(&command, "-Wl,-soname," + artifactName) &&
         compilerAddArgument(&command, "-Wl,--version-script," + control) &&
         compilerAddArgument(&command, "-pthread") && compilerAddArgument(&command, "-ldl")
 }
 
-@target(macos)
-fn addCompilerSharedLinkOptions(
-    &command process.Command,
-    artifactName String,
-    control String,
-    importLibrary String,
-    msvc bool
-) bool {
-    discard importLibrary
-    discard msvc
-    compilerAddArgument(&command, "-Wl,-undefined,error") &&
-        compilerAddArgument(&command, "-Wl,-install_name,@rpath/" + artifactName) &&
-        compilerAddArgument(&command, "-Wl,-exported_symbols_list," + control) &&
-        compilerAddArgument(&command, "-Wl,-S") && compilerAddArgument(&command, "-pthread") &&
-        compilerAddArgument(&command, "-framework") &&
-        compilerAddArgument(&command, "ApplicationServices")
-}
-
-@target(windows)
-fn addCompilerSharedLinkOptions(
-    &command process.Command,
-    artifactName String,
-    control String,
-    importLibrary String,
-    msvc bool
-) bool {
-    discard artifactName
-    if msvc {
-        return compilerAddArgument(&command, "-Xlinker") &&
-            compilerAddArgument(&command, "/Brepro") &&
-            compilerAddArgument(&command, "-Xlinker") &&
-            compilerAddArgument(&command, "/DEF:" + control) &&
-            compilerAddArgument(&command, "-Xlinker") &&
-            compilerAddArgument(&command, "/IMPLIB:" + importLibrary) &&
-            compilerAddArgument(&command, "-lbcrypt") && compilerAddArgument(&command, "-lgdi32") &&
-            compilerAddArgument(&command, "-liphlpapi") &&
-            compilerAddArgument(&command, "-luser32") && compilerAddArgument(&command, "-lws2_32")
-    }
-    compilerAddArgument(&command, "-Wl,--no-undefined") &&
-        compilerAddArgument(&command, control) &&
-        compilerAddArgument(&command, "-Wl,--out-implib," + importLibrary) &&
-        compilerAddArgument(&command, "-lbcrypt") && compilerAddArgument(&command, "-lgdi32") &&
-        compilerAddArgument(&command, "-liphlpapi") &&
-        compilerAddArgument(&command, "-luser32") && compilerAddArgument(&command, "-lws2_32")
-}
-
 // Links the library objects into one shared library that exports only the
 // symbols named by the control file, then the native libraries the package
 // declares for its target.
 fn linkCompilerSharedLibrary(
+    compiler String,
+    &target compilerBuildTarget,
     output String,
     &objects arena<String>,
     &described packageInterface,
@@ -376,16 +346,18 @@ fn linkCompilerSharedLibrary(
     importLibrary String,
     msvc bool
 ) i32 {
-    var command = match openCompilerProcess(compilerProgram(.C)) {
+    var command = match openCompilerProcess(compiler) {
         None: {
             return 1
         }
         Some(found): found
     }
     const artifactName = path.FileName(output)
+    if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
     if !compilerAddArgument(&command, "-shared") ||
         !compilerAddArenaArguments(&command, &objects) ||
-        !addCompilerSharedLinkOptions(&command, artifactName, control, importLibrary, msvc) {
+        !addCompilerSharedLinkOptions(
+        &command, target.platform, artifactName, control, importLibrary, msvc) {
         return 1
     }
     var index u64 = 0

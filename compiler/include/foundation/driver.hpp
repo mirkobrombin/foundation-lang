@@ -49,13 +49,21 @@ enum class LibraryKind {
     Shared,
 };
 
-// Selects freestanding code generation for build-library and emit-pii. Only build-library
-// accepts a C compiler.
-struct FreestandingOptions {
-    std::string triple;
+// Selects the code generation target of build, build-library, test, emit-llvm, and emit-pii.
+// Without any member, every command builds for the host exactly as it did before targets existed.
+// `platform` holds `--target <platform>` of build-library, which must agree with the triple.
+struct TargetOptions {
+    std::optional<TargetPlatform> platform;
+    std::optional<std::string> triple;
     std::optional<std::string> cpu;
     std::optional<std::string> features;
+    std::optional<std::filesystem::path> sysroot;
     std::optional<std::filesystem::path> cCompiler;
+
+    [[nodiscard]] bool empty() const {
+        return !platform.has_value() && !triple.has_value() && !cpu.has_value() &&
+               !features.has_value() && !sysroot.has_value() && !cCompiler.has_value();
+    }
 };
 
 [[nodiscard]] ProjectAnalysis analyzeProject(
@@ -84,13 +92,14 @@ struct FreestandingOptions {
                                   const std::filesystem::path &output,
                                   TargetPlatform target = hostTargetPlatform());
 [[nodiscard]] int emitLlvmIrFile(const std::filesystem::path &source,
-                                 const std::filesystem::path &output);
+                                 const std::filesystem::path &output,
+                                 const TargetOptions &target = {});
 [[nodiscard]] int emitMetadataFile(const std::filesystem::path &source,
                                    const std::filesystem::path &output,
                                    TargetPlatform target = hostTargetPlatform());
 [[nodiscard]] int emitPackageInterfaceFile(
     const std::filesystem::path &source, const std::filesystem::path &output,
-    const std::optional<FreestandingOptions> &freestanding = std::nullopt);
+    const TargetOptions &target = {});
 [[nodiscard]] int emitStateMachineDiagramFile(
     const std::filesystem::path &source, const std::filesystem::path &output,
     const std::optional<std::string> &machine, StateMachineDiagramFormat format);
@@ -109,7 +118,8 @@ struct FreestandingOptions {
                             const std::filesystem::path &output,
                             const std::vector<std::filesystem::path> &nativeInputs = {},
                             const std::vector<std::string> &nativeLinks = {},
-                            BackendKind backend = defaultBackendKind());
+                            BackendKind backend = defaultBackendKind(),
+                            const TargetOptions &target = {});
 [[nodiscard]] int buildLibrary(
     const std::filesystem::path &source,
     const std::filesystem::path &outputDirectory,
@@ -117,7 +127,7 @@ struct FreestandingOptions {
     const std::vector<std::filesystem::path> &nativeInputs = {},
     BackendKind backend = defaultBackendKind(),
     bool positionIndependent = false,
-    const std::optional<FreestandingOptions> &freestanding = std::nullopt);
+    const TargetOptions &target = {});
 [[nodiscard]] int exportPackage(
     const std::filesystem::path &source,
     const std::filesystem::path &outputDirectory,
@@ -128,12 +138,15 @@ struct FreestandingOptions {
                           const std::vector<std::filesystem::path> &nativeInputs = {},
                           const std::vector<std::string> &nativeLinks = {},
                           const std::vector<std::string> &arguments = {},
-                          BackendKind backend = defaultBackendKind());
+                          BackendKind backend = defaultBackendKind(),
+                          const TargetOptions &target = {});
 [[nodiscard]] int runTests(
     const std::filesystem::path &source,
     const std::vector<std::filesystem::path> &nativeInputs = {},
     const std::vector<std::string> &nativeLinks = {},
-    BackendKind backend = defaultBackendKind());
+    BackendKind backend = defaultBackendKind(),
+    const TargetOptions &target = {},
+    const std::optional<std::filesystem::path> &noRunOutput = std::nullopt);
 
 } // namespace foundation
 

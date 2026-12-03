@@ -325,10 +325,11 @@ target_include_directories(foundation_compiler SYSTEM PRIVATE ${LLVM_INCLUDE_DIR
 separate_arguments(FOUNDATION_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
 target_compile_options(foundation_compiler PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
 if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
-    target_link_libraries(foundation_compiler PRIVATE LLVM)
+    set(FOUNDATION_LLVM_LIBRARIES LLVM)
 else()
     llvm_map_components_to_libnames(FOUNDATION_LLVM_LIBRARIES
         Core
+        IRReader
         Object
         Passes
         Support
@@ -337,7 +338,14 @@ else()
         AllTargetsAsmParsers
         ${LLVM_TARGETS_TO_BUILD}
     )
-    target_link_libraries(foundation_compiler PRIVATE ${FOUNDATION_LLVM_LIBRARIES})
+endif()
+target_link_libraries(foundation_compiler PRIVATE ${FOUNDATION_LLVM_LIBRARIES})
+find_program(FOUNDATION_SELFHOST_CLANG
+    NAMES clang-${LLVM_VERSION_MAJOR} clang
+    HINTS "${LLVM_TOOLS_BINARY_DIR}"
+)
+if(NOT FOUNDATION_SELFHOST_CLANG)
+    set(FOUNDATION_SELFHOST_CLANG clang)
 endif()
 get_filename_component(FOUNDATION_C_COMPILER_NAME "${CMAKE_C_COMPILER}" NAME)
 get_filename_component(FOUNDATION_ARCHIVER_NAME "${CMAKE_AR}" NAME)
@@ -346,6 +354,7 @@ set_property(SOURCE compiler/src/package.cpp APPEND PROPERTY
 target_compile_definitions(foundation_compiler PRIVATE
     FOUNDATION_C_COMPILER="${FOUNDATION_C_COMPILER_NAME}"
     FOUNDATION_C_COMPILER_ID="${CMAKE_C_COMPILER_ID}"
+    FOUNDATION_CLANG="${FOUNDATION_SELFHOST_CLANG}"
     FOUNDATION_ARCHIVER="${FOUNDATION_ARCHIVER_NAME}"
     FOUNDATION_RUNTIME_INCLUDE="${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
     FOUNDATION_RUNTIME_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/runtime.c"
@@ -399,13 +408,6 @@ elseif(APPLE)
 else()
     set(FOUNDATION_SELFHOST_TARGET linux)
 endif()
-find_program(FOUNDATION_SELFHOST_CLANG
-    NAMES clang-${LLVM_VERSION_MAJOR} clang
-    HINTS "${LLVM_TOOLS_BINARY_DIR}"
-)
-if(NOT FOUNDATION_SELFHOST_CLANG)
-    set(FOUNDATION_SELFHOST_CLANG clang)
-endif()
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")
 else()
@@ -456,7 +458,8 @@ set_target_properties(foundationc_selfhost_stage1 PROPERTIES
     OUTPUT_NAME foundationc-selfhost-stage1
 )
 target_include_directories(foundationc_selfhost_stage1 PRIVATE runtime/include)
-target_link_libraries(foundationc_selfhost_stage1 PRIVATE foundation_runtime)
+target_link_libraries(foundationc_selfhost_stage1 PRIVATE foundation_runtime
+    ${FOUNDATION_LLVM_LIBRARIES})
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE2}"
     COMMAND ${CMAKE_COMMAND} -E env
@@ -470,7 +473,7 @@ add_custom_command(
 add_executable(foundationc_selfhost EXCLUDE_FROM_ALL "${FOUNDATION_SELFHOST_STAGE2}")
 set_target_properties(foundationc_selfhost PROPERTIES OUTPUT_NAME foundationc-selfhost)
 target_include_directories(foundationc_selfhost PRIVATE runtime/include)
-target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime)
+target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime ${FOUNDATION_LLVM_LIBRARIES})
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAMP}"
     BYPRODUCTS "${FOUNDATION_SELFHOST_STAGE3}"
@@ -489,6 +492,24 @@ add_custom_command(
 add_custom_target(foundation_selfhost_bootstrap
     DEPENDS "${FOUNDATION_SELFHOST_STAMP}"
 )
+# Hosted cross builds for Linux on ARM64 need the target C library: a configured sysroot, or the
+# multiarch layout of the build machine. An emulator, when present, runs the outputs.
+set(FOUNDATION_CROSS_SYSROOT "" CACHE PATH "Sysroot of aarch64-unknown-linux-gnu for tests")
+if(FOUNDATION_CROSS_SYSROOT STREQUAL "" AND
+   EXISTS "/usr/lib/aarch64-linux-gnu/crt1.o" AND EXISTS "/usr/lib/aarch64-linux-gnu/crti.o")
+    set(FOUNDATION_CROSS_TEST_SYSROOT "/")
+else()
+    set(FOUNDATION_CROSS_TEST_SYSROOT "${FOUNDATION_CROSS_SYSROOT}")
+endif()
+find_program(FOUNDATION_QEMU_AARCH64 NAMES qemu-aarch64 qemu-aarch64-static)
+set(FOUNDATION_QEMU_AARCH64_PREFIX "/usr/aarch64-linux-gnu" CACHE PATH
+    "Library prefix qemu-aarch64 uses to run the cross test outputs")
+set(FOUNDATION_CROSS_TESTS OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FOUNDATION_CROSS_TEST_SYSROOT STREQUAL "" AND
+   "AArch64" IN_LIST LLVM_TARGETS_TO_BUILD AND
+   NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(FOUNDATION_CROSS_TESTS ON)
+endif()
 add_custom_target(foundation_selfhost_verify
     COMMAND ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -510,6 +531,11 @@ add_custom_target(foundation_selfhost_verify
         -DNM=${CMAKE_NM}
         -DAR=${CMAKE_AR}
         -DREADELF=${CMAKE_READELF}
+        -DHOST_TRIPLE=${LLVM_HOST_TRIPLE}
+        -DCROSS_TESTS=${FOUNDATION_CROSS_TESTS}
+        -DCROSS_SYSROOT=${FOUNDATION_CROSS_TEST_SYSROOT}
+        -DQEMU=${FOUNDATION_QEMU_AARCH64}
+        -DQEMU_PREFIX=${FOUNDATION_QEMU_AARCH64_PREFIX}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-selfhost.cmake
     VERBATIM
 )
@@ -4948,7 +4974,7 @@ if(BUILD_TESTING)
         # The Arm and RISC-V builds need a Clang with those targets, not just the configured one.
         if(FOUNDATION_LLVM_READELF AND FOUNDATION_WASM_CLANG AND
            FOUNDATION_WASM_TARGET_RESULT EQUAL 0)
-            list(APPEND FOUNDATION_FREESTANDING_MODES cpu)
+            list(APPEND FOUNDATION_FREESTANDING_MODES cpu triple-only)
         endif()
         if(NOT WIN32)
             list(APPEND FOUNDATION_FREESTANDING_MODES cc)
@@ -4978,6 +5004,28 @@ if(BUILD_TESTING)
         endforeach()
         set_tests_properties(${FOUNDATION_FREESTANDING_TESTS}
             PROPERTIES TIMEOUT ${FOUNDATION_COMPILE_RUN_TIMEOUT})
+    endif()
+    if(FOUNDATION_CROSS_TESTS)
+        foreach(backend IN ITEMS llvm c)
+            add_test(
+                NAME compiler.build.cross-aarch64-${backend}
+                COMMAND ${CMAKE_COMMAND} -E env "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
+                    ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DPROJECT=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/cross-target
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cross-aarch64-${backend}
+                    -DBACKEND=${backend}
+                    -DHOST_TRIPLE=${LLVM_HOST_TRIPLE}
+                    -DCROSS_TRIPLE=aarch64-unknown-linux-gnu
+                    -DCROSS_MACHINE=b700
+                    -DSYSROOT=${FOUNDATION_CROSS_TEST_SYSROOT}
+                    -DQEMU=${FOUNDATION_QEMU_AARCH64}
+                    -DQEMU_PREFIX=${FOUNDATION_QEMU_AARCH64_PREFIX}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-cross-target.cmake
+            )
+            set_tests_properties(compiler.build.cross-aarch64-${backend}
+                PROPERTIES TIMEOUT ${FOUNDATION_COMPILE_RUN_TIMEOUT})
+        endforeach()
     endif()
     add_test(
         NAME compiler.run.environment

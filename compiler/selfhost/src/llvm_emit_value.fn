@@ -19,6 +19,7 @@ fn llvmLocalTypeAt(&function firFunction, local u64) semanticType {
 }
 
 fn llvmLoad(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &type semanticType,
@@ -27,11 +28,12 @@ fn llvmLoad(
     const result = llvmNextTemporary(&state)
     const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, result + " = load " +
-        llvmTypeName(&type) + ", ptr " + address + alignment)
+        llvmTypeName(&program, &type) + ", ptr " + address + alignment)
     result
 }
 
 fn llvmStore(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &type semanticType,
@@ -39,11 +41,12 @@ fn llvmStore(
     address String
 ) void {
     const alignment = llvmAlignmentSuffix(&state, address)
-    llvmInstruction(&builder, &state, "store " + llvmTypeName(&type) +
+    llvmInstruction(&builder, &state, "store " + llvmTypeName(&program, &type) +
         " " + value + ", ptr " + address + alignment)
 }
 
 fn llvmEnsureValue(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &emitted llvmEmittedValue
@@ -51,13 +54,14 @@ fn llvmEnsureValue(
     if !emitted.address return "" + emitted.value
     var valueType = copySemanticType(&emitted.type)
     const address = "" + emitted.value
-    const result = llvmLoad(&builder, &state, &valueType, address)
+    const result = llvmLoad(&program, &builder, &state, &valueType, address)
     emitted.value = "" + result
     emitted.address = false
     result
 }
 
 fn llvmEnsureAddress(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &emitted llvmEmittedValue
@@ -66,8 +70,8 @@ fn llvmEnsureAddress(
     const address = llvmNextTemporary(&state)
     var valueType = copySemanticType(&emitted.type)
     const value = "" + emitted.value
-    llvmStackSlot(&state, address, llvmTypeName(&valueType))
-    llvmStore(&builder, &state, &valueType, value, address)
+    llvmStackSlot(&state, address, llvmTypeName(&program, &valueType))
+    llvmStore(&program, &builder, &state, &valueType, value, address)
     emitted.value = "" + address
     emitted.address = true
     address
@@ -80,10 +84,10 @@ fn llvmMoveFromAddress(
     &valueType semanticType,
     address String
 ) String {
-    const value = llvmLoad(&builder, &state, &valueType, address)
+    const value = llvmLoad(&program, &builder, &state, &valueType, address)
     if llvmTypeRequiresDrop(&program, &valueType) {
         const empty = llvmZeroValue(&valueType)
-        llvmStore(&builder, &state, &valueType, empty, address)
+        llvmStore(&program, &builder, &state, &valueType, empty, address)
     }
     value
 }
@@ -110,7 +114,7 @@ fn llvmStructFieldAddress(
     }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&type) + ", ptr " + base + ", i32 0, " +
+        llvmTypeName(&program, &type) + ", ptr " + base + ", i32 0, " +
         llvmStructFieldPath(&program, type.declaration, field))
     const known = llvmKnownAlignmentOf(&state, base)
     if llvmStructIsCLayout(&program, type.declaration) || monomorphU64Present(known) {
@@ -127,6 +131,7 @@ fn llvmStructFieldAddress(
 }
 
 fn llvmEnumTagAddress(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     base String,
@@ -134,11 +139,12 @@ fn llvmEnumTagAddress(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&type) + ", ptr " + base + ", i32 0, i32 0")
+        llvmTypeName(&program, &type) + ", ptr " + base + ", i32 0, i32 0")
     result
 }
 
 fn llvmEnumPayloadAddress(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     base String,
@@ -147,12 +153,13 @@ fn llvmEnumPayloadAddress(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&type) + ", ptr " + base + ", i32 0, i32 " +
+        llvmTypeName(&program, &type) + ", ptr " + base + ", i32 0, i32 " +
         format.U64(variant + 1))
     result
 }
 
 fn llvmAggregateFieldAddress(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     base String,
@@ -161,7 +168,7 @@ fn llvmAggregateFieldAddress(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&type) + ", ptr " + base + ", i32 0, i32 " +
+        llvmTypeName(&program, &type) + ", ptr " + base + ", i32 0, i32 " +
         format.U64(field))
     result
 }
@@ -176,7 +183,7 @@ fn llvmArrayElementAddress(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&type) + ", ptr " + base + ", i64 0, i64 " + index)
+        llvmTypeName(&program, &type) + ", ptr " + base + ", i64 0, " + llvmSizeType(&program) + " " + index)
     match llvmKnownAlignmentOf(&state, base) {
         None: {}
         Some(alignment): {
@@ -192,6 +199,7 @@ fn llvmArrayElementAddress(
 }
 
 fn llvmPointerElementAddress(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     base String,
@@ -200,35 +208,37 @@ fn llvmPointerElementAddress(
 ) String {
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
-        llvmTypeName(&element) + ", ptr " + base + ", i64 " + index)
+        llvmTypeName(&program, &element) + ", ptr " + base + ", " + llvmSizeType(&program) + " " + index)
     result
 }
 
 fn llvmSizeOf(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &type semanticType
 ) String {
     const end = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, end + " = getelementptr " +
-        llvmTypeName(&type) + ", ptr null, i32 1")
+        llvmTypeName(&program, &type) + ", ptr null, i32 1")
     const size = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, size + " = ptrtoint ptr " + end +
-        " to i64")
+        " to " + llvmSizeType(&program))
     size
 }
 
 fn llvmAlignOf(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &type semanticType
 ) String {
     const field = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, field + " = getelementptr { i8, " +
-        llvmTypeName(&type) + " }, ptr null, i32 0, i32 1")
+        llvmTypeName(&program, &type) + " }, ptr null, i32 0, i32 1")
     const alignment = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, alignment + " = ptrtoint ptr " + field +
-        " to i64")
+        " to " + llvmSizeType(&program))
     alignment
 }
 
@@ -256,27 +266,28 @@ fn llvmOffsetOf(
     }
     const address = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, address + " = getelementptr " +
-        llvmTypeName(&type) + ", ptr null" + indices)
+        llvmTypeName(&program, &type) + ", ptr null" + indices)
     const offset = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, offset + " = ptrtoint ptr " + address +
-        " to i64")
+        " to " + llvmSizeType(&program))
     if flexibleOffset == 0 return offset
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = add i64 " + offset + ", " +
+    llvmInstruction(&builder, &state, result + " = add " + llvmSizeType(&program) + " " + offset + ", " +
         format.U64(flexibleOffset))
     result
 }
 
 fn llvmAllocate(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
     &type semanticType
 ) String {
-    const size = llvmSizeOf(&builder, &state, &type)
-    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(i64)")
+    const size = llvmSizeOf(&program, &builder, &state, &type)
+    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = call ptr @fdn_alloc(i64 " +
+    llvmInstruction(&builder, &state, result + " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " +
         size + ")")
     result
 }
@@ -290,6 +301,7 @@ fn llvmIntegerConstant(
 }
 
 fn llvmStringValue(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -301,7 +313,7 @@ fn llvmStringValue(
         " = insertvalue %fdn.string zeroinitializer, ptr " + name + ", 0")
     const second = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, second + " = insertvalue %fdn.string " +
-        first + ", i64 " + format.U64(text.ByteLen(value)) + ", 1")
+        first + ", " + llvmSizeType(&program) + " " + format.U64(text.ByteLen(value)) + ", 1")
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = insertvalue %fdn.string " +
         second + ", i8 0, 2")

@@ -28,8 +28,8 @@ fn llvmEmitConditionalBranchValue(
         &function, &state, expression)
     if emitted.diverges return true
     if !valueType.kind.Matches("Void") {
-        const value = llvmEnsureValue(&builder, &state, &emitted)
-        llvmStore(&builder, &state, &valueType, value, resultAddress)
+        const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+        llvmStore(&program, &builder, &state, &valueType, value, resultAddress)
     }
     llvmEmitDrops(&builder, &module, &program,
         &function, &state, &selected.drops)
@@ -49,11 +49,11 @@ fn llvmEmitConditionalExpression(
     var condition = llvmEmitExpression(&builder, &module, &program,
         &function, &state, conditional.condition)
     if condition.diverges return condition
-    const conditionValue = llvmEnsureValue(&builder, &state, &condition)
+    const conditionValue = llvmEnsureValue(&program, &builder, &state, &condition)
     var resultAddress = ""
     if !valueType.kind.Matches("Void") {
         resultAddress = llvmNextTemporary(&state)
-        llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
+        llvmStackSlot(&state, resultAddress, llvmTypeName(&program, &valueType))
     }
     const thenBlock = llvmNextBlock(&state, "conditional.then")
     const elseBlock = llvmNextBlock(&state, "conditional.else")
@@ -79,6 +79,7 @@ fn llvmEmitConditionalExpression(
 }
 
 fn llvmMatchSourceAddress(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &emitted llvmEmittedValue,
@@ -87,9 +88,9 @@ fn llvmMatchSourceAddress(
     if (sourceType.kind.Matches("View") ||
         sourceType.kind.Matches("Edit")) &&
         sourceType.arguments.len() == 1 {
-        return llvmEnsureValue(&builder, &state, &emitted)
+        return llvmEnsureValue(&program, &builder, &state, &emitted)
     }
-    llvmEnsureAddress(&builder, &state, &emitted)
+    llvmEnsureAddress(&program, &builder, &state, &emitted)
 }
 
 fn llvmEmitMatchBinding(
@@ -110,13 +111,13 @@ fn llvmEmitMatchBinding(
         llvmInstruction(&builder, &state, "store ptr " + payload +
             ", ptr " + localAddress)
     } else {
-        const value = llvmLoad(&builder, &state, &payloadType, payload)
+        const value = llvmLoad(&program, &builder, &state, &payloadType, payload)
         const localAddress = llvmLocal(&state, local)
-        llvmStore(&builder, &state, &localType, value,
+        llvmStore(&program, &builder, &state, &localType, value,
             localAddress)
         if llvmTypeRequiresDrop(&program, &localType) {
             const empty = llvmZeroValue(&payloadType)
-            llvmStore(&builder, &state, &payloadType,
+            llvmStore(&program, &builder, &state, &payloadType,
                 empty, payload)
         }
     }
@@ -137,17 +138,19 @@ fn llvmEmitMatchExpression(
     if source.diverges return source
     var sourceType = llvmExpressionTypeAt(&function, matchValue.value)
     const sourceAddress = llvmMatchSourceAddress(
+        &program,
         &builder, &state, &source, &sourceType)
     var enumType = copySemanticType(&matchValue.type)
     const tagAddress = llvmEnumTagAddress(
+        &program,
         &builder, &state, sourceAddress, &enumType)
     var tagType = i32SemanticType()
-    const tag = llvmLoad(&builder, &state, &tagType, tagAddress)
+    const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
     var resultAddress = ""
     if !valueType.kind.Matches("Void") &&
         !valueType.kind.Matches("Never") {
         resultAddress = llvmNextTemporary(&state)
-        llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
+        llvmStackSlot(&state, resultAddress, llvmTypeName(&program, &valueType))
     }
     const doneBlock = llvmNextBlock(&state, "match.end")
     var nextBlock = llvmNextBlock(&state, "match.arm.check")
@@ -176,7 +179,7 @@ fn llvmEmitMatchExpression(
         }
         var payload = ""
         if !arm.wildcard && !payloadType.kind.Matches("Invalid") {
-            payload = llvmEnumPayloadAddress(&builder, &state,
+            payload = llvmEnumPayloadAddress(&program, &builder, &state,
                 sourceAddress, &enumType, arm.variant)
         }
         match arm.pattern {
@@ -186,10 +189,12 @@ fn llvmEmitMatchExpression(
                     &function, &state, patternExpression)
                 if pattern.diverges return pattern
                 const patternValue = llvmEnsureValue(
+                    &program,
                     &builder, &state, &pattern)
                 const payloadValue = llvmLoad(
+                    &program,
                     &builder, &state, &payloadType, payload)
-                const matches = llvmEmitComparison(&builder, &module, &state,
+                const matches = llvmEmitComparison(&program, &builder, &module, &state,
                     .Equal, &payloadType, payloadValue, patternValue)
                 const patternBlock = llvmNextBlock(&state, "match.pattern")
                 llvmConditionalBranch(&builder, &state,
@@ -210,7 +215,7 @@ fn llvmEmitMatchExpression(
                 var guard = llvmEmitExpression(&builder, &module, &program,
                     &function, &state, guardExpression)
                 if guard.diverges return guard
-                const guardValue = llvmEnsureValue(&builder, &state, &guard)
+                const guardValue = llvmEnsureValue(&program, &builder, &state, &guard)
                 const guardedBlock = llvmNextBlock(&state, "match.guard")
                 llvmConditionalBranch(&builder, &state,
                     guardValue, guardedBlock, following)
@@ -244,8 +249,9 @@ fn llvmEmitMatchExpression(
                         if !valueType.kind.Matches("Void") &&
                             !valueType.kind.Matches("Never") {
                             const value = llvmEnsureValue(
+                                &program,
                                 &builder, &state, &emitted)
-                            llvmStore(&builder, &state, &valueType,
+                            llvmStore(&program, &builder, &state, &valueType,
                                 value, resultAddress)
                         }
                     }

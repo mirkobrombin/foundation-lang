@@ -32,9 +32,20 @@ final compiler commands on Linux, macOS, and Windows.
 
 ## Build and output
 
-LLVM emits the default native object. The platform compiler driver links it with the C11 runtime
-and the native inputs declared by the package. `--backend c` selects the portable C11 backend, and
-`emit-c` writes that source without linking it.
+LLVM emits the default native object. Both compilers drive LLVM in process: stage0 through the
+LLVM C++ API, and the Foundation implementation through the LLVM C API, which it links. Neither
+writes textual IR or calls Clang to produce the object; `emit-llvm` still writes textual IR. The
+platform compiler driver links the object with the C11 runtime and the native inputs declared by
+the package. `--backend c` selects the portable C11 backend, and `emit-c` writes that source
+without linking it.
+
+The [target options](language.md#target-selection) select an LLVM triple, CPU, features, sysroot,
+and Clang. Without them, both compilers keep the host toolchain and produce the same output as
+before. With them, the compiler identifies the selected Clang, compiles the runtime and native C
+inputs for the triple, and links cross builds with `lld`. Stage0 writes target static archives
+itself; the Foundation implementation writes them with `llvm-ar` in GNU or Darwin format.
+The Foundation implementation registers the AArch64, ARM, AVR, RISC-V, WebAssembly, and x86 LLVM
+targets.
 
 The root README states the LLVM version required by the current checkout. CMake owns exact version
 checks for LLVM and optional providers. Provider-specific source revisions belong in their build
@@ -46,9 +57,8 @@ sections, and adds no C library calls beyond the memory primitives. Clang compil
 the runtime core, and native C inputs with one freestanding option set. The compiler identifies the
 selected Clang and writes the archive itself. The
 [freestanding target](language.md#freestanding-target) defines the options, bundle, and hook
-contract. The Foundation implementation checks the freestanding options of `build-library` and
-`emit-pii` and the package lock with the stage0 statuses, then reports that freestanding archives
-and interfaces need stage0, which owns LLVM target selection and Clang identification.
+contract. Both compilers build freestanding archives and interfaces with the same diagnostics and
+the same PII.
 
 OpenSSL and WAMR are optional builds. OpenSSL supplies TLS and asymmetric authentication. WAMR
 supplies WebAssembly guest execution through the engine-neutral plugin ABI. Neither provider

@@ -7394,7 +7394,7 @@ std::optional<LlvmTargetSelection> selectLlvmTarget(std::string_view triple,
     const auto pointerBits = machine->createDataLayout().getPointerSizeInBits(0);
     if (pointerBits != 32 && pointerBits != 64) {
         diagnostics.error("FDN8005",
-                          "freestanding triple " + selection.triple + " has " +
+                          "triple " + selection.triple + " has " +
                               std::to_string(pointerBits) +
                               "-bit pointers; Foundation requires 32 or 64",
                           {});

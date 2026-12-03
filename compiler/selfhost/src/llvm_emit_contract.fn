@@ -69,12 +69,13 @@ fn llvmEmitContractDrop(
 }
 
 fn llvmContractAdapterSignature(
+    &program firProgram,
     &builder text.Builder,
     &method firContractMethod,
     name String,
     names bool
 ) void {
-    llvmWrite(&builder, llvmTypeName(&method.returnType) + " @" + name +
+    llvmWrite(&builder, llvmTypeName(&program, &method.returnType) + " @" + name +
         "(ptr")
     if names {
         llvmWrite(&builder, " %fdn_data")
@@ -83,7 +84,7 @@ fn llvmContractAdapterSignature(
     while parameter < method.parameters.len() {
         var valueType = semanticTypeArenaAt(
             &method.parameters, parameter)
-        llvmWrite(&builder, ", " + llvmTypeName(&valueType))
+        llvmWrite(&builder, ", " + llvmTypeName(&program, &valueType))
         if names {
             llvmWrite(&builder, " %fdn_arg_" + format.U64(parameter))
         }
@@ -115,13 +116,14 @@ fn llvmEmitDefaultContractSupport(
         var builder = text.NewBuilder()
         llvmWrite(&builder, "define internal ")
         llvmContractAdapterSignature(
+            &program,
             &builder, &declaration,
             selfTable + "_m" + format.U64(method), true)
         llvmWrite(&builder, " {\nentry:\n  ")
         const call = if declaration.returnType.kind.Matches("Void") {
             "call void"
         } else {
-            "%result = call " + llvmTypeName(&declaration.returnType)
+            "%result = call " + llvmTypeName(&program, &declaration.returnType)
         }
         llvmWrite(&builder, call + " @" + table + "_m" +
             format.U64(effectiveMethod) + "(ptr %fdn_data")
@@ -129,7 +131,7 @@ fn llvmEmitDefaultContractSupport(
         while parameter < declaration.parameters.len() {
             var valueType = semanticTypeArenaAt(
                 &declaration.parameters, parameter)
-            llvmWrite(&builder, ", " + llvmTypeName(&valueType) +
+            llvmWrite(&builder, ", " + llvmTypeName(&program, &valueType) +
                 " %fdn_arg_" + format.U64(parameter))
             parameter += 1
         }
@@ -137,7 +139,7 @@ fn llvmEmitDefaultContractSupport(
             if declaration.returnType.kind.Matches("Void") {
             "ret void\n"
         } else {
-            "ret " + llvmTypeName(&declaration.returnType) + " %result\n"
+            "ret " + llvmTypeName(&program, &declaration.returnType) + " %result\n"
         } + "}\n\n")
         llvmWrite(&module.functions, llvmFinish(&builder))
         method += 1
@@ -176,6 +178,7 @@ fn llvmEmitContractMethodAdapter(
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define internal ")
     llvmContractAdapterSignature(
+        &program,
         &builder, &declaration, table + "_m" + format.U64(method), true)
     llvmWrite(&builder, " {\n")
     var state = newLlvmFunctionEmission(target.function, 0)
@@ -187,11 +190,11 @@ fn llvmEmitContractMethodAdapter(
         var selfType = copySemanticType(&target.defaultContract)
         const first = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, first + " = insertvalue " +
-            llvmTypeName(&selfType) +
+            llvmTypeName(&program, &selfType) +
             " zeroinitializer, ptr %fdn_data, 0")
         const self = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, self + " = insertvalue " +
-            llvmTypeName(&selfType) + " " + first + ", ptr @" +
+            llvmTypeName(&program, &selfType) + " " + first + ", ptr @" +
             cDefaultSelfVtableName(table, method) + ", 1")
         receiver = self
     } else {
@@ -199,14 +202,14 @@ fn llvmEmitContractMethodAdapter(
             &builder, &program, &state, &use, &target)
     }
     var invocation = "call " + if function.diverges { "void" } else {
-        llvmTypeName(&function.returnType)
+        llvmTypeName(&program, &function.returnType)
     } + " @" + llvmFunctionName(&program, target.function) + "(" +
-        llvmTypeName(&receiverType) + " " + receiver
+        llvmTypeName(&program, &receiverType) + " " + receiver
     var parameter u64 = 0
     while parameter < declaration.parameters.len() {
         var valueType = semanticTypeArenaAt(
             &declaration.parameters, parameter)
-        invocation = invocation + ", " + llvmTypeName(&valueType) +
+        invocation = invocation + ", " + llvmTypeName(&program, &valueType) +
             " %fdn_arg_" + format.U64(parameter)
         parameter += 1
     }
@@ -222,7 +225,7 @@ fn llvmEmitContractMethodAdapter(
             const result = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, result + " = " + invocation)
             llvmInstruction(&builder, &state, "ret " +
-                llvmTypeName(&declaration.returnType) + " " + result)
+                llvmTypeName(&program, &declaration.returnType) + " " + result)
         }
     }
     llvmWrite(&builder, "}\n\n")

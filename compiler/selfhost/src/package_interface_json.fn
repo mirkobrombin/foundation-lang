@@ -255,6 +255,31 @@ fn piiForeignJSON(&foreign arena<piiForeign>) String {
     result + "]"
 }
 
+fn piiStringsJSON(&values arena<String>) String {
+    var result = "["
+    var index u64 = 0
+    while index < values.len() {
+        const entry = match values.take(index) {
+            None: panic("PII string slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += applicationJSONString(entry)
+        values.restore(index, $entry)
+        index += 1
+    }
+    result + "]"
+}
+
+fn piiFreestandingJSON(&value packageInterface) String {
+    if !value.freestanding return ""
+    ",\"triple\":" + applicationJSONString(value.triple) + ",\"cpu\":" +
+        applicationJSONString(value.cpu) + ",\"features\":" + piiStringsJSON(&value.features) +
+        ",\"freestanding_hooks\":" + piiStringsJSON(&value.hooks)
+}
+
 // Renders the canonical interface document. Every record list is sorted in
 // place first; the trailing digest covers the document without itself.
 fn renderPackageInterfaceJSON(&value packageInterface) String {
@@ -263,14 +288,16 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
     sortArena<piiForeign>(&value.foreign, comparePiiForeign)
     sortArena<piiLinkLibrary>(&value.links, comparePiiLink)
     sortArena<piiStructLayout>(&value.layouts, comparePiiLayout)
-    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":3,\"package\":" +
+    const abiMinor = "4" if value.freestanding else "3"
+    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":" + abiMinor + ",\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +
         format.U32(value.language) + ",\"sdk\":" +
         applicationJSONString(packageRequirementString(value.sdk)) + ",\"library\":" +
         applicationJSONString(value.library) + ",\"soversion\":" +
         format.U32(value.soVersion) + ",\"target\":" +
-        applicationJSONString(targetPlatformName(value.target)) + ",\"links\":" +
+        applicationJSONString(targetPlatformName(value.target)) +
+        piiFreestandingJSON(&value) + ",\"links\":" +
         piiLinksJSON(&value.links) + ",\"layouts\":" + piiLayoutsJSON(&value.layouts) +
         ",\"imports\":" + piiFunctionsJSON(&value.imports) + ",\"exports\":" +
         piiFunctionsJSON(&value.exports) + ",\"foreign\":" + piiForeignJSON(&value.foreign)

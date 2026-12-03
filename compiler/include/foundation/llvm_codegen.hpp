@@ -39,7 +39,7 @@ struct LlvmTargetSelection {
 };
 
 [[nodiscard]] std::string defaultLlvmTargetTriple();
-// Validates a freestanding triple, CPU, and feature list. Reports FDN8002, FDN8005, FDN8006, or
+// Validates a triple, CPU, and feature list. Reports FDN8002, FDN8005, FDN8006, or
 // FDN8007 and returns the normalized triple and sorted features.
 [[nodiscard]] std::optional<LlvmTargetSelection> selectLlvmTarget(
     std::string_view triple, const std::optional<std::string> &cpu,

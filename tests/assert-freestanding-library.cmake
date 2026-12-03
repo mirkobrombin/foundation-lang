@@ -312,7 +312,7 @@ elseif(MODE STREQUAL "cpu-reject")
         message(FATAL_ERROR "empty feature list did not report FDN8007:\n${error_text}")
     endif()
     expect_rejected("duplicate feature" FDN8007 build-library ${common} --features "+neon,-neon")
-    expect_rejected("CPU without the freestanding target" usage build-library "${project}"
+    expect_rejected("CPU without a triple" FDN8006 build-library "${project}"
                     -o "${WORK}/rejected" --kind static --cpu cortex-m4)
     expect_rejected("PII CPU without a triple" usage emit-pii "${project}"
                     -o "${WORK}/rejected.json" --cpu cortex-m4)
@@ -379,6 +379,26 @@ elseif(MODE STREQUAL "wasm")
         message(FATAL_ERROR "WebAssembly module has invalid magic: ${magic}")
     endif()
     message(STATUS "freestanding wasm32 archive linked into a module without WASI")
+elseif(MODE STREQUAL "triple-only")
+    if(DEFINED CLANG AND NOT CLANG STREQUAL "")
+        set(cc_arguments --cc "${CLANG}")
+    endif()
+    execute_process(
+        COMMAND "${COMPILER}" build-library "${project}" -o "${WORK}/dist" --kind static
+                --triple thumbv7em-none-eabi ${cc_arguments}
+        RESULT_VARIABLE result
+        OUTPUT_VARIABLE output_text
+        ERROR_VARIABLE error_text
+    )
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "a freestanding triple alone did not build:\n${output_text}${error_text}")
+    endif()
+    archive_path(archive "${WORK}/dist")
+    file(READ "${WORK}/dist/share/foundation/freestanding_library.pii.json" triple_pii)
+    if(NOT triple_pii MATCHES "\"triple\":\"thumbv7em-unknown-none-eabi\"")
+        message(FATAL_ERROR "PII does not record the freestanding triple:\n${triple_pii}")
+    endif()
+    message(STATUS "a freestanding triple selects the freestanding target")
 elseif(MODE STREQUAL "deterministic")
     build_library("${project}" "${WORK}/first" "${TRIPLE}")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1 COMMAND_ERROR_IS_FATAL ANY)
@@ -404,8 +424,8 @@ elseif(MODE STREQUAL "cli-reject")
                     --kind shared --target freestanding --triple "${TRIPLE}")
     expect_rejected("missing triple" usage build-library "${project}" -o "${output}"
                     --kind static --target freestanding)
-    expect_rejected("triple without target" usage build-library "${project}" -o "${output}"
-                    --kind static --triple "${TRIPLE}")
+    expect_rejected("triple for another platform" FDN8009 build-library "${project}"
+                    -o "${output}" --kind static --target linux --triple thumbv7em-none-eabi)
     expect_rejected("repeated option" usage build-library "${project}" -o "${output}"
                     --kind static --target freestanding --triple "${TRIPLE}"
                     --triple "${TRIPLE}")
@@ -422,10 +442,10 @@ elseif(MODE STREQUAL "cli-reject")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "host resolution failed:\n${error_text}")
     endif()
-    expect_rejected("host lock" usage build-library "${WORK}/hosted" -o "${output}"
+    expect_rejected("host lock" FDN8009 build-library "${WORK}/hosted" -o "${output}"
                     --kind static --target freestanding --triple "${TRIPLE}")
-    expect_rejected("PII triple for a host lock" usage emit-pii "${WORK}/hosted"
-                    -o "${output}.json" --triple "${TRIPLE}")
+    expect_rejected("PII triple for a host lock" FDN8009 emit-pii "${WORK}/hosted"
+                    -o "${output}.json" --triple thumbv7em-none-eabi)
     execute_process(
         COMMAND "${COMPILER}" build-library "${project}" -o "${output}" --kind static
                 --target freestanding --triple avr-unknown-unknown ${cc_arguments}

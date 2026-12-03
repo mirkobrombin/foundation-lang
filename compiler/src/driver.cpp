@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -476,20 +477,16 @@ std::optional<TempDirectory> createTempDirectory() {
     return std::nullopt;
 }
 
-std::string_view generatedProgramExtension(BackendKind backend) {
+std::string_view generatedProgramExtension(BackendKind backend, TargetPlatform platform) {
     if (backend == BackendKind::C) {
         return ".c";
     }
-#ifdef _WIN32
-    return ".obj";
-#else
-    return ".o";
-#endif
+    return platform == TargetPlatform::Windows ? ".obj" : ".o";
 }
 
 std::filesystem::path generatedProgramPath(const std::filesystem::path &directory,
-                                           BackendKind backend) {
-    return directory / ("program" + std::string(generatedProgramExtension(backend)));
+                                           BackendKind backend, TargetPlatform platform) {
+    return directory / ("program" + std::string(generatedProgramExtension(backend, platform)));
 }
 
 int report(const std::filesystem::path &path, const Compilation &compilation) {
@@ -504,7 +501,346 @@ int report(const std::filesystem::path &path, const Compilation &compilation) {
     return 1;
 }
 
-std::vector<std::string> compilerArguments(const std::filesystem::path &generated,
+// The resolved code generation target of one command. A host target without target options keeps
+// every build step exactly as it was before targets existed: the configured C compiler, the host
+// linker, and the host system libraries. Any other target compiles C and links through Clang.
+struct BuildTarget {
+    LlvmTargetSelection selection;
+    TargetPlatform platform{hostTargetPlatform()};
+    bool cross{};
+    bool toolchain{};
+    std::optional<std::filesystem::path> sysroot;
+    std::optional<std::filesystem::path> cCompiler;
+};
+
+LlvmTargetSelection hostTargetSelection() {
+    LlvmTargetSelection selection;
+    selection.triple = defaultLlvmTargetTriple();
+    selection.cpu = "generic";
+    selection.coff = llvm::Triple(selection.triple).isOSBinFormatCOFF();
+    return selection;
+}
+
+// Validates the triple, CPU, and features and maps the triple to its platform; with
+// `--target freestanding` every triple generates code without an operating system. Reports
+// FDN8002, FDN8005, FDN8006, FDN8007, or FDN8009.
+std::optional<BuildTarget> resolveBuildTarget(const TargetOptions &options,
+                                              Diagnostics &diagnostics) {
+    BuildTarget result;
+    result.selection = hostTargetSelection();
+    if (options.empty()) {
+        return result;
+    }
+    const auto selection = selectLlvmTarget(options.triple.value_or(defaultLlvmTargetTriple()),
+                                            options.cpu, options.features, diagnostics);
+    if (!selection.has_value()) {
+        return std::nullopt;
+    }
+    const auto platform = options.platform == TargetPlatform::Freestanding
+                              ? std::optional<TargetPlatform>{TargetPlatform::Freestanding}
+                              : tripleTargetPlatform(selection->triple);
+    if (!platform.has_value()) {
+        diagnostics.error("FDN8009",
+                          "triple " + selection->triple +
+                              " names an operating system without a Foundation target",
+                          {});
+        return std::nullopt;
+    }
+    if (options.platform.has_value() && *options.platform != *platform) {
+        diagnostics.error("FDN8009",
+                          "triple " + selection->triple + " builds for " +
+                              std::string(targetPlatformName(*platform)) + ", not --target " +
+                              std::string(targetPlatformName(*options.platform)),
+                          {});
+        return std::nullopt;
+    }
+    result.selection = *selection;
+    result.platform = *platform;
+    result.cross = selection->triple != defaultLlvmTargetTriple();
+    result.toolchain = result.cross || options.cpu.has_value() || options.features.has_value() ||
+                       options.sysroot.has_value() || options.cCompiler.has_value() ||
+                       *platform == TargetPlatform::Freestanding;
+    result.sysroot = options.sysroot;
+    result.cCompiler = options.cCompiler;
+    return result;
+}
+
+// Requires the lock of a package project to target the triple's platform. The lock never records
+// the triple, so only the platform is compared.
+bool lockMatchesTarget(const std::filesystem::path &source, const TargetOptions &options,
+                       const BuildTarget &target, Diagnostics &diagnostics) {
+    if (!options.triple.has_value()) {
+        return true;
+    }
+    const auto manifestPath = discoverPackageManifest(source);
+    if (!manifestPath.has_value()) {
+        return true;
+    }
+    const auto lock = readPackageLock(manifestPath->parent_path() / "foundation.lock");
+    if (!lock.value.has_value() || lock.value->target == target.platform) {
+        return true;
+    }
+    diagnostics.error("FDN8009",
+                      "triple " + target.selection.triple + " builds for " +
+                          std::string(targetPlatformName(target.platform)) +
+                          " but the lock targets " +
+                          std::string(targetPlatformName(lock.value->target)),
+                      {});
+    return false;
+}
+
+LlvmCodegenOptions targetCodegenOptions(const BuildTarget &target) {
+    LlvmCodegenOptions options;
+    options.targetTriple = target.selection.triple;
+    options.cpu = target.selection.cpu;
+    options.features = target.selection.features;
+    return options;
+}
+
+std::string_view targetObjectExtension(const BuildTarget &target) {
+    return target.platform == TargetPlatform::Windows ? ".obj" : ".o";
+}
+
+// The Clang that belongs to the compiler's LLVM: FOUNDATION_CLANG when set, the SDK's bin/clang
+// when the SDK ships one, and otherwise the Clang found when the compiler was configured.
+std::string toolchainClang() {
+    if (const auto *configured = std::getenv("FOUNDATION_CLANG");
+        configured != nullptr && configured[0] != '\0') {
+        return configured;
+    }
+#ifdef _WIN32
+    const auto shipped = sdkAsset("bin/clang.exe", std::filesystem::path{FOUNDATION_CLANG});
+#else
+    const auto shipped = sdkAsset("bin/clang", std::filesystem::path{FOUNDATION_CLANG});
+#endif
+    std::error_code error;
+    if (std::filesystem::is_regular_file(shipped, error)) {
+        return shipped.string();
+    }
+    return FOUNDATION_CLANG;
+}
+
+std::filesystem::path runtimeIncludeDirectory() {
+    return sdkAsset("runtime/include", std::filesystem::path{FOUNDATION_RUNTIME_INCLUDE});
+}
+
+// The options every Clang invocation for a target receives: the triple, the sysroot, the linker of
+// a cross build, and the CPU and features after every option the driver derives from the triple,
+// so explicit entries take precedence. Without --cpu, Clang keeps its default CPU for the triple.
+void appendTargetCompilerOptions(std::vector<std::string> &arguments, const BuildTarget &target,
+                                 bool link) {
+    arguments.push_back("--target=" + target.selection.triple);
+    if (target.sysroot.has_value()) {
+        arguments.push_back("--sysroot=" + target.sysroot->string());
+    }
+    if (link && target.cross) {
+        arguments.push_back("-fuse-ld=lld");
+    }
+    if (target.selection.coff) {
+        // Clang's incremental linking mode stamps COFF objects with the current time.
+        arguments.push_back("-mno-incremental-linker-compatible");
+    }
+    const llvm::Triple triple(target.selection.triple);
+    if (target.platform == TargetPlatform::Freestanding && triple.isAArch64() &&
+        triple.isOSLinux()) {
+        // The freestanding archive cannot depend on compiler-rt's outlined atomics.
+        arguments.push_back("-mno-outline-atomics");
+    }
+    if (target.selection.cpuSelected) {
+        arguments.insert(arguments.end(),
+                         {"-Xclang", "-target-cpu", "-Xclang", target.selection.cpu});
+    }
+    for (const auto &feature : target.selection.features) {
+        arguments.insert(arguments.end(), {"-Xclang", "-target-feature", "-Xclang", feature});
+    }
+}
+
+// Every freestanding C compilation uses this option set.
+std::vector<std::string> freestandingCompilerArguments(
+    const std::string &compiler, const BuildTarget &target, bool positionIndependent,
+    const std::filesystem::path &source, const std::filesystem::path &output,
+    const std::filesystem::path &generatedInclude) {
+    const auto runtimeInclude = runtimeIncludeDirectory();
+    std::vector<std::string> arguments{compiler};
+    appendTargetCompilerOptions(arguments, target, false);
+    arguments.insert(arguments.end(), {"-std=c11", "-ffreestanding", "-nostdlibinc", "-O2",
+                                       "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+                                       "-ffunction-sections", "-fdata-sections",
+                                       "-DFOUNDATION_FREESTANDING=1",
+                                       // The archive is static, so library.h must not import.
+                                       "-DFOUNDATION_LIBRARY_STATIC=1"});
+    appendSourcePathMap(arguments, "Clang", runtimeInclude.parent_path().parent_path(),
+                        "foundation-sdk");
+    appendSourcePathMap(arguments, "Clang", source.parent_path(), "source");
+    if (positionIndependent) {
+        arguments.push_back("-fPIC");
+    }
+    arguments.insert(arguments.end(), {"-I", runtimeInclude.string(), "-I",
+                                       generatedInclude.string(), "-c", source.string(), "-o",
+                                       output.string()});
+    return arguments;
+}
+
+// Compiles one hosted C source to an object for the target.
+std::vector<std::string> hostedTargetObjectArguments(
+    const std::string &compiler, const BuildTarget &target, bool positionIndependent,
+    const std::filesystem::path &source, const std::filesystem::path &output,
+    const std::filesystem::path &generatedInclude) {
+    const auto runtimeInclude = runtimeIncludeDirectory();
+    std::vector<std::string> arguments{compiler};
+    appendTargetCompilerOptions(arguments, target, false);
+    arguments.insert(arguments.end(),
+                     {"-std=c11", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror"});
+    if (positionIndependent) {
+        arguments.push_back("-fPIC");
+    }
+    arguments.insert(arguments.end(), {"-I", runtimeInclude.string(), "-I",
+                                       generatedInclude.string(), "-c", source.string(), "-o",
+                                       output.string()});
+    appendSourcePathMap(arguments, "Clang", runtimeInclude.parent_path().parent_path(),
+                        "foundation-sdk");
+    appendSourcePathMap(arguments, "Clang", source.parent_path(), "source");
+    return arguments;
+}
+
+std::vector<std::string> targetObjectArguments(const std::string &compiler,
+                                               const BuildTarget &target,
+                                               bool positionIndependent,
+                                               const std::filesystem::path &source,
+                                               const std::filesystem::path &output,
+                                               const std::filesystem::path &generatedInclude) {
+    if (target.platform == TargetPlatform::Freestanding) {
+        return freestandingCompilerArguments(compiler, target, positionIndependent, source, output,
+                                             generatedInclude);
+    }
+    return hostedTargetObjectArguments(compiler, target, positionIndependent, source, output,
+                                       generatedInclude);
+}
+
+// Names the C runtime objects a cross link takes from the sysroot.
+std::vector<std::string> sysrootRuntimeObjects(const BuildTarget &target) {
+    const llvm::Triple triple(target.selection.triple);
+    if (target.platform == TargetPlatform::Linux) {
+        return {"crt1.o", "crti.o"};
+    }
+    if (target.platform == TargetPlatform::Windows && triple.isWindowsGNUEnvironment()) {
+        return {"crt2.o"};
+    }
+    if (target.platform == TargetPlatform::MacOS) {
+        return {"libSystem.tbd"};
+    }
+    return {};
+}
+
+// Requires a cross build of a hosted target to name a sysroot that holds the C runtime objects.
+// Reports FDN8010.
+bool sysrootProvidesRuntime(const std::string &compiler, const BuildTarget &target,
+                            Diagnostics &diagnostics) {
+    if (!target.cross || target.platform == TargetPlatform::Freestanding) {
+        return true;
+    }
+    if (!target.sysroot.has_value()) {
+        diagnostics.error("FDN8010",
+                          "cross build for " + target.selection.triple +
+                              " requires --sysroot <directory> holding the target C library",
+                          {});
+        return false;
+    }
+    std::error_code error;
+    if (!std::filesystem::is_directory(*target.sysroot, error)) {
+        diagnostics.error("FDN8010",
+                          "sysroot directory " + target.sysroot->string() + " does not exist",
+                          {});
+        return false;
+    }
+    for (const auto &object : sysrootRuntimeObjects(target)) {
+        std::vector<std::string> arguments{compiler};
+        appendTargetCompilerOptions(arguments, target, false);
+        arguments.push_back("-print-file-name=" + object);
+        std::string found;
+        const auto status = runProcess(arguments, ProcessOutput::Capture, &found);
+        while (!found.empty() && (found.back() == '\n' || found.back() == '\r')) {
+            found.pop_back();
+        }
+        error.clear();
+        if (status != 0 || found == object ||
+            !std::filesystem::is_regular_file(std::filesystem::path(found), error)) {
+            diagnostics.error("FDN8010",
+                              "sysroot " + target.sysroot->string() + " lacks " + object +
+                                  " for " + target.selection.triple,
+                              {});
+            return false;
+        }
+    }
+    return true;
+}
+
+// Identifies the target C compiler as Clang, then compiles a probe with the complete option set.
+// Reports FDN8008 when either step fails and FDN8010 when a cross build lacks its sysroot.
+std::optional<std::string> selectTargetCompiler(const BuildTarget &target,
+                                                bool positionIndependent,
+                                                const std::filesystem::path &directory,
+                                                Diagnostics &diagnostics) {
+    const auto compiler =
+        target.cCompiler.has_value() ? target.cCompiler->string() : toolchainClang();
+    std::string version;
+    const auto versionStatus = runProcess({compiler, "--version"}, ProcessOutput::Capture,
+                                          &version);
+    static const std::regex clangVersion("clang version ([0-9]+(\\.[0-9]+)*)");
+    if (versionStatus != 0 ||
+        !std::regex_search(version.substr(0, version.find('\n')), clangVersion)) {
+        diagnostics.error("FDN8008",
+                          "C compiler " + compiler +
+                              " failed Clang identification: --version did not report a clang "
+                              "version",
+                          {});
+        return std::nullopt;
+    }
+    if (!sysrootProvidesRuntime(compiler, target, diagnostics)) {
+        return std::nullopt;
+    }
+    // -Wpedantic rejects an empty translation unit, so the probe declares one type.
+    const auto probe = directory / "probe.c";
+    if (!writeFile(probe, "typedef int foundation_target_probe;\n") ||
+        runProcess(targetObjectArguments(compiler, target, positionIndependent, probe,
+                                         directory / "probe.o", directory),
+                   ProcessOutput::StdoutToStderrOnFailure) != 0) {
+        diagnostics.error("FDN8008",
+                          "C compiler " + compiler + " failed the " +
+                              (target.platform == TargetPlatform::Freestanding ? "freestanding"
+                                                                               : "target") +
+                              " probe for " + target.selection.triple,
+                          {});
+        return std::nullopt;
+    }
+    return compiler;
+}
+
+void appendPlatformLinkArguments(std::vector<std::string> &arguments, TargetPlatform platform) {
+    if (platform == TargetPlatform::Windows) {
+        return;
+    }
+    arguments.push_back("-pthread");
+    if (platform == TargetPlatform::MacOS) {
+        arguments.insert(arguments.end(), {"-Wl,-no_uuid", "-Wl,-no_adhoc_codesign", "-Wl,-S",
+                                           "-framework", "ApplicationServices"});
+        return;
+    }
+    arguments.push_back("-ldl");
+    if (platform == TargetPlatform::Linux) {
+        arguments.push_back("-lutil");
+    }
+}
+
+void appendWindowsSystemLibraries(std::vector<std::string> &arguments, TargetPlatform platform) {
+    if (platform == TargetPlatform::Windows) {
+        arguments.insert(arguments.end(),
+                         {"-lbcrypt", "-lgdi32", "-liphlpapi", "-luser32", "-lws2_32"});
+    }
+}
+
+std::vector<std::string> compilerArguments(const BuildTarget &target, const std::string &compiler,
+                                           const std::filesystem::path &generated,
                                            const std::filesystem::path &output,
                                            const std::filesystem::path &nativeInclude,
                                            const std::vector<std::filesystem::path> &nativeInputs,
@@ -548,8 +884,8 @@ std::vector<std::string> compilerArguments(const std::filesystem::path &generate
         sdkAsset("runtime/src/plugin_sandbox.c",
                  std::filesystem::path{FOUNDATION_RUNTIME_PLUGIN_SANDBOX_SOURCE}),
     };
-    std::vector<std::string> arguments{FOUNDATION_C_COMPILER};
-    const std::string compilerId = FOUNDATION_C_COMPILER_ID;
+    std::vector<std::string> arguments{compiler};
+    const std::string compilerId = target.toolchain ? "Clang" : FOUNDATION_C_COMPILER_ID;
     if (compilerId == "MSVC") {
         auto objectDirectory = generated.parent_path().string();
         objectDirectory.push_back(std::filesystem::path::preferred_separator);
@@ -591,6 +927,9 @@ std::vector<std::string> compilerArguments(const std::filesystem::path &generate
         return arguments;
     }
 
+    if (target.toolchain) {
+        appendTargetCompilerOptions(arguments, target, true);
+    }
     arguments.insert(arguments.end(), {"-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
                                        generated.string()});
     appendSourcePathMap(arguments, compilerId, runtimeInclude.parent_path().parent_path(),
@@ -615,40 +954,16 @@ std::vector<std::string> compilerArguments(const std::filesystem::path &generate
     if (verifyAllocations) {
         arguments.push_back("-DFOUNDATION_VERIFY_ALLOCATIONS=1");
     }
-#ifndef _WIN32
-    arguments.push_back("-pthread");
-#if defined(__APPLE__)
-    arguments.push_back("-Wl,-no_uuid");
-    arguments.push_back("-Wl,-no_adhoc_codesign");
-    arguments.push_back("-Wl,-S");
-    arguments.push_back("-framework");
-    arguments.push_back("ApplicationServices");
-#else
-    arguments.push_back("-ldl");
-#if defined(__linux__)
-    arguments.push_back("-lutil");
-#endif
-#endif
-#endif
+    appendPlatformLinkArguments(arguments, target.platform);
     for (const auto &input : nativeInputs) {
         arguments.push_back(input.string());
     }
     for (const auto &link : nativeLinks) {
         arguments.push_back("-l" + link);
     }
-#ifdef _WIN32
-    arguments.push_back("-lbcrypt");
-    arguments.push_back("-lgdi32");
-    arguments.push_back("-liphlpapi");
-    arguments.push_back("-luser32");
-    arguments.push_back("-lws2_32");
-#endif
+    appendWindowsSystemLibraries(arguments, target.platform);
     arguments.insert(arguments.end(), {"-o", output.string()});
     return arguments;
-}
-
-std::filesystem::path runtimeIncludeDirectory() {
-    return sdkAsset("runtime/include", std::filesystem::path{FOUNDATION_RUNTIME_INCLUDE});
 }
 
 std::vector<std::filesystem::path> runtimeSourceFiles() {
@@ -727,10 +1042,16 @@ bool compilerSupportsTlsDescriptors(const std::filesystem::path &directory) {
 #endif
 }
 
-bool compileLibraryObject(const std::filesystem::path &source,
+bool compileLibraryObject(const BuildTarget &target, const std::string &compiler,
+                          const std::filesystem::path &source,
                           const std::filesystem::path &output,
                           const std::filesystem::path &generatedInclude,
                           bool positionIndependent, bool tlsDescriptors) {
+    if (target.toolchain) {
+        return runProcess(hostedTargetObjectArguments(compiler, target, positionIndependent,
+                                                      source, output, generatedInclude),
+                          ProcessOutput::StdoutToStderrOnFailure) == 0;
+    }
     const auto runtimeInclude = runtimeIncludeDirectory();
     const std::string compilerId = FOUNDATION_C_COMPILER_ID;
     std::vector<std::string> arguments{FOUNDATION_C_COMPILER};
@@ -763,38 +1084,48 @@ bool compileLibraryObject(const std::filesystem::path &source,
     return runProcess(arguments, ProcessOutput::StdoutToStderrOnFailure) == 0;
 }
 
-std::string sharedLibraryFilename(std::string_view name, unsigned int soVersion) {
-#ifdef _WIN32
-    static_cast<void>(soVersion);
-    return std::string(name) + ".dll";
-#elif defined(__APPLE__)
-    return "lib" + std::string(name) +
-           (soVersion == 0 ? std::string{} : "." + std::to_string(soVersion)) + ".dylib";
+bool msvcLibraryNames(const BuildTarget &target) {
+    if (!target.toolchain) {
+#if defined(_WIN32) && defined(_MSC_VER)
+        return true;
 #else
+        return false;
+#endif
+    }
+    return target.platform == TargetPlatform::Windows &&
+           llvm::Triple(target.selection.triple).isWindowsMSVCEnvironment();
+}
+
+std::string sharedLibraryFilename(TargetPlatform platform, std::string_view name,
+                                  unsigned int soVersion) {
+    if (platform == TargetPlatform::Windows) {
+        return std::string(name) + ".dll";
+    }
+    if (platform == TargetPlatform::MacOS) {
+        return "lib" + std::string(name) +
+               (soVersion == 0 ? std::string{} : "." + std::to_string(soVersion)) + ".dylib";
+    }
     return "lib" + std::string(name) + ".so" +
            (soVersion == 0 ? std::string{} : "." + std::to_string(soVersion));
-#endif
 }
 
-std::string sharedLibraryLinkFilename(std::string_view name) {
-#ifdef _WIN32
-    return std::string(name) + ".dll";
-#elif defined(__APPLE__)
-    return "lib" + std::string(name) + ".dylib";
-#else
+std::string sharedLibraryLinkFilename(TargetPlatform platform, std::string_view name) {
+    if (platform == TargetPlatform::Windows) {
+        return std::string(name) + ".dll";
+    }
+    if (platform == TargetPlatform::MacOS) {
+        return "lib" + std::string(name) + ".dylib";
+    }
     return "lib" + std::string(name) + ".so";
-#endif
 }
 
-std::string staticLibraryFilename(std::string_view name) {
-#if defined(_WIN32) && defined(_MSC_VER)
-    return std::string(name) + ".lib";
-#else
+std::string staticLibraryFilename(const BuildTarget &target, std::string_view name) {
+    if (msvcLibraryNames(target)) {
+        return std::string(name) + ".lib";
+    }
     return "lib" + std::string(name) + ".a";
-#endif
 }
 
-#if !defined(_WIN32) && !defined(__APPLE__)
 std::string renderElfVersionScript(const PackageInterface &packageInterface) {
     std::ostringstream output;
     output << "FOUNDATION_" << packageInterface.abiMajor << " {\n    global:\n";
@@ -811,9 +1142,7 @@ std::string renderElfVersionScript(const PackageInterface &packageInterface) {
               "};\n";
     return output.str();
 }
-#endif
 
-#if defined(__APPLE__)
 std::string renderExportList(const PackageInterface &packageInterface, bool leadingUnderscore) {
     std::ostringstream output;
     const auto prefix = leadingUnderscore ? "_" : "";
@@ -827,9 +1156,7 @@ std::string renderExportList(const PackageInterface &packageInterface, bool lead
            << prefix << "fdn_panic_cstr\n";
     return output.str();
 }
-#endif
 
-#ifdef _WIN32
 std::string renderWindowsDefinition(const PackageInterface &packageInterface) {
     std::ostringstream output;
     output << "LIBRARY " << packageInterface.library << "\nEXPORTS\n";
@@ -843,10 +1170,34 @@ std::string renderWindowsDefinition(const PackageInterface &packageInterface) {
               "    fdn_panic_cstr\n";
     return output.str();
 }
-#endif
 
-bool archiveLibrary(const std::filesystem::path &output,
+// Names the export control file of a shared library and renders it: a version script for ELF,
+// an exported symbols list for Mach-O, and a module definition for PE.
+std::pair<std::string, std::string> sharedLibraryControl(TargetPlatform platform,
+                                                         const PackageInterface &packageInterface) {
+    if (platform == TargetPlatform::Windows) {
+        return {"exports.def", renderWindowsDefinition(packageInterface)};
+    }
+    if (platform == TargetPlatform::MacOS) {
+        return {"exports.list", renderExportList(packageInterface, true)};
+    }
+    return {"exports.map", renderElfVersionScript(packageInterface)};
+}
+
+bool archiveLibrary(const BuildTarget &target, const std::filesystem::path &output,
                     const std::vector<std::filesystem::path> &objects) {
+    if (target.toolchain) {
+        std::vector<ArchiveMember> members;
+        for (const auto &object : objects) {
+            members.push_back({object.filename().string(), object});
+        }
+        Diagnostics diagnostics;
+        if (!writeDeterministicArchive(output, members, target.selection.triple, diagnostics)) {
+            std::cerr << renderDiagnostics(output.string(), {}, diagnostics);
+            return false;
+        }
+        return true;
+    }
     std::vector<std::string> arguments;
     const std::string compilerId = FOUNDATION_C_COMPILER_ID;
     if (compilerId == "MSVC") {
@@ -860,15 +1211,14 @@ bool archiveLibrary(const std::filesystem::path &output,
     return runProcess(arguments, ProcessOutput::StdoutToStderrOnFailure) == 0;
 }
 
-bool linkSharedLibrary(const std::filesystem::path &output,
+bool linkSharedLibrary(const BuildTarget &target, const std::string &compiler,
+                       const std::filesystem::path &output,
                        const std::vector<std::filesystem::path> &objects,
                        const PackageInterface &packageInterface,
                        const std::filesystem::path &controlFile,
                        const std::filesystem::path &importLibrary) {
-    static_cast<void>(packageInterface);
-    static_cast<void>(importLibrary);
-    std::vector<std::string> arguments{FOUNDATION_C_COMPILER};
-    const std::string compilerId = FOUNDATION_C_COMPILER_ID;
+    std::vector<std::string> arguments{compiler};
+    const std::string compilerId = target.toolchain ? "Clang" : FOUNDATION_C_COMPILER_ID;
     if (compilerId == "MSVC") {
         arguments.insert(arguments.end(), {"/nologo", "/LD", "/Fe:" + output.string()});
         for (const auto &object : objects) {
@@ -887,27 +1237,32 @@ bool linkSharedLibrary(const std::filesystem::path &output,
         return runProcess(arguments, ProcessOutput::StdoutToStderrOnFailure) == 0;
     }
 
+    if (target.toolchain) {
+        appendTargetCompilerOptions(arguments, target, true);
+    }
     arguments.push_back("-shared");
     for (const auto &object : objects) {
         arguments.push_back(object.string());
     }
-#ifdef _WIN32
-    arguments.insert(arguments.end(), {"-Wl,--no-undefined", controlFile.string(),
-                                       "-Wl,--out-implib," + importLibrary.string(),
-                                       "-lbcrypt", "-lgdi32", "-liphlpapi", "-luser32",
-                                       "-lws2_32"});
-#elif defined(__APPLE__)
-    const auto installName = "@rpath/" + sharedLibraryFilename(packageInterface.library,
-                                                                 packageInterface.soVersion);
-    arguments.insert(arguments.end(), {"-Wl,-undefined,error", "-Wl,-install_name," + installName,
-                                       "-Wl,-exported_symbols_list," + controlFile.string(),
-                                       "-Wl,-S", "-pthread", "-framework", "ApplicationServices"});
-#else
-    arguments.insert(arguments.end(), {"-Wl,--no-undefined",
-                                       "-Wl,-soname," + output.filename().string(),
-                                       "-Wl,--version-script," + controlFile.string(),
-                                       "-pthread", "-ldl"});
-#endif
+    if (target.platform == TargetPlatform::Windows) {
+        arguments.insert(arguments.end(), {"-Wl,--no-undefined", controlFile.string(),
+                                           "-Wl,--out-implib," + importLibrary.string(),
+                                           "-lbcrypt", "-lgdi32", "-liphlpapi", "-luser32",
+                                           "-lws2_32"});
+    } else if (target.platform == TargetPlatform::MacOS) {
+        const auto installName =
+            "@rpath/" + sharedLibraryFilename(target.platform, packageInterface.library,
+                                              packageInterface.soVersion);
+        arguments.insert(arguments.end(),
+                         {"-Wl,-undefined,error", "-Wl,-install_name," + installName,
+                          "-Wl,-exported_symbols_list," + controlFile.string(), "-Wl,-S",
+                          "-pthread", "-framework", "ApplicationServices"});
+    } else {
+        arguments.insert(arguments.end(), {"-Wl,--no-undefined",
+                                           "-Wl,-soname," + output.filename().string(),
+                                           "-Wl,--version-script," + controlFile.string(),
+                                           "-pthread", "-ldl"});
+    }
     for (const auto &link : packageInterface.links) {
         if (!link.target.has_value() || targetSelected(*link.target, packageInterface.target)) {
             arguments.push_back("-l" + link.name);
@@ -988,18 +1343,52 @@ nativeBuildInputs(const std::filesystem::path &source, ProjectMode mode,
     return result;
 }
 
+// Resolves the target and checks it against the lock. Prints the diagnostics of a failure.
+std::optional<BuildTarget> commandTarget(const std::filesystem::path &source,
+                                         const TargetOptions &options) {
+    Diagnostics diagnostics;
+    auto target = resolveBuildTarget(options, diagnostics);
+    if (target.has_value() && !lockMatchesTarget(source, options, *target, diagnostics)) {
+        target.reset();
+    }
+    if (!target.has_value()) {
+        std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
+    }
+    return target;
+}
+
+// Selects the C compiler that compiles the runtime and links: the configured C compiler for the
+// host without target options, and the identified target Clang otherwise.
+std::optional<std::string> commandCompiler(const std::filesystem::path &source,
+                                           const BuildTarget &target, bool positionIndependent,
+                                           const std::filesystem::path &directory) {
+    if (!target.toolchain) {
+        return std::string(FOUNDATION_C_COMPILER);
+    }
+    Diagnostics diagnostics;
+    auto compiler = selectTargetCompiler(target, positionIndependent, directory, diagnostics);
+    if (!compiler.has_value()) {
+        std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
+    }
+    return compiler;
+}
+
 int buildCompilation(const std::filesystem::path &source, const std::filesystem::path &output,
                      const std::filesystem::path &temporarySource,
                      const std::filesystem::path &temporaryHeader,
                      const std::vector<std::filesystem::path> &nativeInputs,
                      const std::vector<std::string> &nativeLinks,
-                     BackendKind backend) {
+                     BackendKind backend, const BuildTarget &target) {
+    if (target.platform == TargetPlatform::Freestanding) {
+        std::cerr << "foundationc: executables cannot target freestanding; use build-library\n";
+        return 2;
+    }
     const auto native = nativeBuildInputs(source, ProjectMode::Production,
-                                          nativeInputs, nativeLinks);
+                                          nativeInputs, nativeLinks, target.platform);
     if (!native.has_value()) {
         return 1;
     }
-    auto compilation = compile(source);
+    auto compilation = compile(source, {}, target.platform);
     if (const auto status = report(source, compilation); status != 0) {
         return status;
     }
@@ -1007,26 +1396,24 @@ int buildCompilation(const std::filesystem::path &source, const std::filesystem:
         !writeFile(temporaryHeader, compilation.generatedCHeader)) {
         return 1;
     }
+    const auto compiler = commandCompiler(source, target, false, temporaryHeader.parent_path());
+    if (!compiler.has_value()) {
+        return 1;
+    }
     if (backend == BackendKind::Llvm) {
+        auto options = targetCodegenOptions(target);
+        options.sourcePaths = llvmSourcePaths(compilation.sources);
         if (!compilation.fir.has_value() ||
-            !emitLlvmObject(*compilation.fir, temporarySource,
-                            source.generic_string(),
-                            LlvmCodegenOptions{
-                                .targetTriple = defaultLlvmTargetTriple(),
-                                .optimize = true,
-                                .verifyAllocations = false,
-                                .sourcePaths = llvmSourcePaths(compilation.sources),
-                                .entry = std::nullopt,
-                                .libraryPackage = std::nullopt,
-                            },
+            !emitLlvmObject(*compilation.fir, temporarySource, source.generic_string(), options,
                             compilation.diagnostics)) {
             return report(source, compilation);
         }
     } else if (!writeFile(temporarySource, compilation.generatedC)) {
         return 1;
     }
-    return runProcess(compilerArguments(temporarySource, output, temporaryHeader.parent_path(),
-                                        native->sources, native->links),
+    return runProcess(compilerArguments(target, *compiler, temporarySource, output,
+                                        temporaryHeader.parent_path(), native->sources,
+                                        native->links),
                       ProcessOutput::StdoutToStderrOnFailure);
 }
 
@@ -1366,25 +1753,59 @@ int emitCHeaderFile(const std::filesystem::path &source, const std::filesystem::
 }
 
 int emitLlvmIrFile(const std::filesystem::path &source,
-                   const std::filesystem::path &output) {
-    auto compilation = compile(source);
+                   const std::filesystem::path &output,
+                   const TargetOptions &targetOptions) {
+    const auto target = commandTarget(source, targetOptions);
+    if (!target.has_value()) {
+        return 1;
+    }
+    auto options = targetCodegenOptions(*target);
+    if (target->platform == TargetPlatform::Freestanding) {
+        const auto manifestPath = discoverPackageManifest(source);
+        if (!manifestPath.has_value()) {
+            std::cerr << "foundationc: a freestanding emit-llvm requires a package project\n";
+            return 2;
+        }
+        const auto manifest = readPackageManifest(*manifestPath);
+        if (!manifest.value.has_value()) {
+            for (const auto &error : manifest.errors) {
+                std::cerr << renderPackageError(error);
+            }
+            return 1;
+        }
+        auto analysis = analyzeProject(source, {}, AnalyzeOptions{.requireMain = false},
+                                       ProjectMode::Production, TargetPlatform::Freestanding);
+        Compilation result;
+        result.sources = analysis.sources;
+        result.diagnostics = analysis.diagnostics;
+        if (const auto status = report(source, result); status != 0) {
+            return status;
+        }
+        if (!analysis.semantic.has_value()) {
+            return 1;
+        }
+        const auto fir = lower(analysis.program, *analysis.semantic);
+        options.sourcePaths = llvmReproducibleSourcePaths(analysis.sources);
+        options.libraryPackage = manifest.value->name;
+        options.positionIndependent = false;
+        options.freestanding = true;
+        const auto generated = emitLlvmIr(fir, manifestPath->filename().generic_string(),
+                                          options, result.diagnostics);
+        if (!generated.has_value()) {
+            return report(source, result);
+        }
+        return writeFile(output, *generated) ? 0 : 1;
+    }
+    auto compilation = compile(source, {}, target->platform);
     if (const auto status = report(source, compilation); status != 0) {
         return status;
     }
     if (!compilation.fir.has_value()) {
         return 1;
     }
-    const auto generated = emitLlvmIr(
-        *compilation.fir, source.generic_string(),
-        LlvmCodegenOptions{
-            .targetTriple = defaultLlvmTargetTriple(),
-            .optimize = true,
-            .verifyAllocations = false,
-            .sourcePaths = llvmSourcePaths(compilation.sources),
-            .entry = std::nullopt,
-            .libraryPackage = std::nullopt,
-        },
-        compilation.diagnostics);
+    options.sourcePaths = llvmSourcePaths(compilation.sources);
+    const auto generated = emitLlvmIr(*compilation.fir, source.generic_string(), options,
+                                      compilation.diagnostics);
     if (!generated.has_value()) {
         return report(source, compilation);
     }
@@ -1402,7 +1823,7 @@ int emitMetadataFile(const std::filesystem::path &source, const std::filesystem:
 
 int emitPackageInterfaceFile(const std::filesystem::path &source,
                              const std::filesystem::path &output,
-                             const std::optional<FreestandingOptions> &freestanding) {
+                             const TargetOptions &targetOptions) {
     const auto manifestPath = discoverPackageManifest(source);
     if (!manifestPath.has_value()) {
         std::cerr << "foundationc: emit-pii requires a package project\n";
@@ -1426,28 +1847,22 @@ int emitPackageInterfaceFile(const std::filesystem::path &source,
     }
 
     const auto freestandingLock = lock.value->target == TargetPlatform::Freestanding;
-    if (freestandingLock && !freestanding.has_value()) {
+    if (freestandingLock && !targetOptions.triple.has_value()) {
         std::cerr << "foundationc: emit-pii requires --triple for a freestanding lock\n";
         return 2;
     }
-    if (!freestandingLock && freestanding.has_value()) {
-        std::cerr << "foundationc: --triple, --cpu, and --features require a freestanding lock\n";
-        return 2;
+    const auto target = commandTarget(source, targetOptions);
+    if (!target.has_value()) {
+        return 1;
     }
     std::optional<LlvmTargetSelection> selection;
-    if (freestanding.has_value()) {
-        Diagnostics targetDiagnostics;
-        selection = selectLlvmTarget(freestanding->triple, freestanding->cpu,
-                                     freestanding->features, targetDiagnostics);
-        if (!selection.has_value()) {
-            std::cerr << renderDiagnostics(source.string(), {}, targetDiagnostics);
-            return 1;
-        }
+    if (freestandingLock) {
+        selection = target->selection;
     }
 
     auto analysis = analyzeProject(
         source, {}, AnalyzeOptions{.requireMain = false}, ProjectMode::Production,
-        freestandingLock ? TargetPlatform::Freestanding : hostTargetPlatform());
+        freestandingLock ? TargetPlatform::Freestanding : target->platform);
     std::optional<PackageInterface> packageInterface;
     if (analysis.semantic.has_value()) {
         const auto fir = lower(analysis.program, *analysis.semantic);
@@ -1716,15 +2131,19 @@ int emitApplicationHostFile(const std::filesystem::path &source,
 int buildFile(const std::filesystem::path &source, const std::filesystem::path &output,
               const std::vector<std::filesystem::path> &nativeInputs,
               const std::vector<std::string> &nativeLinks,
-              BackendKind backend) {
+              BackendKind backend, const TargetOptions &targetOptions) {
+    const auto target = commandTarget(source, targetOptions);
+    if (!target.has_value()) {
+        return 1;
+    }
     auto temporary = createTempDirectory();
     if (!temporary.has_value()) {
         return 1;
     }
-    const auto generated = generatedProgramPath(temporary->path(), backend);
+    const auto generated = generatedProgramPath(temporary->path(), backend, target->platform);
     return buildCompilation(source, output, generated,
                             temporary->path() / "foundation_abi.h", nativeInputs, nativeLinks,
-                            backend);
+                            backend, *target);
 }
 
 namespace {
@@ -1738,110 +2157,11 @@ std::vector<ArchiveMember> runtimeCoreSources() {
     };
 }
 
-// Every freestanding C compilation uses this option set. The CPU and feature options follow
-// every option the Clang driver derives from the triple, so explicit entries take precedence.
-// Without --cpu, Clang keeps its default CPU for the triple.
-std::vector<std::string> freestandingCompilerArguments(
-    const std::string &compiler, const LlvmTargetSelection &target, bool positionIndependent,
-    const std::filesystem::path &source, const std::filesystem::path &output,
-    const std::filesystem::path &generatedInclude) {
-    const auto runtimeInclude = runtimeIncludeDirectory();
-    std::vector<std::string> arguments{compiler,
-                                       "--target=" + target.triple,
-                                       "-std=c11",
-                                       "-ffreestanding",
-                                       "-nostdlibinc",
-                                       "-O2",
-                                       "-Wall",
-                                       "-Wextra",
-                                       "-Wpedantic",
-                                       "-Werror",
-                                       "-ffunction-sections",
-                                       "-fdata-sections",
-                                       "-DFOUNDATION_FREESTANDING=1",
-                                       // The archive is static, so library.h must not import.
-                                       "-DFOUNDATION_LIBRARY_STATIC=1"};
-    if (target.coff) {
-        // Clang's incremental linking mode stamps COFF objects with the current time.
-        arguments.push_back("-mno-incremental-linker-compatible");
-    }
-    const llvm::Triple triple(target.triple);
-    if (triple.isAArch64() && triple.isOSLinux()) {
-        // The freestanding archive cannot depend on compiler-rt's outlined atomics.
-        arguments.push_back("-mno-outline-atomics");
-    }
-    if (target.cpuSelected) {
-        arguments.insert(arguments.end(), {"-Xclang", "-target-cpu", "-Xclang", target.cpu});
-    }
-    for (const auto &feature : target.features) {
-        arguments.insert(arguments.end(), {"-Xclang", "-target-feature", "-Xclang", feature});
-    }
-    appendSourcePathMap(arguments, "Clang", runtimeInclude.parent_path().parent_path(),
-                        "foundation-sdk");
-    appendSourcePathMap(arguments, "Clang", source.parent_path(), "source");
-    if (positionIndependent) {
-        arguments.push_back("-fPIC");
-    }
-    arguments.insert(arguments.end(), {"-I", runtimeInclude.string(), "-I",
-                                       generatedInclude.string(), "-c", source.string(), "-o",
-                                       output.string()});
-    return arguments;
-}
-
-// Identifies the selected C compiler as Clang, then compiles a probe with the complete option
-// set. Reports FDN8008 when either step fails.
-std::optional<std::string> selectFreestandingCompiler(const FreestandingOptions &options,
-                                                      const LlvmTargetSelection &target,
-                                                      bool positionIndependent,
-                                                      const std::filesystem::path &directory,
-                                                      Diagnostics &diagnostics) {
-    std::string compiler;
-    if (options.cCompiler.has_value()) {
-        compiler = options.cCompiler->string();
-    } else {
-        const std::string compilerId = FOUNDATION_C_COMPILER_ID;
-        if (compilerId != "Clang" && compilerId != "AppleClang") {
-            diagnostics.error("FDN8008",
-                              "configured C compiler " + std::string(FOUNDATION_C_COMPILER) +
-                                  " is " + compilerId + ", not Clang; pass --cc <clang>",
-                              {});
-            return std::nullopt;
-        }
-        compiler = FOUNDATION_C_COMPILER;
-    }
-    std::string version;
-    const auto versionStatus = runProcess({compiler, "--version"}, ProcessOutput::Capture,
-                                          &version);
-    static const std::regex clangVersion("clang version ([0-9]+(\\.[0-9]+)*)");
-    if (versionStatus != 0 ||
-        !std::regex_search(version.substr(0, version.find('\n')), clangVersion)) {
-        diagnostics.error("FDN8008",
-                          "C compiler " + compiler +
-                              " failed Clang identification: --version did not report a clang "
-                              "version",
-                          {});
-        return std::nullopt;
-    }
-    // -Wpedantic rejects an empty translation unit, so the probe declares one type.
-    const auto probe = directory / "probe.c";
-    if (!writeFile(probe, "typedef int foundation_freestanding_probe;\n") ||
-        runProcess(freestandingCompilerArguments(compiler, target, positionIndependent, probe,
-                                                 directory / "probe.o", directory),
-                   ProcessOutput::StdoutToStderrOnFailure) != 0) {
-        diagnostics.error("FDN8008",
-                          "C compiler " + compiler + " failed the freestanding probe for " +
-                              target.triple,
-                          {});
-        return std::nullopt;
-    }
-    return compiler;
-}
-
 int buildFreestandingLibrary(const std::filesystem::path &source,
                              const std::filesystem::path &outputDirectory,
                              const std::vector<std::filesystem::path> &nativeInputs,
                              BackendKind backend, bool positionIndependent,
-                             const FreestandingOptions &options) {
+                             const BuildTarget &target) {
     const auto manifestPath = discoverPackageManifest(source);
     if (!manifestPath.has_value()) {
         std::cerr << "foundationc: build-library requires a package project\n";
@@ -1865,26 +2185,12 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
         }
         return 1;
     }
-    if (lock.value->target != TargetPlatform::Freestanding) {
-        std::cerr << "foundationc: build-library --target freestanding requires a freestanding "
-                     "lock\n";
-        return 2;
-    }
-    Diagnostics toolchainDiagnostics;
-    const auto target = selectLlvmTarget(options.triple, options.cpu, options.features,
-                                         toolchainDiagnostics);
-    if (!target.has_value()) {
-        std::cerr << renderDiagnostics(source.string(), {}, toolchainDiagnostics);
-        return 1;
-    }
     auto temporary = createTempDirectory();
     if (!temporary.has_value()) {
         return 1;
     }
-    const auto compiler = selectFreestandingCompiler(options, *target, positionIndependent,
-                                                     temporary->path(), toolchainDiagnostics);
+    const auto compiler = commandCompiler(source, target, positionIndependent, temporary->path());
     if (!compiler.has_value()) {
-        std::cerr << renderDiagnostics(source.string(), {}, toolchainDiagnostics);
         return 1;
     }
     const auto native = nativeBuildInputs(source, ProjectMode::Production, nativeInputs, {},
@@ -1925,8 +2231,9 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
         }
     }
     packageInterface->abiMinor = 4;
-    packageInterface->freestanding = freestandingInterface(
-        *fir, manifest.value->name, target->triple, target->cpu, target->features);
+    packageInterface->freestanding =
+        freestandingInterface(*fir, manifest.value->name, target.selection.triple,
+                              target.selection.cpu, target.selection.features);
 
     const auto headerContents = emitPackageCHeader(*fir, manifest.value->name,
                                                    packageInterface->library);
@@ -1940,19 +2247,12 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
     const auto librarySourceIdentity = manifestPath->filename().generic_string();
     if (backend == BackendKind::Llvm) {
         Diagnostics diagnostics;
-        if (!emitLlvmObject(*fir, generatedObject, librarySourceIdentity,
-                            LlvmCodegenOptions{
-                                .targetTriple = target->triple,
-                                .optimize = true,
-                                .verifyAllocations = false,
-                                .sourcePaths = llvmReproducibleSourcePaths(analysis.sources),
-                                .entry = std::nullopt,
-                                .libraryPackage = manifest.value->name,
-                                .cpu = target->cpu,
-                                .features = target->features,
-                                .positionIndependent = positionIndependent,
-                                .freestanding = true,
-                            },
+        auto options = targetCodegenOptions(target);
+        options.sourcePaths = llvmReproducibleSourcePaths(analysis.sources);
+        options.libraryPackage = manifest.value->name;
+        options.positionIndependent = positionIndependent;
+        options.freestanding = true;
+        if (!emitLlvmObject(*fir, generatedObject, librarySourceIdentity, options,
                             diagnostics)) {
             std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
             return 1;
@@ -1961,7 +2261,7 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
         const auto generatedSource = temporary->path() / "foundation.c";
         if (!writeFile(generatedSource, emitPackageC(*fir, manifest.value->name,
                                                      librarySourceIdentity, true)) ||
-            runProcess(freestandingCompilerArguments(*compiler, *target, positionIndependent,
+            runProcess(freestandingCompilerArguments(*compiler, target, positionIndependent,
                                                      generatedSource, generatedObject,
                                                      temporary->path()),
                        ProcessOutput::StdoutToStderrOnFailure) != 0) {
@@ -1971,7 +2271,7 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
     members.push_back({"foundation.o", generatedObject});
     for (const auto &core : runtimeCoreSources()) {
         const auto object = temporary->path() / core.name;
-        if (runProcess(freestandingCompilerArguments(*compiler, *target, positionIndependent,
+        if (runProcess(freestandingCompilerArguments(*compiler, target, positionIndependent,
                                                      core.path, object, temporary->path()),
                        ProcessOutput::StdoutToStderrOnFailure) != 0) {
             return 1;
@@ -1986,7 +2286,7 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
             continue;
         }
         const auto object = temporary->path() / name;
-        if (runProcess(freestandingCompilerArguments(*compiler, *target, positionIndependent,
+        if (runProcess(freestandingCompilerArguments(*compiler, target, positionIndependent,
                                                      input, object, temporary->path()),
                        ProcessOutput::StdoutToStderrOnFailure) != 0) {
             return 1;
@@ -1996,7 +2296,8 @@ int buildFreestandingLibrary(const std::filesystem::path &source,
     const auto artifactName = "lib" + packageInterface->library + ".a";
     const auto artifact = temporary->path() / artifactName;
     Diagnostics archiveDiagnostics;
-    if (!writeDeterministicArchive(artifact, members, target->triple, archiveDiagnostics)) {
+    if (!writeDeterministicArchive(artifact, members, target.selection.triple,
+                                   archiveDiagnostics)) {
         std::cerr << renderDiagnostics(source.string(), {}, archiveDiagnostics);
         return 1;
     }
@@ -2062,10 +2363,18 @@ int buildLibrary(const std::filesystem::path &source,
                  const std::vector<std::filesystem::path> &nativeInputs,
                  BackendKind backend,
                  bool positionIndependent,
-                 const std::optional<FreestandingOptions> &freestanding) {
-    if (freestanding.has_value()) {
+                 const TargetOptions &targetOptions) {
+    const auto target = commandTarget(source, targetOptions);
+    if (!target.has_value()) {
+        return 1;
+    }
+    if (target->platform == TargetPlatform::Freestanding) {
+        if (kind != LibraryKind::Static) {
+            std::cerr << "foundationc: a freestanding library is static\n";
+            return 2;
+        }
         return buildFreestandingLibrary(source, outputDirectory, nativeInputs, backend,
-                                        positionIndependent, *freestanding);
+                                        positionIndependent, *target);
     }
     const auto manifestPath = discoverPackageManifest(source);
     if (!manifestPath.has_value()) {
@@ -2091,12 +2400,12 @@ int buildLibrary(const std::filesystem::path &source,
         }
         return 1;
     }
-    if (lock.value->target != hostTargetPlatform()) {
+    if (lock.value->target != target->platform) {
         std::cerr << "foundationc: build-library requires a lock for the host target\n";
         return 2;
     }
     const auto native = nativeBuildInputs(source, ProjectMode::Production,
-                                          nativeInputs, {});
+                                          nativeInputs, {}, target->platform);
     if (!native.has_value()) {
         return 1;
     }
@@ -2145,31 +2454,26 @@ int buildLibrary(const std::filesystem::path &source,
         return 1;
     }
 
-#ifdef _WIN32
-    constexpr std::string_view objectExtension = ".obj";
-#else
-    constexpr std::string_view objectExtension = ".o";
-#endif
+    const auto objectExtension = targetObjectExtension(*target);
     std::vector<std::filesystem::path> objects;
     const auto compilePositionIndependent =
         kind == LibraryKind::Shared || positionIndependent;
-    const auto tlsDescriptors =
-        compilePositionIndependent && compilerSupportsTlsDescriptors(temporary->path());
+    const auto compiler =
+        commandCompiler(source, *target, compilePositionIndependent, temporary->path());
+    if (!compiler.has_value()) {
+        return 1;
+    }
+    const auto tlsDescriptors = !target->toolchain && compilePositionIndependent &&
+                                compilerSupportsTlsDescriptors(temporary->path());
     const auto generatedObject = temporary->path() / ("foundation" + std::string(objectExtension));
     const auto librarySourceIdentity = manifestPath->filename().generic_string();
     if (backend == BackendKind::Llvm) {
         Diagnostics diagnostics;
-        if (!emitLlvmObject(
-                *fir, generatedObject, librarySourceIdentity,
-                LlvmCodegenOptions{
-                    .targetTriple = defaultLlvmTargetTriple(),
-                    .optimize = true,
-                    .verifyAllocations = false,
-                    .sourcePaths = llvmReproducibleSourcePaths(analysis.sources),
-                    .entry = std::nullopt,
-                    .libraryPackage = manifest.value->name,
-                },
-                diagnostics)) {
+        auto options = targetCodegenOptions(*target);
+        options.sourcePaths = llvmReproducibleSourcePaths(analysis.sources);
+        options.libraryPackage = manifest.value->name;
+        if (!emitLlvmObject(*fir, generatedObject, librarySourceIdentity, options,
+                            diagnostics)) {
             std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
             return 1;
         }
@@ -2177,8 +2481,9 @@ int buildLibrary(const std::filesystem::path &source,
         const auto generatedSource = temporary->path() / "foundation.c";
         if (!writeFile(generatedSource,
                        emitPackageC(*fir, manifest.value->name, librarySourceIdentity)) ||
-            !compileLibraryObject(generatedSource, generatedObject, temporary->path(),
-                                  compilePositionIndependent, tlsDescriptors)) {
+            !compileLibraryObject(*target, *compiler, generatedSource, generatedObject,
+                                  temporary->path(), compilePositionIndependent,
+                                  tlsDescriptors)) {
             return 1;
         }
     }
@@ -2188,8 +2493,9 @@ int buildLibrary(const std::filesystem::path &source,
     for (std::size_t index = 0; index < runtimeSources.size(); ++index) {
         const auto object = temporary->path() /
                             ("runtime-" + std::to_string(index) + std::string(objectExtension));
-        if (!compileLibraryObject(runtimeSources[index], object, temporary->path(),
-                                  compilePositionIndependent, tlsDescriptors)) {
+        if (!compileLibraryObject(*target, *compiler, runtimeSources[index], object,
+                                  temporary->path(), compilePositionIndependent,
+                                  tlsDescriptors)) {
             return 1;
         }
         objects.push_back(object);
@@ -2200,7 +2506,7 @@ int buildLibrary(const std::filesystem::path &source,
             const auto object = temporary->path() /
                                 ("native-" + std::to_string(index) +
                                  std::string(objectExtension));
-            if (!compileLibraryObject(input, object, temporary->path(),
+            if (!compileLibraryObject(*target, *compiler, input, object, temporary->path(),
                                       compilePositionIndependent, tlsDescriptors)) {
                 return 1;
             }
@@ -2211,30 +2517,24 @@ int buildLibrary(const std::filesystem::path &source,
     }
 
     const auto artifactName = kind == LibraryKind::Shared
-                                  ? sharedLibraryFilename(packageInterface->library,
+                                  ? sharedLibraryFilename(target->platform,
+                                                          packageInterface->library,
                                                           packageInterface->soVersion)
-                                  : staticLibraryFilename(packageInterface->library);
+                                  : staticLibraryFilename(*target, packageInterface->library);
     const auto artifact = temporary->path() / artifactName;
     const auto importLibrary = temporary->path() /
-                               staticLibraryFilename(packageInterface->library);
+                               staticLibraryFilename(*target, packageInterface->library);
     if (kind == LibraryKind::Static) {
-        if (!archiveLibrary(artifact, objects)) {
+        if (!archiveLibrary(*target, artifact, objects)) {
             return 1;
         }
     } else {
-        const auto control = temporary->path() /
-#ifdef _WIN32
-                             "exports.def";
-        const auto controlContents = renderWindowsDefinition(*packageInterface);
-#elif defined(__APPLE__)
-                             "exports.list";
-        const auto controlContents = renderExportList(*packageInterface, true);
-#else
-                             "exports.map";
-        const auto controlContents = renderElfVersionScript(*packageInterface);
-#endif
+        const auto [controlName, controlContents] =
+            sharedLibraryControl(target->platform, *packageInterface);
+        const auto control = temporary->path() / controlName;
         if (!writeFile(control, controlContents) ||
-            !linkSharedLibrary(artifact, objects, *packageInterface, control, importLibrary)) {
+            !linkSharedLibrary(*target, *compiler, artifact, objects, *packageInterface, control,
+                               importLibrary)) {
             return 1;
         }
     }
@@ -2279,9 +2579,9 @@ int buildLibrary(const std::filesystem::path &source,
                   << error.message() << '\n';
         return 1;
     }
-#ifndef _WIN32
-    if (kind == LibraryKind::Shared) {
-        const auto linkName = sharedLibraryLinkFilename(packageInterface->library);
+    if (kind == LibraryKind::Shared && target->platform != TargetPlatform::Windows) {
+        const auto linkName =
+            sharedLibraryLinkFilename(target->platform, packageInterface->library);
         if (linkName != artifactName) {
             const auto publishedLink = libraryDirectory / linkName;
             error.clear();
@@ -2297,9 +2597,8 @@ int buildLibrary(const std::filesystem::path &source,
             }
         }
     }
-#endif
-#ifdef _WIN32
-    if (kind == LibraryKind::Shared && std::filesystem::exists(importLibrary)) {
+    if (kind == LibraryKind::Shared && target->platform == TargetPlatform::Windows &&
+        std::filesystem::exists(importLibrary)) {
         std::filesystem::copy_file(importLibrary,
                                    libraryDirectory / importLibrary.filename(),
                                    std::filesystem::copy_options::overwrite_existing, error);
@@ -2309,7 +2608,6 @@ int buildLibrary(const std::filesystem::path &source,
             return 1;
         }
     }
-#endif
     std::cout << "library " << publishedArtifact.generic_string() << '\n'
               << "header "
               << (includeDirectory / (packageInterface->library + ".h")).generic_string()
@@ -2444,7 +2742,20 @@ int runFile(const std::filesystem::path &source,
             const std::vector<std::filesystem::path> &nativeInputs,
             const std::vector<std::string> &nativeLinks,
             const std::vector<std::string> &arguments,
-            BackendKind backend) {
+            BackendKind backend, const TargetOptions &targetOptions) {
+    const auto target = commandTarget(source, targetOptions);
+    if (!target.has_value()) {
+        return 1;
+    }
+    if (target->cross) {
+        Diagnostics diagnostics;
+        diagnostics.error("FDN8011",
+                          "run cannot execute code built for " + target->selection.triple +
+                              " on this host",
+                          {});
+        std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
+        return 1;
+    }
     auto temporary = createTempDirectory();
     if (!temporary.has_value()) {
         return 1;
@@ -2454,10 +2765,10 @@ int runFile(const std::filesystem::path &source,
 #else
     const auto executable = temporary->path() / "program";
 #endif
-    const auto generated = generatedProgramPath(temporary->path(), backend);
+    const auto generated = generatedProgramPath(temporary->path(), backend, target->platform);
     const auto status = buildCompilation(source, executable, generated,
                                          temporary->path() / "foundation_abi.h", nativeInputs, nativeLinks,
-                                         backend);
+                                         backend, *target);
     if (status != 0) {
         return status;
     }
@@ -2469,14 +2780,32 @@ int runFile(const std::filesystem::path &source,
 int runTests(const std::filesystem::path &source,
              const std::vector<std::filesystem::path> &nativeInputs,
              const std::vector<std::string> &nativeLinks,
-             BackendKind backend) {
+             BackendKind backend, const TargetOptions &targetOptions,
+             const std::optional<std::filesystem::path> &noRunOutput) {
+    const auto target = commandTarget(source, targetOptions);
+    if (!target.has_value()) {
+        return 1;
+    }
+    if (target->cross && !noRunOutput.has_value()) {
+        Diagnostics diagnostics;
+        diagnostics.error("FDN8011",
+                          "test cannot execute code built for " + target->selection.triple +
+                              " on this host; use --no-run",
+                          {});
+        std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
+        return 1;
+    }
+    if (target->platform == TargetPlatform::Freestanding) {
+        std::cerr << "foundationc: tests cannot target freestanding\n";
+        return 2;
+    }
     const auto native = nativeBuildInputs(source, ProjectMode::Test,
-                                          nativeInputs, nativeLinks);
+                                          nativeInputs, nativeLinks, target->platform);
     if (!native.has_value()) {
         return 1;
     }
     auto analysis = analyzeProject(source, {}, AnalyzeOptions{.requireMain = false},
-                                   ProjectMode::Test);
+                                   ProjectMode::Test, target->platform);
     if (analysis.diagnostics.hasErrors()) {
         if (analysis.sources.empty()) {
             std::cerr << renderDiagnostics(source.string(), {}, analysis.diagnostics);
@@ -2504,30 +2833,38 @@ int runTests(const std::filesystem::path &source,
     if (!writeFile(header, emitCHeader(fir))) {
         return 1;
     }
+    const auto compiler = commandCompiler(source, *target, false, temporary->path());
+    if (!compiler.has_value()) {
+        return 1;
+    }
+    if (noRunOutput.has_value()) {
+        std::error_code error;
+        std::filesystem::create_directories(*noRunOutput, error);
+        if (error) {
+            std::cerr << "foundationc: cannot create test output directory: " << error.message()
+                      << '\n';
+            return 1;
+        }
+    }
+    const auto executableDirectory = noRunOutput.value_or(temporary->path());
+    const auto executableSuffix =
+        target->platform == TargetPlatform::Windows ? std::string(".exe") : std::string{};
 
     std::size_t passed{};
     for (std::size_t index = 0; index < tests.size(); ++index) {
         const auto function = tests[index];
         const auto generated = temporary->path() /
                                ("test-" + std::to_string(index) +
-                                std::string(generatedProgramExtension(backend)));
-#ifdef _WIN32
+                                std::string(generatedProgramExtension(backend, target->platform)));
         const auto executable =
-            temporary->path() / ("test-" + std::to_string(index) + ".exe");
-#else
-        const auto executable = temporary->path() / ("test-" + std::to_string(index));
-#endif
+            executableDirectory / ("test-" + std::to_string(index) + executableSuffix);
         if (backend == BackendKind::Llvm) {
             Diagnostics diagnostics;
-            if (!emitLlvmObject(
-                    fir, generated, source.generic_string(),
-                    LlvmCodegenOptions{.targetTriple = defaultLlvmTargetTriple(),
-                                       .optimize = true,
-                                       .verifyAllocations = true,
-                                       .sourcePaths = llvmSourcePaths(analysis.sources),
-                                       .entry = function,
-                                       .libraryPackage = std::nullopt},
-                    diagnostics)) {
+            auto options = targetCodegenOptions(*target);
+            options.verifyAllocations = true;
+            options.sourcePaths = llvmSourcePaths(analysis.sources);
+            options.entry = function;
+            if (!emitLlvmObject(fir, generated, source.generic_string(), options, diagnostics)) {
                 std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
                 return 1;
             }
@@ -2536,11 +2873,16 @@ int runTests(const std::filesystem::path &source,
             return 1;
         }
         const auto compiled = runProcess(
-            compilerArguments(generated, executable, temporary->path(), native->sources,
-                              native->links, true),
+            compilerArguments(*target, *compiler, generated, executable, temporary->path(),
+                              native->sources, native->links, true),
             ProcessOutput::StdoutToStderrOnFailure);
         if (compiled != 0) {
             return compiled;
+        }
+        if (noRunOutput.has_value()) {
+            std::cout << "built " << *fir.functions[function].testName << ' '
+                      << executable.generic_string() << '\n';
+            continue;
         }
         std::cout << "test " << *fir.functions[function].testName << '\n' << std::flush;
         const auto status = runProcess({executable.string()});
@@ -2550,6 +2892,10 @@ int runTests(const std::filesystem::path &source,
         } else {
             std::cout << "FAILED " << *fir.functions[function].testName << '\n';
         }
+    }
+    if (noRunOutput.has_value()) {
+        std::cout << tests.size() << " built\n";
+        return 0;
     }
     std::cout << passed << " passed; " << tests.size() - passed << " failed\n";
     return passed == tests.size() ? 0 : 1;

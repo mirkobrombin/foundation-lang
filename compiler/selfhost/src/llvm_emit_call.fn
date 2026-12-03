@@ -22,6 +22,7 @@ fn llvmNumericWidth(&value semanticType) u64 {
 }
 
 fn llvmUncheckedNumericConversion(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     value String,
@@ -40,22 +41,22 @@ fn llvmUncheckedNumericConversion(
             if isSignedSemanticInteger(&source) { "sext" } else { "zext" }
         }
         llvmInstruction(&builder, &state, result + " = " + operation + " " +
-            llvmTypeName(&source) + " " + value + " to " +
-            llvmTypeName(&target))
+            llvmTypeName(&program, &source) + " " + value + " to " +
+            llvmTypeName(&program, &target))
         return result
     }
     if isSemanticInteger(&source) && isSemanticFloating(&target) {
         llvmInstruction(&builder, &state, result + " = " +
             if isSignedSemanticInteger(&source) { "sitofp " } else { "uitofp " } +
-            llvmTypeName(&source) + " " + value + " to " +
-            llvmTypeName(&target))
+            llvmTypeName(&program, &source) + " " + value + " to " +
+            llvmTypeName(&program, &target))
         return result
     }
     if isSemanticFloating(&source) && isSemanticInteger(&target) {
         llvmInstruction(&builder, &state, result + " = " +
             if isSignedSemanticInteger(&target) { "fptosi " } else { "fptoui " } +
-            llvmTypeName(&source) + " " + value + " to " +
-            llvmTypeName(&target))
+            llvmTypeName(&program, &source) + " " + value + " to " +
+            llvmTypeName(&program, &target))
         return result
     }
     if isSemanticFloating(&source) && isSemanticFloating(&target) {
@@ -64,8 +65,8 @@ fn llvmUncheckedNumericConversion(
             "fptrunc "
         } else {
             "fpext "
-        } + llvmTypeName(&source) + " " + value + " to " +
-            llvmTypeName(&target))
+        } + llvmTypeName(&program, &source) + " " + value + " to " +
+            llvmTypeName(&program, &target))
         return result
     }
     panic("LLVM numeric conversion has unsupported types")
@@ -120,6 +121,7 @@ fn llvmFloatIntegerUpper(&value semanticType) String {
 }
 
 fn llvmEmitFiniteCondition(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -129,14 +131,15 @@ fn llvmEmitFiniteCondition(
     const suffix = if valueType.kind.Matches("F32") { "f32" } else { "f64" }
     const name = "llvm.is.fpclass." + suffix
     llvmRequireExternal(&module, name, "i1 @" + name + "(" +
-        llvmTypeName(&valueType) + ", i32)")
+        llvmTypeName(&program, &valueType) + ", i32)")
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = call i1 @" + name + "(" +
-        llvmTypeName(&valueType) + " " + value + ", i32 504)")
+        llvmTypeName(&program, &valueType) + " " + value + ", i32 504)")
     result
 }
 
 fn llvmEmitIntegerRangeCondition(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     value String,
@@ -146,7 +149,7 @@ fn llvmEmitIntegerRangeCondition(
     const wide = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, wide + " = " +
         if isSignedSemanticInteger(&source) { "sext " } else { "zext " } +
-        llvmTypeName(&source) + " " + value + " to i128")
+        llvmTypeName(&program, &source) + " " + value + " to i128")
     const lower = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, lower + " = icmp sge i128 " + wide +
         ", " + llvmIntegerMinimumValue(&target))
@@ -160,6 +163,7 @@ fn llvmEmitIntegerRangeCondition(
 }
 
 fn llvmEmitFloatIntegerRangeCondition(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     value String,
@@ -168,11 +172,11 @@ fn llvmEmitFloatIntegerRangeCondition(
 ) String {
     const lower = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, lower + " = fcmp oge " +
-        llvmTypeName(&source) + " " + value + ", " +
+        llvmTypeName(&program, &source) + " " + value + ", " +
         llvmFloatIntegerLower(&target))
     const upper = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, upper + " = fcmp olt " +
-        llvmTypeName(&source) + " " + value + ", " +
+        llvmTypeName(&program, &source) + " " + value + ", " +
         llvmFloatIntegerUpper(&target))
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -181,6 +185,7 @@ fn llvmEmitFloatIntegerRangeCondition(
 }
 
 fn llvmEmitNumericSuccess(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     result String,
@@ -190,16 +195,19 @@ fn llvmEmitNumericSuccess(
     done String
 ) void {
     const payload = llvmEnumPayloadAddress(
+        &program,
         &builder, &state, result, &resultType, 0)
-    llvmStore(&builder, &state, &target, converted, payload)
+    llvmStore(&program, &builder, &state, &target, converted, payload)
     const tag = llvmEnumTagAddress(
+        &program,
         &builder, &state, result, &resultType)
     var tagType = i32SemanticType()
-    llvmStore(&builder, &state, &tagType, "0", tag)
+    llvmStore(&program, &builder, &state, &tagType, "0", tag)
     llvmBranch(&builder, &state, done)
 }
 
 fn llvmEmitNumericFailure(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     result String,
@@ -209,15 +217,18 @@ fn llvmEmitNumericFailure(
     done String
 ) void {
     const payload = llvmEnumPayloadAddress(
+        &program,
         &builder, &state, result, &resultType, 1)
-    llvmStore(&builder, &state, &errorType, "zeroinitializer", payload)
+    llvmStore(&program, &builder, &state, &errorType, "zeroinitializer", payload)
     const errorTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, payload, &errorType)
     var tagType = i32SemanticType()
-    llvmStore(&builder, &state, &tagType, format.U64(variant), errorTag)
+    llvmStore(&program, &builder, &state, &tagType, format.U64(variant), errorTag)
     const resultTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, result, &resultType)
-    llvmStore(&builder, &state, &tagType, "1", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, "1", resultTag)
     llvmBranch(&builder, &state, done)
 }
 
@@ -237,16 +248,18 @@ fn llvmEmitNumericConversion(
     var target = semanticTypeArenaAt(&call.typeArguments, 1)
     if sameSemanticType(&resultType, &target) {
         const converted = llvmUncheckedNumericConversion(
+            &program,
             &builder, &state, value, &source, &target)
         return llvmEmitted(converted, copySemanticType(&resultType), false, false)
     }
     var errorType = cNumericConversionErrorType(&program, &resultType)
     const address = llvmNextTemporary(&state)
-    llvmStackSlot(&state, address, llvmTypeName(&resultType))
-    llvmStore(&builder, &state, &resultType, "zeroinitializer", address)
+    llvmStackSlot(&state, address, llvmTypeName(&program, &resultType))
+    llvmStore(&program, &builder, &state, &resultType, "zeroinitializer", address)
     const done = llvmNextBlock(&state, "numeric.done")
     if isSemanticInteger(&source) && isSemanticInteger(&target) {
         const condition = llvmEmitIntegerRangeCondition(
+            &program,
             &builder, &state, value, &source, &target)
         const success = llvmNextBlock(&state, "numeric.success")
         const outOfRange = llvmNextBlock(&state, "numeric.out_of_range")
@@ -254,11 +267,12 @@ fn llvmEmitNumericConversion(
             &builder, &state, condition, success, outOfRange)
         llvmBlock(&builder, &state, success)
         const converted = llvmUncheckedNumericConversion(
+            &program,
             &builder, &state, value, &source, &target)
-        llvmEmitNumericSuccess(&builder, &state, address, &resultType,
+        llvmEmitNumericSuccess(&program, &builder, &state, address, &resultType,
             &target, converted, done)
         llvmBlock(&builder, &state, outOfRange)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 0, done)
         llvmBlock(&builder, &state, done)
         return llvmEmitted(address,
@@ -266,41 +280,45 @@ fn llvmEmitNumericConversion(
     }
     if isSemanticFloating(&source) && isSemanticInteger(&target) {
         const finite = llvmEmitFiniteCondition(
+            &program,
             &builder, &module, &state, value, &source)
         const range = llvmNextBlock(&state, "numeric.range")
         const nonFinite = llvmNextBlock(&state, "numeric.non_finite")
         llvmConditionalBranch(
             &builder, &state, finite, range, nonFinite)
         llvmBlock(&builder, &state, nonFinite)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 1, done)
         llvmBlock(&builder, &state, range)
         const inRange = llvmEmitFloatIntegerRangeCondition(
+            &program,
             &builder, &state, value, &source, &target)
         const convert = llvmNextBlock(&state, "numeric.convert")
         const outOfRange = llvmNextBlock(&state, "numeric.out_of_range")
         llvmConditionalBranch(
             &builder, &state, inRange, convert, outOfRange)
         llvmBlock(&builder, &state, outOfRange)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 0, done)
         llvmBlock(&builder, &state, convert)
         const converted = llvmUncheckedNumericConversion(
+            &program,
             &builder, &state, value, &source, &target)
         const roundTrip = llvmUncheckedNumericConversion(
+            &program,
             &builder, &state, converted, &target, &source)
         const exact = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, exact + " = fcmp oeq " +
-            llvmTypeName(&source) + " " + roundTrip + ", " + value)
+            llvmTypeName(&program, &source) + " " + roundTrip + ", " + value)
         const success = llvmNextBlock(&state, "numeric.success")
         const precisionLoss = llvmNextBlock(&state, "numeric.precision_loss")
         llvmConditionalBranch(
             &builder, &state, exact, success, precisionLoss)
         llvmBlock(&builder, &state, success)
-        llvmEmitNumericSuccess(&builder, &state, address, &resultType,
+        llvmEmitNumericSuccess(&program, &builder, &state, address, &resultType,
             &target, converted, done)
         llvmBlock(&builder, &state, precisionLoss)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 2, done)
         llvmBlock(&builder, &state, done)
         return llvmEmitted(address,
@@ -309,32 +327,36 @@ fn llvmEmitNumericConversion(
     var convertBlock = llvmNextBlock(&state, "numeric.convert")
     if isSemanticFloating(&source) {
         const finite = llvmEmitFiniteCondition(
+            &program,
             &builder, &module, &state, value, &source)
         const nonFinite = llvmNextBlock(&state, "numeric.non_finite")
         llvmConditionalBranch(
             &builder, &state, finite, convertBlock, nonFinite)
         llvmBlock(&builder, &state, nonFinite)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 1, done)
     } else {
         llvmBranch(&builder, &state, convertBlock)
     }
     llvmBlock(&builder, &state, convertBlock)
     const converted = llvmUncheckedNumericConversion(
+        &program,
         &builder, &state, value, &source, &target)
     const finiteTarget = llvmEmitFiniteCondition(
+        &program,
         &builder, &module, &state, converted, &target)
     const check = llvmNextBlock(&state, "numeric.check")
     const outOfRange = llvmNextBlock(&state, "numeric.out_of_range")
     llvmConditionalBranch(
         &builder, &state, finiteTarget, check, outOfRange)
     llvmBlock(&builder, &state, outOfRange)
-    llvmEmitNumericFailure(&builder, &state, address, &resultType,
+    llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
         &errorType, 0, done)
     llvmBlock(&builder, &state, check)
     var exact = ""
     if isSemanticInteger(&source) {
         const representable = llvmEmitFloatIntegerRangeCondition(
+            &program,
             &builder, &state, converted, &target, &source)
         const roundTripBlock = llvmNextBlock(&state, "numeric.round_trip")
         const precisionLoss = llvmNextBlock(&state, "numeric.precision_loss")
@@ -342,33 +364,35 @@ fn llvmEmitNumericConversion(
             representable, roundTripBlock, precisionLoss)
         llvmBlock(&builder, &state, roundTripBlock)
         const restored = llvmUncheckedNumericConversion(
+            &program,
             &builder, &state, converted, &target, &source)
         exact = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, exact + " = icmp eq " +
-            llvmTypeName(&source) + " " + restored + ", " + value)
+            llvmTypeName(&program, &source) + " " + restored + ", " + value)
         const success = llvmNextBlock(&state, "numeric.success")
         llvmConditionalBranch(
             &builder, &state, exact, success, precisionLoss)
         llvmBlock(&builder, &state, precisionLoss)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 2, done)
         llvmBlock(&builder, &state, success)
     } else {
         const restored = llvmUncheckedNumericConversion(
+            &program,
             &builder, &state, converted, &target, &source)
         exact = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, exact + " = fcmp oeq " +
-            llvmTypeName(&source) + " " + restored + ", " + value)
+            llvmTypeName(&program, &source) + " " + restored + ", " + value)
         const success = llvmNextBlock(&state, "numeric.success")
         const precisionLoss = llvmNextBlock(&state, "numeric.precision_loss")
         llvmConditionalBranch(
             &builder, &state, exact, success, precisionLoss)
         llvmBlock(&builder, &state, precisionLoss)
-        llvmEmitNumericFailure(&builder, &state, address, &resultType,
+        llvmEmitNumericFailure(&program, &builder, &state, address, &resultType,
             &errorType, 2, done)
         llvmBlock(&builder, &state, success)
     }
-    llvmEmitNumericSuccess(&builder, &state, address, &resultType,
+    llvmEmitNumericSuccess(&program, &builder, &state, address, &resultType,
         &target, converted, done)
     llvmBlock(&builder, &state, done)
     llvmEmitted(address, copySemanticType(&resultType), true, false)
@@ -398,6 +422,7 @@ fn llvmCallTargetSymbol(
 }
 
 fn llvmAppendArguments(
+    &program firProgram,
     &builder text.Builder,
     &call firCallExpression,
     &types arena<semanticType>,
@@ -410,7 +435,7 @@ fn llvmAppendArguments(
             llvmWrite(&builder, ", ")
         }
         var type = semanticTypeArenaAt(&types, parameter)
-        llvmWrite(&builder, llvmTypeName(&type) + " " +
+        llvmWrite(&builder, llvmTypeName(&program, &type) + " " +
             llvmOrderedArgument(&call, &values, parameter))
         parameter += 1
     }
@@ -419,6 +444,7 @@ fn llvmAppendArguments(
 // Passes the arguments of a call to a variadic C function, applying the C
 // default argument promotions to the variadic ones.
 fn llvmAppendVariadicArguments(
+    &program firProgram,
     &builder text.Builder,
     &invocation text.Builder,
     &state llvmFunctionEmission,
@@ -435,21 +461,22 @@ fn llvmAppendVariadicArguments(
         var type = semanticTypeArenaAt(&types, parameter)
         const value = llvmOrderedArgument(&call, &values, parameter)
         llvmWrite(&invocation, if parameter < fixed {
-            llvmTypeName(&type) + " " + value
+            llvmTypeName(&program, &type) + " " + value
         } else {
-            llvmPromoteVariadic(&builder, &state, &type, value)
+            llvmPromoteVariadic(&program, &builder, &state, &type, value)
         })
         parameter += 1
     }
 }
 
 fn llvmPromoteVariadic(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &type semanticType,
     value String
 ) String {
-    const name = llvmTypeName(&type)
+    const name = llvmTypeName(&program, &type)
     if type.kind.Matches("F32") {
         const promoted = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, promoted + " = fpext float " + value + " to double")
@@ -468,6 +495,7 @@ fn llvmPromoteVariadic(
 }
 
 fn llvmVariadicCallType(
+    &program firProgram,
     result String,
     indirect bool,
     &types arena<semanticType>,
@@ -480,7 +508,7 @@ fn llvmVariadicCallType(
     var parameter u64 = 0
     while parameter < fixed {
         var type = semanticTypeArenaAt(&types, parameter)
-        callType = callType + llvmTypeName(&type) + ", "
+        callType = callType + llvmTypeName(&program, &type) + ", "
         parameter += 1
     }
     callType + "...)"
@@ -507,33 +535,33 @@ fn llvmEmitDirectCall(
     var resultAddress = ""
     if indirect {
         resultAddress = llvmNextTemporary(&state)
-        llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
+        llvmStackSlot(&state, resultAddress, llvmTypeName(&program, &valueType))
         llvmWrite(&invocation, "call " + if target.variadic {
-            llvmVariadicCallType("void", true, &types, target.parameters.len())
+            llvmVariadicCallType(&program, "void", true, &types, target.parameters.len())
         } else {
             "void"
-        } + " @" + symbol + "(ptr sret(" + llvmTypeName(&valueType) + ") " + resultAddress)
+        } + " @" + symbol + "(ptr sret(" + llvmTypeName(&program, &valueType) + ") " + resultAddress)
         if values.len() != 0 {
             llvmWrite(&invocation, ", ")
         }
     } else {
         const resultType = if structResult.direct == "" {
-            llvmTypeName(&valueType)
+            llvmTypeName(&program, &valueType)
         } else {
             text.Copy(structResult.direct)
         }
         const returned = if diverges { "void" } else { resultType }
         llvmWrite(&invocation, "call " + if target.variadic {
-            llvmVariadicCallType(returned, false, &types, target.parameters.len())
+            llvmVariadicCallType(&program, returned, false, &types, target.parameters.len())
         } else {
             returned
         } + " @" + symbol + "(")
     }
     if target.variadic {
-        llvmAppendVariadicArguments(&builder, &invocation, &state, &call, &types, &values,
+        llvmAppendVariadicArguments(&program, &builder, &invocation, &state, &call, &types, &values,
             target.parameters.len())
     } else {
-        llvmAppendArguments(&invocation, &call, &types, &values, 0)
+        llvmAppendArguments(&program, &invocation, &call, &types, &values, 0)
     }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
@@ -545,7 +573,7 @@ fn llvmEmitDirectCall(
     }
     if indirect {
         llvmInstruction(&builder, &state, callText)
-        const loaded = llvmLoad(&builder, &state, &valueType, resultAddress)
+        const loaded = llvmLoad(&program, &builder, &state, &valueType, resultAddress)
         return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
     }
     if valueType.kind.Matches("Void") {
@@ -556,7 +584,7 @@ fn llvmEmitDirectCall(
     llvmInstruction(&builder, &state, result + " = " + callText)
     if structResult.direct != "" {
         const coerced = llvmCCoerce(&builder, &state, text.Copy(structResult.direct), result,
-            llvmTypeName(&valueType), llvmMemberSize(&program, &valueType))
+            llvmTypeName(&program, &valueType), llvmMemberSize(&program, &valueType))
         return llvmEmitted(coerced, copySemanticType(&valueType), false, false)
     }
     llvmEmitted(result, copySemanticType(&valueType), false, false)
@@ -587,13 +615,13 @@ fn llvmEmitBuiltinCall(
     if cCallKindSizeOf(call.kind) {
         var target = semanticTypeArenaAt(&call.typeArguments, 0)
         return .Some(llvmEmitted(
-                llvmSizeOf(&builder, &state, &target),
+                llvmSizeOf(&program, &builder, &state, &target),
                 copySemanticType(&valueType), false, false))
     }
     if cCallKindAlignOf(call.kind) {
         var target = semanticTypeArenaAt(&call.typeArguments, 0)
         return .Some(llvmEmitted(
-                llvmAlignOf(&builder, &state, &target),
+                llvmAlignOf(&program, &builder, &state, &target),
                 copySemanticType(&valueType), false, false))
     }
     if cCallKindOffsetOf(call.kind) {
@@ -604,7 +632,7 @@ fn llvmEmitBuiltinCall(
     }
     if cCallKindSyscall(call.kind) {
         return .Some(llvmEmitted(
-                llvmEmitSyscall(&builder, &state, &call, &values),
+                llvmEmitSyscall(&builder, &program, &state, &call, &values),
                 copySemanticType(&valueType), false, false))
     }
     if cCallKindPointerCast(call.kind) {
@@ -628,7 +656,7 @@ fn llvmEmitBuiltinCall(
         }
         const result = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, result + " = extractvalue " +
-            llvmTypeName(&sequence) + " " +
+            llvmTypeName(&program, &sequence) + " " +
             llvmOrderedArgument(&call, &values, 0) + ", 1")
         return .Some(llvmEmitted(
                 result, copySemanticType(&valueType), false, false))
@@ -637,7 +665,7 @@ fn llvmEmitBuiltinCall(
         var stringType = stringSemanticType()
         var argument = llvmEmitted(llvmOrderedArgument(&call, &values, 0),
             $stringType, false, false)
-        const address = llvmEnsureAddress(&builder, &state, &argument)
+        const address = llvmEnsureAddress(&program, &builder, &state, &argument)
         const symbol = if cCallKindPrint(call.kind) {
             "fdn_abi_println"
         } else {
@@ -698,7 +726,7 @@ fn llvmEmitArgumentDrops(
             }
             var valueType = llvmExpressionTypeAt(
                 &function, cU64At(&call.arguments, index))
-            const address = llvmEnsureAddress(&builder, &state, &argument)
+            const address = llvmEnsureAddress(&program, &builder, &state, &argument)
             llvmEmitDropAddress(&builder, &module, &program,
                 &state, &valueType, address)
             arguments.restore(index, $argument)
@@ -758,7 +786,7 @@ fn llvmEmitCallExpression(
             contractReceiverAddress = "" + emitted.value
         }
         discard types.add(copySemanticType(&emitted.type))
-        discard values.add(llvmEnsureValue(&builder, &state, &emitted))
+        discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
         discard emittedArguments.add($emitted)
         index += 1
     }
@@ -773,7 +801,7 @@ fn llvmEmitCallExpression(
         var receiverType = llvmExpressionTypeAt(
             &function, cU64At(&call.arguments, 0))
         if receiverType.kind.Matches("Own") {
-            const owner = llvmEnsureAddress(&builder, &state, &receiver)
+            const owner = llvmEnsureAddress(&program, &builder, &state, &receiver)
             discard receiver.cleanups.add(llvmCleanup {
                 address = "" + owner
                 type = copySemanticType(&receiverType)
@@ -814,7 +842,7 @@ fn llvmEmitCallExpression(
         return result
     }
     if cCallKindFunctionValue(call.kind) {
-        var result = llvmEmitFunctionValueCall(&builder, &function, &state,
+        var result = llvmEmitFunctionValueCall(&program, &builder, &function, &state,
             &call, &types, &values, &valueType)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
@@ -836,6 +864,7 @@ fn llvmEmitCallExpression(
 }
 
 fn llvmSyscallWord(
+    &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     &type semanticType,
@@ -851,7 +880,7 @@ fn llvmSyscallWord(
     const word = llvmNextTemporary(&state)
     const extension = if bits % 2 == 1 { "sext " } else { "zext " }
     llvmInstruction(&builder, &state,
-        word + " = " + extension + llvmTypeName(&type) + " " + value + " to i64")
+        word + " = " + extension + llvmTypeName(&program, &type) + " " + value + " to i64")
     word
 }
 
@@ -866,8 +895,20 @@ fn llvmHostArchitecture() String {
     }
 }
 
-fn llvmSyscallAssembly() Option<String> {
-    const architecture = llvmHostArchitecture()
+// Names the architecture of the code generation target, which is the host unless a triple was
+// selected.
+fn llvmTargetArchitecture(&program firProgram) String {
+    if text.IsEmpty(program.targetArchitecture) return llvmHostArchitecture()
+    text.Copy(program.targetArchitecture)
+}
+
+fn llvmTargetWindows(&program firProgram) bool {
+    if text.IsEmpty(program.targetArchitecture) return llvmCTargetWindows()
+    program.targetWindows
+}
+
+fn llvmSyscallAssembly(&program firProgram) Option<String> {
+    const architecture = llvmTargetArchitecture(&program)
     if architecture == "x86_64" || architecture == "amd64" {
         return .Some("asm sideeffect \"syscall\", \"={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9}," +
             "~{rcx},~{r11},~{memory}\"")
@@ -881,18 +922,19 @@ fn llvmSyscallAssembly() Option<String> {
 
 fn llvmEmitSyscall(
     &builder text.Builder,
+    &program firProgram,
     &state llvmFunctionEmission,
     &call firCallExpression,
     &values arena<String>
 ) String {
-    const assembly = match llvmSyscallAssembly() {
+    const assembly = match llvmSyscallAssembly(&program) {
         None: panic("syscall is available only on x86_64 and aarch64")
         Some(value): value
     }
     var operands = ""
     var count u64 = 0
     if call.fieldPath.len() == 2 {
-        const architecture = llvmHostArchitecture()
+        const architecture = llvmTargetArchitecture(&program)
         const slot u64 = if architecture == "aarch64" || architecture == "arm64" { 1 } else { 0 }
         const shifted = cU64At(&call.fieldPath, slot)
         if shifted == 0 {
@@ -905,6 +947,7 @@ fn llvmEmitSyscall(
     while index < values.len() {
         var type = semanticTypeArenaAt(&call.typeArguments, index)
         const word = llvmSyscallWord(
+            &program,
             &builder, &state, &type, llvmOrderedArgument(&call, &values, index))
         operands = operands + ("" if count == 0 else ", ") + "i64 " + word
         count += 1

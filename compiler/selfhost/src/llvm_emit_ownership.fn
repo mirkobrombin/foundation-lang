@@ -20,7 +20,7 @@ fn llvmEmitDropAddress(
         return
     }
     if valueType.kind.Matches("Own") {
-        const owned = llvmLoad(&builder, &state, &valueType, address)
+        const owned = llvmLoad(&program, &builder, &state, &valueType, address)
         const present = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, present +
             " = icmp ne ptr " + owned + ", null")
@@ -34,13 +34,13 @@ fn llvmEmitDropAddress(
         }
         var target = semanticTypeArgument(&valueType, 0)
         if target.kind.Matches("ContractValue") {
-            const contractValue = llvmLoad(&builder, &state, &target, owned)
+            const contractValue = llvmLoad(&program, &builder, &state, &target, owned)
             const data = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, data + " = extractvalue " +
-                llvmTypeName(&target) + " " + contractValue + ", 0")
+                llvmTypeName(&program, &target) + " " + contractValue + ", 0")
             const table = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, table + " = extractvalue " +
-                llvmTypeName(&target) + " " + contractValue + ", 1")
+                llvmTypeName(&program, &target) + " " + contractValue + ", 1")
             const dropAddress = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, dropAddress +
                 " = getelementptr inbounds %fdn.contract." +
@@ -60,7 +60,7 @@ fn llvmEmitDropAddress(
             "call void @fdn_dealloc(ptr " + owned + ")")
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
-        llvmStore(&builder, &state, &valueType, "null", address)
+        llvmStore(&program, &builder, &state, &valueType, "null", address)
         return
     }
     if valueType.kind.Matches("Task") {
@@ -85,8 +85,10 @@ fn llvmEmitDropAddress(
     if valueType.kind.Matches("Channel") {
         var pointerType = unarySemanticType(.Raw, voidSemanticType())
         const sender = llvmAggregateFieldAddress(
+            &program,
             &builder, &state, address, &valueType, 0)
         const receiver = llvmAggregateFieldAddress(
+            &program,
             &builder, &state, address, &valueType, 1)
         llvmRequireExternal(&module, "fdn_channel_drop_receiver",
             "void @fdn_channel_drop_receiver(ptr)")
@@ -101,7 +103,7 @@ fn llvmEmitDropAddress(
     }
     if valueType.kind.Matches("Function") &&
         !isCSemanticFunction(&valueType) {
-        const value = llvmLoad(&builder, &state, &valueType, address)
+        const value = llvmLoad(&program, &builder, &state, &valueType, address)
         const environment = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, environment +
             " = extractvalue %fdn.function " + value + ", 0")
@@ -120,7 +122,7 @@ fn llvmEmitDropAddress(
             "call void " + drop + "(ptr " + environment + ")")
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
-        llvmStore(&builder, &state, &valueType, "zeroinitializer", address)
+        llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
         return
     }
     if valueType.kind.Matches("Array") {
@@ -174,7 +176,7 @@ fn llvmEmitDropInspectedTemporary(
     var valueType = llvmExpressionTypeAt(&function, id)
     if !llvmIsPlaceExpression(&function, id) &&
         llvmTypeRequiresDrop(&program, &valueType) {
-        const address = llvmEnsureAddress(&builder, &state, &expression)
+        const address = llvmEnsureAddress(&program, &builder, &state, &expression)
         llvmEmitDropAddress(&builder, &module, &program,
             &state, &valueType, address)
     }
@@ -253,26 +255,26 @@ fn llvmEmitArrayDrop(
     var element = semanticTypeArgument(&valueType, 0)
     if !llvmTypeRequiresDrop(&program, &element) return
     const indexAddress = llvmNextTemporary(&state)
-    llvmStackSlot(&state, indexAddress, "i64")
+    llvmStackSlot(&state, indexAddress, llvmSizeType(&program))
     var usizeType = usizeSemanticType()
-    llvmStore(&builder, &state, &usizeType,
+    llvmStore(&program, &builder, &state, &usizeType,
         format.U64(valueType.declaration), indexAddress)
     const testBlock = llvmNextBlock(&state, "array.drop.test")
     const bodyBlock = llvmNextBlock(&state, "array.drop.body")
     const endBlock = llvmNextBlock(&state, "array.drop.end")
     llvmBranch(&builder, &state, testBlock)
     llvmBlock(&builder, &state, testBlock)
-    const index = llvmLoad(&builder, &state, &usizeType, indexAddress)
+    const index = llvmLoad(&program, &builder, &state, &usizeType, indexAddress)
     const present = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, present +
-        " = icmp ne i64 " + index + ", 0")
+        " = icmp ne " + llvmSizeType(&program) + " " + index + ", 0")
     llvmConditionalBranch(
         &builder, &state, present, bodyBlock, endBlock)
     llvmBlock(&builder, &state, bodyBlock)
     const previous = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, previous +
-        " = sub i64 " + index + ", 1")
-    llvmStore(&builder, &state, &usizeType, previous, indexAddress)
+        " = sub " + llvmSizeType(&program) + " " + index + ", 1")
+    llvmStore(&program, &builder, &state, &usizeType, previous, indexAddress)
     const field = llvmArrayElementAddress(
         &builder, &program, &state, address, &valueType, previous)
     llvmEmitDropAddress(
@@ -296,16 +298,16 @@ fn llvmEmitStructDrop(
         Some(function): {
             const active = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, active +
-                " = getelementptr inbounds " + llvmTypeName(&valueType) +
+                " = getelementptr inbounds " + llvmTypeName(&program, &valueType) +
                 ", ptr " + address + ", i32 0, i32 0")
             var boolean = boolSemanticType()
-            const enabled = llvmLoad(&builder, &state, &boolean, active)
+            const enabled = llvmLoad(&program, &builder, &state, &boolean, active)
             const dropBlock = llvmNextBlock(&state, "struct.custom.drop")
             const endBlock = llvmNextBlock(&state, "struct.custom.end")
             llvmConditionalBranch(
                 &builder, &state, enabled, dropBlock, endBlock)
             llvmBlock(&builder, &state, dropBlock)
-            llvmStore(&builder, &state, &boolean, "0", active)
+            llvmStore(&program, &builder, &state, &boolean, "0", active)
             llvmInstruction(&builder, &state, "call void @" +
                 llvmFunctionName(&program, function) + "(ptr " + address + ")")
             llvmBranch(&builder, &state, endBlock)
@@ -341,9 +343,10 @@ fn llvmEmitEnumDrop(
     if valueType.declaration >= program.enums.len() return
     var declaration = cEnumAt(&program, valueType.declaration)
     const tagAddress = llvmEnumTagAddress(
+        &program,
         &builder, &state, address, &valueType)
     var tagType = i32SemanticType()
-    const tag = llvmLoad(&builder, &state, &tagType, tagAddress)
+    const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
     const endBlock = llvmNextBlock(&state, "enum.drop.end")
     const invalidBlock = llvmNextBlock(&state, "enum.drop.invalid")
     var blocks = newArena<String>()
@@ -374,7 +377,7 @@ fn llvmEmitEnumDrop(
             Some(payload): {
                 var payloadType = payload
                 if llvmTypeRequiresDrop(&program, &payloadType) {
-                    const payloadAddress = llvmEnumPayloadAddress(&builder,
+                    const payloadAddress = llvmEnumPayloadAddress(&program, &builder,
                         &state, address, &valueType, variant)
                     llvmEmitDropAddress(&builder, &module, &program,
                         &state, &payloadType, payloadAddress)
@@ -415,7 +418,7 @@ fn llvmEmitLocalDrop(
         }
         Some(active): {
             var boolean = boolSemanticType()
-            const enabled = llvmLoad(&builder, &state, &boolean, active)
+            const enabled = llvmLoad(&program, &builder, &state, &boolean, active)
             const dropBlock = llvmNextBlock(&state, "local.drop")
             const endBlock = llvmNextBlock(&state, "local.drop.end")
             llvmConditionalBranch(
@@ -424,7 +427,7 @@ fn llvmEmitLocalDrop(
             const address = llvmLocal(&state, local)
             llvmEmitDropAddress(&builder, &module, &program, &state,
                 &valueType, address)
-            llvmStore(&builder, &state, &boolean, "0", active)
+            llvmStore(&program, &builder, &state, &boolean, "0", active)
             llvmBranch(&builder, &state, endBlock)
             llvmBlock(&builder, &state, endBlock)
         }

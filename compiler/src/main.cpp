@@ -26,11 +26,10 @@ void printUsage(std::ostream& output) {
               " [--target <platform>]\n"
            << "  foundationc emit-c-header <source-or-project> -o <output.h>"
               " [--target <platform>]\n"
-           << "  foundationc emit-llvm <source-or-project> -o <output.ll>\n"
+           << "  foundationc emit-llvm <source-or-project> -o <output.ll> [<target-option>]...\n"
            << "  foundationc emit-metadata <source-or-project> -o <output.json>"
               " [--target <platform>]\n"
-           << "  foundationc emit-pii <project> -o <output.json> [--triple <llvm-triple>]"
-              " [--cpu <name>] [--features <list>]\n"
+           << "  foundationc emit-pii <project> -o <output.json> [<target-option>]...\n"
            << "  foundationc emit-fsm <source-or-project> -o <output>"
               " --format <mermaid|graphviz> [--machine <name>]\n"
            << "  foundationc documentation <source-or-project> -o <output.md>"
@@ -40,21 +39,91 @@ void printUsage(std::ostream& output) {
               " [--title <title>] [--version <version>]\n"
            << "  foundationc emit-app-host <source-or-project> -o <output.fn>\n"
            << "  foundationc build <source-or-project> -o <executable>"
-              " [--backend <llvm|c>] [--native <input>] [--native-link <library>]...\n"
+              " [--backend <llvm|c>] [--native <input>] [--native-link <library>]..."
+              " [<target-option>]...\n"
            << "  foundationc build-library <project> -o <directory>"
               " --kind <static|shared> [--pic] [--backend <llvm|c>]"
-              " [--native <input>]...\n"
-           << "  foundationc build-library <project> -o <directory> --kind static"
-              " --target freestanding --triple <llvm-triple> [--cpu <name>]"
-              " [--features <list>] [--cc <clang>] [--backend <llvm|c>] [--pic]\n"
+              " [--native <input>]... [<target-option>]...\n"
            << "  foundationc run <source-or-project> [--backend <llvm|c>]"
-              " [--native <input>] [--native-link <library>]... [-- <argument>...]\n"
+              " [--native <input>] [--native-link <library>]... [<target-option>]..."
+              " [-- <argument>...]\n"
            << "  foundationc test <source-or-project> [--backend <llvm|c>]"
-              " [--native <input>] [--native-link <library>]...\n"
+              " [--native <input>] [--native-link <library>]... [<target-option>]..."
+              " [--no-run -o <directory>]\n"
            << "  foundationc package "
               "<init|resolve|fetch|requirements|locked|select|check|verify|inspect|snapshot|prune|export> "
               "...\n"
-           << "  foundationc version\n";
+           << "  foundationc version\n"
+           << "target options:\n"
+           << "  --target <platform-or-llvm-triple> --triple <llvm-triple> --cpu <name>"
+              " --features <list> --sysroot <directory> --cc <clang>\n";
+}
+
+enum class TargetOptionStatus {
+    Other,
+    Accepted,
+    Rejected,
+};
+
+// Reads one target option. Each option may appear once; `--target` takes a platform name or, when
+// the value contains a hyphen, an LLVM triple that is the same as `--triple`.
+TargetOptionStatus parseTargetOption(std::string_view option, std::string_view value,
+                                     foundation::TargetOptions& target) {
+    if (option == "--target") {
+        if (const auto platform = foundation::parseTargetPlatform(value); platform.has_value()) {
+            if (target.platform.has_value()) {
+                return TargetOptionStatus::Rejected;
+            }
+            target.platform = *platform;
+            return TargetOptionStatus::Accepted;
+        }
+        if (value.find('-') == std::string_view::npos || target.triple.has_value()) {
+            return TargetOptionStatus::Rejected;
+        }
+        target.triple = std::string(value);
+        return TargetOptionStatus::Accepted;
+    }
+    const auto assign = [&](auto& slot) {
+        if (slot.has_value()) {
+            return TargetOptionStatus::Rejected;
+        }
+        slot = std::string(value);
+        return TargetOptionStatus::Accepted;
+    };
+    if (option == "--triple") {
+        return assign(target.triple);
+    }
+    if (option == "--cpu") {
+        return assign(target.cpu);
+    }
+    if (option == "--features") {
+        return assign(target.features);
+    }
+    if (option == "--sysroot") {
+        if (target.sysroot.has_value()) {
+            return TargetOptionStatus::Rejected;
+        }
+        target.sysroot = std::filesystem::path(value);
+        return TargetOptionStatus::Accepted;
+    }
+    if (option == "--cc") {
+        if (target.cCompiler.has_value()) {
+            return TargetOptionStatus::Rejected;
+        }
+        target.cCompiler = std::filesystem::path(value);
+        return TargetOptionStatus::Accepted;
+    }
+    return TargetOptionStatus::Other;
+}
+
+// A platform without a triple names the host, and the freestanding platform always needs a
+// triple.
+bool targetOptionsComplete(const foundation::TargetOptions& target) {
+    if (target.triple.has_value() || !target.platform.has_value()) {
+        return true;
+    }
+    return *target.platform != foundation::TargetPlatform::Freestanding &&
+           *target.platform == foundation::hostTargetPlatform();
 }
 
 bool parseLintArguments(int argc, char** argv,
@@ -176,16 +245,33 @@ bool validNativeLink(std::string_view value) {
     return true;
 }
 
-bool parseNativeArguments(int argc, char** argv, int start,
-                          std::vector<std::filesystem::path>& inputs,
-                          std::vector<std::string>& links, foundation::BackendKind& backend) {
+bool parseTestArguments(int argc, char** argv, int start,
+                        std::vector<std::filesystem::path>& inputs,
+                        std::vector<std::string>& links, foundation::BackendKind& backend,
+                        foundation::TargetOptions& target,
+                        std::optional<std::filesystem::path>& noRunOutput) {
     auto backendSeen = false;
+    auto noRun = false;
     for (auto index = start; index < argc; index += 2) {
+        const std::string_view option = argv[index];
+        if (option == "--no-run" && !noRun) {
+            noRun = true;
+            --index;
+            continue;
+        }
         if (index + 1 >= argc) {
             return false;
         }
-        const std::string_view option = argv[index];
-        if (option == "--native") {
+        const auto targetStatus = parseTargetOption(option, argv[index + 1], target);
+        if (targetStatus == TargetOptionStatus::Rejected) {
+            return false;
+        }
+        if (targetStatus == TargetOptionStatus::Accepted) {
+            continue;
+        }
+        if (option == "-o" && !noRunOutput.has_value()) {
+            noRunOutput = std::filesystem::path(argv[index + 1]);
+        } else if (option == "--native") {
             inputs.emplace_back(argv[index + 1]);
         } else if (option == "--native-link" && validNativeLink(argv[index + 1])) {
             links.emplace_back(argv[index + 1]);
@@ -200,12 +286,13 @@ bool parseNativeArguments(int argc, char** argv, int start,
             return false;
         }
     }
-    return true;
+    return noRun == noRunOutput.has_value() && targetOptionsComplete(target);
 }
 
 bool parseBuildArguments(int argc, char** argv, int start, std::filesystem::path& output,
                          std::vector<std::filesystem::path>& nativeInputs,
-                         std::vector<std::string>& nativeLinks, foundation::BackendKind& backend) {
+                         std::vector<std::string>& nativeLinks, foundation::BackendKind& backend,
+                         foundation::TargetOptions& target) {
     auto outputSeen = false;
     auto backendSeen = false;
     for (auto index = start; index < argc; index += 2) {
@@ -213,6 +300,13 @@ bool parseBuildArguments(int argc, char** argv, int start, std::filesystem::path
             return false;
         }
         const std::string_view option = argv[index];
+        const auto targetStatus = parseTargetOption(option, argv[index + 1], target);
+        if (targetStatus == TargetOptionStatus::Rejected) {
+            return false;
+        }
+        if (targetStatus == TargetOptionStatus::Accepted) {
+            continue;
+        }
         if (option == "-o" && !outputSeen) {
             output = argv[index + 1];
             outputSeen = true;
@@ -231,53 +325,32 @@ bool parseBuildArguments(int argc, char** argv, int start, std::filesystem::path
             return false;
         }
     }
-    return outputSeen;
+    return outputSeen && targetOptionsComplete(target);
 }
 
-bool parseInterfaceArguments(int argc, char** argv,
-                             std::optional<foundation::FreestandingOptions>& freestanding) {
+bool parseOutputTargetOptions(int argc, char** argv, foundation::TargetOptions& target) {
     if (argc < 5 || std::string_view(argv[3]) != "-o") {
         return false;
     }
-    std::optional<std::string> triple;
-    std::optional<std::string> cpu;
-    std::optional<std::string> features;
     for (auto index = 5; index < argc; index += 2) {
-        if (index + 1 >= argc) {
-            return false;
-        }
-        const std::string_view option = argv[index];
-        if (option == "--triple" && !triple.has_value()) {
-            triple = argv[index + 1];
-        } else if (option == "--cpu" && !cpu.has_value()) {
-            cpu = argv[index + 1];
-        } else if (option == "--features" && !features.has_value()) {
-            features = argv[index + 1];
-        } else {
+        if (index + 1 >= argc ||
+            parseTargetOption(argv[index], argv[index + 1], target) !=
+                TargetOptionStatus::Accepted) {
             return false;
         }
     }
-    if (!triple.has_value()) {
-        return !cpu.has_value() && !features.has_value();
-    }
-    freestanding = foundation::FreestandingOptions{*triple, cpu, features, std::nullopt};
-    return true;
+    return targetOptionsComplete(target);
 }
 
 bool parseLibraryArguments(int argc, char** argv, int start, std::filesystem::path& output,
                            foundation::LibraryKind& kind,
                            std::vector<std::filesystem::path>& nativeInputs,
                            foundation::BackendKind& backend, bool& positionIndependent,
-                           std::optional<foundation::FreestandingOptions>& freestanding) {
+                           foundation::TargetOptions& target) {
     auto outputSeen = false;
     auto kindSeen = false;
     auto backendSeen = false;
     auto picSeen = false;
-    auto targetSeen = false;
-    std::optional<std::string> triple;
-    std::optional<std::string> cpu;
-    std::optional<std::string> features;
-    std::optional<std::string> compiler;
     for (auto index = start; index < argc;) {
         const std::string_view option = argv[index];
         if (option == "--pic" && !picSeen) {
@@ -290,6 +363,14 @@ bool parseLibraryArguments(int argc, char** argv, int start, std::filesystem::pa
             return false;
         }
         const std::string_view value = argv[index + 1];
+        const auto targetStatus = parseTargetOption(option, value, target);
+        if (targetStatus == TargetOptionStatus::Rejected) {
+            return false;
+        }
+        if (targetStatus == TargetOptionStatus::Accepted) {
+            index += 2;
+            continue;
+        }
         if (option == "-o" && !outputSeen) {
             output = value;
             outputSeen = true;
@@ -311,42 +392,23 @@ bool parseLibraryArguments(int argc, char** argv, int start, std::filesystem::pa
             }
             backend = *parsed;
             backendSeen = true;
-        } else if (option == "--target" && !targetSeen && value == "freestanding") {
-            targetSeen = true;
-        } else if (option == "--triple" && !triple.has_value()) {
-            triple = value;
-        } else if (option == "--cpu" && !cpu.has_value()) {
-            cpu = value;
-        } else if (option == "--features" && !features.has_value()) {
-            features = value;
-        } else if (option == "--cc" && !compiler.has_value()) {
-            compiler = value;
         } else {
             return false;
         }
         index += 2;
     }
-    if (!outputSeen || !kindSeen ||
-        (positionIndependent && kind == foundation::LibraryKind::Shared && !targetSeen)) {
+    const auto freestanding = target.platform == foundation::TargetPlatform::Freestanding;
+    if (!outputSeen || !kindSeen || !targetOptionsComplete(target) ||
+        (freestanding && kind != foundation::LibraryKind::Static)) {
         return false;
     }
-    if (!targetSeen) {
-        return !triple.has_value() && !cpu.has_value() && !features.has_value() &&
-               !compiler.has_value();
-    }
-    if (!triple.has_value() || kind != foundation::LibraryKind::Static) {
-        return false;
-    }
-    freestanding = foundation::FreestandingOptions{
-        *triple, cpu, features,
-        compiler.has_value() ? std::optional<std::filesystem::path>{*compiler} : std::nullopt};
-    return true;
+    return !positionIndependent || kind != foundation::LibraryKind::Shared || freestanding;
 }
 
 bool parseRunArguments(int argc, char** argv, int start,
                        std::vector<std::filesystem::path>& nativeInputs,
                        std::vector<std::string>& nativeLinks, std::vector<std::string>& arguments,
-                       foundation::BackendKind& backend) {
+                       foundation::BackendKind& backend, foundation::TargetOptions& target) {
     auto index = start;
     auto backendSeen = false;
     while (index < argc) {
@@ -357,10 +419,18 @@ bool parseRunArguments(int argc, char** argv, int start,
                 arguments.emplace_back(argv[index]);
                 ++index;
             }
-            return true;
+            return targetOptionsComplete(target);
         }
         if (index + 1 >= argc) {
             return false;
+        }
+        const auto targetStatus = parseTargetOption(value, argv[index + 1], target);
+        if (targetStatus == TargetOptionStatus::Rejected) {
+            return false;
+        }
+        if (targetStatus == TargetOptionStatus::Accepted) {
+            index += 2;
+            continue;
         }
         if (value == "--native") {
             nativeInputs.emplace_back(argv[index + 1]);
@@ -378,7 +448,7 @@ bool parseRunArguments(int argc, char** argv, int start,
         }
         index += 2;
     }
-    return true;
+    return targetOptionsComplete(target);
 }
 
 } // namespace
@@ -466,9 +536,14 @@ int main(int argc, char** argv) {
             return foundation::emitCHeaderFile(std::filesystem::path(argv[2]),
                                                std::filesystem::path(argv[4]), *target);
         }
-        if (command == "emit-llvm" && outputArgumentsAreValid(argc, argv)) {
+        if (command == "emit-llvm") {
+            foundation::TargetOptions target;
+            if (!parseOutputTargetOptions(argc, argv, target)) {
+                printUsage(std::cerr);
+                return 2;
+            }
             return foundation::emitLlvmIrFile(std::filesystem::path(argv[2]),
-                                              std::filesystem::path(argv[4]));
+                                              std::filesystem::path(argv[4]), target);
         }
         if (command == "emit-metadata") {
             const auto target = parseOutputTargetArguments(argc, argv);
@@ -480,14 +555,13 @@ int main(int argc, char** argv) {
                                                 std::filesystem::path(argv[4]), *target);
         }
         if (command == "emit-pii") {
-            std::optional<foundation::FreestandingOptions> freestanding;
-            if (!parseInterfaceArguments(argc, argv, freestanding)) {
+            foundation::TargetOptions target;
+            if (!parseOutputTargetOptions(argc, argv, target)) {
                 printUsage(std::cerr);
                 return 2;
             }
             return foundation::emitPackageInterfaceFile(std::filesystem::path(argv[2]),
-                                                        std::filesystem::path(argv[4]),
-                                                        freestanding);
+                                                        std::filesystem::path(argv[4]), target);
         }
         if (command == "emit-fsm") {
             std::optional<std::string> machine;
@@ -531,12 +605,14 @@ int main(int argc, char** argv) {
             std::vector<std::filesystem::path> nativeInputs;
             std::vector<std::string> nativeLinks;
             auto backend = foundation::defaultBackendKind();
-            if (!parseBuildArguments(argc, argv, 3, output, nativeInputs, nativeLinks, backend)) {
+            foundation::TargetOptions target;
+            if (!parseBuildArguments(argc, argv, 3, output, nativeInputs, nativeLinks, backend,
+                                     target)) {
                 printUsage(std::cerr);
                 return 2;
             }
             return foundation::buildFile(std::filesystem::path(argv[2]), output, nativeInputs,
-                                         nativeLinks, backend);
+                                         nativeLinks, backend, target);
         }
         if (command == "build-library" && argc >= 7) {
             std::filesystem::path output;
@@ -544,38 +620,42 @@ int main(int argc, char** argv) {
             std::vector<std::filesystem::path> nativeInputs;
             auto backend = foundation::defaultBackendKind();
             auto positionIndependent = false;
-            std::optional<foundation::FreestandingOptions> freestanding;
+            foundation::TargetOptions target;
             if (!parseLibraryArguments(argc, argv, 3, output, kind, nativeInputs, backend,
-                                       positionIndependent, freestanding)) {
+                                       positionIndependent, target)) {
                 printUsage(std::cerr);
                 return 2;
             }
             return foundation::buildLibrary(std::filesystem::path(argv[2]), output, kind,
-                                            nativeInputs, backend, positionIndependent,
-                                            freestanding);
+                                            nativeInputs, backend, positionIndependent, target);
         }
         if (command == "run" && argc >= 3) {
             std::vector<std::filesystem::path> nativeInputs;
             std::vector<std::string> nativeLinks;
             std::vector<std::string> arguments;
             auto backend = foundation::defaultBackendKind();
-            if (!parseRunArguments(argc, argv, 3, nativeInputs, nativeLinks, arguments, backend)) {
+            foundation::TargetOptions target;
+            if (!parseRunArguments(argc, argv, 3, nativeInputs, nativeLinks, arguments, backend,
+                                   target)) {
                 printUsage(std::cerr);
                 return 2;
             }
             return foundation::runFile(std::filesystem::path(argv[2]), nativeInputs, nativeLinks,
-                                       arguments, backend);
+                                       arguments, backend, target);
         }
         if (command == "test" && argc >= 3) {
             std::vector<std::filesystem::path> nativeInputs;
             std::vector<std::string> nativeLinks;
             auto backend = foundation::defaultBackendKind();
-            if (!parseNativeArguments(argc, argv, 3, nativeInputs, nativeLinks, backend)) {
+            foundation::TargetOptions target;
+            std::optional<std::filesystem::path> noRunOutput;
+            if (!parseTestArguments(argc, argv, 3, nativeInputs, nativeLinks, backend, target,
+                                    noRunOutput)) {
                 printUsage(std::cerr);
                 return 2;
             }
             return foundation::runTests(std::filesystem::path(argv[2]), nativeInputs, nativeLinks,
-                                        backend);
+                                        backend, target, noRunOutput);
         }
     }
 

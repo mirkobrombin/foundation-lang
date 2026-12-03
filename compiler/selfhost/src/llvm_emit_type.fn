@@ -87,7 +87,7 @@ fn llvmFunctionTypeTag(&value semanticType) String {
     result
 }
 
-fn llvmTypeName(&value semanticType) String {
+fn llvmTypeName(&program firProgram, &value semanticType) String {
     match value.kind {
         Void: "void"
         Never: "void"
@@ -99,19 +99,19 @@ fn llvmTypeName(&value semanticType) String {
         U16: "i16"
         U32: "i32"
         U64: "i64"
-        Isize: "i64"
-        Usize: "i64"
+        Isize: llvmSizeType(&program)
+        Usize: llvmSizeType(&program)
         F32: "float"
         F64: "double"
         Bool: "i1"
         StringValue: "%fdn.string"
         Raw: "ptr"
         RawConst: "ptr"
-        Array: llvmArrayTypeName(&value)
+        Array: llvmArrayTypeName(&program, &value)
         Slice: llvmUnaryTypeTag("%fdn.slice.", &value)
         Own: "ptr"
-        View: llvmBorrowTypeName(&value)
-        Edit: llvmBorrowTypeName(&value)
+        View: llvmBorrowTypeName(&program, &value)
+        Edit: llvmBorrowTypeName(&program, &value)
         Parameter: "void"
         StructValue: "%fdn.struct." + format.U64(value.declaration)
         EnumValue: "%fdn.enum." + format.U64(value.declaration)
@@ -125,18 +125,28 @@ fn llvmTypeName(&value semanticType) String {
     }
 }
 
-fn llvmArrayTypeName(&value semanticType) String {
+// Names the integer type of `usize`, `isize`, and C `size_t` for the target pointer width.
+fn llvmSizeType(&program firProgram) String {
+    if program.pointerBits == 32 return "i32"
+    "i64"
+}
+
+fn llvmPointerBytes(&program firProgram) u64 {
+    program.pointerBits / 8
+}
+
+fn llvmArrayTypeName(&program firProgram, &value semanticType) String {
     if value.arguments.len() != 1 return "[1 x i8]"
     var element = semanticTypeArgument(&value, 0)
     const length u64 = if value.declaration == 0 { 1 } else { value.declaration }
-    "[" + format.U64(length) + " x " + llvmTypeName(&element) + "]"
+    "[" + format.U64(length) + " x " + llvmTypeName(&program, &element) + "]"
 }
 
-fn llvmBorrowTypeName(&value semanticType) String {
+fn llvmBorrowTypeName(&program firProgram, &value semanticType) String {
     if value.arguments.len() != 1 return "ptr"
     var target = semanticTypeArgument(&value, 0)
-    if target.kind.Matches("Slice") return llvmTypeName(&target)
-    if target.kind.Matches("ContractValue") return llvmTypeName(&target)
+    if target.kind.Matches("Slice") return llvmTypeName(&program, &target)
+    if target.kind.Matches("ContractValue") return llvmTypeName(&program, &target)
     "ptr"
 }
 
@@ -186,7 +196,7 @@ fn llvmEmitNamedTypes(
     &program firProgram,
     &collected cCollectedTypes
 ) void {
-    llvmWrite(&builder, "%fdn.string = type { ptr, i64, i8 }\n")
+    llvmWrite(&builder, "%fdn.string = type { ptr, " + llvmSizeType(&program) + ", i8 }\n")
     llvmWrite(&builder, "%fdn.frame = type { ptr, ptr, ptr, ptr, i32, i32, i8 }\n")
     llvmWrite(&builder, "%fdn.function = type { ptr, ptr, ptr }\n")
     llvmWrite(&builder, "%fdn.channel = type { ptr, ptr }\n")
@@ -198,10 +208,10 @@ fn llvmEmitNamedTypes(
             None: panic("LLVM slice type slot is empty")
             Some(found): found
         }
-        const name = llvmTypeName(&value)
+        const name = llvmTypeName(&program, &value)
         if !semanticStringContains(&sliceNames, name) {
             discard sliceNames.add("" + name)
-            llvmWrite(&builder, name + " = type { ptr, i64 }\n")
+            llvmWrite(&builder, name + " = type { ptr, " + llvmSizeType(&program) + " }\n")
         }
         collected.slices.restore(index, $value)
         index += 1
@@ -266,7 +276,7 @@ fn llvmEmitStructType(
         if wrote {
             llvmWrite(&builder, ", ")
         }
-        llvmWrite(&builder, llvmTypeName(&selected.type))
+        llvmWrite(&builder, llvmTypeName(&program, &selected.type))
         wrote = true
         declaration.fields.restore(field, $selected)
         field += 1
@@ -294,7 +304,7 @@ fn llvmEmitEnumType(
             None: llvmWrite(&builder, ", i8")
             Some(payload): {
                 var value = payload
-                llvmWrite(&builder, ", " + llvmTypeName(&value))
+                llvmWrite(&builder, ", " + llvmTypeName(&program, &value))
                 selected.payload = .Some(value)
             }
         }
@@ -323,7 +333,7 @@ fn llvmEmitClosureEnvironmentType(
                 cCaptureModeEdit(selected.captureMode) {
                 "ptr"
             } else {
-                llvmTypeName(&selected.type)
+                llvmTypeName(&program, &selected.type)
             }
             discard fields.add($type)
         }

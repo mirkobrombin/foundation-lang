@@ -1,0 +1,498 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+extern c fn llvmInitializeAArch64Info() void as LLVMInitializeAArch64TargetInfo
+extern c fn llvmInitializeAArch64Target() void as LLVMInitializeAArch64Target
+extern c fn llvmInitializeAArch64Machine() void as LLVMInitializeAArch64TargetMC
+extern c fn llvmInitializeAArch64Printer() void as LLVMInitializeAArch64AsmPrinter
+extern c fn llvmInitializeAArch64Parser() void as LLVMInitializeAArch64AsmParser
+extern c fn llvmInitializeArmInfo() void as LLVMInitializeARMTargetInfo
+extern c fn llvmInitializeArmTarget() void as LLVMInitializeARMTarget
+extern c fn llvmInitializeArmMachine() void as LLVMInitializeARMTargetMC
+extern c fn llvmInitializeArmPrinter() void as LLVMInitializeARMAsmPrinter
+extern c fn llvmInitializeArmParser() void as LLVMInitializeARMAsmParser
+extern c fn llvmInitializeAvrInfo() void as LLVMInitializeAVRTargetInfo
+extern c fn llvmInitializeAvrTarget() void as LLVMInitializeAVRTarget
+extern c fn llvmInitializeAvrMachine() void as LLVMInitializeAVRTargetMC
+extern c fn llvmInitializeAvrPrinter() void as LLVMInitializeAVRAsmPrinter
+extern c fn llvmInitializeAvrParser() void as LLVMInitializeAVRAsmParser
+extern c fn llvmInitializeRiscvInfo() void as LLVMInitializeRISCVTargetInfo
+extern c fn llvmInitializeRiscvTarget() void as LLVMInitializeRISCVTarget
+extern c fn llvmInitializeRiscvMachine() void as LLVMInitializeRISCVTargetMC
+extern c fn llvmInitializeRiscvPrinter() void as LLVMInitializeRISCVAsmPrinter
+extern c fn llvmInitializeRiscvParser() void as LLVMInitializeRISCVAsmParser
+extern c fn llvmInitializeWasmInfo() void as LLVMInitializeWebAssemblyTargetInfo
+extern c fn llvmInitializeWasmTarget() void as LLVMInitializeWebAssemblyTarget
+extern c fn llvmInitializeWasmMachine() void as LLVMInitializeWebAssemblyTargetMC
+extern c fn llvmInitializeWasmPrinter() void as LLVMInitializeWebAssemblyAsmPrinter
+extern c fn llvmInitializeWasmParser() void as LLVMInitializeWebAssemblyAsmParser
+extern c fn llvmInitializeX86Info() void as LLVMInitializeX86TargetInfo
+extern c fn llvmInitializeX86Target() void as LLVMInitializeX86Target
+extern c fn llvmInitializeX86Machine() void as LLVMInitializeX86TargetMC
+extern c fn llvmInitializeX86Printer() void as LLVMInitializeX86AsmPrinter
+extern c fn llvmInitializeX86Parser() void as LLVMInitializeX86AsmParser
+
+extern c fn llvmMemoryAllocate(size usize) *void as malloc
+extern c fn llvmMemoryRelease(pointer *void) void as free
+extern c fn llvmDisposeMessage(message *u8) void as LLVMDisposeMessage
+extern c fn llvmDefaultTriple() *u8 as LLVMGetDefaultTargetTriple
+extern c fn llvmNormalizeTriple(triple *const u8) *u8 as LLVMNormalizeTargetTriple
+extern c fn llvmTargetFromTriple(
+    triple *const u8,
+    target **void,
+    message **u8
+) i32 as LLVMGetTargetFromTriple
+extern c fn llvmCreateTargetMachine(
+    target *void,
+    triple *const u8,
+    cpu *const u8,
+    features *const u8,
+    level i32,
+    relocation i32,
+    model i32
+) *void as LLVMCreateTargetMachine
+extern c fn llvmDisposeTargetMachine(machine *void) void as LLVMDisposeTargetMachine
+extern c fn llvmCreateDataLayout(machine *void) *void as LLVMCreateTargetDataLayout
+extern c fn llvmDisposeDataLayout(layout *void) void as LLVMDisposeTargetData
+extern c fn llvmPointerSize(layout *void) u32 as LLVMPointerSize
+extern c fn llvmLayoutText(layout *void) *u8 as LLVMCopyStringRepOfTargetData
+extern c fn llvmContextCreate() *void as LLVMContextCreate
+extern c fn llvmContextDispose(context *void) void as LLVMContextDispose
+extern c fn llvmCreateBuffer(
+    data *const u8,
+    length usize,
+    name *const u8
+) *void as LLVMCreateMemoryBufferWithMemoryRangeCopy
+extern c fn llvmParseModule(
+    context *void,
+    buffer *void,
+    module **void,
+    message **u8
+) i32 as LLVMParseIRInContext
+extern c fn llvmDisposeModule(module *void) void as LLVMDisposeModule
+extern c fn llvmSetModuleTriple(module *void, triple *const u8) void as LLVMSetTarget
+extern c fn llvmSetModuleLayout(module *void, layout *void) void as LLVMSetModuleDataLayout
+extern c fn llvmVerifyModule(module *void, failure i32, message **u8) i32 as LLVMVerifyModule
+extern c fn llvmFirstFunction(module *void) *void as LLVMGetFirstFunction
+extern c fn llvmNextFunction(function *void) *void as LLVMGetNextFunction
+extern c fn llvmIsDeclaration(global *void) i32 as LLVMIsDeclaration
+extern c fn llvmStringAttribute(
+    context *void,
+    key *const u8,
+    keyLength u32,
+    value *const u8,
+    valueLength u32
+) *void as LLVMCreateStringAttribute
+extern c fn llvmAddAttribute(
+    function *void,
+    index u32,
+    marker *void
+) void as LLVMAddAttributeAtIndex
+extern c fn llvmCreatePassOptions() *void as LLVMCreatePassBuilderOptions
+extern c fn llvmDisposePassOptions(options *void) void as LLVMDisposePassBuilderOptions
+extern c fn llvmRunPasses(
+    module *void,
+    passes *const u8,
+    machine *void,
+    options *void
+) *void as LLVMRunPasses
+extern c fn llvmErrorMessage(error *void) *u8 as LLVMGetErrorMessage
+extern c fn llvmDisposeErrorMessage(message *u8) void as LLVMDisposeErrorMessage
+extern c fn llvmEmitToBuffer(
+    machine *void,
+    module *void,
+    kind i32,
+    message **u8,
+    buffer **void
+) i32 as LLVMTargetMachineEmitToMemoryBuffer
+extern c fn llvmDisposeBuffer(buffer *void) void as LLVMDisposeMemoryBuffer
+extern c fn llvmEmitToFile(
+    machine *void,
+    module *void,
+    path *const u8,
+    kind i32,
+    message **u8
+) i32 as LLVMTargetMachineEmitToFile
+
+// Registers the code generators the SDK supports.
+fn llvmInitializeTargets() void {
+    llvmInitializeAArch64Info()
+    llvmInitializeAArch64Target()
+    llvmInitializeAArch64Machine()
+    llvmInitializeAArch64Printer()
+    llvmInitializeAArch64Parser()
+    llvmInitializeArmInfo()
+    llvmInitializeArmTarget()
+    llvmInitializeArmMachine()
+    llvmInitializeArmPrinter()
+    llvmInitializeArmParser()
+    llvmInitializeAvrInfo()
+    llvmInitializeAvrTarget()
+    llvmInitializeAvrMachine()
+    llvmInitializeAvrPrinter()
+    llvmInitializeAvrParser()
+    llvmInitializeRiscvInfo()
+    llvmInitializeRiscvTarget()
+    llvmInitializeRiscvMachine()
+    llvmInitializeRiscvPrinter()
+    llvmInitializeRiscvParser()
+    llvmInitializeWasmInfo()
+    llvmInitializeWasmTarget()
+    llvmInitializeWasmMachine()
+    llvmInitializeWasmPrinter()
+    llvmInitializeWasmParser()
+    llvmInitializeX86Info()
+    llvmInitializeX86Target()
+    llvmInitializeX86Machine()
+    llvmInitializeX86Printer()
+    llvmInitializeX86Parser()
+}
+
+// Copies text into a NUL-terminated buffer that the caller releases with llvmReleaseText.
+fn llvmCopyText(value String) *u8 {
+    const source = bytes.FromText(value)
+    const length = text.ByteLen(value)
+    // SAFETY: the buffer holds length bytes plus the terminator, and CopyToRaw writes at most length bytes into it.
+    unsafe {
+        const buffer = pointerCast<*u8>(llvmMemoryAllocate(usize.From(length) + 1))
+        if isNull(buffer) {
+            panic("cannot allocate LLVM text")
+        }
+        match source.CopyToRaw(buffer, length) {
+            Ok: {}
+            Err(error): {
+                discard error
+                panic("cannot copy LLVM text")
+            }
+        }
+        *(buffer + usize.From(length)) = 0
+        return buffer
+    }
+}
+
+fn llvmReleaseText(value *u8) void {
+    // SAFETY: value came from llvmCopyText and is released once.
+    unsafe {
+        llvmMemoryRelease(pointerCast<*void>(value))
+    }
+}
+
+// Reads a NUL-terminated string that LLVM returned.
+fn llvmReadText(value *const u8) String {
+    // SAFETY: LLVM returns a live NUL-terminated string, so every byte up to the terminator is readable.
+    unsafe {
+        if isNull(value) return ""
+        var length usize = 0
+        while *(value + length) != 0 {
+            length += 1
+        }
+        const copied = bytes.CopyFromRaw(value, u64.From(length)) else error {
+            discard error
+            return ""
+        }
+        const result = copied.Text() else error {
+            discard error
+            return ""
+        }
+        return result
+    }
+}
+
+// Reads and releases a message LLVM allocated.
+fn llvmTakeMessage(value *u8) String {
+    const result = llvmReadText(value)
+    // SAFETY: LLVM allocated the message and it is released once.
+    unsafe {
+        if !isNull(value) {
+            llvmDisposeMessage(value)
+        }
+    }
+    result
+}
+
+// Allocates one pointer-sized slot for an LLVM out-parameter, initialized to null.
+fn llvmNewSlot() **void {
+    // SAFETY: the slot is sized and aligned for one pointer by malloc.
+    unsafe {
+        const slot = pointerCast<**void>(llvmMemoryAllocate(16))
+        if isNull(slot) {
+            panic("cannot allocate an LLVM slot")
+        }
+        *slot = null<*void>()
+        return slot
+    }
+}
+
+fn llvmNewMessageSlot() **u8 {
+    // SAFETY: the slot is sized and aligned for one pointer by malloc.
+    unsafe {
+        const slot = pointerCast<**u8>(llvmMemoryAllocate(16))
+        if isNull(slot) {
+            panic("cannot allocate an LLVM slot")
+        }
+        *slot = null<*u8>()
+        return slot
+    }
+}
+
+fn llvmReleaseSlot(slot **void) void {
+    // SAFETY: the slot came from llvmNewSlot and is released once.
+    unsafe {
+        llvmMemoryRelease(pointerCast<*void>(slot))
+    }
+}
+
+// Reads, releases, and frees the message an LLVM call stored in its slot.
+fn llvmTakeSlotMessage(slot **u8) String {
+    // SAFETY: the slot came from llvmNewMessageSlot and holds null or an LLVM message.
+    unsafe {
+        const message = llvmTakeMessage(*slot)
+        llvmMemoryRelease(pointerCast<*void>(slot))
+        return message
+    }
+}
+
+fn llvmNormalize(triple String) String {
+    llvmInitializeTargets()
+    const copied = llvmCopyText(triple)
+    // SAFETY: copied is NUL-terminated and LLVM returns a message the reader releases.
+    unsafe {
+        const normalized = llvmTakeMessage(llvmNormalizeTriple(copied))
+        llvmReleaseText(copied)
+        return normalized
+    }
+}
+
+fn llvmHostTriple() String {
+    // SAFETY: LLVM returns a message the reader releases.
+    unsafe {
+        return llvmNormalize(llvmTakeMessage(llvmDefaultTriple()))
+    }
+}
+
+struct llvmMachineRequest {
+    triple String
+    cpu String
+    features String
+    positionIndependent bool
+}
+
+// Creates a target machine. The result is null with a message when LLVM has no target for the
+// triple.
+struct llvmMachine {
+    handle *void
+    message String
+}
+
+fn llvmCreateMachine(request llvmMachineRequest) llvmMachine {
+    llvmInitializeTargets()
+    const triple = llvmCopyText(request.triple)
+    const cpu = llvmCopyText(request.cpu)
+    const features = llvmCopyText(request.features)
+    const targetSlot = llvmNewSlot()
+    const messageSlot = llvmNewMessageSlot()
+    // SAFETY: every text is NUL-terminated and every slot holds one pointer.
+    unsafe {
+        const failed = llvmTargetFromTriple(triple, targetSlot, messageSlot) != 0
+        const message = llvmTakeSlotMessage(messageSlot)
+        const target = *targetSlot
+        llvmReleaseSlot(targetSlot)
+        var handle = null<*void>()
+        if !failed {
+            const relocation i32 = if request.positionIndependent { 2 } else { 1 }
+            handle = llvmCreateTargetMachine(target, triple, cpu, features, 2, relocation, 0)
+        }
+        llvmReleaseText(triple)
+        llvmReleaseText(cpu)
+        llvmReleaseText(features)
+        if failed {
+            return llvmMachine { handle = null<*void>() message = message }
+        }
+        return llvmMachine { handle = handle message = "" }
+    }
+}
+
+fn llvmNoMachine() llvmMachine {
+    // SAFETY: a null handle marks the absence of a machine and is never dereferenced.
+    unsafe {
+        return llvmMachine { handle = null<*void>() message = "" }
+    }
+}
+
+// Generates code for a one-function module, which makes LLVM create the subtarget and report an
+// unknown CPU or feature.
+fn llvmProbeSubtarget(machine llvmMachine) void {
+    const probe = "define void @foundation.probe() {\n  ret void\n}\n"
+    // SAFETY: the machine is live; every handle below is created and disposed here, and every text passed to LLVM is NUL-terminated.
+    unsafe {
+        const context = llvmContextCreate()
+        const source = llvmCopyText(probe)
+        const buffer = llvmCreateBuffer(
+            source, usize.From(text.ByteLen(probe)), cString("foundation.probe"))
+        llvmReleaseText(source)
+        const moduleSlot = llvmNewSlot()
+        const parseSlot = llvmNewMessageSlot()
+        const parseFailed = llvmParseModule(context, buffer, moduleSlot, parseSlot) != 0
+        discard llvmTakeSlotMessage(parseSlot)
+        const module = *moduleSlot
+        llvmReleaseSlot(moduleSlot)
+        if !parseFailed {
+            const emitSlot = llvmNewMessageSlot()
+            const outputSlot = llvmNewSlot()
+            const emitted = llvmEmitToBuffer(machine.handle, module, 1, emitSlot, outputSlot) == 0
+            discard llvmTakeSlotMessage(emitSlot)
+            if emitted && !isNull(*outputSlot) {
+                llvmDisposeBuffer(*outputSlot)
+            }
+            llvmReleaseSlot(outputSlot)
+            llvmDisposeModule(module)
+        }
+        llvmContextDispose(context)
+    }
+}
+
+fn llvmDisposeMachine(machine llvmMachine) void {
+    // SAFETY: the handle came from llvmCreateMachine and is disposed once.
+    unsafe {
+        if !isNull(machine.handle) {
+            llvmDisposeTargetMachine(machine.handle)
+        }
+    }
+}
+
+fn llvmMachinePointerBits(machine llvmMachine) u64 {
+    // SAFETY: the machine is live, and the layout is disposed after one query.
+    unsafe {
+        const layout = llvmCreateDataLayout(machine.handle)
+        const size = llvmPointerSize(layout)
+        llvmDisposeDataLayout(layout)
+        return u64.From(size) * 8
+    }
+}
+
+// Renders the `target datalayout` and `target triple` lines of a module for the request.
+fn llvmTargetHeader(request llvmMachineRequest) String {
+    const triple = text.Copy(request.triple)
+    const machine = llvmCreateMachine(request)
+    // SAFETY: the machine is live until it is disposed below, and the layout is disposed after one query.
+    unsafe {
+        if isNull(machine.handle) return ""
+        const layout = llvmCreateDataLayout(machine.handle)
+        const rendered = llvmTakeMessage(llvmLayoutText(layout))
+        llvmDisposeDataLayout(layout)
+        llvmDisposeMachine(machine)
+        return "target datalayout = \"" + rendered + "\"\ntarget triple = \"" + triple + "\"\n\n"
+    }
+}
+
+struct llvmObjectRequest {
+    module String
+    output String
+    triple String
+    cpu String
+    features String
+    positionIndependent bool
+    freestanding bool
+}
+
+// Marks every defined function so that the optimizer never introduces C library calls.
+fn llvmForbidLibraryCalls(context *void, module *void) void {
+    // SAFETY: the context and module are live; the attribute strings are process-lifetime.
+    unsafe {
+        var function = llvmFirstFunction(module)
+        while !isNull(function) {
+            if llvmIsDeclaration(function) == 0 {
+                const marker = llvmStringAttribute(
+                    context, cString("no-builtins"), 11, cString(""), 0)
+                llvmAddAttribute(function, 4294967295, marker)
+            }
+            function = llvmNextFunction(function)
+        }
+    }
+}
+
+struct llvmFailure {
+    code String
+    message String
+}
+
+fn llvmObjectFailure(code String, message String) Option<llvmFailure> {
+    .Some(llvmFailure { code = text.Copy(code) message = text.Copy(message) })
+}
+
+// Parses the textual module, verifies it, runs the O2 pipeline for the target, and writes the
+// object file. Yields the diagnostic of a failure.
+fn llvmWriteObject(request llvmObjectRequest) Option<llvmFailure> {
+    const machine = llvmCreateMachine(llvmMachineRequest {
+        triple = text.Copy(request.triple)
+        cpu = text.Copy(request.cpu)
+        features = text.Copy(request.features)
+        positionIndependent = request.positionIndependent
+    })
+    // SAFETY: every handle below is created and disposed in this block, every text passed to LLVM is NUL-terminated, and every slot holds one pointer.
+    unsafe {
+        if isNull(machine.handle) {
+            return llvmObjectFailure("FDN8002", "LLVM target lookup failed: " + machine.message)
+        }
+        const context = llvmContextCreate()
+        const source = llvmCopyText(request.module)
+        const buffer = llvmCreateBuffer(
+            source, usize.From(text.ByteLen(request.module)), cString("foundation.program"))
+        llvmReleaseText(source)
+        const moduleSlot = llvmNewSlot()
+        const parseSlot = llvmNewMessageSlot()
+        const parseFailed = llvmParseModule(context, buffer, moduleSlot, parseSlot) != 0
+        const parseMessage = llvmTakeSlotMessage(parseSlot)
+        const module = *moduleSlot
+        llvmReleaseSlot(moduleSlot)
+        if parseFailed {
+            llvmContextDispose(context)
+            llvmDisposeMachine(machine)
+            return llvmObjectFailure("FDN8003", "invalid LLVM module: " + parseMessage)
+        }
+        const triple = llvmCopyText(request.triple)
+        llvmSetModuleTriple(module, triple)
+        llvmReleaseText(triple)
+        const layout = llvmCreateDataLayout(machine.handle)
+        llvmSetModuleLayout(module, layout)
+        llvmDisposeDataLayout(layout)
+        const verifySlot = llvmNewMessageSlot()
+        const invalid = llvmVerifyModule(module, 2, verifySlot) != 0
+        const verifyMessage = llvmTakeSlotMessage(verifySlot)
+        if invalid {
+            llvmDisposeModule(module)
+            llvmContextDispose(context)
+            llvmDisposeMachine(machine)
+            return llvmObjectFailure("FDN8003", "invalid LLVM module: " + verifyMessage)
+        }
+        if request.freestanding {
+            llvmForbidLibraryCalls(context, module)
+        }
+        const passOptions = llvmCreatePassOptions()
+        const passError = llvmRunPasses(module, cString("default<O2>"), machine.handle, passOptions)
+        llvmDisposePassOptions(passOptions)
+        if !isNull(passError) {
+            const raw = llvmErrorMessage(passError)
+            const message = llvmReadText(raw)
+            llvmDisposeErrorMessage(raw)
+            llvmDisposeModule(module)
+            llvmContextDispose(context)
+            llvmDisposeMachine(machine)
+            return llvmObjectFailure("FDN8004", "LLVM optimization failed: " + message)
+        }
+        const output = llvmCopyText(request.output)
+        const emitSlot = llvmNewMessageSlot()
+        const emitFailed = llvmEmitToFile(machine.handle, module, output, 1, emitSlot) != 0
+        const emitMessage = llvmTakeSlotMessage(emitSlot)
+        llvmReleaseText(output)
+        llvmDisposeModule(module)
+        llvmContextDispose(context)
+        llvmDisposeMachine(machine)
+        if emitFailed {
+            return llvmObjectFailure("FDN8004", "cannot create LLVM object: " + emitMessage)
+        }
+        return .None
+    }
+}

@@ -18,17 +18,18 @@ fn llvmSyntheticDropParameter(
 }
 
 fn llvmSyntheticReturn(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &function firFunction,
     &state llvmFunctionEmission,
     resultAddress String
 ) void {
-    const result = llvmLoad(&builder, &state,
+    const result = llvmLoad(&program, &builder, &state,
         &function.returnType, resultAddress)
     llvmEmitFrameLeave(&builder, &module, &state)
     llvmInstruction(&builder, &state, "ret " +
-        llvmTypeName(&function.returnType) + " " + result)
+        llvmTypeName(&program, &function.returnType) + " " + result)
     state.terminated = true
 }
 
@@ -57,15 +58,18 @@ fn llvmEmitStateTransitionBody(
     }
     const receiverAddress = llvmLocal(&state, receiverLocal)
     const receiver = llvmLoad(
+        &program,
         &builder, &state, &receiverType, receiverAddress)
     const result = llvmNextTemporary(&state)
-    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
-    llvmStore(&builder, &state, &function.returnType,
+    llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
+    llvmStore(&program, &builder, &state, &function.returnType,
         "zeroinitializer", result)
     const machineTagAddress = llvmEnumTagAddress(
+        &program,
         &builder, &state, receiver, &machineType)
     var tagType = i32SemanticType()
     const machineTag = llvmLoad(
+        &program,
         &builder, &state, &tagType, machineTagAddress)
     var allowed = "0"
     var index u64 = 0
@@ -87,14 +91,14 @@ fn llvmEmitStateTransitionBody(
     const successBlock = llvmNextBlock(&state, "transition.success")
     const errorBlock = llvmNextBlock(&state, "transition.error")
     const endBlock = llvmNextBlock(&state, "transition.end")
-    const resultTag = llvmEnumTagAddress(&builder, &state,
+    const resultTag = llvmEnumTagAddress(&program, &builder, &state,
         result, &function.returnType)
     llvmConditionalBranch(
         &builder, &state, allowed, successBlock, errorBlock)
     llvmBlock(&builder, &state, successBlock)
     llvmEmitDropAddress(&builder, &module, &program,
         &state, &machineType, receiver)
-    llvmStore(&builder, &state, &tagType,
+    llvmStore(&program, &builder, &state, &tagType,
         format.U64(transition.destinationVariant), machineTagAddress)
     match transition.destinationParameter {
         None: {}
@@ -104,21 +108,22 @@ fn llvmEmitStateTransitionBody(
             if payloadType.kind.Matches("Invalid") {
                 panic("LLVM state transition payload is missing")
             }
-            const payload = llvmEnumPayloadAddress(&builder, &state,
+            const payload = llvmEnumPayloadAddress(&program, &builder, &state,
                 receiver, &machineType, transition.destinationVariant)
             const parameterAddress = llvmLocal(&state, parameter)
             const value = llvmLoad(
+                &program,
                 &builder, &state, &payloadType, parameterAddress)
-            llvmStore(&builder, &state, &payloadType, value, payload)
+            llvmStore(&program, &builder, &state, &payloadType, value, payload)
             if llvmTypeRequiresDrop(&program, &payloadType) {
                 const empty = llvmZeroValue(&payloadType)
-                llvmStore(&builder, &state, &payloadType,
+                llvmStore(&program, &builder, &state, &payloadType,
                     empty, parameterAddress)
                 match llvmActiveLocal(&state, parameter) {
                     None: {}
                     Some(active): {
                         var boolean = boolSemanticType()
-                        llvmStore(&builder, &state, &boolean, "0", active)
+                        llvmStore(&program, &builder, &state, &boolean, "0", active)
                     }
                 }
             }
@@ -140,7 +145,7 @@ fn llvmEmitStateTransitionBody(
         }
         index += 1
     }
-    llvmStore(&builder, &state, &tagType, "0", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, "0", resultTag)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, errorBlock)
     index = 1
@@ -157,17 +162,19 @@ fn llvmEmitStateTransitionBody(
     if errorType.kind.Matches("Invalid") {
         panic("invalid LLVM state transition function")
     }
-    const errorPayload = llvmEnumPayloadAddress(&builder, &state,
+    const errorPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
-    llvmStore(&builder, &state, &errorType,
+    llvmStore(&program, &builder, &state, &errorType,
         "zeroinitializer", errorPayload)
     const errorTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, errorPayload, &errorType)
-    llvmStore(&builder, &state, &tagType, "0", errorTag)
-    llvmStore(&builder, &state, &tagType, "1", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, "0", errorTag)
+    llvmStore(&program, &builder, &state, &tagType, "1", resultTag)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, endBlock)
     llvmSyntheticReturn(
+        &program,
         &builder, &module, &function, &state, result)
 }
 
@@ -195,12 +202,13 @@ fn llvmEmitStateTimeoutBody(
     }
     const stateAddress = if borrowed {
         const localAddress = llvmLocal(&state, stateLocal)
-        llvmLoad(&builder, &state, &stateType, localAddress)
+        llvmLoad(&program, &builder, &state, &stateType, localAddress)
     } else { llvmLocal(&state, stateLocal) }
     const tagAddress = llvmEnumTagAddress(
+        &program,
         &builder, &state, stateAddress, &machineType)
     var tagType = i32SemanticType()
-    const tag = llvmLoad(&builder, &state, &tagType, tagAddress)
+    const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
     var selected = "0"
     var index u64 = 0
     while index < timeoutValue.sourceVariants.len() {
@@ -219,30 +227,31 @@ fn llvmEmitStateTimeoutBody(
         index += 1
     }
     const result = llvmNextTemporary(&state)
-    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
-    llvmStore(&builder, &state, &function.returnType,
+    llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
+    llvmStore(&program, &builder, &state, &function.returnType,
         "zeroinitializer", result)
     const timeoutBlock = llvmNextBlock(&state, "timeout.some")
     const noneBlock = llvmNextBlock(&state, "timeout.none")
     const endBlock = llvmNextBlock(&state, "timeout.end")
-    const resultTag = llvmEnumTagAddress(&builder, &state,
+    const resultTag = llvmEnumTagAddress(&program, &builder, &state,
         result, &function.returnType)
     llvmConditionalBranch(
         &builder, &state, selected, timeoutBlock, noneBlock)
     llvmBlock(&builder, &state, timeoutBlock)
-    llvmStore(&builder, &state, &tagType, "1", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, "1", resultTag)
     var durationType = cEnumPayloadType(
         &program, function.returnType.declaration, 1)
-    const duration = llvmEnumPayloadAddress(&builder, &state,
+    const duration = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
-    llvmStore(&builder, &state, &durationType,
+    llvmStore(&program, &builder, &state, &durationType,
         format.U64(timeoutValue.nanoseconds), duration)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, noneBlock)
-    llvmStore(&builder, &state, &tagType, "0", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, "0", resultTag)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, endBlock)
     llvmSyntheticReturn(
+        &program,
         &builder, &module, &function, &state, result)
 }
 
@@ -276,13 +285,13 @@ fn llvmEmitWorkflowCall(
     const parameter = cU64At(&target.parameters, 0)
     var parameterType = llvmLocalTypeAt(&target, parameter)
     const result = llvmNextTemporary(&state)
-    llvmStackSlot(&state, result, llvmTypeName(&target.returnType))
-    llvmStore(&builder, &state, &target.returnType,
+    llvmStackSlot(&state, result, llvmTypeName(&program, &target.returnType))
+    llvmStore(&program, &builder, &state, &target.returnType,
         "zeroinitializer", result)
     const attempt = llvmNextTemporary(&state)
     llvmStackSlot(&state, attempt, "i32")
     var attemptType = i32SemanticType()
-    llvmStore(&builder, &state, &attemptType, "0", attempt)
+    llvmStore(&program, &builder, &state, &attemptType, "0", attempt)
     const callBlock = llvmNextBlock(&state, "workflow.call")
     const retryBlock = llvmNextBlock(&state, "workflow.retry")
     const endBlock = llvmNextBlock(&state, "workflow.call.end")
@@ -292,22 +301,24 @@ fn llvmEmitWorkflowCall(
         parameterType.kind.Matches("Edit") {
         "" + argumentAddress
     } else {
-        llvmLoad(&builder, &state, &argumentType, argumentAddress)
+        llvmLoad(&program, &builder, &state, &argumentType, argumentAddress)
     }
     const callResult = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, callResult + " = call " +
-        llvmTypeName(&target.returnType) + " @" +
+        llvmTypeName(&program, &target.returnType) + " @" +
         llvmCallTargetSymbol(&program, targetID) + "(" +
-        llvmTypeName(&parameterType) + " " + argument + ")")
-    llvmStore(&builder, &state, &target.returnType, callResult, result)
+        llvmTypeName(&program, &parameterType) + " " + argument + ")")
+    llvmStore(&program, &builder, &state, &target.returnType, callResult, result)
     const tagAddress = llvmEnumTagAddress(
+        &program,
         &builder, &state, result, &target.returnType)
     var tagType = i32SemanticType()
-    const tag = llvmLoad(&builder, &state, &tagType, tagAddress)
+    const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
     const succeeded = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
         succeeded + " = icmp eq i32 " + tag + ", 0")
     const currentAttempt = llvmLoad(
+        &program,
         &builder, &state, &attemptType, attempt)
     const nextAttempt = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -327,7 +338,7 @@ fn llvmEmitWorkflowCall(
         "void @fdn_retry_wait(i32)")
     llvmInstruction(&builder, &state,
         "call void @fdn_retry_wait(i32 " + currentAttempt + ")")
-    llvmStore(&builder, &state, &attemptType, nextAttempt, attempt)
+    llvmStore(&program, &builder, &state, &attemptType, nextAttempt, attempt)
     llvmBranch(&builder, &state, callBlock)
     llvmBlock(&builder, &state, endBlock)
     result
@@ -348,19 +359,22 @@ fn llvmMoveEnumPayload(
         &program, sourceType.declaration, sourceVariant)
     if payloadType.kind.Matches("Invalid") return
     const sourcePayload = llvmEnumPayloadAddress(
+        &program,
         &builder, &state, source, &sourceType, sourceVariant)
     const targetPayload = llvmEnumPayloadAddress(
+        &program,
         &builder, &state, target, &targetType, targetVariant)
-    const value = llvmLoad(&builder, &state, &payloadType, sourcePayload)
-    llvmStore(&builder, &state, &payloadType, value, targetPayload)
+    const value = llvmLoad(&program, &builder, &state, &payloadType, sourcePayload)
+    llvmStore(&program, &builder, &state, &payloadType, value, targetPayload)
     if llvmTypeRequiresDrop(&program, &payloadType) {
         const empty = llvmZeroValue(&payloadType)
-        llvmStore(&builder, &state, &payloadType,
+        llvmStore(&program, &builder, &state, &payloadType,
             empty, sourcePayload)
     }
 }
 
 fn llvmWorkflowInput(
+    &program firProgram,
     &builder text.Builder,
     &function firFunction,
     &state llvmFunctionEmission
@@ -377,6 +391,7 @@ fn llvmWorkflowInput(
         var target = semanticTypeArgument(&inputType, 0)
         const localAddress = llvmLocal(&state, input)
         const address = llvmLoad(
+            &program,
             &builder, &state, &inputType, localAddress)
         return llvmEmitted(address, $target, true, false)
     }
@@ -394,18 +409,18 @@ fn llvmWorkflowReturnResult(
     success bool
 ) void {
     const result = llvmNextTemporary(&state)
-    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
-    llvmStore(&builder, &state, &function.returnType,
+    llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
+    llvmStore(&program, &builder, &state, &function.returnType,
         "zeroinitializer", result)
     const variant u64 = if success { 0 } else { 1 }
     llvmMoveEnumPayload(&builder, &program, &state,
         stepResult, &stepType, variant,
         result, &function.returnType, variant)
-    const tag = llvmEnumTagAddress(&builder, &state,
+    const tag = llvmEnumTagAddress(&program, &builder, &state,
         result, &function.returnType)
     var tagType = i32SemanticType()
-    llvmStore(&builder, &state, &tagType, format.U64(variant), tag)
-    llvmSyntheticReturn(&builder, &module, &function, &state, result)
+    llvmStore(&program, &builder, &state, &tagType, format.U64(variant), tag)
+    llvmSyntheticReturn(&program, &builder, &module, &function, &state, result)
 }
 
 fn llvmEmitPipelineBody(
@@ -419,7 +434,7 @@ fn llvmEmitPipelineBody(
     if workflow.steps.len() == 0 {
         panic("LLVM pipeline has no steps")
     }
-    var current = llvmWorkflowInput(&builder, &function, &state)
+    var current = llvmWorkflowInput(&program, &builder, &function, &state)
     var currentOwned = false
     var index u64 = 0
     while index < workflow.steps.len() {
@@ -434,9 +449,10 @@ fn llvmEmitPipelineBody(
                 &state, &currentType, currentAddress)
         }
         const tagAddress = llvmEnumTagAddress(
+            &program,
             &builder, &state, result, &target.returnType)
         var tagType = i32SemanticType()
-        const tag = llvmLoad(&builder, &state, &tagType, tagAddress)
+        const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
         const failed = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
             failed + " = icmp eq i32 " + tag + ", 1")
@@ -460,14 +476,14 @@ fn llvmEmitPipelineBody(
             panic("LLVM non-final pipeline step has no output")
         }
         const next = llvmNextTemporary(&state)
-        llvmStackSlot(&state, next, llvmTypeName(&successType))
-        const payload = llvmEnumPayloadAddress(&builder, &state,
+        llvmStackSlot(&state, next, llvmTypeName(&program, &successType))
+        const payload = llvmEnumPayloadAddress(&program, &builder, &state,
             result, &target.returnType, 0)
-        const value = llvmLoad(&builder, &state, &successType, payload)
-        llvmStore(&builder, &state, &successType, value, next)
+        const value = llvmLoad(&program, &builder, &state, &successType, payload)
+        llvmStore(&program, &builder, &state, &successType, value, next)
         if llvmTypeRequiresDrop(&program, &successType) {
             const empty = llvmZeroValue(&successType)
-            llvmStore(&builder, &state, &successType,
+            llvmStore(&program, &builder, &state, &successType,
                 empty, payload)
         }
         current = llvmEmitted(next, $successType, true, false)
@@ -503,11 +519,11 @@ fn llvmMoveAddressValue(
     source String,
     target String
 ) void {
-    const value = llvmLoad(&builder, &state, &valueType, source)
-    llvmStore(&builder, &state, &valueType, value, target)
+    const value = llvmLoad(&program, &builder, &state, &valueType, source)
+    llvmStore(&program, &builder, &state, &valueType, value, target)
     if llvmTypeRequiresDrop(&program, &valueType) {
         const empty = llvmZeroValue(&valueType)
-        llvmStore(&builder, &state, &valueType,
+        llvmStore(&program, &builder, &state, &valueType,
             empty, source)
     }
 }
@@ -529,19 +545,19 @@ fn llvmEmitSagaFailure(
     var originalType = cEnumPayloadType(
         &program, failedFunction.returnType.declaration, 1)
     const original = llvmNextTemporary(&state)
-    llvmStackSlot(&state, original, llvmTypeName(&originalType))
-    const failedPayload = llvmEnumPayloadAddress(&builder, &state,
+    llvmStackSlot(&state, original, llvmTypeName(&program, &originalType))
+    const failedPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         failedResult, &failedFunction.returnType, 1)
     llvmMoveAddressValue(&builder, &program, &state,
         &originalType, failedPayload, original)
     const details = llvmNextTemporary(&state)
-    llvmStackSlot(&state, details, llvmTypeName(&workflow.failureDetailsType))
-    llvmStore(&builder, &state, &workflow.failureDetailsType,
+    llvmStackSlot(&state, details, llvmTypeName(&program, &workflow.failureDetailsType))
+    llvmStore(&program, &builder, &state, &workflow.failureDetailsType,
         "zeroinitializer", details)
     const count = llvmNextTemporary(&state)
-    llvmStackSlot(&state, count, "i64")
+    llvmStackSlot(&state, count, llvmSizeType(&program))
     var usizeType = usizeSemanticType()
-    llvmStore(&builder, &state, &usizeType, "0", count)
+    llvmStore(&program, &builder, &state, &usizeType, "0", count)
     var current = failed
     while current != 0 {
         current -= 1
@@ -554,9 +570,11 @@ fn llvmEmitSagaFailure(
                     &argumentType, true)
                 var target = cFunctionAt(&program, compensation)
                 const tagAddress = llvmEnumTagAddress(
+                    &program,
                     &builder, &state, result, &target.returnType)
                 var tagType = i32SemanticType()
                 const tag = llvmLoad(
+                    &program,
                     &builder, &state, &tagType, tagAddress)
                 const failedCompensation = llvmNextTemporary(&state)
                 llvmInstruction(&builder, &state, failedCompensation +
@@ -577,17 +595,18 @@ fn llvmEmitSagaFailure(
                 const failures = llvmStructFieldAddress(&builder, &program,
                     &state, details, &workflow.failureDetailsType, 2)
                 const failureIndex = llvmLoad(
+                    &program,
                     &builder, &state, &usizeType, count)
                 const destination = llvmArrayElementAddress(&builder, &program, &state,
                     failures, &failuresType, failureIndex)
-                const source = llvmEnumPayloadAddress(&builder, &state,
+                const source = llvmEnumPayloadAddress(&program, &builder, &state,
                     result, &target.returnType, 1)
                 llvmMoveAddressValue(&builder, &program, &state,
                     &originalType, source, destination)
                 const next = llvmNextTemporary(&state)
                 llvmInstruction(&builder, &state,
-                    next + " = add i64 " + failureIndex + ", 1")
-                llvmStore(&builder, &state, &usizeType, next, count)
+                    next + " = add " + llvmSizeType(&program) + " " + failureIndex + ", 1")
+                llvmStore(&program, &builder, &state, &usizeType, next, count)
                 llvmBranch(&builder, &state, endBlock)
                 llvmBlock(&builder, &state, endBlock)
                 llvmEmitDropAddress(&builder, &module, &program,
@@ -596,14 +615,15 @@ fn llvmEmitSagaFailure(
         }
     }
     const failure = llvmNextTemporary(&state)
-    llvmStackSlot(&state, failure, llvmTypeName(&workflow.failureType))
-    llvmStore(&builder, &state, &workflow.failureType,
+    llvmStackSlot(&state, failure, llvmTypeName(&program, &workflow.failureType))
+    llvmStore(&program, &builder, &state, &workflow.failureType,
         "zeroinitializer", failure)
     const failureCount = llvmLoad(
+        &program,
         &builder, &state, &usizeType, count)
     const clean = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
-        clean + " = icmp eq i64 " + failureCount + ", 0")
+        clean + " = icmp eq " + llvmSizeType(&program) + " " + failureCount + ", 0")
     const originalBlock = llvmNextBlock(&state, "saga.original")
     const compensatedBlock = llvmNextBlock(&state, "saga.compensated")
     const failureEnd = llvmNextBlock(&state, "saga.failure")
@@ -611,13 +631,14 @@ fn llvmEmitSagaFailure(
         clean, originalBlock, compensatedBlock)
     var tagType = i32SemanticType()
     llvmBlock(&builder, &state, originalBlock)
-    const originalPayload = llvmEnumPayloadAddress(&builder, &state,
+    const originalPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         failure, &workflow.failureType, 0)
     llvmMoveAddressValue(&builder, &program, &state,
         &originalType, original, originalPayload)
     const originalTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, failure, &workflow.failureType)
-    llvmStore(&builder, &state, &tagType, "0", originalTag)
+    llvmStore(&program, &builder, &state, &tagType, "0", originalTag)
     llvmBranch(&builder, &state, failureEnd)
     llvmBlock(&builder, &state, compensatedBlock)
     const detailsOriginal = llvmStructFieldAddress(&builder, &program,
@@ -628,28 +649,30 @@ fn llvmEmitSagaFailure(
         &state, details, &workflow.failureDetailsType, 1)
     var countType = llvmStructFieldType(
         &program, &workflow.failureDetailsType, 1)
-    llvmStore(&builder, &state, &countType, failureCount, detailsCount)
-    const detailsPayload = llvmEnumPayloadAddress(&builder, &state,
+    llvmStore(&program, &builder, &state, &countType, failureCount, detailsCount)
+    const detailsPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         failure, &workflow.failureType, 1)
     llvmMoveAddressValue(&builder, &program, &state,
         &workflow.failureDetailsType, details, detailsPayload)
     const detailsTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, failure, &workflow.failureType)
-    llvmStore(&builder, &state, &tagType, "1", detailsTag)
+    llvmStore(&program, &builder, &state, &tagType, "1", detailsTag)
     llvmBranch(&builder, &state, failureEnd)
     llvmBlock(&builder, &state, failureEnd)
     const result = llvmNextTemporary(&state)
-    llvmStackSlot(&state, result, llvmTypeName(&function.returnType))
-    llvmStore(&builder, &state, &function.returnType,
+    llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
+    llvmStore(&program, &builder, &state, &function.returnType,
         "zeroinitializer", result)
-    const resultPayload = llvmEnumPayloadAddress(&builder, &state,
+    const resultPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
     llvmMoveAddressValue(&builder, &program, &state,
         &workflow.failureType, failure, resultPayload)
     const resultTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, result, &function.returnType)
-    llvmStore(&builder, &state, &tagType, "1", resultTag)
-    llvmSyntheticReturn(&builder, &module, &function, &state, result)
+    llvmStore(&program, &builder, &state, &tagType, "1", resultTag)
+    llvmSyntheticReturn(&program, &builder, &module, &function, &state, result)
 }
 
 fn llvmEmitSagaBody(
@@ -663,7 +686,7 @@ fn llvmEmitSagaBody(
     if workflow.steps.len() == 0 {
         panic("LLVM saga has no steps")
     }
-    var input = llvmWorkflowInput(&builder, &function, &state)
+    var input = llvmWorkflowInput(&program, &builder, &function, &state)
     var index u64 = 0
     while index < workflow.steps.len() {
         var step = cWorkflowStepAt(&workflow, index)
@@ -673,9 +696,10 @@ fn llvmEmitSagaBody(
         const result = llvmEmitWorkflowCall(&builder, &module, &program,
             &state, &step, inputAddress, &inputType, false)
         const tagAddress = llvmEnumTagAddress(
+            &program,
             &builder, &state, result, &target.returnType)
         var tagType = i32SemanticType()
-        const tag = llvmLoad(&builder, &state, &tagType, tagAddress)
+        const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
         const failed = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
             failed + " = icmp eq i32 " + tag + ", 1")

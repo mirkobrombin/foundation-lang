@@ -29,6 +29,10 @@ enum class TargetSelector {
 [[nodiscard]] std::optional<TargetPlatform> parseTargetPlatform(std::string_view value);
 [[nodiscard]] std::string_view targetPlatformName(TargetPlatform target);
 [[nodiscard]] bool hostedTargetPlatform(TargetPlatform target);
+// Maps the operating system of a normalized LLVM triple to the platform its sources and lock use:
+// `linux` to Linux, `darwin` and `macos` to MacOS, `windows` to Windows, and `none`, `unknown`,
+// and `elf` to Freestanding. Any other operating system has no platform.
+[[nodiscard]] std::optional<TargetPlatform> tripleTargetPlatform(std::string_view triple);
 [[nodiscard]] std::optional<TargetSelector> parseTargetSelector(std::string_view value);
 [[nodiscard]] std::string_view targetSelectorName(TargetSelector selector);
 [[nodiscard]] bool targetSelected(TargetSelector selector, TargetPlatform target);

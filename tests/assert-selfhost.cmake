@@ -598,12 +598,14 @@ require_rejected_parity("emit-pii freestanding lock" 2
     "emit-pii requires --triple for a freestanding lock"
     emit-pii "${ROOT}/tests/projects/freestanding-library"
     -o "${PARITY_DIRECTORY}/freestanding.json")
-require_rejected_parity("emit-pii hosted triple" 2
-    "--triple, --cpu, and --features require a freestanding lock"
+require_rejected_parity("emit-pii hosted triple" 1 "error\\[FDN8009\\]"
     emit-pii "${native_first}" -o "${PARITY_DIRECTORY}/hosted.json"
     --triple x86_64-unknown-none-elf)
-require_rejected_parity("emit-pii cpu without triple" 2 "emit-pii <project> -o <output.json>"
-    emit-pii "${native_first}" -o "${PARITY_DIRECTORY}/hosted.json" --cpu generic)
+require_emit_parity("emit-pii host cpu" "hosted-cpu.json" emit-pii "${native_first}"
+    --cpu generic)
+require_emit_parity("emit-pii freestanding triple" "freestanding.pii.json" emit-pii
+    "${ROOT}/tests/projects/freestanding-library" --triple thumbv7em-none-eabi --cpu cortex-m4
+    --features +dsp,-fp-armv8)
 
 require_emit_parity("emit-metadata" "workflows.metadata.json" emit-metadata
     "${ROOT}/tests/cases/accept/workflows.fn")
@@ -727,20 +729,35 @@ require_rejected_parity("build-library missing kind" 2 "usage:"
 require_rejected_parity("build-library freestanding without triple" 2 "usage:"
     build-library "${library_project}" -o "${library_work}/freestanding" --kind static
     --target freestanding)
-require_rejected_parity("build-library triple without target" 2 "usage:"
+require_rejected_parity("build-library freestanding triple for a hosted lock" 1
+    "error\\[FDN8009\\]"
     build-library "${library_project}" -o "${library_work}/freestanding" --kind static
     --triple wasm32-unknown-unknown)
 require_rejected_parity("build-library freestanding shared" 2 "usage:"
     build-library "${library_project}" -o "${library_work}/freestanding" --kind shared
     --target freestanding --triple wasm32-unknown-unknown)
-require_rejected_parity("build-library freestanding hosted lock" 2
-    "build-library --target freestanding requires a freestanding lock"
+require_rejected_parity("build-library freestanding hosted lock" 1
+    "error\\[FDN8009\\]"
     build-library "${library_project}" -o "${library_work}/freestanding" --kind static
     --target freestanding --triple wasm32-unknown-unknown)
 require_rejected_parity("build-library hosted freestanding lock" 2
     "build-library requires a lock for the host target"
     build-library "${ROOT}/tests/projects/freestanding-library"
     -o "${library_work}/freestanding" --kind static)
+if(CROSS_TESTS)
+    foreach(backend IN ITEMS llvm c)
+        run_selfhost_script("cross build ${backend}" assert-cross-target.cmake
+            "-DPROJECT=${ROOT}/tests/projects/cross-target"
+            "-DWORK=${PARITY_DIRECTORY}/cross-${backend}"
+            "-DBACKEND=${backend}"
+            "-DHOST_TRIPLE=${HOST_TRIPLE}"
+            "-DCROSS_TRIPLE=aarch64-unknown-linux-gnu"
+            "-DCROSS_MACHINE=b700"
+            "-DSYSROOT=${CROSS_SYSROOT}"
+            "-DQEMU=${QEMU}"
+            "-DQEMU_PREFIX=${QEMU_PREFIX}")
+    endforeach()
+endif()
 string(TOLOWER "${CMAKE_HOST_SYSTEM_NAME}" package_workflow_target)
 if(package_workflow_target STREQUAL "darwin")
     set(package_workflow_target "macos")

@@ -20,6 +20,7 @@ fn llvmIntegerOperationName(value firBinaryOperator) String {
 }
 
 fn llvmEmitArithmetic(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -36,10 +37,11 @@ fn llvmEmitArithmetic(
         var offset = "" + right
         if match operation { Subtract: true _: false } {
             const negated = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state, negated + " = sub i64 0, " + right)
+            llvmInstruction(&builder, &state, negated + " = sub " + llvmSizeType(&program) + " 0, " + right)
             offset = negated
         }
         return llvmPointerElementAddress(
+            &program,
             &builder, &state, left, &element, offset)
     }
     if type.kind.Matches("StringValue") {
@@ -50,8 +52,8 @@ fn llvmEmitArithmetic(
             left, copySemanticType(&type), false, false)
         var rightValue = llvmEmitted(
             right, copySemanticType(&type), false, false)
-        const leftAddress = llvmEnsureAddress(&builder, &state, &leftValue)
-        const rightAddress = llvmEnsureAddress(&builder, &state, &rightValue)
+        const leftAddress = llvmEnsureAddress(&program, &builder, &state, &leftValue)
+        const rightAddress = llvmEnsureAddress(&program, &builder, &state, &rightValue)
         const resultAddress = llvmNextTemporary(&state)
         llvmStackSlot(&state, resultAddress, "%fdn.string")
         llvmRequireExternal(
@@ -60,7 +62,7 @@ fn llvmEmitArithmetic(
         llvmInstruction(&builder, &state, "call void @fdn_abi_string_concat(ptr " +
             resultAddress + ", ptr " + leftAddress + ", ptr " +
             rightAddress + ")")
-        return llvmLoad(&builder, &state, &type, resultAddress)
+        return llvmLoad(&program, &builder, &state, &type, resultAddress)
     }
     const result = llvmNextTemporary(&state)
     if isSemanticFloating(&type) {
@@ -73,7 +75,7 @@ fn llvmEmitArithmetic(
             _: panic("LLVM floating operation is invalid")
         }
         llvmInstruction(&builder, &state, result + " = " + opcode + " " +
-            llvmTypeName(&type) + " " + left + ", " + right)
+            llvmTypeName(&program, &type) + " " + left + ", " + right)
         return result
     }
     if match operation { BitwiseAnd: true BitwiseXor: true BitwiseOr: true _: false } {
@@ -84,21 +86,22 @@ fn llvmEmitArithmetic(
             _: panic("LLVM bitwise operation is invalid")
         }
         llvmInstruction(&builder, &state, result + " = " + opcode + " " +
-            llvmTypeName(&type) + " " + left + ", " + right)
+            llvmTypeName(&program, &type) + " " + left + ", " + right)
         return result
     }
     const symbol = "fdn_" + llvmTypeTag(&type) + "_" +
         llvmIntegerOperationName(operation)
-    const signature = llvmTypeName(&type) + " @" + symbol + "(" +
-        llvmTypeName(&type) + ", " + llvmTypeName(&type) + ")"
+    const signature = llvmTypeName(&program, &type) + " @" + symbol + "(" +
+        llvmTypeName(&program, &type) + ", " + llvmTypeName(&program, &type) + ")"
     llvmRequireExternal(&module, symbol, signature)
     llvmInstruction(&builder, &state, result + " = call " +
-        llvmTypeName(&type) + " @" + symbol + "(" + llvmTypeName(&type) +
-        " " + left + ", " + llvmTypeName(&type) + " " + right + ")")
+        llvmTypeName(&program, &type) + " @" + symbol + "(" + llvmTypeName(&program, &type) +
+        " " + left + ", " + llvmTypeName(&program, &type) + " " + right + ")")
     result
 }
 
 fn llvmEmitComparison(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -112,8 +115,8 @@ fn llvmEmitComparison(
             left, copySemanticType(&type), false, false)
         var rightValue = llvmEmitted(
             right, copySemanticType(&type), false, false)
-        const leftAddress = llvmEnsureAddress(&builder, &state, &leftValue)
-        const rightAddress = llvmEnsureAddress(&builder, &state, &rightValue)
+        const leftAddress = llvmEnsureAddress(&program, &builder, &state, &leftValue)
+        const rightAddress = llvmEnsureAddress(&program, &builder, &state, &rightValue)
         llvmRequireExternal(
             &module, "fdn_abi_string_equal",
             "i32 @fdn_abi_string_equal(ptr, ptr)")
@@ -143,7 +146,7 @@ fn llvmEmitComparison(
             _: panic("LLVM floating comparison is invalid")
         }
         llvmInstruction(&builder, &state, result + " = fcmp " + predicate +
-            " " + llvmTypeName(&type) + " " + left + ", " + right)
+            " " + llvmTypeName(&program, &type) + " " + left + ", " + right)
         return result
     }
     const signed = isSignedSemanticInteger(&type)
@@ -157,7 +160,7 @@ fn llvmEmitComparison(
         _: panic("LLVM comparison is invalid")
     }
     llvmInstruction(&builder, &state, result + " = icmp " + predicate + " " +
-        llvmTypeName(&type) + " " + left + ", " + right)
+        llvmTypeName(&program, &type) + " " + left + ", " + right)
     result
 }
 
@@ -172,7 +175,7 @@ fn llvmEmitLogical(
     var left = llvmEmitExpression(
         &builder, &module, &program, &function, &state, binary.left)
     if left.diverges return left
-    const leftValue = llvmEnsureValue(&builder, &state, &left)
+    const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
     const origin = "" + state.currentBlock
     const rightBlock = llvmNextBlock(&state, "logic.right")
     const mergeBlock = llvmNextBlock(&state, "logic.end")
@@ -193,7 +196,7 @@ fn llvmEmitLogical(
             leftValue + ", %" + origin + " ]")
         return llvmEmitted(result, boolSemanticType(), false, false)
     }
-    const rightValue = llvmEnsureValue(&builder, &state, &right)
+    const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
     const rightOrigin = "" + state.currentBlock
     llvmBranch(&builder, &state, mergeBlock)
     llvmBlock(&builder, &state, mergeBlock)
@@ -223,10 +226,10 @@ fn llvmEmitBinaryExpression(
     var right = llvmEmitExpression(
         &builder, &module, &program, &function, &state, binary.right)
     if right.diverges return right
-    const leftValue = llvmEnsureValue(&builder, &state, &left)
-    const rightValue = llvmEnsureValue(&builder, &state, &right)
+    const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
+    const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
     if llvmBinaryArithmetic(binary.operation) {
-        const result = llvmEmitArithmetic(&builder, &module, &state,
+        const result = llvmEmitArithmetic(&program, &builder, &module, &state,
             binary.operation, &valueType, leftValue, rightValue)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,
             &function, &state, binary.left, &left)
@@ -235,7 +238,7 @@ fn llvmEmitBinaryExpression(
         return llvmEmitted(result, copySemanticType(&valueType), false, false)
     }
     var operandType = llvmExpressionTypeAt(&function, binary.left)
-    const result = llvmEmitComparison(&builder, &module, &state,
+    const result = llvmEmitComparison(&program, &builder, &module, &state,
         binary.operation, &operandType, leftValue, rightValue)
     llvmEmitDropInspectedTemporary(&builder, &module, &program,
         &function, &state, binary.left, &left)

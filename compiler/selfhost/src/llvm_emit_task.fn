@@ -172,14 +172,14 @@ fn llvmEmitTaskFrameTypes(
                 if wrote { llvmWrite(&builder, ", ") }
                 const local = cU64At(&function.parameters, parameter)
                 var valueType = llvmLocalTypeAt(&function, local)
-                llvmWrite(&builder, llvmTypeName(&valueType))
+                llvmWrite(&builder, llvmTypeName(&program, &valueType))
                 wrote = true
                 parameter += 1
             }
             if !function.returnType.kind.Matches("Void") {
                 if wrote { llvmWrite(&builder, ", ") }
                 llvmWrite(&builder,
-                    llvmTypeName(&function.returnType) + ", i1")
+                    llvmTypeName(&program, &function.returnType) + ", i1")
                 wrote = true
             }
             if wrote { llvmWrite(&builder, ", ") }
@@ -190,7 +190,7 @@ fn llvmEmitTaskFrameTypes(
                 var local u64 = 0
                 while local < function.locals.len() {
                     var valueType = llvmLocalTypeAt(&function, local)
-                    llvmWrite(&builder, ", " + llvmTypeName(&valueType))
+                    llvmWrite(&builder, ", " + llvmTypeName(&program, &valueType))
                     if llvmTypeRequiresDrop(&program, &valueType) {
                         llvmWrite(&builder, ", i1")
                     }
@@ -217,6 +217,7 @@ fn llvmEmitTaskFrameTypes(
 }
 
 fn llvmEmitTaskLocation(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
@@ -229,13 +230,13 @@ fn llvmEmitTaskLocation(
         " = getelementptr inbounds %fdn.frame, ptr " + traceFrame +
         ", i32 0, i32 4")
     var lineType = i32SemanticType()
-    llvmStore(&builder, &state, &lineType,
+    llvmStore(&program, &builder, &state, &lineType,
         format.U64(span.line), line)
     const column = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, column +
         " = getelementptr inbounds %fdn.frame, ptr " + traceFrame +
         ", i32 0, i32 5")
-    llvmStore(&builder, &state, &lineType,
+    llvmStore(&program, &builder, &state, &lineType,
         format.U64(span.column), column)
     discard module
 }
@@ -311,7 +312,7 @@ fn llvmTaskSuspend(
     const stateAddress = llvmTaskFrameField(&builder, &program, &state,
         functionID, taskFrame, stateField)
     var stateType = i32SemanticType()
-    llvmStore(&builder, &state, &stateType,
+    llvmStore(&program, &builder, &state, &stateType,
         format.U64(taskState), stateAddress)
     const resume = "task.resume." + format.U64(taskState)
     llvmBranch(&builder, &state, resume)
@@ -330,7 +331,7 @@ fn llvmEmitTaskWaitExpression(
     var emittedTask = llvmEmitExpression(&builder, &module, &program,
         &function, &state, wait.taskValue)
     if emittedTask.diverges return emittedTask
-    const taskAddress = llvmEnsureAddress(&builder, &state, &emittedTask)
+    const taskAddress = llvmEnsureAddress(&program, &builder, &state, &emittedTask)
     llvmRequireExternal(
         &module, "fdn_task_wait", "void @fdn_task_wait(ptr, ptr)")
     if valueType.kind.Matches("Void") {
@@ -339,7 +340,7 @@ fn llvmEmitTaskWaitExpression(
         return llvmVoidValue()
     }
     const result = llvmNextTemporary(&state)
-    llvmStackSlot(&state, result, llvmTypeName(&valueType))
+    llvmStackSlot(&state, result, llvmTypeName(&program, &valueType))
     llvmInstruction(&builder, &state, "call void @fdn_task_wait(ptr " +
         taskAddress + ", ptr " + result + ")")
     llvmEmitted(result, copySemanticType(&valueType), true, false)
@@ -357,7 +358,7 @@ fn llvmEmitChannelExpression(
     var capacity = llvmEmitExpression(&builder, &module, &program,
         &function, &state, channel.capacity)
     if capacity.diverges return capacity
-    const capacityValue = llvmEnsureValue(&builder, &state, &capacity)
+    const capacityValue = llvmEnsureValue(&program, &builder, &state, &capacity)
     const result = llvmNextTemporary(&state)
     llvmStackSlot(&state, result, "%fdn.channel")
     const sender = llvmNextTemporary(&state)
@@ -371,15 +372,15 @@ fn llvmEmitChannelExpression(
     const payloadSize = if channel.payload.kind.Matches("Void") {
         "0"
     } else {
-        llvmSizeOf(&builder, &state, &channel.payload)
+        llvmSizeOf(&program, &builder, &state, &channel.payload)
     }
     llvmRequireExternal(&module, "fdn_channel_open",
-        "void @fdn_channel_open(i64, i64, ptr, ptr, ptr)")
+        "void @fdn_channel_open(" + llvmSizeType(&program) + ", " + llvmSizeType(&program) + ", ptr, ptr, ptr)")
     const drop = if llvmTypeRequiresDrop(&program, &channel.payload) {
         "@" + llvmChannelDropName(&channel.payload)
     } else { "null" }
-    llvmInstruction(&builder, &state, "call void @fdn_channel_open(i64 " +
-        payloadSize + ", i64 " + capacityValue +
+    llvmInstruction(&builder, &state, "call void @fdn_channel_open(" + llvmSizeType(&program) + " " +
+        payloadSize + ", " + llvmSizeType(&program) + " " + capacityValue +
         ", ptr " + drop + ", ptr " + sender + ", ptr " + receiver + ")")
     llvmEmitted(result, copySemanticType(&valueType), true, false)
 }
@@ -396,7 +397,7 @@ fn llvmEmitChannelCloneExpression(
     var sender = llvmEmitExpression(&builder, &module, &program,
         &function, &state, clone.sender)
     if sender.diverges return sender
-    const senderValue = llvmEnsureValue(&builder, &state, &sender)
+    const senderValue = llvmEnsureValue(&program, &builder, &state, &sender)
     llvmRequireExternal(&module, "fdn_channel_clone_sender",
         "ptr @fdn_channel_clone_sender(ptr)")
     const result = llvmNextTemporary(&state)
@@ -425,7 +426,7 @@ fn llvmEmitWaitSuspension(
     }
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
-    llvmEmitTaskLocation(&builder, &module, &state, expression.span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
     llvmRequireExternal(&module, "fdn_task_poll_wait",
         "i1 @fdn_task_poll_wait(ptr, ptr)")
     const taskAddress = llvmLocal(&state, taskLocal)
@@ -450,7 +451,7 @@ fn llvmEmitWaitSuspension(
         None: {}
         Some(active): {
             var boolean = boolSemanticType()
-            llvmStore(&builder, &state, &boolean, "0", active)
+            llvmStore(&program, &builder, &state, &boolean, "0", active)
         }
     }
     match resultLocal {
@@ -486,9 +487,9 @@ fn llvmStoreTaskArguments(
         }
         const storage = cU64At(&storages, parameter)
         var storageType = llvmLocalTypeAt(&function, storage)
-        const value = llvmEnsureValue(&builder, &state, &emitted)
+        const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         const storageAddress = llvmLocal(&state, storage)
-        llvmStore(&builder, &state, &storageType,
+        llvmStore(&program, &builder, &state, &storageType,
             value, storageAddress)
         llvmActivateLocal(&builder, &program, &function, &state, storage)
         index += 1
@@ -505,19 +506,19 @@ fn llvmMoveTaskLocal(
 ) void {
     var valueType = llvmLocalTypeAt(&function, source)
     const sourceAddress = llvmLocal(&state, source)
-    const value = llvmLoad(&builder, &state, &valueType, sourceAddress)
+    const value = llvmLoad(&program, &builder, &state, &valueType, sourceAddress)
     const targetAddress = llvmLocal(&state, target)
-    llvmStore(&builder, &state, &valueType,
+    llvmStore(&program, &builder, &state, &valueType,
         value, targetAddress)
     if llvmTypeRequiresDrop(&program, &valueType) {
         const empty = llvmZeroValue(&valueType)
-        llvmStore(&builder, &state, &valueType,
+        llvmStore(&program, &builder, &state, &valueType,
             empty, sourceAddress)
         match llvmActiveLocal(&state, source) {
             None: {}
             Some(active): {
                 var boolean = boolSemanticType()
-                llvmStore(&builder, &state, &boolean, "0", active)
+                llvmStore(&program, &builder, &state, &boolean, "0", active)
             }
         }
     }
@@ -542,7 +543,7 @@ fn llvmEmitBlockingSuspension(
         &arguments, &storages, &parameters)
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
-    llvmEmitTaskLocation(&builder, &module, &state, expression.span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
     const functionID = state.function
     const taskFrame = "" + state.taskFrame
     const workField = llvmTaskWorkField(
@@ -597,7 +598,7 @@ fn llvmEmitCallbackSuspension(
         &arguments, &storages, &parameters)
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
-    llvmEmitTaskLocation(&builder, &module, &state, expression.span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
     const functionID = state.function
     const taskFrame = "" + state.taskFrame
     const workField = llvmTaskWorkField(
@@ -658,6 +659,7 @@ fn llvmEmitChannelStatusResult(
         &program, &function, resultStorage)
     const resultAddress = llvmLocal(&state, resultStorage)
     const resultTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, resultAddress, &resultType)
     var tagType = i32SemanticType()
     const ready = llvmNextTemporary(&state)
@@ -668,12 +670,14 @@ fn llvmEmitChannelStatusResult(
     const endBlock = llvmNextBlock(&state, "channel.result")
     llvmConditionalBranch(&builder, &state, ready, successBlock, errorBlock)
     llvmBlock(&builder, &state, successBlock)
-    llvmStore(&builder, &state, &tagType, "0", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, "0", resultTag)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, errorBlock)
     const errorAddress = llvmEnumPayloadAddress(
+        &program,
         &builder, &state, resultAddress, &resultType, 1)
     const errorTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, errorAddress, &errorType)
     const closed = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -681,8 +685,8 @@ fn llvmEmitChannelStatusResult(
     const errorValue = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, errorValue +
         " = select i1 " + closed + ", i32 0, i32 1")
-    llvmStore(&builder, &state, &tagType, errorValue, errorTag)
-    llvmStore(&builder, &state, &tagType, "1", resultTag)
+    llvmStore(&program, &builder, &state, &tagType, errorValue, errorTag)
+    llvmStore(&program, &builder, &state, &tagType, "1", resultTag)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, endBlock)
     llvmActivateLocal(&builder, &program, &function, &state, resultStorage)
@@ -728,7 +732,7 @@ fn llvmFinishChannelElse(
 ) void {
     var resultType = llvmLocalTypeAt(&function, resultStorage)
     const address = llvmLocal(&state, resultStorage)
-    const result = llvmLoad(&builder, &state, &resultType, address)
+    const result = llvmLoad(&program, &builder, &state, &resultType, address)
     match form.local {
         None: {
             discard llvmEmitResultElseValue(&builder, &module, &program,
@@ -740,12 +744,12 @@ fn llvmFinishChannelElse(
         Some(local): {
             if llvmTypeRequiresDrop(&program, &resultType) {
                 const empty = llvmZeroValue(&resultType)
-                llvmStore(&builder, &state, &resultType, empty, address)
+                llvmStore(&program, &builder, &state, &resultType, empty, address)
                 match llvmActiveLocal(&state, resultStorage) {
                     None: {}
                     Some(active): {
                         var boolean = boolSemanticType()
-                        llvmStore(&builder, &state, &boolean, "0", active)
+                        llvmStore(&program, &builder, &state, &boolean, "0", active)
                     }
                 }
             }
@@ -795,9 +799,10 @@ fn llvmEmitChannelSuspension(
                     if emitted.diverges return
                     var storageType = llvmLocalTypeAt(&function, storage)
                     const payload = llvmEnsureValue(
+                        &program,
                         &builder, &state, &emitted)
                     const storageAddress = llvmLocal(&state, storage)
-                    llvmStore(&builder, &state, &storageType,
+                    llvmStore(&program, &builder, &state, &storageType,
                         payload, storageAddress)
                     llvmActivateLocal(&builder, &program,
                         &function, &state, storage)
@@ -807,7 +812,7 @@ fn llvmEmitChannelSuspension(
     }
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
-    llvmEmitTaskLocation(&builder, &module, &state, expression.span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
     var resultType = llvmLocalTypeAt(&function, resultStorage)
     var call = ""
     match send {
@@ -818,14 +823,14 @@ fn llvmEmitChannelSuspension(
             }
             var receiverType = llvmLocalTypeAt(&function, value.receiver)
             const receiverAddress = llvmLocal(&state, value.receiver)
-            const receiver = llvmLoad(&builder, &state, &receiverType,
+            const receiver = llvmLoad(&program, &builder, &state, &receiverType,
                 receiverAddress)
             var payload = cEnumPayloadType(
                 &program, resultType.declaration, 0)
             var payloadAddress = "null"
             if !payload.kind.Matches("Invalid") {
                 const resultAddress = llvmLocal(&state, resultStorage)
-                payloadAddress = llvmEnumPayloadAddress(&builder, &state,
+                payloadAddress = llvmEnumPayloadAddress(&program, &builder, &state,
                     resultAddress, &resultType, 0)
             }
             llvmRequireExternal(&module, "fdn_channel_poll_receive",
@@ -836,7 +841,7 @@ fn llvmEmitChannelSuspension(
         Some(value): {
             var senderType = llvmLocalTypeAt(&function, value.sender)
             const senderAddress = llvmLocal(&state, value.sender)
-            const sender = llvmLoad(&builder, &state, &senderType,
+            const sender = llvmLoad(&program, &builder, &state, &senderType,
                 senderAddress)
             var payloadAddress = "null"
             match value.valueStorage {
@@ -888,7 +893,7 @@ fn llvmEmitChannelSuspension(
                                 None: {}
                                 Some(active): {
                                     var boolean = boolSemanticType()
-                                    llvmStore(&builder, &state,
+                                    llvmStore(&program, &builder, &state,
                                         &boolean, "0", active)
                                 }
                             }
@@ -941,7 +946,7 @@ fn llvmEmitSpawnExpression(
         var emitted = llvmEmitExpression(&builder, &module, &program,
             &function, &state, cU64At(&call.arguments, index))
         if emitted.diverges return emitted
-        discard values.add(llvmEnsureValue(&builder, &state, &emitted))
+        discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
         index += 1
     }
     const frameType = llvmTaskFrameName(&program, call.function)
@@ -950,11 +955,11 @@ fn llvmEmitSpawnExpression(
         frameType + ", ptr null, i32 1")
     const frameSize = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, frameSize +
-        " = ptrtoint ptr " + frameEnd + " to i64")
-    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(i64)")
+        " = ptrtoint ptr " + frameEnd + " to " + llvmSizeType(&program))
+    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
     const frame = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, frame +
-        " = call ptr @fdn_alloc(i64 " + frameSize + ")")
+        " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " + frameSize + ")")
     llvmInstruction(&builder, &state,
         "store " + frameType + " zeroinitializer, ptr " + frame)
     index = 0
@@ -963,14 +968,14 @@ fn llvmEmitSpawnExpression(
         var parameterType = llvmLocalTypeAt(&target, local)
         const address = llvmTaskFrameField(&builder, &program, &state,
             call.function, frame, index)
-        llvmStore(&builder, &state, &parameterType,
+        llvmStore(&program, &builder, &state, &parameterType,
             llvmOrderedArgument(&call, &values, index), address)
         index += 1
     }
     const active = llvmTaskFrameField(&builder, &program, &state,
         call.function, frame, llvmTaskArgumentsActiveField(&target))
     var boolean = boolSemanticType()
-    llvmStore(&builder, &state, &boolean, "1", active)
+    llvmStore(&program, &builder, &state, &boolean, "1", active)
     llvmRequireExternal(&module, "fdn_task_spawn",
         "ptr @fdn_task_spawn(ptr, ptr, ptr, ptr)")
     const taskHandle = llvmNextTemporary(&state)
@@ -1088,7 +1093,7 @@ fn llvmEmitSelectSendCleanup(
                                 None: {}
                                 Some(active): {
                                     var boolean = boolSemanticType()
-                                    llvmStore(&builder, &state,
+                                    llvmStore(&program, &builder, &state,
                                         &boolean, "0", active)
                                 }
                             }
@@ -1129,9 +1134,10 @@ fn llvmEmitSelectStatement(
                     if emitted.diverges return true
                     var storageType = llvmLocalTypeAt(&function, storage)
                     const value = llvmEnsureValue(
+                        &program,
                         &builder, &state, &emitted)
                     const storageAddress = llvmLocal(&state, storage)
-                    llvmStore(&builder, &state, &storageType,
+                    llvmStore(&program, &builder, &state, &storageType,
                         value, storageAddress)
                     llvmActivateLocal(&builder, &program,
                         &function, &state, storage)
@@ -1155,7 +1161,7 @@ fn llvmEmitSelectStatement(
                     var emitted = llvmEmitExpression(&builder, &module,
                         &program, &function, &state, expression)
                     if emitted.diverges return true
-                    duration = llvmEnsureValue(&builder, &state, &emitted)
+                    duration = llvmEnsureValue(&program, &builder, &state, &emitted)
                 }
             }
         }
@@ -1180,13 +1186,13 @@ fn llvmEmitSelectStatement(
         llvmInstruction(&builder, &state, deadline +
             " = select i1 " + overflow +
             ", i64 -1, i64 " + sum)
-        llvmStore(&builder, &state, &deadlineType,
+        llvmStore(&program, &builder, &state, &deadlineType,
             deadline, deadlineAddress)
     } else {
-        llvmStore(&builder, &state, &deadlineType, "-1", deadlineAddress)
+        llvmStore(&program, &builder, &state, &deadlineType, "-1", deadlineAddress)
     }
     llvmTaskSuspend(&builder, &program, &function, &state)
-    llvmEmitTaskLocation(&builder, &module, &state, span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, span)
     const count = selection.operations.len()
     const cases = llvmNextTemporary(&state)
     llvmStackSlot(&state, cases, "[" + format.U64(count) + " x %fdn.channel.select.case]")
@@ -1204,10 +1210,10 @@ fn llvmEmitSelectStatement(
             element + ", i32 0, i32 0")
         var endpointType = llvmLocalTypeAt(&function, arm.endpoint)
         const endpointAddress = llvmLocal(&state, arm.endpoint)
-        const endpoint = llvmLoad(&builder, &state, &endpointType,
+        const endpoint = llvmLoad(&program, &builder, &state, &endpointType,
             endpointAddress)
         var pointerType = unarySemanticType(.Raw, voidSemanticType())
-        llvmStore(&builder, &state, &pointerType, endpoint, channelField)
+        llvmStore(&program, &builder, &state, &pointerType, endpoint, channelField)
         const valueField = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, valueField +
             " = getelementptr inbounds %fdn.channel.select.case, ptr " +
@@ -1227,33 +1233,34 @@ fn llvmEmitSelectStatement(
             if !payload.kind.Matches("Invalid") {
                 const resultAddress = llvmLocal(
                     &state, arm.resultStorage)
-                valueAddress = llvmEnumPayloadAddress(&builder, &state,
+                valueAddress = llvmEnumPayloadAddress(&program, &builder, &state,
                     resultAddress, &resultType, 0)
             }
         }
-        llvmStore(&builder, &state, &pointerType, valueAddress, valueField)
+        llvmStore(&program, &builder, &state, &pointerType, valueAddress, valueField)
         const kindField = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, kindField +
             " = getelementptr inbounds %fdn.channel.select.case, ptr " +
             element + ", i32 0, i32 2")
         var kindType = i32SemanticType()
-        llvmStore(&builder, &state, &kindType,
+        llvmStore(&program, &builder, &state, &kindType,
             if arm.send { "1" } else { "2" }, kindField)
         index += 1
     }
     const selectedAddress = llvmNextTemporary(&state)
-    llvmStackSlot(&state, selectedAddress, "i64")
+    llvmStackSlot(&state, selectedAddress, llvmSizeType(&program))
     var usizeType = usizeSemanticType()
-    llvmStore(&builder, &state, &usizeType, "-1", selectedAddress)
+    llvmStore(&program, &builder, &state, &usizeType, "-1", selectedAddress)
     const deadline = llvmLoad(
+        &program,
         &builder, &state, &deadlineType, deadlineAddress)
     llvmRequireExternal(&module, "fdn_channel_poll_select",
-        "i32 @fdn_channel_poll_select(ptr, ptr, i64, i64, ptr)")
+        "i32 @fdn_channel_poll_select(ptr, ptr, " + llvmSizeType(&program) + ", i64, ptr)")
     const taskFrame = "" + state.taskFrame
     const status = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, status +
         " = call i32 @fdn_channel_poll_select(ptr " + taskFrame +
-        ", ptr " + cases + ", i64 " + format.U64(count) +
+        ", ptr " + cases + ", " + llvmSizeType(&program) + " " + format.U64(count) +
         ", i64 " + deadline + ", ptr " + selectedAddress + ")")
     const pending = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -1303,6 +1310,7 @@ fn llvmEmitSelectStatement(
     var errorType = llvmLocalTypeAt(&function, selection.errorLocal)
     const errorAddress = llvmLocal(&state, selection.errorLocal)
     const errorTag = llvmEnumTagAddress(
+        &program,
         &builder, &state, errorAddress, &errorType)
     const closed = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -1311,7 +1319,7 @@ fn llvmEmitSelectStatement(
     llvmInstruction(&builder, &state, errorValue +
         " = select i1 " + closed + ", i32 0, i32 1")
     var tagType = i32SemanticType()
-    llvmStore(&builder, &state, &tagType, errorValue, errorTag)
+    llvmStore(&program, &builder, &state, &tagType, errorValue, errorTag)
     llvmActivateLocal(&builder, &program,
         &function, &state, selection.errorLocal)
     llvmEmitSelectSendCleanup(&builder, &module, &program,
@@ -1323,13 +1331,14 @@ fn llvmEmitSelectStatement(
     }
     llvmBlock(&builder, &state, readyBlock)
     const selected = llvmLoad(
+        &program,
         &builder, &state, &usizeType, selectedAddress)
     const invalidBlock = llvmNextBlock(&state, "select.invalid")
-    var switchValue = "switch i64 " + selected +
+    var switchValue = "switch " + llvmSizeType(&program) + " " + selected +
         ", label %" + invalidBlock + " ["
     index = 0
     while index < count {
-        switchValue = switchValue + " i64 " + format.U64(index) +
+        switchValue = switchValue + " " + llvmSizeType(&program) + " " + format.U64(index) +
             ", label %select.arm." + format.U64(state.block) +
             "." + format.U64(index)
         index += 1
@@ -1360,17 +1369,18 @@ fn llvmEmitSelectStatement(
                     &program, resultType.declaration, 0)
                 const resultAddress = llvmLocal(
                     &state, arm.resultStorage)
-                const payload = llvmEnumPayloadAddress(&builder, &state,
+                const payload = llvmEnumPayloadAddress(&program, &builder, &state,
                     resultAddress, &resultType, 0)
                 const value = llvmLoad(
+                    &program,
                     &builder, &state, &payloadType, payload)
                 var bindingType = llvmLocalTypeAt(&function, binding)
                 const bindingAddress = llvmLocal(&state, binding)
-                llvmStore(&builder, &state, &bindingType,
+                llvmStore(&program, &builder, &state, &bindingType,
                     value, bindingAddress)
                 if llvmTypeRequiresDrop(&program, &payloadType) {
                     const empty = llvmZeroValue(&payloadType)
-                    llvmStore(&builder, &state, &payloadType,
+                    llvmStore(&program, &builder, &state, &payloadType,
                         empty, payload)
                 }
                 llvmActivateLocal(
@@ -1538,10 +1548,10 @@ fn llvmEmitTaskPoll(
             &state, id, "%fdn_frame",
             llvmTaskArgumentsActiveField(&function))
         var boolean = boolSemanticType()
-        llvmStore(&builder, &state, &boolean, "0", argumentsActive)
+        llvmStore(&program, &builder, &state, &boolean, "0", argumentsActive)
         var invocation = "call " +
             if function.diverges { "void" } else {
-            llvmTypeName(&function.returnType)
+            llvmTypeName(&program, &function.returnType)
         } + " @" + llvmFunctionName(&program, id) + "("
         var parameter u64 = 0
         while parameter < function.parameters.len() {
@@ -1550,8 +1560,8 @@ fn llvmEmitTaskPoll(
             var valueType = llvmLocalTypeAt(&function, local)
             const address = llvmTaskFrameField(&builder, &program,
                 &state, id, "%fdn_frame", parameter)
-            const value = llvmLoad(&builder, &state, &valueType, address)
-            invocation = invocation + llvmTypeName(&valueType) + " " + value
+            const value = llvmLoad(&program, &builder, &state, &valueType, address)
+            invocation = invocation + llvmTypeName(&program, &valueType) + " " + value
             parameter += 1
         }
         invocation = invocation + ")"
@@ -1568,12 +1578,12 @@ fn llvmEmitTaskPoll(
                 const resultAddress = llvmTaskFrameField(&builder, &program,
                     &state, id, "%fdn_frame",
                     llvmTaskResultField(&function))
-                llvmStore(&builder, &state, &function.returnType,
+                llvmStore(&program, &builder, &state, &function.returnType,
                     result, resultAddress)
                 const active = llvmTaskFrameField(&builder, &program,
                     &state, id, "%fdn_frame",
                     llvmTaskResultActiveField(&function))
-                llvmStore(&builder, &state, &boolean, "1", active)
+                llvmStore(&program, &builder, &state, &boolean, "1", active)
             }
             llvmTaskComplete(&builder, &module, &state)
         }
@@ -1589,7 +1599,7 @@ fn llvmEmitTaskPoll(
     const stateAddress = llvmTaskFrameField(&builder, &program, &state,
         id, "%fdn_frame", taskStateField)
     var stateType = i32SemanticType()
-    const current = llvmLoad(&builder, &state, &stateType, stateAddress)
+    const current = llvmLoad(&program, &builder, &state, &stateType, stateAddress)
     var switchValue = "switch i32 " + current +
         ", label %task.invalid [ i32 0, label %task.initial"
     var taskState u64 = 1
@@ -1616,9 +1626,9 @@ fn llvmEmitTaskPoll(
         var valueType = llvmLocalTypeAt(&function, local)
         const source = llvmTaskFrameField(&builder, &program, &state,
             id, "%fdn_frame", parameter)
-        const value = llvmLoad(&builder, &state, &valueType, source)
+        const value = llvmLoad(&program, &builder, &state, &valueType, source)
         const target = llvmLocal(&state, local)
-        llvmStore(&builder, &state, &valueType, value, target)
+        llvmStore(&program, &builder, &state, &valueType, value, target)
         llvmActivateLocal(&builder, &program, &function, &state, local)
         parameter += 1
     }
@@ -1626,7 +1636,7 @@ fn llvmEmitTaskPoll(
         &state, id, "%fdn_frame",
         llvmTaskArgumentsActiveField(&function))
     var boolean = boolSemanticType()
-    llvmStore(&builder, &state, &boolean, "0", argumentsActive)
+    llvmStore(&program, &builder, &state, &boolean, "0", argumentsActive)
     llvmBranch(&builder, &state, "task.body")
     llvmBlock(&builder, &state, "task.body")
     const body = function.body
@@ -1675,11 +1685,11 @@ fn llvmEmitBlockingWork(
     llvmPrepareTaskLocals(&builder, &program, &function,
         &state, id, "%fdn_frame")
     llvmEmitFrameEnter(&builder, &module, &function, &state, sourcePath)
-    llvmEmitTaskLocation(&builder, &module, &state, span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, span)
     const symbol = llvmCallTargetSymbol(&program, blocking.function)
     const indirect = llvmUsesExternalResultPointer(&target)
     var invocation = "call " + if indirect { "void" } else {
-        llvmTypeName(&target.returnType)
+        llvmTypeName(&program, &target.returnType)
     } + " @" + symbol + "("
     var wrote = false
     match blocking.resultStorage {
@@ -1688,7 +1698,7 @@ fn llvmEmitBlockingWork(
             if indirect {
                 const resultAddress = llvmLocal(&state, storage)
                 invocation = invocation + "ptr sret(" +
-                    llvmTypeName(&target.returnType) + ") " +
+                    llvmTypeName(&program, &target.returnType) + ") " +
                     resultAddress
                 wrote = true
             }
@@ -1700,9 +1710,9 @@ fn llvmEmitBlockingWork(
         const storage = cU64At(&blocking.argumentStorages, parameter)
         var valueType = llvmLocalTypeAt(&function, storage)
         const storageAddress = llvmLocal(&state, storage)
-        const value = llvmLoad(&builder, &state, &valueType,
+        const value = llvmLoad(&program, &builder, &state, &valueType,
             storageAddress)
-        invocation = invocation + llvmTypeName(&valueType) + " " + value
+        invocation = invocation + llvmTypeName(&program, &valueType) + " " + value
         wrote = true
         parameter += 1
     }
@@ -1717,7 +1727,7 @@ fn llvmEmitBlockingWork(
             Some(found): found
         }
         const storageAddress = llvmLocal(&state, storage)
-        llvmStore(&builder, &state, &target.returnType,
+        llvmStore(&program, &builder, &state, &target.returnType,
             result, storageAddress)
     }
     match blocking.resultStorage {
@@ -1763,7 +1773,7 @@ fn llvmEmitCallbackWork(
     llvmPrepareTaskLocals(&builder, &program, &function,
         &state, id, "%fdn_frame")
     llvmEmitFrameEnter(&builder, &module, &function, &state, sourcePath)
-    llvmEmitTaskLocation(&builder, &module, &state, span)
+    llvmEmitTaskLocation(&program, &builder, &module, &state, span)
     var invocation = "call void @" + symbol + "("
     var parameter u64 = 0
     while parameter < callback.argumentStorages.len() {
@@ -1771,9 +1781,9 @@ fn llvmEmitCallbackWork(
         const storage = cU64At(&callback.argumentStorages, parameter)
         var valueType = llvmLocalTypeAt(&function, storage)
         const storageAddress = llvmLocal(&state, storage)
-        const value = llvmLoad(&builder, &state, &valueType,
+        const value = llvmLoad(&program, &builder, &state, &valueType,
             storageAddress)
-        invocation = invocation + llvmTypeName(&valueType) + " " + value
+        invocation = invocation + llvmTypeName(&program, &valueType) + " " + value
         parameter += 1
     }
     if callback.argumentStorages.len() != 0 {
@@ -1801,6 +1811,7 @@ fn llvmEmitCallbackWork(
                 &cancelState, id, "%fdn_frame", workField)
             var pointerType = unarySemanticType(.Raw, voidSemanticType())
             const operation = llvmLoad(
+                &program,
                 &cancelBuilder, &cancelState, &pointerType, slot)
             const present = llvmNextTemporary(&cancelState)
             llvmInstruction(&cancelBuilder, &cancelState, present +
@@ -1932,7 +1943,7 @@ fn llvmEmitTaskMoveResult(
     const activeAddress = llvmTaskFrameField(&builder, &program, &state,
         id, "%fdn_frame", llvmTaskResultActiveField(&function))
     var boolean = boolSemanticType()
-    const active = llvmLoad(&builder, &state, &boolean, activeAddress)
+    const active = llvmLoad(&program, &builder, &state, &boolean, activeAddress)
     const targetPresent = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, targetPresent +
         " = icmp ne ptr %fdn_result, null")
@@ -1953,12 +1964,12 @@ fn llvmEmitTaskMoveResult(
     llvmBlock(&builder, &state, "result.available")
     const source = llvmTaskFrameField(&builder, &program, &state,
         id, "%fdn_frame", llvmTaskResultField(&function))
-    const value = llvmLoad(&builder, &state, &function.returnType, source)
-    llvmStore(&builder, &state, &function.returnType, value, "%fdn_result")
+    const value = llvmLoad(&program, &builder, &state, &function.returnType, source)
+    llvmStore(&program, &builder, &state, &function.returnType, value, "%fdn_result")
     const empty = llvmZeroValue(&function.returnType)
-    llvmStore(&builder, &state, &function.returnType,
+    llvmStore(&program, &builder, &state, &function.returnType,
         empty, source)
-    llvmStore(&builder, &state, &boolean, "0", activeAddress)
+    llvmStore(&program, &builder, &state, &boolean, "0", activeAddress)
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
@@ -1980,7 +1991,7 @@ fn llvmEmitTaskDropFrame(
         &builder, &program, &state, id, "%fdn_frame",
         llvmTaskArgumentsActiveField(&function))
     var boolean = boolSemanticType()
-    const argumentsActive = llvmLoad(&builder, &state,
+    const argumentsActive = llvmLoad(&program, &builder, &state,
         &boolean, argumentsActiveAddress)
     llvmConditionalBranch(&builder, &state, argumentsActive,
         "arguments.drop", "arguments.end")
@@ -2010,7 +2021,7 @@ fn llvmEmitTaskDropFrame(
     if !function.returnType.kind.Matches("Void") {
         const activeAddress = llvmTaskFrameField(&builder, &program, &state,
             id, "%fdn_frame", llvmTaskResultActiveField(&function))
-        const active = llvmLoad(&builder, &state, &boolean, activeAddress)
+        const active = llvmLoad(&program, &builder, &state, &boolean, activeAddress)
         const dropBlock = llvmNextBlock(&state, "result.drop")
         const endBlock = llvmNextBlock(&state, "result.end")
         llvmConditionalBranch(&builder, &state, active, dropBlock, endBlock)

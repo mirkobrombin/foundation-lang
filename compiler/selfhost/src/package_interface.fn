@@ -187,6 +187,72 @@ fn newPackageInterface(&project nativeLibraryProject) own packageInterface {
         imports = newArena<piiFunction>()
         exports = newArena<piiFunction>()
         foreign = piiLockForeign(&project.lock)
+        freestanding = false
+        triple = ""
+        cpu = ""
+        features = newArena<String>()
+        hooks = newArena<String>()
+    }
+}
+
+fn piiFunctionPrints(&function firFunction) bool {
+    if !function.hasBody return false
+    var index u64 = 0
+    while index < function.expressions.len() {
+        const firExpression { value type span } = cExpressionAt(&function, index)
+        discard type
+        discard span
+        const prints = match value {
+            Call(call): cCallKindPrint(call.kind)
+            _: false
+        }
+        if prints return true
+        index += 1
+    }
+    false
+}
+
+// Records the freestanding target of an interface: the triple, CPU, and sorted features, and the
+// hooks the archive needs. Every archive needs the allocation, context, and panic hooks; one that
+// prints also needs the write hook.
+fn describeFreestandingInterface(
+    &value packageInterface,
+    &source firProgram,
+    triple String,
+    cpu String,
+    &features arena<String>
+) void {
+    var program = monomorphizePackageInterface(&source, value.packageName)
+    var prints = false
+    var function u64 = 0
+    while function < program.functions.len() && !prints {
+        var selected = match program.functions.take(function) {
+            None: panic("FIR function slot is empty")
+            Some(found): found
+        }
+        prints = piiFunctionPrints(&selected)
+        program.functions.restore(function, $selected)
+        function += 1
+    }
+    value.freestanding = true
+    value.triple = text.Copy(triple)
+    value.cpu = text.Copy(cpu)
+    var index u64 = 0
+    while index < features.len() {
+        const entry = match features.take(index) {
+            None: panic("feature slot is empty")
+            Some(found): found
+        }
+        discard value.features.add(text.Copy(entry))
+        features.restore(index, $entry)
+        index += 1
+    }
+    discard value.hooks.add("fdn_hook_alloc")
+    discard value.hooks.add("fdn_hook_context")
+    discard value.hooks.add("fdn_hook_free")
+    discard value.hooks.add("fdn_hook_panic")
+    if prints {
+        discard value.hooks.add("fdn_hook_write")
     }
 }
 

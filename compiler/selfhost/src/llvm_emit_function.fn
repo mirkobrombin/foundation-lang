@@ -60,7 +60,7 @@ fn llvmEmitFunctionDefinitionSignature(
 ) void {
     llvmWrite(&builder, "define " +
         if function.diverges { "void" } else {
-        llvmTypeName(&function.returnType)
+        llvmTypeName(&program, &function.returnType)
     } + " @" + llvmFunctionName(&program, id) + "(")
     var wrote = false
     if function.closure {
@@ -74,7 +74,7 @@ fn llvmEmitFunctionDefinitionSignature(
         }
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
-        llvmWrite(&builder, llvmTypeName(&valueType) + " %fdn_arg_" +
+        llvmWrite(&builder, llvmTypeName(&program, &valueType) + " %fdn_arg_" +
             format.U64(parameter))
         wrote = true
         parameter += 1
@@ -111,13 +111,13 @@ fn llvmPrepareLocals(
             captureField += 1
         } else {
             const address = llvmNextTemporary(&state)
-            llvmStackSlot(&state, address, llvmTypeName(&valueType))
+            llvmStackSlot(&state, address, llvmTypeName(&program, &valueType))
             llvmSetLocal(&state, local, address)
             if llvmTypeRequiresDrop(&program, &valueType) {
                 const active = llvmNextTemporary(&state)
                 llvmStackSlot(&state, active, "i1")
                 var boolean = boolSemanticType()
-                llvmStore(&builder, &state, &boolean, "0", active)
+                llvmStore(&program, &builder, &state, &boolean, "0", active)
                 llvmSetActiveLocal(&state, local, .Some(active))
             }
         }
@@ -128,7 +128,7 @@ fn llvmPrepareLocals(
         const parameterLocal = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, parameterLocal)
         const address = llvmLocal(&state, parameterLocal)
-        llvmStore(&builder, &state, &valueType,
+        llvmStore(&program, &builder, &state, &valueType,
             "%fdn_arg_" + format.U64(parameter),
             address)
         llvmActivateLocal(
@@ -217,7 +217,7 @@ fn llvmEmitExportedWrapper(
         None: panic("exported function has no C symbol")
         Some(found): found
     }
-    const internal = if function.diverges { "void" } else { llvmTypeName(&function.returnType) }
+    const internal = if function.diverges { "void" } else { llvmTypeName(&program, &function.returnType) }
     const structResult = match llvmCLayoutResult(&program, &function) {
         None: llvmCDirect("")
         Some(found): found
@@ -237,7 +237,7 @@ fn llvmEmitExportedWrapper(
     while parameter < function.parameters.len() {
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
-        const argument = llvmTypeName(&valueType) + " %fdn_arg_" + format.U64(parameter)
+        const argument = llvmTypeName(&program, &valueType) + " %fdn_arg_" + format.U64(parameter)
         if parameter != 0 || structResult.indirect {
             llvmWrite(&builder, ", ")
         }
@@ -310,21 +310,21 @@ fn llvmEmitFunctionValueAdapter(
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define " +
         if function.diverges { "void" } else {
-        llvmTypeName(&function.returnType)
+        llvmTypeName(&program, &function.returnType)
     } + " @" + llvmFunctionValueAdapterName(&program, id) +
         "(ptr %fdn_env")
     var parameter u64 = 0
     while parameter < function.parameters.len() {
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
-        llvmWrite(&builder, ", " + llvmTypeName(&valueType) +
+        llvmWrite(&builder, ", " + llvmTypeName(&program, &valueType) +
             " %fdn_arg_" + format.U64(parameter))
         parameter += 1
     }
     llvmWrite(&builder, ") {\nentry:\n")
     var invocation = "call " +
         if function.diverges { "void" } else {
-        llvmTypeName(&function.returnType)
+        llvmTypeName(&program, &function.returnType)
     } + " @" + llvmFunctionName(&program, id) + "("
     parameter = 0
     while parameter < function.parameters.len() {
@@ -333,7 +333,7 @@ fn llvmEmitFunctionValueAdapter(
         }
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
-        invocation = invocation + llvmTypeName(&valueType) +
+        invocation = invocation + llvmTypeName(&program, &valueType) +
             " %fdn_arg_" + format.U64(parameter)
         parameter += 1
     }
@@ -345,7 +345,7 @@ fn llvmEmitFunctionValueAdapter(
             llvmWrite(&builder, "  " + invocation + "\n  ret void\n")
         } else {
             llvmWrite(&builder, "  %result = " + invocation + "\n  ret " +
-                llvmTypeName(&function.returnType) + " %result\n")
+                llvmTypeName(&program, &function.returnType) + " %result\n")
         }
     }
     llvmWrite(&builder, "}\n\n")
@@ -375,19 +375,20 @@ fn llvmEmitFunctions(
 }
 
 fn llvmEmitAllocationCheck(
+    &program firProgram,
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
     message String
 ) void {
     llvmRequireExternal(&module, "fdn_live_allocations",
-        "i64 @fdn_live_allocations()")
+        llvmSizeType(&program) + " @fdn_live_allocations()")
     const count = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
-        count + " = call i64 @fdn_live_allocations()")
+        count + " = call " + llvmSizeType(&program) + " @fdn_live_allocations()")
     const leaked = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
-        leaked + " = icmp ne i64 " + count + ", 0")
+        leaked + " = icmp ne " + llvmSizeType(&program) + " " + count + ", 0")
     const panicBlock = llvmNextBlock(&state, "allocations.invalid")
     const endBlock = llvmNextBlock(&state, "allocations.valid")
     llvmConditionalBranch(
@@ -441,49 +442,53 @@ fn llvmEmitMainWrapper(
         llvmInstruction(&builder, &state, count32 +
             " = phi i32 [ " + positiveCount + ", %" + positiveBlock +
             " ], [ 0, %" + emptyBlock + " ]")
-        const count = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            count + " = zext i32 " + count32 + " to i64")
+        var count = text.Copy(count32)
+        if program.pointerBits != 32 {
+            count = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state,
+                count + " = zext i32 " + count32 + " to i64")
+        }
         const bytes = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
-            bytes + " = mul i64 " + count + ", 24")
-        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(i64)")
+            bytes + " = mul " + llvmSizeType(&program) + " " + count + ", " +
+            format.U64(3 * llvmPointerBytes(&program)))
+        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
         const values = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
-            values + " = call ptr @fdn_alloc(i64 " + bytes + ")")
+            values + " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " + bytes + ")")
         const index = llvmNextTemporary(&state)
-        llvmStackSlot(&state, index, "i64")
+        llvmStackSlot(&state, index, llvmSizeType(&program))
         var usizeType = usizeSemanticType()
-        llvmStore(&builder, &state, &usizeType, "0", index)
+        llvmStore(&program, &builder, &state, &usizeType, "0", index)
         const testBlock = llvmNextBlock(&state, "arguments.test")
         const bodyBlock = llvmNextBlock(&state, "arguments.body")
         const endBlock = llvmNextBlock(&state, "arguments.end")
         llvmBranch(&builder, &state, testBlock)
         llvmBlock(&builder, &state, testBlock)
-        const current = llvmLoad(&builder, &state, &usizeType, index)
+        const current = llvmLoad(&program, &builder, &state, &usizeType, index)
         const present = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, present +
-            " = icmp ult i64 " + current + ", " + count)
+            " = icmp ult " + llvmSizeType(&program) + " " + current + ", " + count)
         llvmConditionalBranch(
             &builder, &state, present, bodyBlock, endBlock)
         llvmBlock(&builder, &state, bodyBlock)
         const argumentIndex = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, argumentIndex +
-            " = add i64 " + current + ", 1")
+            " = add " + llvmSizeType(&program) + " " + current + ", 1")
         const argumentAddress = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, argumentAddress +
-            " = getelementptr inbounds ptr, ptr %argv, i64 " + argumentIndex)
+            " = getelementptr inbounds ptr, ptr %argv, " + llvmSizeType(&program) + " " + argumentIndex)
         const argument = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
             argument + " = load ptr, ptr " + argumentAddress)
-        llvmRequireExternal(&module, "strlen", "i64 @strlen(ptr)")
+        llvmRequireExternal(&module, "strlen", llvmSizeType(&program) + " @strlen(ptr)")
         const length = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
-            length + " = call i64 @strlen(ptr " + argument + ")")
+            length + " = call " + llvmSizeType(&program) + " @strlen(ptr " + argument + ")")
         const stringAddress = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, stringAddress +
             " = getelementptr inbounds %fdn.string, ptr " + values +
-            ", i64 " + current)
+            ", " + llvmSizeType(&program) + " " + current)
         const dataField = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, dataField +
             " = getelementptr inbounds %fdn.string, ptr " + stringAddress +
@@ -495,7 +500,7 @@ fn llvmEmitMainWrapper(
             " = getelementptr inbounds %fdn.string, ptr " + stringAddress +
             ", i32 0, i32 1")
         llvmInstruction(&builder, &state,
-            "store i64 " + length + ", ptr " + lengthField)
+            "store " + llvmSizeType(&program) + " " + length + ", ptr " + lengthField)
         const ownedField = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, ownedField +
             " = getelementptr inbounds %fdn.string, ptr " + stringAddress +
@@ -504,32 +509,32 @@ fn llvmEmitMainWrapper(
             "store i8 0, ptr " + ownedField)
         const next = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
-            next + " = add i64 " + current + ", 1")
-        llvmStore(&builder, &state, &usizeType, next, index)
+            next + " = add " + llvmSizeType(&program) + " " + current + ", 1")
+        llvmStore(&program, &builder, &state, &usizeType, next, index)
         llvmBranch(&builder, &state, testBlock)
         llvmBlock(&builder, &state, endBlock)
         const slice0 = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, slice0 + " = insertvalue " +
-            llvmTypeName(&parameterType) + " zeroinitializer, ptr " + values +
+            llvmTypeName(&program, &parameterType) + " zeroinitializer, ptr " + values +
             ", 0")
         const slice = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, slice + " = insertvalue " +
-            llvmTypeName(&parameterType) + " " + slice0 + ", i64 " + count +
+            llvmTypeName(&program, &parameterType) + " " + slice0 + ", " + llvmSizeType(&program) + " " + count +
             ", 1")
-        call = call + llvmTypeName(&parameterType) + " " + slice + ")"
+        call = call + llvmTypeName(&program, &parameterType) + " " + slice + ")"
         const result = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, result + " = " + call)
         llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
         llvmInstruction(&builder, &state,
             "call void @fdn_dealloc(ptr " + values + ")")
-        llvmEmitAllocationCheck(
+        llvmEmitAllocationCheck(&program,
             &builder, &module, &state, "live allocations after main")
         llvmInstruction(&builder, &state, "ret i32 " + result)
     } else {
         call = call + ")"
         const result = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, result + " = " + call)
-        llvmEmitAllocationCheck(
+        llvmEmitAllocationCheck(&program,
             &builder, &module, &state, "live allocations after main")
         llvmInstruction(&builder, &state, "ret i32 " + result)
     }
@@ -548,7 +553,7 @@ fn llvmEmitTestMainWrapper(
     llvmBlock(&builder, &state, "entry")
     llvmInstruction(&builder, &state, "call void @" +
         llvmFunctionName(&program, mainFunction) + "()")
-    llvmEmitAllocationCheck(
+    llvmEmitAllocationCheck(&program,
         &builder, &module, &state, "live allocations after test")
     llvmInstruction(&builder, &state, "ret i32 0")
     llvmWrite(&builder, "}\n\n")
