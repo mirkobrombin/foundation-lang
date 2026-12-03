@@ -147,7 +147,10 @@ resolve outside the configured SDK root. The lock records and verifies their sou
 transport commands exclude them because their source is already part of the selected toolchain.
 
 `foundationc package check <project> [--target <platform>]` checks a package without requiring an
-application entry point. The same command accepts library and executable packages.
+application entry point. The same command accepts library and executable packages. A package whose
+`target` directives do not select the requested platform fails with `FDN4056` instead of compiling,
+so a tool that checks a package for several targets can tell an unsupported target from a broken
+release.
 
 `foundationc package requirements <project> [--target <platform>]` reports registry requirements
 from the root package and its local path dependencies. The stable line-oriented output begins with

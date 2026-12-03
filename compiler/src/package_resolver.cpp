@@ -176,10 +176,17 @@ bool solve(const std::vector<PackageCandidate> &catalog, const PackageVersion &s
     }
 
     std::vector<std::size_t> choices;
+    std::optional<std::size_t> unsupported;
     for (std::size_t index = 0; index < catalog.size(); ++index) {
-        if (catalog[index].manifest.name == unresolved->first &&
-            matches(catalog[index], unresolved->second, sdk)) {
+        if (catalog[index].manifest.name != unresolved->first ||
+            !matches(catalog[index], unresolved->second, sdk)) {
+            continue;
+        }
+        if (packageSupportsTarget(catalog[index].manifest, target)) {
             choices.push_back(index);
+        } else if (!unsupported.has_value() ||
+                   catalog[*unsupported].manifest.version < catalog[index].manifest.version) {
+            unsupported = index;
         }
     }
     const auto locked = [&](const PackageCandidate &candidate) {
@@ -208,6 +215,15 @@ bool solve(const std::vector<PackageCandidate> &catalog, const PackageVersion &s
         return std::tie(leftCandidate.location, leftCandidate.digest) <
                std::tie(rightCandidate.location, rightCandidate.digest);
     });
+    if (choices.empty() && unsupported.has_value()) {
+        const auto origin = std::min_element(
+            unresolved->second.begin(), unresolved->second.end(),
+            [](const auto &left, const auto &right) { return left.path < right.path; });
+        const auto error = unsupportedPackageTarget({}, catalog[*unsupported].manifest, target,
+                                                    pathText(origin->path));
+        rememberFailure(failure, error.code, error.message);
+        return false;
+    }
     if (choices.empty()) {
         rememberFailure(failure, "FDN4052",
                         conflictMessage(unresolved->first, unresolved->second));
@@ -344,6 +360,10 @@ resolvePackageGraph(const std::filesystem::path &rootManifestPath,
         result.errors.push_back({rootManifestPath, 1, 1, "FDN4050",
                                  "SDK " + sdk.string() + " does not satisfy root requirement " +
                                      root.sdk.string()});
+        return result;
+    }
+    if (!packageSupportsTarget(root, target)) {
+        result.errors.push_back(unsupportedPackageTarget(rootManifestPath, root, target));
         return result;
     }
     if (inputCatalog.size() > maxCatalogCandidates) {

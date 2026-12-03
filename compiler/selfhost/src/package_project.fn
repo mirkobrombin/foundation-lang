@@ -378,6 +378,10 @@ fn loadLockedPackageProject(
             "package manifest does not support SDK " + packageVersionString(sdk))
         return result
     }
+    if !packageSupportsTarget(&manifest, target) {
+        addUnsupportedPackageTarget(&result.errors, manifestPath, &manifest, target, "")
+        return result
+    }
     const lockPath = path.Join(projectRoot, "foundation.lock")
     if !isRegularFile(lockPath) {
         addPackageError(&result.errors, lockPath, 1, 1, "FDN4111",
@@ -490,6 +494,12 @@ fn loadLockedPackageProject(
             !packageSdkAccepts(dependencyManifest.sdk, sdk) {
             addPackageError(&result.errors, dependencyManifestPath, 1, 1, "FDN4112",
                 "locked package identity or SDK requirement does not match")
+            lock.packages.restore(packageIndex, $locked)
+            return result
+        }
+        if !packageSupportsTarget(&dependencyManifest, target) {
+            addUnsupportedPackageTarget(&result.errors, dependencyManifestPath,
+                &dependencyManifest, target, manifest.name)
             lock.packages.restore(packageIndex, $locked)
             return result
         }

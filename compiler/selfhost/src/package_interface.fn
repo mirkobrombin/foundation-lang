@@ -117,6 +117,21 @@ fn validatePiiFunction(&function piiFunction, &found diagnostics, span sourceSpa
     }
 }
 
+fn piiManifestTargets(&manifest packageManifest) own arena<targetSelector> {
+    var result = newArena<targetSelector>()
+    var index u64 = 0
+    while index < manifest.targets.len() {
+        const value = match manifest.targets.take(index) {
+            None: panic("package target slot is empty")
+            Some(value): value
+        }
+        discard result.add(value)
+        manifest.targets.restore(index, value)
+        index += 1
+    }
+    result
+}
+
 fn piiManifestLinks(&manifest packageManifest) own arena<piiLinkLibrary> {
     var result = newArena<piiLinkLibrary>()
     var index u64 = 0
@@ -182,6 +197,7 @@ fn newPackageInterface(&project nativeLibraryProject) own packageInterface {
         library = library
         soVersion = soVersion
         target = project.lock.target
+        targets = piiManifestTargets(&project.manifest)
         links = piiManifestLinks(&project.manifest)
         layouts = newArena<piiStructLayout>()
         imports = newArena<piiFunction>()

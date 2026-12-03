@@ -118,6 +118,51 @@ void targetDependenciesAndConflictsAreChecked() {
            "conflict reports the requirement path");
 }
 
+void packageTargetsLimitResolution() {
+    const auto sdk = *foundation::parsePackageVersion("0.1.0");
+    auto portable = manifest("sample.native", "1.0.0");
+    auto linuxOnly = manifest("sample.native", "2.0.0");
+    linuxOnly.targets = {foundation::TargetSelector::Linux};
+    std::vector<foundation::PackageCandidate> catalog{
+        candidate(portable, "sha256:portable"), candidate(linuxOnly, "sha256:linux-only")};
+
+    auto root = manifest("sample.app", "1.0.0");
+    root.dependencies.push_back(dependency("sample.native", "*"));
+    const auto linux = foundation::resolvePackageGraph(
+        "foundation.package", root, sdk, foundation::TargetPlatform::Linux, catalog);
+    expect(linux.value.has_value() && linux.value->lock.packages.size() == 1 &&
+               linux.value->lock.packages.front().version.string() == "2.0.0",
+           "a package that supports the target is selected at its highest version");
+    const auto windows = foundation::resolvePackageGraph(
+        "foundation.package", root, sdk, foundation::TargetPlatform::Windows, catalog);
+    expect(windows.value.has_value() && windows.value->lock.packages.size() == 1 &&
+               windows.value->lock.packages.front().version.string() == "1.0.0",
+           "resolution falls back to a version that supports the target");
+
+    auto pinned = manifest("sample.pinned", "1.0.0");
+    pinned.dependencies.push_back(dependency("sample.native", "^2.0.0"));
+    const auto rejected = foundation::resolvePackageGraph(
+        "foundation.package", pinned, sdk, foundation::TargetPlatform::Windows, catalog);
+    expect(!rejected.value.has_value() && hasCode(rejected.errors, "FDN4056") &&
+               rejected.errors.front().message ==
+                   "package sample.native 2.0.0 does not support target windows; it supports "
+                   "linux; required by sample.pinned -> sample.native",
+           "a dependency without the selected target names the package and its targets");
+
+    auto hostedRoot = manifest("sample.hosted", "1.0.0");
+    hostedRoot.targets = {foundation::TargetSelector::Hosted};
+    const auto hosted = foundation::resolvePackageGraph(
+        "foundation.package", hostedRoot, sdk, foundation::TargetPlatform::MacOS, catalog);
+    const auto freestanding = foundation::resolvePackageGraph(
+        "foundation.package", hostedRoot, sdk, foundation::TargetPlatform::Freestanding,
+        catalog);
+    expect(hosted.value.has_value() && hasCode(freestanding.errors, "FDN4056") &&
+               freestanding.errors.front().message ==
+                   "package sample.hosted 1.0.0 does not support target freestanding; it "
+                   "supports hosted",
+           "a root package without the selected target is rejected before resolution");
+}
+
 void cyclesAndSdkMismatchAreRejected() {
     auto root = manifest("sample.app", "1.0.0");
     root.dependencies.push_back(dependency("sample.a", "*"));
@@ -336,6 +381,7 @@ int runPackageResolverTests() {
     laterRequirementOnASelectedPackageIsAConflict();
     resolutionBacktracksAndIsDeterministic();
     targetDependenciesAndConflictsAreChecked();
+    packageTargetsLimitResolution();
     cyclesAndSdkMismatchAreRejected();
     languageLevelDoesNotPinTheToolchain();
     cyclesAcrossPreviouslySelectedPackagesAreRejected();

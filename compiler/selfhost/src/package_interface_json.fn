@@ -230,6 +230,25 @@ fn piiLayoutsJSON(&layouts arena<piiStructLayout>) String {
     result + "]"
 }
 
+fn piiTargetsJSON(&targets arena<targetSelector>) String {
+    if targets.len() == 0 return ""
+    var result = ",\"targets\":["
+    var index u64 = 0
+    while index < targets.len() {
+        const value = match targets.take(index) {
+            None: panic("PII target slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += applicationJSONString(targetSelectorName(value))
+        targets.restore(index, value)
+        index += 1
+    }
+    result + "]"
+}
+
 fn piiForeignJSON(&foreign arena<piiForeign>) String {
     var result = "["
     var index u64 = 0
@@ -263,14 +282,17 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
     sortArena<piiForeign>(&value.foreign, comparePiiForeign)
     sortArena<piiLinkLibrary>(&value.links, comparePiiLink)
     sortArena<piiStructLayout>(&value.layouts, comparePiiLayout)
-    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":3,\"package\":" +
+    sortArena<targetSelector>(&value.targets, compareTargetSelector)
+    const abiMinor = if value.targets.len() == 0 { "3" } else { "5" }
+    const body = "{\"format\":1,\"abi_major\":1,\"abi_minor\":" + abiMinor + ",\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +
         format.U32(value.language) + ",\"sdk\":" +
         applicationJSONString(packageRequirementString(value.sdk)) + ",\"library\":" +
         applicationJSONString(value.library) + ",\"soversion\":" +
         format.U32(value.soVersion) + ",\"target\":" +
-        applicationJSONString(targetPlatformName(value.target)) + ",\"links\":" +
+        applicationJSONString(targetPlatformName(value.target)) + piiTargetsJSON(&value.targets) +
+        ",\"links\":" +
         piiLinksJSON(&value.links) + ",\"layouts\":" + piiLayoutsJSON(&value.layouts) +
         ",\"imports\":" + piiFunctionsJSON(&value.imports) + ",\"exports\":" +
         piiFunctionsJSON(&value.exports) + ",\"foreign\":" + piiForeignJSON(&value.foreign)

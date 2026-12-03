@@ -1978,6 +1978,14 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-workflow.cmake
     )
     add_test(
+        NAME packages.targets
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:foundationc>
+            -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/package-targets
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-targets-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-targets.cmake
+    )
+    add_test(
         NAME compiler.target-selection.cli
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

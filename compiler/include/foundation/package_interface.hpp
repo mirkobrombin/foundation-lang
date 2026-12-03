@@ -167,6 +167,7 @@ struct PackageInterface {
     std::string library;
     unsigned int soVersion{};
     TargetPlatform target{TargetPlatform::Linux};
+    std::vector<TargetSelector> targets;
     std::optional<PiiFreestanding> freestanding;
     std::vector<PiiLinkLibrary> links;
     std::vector<PiiStructLayout> layouts;

@@ -124,6 +124,16 @@ fn copyPackageManifest(&manifest packageManifest) own packageManifest {
         index += 1
     }
     index = 0
+    while index < manifest.targets.len() {
+        const value = match manifest.targets.take(index) {
+            None: panic("package target slot is empty")
+            Some(value): value
+        }
+        discard result.targets.add(value)
+        manifest.targets.restore(index, value)
+        index += 1
+    }
+    index = 0
     while index < manifest.dependencies.len() {
         const value = match manifest.dependencies.take(index) {
             None: panic("package dependency slot is empty")
@@ -415,9 +425,83 @@ fn nativeSourceHasForeignOwner(
     false
 }
 
+fn manifestTargetOverlaps(&manifest packageManifest, selector targetSelector) bool {
+    var index u64 = 0
+    while index < manifest.targets.len() {
+        const value = match manifest.targets.take(index) {
+            None: panic("package target slot is empty")
+            Some(value): value
+        }
+        manifest.targets.restore(index, value)
+        if targetSelectorsOverlap(value, selector) return true
+        index += 1
+    }
+    false
+}
+
+fn packageSupportsTarget(&manifest packageManifest, target targetPlatform) bool {
+    if manifest.targets.len() == 0 return true
+    var index u64 = 0
+    while index < manifest.targets.len() {
+        const value = match manifest.targets.take(index) {
+            None: panic("package target slot is empty")
+            Some(value): value
+        }
+        manifest.targets.restore(index, value)
+        if targetSelected(value, target) return true
+        index += 1
+    }
+    false
+}
+
+fn packageTargetsText(&manifest packageManifest) String {
+    if manifest.targets.len() == 0 return "every target"
+    var result = ""
+    var index u64 = 0
+    while index < manifest.targets.len() {
+        const value = match manifest.targets.take(index) {
+            None: panic("package target slot is empty")
+            Some(value): value
+        }
+        manifest.targets.restore(index, value)
+        if index != 0 {
+            result = result + ", "
+        }
+        result = result + targetSelectorName(value)
+        index += 1
+    }
+    result
+}
+
+fn unsupportedPackageTargetMessage(
+    &manifest packageManifest,
+    target targetPlatform,
+    requiredBy String
+) String {
+    var message = "package " + manifest.name + " " + packageVersionString(manifest.version) +
+        " does not support target " + targetPlatformName(target) + "; it supports " +
+        packageTargetsText(&manifest)
+    if !text.IsEmpty(requiredBy) {
+        message = message + "; required by " + requiredBy
+    }
+    message
+}
+
+fn addUnsupportedPackageTarget(
+    &errors arena<packageError>,
+    filePath String,
+    &manifest packageManifest,
+    target targetPlatform,
+    requiredBy String
+) void {
+    addPackageError(&errors, filePath, 1, 1, "FDN4056",
+        unsupportedPackageTargetMessage(&manifest, target, requiredBy))
+}
+
 fn knownPackageManifestDirective(value String) bool {
     value == "format" || value == "name" || value == "version" || value == "language" ||
-        value == "sdk" || value == "fcs" || value == "fcs_rule" || value == "source" ||
+        value == "sdk" || value == "fcs" || value == "fcs_rule" || value == "target" ||
+        value == "source" ||
         value == "test_source" || value == "native_library" || value == "native_name" ||
         value == "native_soversion" || value == "native_source" ||
         value == "native_link" || value == "foreign" || value == "dependency"
@@ -599,6 +683,24 @@ fn parsePackageManifest(
                         if !valid {
                             addPackageError(&result.errors, filePath, lineNumber, 1,
                                 "FDN4014", "fcs_rule requires one unique configurable FCS code and severity: off, warning, or error")
+                        }
+                    }
+                    if directive == "target" {
+                        var selector Option<targetSelector> = .None
+                        if tokens.values.len() == 2 {
+                            selector = parseTargetSelectorText(packageToken(&tokens.values, 1))
+                        }
+                        match selector {
+                            None: addPackageError(&result.errors, filePath, lineNumber, 1,
+                                "FDN4016", "target requires one platform, freestanding, or hosted that no other target directive covers")
+                            Some(value): {
+                                if manifestTargetOverlaps(&manifest, value) {
+                                    addPackageError(&result.errors, filePath, lineNumber, 1,
+                                        "FDN4016", "target requires one platform, freestanding, or hosted that no other target directive covers")
+                                } else {
+                                    discard manifest.targets.add(value)
+                                }
+                            }
                         }
                     }
                     if directive == "source" {
@@ -873,6 +975,7 @@ fn parsePackageManifest(
     }
     if result.errors.len() == 0 {
         sortArena<codeStandardRuleSetting>(&manifest.codeStandardRules, compareCodeStandardRule)
+        sortArena<targetSelector>(&manifest.targets, compareTargetSelector)
         sortArena<packageNativeSource>(&manifest.nativeSources, comparePackageNativeSource)
         sortArena<packageForeign>(&manifest.foreign, comparePackageForeign)
         sortArena<packageDependency>(&manifest.dependencies, comparePackageDependency)
@@ -1028,6 +1131,10 @@ fn compareTargetOption(left Option<targetSelector>, right Option<targetSelector>
     }
 }
 
+fn compareTargetSelector(left targetSelector, right targetSelector) i32 {
+    targetSelectorCode(left) - targetSelectorCode(right)
+}
+
 fn compareCodeStandardRule(
     left codeStandardRuleSetting,
     right codeStandardRuleSetting
@@ -1083,6 +1190,7 @@ fn readPackageManifest(filePath String) own packageParseResult<own packageManife
 fn renderPackageManifest(&source packageManifest) String {
     var manifest = copyPackageManifest(&source)
     sortArena<codeStandardRuleSetting>(&manifest.codeStandardRules, compareCodeStandardRule)
+    sortArena<targetSelector>(&manifest.targets, compareTargetSelector)
     sortArena<packageNativeSource>(&manifest.nativeSources, comparePackageNativeSource)
     sortArena<packageForeign>(&manifest.foreign, comparePackageForeign)
     sortArena<packageDependency>(&manifest.dependencies, comparePackageDependency)
@@ -1112,6 +1220,16 @@ fn renderPackageManifest(&source packageManifest) String {
             "fcs_rule " + value.code + " " +
             codeStandardSeverityName(value.severity) + "\n")
         manifest.codeStandardRules.restore(index, $value)
+        index += 1
+    }
+    index = 0
+    while index < manifest.targets.len() {
+        const value = match manifest.targets.take(index) {
+            None: panic("package target slot is empty")
+            Some(value): value
+        }
+        discard packageBuilderWrite(&builder, "target " + targetSelectorName(value) + "\n")
+        manifest.targets.restore(index, value)
         index += 1
     }
     discard packageBuilderWrite(&builder,

@@ -217,6 +217,9 @@ int requirementsCommand(const PackageOptions& options) {
         return printErrors(manifest.errors);
     }
     const auto target = options.target.value_or(hostTargetPlatform());
+    if (!packageSupportsTarget(*manifest.value, target)) {
+        return printErrors({unsupportedPackageTarget(path, *manifest.value, target)});
+    }
     const auto &sdk = packageSdkVersion();
     const auto catalog = collectPackageCatalog(path, *manifest.value, sdk, target,
                                                std::span<const PackageRegistryRoot>{});
@@ -483,6 +486,16 @@ std::string staleLockMessage(const PackageLock& locked, const PackageLock& resol
 }
 
 int fetchCommand(const PackageOptions& options) {
+    if (options.target.has_value()) {
+        const auto manifest = readPackageManifest(manifestPath(options.project));
+        if (!manifest.value.has_value()) {
+            return printErrors(manifest.errors);
+        }
+        if (!packageSupportsTarget(*manifest.value, *options.target)) {
+            return printErrors({unsupportedPackageTarget(manifestPath(options.project),
+                                                         *manifest.value, *options.target)});
+        }
+    }
     const auto existing = readPackageLock(lockPath(options.project));
     if (!existing.value.has_value()) {
         return printErrors(existing.errors);

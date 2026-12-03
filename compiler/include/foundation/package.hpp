@@ -80,6 +80,7 @@ struct PackageManifest {
     CodeStandardProfile codeStandard{CodeStandardProfile::Standard};
     bool codeStandardExplicit{};
     std::vector<CodeStandardRuleSetting> codeStandardRules;
+    std::vector<TargetSelector> targets;
     std::filesystem::path source;
     std::optional<std::filesystem::path> testSource;
     std::vector<PackageDependency> dependencies;
@@ -225,6 +226,12 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
 [[nodiscard]] PackageParseResult<PackageManifest>
 readPackageManifest(const std::filesystem::path &path);
 [[nodiscard]] std::string renderPackageManifest(const PackageManifest &manifest);
+[[nodiscard]] bool packageSupportsTarget(const PackageManifest &manifest, TargetPlatform target);
+[[nodiscard]] std::string packageTargetsText(const PackageManifest &manifest);
+[[nodiscard]] PackageError unsupportedPackageTarget(const std::filesystem::path &path,
+                                                    const PackageManifest &manifest,
+                                                    TargetPlatform target,
+                                                    std::string_view requiredBy = {});
 [[nodiscard]] PackageParseResult<PackageLock>
 parsePackageLock(const std::filesystem::path &path, std::string_view source);
 [[nodiscard]] PackageParseResult<PackageLock>

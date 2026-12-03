@@ -708,6 +708,22 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
             } else {
                 manifest.codeStandardRules.push_back({tokens[1], *severity});
             }
+        } else if (directive == "target") {
+            const auto selector = tokens.size() == 2 ? parseTargetSelector(tokens[1])
+                                                     : std::optional<TargetSelector>{};
+            const auto overlapping =
+                selector.has_value() &&
+                std::any_of(manifest.targets.begin(), manifest.targets.end(),
+                            [&](const auto existing) {
+                                return targetSelectorsOverlap(existing, *selector);
+                            });
+            if (!selector.has_value() || overlapping) {
+                addError(result.errors, path, line, 1, "FDN4016",
+                         "target requires one platform, freestanding, or hosted that no other "
+                         "target directive covers");
+            } else {
+                manifest.targets.push_back(*selector);
+            }
         } else if (directive == "source") {
             if (tokens.size() != 2 || !relativeSource(tokens[1]) || sourceSeen) {
                 addError(result.errors, path, line, 1, "FDN4008",
@@ -938,6 +954,7 @@ parsePackageManifest(const std::filesystem::path &path, std::string_view source)
         }
     }
     if (result.errors.empty()) {
+        std::sort(manifest.targets.begin(), manifest.targets.end());
         std::sort(manifest.nativeSources.begin(), manifest.nativeSources.end(),
                   [](const auto &left, const auto &right) {
                       return std::tie(left.path, left.target) <
@@ -982,6 +999,11 @@ std::string renderPackageManifest(const PackageManifest &manifest) {
     for (const auto &rule : codeStandardRules) {
         output << "fcs_rule " << rule.code << ' '
                << codeStandardSeverityName(rule.severity) << '\n';
+    }
+    auto targets = manifest.targets;
+    std::sort(targets.begin(), targets.end());
+    for (const auto target : targets) {
+        output << "target " << targetSelectorName(target) << '\n';
     }
     output << "source " << quote(manifest.source.generic_string()) << '\n';
     if (manifest.testSource.has_value()) {
@@ -1044,6 +1066,39 @@ std::string renderPackageManifest(const PackageManifest &manifest) {
         output << '\n';
     }
     return output.str();
+}
+
+bool packageSupportsTarget(const PackageManifest &manifest, TargetPlatform target) {
+    return manifest.targets.empty() ||
+           std::any_of(manifest.targets.begin(), manifest.targets.end(),
+                       [&](const auto selector) { return targetSelected(selector, target); });
+}
+
+std::string packageTargetsText(const PackageManifest &manifest) {
+    if (manifest.targets.empty()) {
+        return "every target";
+    }
+    std::string result;
+    for (const auto selector : manifest.targets) {
+        if (!result.empty()) {
+            result += ", ";
+        }
+        result += targetSelectorName(selector);
+    }
+    return result;
+}
+
+PackageError unsupportedPackageTarget(const std::filesystem::path &path,
+                                      const PackageManifest &manifest, TargetPlatform target,
+                                      std::string_view requiredBy) {
+    auto message = "package " + manifest.name + ' ' + manifest.version.string() +
+                   " does not support target " + std::string(targetPlatformName(target)) +
+                   "; it supports " + packageTargetsText(manifest);
+    if (!requiredBy.empty()) {
+        message += "; required by ";
+        message += requiredBy;
+    }
+    return {path, 1, 1, "FDN4056", std::move(message)};
 }
 
 PackageParseResult<PackageLock>
