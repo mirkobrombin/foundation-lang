@@ -219,8 +219,10 @@ set(llvm_ir "${OUTPUT_DIRECTORY}/hello.ll")
 set(llvm_binary "${OUTPUT_DIRECTORY}/hello-llvm${EXECUTABLE_SUFFIX}")
 set(c_binary "${OUTPUT_DIRECTORY}/hello-c${EXECUTABLE_SUFFIX}")
 
+run_checked("stage0 version" "${STAGE0}" version)
+set(expected_version "${command_output}")
 run_checked("version" "${COMPILER}" version)
-if(NOT command_output STREQUAL "foundationc 1.1.1\n")
+if(NOT command_output STREQUAL expected_version)
     message(FATAL_ERROR "version output mismatch:\n${command_output}")
 endif()
 
