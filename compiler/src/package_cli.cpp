@@ -30,6 +30,8 @@ struct PackageOptions {
     std::optional<std::filesystem::path> cache;
     std::optional<TargetPlatform> target;
     std::vector<PackageRegistryRoot> registries;
+    std::optional<std::filesystem::path> output;
+    bool offline{};
 };
 
 struct PackageExportOptions {
@@ -50,7 +52,9 @@ void usage(std::ostream& output) {
            << "  foundationc package init <project> <package-name>\n"
            << "  foundationc package resolve <project> [--target <platform>] "
               "[--registry <identity>=<path>]...\n"
-           << "  foundationc package fetch <project> [--cache <path>] "
+           << "  foundationc package update <project> <package-name> "
+              "[--registry <identity>=<path>]...\n"
+           << "  foundationc package fetch <project> [--cache <path>] [--offline] "
               "[--registry <identity>=<path>]...\n"
            << "  foundationc package requirements <project> [--target <platform>]\n"
            << "  foundationc package locked <project>\n"
@@ -60,6 +64,8 @@ void usage(std::ostream& output) {
            << "  foundationc package inspect <project>\n"
            << "  foundationc package snapshot <project> -o <directory>\n"
            << "  foundationc package prune <project> [--cache <path>]\n"
+           << "  foundationc package vendor <project> -o <directory> [--cache <path>] "
+              "[--offline] [--registry <identity>=<path>]...\n"
            << "  foundationc package export <project> -o <directory>"
               " --format <generator>"
               " [--backend <llvm|c>] [--native <input>]...\n";
@@ -100,6 +106,14 @@ bool publishWithoutReplacement(const std::filesystem::path& source,
 
 bool parseOptions(int argc, char** argv, int start, PackageOptions& options) {
     for (auto index = start; index < argc; index += 2) {
+        if (std::string_view(argv[index]) == "--offline") {
+            if (options.offline) {
+                return false;
+            }
+            options.offline = true;
+            --index;
+            continue;
+        }
         if (index + 1 >= argc) {
             return false;
         }
@@ -118,6 +132,11 @@ bool parseOptions(int argc, char** argv, int start, PackageOptions& options) {
             if (!options.target.has_value()) {
                 return false;
             }
+        } else if (option == "-o") {
+            if (options.output.has_value() || value.empty()) {
+                return false;
+            }
+            options.output = std::filesystem::path{value};
         } else if (option == "--registry") {
             const auto separator = value.find('=');
             if (separator == std::string_view::npos || separator == 0 ||
@@ -189,12 +208,27 @@ std::optional<std::filesystem::path> cachePath(const PackageOptions& options,
     if (options.cache.has_value()) {
         return options.cache;
     }
-    const auto cache = defaultPackageCachePath();
+    const auto cache = defaultPackageStore();
     if (!cache.has_value()) {
         addError(errors, options.project, "FDN4100",
                  "package cache path is unavailable; pass --cache");
     }
     return cache;
+}
+
+// Adds the registries configured in the Foundation home to those named on the
+// command line; a command-line identity replaces the configured one.
+PackageParseResult<std::vector<PackageRegistryRoot>>
+configuredRegistries(const PackageOptions& options) {
+    const auto home = defaultFoundationHome();
+    if (!home.has_value()) {
+        return {options.registries, {}};
+    }
+    const auto configured = readConfiguredPackageRegistries(*home);
+    if (!configured.value.has_value()) {
+        return {std::nullopt, configured.errors};
+    }
+    return {mergeConfiguredPackageRegistries(options.registries, *configured.value), {}};
 }
 
 PackageParseResult<PackageResolution> resolve(const PackageOptions& options,
@@ -205,8 +239,12 @@ PackageParseResult<PackageResolution> resolve(const PackageOptions& options,
     if (!manifest.value.has_value()) {
         return {std::nullopt, manifest.errors};
     }
+    const auto registries = configuredRegistries(options);
+    if (!registries.value.has_value()) {
+        return {std::nullopt, registries.errors};
+    }
     const auto &sdk = packageSdkVersion();
-    return resolveProjectPackages(path, *manifest.value, sdk, target, options.registries,
+    return resolveProjectPackages(path, *manifest.value, sdk, target, *registries.value,
                                   preferred);
 }
 
@@ -432,9 +470,8 @@ int initialize(const std::filesystem::path& project, std::string_view name) {
     return 0;
 }
 
-int resolveCommand(const PackageOptions& options) {
-    const auto target = options.target.value_or(hostTargetPlatform());
-    const auto resolution = resolve(options, target);
+int writeResolvedLock(const PackageOptions& options,
+                      const PackageParseResult<PackageResolution>& resolution) {
     if (!resolution.value.has_value()) {
         return printErrors(resolution.errors);
     }
@@ -452,6 +489,34 @@ int resolveCommand(const PackageOptions& options) {
     }
     std::cout << "resolved " << resolution.value->lock.packages.size() << " packages\n";
     return 0;
+}
+
+int resolveCommand(const PackageOptions& options) {
+    const auto target = options.target.value_or(hostTargetPlatform());
+    return writeResolvedLock(options, resolve(options, target));
+}
+
+// Resolves again with every locked release preferred except the named one, so
+// only that package and the releases its new version requires can change.
+int updateCommand(const PackageOptions& options, std::string_view name) {
+    const auto path = lockPath(options.project);
+    const auto lock = readPackageLock(path);
+    if (!lock.value.has_value()) {
+        return printErrors(lock.errors);
+    }
+    auto preferred = *lock.value;
+    const auto selected = std::find_if(preferred.packages.begin(), preferred.packages.end(),
+                                       [&](const auto& package) { return package.name == name; });
+    if (selected == preferred.packages.end() ||
+        selected->kind != PackageLocationKind::Registry) {
+        std::vector<PackageError> errors;
+        addError(errors, path, "FDN4105",
+                 "package " + std::string(name) +
+                     " is not a locked registry package; run package resolve");
+        return printErrors(errors);
+    }
+    preferred.packages.erase(selected);
+    return writeResolvedLock(options, resolve(options, lock.value->target, &preferred));
 }
 
 bool sameLock(const PackageLock& left, const PackageLock& right) {
@@ -506,42 +571,52 @@ int fetchCommand(const PackageOptions& options) {
                  "requested target does not match the lockfile");
         return printErrors(errors);
     }
-    const auto resolution = resolve(options, existing.value->target, &*existing.value);
+    std::vector<PackageError> errors;
+    const auto store = cachePath(options, errors);
+    if (!store.has_value()) {
+        return printErrors(errors);
+    }
+    const auto registries = configuredRegistries(options);
+    if (!registries.value.has_value()) {
+        return printErrors(registries.errors);
+    }
+    auto packages = existing.value->packages;
+    std::sort(packages.begin(), packages.end(), [](const auto& left, const auto& right) {
+        return left.name < right.name;
+    });
+    std::vector<std::string> reports;
+    for (const auto& package : packages) {
+        if (package.kind != PackageLocationKind::Registry) {
+            continue;
+        }
+        auto installed = false;
+        const auto provided =
+            provideLockedPackage(*store, package, *registries.value, options.offline, installed);
+        if (!provided.value.has_value()) {
+            return printErrors(provided.errors);
+        }
+        reports.push_back((installed ? "changed " : "verified ") +
+                          provided.value->generic_string());
+    }
+    const auto path = manifestPath(options.project);
+    const auto manifest = readPackageManifest(path);
+    if (!manifest.value.has_value()) {
+        return printErrors(manifest.errors);
+    }
+    const LockedPackageStore locked{*existing.value, *store};
+    const auto resolution =
+        resolveProjectPackages(path, *manifest.value, packageSdkVersion(),
+                               existing.value->target, {}, &*existing.value, &locked);
     if (!resolution.value.has_value()) {
         return printErrors(resolution.errors);
     }
     if (!sameLock(*existing.value, resolution.value->lock)) {
-        std::vector<PackageError> errors;
         addError(errors, lockPath(options.project), "FDN4105",
                  staleLockMessage(*existing.value, resolution.value->lock));
         return printErrors(errors);
     }
-    std::vector<PackageError> errors;
-    const auto cache = cachePath(options, errors);
-    if (!cache.has_value()) {
-        return printErrors(errors);
-    }
-    for (const auto& candidate : resolution.value->packages) {
-        if (candidate.kind != PackageLocationKind::Registry) {
-            continue;
-        }
-        const LockedPackage locked{candidate.manifest.name, candidate.manifest.version,
-                                   candidate.digest, candidate.kind, candidate.location};
-        const auto cached = verifyPackageInCache(*cache, locked);
-        if (cached.value.has_value()) {
-            std::cout << "verified " << cached.value->generic_string() << '\n';
-            continue;
-        }
-        const auto absent = std::all_of(cached.errors.begin(), cached.errors.end(),
-                                        [](const auto& error) { return error.code == "FDN4070"; });
-        if (!absent) {
-            return printErrors(cached.errors);
-        }
-        const auto installed = installPackageInCache(*cache, candidate);
-        if (!installed.value.has_value()) {
-            return printErrors(installed.errors);
-        }
-        std::cout << "changed " << installed.value->generic_string() << '\n';
+    for (const auto& report : reports) {
+        std::cout << report << '\n';
     }
     return 0;
 }
@@ -694,6 +769,136 @@ int snapshotCommand(const PackageSnapshotOptions& options) {
     return 0;
 }
 
+// Copies one stored release into a directory registry, or verifies the copy
+// an earlier vendor run left there.
+PackageParseResult<std::filesystem::path> vendorRelease(const std::filesystem::path& stored,
+                                                        const LockedPackage& package,
+                                                        const std::filesystem::path& output) {
+    PackageParseResult<std::filesystem::path> result;
+    const auto manifest = readPackageManifest(stored / "foundation.package");
+    if (!manifest.value.has_value()) {
+        result.errors = manifest.errors;
+        return result;
+    }
+    const auto snapshot = inspectPackageSource(stored, *manifest.value);
+    if (!snapshot.value.has_value()) {
+        result.errors = snapshot.errors;
+        return result;
+    }
+    const auto parent = output / package.name;
+    const auto destination = parent / package.version.string();
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(destination, error);
+    if (!error && status.type() != std::filesystem::file_type::not_found) {
+        const auto existing = readPackageManifest(destination / "foundation.package");
+        const auto copied = existing.value.has_value()
+                                ? inspectPackageSource(destination, *existing.value)
+                                : PackageParseResult<PackageSourceSnapshot>{};
+        if (!copied.value.has_value() || copied.value->digest != package.digest) {
+            addError(result.errors, destination, "FDN4114",
+                     "vendored release does not match the locked digest");
+            return result;
+        }
+        result.value = destination;
+        return result;
+    }
+    error.clear();
+    std::filesystem::create_directories(parent, error);
+    if (error) {
+        addError(result.errors, parent, "FDN4114", "cannot create vendor registry directory");
+        return result;
+    }
+    static std::atomic<unsigned long> sequence{};
+#ifdef _WIN32
+    const auto pid = static_cast<long>(_getpid());
+#else
+    const auto pid = static_cast<long>(getpid());
+#endif
+    const auto staging = parent / (".vendor.tmp-" + std::to_string(pid) + '-' +
+                                   std::to_string(sequence.fetch_add(1)));
+    if (!std::filesystem::create_directory(staging, error)) {
+        addError(result.errors, staging, "FDN4114", "cannot create vendor staging directory");
+        return result;
+    }
+    const auto cleanup = [&]() {
+        std::error_code ignored;
+        std::filesystem::remove_all(staging, ignored);
+    };
+    {
+        std::ofstream file(staging / "foundation.package", std::ios::binary);
+        file << renderPackageManifest(*manifest.value);
+        file.flush();
+        if (!file) {
+            cleanup();
+            addError(result.errors, staging, "FDN4114", "cannot write vendored manifest");
+            return result;
+        }
+    }
+    for (const auto& file : snapshot.value->files) {
+        const auto target = staging / file.path;
+        std::filesystem::create_directories(target.parent_path(), error);
+        if (error || !std::filesystem::copy_file(stored / file.path, target, error)) {
+            cleanup();
+            addError(result.errors, target, "FDN4114", "cannot copy vendored release");
+            return result;
+        }
+    }
+    const auto copied = inspectPackageSource(staging, *manifest.value);
+    if (!copied.value.has_value() || copied.value->digest != package.digest) {
+        cleanup();
+        addError(result.errors, destination, "FDN4114",
+                 "vendored release does not match the locked digest");
+        return result;
+    }
+    std::filesystem::rename(staging, destination, error);
+    if (error) {
+        cleanup();
+        addError(result.errors, destination, "FDN4114", "cannot publish vendored release");
+        return result;
+    }
+    result.value = destination;
+    return result;
+}
+
+int vendorCommand(const PackageOptions& options) {
+    const auto lock = readPackageLock(lockPath(options.project));
+    if (!lock.value.has_value()) {
+        return printErrors(lock.errors);
+    }
+    std::vector<PackageError> errors;
+    const auto store = cachePath(options, errors);
+    if (!store.has_value()) {
+        return printErrors(errors);
+    }
+    const auto registries = configuredRegistries(options);
+    if (!registries.value.has_value()) {
+        return printErrors(registries.errors);
+    }
+    auto packages = lock.value->packages;
+    std::sort(packages.begin(), packages.end(), [](const auto& left, const auto& right) {
+        return left.name < right.name;
+    });
+    for (const auto& package : packages) {
+        if (package.kind != PackageLocationKind::Registry) {
+            continue;
+        }
+        auto installed = false;
+        const auto provided =
+            provideLockedPackage(*store, package, *registries.value, options.offline, installed);
+        if (!provided.value.has_value()) {
+            return printErrors(provided.errors);
+        }
+        const auto vendored = vendorRelease(*provided.value, package, *options.output);
+        if (!vendored.value.has_value()) {
+            return printErrors(vendored.errors);
+        }
+        std::cout << "vendored " << package.location << ' ' << package.name << ' '
+                  << package.version.string() << ' ' << vendored.value->generic_string()
+                  << '\n';
+    }
+    return 0;
+}
+
 int pruneCommand(const PackageOptions& options) {
     const auto lock = readPackageLock(lockPath(options.project));
     if (!lock.value.has_value()) {
@@ -747,6 +952,16 @@ int runPackageCommand(int argc, char** argv) {
         return exportPackage(options.project, options.output, *options.format, options.nativeInputs,
                              options.backend);
     }
+    if (std::string_view(argv[2]) == "update") {
+        PackageOptions options;
+        options.project = std::filesystem::path{argv[3]};
+        if (argc < 5 || !parseOptions(argc, argv, 5, options) || options.cache.has_value() ||
+            options.target.has_value() || options.output.has_value() || options.offline) {
+            usage(std::cerr);
+            return 2;
+        }
+        return updateCommand(options, argv[4]);
+    }
     if (std::string_view(argv[2]) == "snapshot") {
         PackageSnapshotOptions options;
         if (!parseSnapshotOptions(argc, argv, options)) {
@@ -762,6 +977,14 @@ int runPackageCommand(int argc, char** argv) {
         return 2;
     }
     const std::string_view command = argv[2];
+    if ((command == "vendor") != options.output.has_value() ||
+        (options.offline && command != "fetch" && command != "vendor")) {
+        usage(std::cerr);
+        return 2;
+    }
+    if (command == "vendor") {
+        return vendorCommand(options);
+    }
     if (command == "resolve") {
         return resolveCommand(options);
     }

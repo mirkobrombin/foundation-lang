@@ -164,41 +164,41 @@ int runServer(std::istream &input, std::ostream &output, std::ostream &errors) {
     return run.status;
 }
 
-class PackageCacheOverride {
+class FoundationHomeOverride {
   public:
-    explicit PackageCacheOverride(const std::filesystem::path &path) {
+    explicit FoundationHomeOverride(const std::filesystem::path &path) {
 #ifdef _WIN32
-        const auto required = GetEnvironmentVariableW(L"FOUNDATION_PACKAGE_CACHE", nullptr, 0);
+        const auto required = GetEnvironmentVariableW(L"FOUNDATION_HOME", nullptr, 0);
         if (required != 0) {
             std::wstring value(required, L'\0');
-            const auto copied = GetEnvironmentVariableW(L"FOUNDATION_PACKAGE_CACHE",
+            const auto copied = GetEnvironmentVariableW(L"FOUNDATION_HOME",
                                                         value.data(), required);
             if (copied != 0 && copied < required) {
                 value.resize(copied);
                 previous_ = std::move(value);
             }
         }
-        valid_ = SetEnvironmentVariableW(L"FOUNDATION_PACKAGE_CACHE", path.c_str()) != 0;
+        valid_ = SetEnvironmentVariableW(L"FOUNDATION_HOME", path.c_str()) != 0;
 #else
-        if (const auto *value = std::getenv("FOUNDATION_PACKAGE_CACHE"); value != nullptr) {
+        if (const auto *value = std::getenv("FOUNDATION_HOME"); value != nullptr) {
             previous_ = value;
         }
-        valid_ = setenv("FOUNDATION_PACKAGE_CACHE", path.c_str(), 1) == 0;
+        valid_ = setenv("FOUNDATION_HOME", path.c_str(), 1) == 0;
 #endif
     }
 
-    PackageCacheOverride(const PackageCacheOverride &) = delete;
-    PackageCacheOverride &operator=(const PackageCacheOverride &) = delete;
+    FoundationHomeOverride(const FoundationHomeOverride &) = delete;
+    FoundationHomeOverride &operator=(const FoundationHomeOverride &) = delete;
 
-    ~PackageCacheOverride() {
+    ~FoundationHomeOverride() {
 #ifdef _WIN32
-        SetEnvironmentVariableW(L"FOUNDATION_PACKAGE_CACHE",
+        SetEnvironmentVariableW(L"FOUNDATION_HOME",
                                 previous_.has_value() ? previous_->c_str() : nullptr);
 #else
         if (previous_.has_value()) {
-            static_cast<void>(setenv("FOUNDATION_PACKAGE_CACHE", previous_->c_str(), 1));
+            static_cast<void>(setenv("FOUNDATION_HOME", previous_->c_str(), 1));
         } else {
-            static_cast<void>(unsetenv("FOUNDATION_PACKAGE_CACHE"));
+            static_cast<void>(unsetenv("FOUNDATION_HOME"));
         }
 #endif
     }
@@ -1600,7 +1600,8 @@ void lockedPackageWorkspaceLoadsCachedDependencies() {
     const auto root = temporaryRoot();
     const auto app = root / "apps" / "sample";
     const auto dependencyRoot = root / "registry" / "example.greeting" / "1.0.0";
-    const auto cache = root / "cache";
+    const auto home = root / "home";
+    const auto cache = home / "store";
     const auto appSource = app / "src" / "main.fn";
     const auto dependencySource = dependencyRoot / "src" / "greeting.fn";
     const auto appContents = std::string{
@@ -1679,8 +1680,8 @@ void lockedPackageWorkspaceLoadsCachedDependencies() {
         return;
     }
 
-    PackageCacheOverride environment(cache);
-    expect(environment.valid(), "language server test sets the package cache environment");
+    FoundationHomeOverride environment(home);
+    expect(environment.valid(), "language server test sets the Foundation home environment");
     const auto rootUri = fileUri(root);
     const auto sourceUri = fileUri(appSource);
     const auto cachedSourceUri = fileUri(*installed.value / "src" / "greeting.fn");

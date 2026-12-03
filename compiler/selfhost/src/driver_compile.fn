@@ -6,43 +6,14 @@ import std.io
 import std.path
 import std.text
 
-fn diagnosticPath(
-    &sources arena<projectSource>,
-    source u64,
-    fallback String
-) String {
-    if source >= sources.len() return text.Copy(fallback)
-    const selected = match sources.take(source) {
-        None: {
-            return text.Copy(fallback)
-        }
-        Some(value): value
-    }
-    const result = text.Copy(selected.path)
-    sources.restore(source, $selected)
-    result
-}
-
 fn writeCompilerDiagnostics(
     $found own diagnostics,
     &sources arena<projectSource>,
     fallback String
 ) void {
-    var values = $found.takeAll()
-    while !values.IsEmpty() {
-        const value = match values.PopFront() {
-            None: panic("diagnostic list invariant failed")
-            Some(value): value
-        }
-        const severity = "error" if isErrorSeverity(value.severity) else "warning"
-        discard io.WriteStderrText(
-            diagnosticPath(&sources, value.span.source, fallback) + ":" +
-            format.U64(value.span.line) + ":" +
-            format.U64(value.span.column) + " " + severity + "[" +
-            value.code + "]: " + value.message + "\n"
-        )
-        discard value
-    }
+    var values = newArena<diagnostic>()
+    collectCompilerDiagnostics($found, &values)
+    writeCompilerInputDiagnostics(fallback, &sources, &values)
 }
 
 struct checkedProgram {
@@ -389,7 +360,7 @@ fn addCompilerPackageNativeOptions(
         manifestPath,
         sdk,
         target,
-        defaultPackageCachePath(),
+        defaultPackageStore(),
         projectModeIsTest(mode)
     )
     var project = match replace loaded.value with .None {

@@ -399,7 +399,7 @@ std::optional<std::vector<std::filesystem::path>> formatterSources(
         if (sameProject) {
             const auto &sdk = packageSdkVersion();
             const auto project = loadLockedPackageProject(
-                *manifest, sdk, hostTargetPlatform(), defaultPackageCachePath(), false);
+                *manifest, sdk, hostTargetPlatform(), defaultPackageStore(), false);
             if (!project.value.has_value()) {
                 for (const auto &packageError : project.errors) {
                     std::cerr << renderPackageError(packageError);
@@ -1040,7 +1040,7 @@ nativeBuildInputs(const std::filesystem::path &source, ProjectMode mode,
     if (manifestPath.has_value()) {
         const auto &sdk = packageSdkVersion();
         const auto project = loadLockedPackageProject(
-            *manifestPath, sdk, target, defaultPackageCachePath(), mode == ProjectMode::Test);
+            *manifestPath, sdk, target, defaultPackageStore(), mode == ProjectMode::Test);
         if (!project.value.has_value()) {
             for (const auto &error : project.errors) {
                 std::cerr << renderPackageError(error);

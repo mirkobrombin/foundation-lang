@@ -4,7 +4,8 @@ file(COPY "${FIXTURE}/" DESTINATION "${WORK}/fixture")
 
 set(PROJECT "${WORK}/fixture/app")
 set(REGISTRY "default=${WORK}/fixture/registry")
-set(PACKAGE_CACHE "${WORK}/cache")
+set(PACKAGE_HOME "${WORK}/home")
+set(PACKAGE_CACHE "${PACKAGE_HOME}/store")
 
 execute_process(
     COMMAND "${PROGRAM}" package requirements "${PROJECT}" --target linux
@@ -127,13 +128,13 @@ execute_process(
 file(WRITE "${PROJECT}/foundation.package" "${project_manifest}")
 if(stale_fetch_result EQUAL 0 OR
    NOT stale_fetch_error MATCHES
-       "FDN4105: package lock is stale: example.greeting is locked at 1.0.0 but resolves to 1.1.0")
+       "FDN4105: package lock is stale: example.greeting is locked at 1.0.0 but example.app requires \\^1.1.0; run package resolve")
     message(FATAL_ERROR
         "a stale lock does not name the package that changed: ${stale_fetch_error}${stale_fetch_output}")
 endif()
 
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_PACKAGE_CACHE=${PACKAGE_CACHE}"
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_HOME=${PACKAGE_HOME}"
             "${PROGRAM}" format --check "${PROJECT}"
     RESULT_VARIABLE format_result
     OUTPUT_VARIABLE format_output
@@ -145,7 +146,7 @@ endif()
 
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env
-            "FOUNDATION_PACKAGE_CACHE=${WORK}/missing-format-cache"
+            "FOUNDATION_HOME=${WORK}/missing-format-home"
             "${PROGRAM}" format --check "${PROJECT}"
     RESULT_VARIABLE offline_format_result
     OUTPUT_VARIABLE offline_format_output
@@ -194,7 +195,7 @@ if(NOT package_check_result EQUAL 0)
 endif()
 
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_PACKAGE_CACHE=${PACKAGE_CACHE}"
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_HOME=${PACKAGE_HOME}"
             "${PROGRAM}" check "${PROJECT}"
     RESULT_VARIABLE check_result
     OUTPUT_VARIABLE check_output
@@ -205,7 +206,7 @@ if(NOT check_result EQUAL 0)
 endif()
 
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_PACKAGE_CACHE=${PACKAGE_CACHE}"
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_HOME=${PACKAGE_HOME}"
             "${PROGRAM}" run "${PROJECT}"
     RESULT_VARIABLE run_result
     OUTPUT_VARIABLE run_output
@@ -227,7 +228,7 @@ endif()
 
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env
-            "FOUNDATION_PACKAGE_CACHE=${WORK}/missing-build-cache"
+            "FOUNDATION_HOME=${WORK}/missing-build-home"
             "${PROGRAM}" check "${PROJECT}"
     RESULT_VARIABLE offline_check_result
     OUTPUT_VARIABLE offline_check_output

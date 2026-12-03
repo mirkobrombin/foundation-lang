@@ -1,5 +1,10 @@
-if(NOT DEFINED BUILD_DIR OR NOT DEFINED SDK_DIR OR NOT DEFINED EXECUTABLE_SUFFIX)
-    message(FATAL_ERROR "BUILD_DIR, SDK_DIR, and EXECUTABLE_SUFFIX are required")
+if(NOT DEFINED BUILD_DIR OR NOT DEFINED SDK_DIR OR NOT DEFINED EXECUTABLE_SUFFIX OR
+   NOT DEFINED SELFHOST)
+    message(FATAL_ERROR "BUILD_DIR, SDK_DIR, EXECUTABLE_SUFFIX, and SELFHOST are required")
+endif()
+if(NOT EXISTS "${SELFHOST}")
+    message(STATUS "self-hosted compiler is not built; build foundation_selfhost_bootstrap")
+    return()
 endif()
 
 set(install_command "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --prefix "${SDK_DIR}")
@@ -19,6 +24,18 @@ if(NOT install_status EQUAL 0)
 endif()
 
 set(compiler "${SDK_DIR}/bin/foundationc${EXECUTABLE_SUFFIX}")
+set(alias "${SDK_DIR}/bin/foundationc-selfhost${EXECUTABLE_SUFFIX}")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E compare_files "${SELFHOST}" "${compiler}"
+    RESULT_VARIABLE compiler_different
+)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E compare_files "${SELFHOST}" "${alias}"
+    RESULT_VARIABLE alias_different
+)
+if(NOT compiler_different EQUAL 0 OR NOT alias_different EQUAL 0)
+    message(FATAL_ERROR "SDK foundationc and foundationc-selfhost must be the self-hosted compiler")
+endif()
 set(example "${SDK_DIR}/examples/hello/src/main.fn")
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env --unset=FOUNDATION_SDK_ROOT

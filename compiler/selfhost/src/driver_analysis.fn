@@ -50,22 +50,9 @@ fn writeCompilerAnalysisDiagnostics(&analysis compilerAnalysis) void {
 // Reports a failed analysis like compilation does: against the analyzed
 // sources, or against the input path when no source was loaded.
 fn writeCompilerReport(input String, &analysis compilerAnalysis) void {
-    if analysis.loaded.sources.len() != 0 {
-        writeCompilerAnalysisDiagnostics(&analysis)
-        return
-    }
-    var result = ""
-    var index u64 = 0
-    while index < analysis.diagnostics.len() {
-        const value = match analysis.diagnostics.take(index) {
-            None: panic("diagnostic slot is empty")
-            Some(found): found
-        }
-        result += renderSourceDiagnostic(input, "", value)
-        analysis.diagnostics.restore(index, $value)
-        index += 1
-    }
-    discard io.WriteStderrText(result)
+    var values = replace analysis.diagnostics with newArena<diagnostic>()
+    writeCompilerInputDiagnostics(input, &analysis.loaded.sources, &values)
+    analysis.diagnostics = values
 }
 
 fn newCompilerAnalysis() own compilerAnalysis {
@@ -155,10 +142,10 @@ fn analyzeCompilerProjectWithOverlays(
     const analysis = analyzeProgram(
         &loaded.program,
         analyzeOptions {
-            requireMain = requireMain
-            retainInvalidModel = retainInvalidModel
-            target = target
-        }
+        requireMain = requireMain
+        retainInvalidModel = retainInvalidModel
+        target = target
+    }
     )
     const semanticAnalysis { model diagnostics as semanticDiagnostics } = analysis
     collectCompilerDiagnostics($semanticDiagnostics, &result.diagnostics)

@@ -299,7 +299,7 @@ fn applicationSelectConstructor(
     if constructors.len() == 0 {
         diagnostics.reportError(
             "FDN2301",
-            "serviceID requires a ctor declaration",
+            "service requires a ctor declaration",
             applicationServiceSpan(&program, serviceID)
         )
         return .None
@@ -328,7 +328,7 @@ fn applicationSelectConstructor(
     }
     diagnostics.reportError(
         "FDN2302",
-        "serviceID with multiple constructors requires one canonical ctor New",
+        "service with multiple constructors requires one canonical ctor New",
         applicationServiceSpan(&program, serviceID)
     )
     .None
@@ -392,7 +392,7 @@ fn applicationPlanService(
     if typeParameterCount != 0 {
         diagnostics.reportError(
             "FDN2300",
-            "generic serviceID requires an explicit provider binding",
+            "generic service requires an explicit provider binding",
             typeSpan
         )
         return
@@ -428,21 +428,21 @@ fn applicationPlanService(
     }) {
         diagnostics.reportError(
             "FDN2303",
-            "serviceID constructor cannot declare a receiver",
+            "service constructor cannot declare a receiver",
             function.sourceSpan
         )
     }
     if function.generic {
         diagnostics.reportError(
             "FDN2304",
-            "serviceID constructor cannot be generic",
+            "service constructor cannot be generic",
             function.sourceSpan
         )
     }
     if !applicationReturnsService(&program, &function, serviceID, &fallible) {
         diagnostics.reportError(
             "FDN2305",
-            "constructor must produce its serviceID or Result of it",
+            "constructor must produce its service or Result of it",
             function.sourceSpan
         )
     }
@@ -476,7 +476,7 @@ fn applicationPlanService(
                 if input {
                     diagnostics.reportError(
                         "FDN2306",
-                        "application input cannot select a named serviceID provider",
+                        "application input cannot select a named service provider",
                         function.sourceSpan
                     )
                 }
@@ -493,8 +493,8 @@ fn applicationPlanService(
                 var base = applicationBaseType(&local.type)
                 diagnostics.reportError(
                     "FDN2307",
-                    "no serviceID provides " +
-                    applicationSourceTypeName(&program, &model, &base) +
+                    "no service provides " +
+                    applicationPlanTypeName(&program, &base) +
                     " for " + function.name + "." + local.name,
                     function.sourceSpan
                 )
@@ -504,7 +504,7 @@ fn applicationPlanService(
                     diagnostics.reportError(
                         "FDN2308",
                         "ambiguous providers for " +
-                        applicationSourceTypeName(&program, &model, &base) +
+                        applicationPlanTypeName(&program, &base) +
                         ": " + applicationProviderNames(&program, &providers),
                         function.sourceSpan
                     )
@@ -941,7 +941,7 @@ fn applicationVisitService(
                     state.restore(dependencyPlan, dependencyState)
                     diagnostics.reportError(
                         "FDN2311",
-                        "serviceID dependency cycle: " +
+                        "service dependency cycle: " +
                         applicationCycleText(&program, &stack, provider),
                         applicationFunctionSpan(&program, constructor)
                     )
@@ -1105,12 +1105,12 @@ fn applicationPlanActions(
         }
         if function.generic {
             diagnostics.reportError(
-                "FDN2312", "actionPlan cannot be generic", function.sourceSpan)
+                "FDN2312", "action cannot be generic", function.sourceSpan)
         }
         var receiver firReceiverKind = .View
         match function.receiver {
             None: diagnostics.reportError(
-                "FDN2313", "actionPlan requires a receiver", function.sourceSpan)
+                "FDN2313", "action requires a receiver", function.sourceSpan)
             Some(value): { receiver = value }
         }
         match applicationServicePlanIndex(&model, serviceID) {
@@ -1124,7 +1124,7 @@ fn applicationPlanActions(
                     !servicePlan.lifetime.Matches("Transient") {
                     diagnostics.reportError(
                         "FDN2320",
-                        "consuming actionPlan requires a transient serviceID lifetime",
+                        "consuming action requires a transient service lifetime",
                         function.sourceSpan
                     )
                 }
@@ -1139,12 +1139,12 @@ fn applicationPlanActions(
         }
         if text.IsEmpty(dispatchName) {
             diagnostics.reportError(
-                "FDN2314", "actionPlan dispatch name cannot be empty", function.sourceSpan)
+                "FDN2314", "action dispatch name cannot be empty", function.sourceSpan)
         } else {
             if applicationStringArenaContains(&names, dispatchName) {
                 diagnostics.reportError(
                     "FDN2315",
-                    "duplicate actionPlan dispatch name " + dispatchName,
+                    "duplicate action dispatch name " + dispatchName,
                     function.sourceSpan
                 )
             } else {
@@ -1163,12 +1163,12 @@ fn applicationPlanActions(
             actionKeys.restore(keyIndex, $key)
             if text.IsEmpty(keyText) {
                 diagnostics.reportError(
-                    "FDN2316", "actionPlan key cannot be empty", function.sourceSpan)
+                    "FDN2316", "action key cannot be empty", function.sourceSpan)
             } else {
                 if applicationStringArenaContains(&keys, keyText) {
                     diagnostics.reportError(
                         "FDN2317",
-                        "duplicate actionPlan key " + keyText,
+                        "duplicate action key " + keyText,
                         function.sourceSpan
                     )
                 } else {
@@ -1191,12 +1191,12 @@ fn applicationPlanActions(
             policies.restore(policyIndex, $policy)
             if text.IsEmpty(policyText) {
                 diagnostics.reportError(
-                    "FDN2343", "actionPlan policy cannot be empty", function.sourceSpan)
+                    "FDN2343", "action policy cannot be empty", function.sourceSpan)
             } else {
                 if applicationStringArenaContains(&seenPolicies, policyText) {
                     diagnostics.reportError(
                         "FDN2344",
-                        "duplicate actionPlan policy " + policyText,
+                        "duplicate action policy " + policyText,
                         function.sourceSpan
                     )
                 } else {
@@ -1254,6 +1254,22 @@ fn applicationPlanActions(
         }
         leftIndex += 1
     }
+}
+
+// Plans the package source of a project without an application host: the
+// generated bindings, validations, guards, and serializers.
+fn planPackageSource(
+    &program firProgram,
+    rootPackage String,
+    &diagnostics diagnostics
+) own applicationModel {
+    var model = newApplicationModel(rootPackage)
+    applicationPlanBindings(&program, &model, &diagnostics)
+    applicationPlanValidations(&program, &model, &diagnostics)
+    applicationPlanGuards(&program, &model, &diagnostics)
+    applicationPlanSerializers(&program, &model, &diagnostics)
+    applicationSortImports(&model)
+    model
 }
 
 fn planApplication(

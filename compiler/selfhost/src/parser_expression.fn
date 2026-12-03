@@ -875,11 +875,13 @@ methods parser {
                     mode = .Own if sameTokenKind(old.kind, .Own) else
                     .View if sameTokenKind(old.kind, .View) else .Edit
                     span = old.span
-                    self.diagnostics.reportError(
-                        "FDN1188",
-                        "legacy capture mode was removed; use $, &, or the plain name",
-                        old.span
-                    )
+                    const removed = if sameTokenKind(old.kind, .Own) {
+                        "own capture was removed; use $name"
+                    } else {
+                        "view capture was removed; use the name directly" if
+                        sameTokenKind(old.kind, .View) else "edit capture was removed; use &name"
+                    }
+                    self.diagnostics.reportError("FDN1188", $removed, old.span)
                 }
                 const name = self.expectToken(
                     .Identifier, "FDN1127", "expected captured binding")

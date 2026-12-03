@@ -959,7 +959,7 @@ fn analyzeSemanticExpressionStatement(
         analyzer.diagnostics.reportError(
             "FDN2076", "owned value must be handled or discarded", span)
     }
-    if type.kind.Matches("Never") {
+    if type.kind.Matches("Never") || semanticCallsPanic(&analyzer, statement.expression) {
         semanticClearOutstanding(&analyzer.state)
         return true
     }
@@ -1074,8 +1074,20 @@ fn analyzeSemanticReturn(
         }
         Some(expression): {
             if returned.tail && expected.kind.Matches("Void") {
-                discard analyzeSemanticExpressionWithoutExpected(
+                var type = analyzeSemanticExpressionWithoutExpected(
                     &analyzer, &source, expression, .Consume)
+                if isSemanticResult(&source, &type) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2051", "Result value must be handled or discarded", span)
+                }
+                if requiresSemanticDrop(&analyzer, &source, &type) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2076", "owned value must be handled or discarded", span)
+                }
+                if type.kind.Matches("Never") || semanticCallsPanic(&analyzer, expression) {
+                    semanticClearOutstanding(&analyzer.state)
+                    return true
+                }
                 return false
             }
             var value = analyzeSemanticExpression(
@@ -1085,17 +1097,49 @@ fn analyzeSemanticReturn(
                 expectedSemanticType(&expected),
                 .Consume
             )
+            if expression < analyzer.model.expressionBorrowedClosures.len() &&
+                semanticBoolAt(&analyzer.model.expressionBorrowedClosures, expression) {
+                analyzer.diagnostics.reportError(
+                    "FDN2127", "borrowed closure cannot be returned", span)
+            }
+            if semanticCallsPanic(&analyzer, expression) {
+                semanticClearOutstanding(&analyzer.state)
+                return true
+            }
             if expected.kind.Matches("Void") {
                 analyzer.diagnostics.reportError(
                     "FDN2015", "void function must use a bare return", span)
-            } else {
-                requireSameSemanticType(
-                    &analyzer, &source, &expected, &value, span, "return")
+                return true
             }
+            requireSameSemanticType(
+                &analyzer, &source, &expected, &value, span, "return")
         }
     }
     reportSemanticOutstanding(&analyzer, span, 0)
     const drops = semanticActiveDrops(&analyzer, &source)
     setSemanticStatementDrops(&analyzer, statement, $drops)
     true
+}
+
+// Reports whether the expression is a call to the panic builtin.
+fn semanticCallsPanic(&analyzer semanticAnalyzer, expression u64) bool {
+    if expression >= analyzer.model.callTargets.len() return false
+    const selected = analyzer.model.callTargets.take(expression)
+    const target = match selected {
+        None: panic("call target slot is empty")
+        Some(target): target
+    }
+    var panicCall = false
+    match target {
+        None: {
+            var restored Option<callTarget> = .None
+            analyzer.model.callTargets.restore(expression, $restored)
+        }
+        Some(value): {
+            panicCall = value.kind.Matches("Panic")
+            var restored Option<callTarget> = .Some(value)
+            analyzer.model.callTargets.restore(expression, $restored)
+        }
+    }
+    panicCall
 }

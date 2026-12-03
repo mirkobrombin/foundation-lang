@@ -256,6 +256,36 @@ fn semanticEnumVariantCount(&source program, type u64) u64 {
     result
 }
 
+fn semanticEnumVariantName(&source program, type u64, wanted u64) String {
+    var declaration = match source.enums.take(type) {
+        None: panic("enum slot is empty")
+        Some(declaration): declaration
+    }
+    var pending = collections.NewList<enumVariant>()
+    var index u64 = 0
+    var name = ""
+    while !declaration.variants.IsEmpty() {
+        const variant = match declaration.variants.PopFront() {
+            None: panic("enum variant list invariant failed")
+            Some(variant): variant
+        }
+        if index == wanted {
+            name = text.Copy(variant.name)
+        }
+        pending.PushFront($variant)
+        index += 1
+    }
+    while !pending.IsEmpty() {
+        const variant = match pending.PopFront() {
+            None: panic("enum variant restore invariant failed")
+            Some(variant): variant
+        }
+        declaration.variants.PushFront($variant)
+    }
+    source.enums.restore(type, $declaration)
+    name
+}
+
 struct semanticMatchLiteralProbe {
     valid bool
     key String
@@ -845,7 +875,10 @@ fn analyzeSemanticMatch(
     while variant < covered.len() {
         if !semanticBoolAt(&covered, variant) {
             analyzer.diagnostics.reportError(
-                "FDN2040", "match does not cover an enum variant", span)
+                "FDN2040",
+                "match does not cover " + semanticEnumVariantName(&source, enumType, variant),
+                span
+            )
         }
         variant += 1
     }
@@ -890,10 +923,10 @@ fn reportSemanticVariantBinding(
     analyzer.diagnostics.reportError(
         "FDN2550",
         "`" + binding + "` names a variant of " + semanticEnumName(&source, base.declaration) +
-            "; this pattern binds a variable and matches every `" + variant +
-            "`. Match the payload in a nested match, as in " + variant +
-            "(value): match value { " + binding +
-            ": ... _: ... }, or bind it with a lower-case name",
+        "; this pattern binds a variable and matches every `" + variant +
+        "`. Match the payload in a nested match, as in " + variant +
+        "(value): match value { " + binding +
+        ": ... _: ... }, or bind it with a lower-case name",
         span
     )
 }

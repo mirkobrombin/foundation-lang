@@ -809,6 +809,10 @@ run_selfhost_script("package targets" assert-package-targets.cmake
     "-DFIXTURE=${ROOT}/tests/package-targets"
     "-DWORK=${PARITY_DIRECTORY}/package-targets")
 require_snapshot_parity("target-snapshot" "${ROOT}/tests/package-targets/linux")
+run_selfhost_script("package store" assert-package-store.cmake
+    "-DPROGRAM=${COMPILER}"
+    "-DFIXTURE=${ROOT}/tests/package-workflow"
+    "-DWORK=${PARITY_DIRECTORY}/package-store")
 if(DEFINED C_COMPILER AND NOT C_COMPILER STREQUAL "")
     run_selfhost_script("build-library artifacts" assert-library-artifacts.cmake
         "-DSOURCE=${ROOT}/tests/projects/native-interface"
@@ -1014,5 +1018,10 @@ if(selfhost_go)
         "-DWORK=${PARITY_DIRECTORY}/go-source-export"
         "-DGO_EXECUTABLE=${selfhost_go}")
 endif()
+
+run_selfhost_script("diagnostic parity" assert-diagnostic-parity.cmake
+    "-DSTAGE0=${STAGE0}"
+    "-DROOT=${ROOT}"
+    "-DWORK=${PARITY_DIRECTORY}/diagnostics")
 
 message(STATUS "self-hosted compiler commands passed")

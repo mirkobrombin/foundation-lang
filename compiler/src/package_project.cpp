@@ -267,6 +267,7 @@ loadLockedPackageProject(const std::filesystem::path &manifestPath,
         }
     }
 
+    std::optional<std::vector<PackageRegistryRoot>> registries;
     for (const auto &package : project.lock.packages) {
         if (!includeTestDependencies && !runtimePackages.contains(package.name)) {
             continue;
@@ -278,7 +279,22 @@ loadLockedPackageProject(const std::filesystem::path &manifestPath,
                          "package cache path is unavailable for locked registry content");
                 return result;
             }
-            const auto verified = verifyPackageInCache(*cacheRoot, package);
+            if (!registries.has_value()) {
+                const auto home = defaultFoundationHome();
+                auto configured =
+                    home.has_value()
+                        ? readConfiguredPackageRegistries(*home)
+                        : PackageParseResult<std::vector<PackageRegistryRoot>>{
+                              std::vector<PackageRegistryRoot>{}, {}};
+                if (!configured.value.has_value()) {
+                    result.errors = std::move(configured.errors);
+                    return result;
+                }
+                registries = std::move(*configured.value);
+            }
+            auto installed = false;
+            const auto verified =
+                provideLockedPackage(*cacheRoot, package, *registries, false, installed);
             if (!verified.value.has_value()) {
                 result.errors = verified.errors;
                 return result;

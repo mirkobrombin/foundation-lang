@@ -451,8 +451,8 @@ fn applicationPlanSerializers(
                             diagnostics.reportError(
                                 "FDN2417",
                                 "unsupported generated serializer field type " +
-                                applicationSourceTypeName(
-                                    &program, &model, &field.type) + " for " +
+                                applicationSerializerFieldTypeName(&program, &field.type) +
+                                " for " +
                                 type.name + "." + field.name,
                                 type.sourceSpan
                             )
@@ -1022,4 +1022,9 @@ fn applicationEmitSerializers(
         model.serializers.restore(index, $serializer)
         index += 1
     }
+}
+
+fn applicationSerializerFieldTypeName(&program firProgram, &type semanticType) String {
+    var base = applicationBaseType(&type)
+    applicationPlanTypeName(&program, &base)
 }

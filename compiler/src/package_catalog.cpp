@@ -113,7 +113,8 @@ PackageParseResult<PackageCatalog>
 collectPackageCatalog(const std::filesystem::path &rootManifestPath,
                       const PackageManifest &root, const PackageVersion &sdk,
                       TargetPlatform target,
-                      std::span<const PackageRegistryRoot> registries) {
+                      std::span<const PackageRegistryRoot> registries,
+                      const LockedPackageStore *locked) {
     PackageParseResult<PackageCatalog> result;
     const auto projectRoot = canonicalDirectory(rootManifestPath.parent_path());
     if (!projectRoot.has_value() || !realFile(rootManifestPath)) {
@@ -137,8 +138,10 @@ collectPackageCatalog(const std::filesystem::path &rootManifestPath,
     if (!normalizedRoot.has_value()) {
         return result;
     }
-    std::deque<PackageDependency> pending(normalizedRoot->dependencies.begin(),
-                                          normalizedRoot->dependencies.end());
+    std::deque<std::pair<PackageDependency, std::string>> pending;
+    for (const auto &dependency : normalizedRoot->dependencies) {
+        pending.emplace_back(dependency, normalizedRoot->name);
+    }
     std::set<std::string> visited;
     std::set<std::tuple<std::string, PackageVersion, PackageLocationKind, std::string,
                         std::string>> seenCandidates;
@@ -149,7 +152,7 @@ collectPackageCatalog(const std::filesystem::path &rootManifestPath,
                      "package catalog exceeds work limit");
             return result;
         }
-        auto dependency = std::move(pending.front());
+        auto [dependency, requirer] = std::move(pending.front());
         pending.pop_front();
         if (!active(dependency, target) ||
             dependency.scope == PackageDependencyScope::Generator) {
@@ -160,7 +163,41 @@ collectPackageCatalog(const std::filesystem::path &rootManifestPath,
         }
 
         std::vector<PackageCandidate> discovered;
-        if (dependency.kind == PackageLocationKind::Registry) {
+        if (dependency.kind == PackageLocationKind::Registry && locked != nullptr) {
+            const auto &packages = locked->lock.packages;
+            const auto entry =
+                std::find_if(packages.begin(), packages.end(), [&](const auto &package) {
+                    return package.kind == PackageLocationKind::Registry &&
+                           package.name == dependency.name &&
+                           package.location == dependency.location;
+                });
+            const auto lockFile = rootManifestPath.parent_path() / "foundation.lock";
+            if (entry == packages.end()) {
+                addError(result.errors, lockFile, "FDN4105",
+                         "package lock is stale: " + dependency.name +
+                             " is required but not locked; run package resolve");
+                return result;
+            }
+            if (!dependency.requirement.accepts(entry->version)) {
+                addError(result.errors, lockFile, "FDN4105",
+                         "package lock is stale: " + dependency.name + " is locked at " +
+                             entry->version.string() + " but " + requirer + " requires " +
+                             dependency.requirement.string() + "; run package resolve");
+                return result;
+            }
+            auto stored = verifyPackageInCache(locked->root, *entry);
+            if (!stored.value.has_value()) {
+                result.errors = std::move(stored.errors);
+                return result;
+            }
+            const auto parsed = readPackageManifest(*stored.value / "foundation.package");
+            if (!parsed.value.has_value()) {
+                result.errors = parsed.errors;
+                return result;
+            }
+            discovered.push_back({*parsed.value, entry->digest, PackageLocationKind::Registry,
+                                  entry->location, *stored.value});
+        } else if (dependency.kind == PackageLocationKind::Registry) {
             const auto registry = registryRoots.find(dependency.location);
             if (registry == registryRoots.end()) {
                 continue;
@@ -217,7 +254,7 @@ collectPackageCatalog(const std::filesystem::path &rootManifestPath,
             for (const auto &child : candidate.manifest.dependencies) {
                 if (active(child, target) &&
                     child.scope == PackageDependencyScope::Runtime) {
-                    pending.push_back(child);
+                    pending.emplace_back(child, candidate.manifest.name);
                 }
             }
             candidates.push_back(std::move(candidate));
@@ -238,8 +275,9 @@ resolveProjectPackages(const std::filesystem::path &rootManifestPath,
                        const PackageManifest &root, const PackageVersion &sdk,
                        TargetPlatform target,
                        std::span<const PackageRegistryRoot> registries,
-                       const PackageLock *preferred) {
-    auto catalog = collectPackageCatalog(rootManifestPath, root, sdk, target, registries);
+                       const PackageLock *preferred, const LockedPackageStore *locked) {
+    auto catalog =
+        collectPackageCatalog(rootManifestPath, root, sdk, target, registries, locked);
     if (!catalog.value.has_value()) {
         return {std::nullopt, std::move(catalog.errors)};
     }

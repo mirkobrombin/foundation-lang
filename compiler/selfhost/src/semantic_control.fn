@@ -291,6 +291,11 @@ fn analyzeSemanticFor(
             }
         }
     }
+    const outstandingCount = analyzer.state.resultOutstanding.len()
+    var beforeOutstanding = semanticBoolPrefix(
+        &analyzer.state.resultOutstanding, outstandingCount)
+    const outerLocals = analyzer.state.moveStates.len()
+    var beforeMoves = semanticMovePrefix(&analyzer.state.moveStates, outerLocals)
     const persistentScope = analyzer.state.scopes.len()
     pushSemanticScope(&analyzer.state)
     const suffix = format.U64(analyzer.state.iterationStorage)
@@ -346,16 +351,53 @@ fn analyzeSemanticFor(
         span
     )
     setSemanticLocalReadBinding(&analyzer, valueLocal, readBinding)
+    const jumpsBefore = analyzer.state.loopJumps
     discard analyzer.state.loopScopeBases.add(persistentScope + 1)
-    discard analyzeSemanticBlock(&analyzer, &source, loop.body, false)
+    const bodyReturns = analyzeSemanticBlock(&analyzer, &source, loop.body, false)
     const loopDepth = analyzer.state.loopScopeBases.len()
     analyzer.state.loopScopeBases.truncate(loopDepth - 1)
+    const hasJump = analyzer.state.loopJumps != jumpsBefore
+    var bodyOutstanding = semanticBoolPrefix(
+        &analyzer.state.resultOutstanding, beforeOutstanding.len())
+    var bodyMoves = semanticMovePrefix(&analyzer.state.moveStates, outerLocals)
     const innerScope = analyzer.state.scopes.len() - 1
     reportSemanticScopeAt(&analyzer, innerScope)
     popSemanticScope(&analyzer.state)
     const outerScope = analyzer.state.scopes.len() - 1
     reportSemanticScopeAt(&analyzer, outerScope)
     popSemanticScope(&analyzer.state)
+    var mergedOutstanding = newArena<bool>()
+    var local u64 = 0
+    while local < beforeOutstanding.len() {
+        discard mergedOutstanding.add(
+            semanticBoolAt(&beforeOutstanding, local) ||
+            semanticBoolAt(&bodyOutstanding, local))
+        local += 1
+    }
+    restoreSemanticBools(
+        &analyzer.state.resultOutstanding, &mergedOutstanding)
+    var loopMoves = newArena<moveState>()
+    local = 0
+    while local < outerLocals {
+        const before = semanticMoveAt(&beforeMoves, local)
+        const after = semanticMoveAt(&bodyMoves, local)
+        const changed = !before.Matches(after.Name())
+        if (!bodyReturns || hasJump) && changed {
+            analyzer.diagnostics.reportError(
+                "FDN2079",
+                "loop body cannot leave binding " + semanticLocalName(&analyzer, local) +
+                " moved",
+                span
+            )
+        }
+        if (bodyReturns && !hasJump) || !changed {
+            discard loopMoves.add(before)
+        } else {
+            discard loopMoves.add(.MaybeMoved)
+        }
+        local += 1
+    }
+    restoreSemanticMoves(&analyzer.state.moveStates, &loopMoves)
     restoreSemanticLoans(&analyzer.state.loanStates, &loansBefore)
     setSemanticForTarget(
         &analyzer,

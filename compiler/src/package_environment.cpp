@@ -29,34 +29,61 @@ std::optional<std::wstring> environment(std::wstring_view name) {
 
 } // namespace
 
-std::optional<std::filesystem::path> defaultPackageCachePath() {
+std::optional<std::filesystem::path> defaultFoundationHome() {
 #ifdef _WIN32
-    if (const auto overridePath = environment(L"FOUNDATION_PACKAGE_CACHE")) {
-        return std::filesystem::path{*overridePath};
+    if (const auto configured = environment(L"FOUNDATION_HOME");
+        configured.has_value() && !configured->empty()) {
+        return std::filesystem::path{*configured};
     }
     if (const auto local = environment(L"LOCALAPPDATA")) {
-        return std::filesystem::path{*local} / "Foundation" / "packages";
+        return std::filesystem::path{*local} / "Foundation";
     }
 #else
-    if (const auto *overridePath = std::getenv("FOUNDATION_PACKAGE_CACHE");
-        overridePath != nullptr && *overridePath != '\0') {
-        return std::filesystem::path{overridePath};
+    if (const auto *configured = std::getenv("FOUNDATION_HOME");
+        configured != nullptr && *configured != '\0') {
+        return std::filesystem::path{configured};
     }
 #if defined(__APPLE__)
     if (const auto *home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-        return std::filesystem::path{home} / "Library" / "Caches" / "Foundation" /
-               "packages";
+        return std::filesystem::path{home} / "Library" / "Caches" / "Foundation";
     }
 #else
     if (const auto *xdg = std::getenv("XDG_CACHE_HOME"); xdg != nullptr && *xdg != '\0') {
-        return std::filesystem::path{xdg} / "foundation" / "packages";
+        return std::filesystem::path{xdg} / "foundation";
     }
     if (const auto *home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-        return std::filesystem::path{home} / ".cache" / "foundation" / "packages";
+        return std::filesystem::path{home} / ".cache" / "foundation";
     }
 #endif
 #endif
     return std::nullopt;
+}
+
+std::optional<std::filesystem::path> legacyPackageCachePath() {
+#ifdef _WIN32
+    if (const auto configured = environment(L"FOUNDATION_HOME");
+        configured.has_value() && !configured->empty()) {
+        return std::nullopt;
+    }
+#else
+    if (const auto *configured = std::getenv("FOUNDATION_HOME");
+        configured != nullptr && *configured != '\0') {
+        return std::nullopt;
+    }
+#endif
+    const auto home = defaultFoundationHome();
+    if (!home.has_value()) {
+        return std::nullopt;
+    }
+    return *home / "packages";
+}
+
+std::optional<std::filesystem::path> defaultPackageCachePath() {
+    const auto home = defaultFoundationHome();
+    if (!home.has_value()) {
+        return std::nullopt;
+    }
+    return *home / "store";
 }
 
 } // namespace foundation

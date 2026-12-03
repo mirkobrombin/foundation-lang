@@ -123,16 +123,37 @@ fn analyzeSemanticContractMethod(
     }
     var semantic = copySemanticContractMethodAt(
         &analyzer, contractType.declaration, method)
-    if semantic.receiver.Matches("Edit") && sourceType.kind.Matches("View") {
+    if semanticContractPackage(&source, semantic.originContract) !=
+        currentSemanticPackage(&analyzer, &source) && !semantic.exported {
+        analyzer.diagnostics.reportError(
+            "FDN3008", "method " + member.member + " is not exported", span)
+    }
+    const ownedSource = sourceType.kind.Matches("Own")
+    if semantic.receiver.Matches("Edit") &&
+        (sourceType.kind.Matches("View") || (!sourceType.kind.Matches("Edit") && !ownedSource) ||
+        (ownedSource && !semanticMemberBaseEditable(&analyzer, &source, &member))) {
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
     if !semantic.receiver.Matches("Own") {
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
-    if semantic.receiver.Matches("Own") && !sourceType.kind.Matches("Own") && !constrained {
-        analyzer.diagnostics.reportError(
-            "FDN2103", "own method requires an owned contract binding", span)
+    if semantic.receiver.Matches("Own") {
+        match member.base {
+            None: {}
+            Some(baseExpression): {
+                const named = semanticExpressionIsName(&source, baseExpression)
+                const transferred = constrained && named &&
+                    semanticTransferRootIs(&analyzer, expression) &&
+                    semanticExpressionNamesParameter(&analyzer, baseExpression)
+                if !transferred && (!ownedSource || !named) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2103", "own method requires an owned contract binding", span)
+                } else {
+                    semanticMoveReceiver(&analyzer, baseExpression, span)
+                }
+            }
+        }
     }
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
@@ -148,13 +169,11 @@ fn analyzeSemanticContractMethod(
         &semantic.parameterNames,
         span
     )
-    if arguments.len() != semantic.parameterTypes.len() {
-        analyzer.diagnostics.reportError(
-            "FDN2010", "wrong argument count for method " + member.member, span)
-    }
     var borrows = newArena<Option<semanticType>>()
     var conversions = newArena<Option<contractConversion>>()
     var parameters = newArena<u64>()
+    var expectedTypes = newArena<semanticExpected>()
+    var actualTypes = newArena<semanticType>()
     var index u64 = 0
     while index < arguments.len() {
         const parameter = semanticArgumentID(&parameterMap, index)
@@ -190,27 +209,26 @@ fn analyzeSemanticContractMethod(
         var actual = replace analysis.type with invalidSemanticType()
         var implicitBorrow = replace analysis.implicitBorrow with .None
         discard borrows.add($implicitBorrow)
-        var conversion Option<contractConversion> = .None
-        if expected.present {
-            match semanticContractConversion(
-                &analyzer, &source, &expected.type, &actual) {
-                None: requireSameSemanticType(
-                    &analyzer,
-                    &source,
-                    &expected.type,
-                    &actual,
-                    span,
-                    "method argument"
-                )
-                Some(value): { conversion = .Some(value) }
-            }
-        }
-        discard conversions.add($conversion)
+        discard expectedTypes.add($expected)
+        discard actualTypes.add($actual)
         discard parameters.add(parameter)
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
+    if arguments.len() != semantic.parameterTypes.len() {
+        analyzer.diagnostics.reportError(
+            "FDN2010", "wrong argument count for method " + member.member, span)
+    }
+    semanticConvertMethodArguments(
+        &analyzer,
+        &source,
+        &expectedTypes,
+        &actualTypes,
+        semantic.parameterTypes.len(),
+        &conversions,
+        span
+    )
     var target = newCallTarget(
         .ConstrainedMethod if constrained else .ContractMethod)
     match member.base {
@@ -239,4 +257,18 @@ fn analyzeSemanticContractMethod(
     target.argumentParameters = parameters
     setSemanticCallTarget(&analyzer, expression, $target)
     substituteCheckedSemanticType(&analyzer, &source, &semantic.returnType, &contractType.arguments)
+}
+
+fn semanticTransferRootIs(&analyzer semanticAnalyzer, expression u64) bool {
+    match analyzer.state.transferRoot {
+        None: false
+        Some(root): root == expression
+    }
+}
+
+fn semanticExpressionNamesParameter(&analyzer semanticAnalyzer, expression u64) bool {
+    match semanticExpressionLocal(&analyzer, expression) {
+        None: false
+        Some(local): semanticOptionIDPresent(semanticParameterLocal(&analyzer, local))
+    }
 }

@@ -86,6 +86,13 @@ set(FOUNDATION_WAMR_SOURCE "" CACHE PATH "Path to the pinned WAMR 2.4.5 source")
 set(FOUNDATION_WAMR_LIBRARY "" CACHE FILEPATH "Path to the pinned WAMR 2.4.5 iwasm library")
 set(FOUNDATION_V2_SOURCE "" CACHE PATH
     "Path to the pinned go-foundation v2 source used by compatibility tests")
+set(FOUNDATION_BOOTSTRAP_COMPILER "" CACHE FILEPATH
+    "foundationc of the previous minor SDK release, which compiles the first self-hosted stage")
+option(FOUNDATION_COLD_BOOTSTRAP
+    "Compile the first self-hosted stage with the in-tree stage0 instead of the previous SDK" OFF)
+set(FOUNDATION_BOOTSTRAP_VERSION "1.1.0")
+set(FOUNDATION_BOOTSTRAP_RELEASES
+    "https://github.com/mirkobrombin/foundation-lang/releases/download")
 
 add_library(foundation_runtime STATIC
     runtime/src/core.c
@@ -505,6 +512,93 @@ set(FOUNDATION_SELFHOST_INPUTS
 file(GLOB_RECURSE FOUNDATION_LS_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/*.fn"
 )
+function(foundation_download_bootstrap_compiler output)
+    string(TOLOWER "${CMAKE_HOST_SYSTEM_PROCESSOR}" host_processor)
+    if(host_processor MATCHES "^(x86_64|amd64)$")
+        set(host_architecture x86_64)
+    elseif(host_processor MATCHES "^(aarch64|arm64)$")
+        set(host_architecture aarch64)
+    else()
+        set(host_architecture "${host_processor}")
+    endif()
+    set(extension tar.gz)
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        set(host_system linux)
+    elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+        set(host_system macos)
+    elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+        set(host_system windows)
+        set(extension zip)
+    else()
+        set(host_system "${CMAKE_HOST_SYSTEM_NAME}")
+    endif()
+    set(digests
+        "linux-x86_64=b67ad8ac953f03d82c153775d0529714c9bae5ccf067824316e058c8b794b588"
+        "linux-aarch64=3f4b21226cbde9aa3cca51ab697aa2c138791283bc3d29e8a18f400daf5a62b6"
+        "macos-aarch64=be4207d768ee121221baba182d826d4c4138ad39a50690b5fccc36fe965eb83d"
+        "macos-x86_64=b75e327a160ccad1eafd16d1dd5f17c98ae20df2ca4b1d3fa4c0e4fef109ac41"
+        "windows-x86_64=79d6503cd5ddf7b6abd68e58bc50c7578768222608f995c8b625d9667e884232"
+        "windows-aarch64=3ec26bd51268602c6182f139eb4d9e6da4407c4e9dd5794728d93060e5847c40")
+    set(host "${host_system}-${host_architecture}")
+    set(digest "")
+    foreach(entry IN LISTS digests)
+        if(entry MATCHES "^${host}=(.+)$")
+            set(digest "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    if(digest STREQUAL "")
+        message(FATAL_ERROR
+            "Foundation ${FOUNDATION_BOOTSTRAP_VERSION} has no SDK for ${host}; set "
+            "FOUNDATION_BOOTSTRAP_COMPILER or FOUNDATION_COLD_BOOTSTRAP=ON")
+    endif()
+    set(archive_name "foundation-${FOUNDATION_BOOTSTRAP_VERSION}-${host}.${extension}")
+    set(directory "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-sdk")
+    set(archive "${directory}/${archive_name}")
+    set(root "${directory}/${FOUNDATION_BOOTSTRAP_VERSION}")
+    if(NOT EXISTS "${root}/complete")
+        message(STATUS "Downloading the Foundation ${FOUNDATION_BOOTSTRAP_VERSION} bootstrap SDK")
+        file(DOWNLOAD
+            "${FOUNDATION_BOOTSTRAP_RELEASES}/v${FOUNDATION_BOOTSTRAP_VERSION}/${archive_name}"
+            "${archive}"
+            EXPECTED_HASH "SHA256=${digest}"
+            STATUS download_status)
+        list(GET download_status 0 download_code)
+        if(NOT download_code EQUAL 0)
+            list(GET download_status 1 download_message)
+            message(FATAL_ERROR
+                "cannot download ${archive_name}: ${download_message}; set "
+                "FOUNDATION_BOOTSTRAP_COMPILER or FOUNDATION_COLD_BOOTSTRAP=ON")
+        endif()
+        file(REMOVE_RECURSE "${root}")
+        file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${root}")
+        file(REMOVE "${archive}")
+        file(TOUCH "${root}/complete")
+    endif()
+    file(GLOB_RECURSE compilers "${root}/*/bin/foundationc${CMAKE_EXECUTABLE_SUFFIX}")
+    list(LENGTH compilers count)
+    if(NOT count EQUAL 1)
+        message(FATAL_ERROR "the bootstrap SDK in ${root} has no single bin/foundationc")
+    endif()
+    set(${output} "${compilers}" PARENT_SCOPE)
+endfunction()
+
+if(FOUNDATION_BOOTSTRAP_COMPILER)
+    if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_COMPILER}")
+        message(FATAL_ERROR
+            "FOUNDATION_BOOTSTRAP_COMPILER does not exist: ${FOUNDATION_BOOTSTRAP_COMPILER}")
+    endif()
+    set(FOUNDATION_SELFHOST_SEED "${FOUNDATION_BOOTSTRAP_COMPILER}")
+    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_BOOTSTRAP_COMPILER}")
+    message(STATUS "Self-hosted compiler seed: ${FOUNDATION_BOOTSTRAP_COMPILER}")
+elseif(FOUNDATION_COLD_BOOTSTRAP)
+    set(FOUNDATION_SELFHOST_SEED $<TARGET_FILE:foundationc>)
+    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY foundationc)
+    message(STATUS "Self-hosted compiler seed: stage0 (cold bootstrap)")
+else()
+    foundation_download_bootstrap_compiler(FOUNDATION_SELFHOST_SEED)
+    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_SELFHOST_SEED}")
+    message(STATUS "Self-hosted compiler seed: ${FOUNDATION_SELFHOST_SEED}")
+endif()
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOUNDATION_SELFHOST_PROJECT}"
@@ -520,15 +614,15 @@ add_custom_command(
         "${FOUNDATION_SELFHOST_PROJECT}/tests"
     COMMAND ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        $<TARGET_FILE:foundationc> package resolve
+        ${FOUNDATION_SELFHOST_SEED} package resolve
         "${FOUNDATION_SELFHOST_PROJECT}"
         --target "${FOUNDATION_SELFHOST_TARGET}"
     COMMAND ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        $<TARGET_FILE:foundationc> emit-c
+        ${FOUNDATION_SELFHOST_SEED} emit-c
         "${FOUNDATION_SELFHOST_PROJECT}"
         -o "${FOUNDATION_SELFHOST_STAGE1}"
-    DEPENDS foundationc ${FOUNDATION_SELFHOST_INPUTS}
+    DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} ${FOUNDATION_SELFHOST_INPUTS}
     VERBATIM
 )
 add_executable(foundationc_selfhost_stage1 EXCLUDE_FROM_ALL "${FOUNDATION_SELFHOST_STAGE1}")
@@ -677,9 +771,21 @@ endif()
 add_custom_target(foundation_libexec ALL DEPENDS ${FOUNDATION_LIBEXEC_OUTPUTS})
 
 include(GNUInstallDirs)
-install(TARGETS foundationc foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(TARGETS foundationc_selfhost
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} OPTIONAL)
+install(TARGETS foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS $<TARGET_FILE:foundationc_selfhost>
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        RENAME foundationc${CMAKE_EXECUTABLE_SUFFIX})
+if(WIN32)
+    install(PROGRAMS $<TARGET_FILE:foundationc_selfhost>
+            DESTINATION ${CMAKE_INSTALL_BINDIR}
+            RENAME foundationc-selfhost${CMAKE_EXECUTABLE_SUFFIX})
+else()
+    install(CODE "
+        file(CREATE_LINK foundationc
+            \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/foundationc-selfhost\"
+            SYMBOLIC)
+    ")
+endif()
 if(TARGET foundation_openssl_provider)
     install(TARGETS foundation_openssl_provider foundation_openssl_bindings
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
@@ -1584,7 +1690,11 @@ if(BUILD_TESTING)
             -DSDK_DIR=${CMAKE_BINARY_DIR}/sdk-test
             -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
             -DCONFIG=$<CONFIG>
+            -DSELFHOST=$<TARGET_FILE:foundationc_selfhost>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-sdk-bundle.cmake
+    )
+    set_tests_properties(tooling.sdk.relocated PROPERTIES
+        SKIP_REGULAR_EXPRESSION "self-hosted compiler is not built"
     )
     add_executable(foundation_runtime_panic_test runtime/tests/panic_trace_test.c)
     target_link_libraries(foundation_runtime_panic_test PRIVATE foundation_runtime)
@@ -2160,6 +2270,14 @@ if(BUILD_TESTING)
             -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/package-targets
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-targets-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-targets.cmake
+    )
+    add_test(
+        NAME packages.store
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:foundationc>
+            -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/package-workflow
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-store-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-store.cmake
     )
     add_test(
         NAME compiler.target-selection.cli
@@ -8455,6 +8573,10 @@ if(BUILD_TESTING)
             "raw-void-dereference;FDN2214"
             "raw-unsupported-pointee;FDN2214"
             "raw-recursive-pointee;FDN2214"
+            "pointer-cast-values;FDN2010"
+            "pointer-cast-type;FDN2043"
+            "pointer-cast-source;FDN2214"
+            "pointer-cast-result;FDN2214"
             "syscall-safe;FDN2530"
             "syscall-argument;FDN2530"
             "syscall-arity;FDN2530"

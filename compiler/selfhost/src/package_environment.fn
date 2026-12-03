@@ -15,69 +15,85 @@ fn packageEnvironment(name String) Option<String> {
     }
 }
 
-@target(linux)
-fn defaultPackageCachePath() Option<String> {
-    match packageEnvironment("FOUNDATION_PACKAGE_CACHE") {
+fn configuredFoundationHome() Option<String> {
+    match packageEnvironment("FOUNDATION_HOME") {
         Some(value): {
             if !text.IsEmpty(value) return .Some(value)
+            .None
         }
-        None: {}
+        None: .None
     }
-    match packageEnvironment("XDG_CACHE_HOME") {
-        Some(value): {
-            if !text.IsEmpty(value) return .Some(path.Join(path.Join(value,
-                        "foundation"), "packages"))
-        }
-        None: {}
-    }
+}
+
+fn packageUserHome() Option<String> {
     match env.Home() {
         Err(error): {
             discard error
             .None
         }
-        Ok(value): {
-            match value {
-                None: .None
-                Some(home): .Some(path.Join(path.Join(path.Join(home, ".cache"),
-                            "foundation"), "packages"))
-            }
+        Ok(value): value
+    }
+}
+
+@target(linux)
+fn platformFoundationHome() Option<String> {
+    match packageEnvironment("XDG_CACHE_HOME") {
+        Some(value): {
+            if !text.IsEmpty(value) return .Some(path.Join(value, "foundation"))
         }
+        None: {}
+    }
+    match packageUserHome() {
+        None: .None
+        Some(home): .Some(path.Join(path.Join(home, ".cache"), "foundation"))
     }
 }
 
 @target(macos)
-fn defaultPackageCachePath() Option<String> {
-    match packageEnvironment("FOUNDATION_PACKAGE_CACHE") {
-        Some(value): {
-            if !text.IsEmpty(value) return .Some(value)
-        }
-        None: {}
-    }
-    match env.Home() {
-        Err(error): {
-            discard error
-            .None
-        }
-        Ok(value): {
-            match value {
-                None: .None
-                Some(home): .Some(path.Join(path.Join(path.Join(path.Join(home, "Library"),
-                                "Caches"), "Foundation"), "packages"))
-            }
-        }
+fn platformFoundationHome() Option<String> {
+    match packageUserHome() {
+        None: .None
+        Some(home): .Some(path.Join(path.Join(path.Join(home, "Library"), "Caches"),
+                "Foundation"))
     }
 }
 
 @target(windows)
+fn platformFoundationHome() Option<String> {
+    match packageEnvironment("LOCALAPPDATA") {
+        Some(value): .Some(path.Join(value, "Foundation"))
+        None: .None
+    }
+}
+
+// Returns FOUNDATION_HOME, or the platform cache directory followed by
+// foundation when the variable is unset or empty.
+fn defaultFoundationHome() Option<String> {
+    match configuredFoundationHome() {
+        Some(value): .Some(value)
+        None: platformFoundationHome()
+    }
+}
+
 fn defaultPackageCachePath() Option<String> {
-    match packageEnvironment("FOUNDATION_PACKAGE_CACHE") {
+    match defaultFoundationHome() {
+        Some(home): .Some(path.Join(home, "store"))
+        None: .None
+    }
+}
+
+// Returns the cache that compilers before the single store used, which is
+// imported only into the default Foundation home.
+fn legacyPackageCachePath() Option<String> {
+    match configuredFoundationHome() {
         Some(value): {
-            if !text.IsEmpty(value) return .Some(value)
+            discard value
+            return .None
         }
         None: {}
     }
-    match packageEnvironment("LOCALAPPDATA") {
-        Some(value): .Some(path.Join(path.Join(value, "Foundation"), "packages"))
+    match platformFoundationHome() {
+        Some(home): .Some(path.Join(home, "packages"))
         None: .None
     }
 }

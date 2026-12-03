@@ -18,6 +18,8 @@ for tool in foundationc foundationc-selfhost; do
     test "$(printf '%s' "$actual" | tr -d '\r')" = "foundationc $version"
 done
 
+cmp -s "$root/bin/foundationc$suffix" "$root/bin/foundationc-selfhost$suffix"
+
 initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}'
 shutdown='{"jsonrpc":"2.0","id":2,"method":"shutdown"}'
 exit_notification='{"jsonrpc":"2.0","method":"exit"}'

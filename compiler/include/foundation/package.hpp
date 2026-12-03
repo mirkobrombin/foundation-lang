@@ -191,6 +191,11 @@ struct PackageRegistryRoot {
     std::filesystem::path root;
 };
 
+struct LockedPackageStore {
+    const PackageLock &lock;
+    std::filesystem::path root;
+};
+
 struct PackageCatalog {
     PackageManifest root;
     std::vector<PackageCandidate> candidates;
@@ -268,13 +273,15 @@ lockRootPackageMetadata(PackageLock &lock, const PackageManifest &manifest,
 collectPackageCatalog(const std::filesystem::path &rootManifestPath,
                       const PackageManifest &root, const PackageVersion &sdk,
                       TargetPlatform target,
-                      std::span<const PackageRegistryRoot> registries);
+                      std::span<const PackageRegistryRoot> registries,
+                      const LockedPackageStore *locked = nullptr);
 [[nodiscard]] PackageParseResult<PackageResolution>
 resolveProjectPackages(const std::filesystem::path &rootManifestPath,
                        const PackageManifest &root, const PackageVersion &sdk,
                        TargetPlatform target,
                        std::span<const PackageRegistryRoot> registries,
-                       const PackageLock *preferred = nullptr);
+                       const PackageLock *preferred = nullptr,
+                       const LockedPackageStore *locked = nullptr);
 [[nodiscard]] std::optional<std::filesystem::path>
 discoverPackageManifest(const std::filesystem::path &input);
 [[nodiscard]] PackageParseResult<LockedPackageProject>
@@ -294,7 +301,22 @@ verifyPackageInCache(const std::filesystem::path &cacheRoot,
 [[nodiscard]] PackageMutationResult
 prunePackageCache(const std::filesystem::path &cacheRoot,
                   std::span<const std::string> keepDigests);
+[[nodiscard]] PackageParseResult<std::vector<PackageRegistryRoot>>
+readConfiguredPackageRegistries(const std::filesystem::path &home);
+[[nodiscard]] std::vector<PackageRegistryRoot>
+mergeConfiguredPackageRegistries(std::span<const PackageRegistryRoot> explicitRegistries,
+                                 std::span<const PackageRegistryRoot> configured);
+[[nodiscard]] PackageParseResult<std::filesystem::path>
+provideLockedPackage(const std::filesystem::path &storeRoot, const LockedPackage &package,
+                     std::span<const PackageRegistryRoot> registries, bool offline,
+                     bool &installed);
+[[nodiscard]] PackageMutationResult
+importLegacyPackageCache(const std::filesystem::path &legacyRoot,
+                         const std::filesystem::path &storeRoot);
+[[nodiscard]] std::optional<std::filesystem::path> defaultFoundationHome();
 [[nodiscard]] std::optional<std::filesystem::path> defaultPackageCachePath();
+[[nodiscard]] std::optional<std::filesystem::path> legacyPackageCachePath();
+[[nodiscard]] std::optional<std::filesystem::path> defaultPackageStore();
 [[nodiscard]] std::string renderPackageError(const PackageError &error);
 
 } // namespace foundation

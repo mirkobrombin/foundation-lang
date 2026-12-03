@@ -414,18 +414,21 @@ fn reportSemanticOutstanding(
     while local < analyzer.state.resultOutstanding.len() {
         if semanticBoolAt(&analyzer.state.resultOutstanding, local) &&
             !semanticBoolAt(&analyzer.state.resultExitReported, local) {
-            var localSpan = match analyzer.state.localSpans.take(local) {
-                None: panic("local span slot is empty")
-                Some(localSpan): localSpan
+            var reportSpan = span
+            if local < analyzer.state.localSpans.len() {
+                const localSpan = match analyzer.state.localSpans.take(local) {
+                    None: panic("local span slot is empty")
+                    Some(localSpan): localSpan
+                }
+                reportSpan = localSpan
+                analyzer.state.localSpans.restore(local, localSpan)
             }
-            const reportSpan = if localSpan.length == 0 { span } else { localSpan }
-            analyzer.state.localSpans.restore(local, localSpan)
             analyzer.diagnostics.reportError(
-                "FDN2051",
-                "Result must be handled before leaving scope",
-                reportSpan
-            )
+                "FDN2052", "Result binding is not handled", reportSpan)
             setSemanticBool(&analyzer.state.resultExitReported, local, true)
+        }
+        if semanticBoolAt(&analyzer.state.resultOutstanding, local) {
+            setSemanticBool(&analyzer.state.resultOutstanding, local, false)
         }
         local += 1
     }

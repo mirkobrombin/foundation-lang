@@ -56,6 +56,16 @@ foreach(path IN ITEMS
     endif()
 endforeach()
 
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E compare_files
+        "${staging}/bin/foundationc${EXECUTABLE_SUFFIX}"
+        "${staging}/bin/foundationc-selfhost${EXECUTABLE_SUFFIX}"
+    RESULT_VARIABLE alias_different
+)
+if(NOT alias_different EQUAL 0)
+    message(FATAL_ERROR "foundationc-selfhost is not an alias of the SDK foundationc")
+endif()
+
 if(WIN32)
     set(asset "${OUTPUT_DIRECTORY}/${ARCHIVE_NAME}.zip")
     execute_process(

@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.collections
+import std.text
 
 struct semanticTaskWaitProbe {
     matched bool
@@ -542,15 +543,31 @@ fn analyzeSemanticReplace(
     &replacement replaceExpression,
     span sourceSpan
 ) semanticType {
+    var context = semanticPlaceContextType(&analyzer, &source, replacement.target)
+    const root = semanticPlaceRootLocal(&analyzer, &source, replacement.target)
+    var available = false
+    match root {
+        None: {}
+        Some(local): {
+            available = semanticMoveAt(&analyzer.state.moveStates, local).Matches("Available")
+        }
+    }
+    var valueExpected = absentSemanticType()
+    if !context.kind.Matches("Invalid") {
+        valueExpected = expectedSemanticType(&context)
+    }
+    var value = analyzeSemanticExpression(
+        &analyzer, &source, replacement.value, $valueExpected, .Consume)
+    var consumedDestination = false
+    match root {
+        None: {}
+        Some(local): {
+            consumedDestination = available &&
+                !semanticMoveAt(&analyzer.state.moveStates, local).Matches("Available")
+        }
+    }
     var target = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, replacement.target, .Inspect)
-    var value = analyzeSemanticExpression(
-        &analyzer,
-        &source,
-        replacement.value,
-        expectedSemanticType(&target),
-        .Consume
-    )
     const place = isSemanticPlaceExpression(
         &analyzer, &source, replacement.target)
     if !place {
@@ -586,6 +603,10 @@ fn analyzeSemanticReplace(
     }
     requireSameSemanticType(
         &analyzer, &source, &target, &value, span, "replacement")
+    if consumedDestination {
+        analyzer.diagnostics.reportError(
+            "FDN2136", "replacement value consumes its destination", span)
+    }
     if semanticBoolAt(
         &analyzer.model.expressionBorrowedClosures,
         replacement.value
@@ -598,8 +619,158 @@ fn analyzeSemanticReplace(
             true
         )
     }
+    match root {
+        None: {}
+        Some(local): {
+            if semanticExpressionIsName(&source, replacement.target) &&
+                isSemanticResult(&source, &target) {
+                setSemanticBool(&analyzer.state.resultOutstanding, local, true)
+            }
+        }
+    }
     target
 }
+
+// The type a place has before it is analyzed, so a replacement value can be
+// checked against it without inspecting the place first.
+fn semanticPlaceContextType(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) semanticType {
+    const selected = source.expressions.take(expression)
+    const node = match selected {
+        None: panic("expression slot is empty")
+        Some(node): node
+    }
+    const expressionNode { value span } = node
+    var dereferenced Option<u64> = .None
+    var named Option<String> = .None
+    var memberBase Option<u64> = .None
+    var memberName = ""
+    var indexBase Option<u64> = .None
+    const restored = match value {
+        Unary(payload): {
+            if payload.operation.Matches("Dereference") {
+                dereferenced = .Some(payload.operand)
+            }
+            expressionValue.Unary(payload)
+        }
+        Name(payload): {
+            named = .Some(text.Copy(payload.name))
+            expressionValue.Name(payload)
+        }
+        Member(payload): {
+            match payload.base {
+                None: {}
+                Some(base): {
+                    memberBase = .Some(base)
+                    memberName = text.Copy(payload.member)
+                }
+            }
+            expressionValue.Member(payload)
+        }
+        Index(payload): {
+            indexBase = .Some(payload.base)
+            expressionValue.Index(payload)
+        }
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Array(payload): expressionValue.Array(payload)
+        Ownership(payload): expressionValue.Ownership(payload)
+        Binary(payload): expressionValue.Binary(payload)
+        Call(payload): expressionValue.Call(payload)
+        StructValue(payload): expressionValue.StructValue(payload)
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        Conditional(payload): expressionValue.Conditional(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored span = span
+    })
+    match dereferenced {
+        None: {}
+        Some(operand): {
+            return semanticDereferencedContextType(&analyzer, &source, operand)
+        }
+    }
+    match named {
+        None: {}
+        Some(name): {
+            return match lookupSemanticLocal(&analyzer.state, name) {
+                None: invalidSemanticType()
+                Some(local): semanticLocalType(&analyzer, local)
+            }
+        }
+    }
+    match memberBase {
+        None: {}
+        Some(base): {
+            var context = semanticPlaceContextType(&analyzer, &source, base)
+            var baseType = semanticUnwrapPlaceType($context)
+            if !baseType.kind.Matches("StructValue") ||
+                baseType.declaration >= source.structs.len() {
+                return invalidSemanticType()
+            }
+            return match findSemanticField(&source, baseType.declaration, memberName) {
+                None: invalidSemanticType()
+                Some(field): semanticStructFieldType(
+                    &analyzer, baseType.declaration, field, &baseType.arguments)
+            }
+        }
+    }
+    match indexBase {
+        None: invalidSemanticType()
+        Some(base): {
+            var context = semanticPlaceContextType(&analyzer, &source, base)
+            var baseType = semanticUnwrapPlaceType($context)
+            if (baseType.kind.Matches("Array") || baseType.kind.Matches("Slice")) &&
+                baseType.arguments.len() == 1 {
+                return semanticTypeArgument(&baseType, 0)
+            }
+            invalidSemanticType()
+        }
+    }
+}
+
+fn semanticUnwrapPlaceType($value semanticType) semanticType {
+    var type = $value
+    if (type.kind.Matches("Own") || type.kind.Matches("View") || type.kind.Matches("Edit")) &&
+        type.arguments.len() == 1 {
+        return semanticTypeArgument(&type, 0)
+    }
+    type
+}
+
+fn semanticDereferencedContextType(
+    &analyzer semanticAnalyzer,
+    &source program,
+    operand u64
+) semanticType {
+    var pointer = invalidSemanticType()
+    if operand < analyzer.model.expressionTypes.len() {
+        pointer = semanticExpressionType(&analyzer, operand)
+    }
+    const probe = semanticNameAt(&source, operand)
+    if probe.matched {
+        match lookupSemanticLocal(&analyzer.state, probe.name) {
+            None: {}
+            Some(local): {
+                pointer = semanticLocalType(&analyzer, local)
+            }
+        }
+    }
+    if (pointer.kind.Matches("Raw") || pointer.kind.Matches("RawConst")) &&
+        pointer.arguments.len() == 1 {
+        return semanticTypeArgument(&pointer, 0)
+    }
+    invalidSemanticType()
+}
+
 
 fn analyzeSemanticSpawn(
     &analyzer semanticAnalyzer,
@@ -610,6 +781,13 @@ fn analyzeSemanticSpawn(
     if sameTarget(analyzer.options.target, .Freestanding) {
         analyzer.diagnostics.reportError(
             "FDN2186", "spawn is not available for the freestanding target", span)
+    }
+    if !semanticExpressionIsCall(&source, spawnValue.call) {
+        discard analyzeSemanticExpressionWithoutExpected(
+            &analyzer, &source, spawnValue.call, .Inspect)
+        analyzer.diagnostics.reportError(
+            "FDN2163", "spawn requires a direct task call", span)
+        return invalidSemanticType()
     }
     const previous = analyzer.state.spawnCall
     analyzer.state.spawnCall = .Some(spawnValue.call)
@@ -634,10 +812,6 @@ fn analyzeSemanticSpawn(
             analyzer.model.callTargets.restore(spawnValue.call, $restored)
         }
     }
-    if !valid {
-        analyzer.diagnostics.reportError(
-            "FDN2163", "spawn requires a direct task call", span)
-        return invalidSemanticType()
-    }
+    if !valid return invalidSemanticType()
     unarySemanticType(.Task, $result)
 }

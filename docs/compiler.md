@@ -9,7 +9,9 @@ LLVM output, and native build, run, and test commands. It formats sources, organ
 lints against the Foundation Code Standard, and renders API documentation. It emits the C ABI
 header, package interface, program metadata, application plan, OpenAPI document, and
 state-machine diagrams, writes package snapshots, builds native libraries, and exports packages
-for Zig, Rust, and Go, with output identical to stage0. Stage0 remains available for bootstrap.
+for Zig, Rust, and Go, with output identical to stage0. The SDK ships it as `foundationc`. Stage0
+remains in the repository for the cold bootstrap, as a second opinion in the test suite, and for
+comparison with the language server.
 
 ## Language server
 
@@ -26,21 +28,35 @@ differ by a single byte.
 
 ## Bootstrap
 
-Stage0 emits the stage1 C source. The resulting stage1 compiler emits stage2, then the stage2
-compiler emits stage3. A successful bootstrap requires stage2 and stage3 to be byte-identical.
-Stage1 is not part of that comparison because it was emitted by the independent stage0
-implementation.
+The seed is the `foundationc` of the previous minor SDK release. It emits the stage1 C source,
+the resulting stage1 compiler emits stage2, and the stage2 compiler emits stage3. A successful
+bootstrap requires stage2 and stage3 to be byte-identical. Stage1 is not part of that comparison
+because a different compiler emitted it.
 
 ```sh
+cmake --preset dev
 cmake --build --preset dev --target foundation_selfhost_bootstrap
 ./build/dev/foundationc-selfhost version
 ```
 
+By default, configuration downloads the previous release's SDK archive for the host into
+`<build>/bootstrap-sdk`, verifies its SHA-256 digest, and uses its `bin/foundationc` as the seed.
+`-DFOUNDATION_BOOTSTRAP_COMPILER=<path>` selects an installed seed instead and needs no network
+access. The compiler source of release N compiles with the SDK of release N-1. CI and the release
+workflow build every change from the previous release's SDK and fail when the source uses
+something that release cannot compile.
+
+`-DFOUNDATION_COLD_BOOTSTRAP=ON` makes the C++ stage0 compiler in `compiler/src` the seed. This
+cold bootstrap needs only a C++ compiler and LLVM, and stays in the repository for the whole of
+Language 1. Stage0 is not part of the SDK. The test suite also runs with stage0 as a second
+opinion: `foundation_selfhost_verify` compares the commands, artifacts, and diagnostics of both
+compilers.
+
 The target resolves the package for the host, compiles both Foundation generations, compares their
 generated source, and leaves `foundationc-selfhost` as the final executable. Builds use warnings as
-errors when `FOUNDATION_WARNINGS_AS_ERRORS` is enabled, including in CI. An SDK install includes
-that executable after the bootstrap target has built it. CI runs the bootstrap and verifies the
-final compiler commands on Linux, macOS, and Windows.
+errors when `FOUNDATION_WARNINGS_AS_ERRORS` is enabled, including in CI. An SDK install requires
+that executable and installs it as `bin/foundationc`; `bin/foundationc-selfhost` is an alias of
+the same compiler for existing scripts and will be removed in a later release.
 
 ## Build and output
 
@@ -200,3 +216,48 @@ without implementing manifest parsing or version selection.
 `foundationc package locked <project>` emits the target and registry releases selected by the
 current lock in the stable `foundation.package.locked/v1` format. It reports an absent lock without
 resolving one.
+
+## Package store
+
+`foundationc` owns the only copy of registry package sources. The store lives under
+`FOUNDATION_HOME`, which defaults to the platform cache directory followed by `foundation`
+(`$XDG_CACHE_HOME/foundation` or `~/.cache/foundation` on Linux, `~/Library/Caches/Foundation` on
+macOS, `%LOCALAPPDATA%\Foundation` on Windows):
+
+```text
+$FOUNDATION_HOME/store/sha256/<digest>/   verified package sources
+$FOUNDATION_HOME/registries.conf          configured registries
+```
+
+`--cache <path>` selects another store root. Two projects that lock the same release share one
+store entry.
+
+`registries.conf` names the registries every command reads without `--registry` flags. A
+`--registry` option with the same identity replaces the configured entry for that command:
+
+```text
+format foundation.registries/v1
+registry default /srv/foundation/registry
+```
+
+Each location is an absolute directory registry laid out as `<name>/<version>/`. A malformed
+file, a relative location, or a URL is reported as `FDN4131`.
+
+With a lock, `package fetch`, `check`, `build`, `run`, and `test` use the locked releases exactly.
+Each locked digest is read from the store, or the exact locked version is copied from its
+registry and verified against the locked digest. They never resolve again, so a newer release in
+a registry or in the store cannot make a valid lock stale. `FDN4105` reports a lock that no longer
+satisfies the manifest, naming the package, the locked version, and the requirement that rejects
+it. `package resolve` and `package update` are the only commands that select new versions.
+`foundationc package update <project> <package-name>` resolves again while keeping every other
+locked release that the manifests still accept, so only the named package and the releases its
+new version requires change.
+
+`package fetch --offline` reads only the store and reports `FDN4130` for a locked digest that is
+missing from it. `foundationc package vendor <project> -o <directory>` copies the locked releases
+into a directory registry, so a build without network access can pass that directory as
+`--registry <identity>=<directory>`.
+
+The first time the default store is used, the compiler imports the verified entries of the cache
+written by earlier compilers (`packages/sha256` beside the store) by digest, without reading any
+registry. An explicit `FOUNDATION_HOME` starts with an empty store.

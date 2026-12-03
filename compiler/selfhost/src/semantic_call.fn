@@ -606,28 +606,29 @@ fn analyzeSemanticCallInner(
         }
         Some(function): function
     }
+    var spawned = false
+    match analyzer.state.spawnCall {
+        None: {}
+        Some(root): {
+            if root == expression { spawned = true }
+        }
+    }
+    const taskCall = semanticFunctionTask(&source, function)
+    if taskCall && !spawned {
+        analyzer.diagnostics.reportError(
+            "FDN2163", "task call requires spawn", span)
+    }
+    if !taskCall && spawned {
+        analyzer.diagnostics.reportError(
+            "FDN2163", "spawn requires a task call", span)
+    }
     if semanticFunctionName(&source, function) == "main" {
         analyzer.diagnostics.reportError("FDN2019", "main cannot be called", span)
     }
-    if semanticFunctionTask(&source, function) {
-        var spawned = false
-        match analyzer.state.spawnCall {
-            None: {}
-            Some(root): {
-                if root == expression { spawned = true }
-            }
-        }
-        if !spawned {
-            analyzer.diagnostics.reportError(
-                "FDN2163", "task call requires spawn", span)
-        }
-    }
-    const packageName = semanticFunctionPackage(&source, function)
-    if packageName != "std.prelude" &&
-        packageName != currentSemanticPackage(&analyzer, &source) &&
-        !semanticFunctionExported(&source, function) {
+    if semanticFunctionHasCSymbol(&source, function) && analyzer.state.unsafeDepth == 0 &&
+        semanticSignatureHasRawPointer(&analyzer, function) {
         analyzer.diagnostics.reportError(
-            "FDN3008", "function " + call.callee + " is not exported", span)
+            "FDN2213", "C ABI call with a raw pointer requires an unsafe block", span)
     }
     var signature = semanticFunctionSignatureAt(&analyzer, function)
     const parameterCount = signature.parameters.len()
@@ -951,6 +952,14 @@ fn analyzeSemanticFunctionValueCall(
             "FDN2128", callee + " is not callable", span)
         return invalidSemanticType()
     }
+    if isCSemanticFunction(&functionType) && containsSemanticRawPointer(&functionType) &&
+        analyzer.state.unsafeDepth == 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2213",
+            "C function pointer call with a raw pointer requires an unsafe block",
+            span
+        )
+    }
     if explicitTypes.len() != 0 {
         analyzer.diagnostics.reportError(
             "FDN2043", "function value call does not accept type arguments", span)
@@ -1147,10 +1156,6 @@ fn analyzeSemanticBuiltinCall(
         return usizeSemanticType()
     }
     if callee == "channel" {
-        if sameTarget(analyzer.options.target, .Freestanding) {
-            analyzer.diagnostics.reportError(
-                "FDN2187", "channels are not available for the freestanding target", span)
-        }
         if explicitTypes.len() != 1 {
             analyzer.diagnostics.reportError(
                 "FDN2043", "channel expects one type argument", span)
@@ -1158,6 +1163,11 @@ fn analyzeSemanticBuiltinCall(
         if types.len() != 1 {
             analyzer.diagnostics.reportError(
                 "FDN2010", "channel expects one capacity argument", span)
+        } else {
+            var capacityType = u64SemanticType()
+            var capacity = semanticTypeArenaAt(&types, 0)
+            requireSameSemanticType(
+                &analyzer, &source, &capacityType, &capacity, span, "channel capacity")
         }
         var payload = invalidSemanticType()
         if explicitTypes.len() == 1 {
@@ -1168,9 +1178,18 @@ fn analyzeSemanticBuiltinCall(
             payload = copySemanticType(&selected)
             explicitTypes.restore(0, $selected)
         }
-        if containsSemanticBorrow(&payload) {
+        if payload.kind.Matches("Never") {
             analyzer.diagnostics.reportError(
-                "FDN2165", "channel payload cannot contain a borrow", span)
+                "FDN2047", "channel payload cannot be never", span)
+        } else {
+            if containsSemanticBorrow(&payload) {
+                analyzer.diagnostics.reportError(
+                    "FDN2165", "channel payload cannot contain a borrow", span)
+            }
+        }
+        if sameTarget(analyzer.options.target, .Freestanding) {
+            analyzer.diagnostics.reportError(
+                "FDN2187", "channels are not available for the freestanding target", span)
         }
         var target = newCallTarget(.Channel)
         discard target.typeArguments.add(copySemanticType(&payload))
@@ -1211,6 +1230,17 @@ fn analyzeSemanticBuiltinCall(
         if types.len() != 1 {
             analyzer.diagnostics.reportError(
                 "FDN2010", "isNull expects one argument", span)
+        } else {
+            var actual = match types.take(0) {
+                None: panic("builtin argument type slot is empty")
+                Some(actual): actual
+            }
+            if !actual.kind.Matches("Raw") && !actual.kind.Matches("RawConst") &&
+                !isCSemanticFunction(&actual) {
+                analyzer.diagnostics.reportError(
+                    "FDN2214", "isNull requires a raw or C function pointer", span)
+            }
+            types.restore(0, $actual)
         }
         var target = newCallTarget(.IsNull)
         setSemanticCallTarget(&analyzer, expression, $target)
@@ -1345,9 +1375,13 @@ fn analyzeSemanticBuiltinCall(
             &analyzer, &source, expression, callee, &arguments, &explicitTypes, &types, span)
     }
     if callee == "pointerCast" {
-        if explicitTypes.len() != 1 || types.len() != 1 {
+        if explicitTypes.len() != 1 {
             analyzer.diagnostics.reportError(
-                "FDN2214", "pointerCast expects one type and one value", span)
+                "FDN2043", "pointerCast expects one type argument", span)
+        }
+        if types.len() != 1 {
+            analyzer.diagnostics.reportError(
+                "FDN2010", "pointerCast expects one value argument", span)
         }
         var destination = invalidSemanticType()
         if explicitTypes.len() == 1 {
@@ -1357,6 +1391,20 @@ fn analyzeSemanticBuiltinCall(
             }
             destination = copySemanticType(&value)
             explicitTypes.restore(0, $value)
+        }
+        var castSource = invalidSemanticType()
+        if types.len() == 1 {
+            castSource = semanticTypeArenaAt(&types, 0)
+        }
+        const sourceRaw = castSource.kind.Matches("Raw") || castSource.kind.Matches("RawConst")
+        const destinationPointer = destination.kind.Matches("Raw") ||
+            destination.kind.Matches("RawConst") || isCSemanticFunction(&destination)
+        if !sourceRaw || !destinationPointer {
+            analyzer.diagnostics.reportError(
+                "FDN2214",
+                "pointerCast requires a raw source and a raw or C function pointer result",
+                span
+            )
         }
         if analyzer.state.unsafeDepth == 0 {
             analyzer.diagnostics.reportError(
@@ -1428,7 +1476,7 @@ fn semanticOffsetOfPath(
                 analyzer.diagnostics.reportError(
                     "FDN2505",
                     "offsetOf names unknown field " + name + " of " +
-                        semanticStructName(&source, current.declaration),
+                    semanticStructName(&source, current.declaration),
                     span
                 )
                 return newArena<u64>()
@@ -1441,4 +1489,32 @@ fn semanticOffsetOfPath(
         start += length + 1
     }
     result
+}
+
+fn containsSemanticRawPointer(&type semanticType) bool {
+    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") return true
+    var index u64 = 0
+    while index < type.arguments.len() {
+        var argument = match type.arguments.take(index) {
+            None: panic("semantic type argument slot is empty")
+            Some(argument): argument
+        }
+        const found = containsSemanticRawPointer(&argument)
+        type.arguments.restore(index, $argument)
+        if found return true
+        index += 1
+    }
+    false
+}
+
+fn semanticSignatureHasRawPointer(&analyzer semanticAnalyzer, function u64) bool {
+    var signature = semanticFunctionSignatureAt(&analyzer, function)
+    if containsSemanticRawPointer(&signature.returnType) return true
+    var index u64 = 0
+    while index < signature.parameters.len() {
+        var parameter = semanticTypeArenaAt(&signature.parameters, index)
+        if containsSemanticRawPointer(&parameter) return true
+        index += 1
+    }
+    false
 }
