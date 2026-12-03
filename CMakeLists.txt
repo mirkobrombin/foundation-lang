@@ -460,6 +460,7 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include/foundation/*.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/*.h"
     )
+    set(FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime-bitcode-objects")
     set(FOUNDATION_RUNTIME_BITCODE_OBJECTS)
     set(FOUNDATION_RUNTIME_BITCODE_PIC)
     if(NOT WIN32)
@@ -467,9 +468,10 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
     endif()
     foreach(source IN LISTS FOUNDATION_RUNTIME_BITCODE_SOURCES)
         get_filename_component(name "${source}" NAME_WE)
-        set(object "${CMAKE_CURRENT_BINARY_DIR}/runtime-bitcode-objects/${name}.bc")
+        set(object "${FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY}/${name}.bc")
         add_custom_command(
             OUTPUT "${object}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY}"
             COMMAND "${FOUNDATION_SELFHOST_CLANG}" -std=c11 -O2 ${FOUNDATION_RUNTIME_BITCODE_PIC}
                 -Wall -Wextra -Wpedantic -Werror -emit-llvm -c "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
                 -I "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
