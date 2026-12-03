@@ -3686,6 +3686,55 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
     endforeach()
+    if(NOT WIN32)
+        foreach(foreign_thread_backend IN ITEMS llvm c)
+            add_test(
+                NAME compiler.run.foreign-thread.${foreign_thread_backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/foreign-thread.fn
+                    -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/foreign_thread.c
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/foreign-thread.out
+                    -DBACKEND=${foreign_thread_backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+            )
+        endforeach()
+    endif()
+    foreach(c_variadic_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.c-variadic.${c_variadic_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-variadic.fn
+                -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_variadic.c
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-variadic.out
+                -DBACKEND=${c_variadic_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
+    endforeach()
+    foreach(c_struct_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.c-struct-result.${c_struct_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-struct-result.fn
+                -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_struct_result.c
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-struct-result.out
+                -DBACKEND=${c_struct_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
+    endforeach()
+    foreach(c_import_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.c-import-shared.${c_import_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-import-shared.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-import-shared.out
+                -DBACKEND=${c_import_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
     foreach(raw_pointer_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.raw-pointer-field.${raw_pointer_backend}
@@ -7999,7 +8048,11 @@ if(BUILD_TESTING)
             "c-abi-struct-parameter;FDN2114"
             "c-abi-method;FDN2117"
             "c-abi-main;FDN2116"
-            "c-abi-unknown-abi;FDN1113")
+            "c-abi-unknown-abi;FDN1113"
+            "c-variadic-string;FDN2510"
+            "c-variadic-unsafe;FDN2213"
+            "c-variadic-body;FDN2511"
+            "c-variadic-local;FDN2511")
         list(GET c_abi_case 0 c_abi_name)
         list(GET c_abi_case 1 c_abi_code)
         add_test(

@@ -137,6 +137,9 @@ fn cgoExportResult(&type piiType, expression String) String {
         if piiKindIs(target.kind, "void") return "unsafe.Pointer(" + expression + ")"
         return "(*" + exportTypeName(target.name) + ")(unsafe.Pointer(" + expression + "))"
     }
+    if piiKindIs(type.kind, "struct") {
+        return "*(*" + exportTypeName(type.name) + ")(unsafe.Pointer(&" + expression + "))"
+    }
     text.Copy(expression)
 }
 

@@ -334,6 +334,13 @@ std::optional<std::string> zigType(const PiiType &type) {
     if (const auto scalar = scalarZigType(type.kind); scalar.has_value()) {
         return scalar;
     }
+    if (type.kind == PiiTypeKind::Array && type.arguments.size() == 1) {
+        const auto element = zigType(type.arguments.front());
+        if (!element.has_value()) {
+            return std::nullopt;
+        }
+        return '[' + std::to_string(type.length) + ']' + *element;
+    }
     if (type.kind == PiiTypeKind::Struct) {
         return typeName(type.name);
     }
@@ -357,6 +364,13 @@ std::optional<std::string> zigType(const PiiType &type) {
 std::optional<std::string> rustType(const PiiType &type) {
     if (const auto scalar = scalarRustType(type.kind); scalar.has_value()) {
         return scalar;
+    }
+    if (type.kind == PiiTypeKind::Array && type.arguments.size() == 1) {
+        const auto element = rustType(type.arguments.front());
+        if (!element.has_value()) {
+            return std::nullopt;
+        }
+        return '[' + *element + "; " + std::to_string(type.length) + ']';
     }
     if (type.kind == PiiTypeKind::Struct) {
         return typeName(type.name);
@@ -643,6 +657,13 @@ std::optional<std::string> goType(const PiiType &type, const GoCallbackTypes &ca
     if (const auto scalar = scalarGoType(type.kind); scalar.has_value()) {
         return scalar;
     }
+    if (type.kind == PiiTypeKind::Array && type.arguments.size() == 1) {
+        const auto element = goType(type.arguments.front(), callbacks, dynamicFunction, true);
+        if (!element.has_value() || element->empty()) {
+            return std::nullopt;
+        }
+        return '[' + std::to_string(type.length) + ']' + *element;
+    }
     if (type.kind == PiiTypeKind::Struct) {
         return typeName(type.name);
     }
@@ -880,6 +901,10 @@ std::string cgoResultExpression(const PiiType &type, std::string_view expression
         return "(*" + typeName(type.arguments.front().name) + ")(unsafe.Pointer(" +
                std::string(expression) + "))";
     }
+    if (type.kind == PiiTypeKind::Struct) {
+        return "*(*" + typeName(type.name) + ")(unsafe.Pointer(&" + std::string(expression) +
+               "))";
+    }
     return std::string(expression);
 }
 
@@ -925,6 +950,14 @@ bool validateMappedTypes(const PackageInterface &packageInterface, PackageExport
         }
     }
     for (const auto &function : packageInterface.exports) {
+        if (format == PackageExportFormat::GoDynamic &&
+            function.result.kind == PiiTypeKind::Struct) {
+            diagnostics.error("FDN2130",
+                              "package export cannot map result of " + function.foundationName +
+                                  "; go-dynamic cannot return a struct by value, use go-cgo",
+                              {0, 0, 1, 1});
+            return false;
+        }
         if (!mapped(function.result).has_value()) {
             const auto sourceMode = format == PackageExportFormat::GoSource;
             diagnostics.error(

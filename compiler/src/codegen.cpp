@@ -345,6 +345,34 @@ std::string functionAdapterName(const FirProgram &program, FirFunctionId id) {
     return functionName(program, id) + "_value_adapter";
 }
 
+std::vector<Type> variadicExtras(const FirProgram &program, const FirFunction &caller,
+                                 const FirCallExpression &call) {
+    std::vector<Type> extras;
+    const auto fixed = program.functions[call.function].parameters.size();
+    for (auto index = fixed; index < call.arguments.size(); ++index) {
+        extras.push_back(caller.expressions[call.arguments[index]].type);
+    }
+    return extras;
+}
+
+bool isVariadicCall(const FirProgram &program, const FirCallExpression &call) {
+    return call.kind == FirCallKind::Function && call.function < program.functions.size() &&
+           program.functions[call.function].variadic &&
+           call.arguments.size() > program.functions[call.function].parameters.size();
+}
+
+std::string variadicWrapperName(const FirProgram &program, FirFunctionId id,
+                                const std::vector<Type> &extras) {
+    auto name = functionName(program, id) + "_va";
+    for (const auto &extra : extras) {
+        name += '_';
+        for (const auto character : cType(extra)) {
+            name += std::isalnum(static_cast<unsigned char>(character)) != 0 ? character : '_';
+        }
+    }
+    return name;
+}
+
 std::string taskFrameName(const FirProgram &program, FirFunctionId id) {
     return functionName(program, id) + "_task_frame";
 }
@@ -2987,6 +3015,9 @@ class FunctionEmitter {
             } else {
                 internalError("len call has an unsupported argument");
             }
+        } else if (isVariadicCall(program_, call)) {
+            invocation << variadicWrapperName(program_, call.function,
+                                              variadicExtras(program_, function_, call));
         } else {
             invocation << functionName(program_, call.function);
         }
@@ -4318,6 +4349,14 @@ std::string fieldAlignment(const FirProgram &program, FirStructId id, std::size_
 void emitStructDefinition(std::ostringstream &out, const FirProgram &program, FirStructId id,
                           bool nativeArrays = false) {
     const auto &type = program.structs[id];
+    auto aligned = false;
+    for (std::size_t field = 0; field < type.fields.size(); ++field) {
+        aligned = aligned || !fieldAlignment(program, id, field, nativeArrays).empty();
+    }
+    if (aligned) {
+        out << "#if defined(_MSC_VER)\n#pragma warning(push)\n#pragma warning(disable : 4324 5273 5274)\n"
+               "#endif\n";
+    }
     if (type.packed) {
         out << "FDN_PACKED_BEGIN\n";
     }
@@ -4353,7 +4392,11 @@ void emitStructDefinition(std::ostringstream &out, const FirProgram &program, Fi
     if (type.flexible.has_value() && nativeArrays) {
         out << "    " << cType(type.flexible->element) << ' ' << type.flexible->name << "[];\n";
     }
-    out << (type.packed ? "} FDN_PACKED;\nFDN_PACKED_END\n\n" : "};\n\n");
+    out << (type.packed ? "} FDN_PACKED;\nFDN_PACKED_END\n" : "};\n");
+    if (aligned) {
+        out << "#if defined(_MSC_VER)\n#pragma warning(pop)\n#endif\n";
+    }
+    out << '\n';
 }
 
 void emitEnumDefinition(std::ostringstream &out, const FirProgram &program, FirEnumId id) {
@@ -5643,7 +5686,7 @@ void emitFunctionValueAdapterPrototype(std::ostringstream &out, const FirProgram
 void emitCAbiParameters(std::ostringstream &out, const FirFunction &function,
                         bool includeNames) {
     if (function.parameters.empty()) {
-        out << "void";
+        out << (function.variadic ? "..." : "void");
         return;
     }
     for (std::size_t index = 0; index < function.parameters.size(); ++index) {
@@ -5655,6 +5698,9 @@ void emitCAbiParameters(std::ostringstream &out, const FirFunction &function,
         if (includeNames) {
             out << " fdn_arg_" << index;
         }
+    }
+    if (function.variadic) {
+        out << ", ...";
     }
 }
 
@@ -5677,6 +5723,80 @@ void emitCArguments(std::ostringstream &out, const FirFunction &function, bool a
         out << (abiNames ? "fdn_arg_" + std::to_string(index)
                          : localName(function, function.parameters[index]));
     }
+}
+
+std::vector<std::pair<FirFunctionId, std::vector<Type>>>
+collectVariadicCalls(const FirProgram &program) {
+    std::map<std::string, std::pair<FirFunctionId, std::vector<Type>>> found;
+    for (const auto &function : program.functions) {
+        for (const auto &expression : function.expressions) {
+            const auto *call = std::get_if<FirCallExpression>(&expression.value);
+            if (call == nullptr || !isVariadicCall(program, *call)) {
+                continue;
+            }
+            auto extras = variadicExtras(program, function, *call);
+            auto name = variadicWrapperName(program, call->function, extras);
+            found.emplace(std::move(name), std::pair{call->function, std::move(extras)});
+        }
+    }
+    std::vector<std::pair<FirFunctionId, std::vector<Type>>> result;
+    result.reserve(found.size());
+    for (auto &entry : found) {
+        result.push_back(std::move(entry.second));
+    }
+    return result;
+}
+
+void emitVariadicWrapperSignature(std::ostringstream &out, const FirProgram &program,
+                                  FirFunctionId id, const std::vector<Type> &extras) {
+    const auto &function = program.functions[id];
+    out << "static " << (function.diverges ? "_Noreturn void" : cType(function.returnType))
+        << ' ' << variadicWrapperName(program, id, extras) << '(';
+    for (std::size_t index = 0; index < function.parameters.size(); ++index) {
+        const auto local = function.parameters[index];
+        out << cType(function.locals[local].type) << ' ' << localName(function, local) << ", ";
+    }
+    for (std::size_t index = 0; index < extras.size(); ++index) {
+        if (index != 0) {
+            out << ", ";
+        }
+        out << cType(extras[index]) << " fdn_extra_" << index;
+    }
+    out << ')';
+}
+
+void emitVariadicWrapper(std::ostringstream &out, const FirProgram &program, FirFunctionId id,
+                         const std::vector<Type> &extras, std::string_view sourcePath) {
+    const auto &function = program.functions[id];
+    emitVariadicWrapperSignature(out, program, id, extras);
+    out << " {\n";
+    out << "    fdn_frame fdn_frame_current;\n";
+    out << "    fdn_frame_enter_native(&fdn_frame_current, " << cString(*function.cSymbol)
+        << ", " << cString(sourceFramePath(function, sourcePath)) << ", "
+        << function.sourceSpan.line << ", " << function.sourceSpan.column << ");\n";
+    std::ostringstream invocation;
+    invocation << *function.cSymbol << '(';
+    emitCArguments(invocation, function, false);
+    for (std::size_t index = 0; index < extras.size(); ++index) {
+        if (index != 0 || !function.parameters.empty()) {
+            invocation << ", ";
+        }
+        invocation << "fdn_extra_" << index;
+    }
+    invocation << ')';
+    if (function.diverges) {
+        out << "    " << invocation.str() << ";\n";
+        out << "    fdn_panic_cstr(\"C function returned\");\n";
+    } else if (function.returnType == voidType) {
+        out << "    " << invocation.str() << ";\n";
+        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+    } else {
+        out << "    " << cType(function.returnType) << " fdn_result = " << invocation.str()
+            << ";\n";
+        out << "    fdn_frame_leave(&fdn_frame_current);\n";
+        out << "    return fdn_result;\n";
+    }
+    out << "}\n\n";
 }
 
 void emitImportedFunction(std::ostringstream &out, const FirProgram &program,
@@ -6105,6 +6225,7 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
     collectSequenceTypes(program, arrays, slices);
     const auto functionTypes = collectFunctionTypes(program);
     const auto functionValueUses = collectFunctionValueUses(program);
+    const auto variadicCalls = collectVariadicCalls(program);
     const auto channelPayloads = collectChannelPayloadTypes(program);
     auto usesFunctionPointerCast = false;
     for (const auto &function : program.functions) {
@@ -6280,8 +6401,9 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
     }
 
     std::unordered_set<std::string> callbackCancelPrototypes;
+    std::unordered_set<std::string> cAbiPrototypes;
     for (const auto &function : program.functions) {
-        if (function.cSymbol.has_value()) {
+        if (function.cSymbol.has_value() && cAbiPrototypes.emplace(*function.cSymbol).second) {
             if (function.callback) {
                 emitCallbackStartSignature(out, function, false);
             } else {
@@ -6314,6 +6436,10 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
     for (const auto function : functionValueUses) {
         emitFunctionValueAdapterPrototype(out, program, function);
     }
+    for (const auto &[function, extras] : variadicCalls) {
+        emitVariadicWrapperSignature(out, program, function, extras);
+        out << ";\n";
+    }
     out << '\n';
 
     for (std::size_t index = 0; index < program.functions.size(); ++index) {
@@ -6341,6 +6467,9 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
     }
     for (const auto function : functionValueUses) {
         emitFunctionValueAdapter(out, program, function);
+    }
+    for (const auto &[function, extras] : variadicCalls) {
+        emitVariadicWrapper(out, program, function, extras, sourcePath);
     }
 
     for (std::size_t index = 0; index < program.functions.size(); ++index) {

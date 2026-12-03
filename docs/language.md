@@ -250,6 +250,30 @@ An `extern c` function cannot be `main` or generic. Its explicit name after `as`
 A declaration without a body imports that symbol; a declaration with a body exports its Foundation
 implementation through that symbol. The C ABI form is valid only at package scope.
 
+A C symbol may be imported by several bodyless declarations, in the same or different packages,
+when their parameter and result types are identical; every other repeated symbol is rejected.
+Symbols named `main` or starting with `fdn_` are reserved, and exports also cannot use symbols
+starting with `_`. Imports may name such C library symbols, for example `__errno_location`.
+
+An import or export may return a concrete `@layout(c)` struct by value. The result follows the
+platform C calling convention, so a C caller or callee sees an ordinary struct return. `@blocking`
+and `@callback` imports and C function pointer types do not accept struct results. In Package
+Interface IR a struct result has `value` ownership, and fixed array fields of C ABI v1 layouts
+record their element count as `length`. The go-dynamic export format cannot return a struct by
+value; go-cgo can.
+
+A hosted program's exports may be called from threads that native code created, such as a POSIX
+thread started by a C library. Each such thread keeps its own frame chain, and allocation is safe
+from any thread, so the export may allocate and release Strings and other owned values while
+Foundation threads run.
+
+A bodyless import may end its parameters with `...` after at least one fixed parameter, as in
+`extern c fn ioctl(fd i32, request u64, ...) i32 as ioctl`. Every call to it is unsafe and may pass
+extra arguments after the fixed ones. Each extra argument must be a machine scalar, a raw pointer,
+or a C function pointer, and positional; the compiler applies the C default argument promotions,
+so `i8`, `i16`, `u8`, `u16`, and `bool` travel as `i32` and `f32` as `f64`. A variadic import cannot
+be used as a function value, and Package Interface IR marks it with `"variadic":true`.
+
 For a declaration with a body, Foundation visibility also controls the native library contract. An
 uppercase Foundation name publishes the C symbol through Package Interface IR, generated public
 headers, and shared-library export lists. A lowercase Foundation name creates a package-private

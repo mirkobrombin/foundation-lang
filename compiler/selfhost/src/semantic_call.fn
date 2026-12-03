@@ -628,9 +628,20 @@ fn analyzeSemanticCallInner(
     }
     var signature = semanticFunctionSignatureAt(&analyzer, function)
     const parameterCount = signature.parameters.len()
-    if count != parameterCount {
+    const variadic = semanticFunctionVariadic(&source, function)
+    if (variadic && count < parameterCount) || (!variadic && count != parameterCount) {
         analyzer.diagnostics.reportError(
             "FDN2010", "wrong argument count for " + call.callee, span)
+    }
+    if variadic {
+        if analyzer.state.unsafeDepth == 0 {
+            analyzer.diagnostics.reportError(
+                "FDN2213", "variadic C call requires an unsafe block", span)
+        }
+        if count > parameterCount {
+            rejectSemanticNamedArguments(
+                &analyzer, &argumentNames, "variadic C call", span)
+        }
     }
     const typeParameterCount = semanticFunctionTypeParameterCount(&source, function)
     var inferred = newArena<Option<semanticType>>()
@@ -732,6 +743,22 @@ fn analyzeSemanticCallInner(
                 "function argument"
             )
             signature.parameters.restore(parameter, $pattern)
+        }
+        index += 1
+    }
+    index = parameterCount
+    while variadic && index < actualTypes.len() {
+        var extra = semanticTypeArenaAt(&actualTypes, index)
+        const scalar = isSemanticMachineScalar(&extra) && !extra.kind.Matches("Void") &&
+            !extra.kind.Matches("Never")
+        const pointer = (extra.kind.Matches("Raw") || extra.kind.Matches("RawConst")) &&
+            extra.arguments.len() == 1
+        if !extra.kind.Matches("Invalid") && !scalar && !pointer && !isCSemanticFunction(&extra) {
+            analyzer.diagnostics.reportError(
+                "FDN2510",
+                "variadic C argument must be a machine scalar, raw pointer, or C function pointer",
+                span
+            )
         }
         index += 1
     }

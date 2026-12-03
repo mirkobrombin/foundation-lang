@@ -1545,8 +1545,25 @@ Function Parser::function(bool external, bool task) {
     expect(TokenKind::LeftParen, "FDN1004", "expected ( after function name");
 
     std::vector<Parameter> parameters;
+    auto variadic = false;
     if (!check(TokenKind::RightParen)) {
         do {
+            if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot &&
+                peek(2).kind == TokenKind::Dot) {
+                const auto ellipsis = advance();
+                advance();
+                advance();
+                variadic = true;
+                if (!external) {
+                    diagnostics_.error("FDN2511", "... ends only the parameters of an extern c fn",
+                                       ellipsis.span);
+                }
+                if (!check(TokenKind::RightParen)) {
+                    diagnostics_.error("FDN2511", "... must be the last parameter",
+                                       ellipsis.span);
+                }
+                break;
+            }
             parameters.push_back(parameter());
         } while (match(TokenKind::Comma));
     }
@@ -1584,9 +1601,11 @@ Function Parser::function(bool external, bool task) {
                     std::nullopt, std::nullopt, false, std::nullopt, std::nullopt, false, {},
                     std::nullopt,
                     {},
-                    {}};
+                    {},
+                    false};
     result.cSymbol = std::move(cSymbol);
     result.hasBody = hasBody;
+    result.variadic = variadic;
     result.task = task;
     result.transferableTypeParameters = std::move(transferableTypeParameters);
     result.typeParameterConstraints = std::move(typeParameterConstraints);
@@ -1607,7 +1626,8 @@ Function Parser::testDeclaration() {
                     name.text, std::nullopt, false, std::nullopt, std::nullopt, false, {},
                     std::nullopt,
                     {},
-                    {}};
+                    {},
+                    false};
     result.testNameSpan = name.span;
     return result;
 }
@@ -1696,7 +1716,8 @@ Function Parser::method(const std::string &owner,
                     false, {}, {}, false, false, false, std::nullopt, std::nullopt, action,
                     std::nullopt, std::nullopt, false, {}, std::nullopt,
                     {},
-                    {}};
+                    {},
+                    false};
     result.action = action;
     result.constructor = constructor;
     return result;

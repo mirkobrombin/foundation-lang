@@ -80,6 +80,8 @@ void typeJson(std::ostream& out, const PiiType& type) {
         out << ",\"abi\":" << quote(type.abi);
     if (type.nullable)
         out << ",\"nullable\":true";
+    if (type.kind == PiiTypeKind::Array)
+        out << ",\"length\":" << type.length;
     if (!type.arguments.empty()) {
         out << ",\"arguments\":[";
         for (std::size_t index{}; index < type.arguments.size(); ++index) {
@@ -134,7 +136,10 @@ void functionJson(std::ostream& out, const PiiFunction& function) {
             out << ',';
         parameterJson(out, function.parameters[index]);
     }
-    out << "],\"result\":";
+    out << "]";
+    if (function.variadic)
+        out << ",\"variadic\":true";
+    out << ",\"result\":";
     typeJson(out, function.result);
     out << ",\"result_ownership\":" << quote(ownershipName(function.resultOwnership))
         << ",\"error_convention\":" << quote(errorName(function.errors));
@@ -249,6 +254,7 @@ PiiType piiType(const FirProgram& program, const Type& type) {
         break;
     case TypeKind::Array:
         result.kind = PiiTypeKind::Array;
+        result.length = type.declaration;
         break;
     case TypeKind::Slice:
         result.kind = PiiTypeKind::Slice;
@@ -333,6 +339,7 @@ PiiFunction piiFunction(const FirProgram& program, const FirFunction& function) 
     result.foundationName = function.name;
     result.cSymbol = *function.cSymbol;
     result.direction = function.hasBody ? PiiDirection::Export : PiiDirection::Import;
+    result.variadic = function.variadic;
     result.result = piiType(program, function.returnType);
     if (function.returnType == stringType) {
         result.resultOwnership = PiiOwnership::CallerOwnedResult;
@@ -373,7 +380,7 @@ bool collectStructLayout(const FirProgram& program, const Type& type,
                          Diagnostics& diagnostics, SourceSpan span) {
     if (type.kind != TypeKind::Struct) {
         if (type.kind != TypeKind::Raw && type.kind != TypeKind::RawConst &&
-            !isCFunction(type))
+            type.kind != TypeKind::Array && !isCFunction(type))
             return true;
         auto valid = true;
         for (const auto& argument : type.arguments) {
@@ -413,12 +420,17 @@ bool collectStructLayout(const FirProgram& program, const Type& type,
             valid = false;
             continue;
         }
-        const auto fieldSafe = (isMachineScalar(field.type) &&
-                                field.type != voidType && field.type != neverType) ||
-                               field.type.kind == TypeKind::Raw ||
-                               field.type.kind == TypeKind::RawConst ||
-                               isCFunction(field.type) ||
-                               field.type.kind == TypeKind::Struct;
+        auto stored = field.type;
+        while (stored.kind == TypeKind::Array && stored.arguments.size() == 1 &&
+               stored.declaration != 0) {
+            stored = stored.arguments.front();
+        }
+        const auto fieldSafe = (isMachineScalar(stored) &&
+                                stored != voidType && stored != neverType) ||
+                               stored.kind == TypeKind::Raw ||
+                               stored.kind == TypeKind::RawConst ||
+                               isCFunction(stored) ||
+                               stored.kind == TypeKind::Struct;
         if (!fieldSafe) {
             diagnostics.error("FDN2120",
                               "C ABI v1 struct field " + declaration.name + '.' + field.name +
@@ -476,7 +488,10 @@ bool validateCAbiV1(const PiiType& type, PiiOwnership ownership, bool result, st
         if (!result && (ownership == PiiOwnership::Borrowed ||
                         ownership == PiiOwnership::ExclusiveBorrow))
             return true;
-        reason = "C ABI v1 structs cross the boundary through a parameter borrow or raw pointer";
+        if (result && ownership == PiiOwnership::Value)
+            return true;
+        reason = "C ABI v1 structs cross the boundary as a result, a parameter borrow, or a "
+                 "raw pointer";
         return false;
     }
     if (type.kind == PiiTypeKind::Function) {

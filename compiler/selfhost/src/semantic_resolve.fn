@@ -2309,6 +2309,70 @@ fn isReservedSemanticCSymbol(value String) bool {
         text.StartsWith(value, "_")
 }
 
+fn isReservedSemanticCImport(value String) bool {
+    value == "main" || text.StartsWith(value, "fdn_")
+}
+
+// Describes the signature of a bodyless C import, so that several
+// packages may import one C symbol with the same signature; the empty
+// text marks a declaration that cannot be shared.
+fn semanticCImportShape(&semantic semanticFunction, unshared bool) String {
+    if unshared return ""
+    var shape = semanticTypeKey(&semantic.returnType)
+    var index u64 = 0
+    while index < semantic.parameterTypes.len() {
+        var parameter = match semantic.parameterTypes.take(index) {
+            None: panic("semantic parameter slot is empty")
+            Some(parameter): parameter
+        }
+        shape = shape + "(" + semanticTypeKey(&parameter) + ")"
+        semantic.parameterTypes.restore(index, $parameter)
+        index += 1
+    }
+    shape
+}
+
+fn semanticSharedCImport(
+    &symbols arena<String>,
+    &shapes arena<String>,
+    symbol String,
+    shape String
+) bool {
+    if shape == "" return false
+    var index u64 = 0
+    while index < symbols.len() {
+        const current = match symbols.take(index) {
+            None: panic("semantic string slot is empty")
+            Some(current): current
+        }
+        const found = current == symbol
+        symbols.restore(index, $current)
+        if found {
+            const known = match shapes.take(index) {
+                None: panic("semantic shape slot is empty")
+                Some(known): known
+            }
+            const same = known == shape
+            shapes.restore(index, $known)
+            return same
+        }
+        index += 1
+    }
+    false
+}
+
+fn isSemanticCLayoutRecord(&analyzer semanticAnalyzer, &type semanticType) bool {
+    if !type.kind.Matches("StructValue") || type.arguments.len() != 0 return false
+    if type.declaration >= analyzer.model.structs.len() return false
+    const semantic = match analyzer.model.structs.take(type.declaration) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    const result = semantic.cLayout
+    analyzer.model.structs.restore(type.declaration, $semantic)
+    result
+}
+
 fn isSemanticCReturnType(&type semanticType) bool {
     (isSemanticMachineScalar(&type) && !type.kind.Matches("Never")) ||
         type.kind.Matches("StringValue") || isCSemanticFunction(&type) ||
@@ -2844,6 +2908,7 @@ fn declareSemanticFunctions(
 ) void {
     var foundMain = false
     var cSymbols = newArena<String>()
+    var cSymbolShapes = newArena<String>()
     var callbackCancelSymbols = newArena<String>()
     var testNames = newArena<String>()
     var index u64 = 0
@@ -3082,6 +3147,14 @@ fn declareSemanticFunctions(
                 function.span
             )
         }
+        if function.variadic && (function.hasBody || function.blocking || function.callback ||
+            listLength(&function.parameters) == 0) {
+            analyzer.diagnostics.reportError(
+                "FDN2511",
+                "... is valid only after a fixed parameter of a bodyless extern c fn import",
+                function.span
+            )
+        }
         if !function.inferredReturn &&
             (containsSemanticBorrow(&semantic.returnType) ||
             containsBareSemanticSlice(&semantic.returnType) ||
@@ -3095,8 +3168,16 @@ fn declareSemanticFunctions(
 
         if hasCSymbol {
             const invalidCSymbol = !isSemanticCIdentifier(cSymbol)
+            var shape = semanticCImportShape(
+                &semantic,
+                function.hasBody || function.blocking || function.callback
+            )
+            if shape != "" && function.variadic {
+                shape = shape + "..."
+            }
             const duplicateCSymbol = !invalidCSymbol &&
-                semanticStringContains(&cSymbols, cSymbol)
+                semanticStringContains(&cSymbols, cSymbol) &&
+                !semanticSharedCImport(&cSymbols, &cSymbolShapes, cSymbol, shape)
             if invalidCSymbol {
                 analyzer.diagnostics.reportError(
                     "FDN2110",
@@ -3119,8 +3200,10 @@ fn declareSemanticFunctions(
                     function.span
                 )
             }
-            if !invalidCSymbol && !duplicateCSymbol {
+            if !invalidCSymbol && !duplicateCSymbol &&
+                !semanticStringContains(&cSymbols, cSymbol) {
                 discard cSymbols.add(text.Copy(cSymbol))
+                discard cSymbolShapes.add(text.Copy(shape))
             }
             if listLength(&function.typeParameters) != 0 {
                 analyzer.diagnostics.reportError(
@@ -3129,7 +3212,9 @@ fn declareSemanticFunctions(
                     function.span
                 )
             }
-            if !isSemanticCReturnType(&semantic.returnType) &&
+            const layoutResult = !function.blocking && !function.callback &&
+                isSemanticCLayoutRecord(&analyzer, &semantic.returnType)
+            if !isSemanticCReturnType(&semantic.returnType) && !layoutResult &&
                 !isSemanticRuntimeTaskReturn(
                     &semantic.returnType,
                     cSymbol,
@@ -3196,7 +3281,12 @@ fn declareSemanticFunctions(
                 }
                 function.parameters.PushFront($parameter)
             }
-            if isReservedSemanticCSymbol(cSymbol) {
+            const reserved = if function.hasBody {
+                isReservedSemanticCSymbol(cSymbol)
+            } else {
+                isReservedSemanticCImport(cSymbol)
+            }
+            if reserved {
                 analyzer.diagnostics.reportError(
                     "FDN2115",
                     "C ABI symbol is reserved " + cSymbol,

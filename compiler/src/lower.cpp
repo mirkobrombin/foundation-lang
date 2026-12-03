@@ -306,6 +306,7 @@ class Lowerer {
         function.exported = source.exported;
         function.cSymbol = source.cSymbol;
         function.hasBody = source.hasBody;
+        function.variadic = source.variadic;
         function.closure = source.closure;
         function.method = !source.ownerType.empty();
         if (source.receiver.has_value()) {

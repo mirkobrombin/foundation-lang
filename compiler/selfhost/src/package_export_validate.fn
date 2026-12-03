@@ -35,6 +35,10 @@ fn exportFunctionFailure(
     exportFormat packageExportFormat,
     &callbacks arena<exportCallback>
 ) Option<String> {
+    if packageExportFormatIsGoDynamic(exportFormat) && piiKindIs(function.result.kind, "struct") {
+        return .Some("result of " + function.foundationName +
+            "; go-dynamic cannot return a struct by value, use go-cgo")
+    }
     if !optionStringPresent(exportMappedType(&function.result, exportFormat, &callbacks)) {
         return .Some("result of " + function.foundationName)
     }

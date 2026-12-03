@@ -276,6 +276,25 @@ fn cFunctionName(&program firProgram, function u64) String {
     result
 }
 
+// The C symbol a call passing variadic arguments invokes directly, empty
+// when the call is not one.
+fn cVariadicCallSymbol(&program firProgram, function u64, arguments u64) String {
+    if function >= program.functions.len() return ""
+    var declaration = match program.functions.take(function) {
+        None: panic("FIR function slot is empty")
+        Some(found): found
+    }
+    var result = ""
+    if declaration.variadic && arguments > declaration.parameters.len() {
+        match copyFirStringOption(declaration.cSymbol) {
+            None: {}
+            Some(symbol): { result = symbol }
+        }
+    }
+    program.functions.restore(function, $declaration)
+    result
+}
+
 fn cFunctionAdapterName(&program firProgram, function u64) String {
     cFunctionName(&program, function) + "_value_adapter"
 }

@@ -65,6 +65,9 @@ fn piiTypeFor(&program firProgram, &type semanticType) piiType {
     if isCSemanticFunction(&type) {
         result.abi = "c11"
     }
+    if type.kind.Matches("Array") {
+        result.length = type.declaration
+    }
     if type.kind.Matches("Invalid") || type.kind.Matches("Never") ||
         type.kind.Matches("Parameter") {
         result.name = "invalid"
@@ -145,6 +148,7 @@ fn piiFunctionFor(&program firProgram, &function firFunction) piiFunction {
         foundationName = text.Copy(function.name)
         cSymbol = symbol
         exported = function.hasBody
+        variadic = function.variadic
         parameters = newArena<piiParameter>()
         result = piiTypeFor(&program, &function.returnType)
         resultOwnership = resultOwnership
@@ -200,6 +204,10 @@ fn piiPointerLike(&type semanticType) bool {
 }
 
 fn piiLayoutFieldSafe(&type semanticType) bool {
+    if type.kind.Matches("Array") && type.arguments.len() == 1 && type.declaration != 0 {
+        var element = semanticTypeArgument(&type, 0)
+        return piiLayoutFieldSafe(&element)
+    }
     (isSemanticMachineScalar(&type) && !type.kind.Matches("Void") &&
         !type.kind.Matches("Never")) || type.kind.Matches("Raw") ||
         type.kind.Matches("RawConst") || isCSemanticFunction(&type) ||
@@ -261,7 +269,7 @@ fn collectPiiStructLayout(
     span sourceSpan
 ) bool {
     if !type.kind.Matches("StructValue") {
-        if !piiPointerLike(&type) return true
+        if !piiPointerLike(&type) && !type.kind.Matches("Array") return true
         var valid = true
         var index u64 = 0
         while index < type.arguments.len() {

@@ -102,12 +102,17 @@ fn llvmNamedFunctionSignature(
     native bool,
     symbol String
 ) String {
-    const indirect = llvmUsesExternalResultPointer(&function)
+    const structResult = llvmCImportResult(&program, &function, native)
+    const indirect = llvmUsesExternalResultPointer(&function) || structResult.indirect
     var builder = text.NewBuilder()
     llvmWrite(&builder, if function.diverges || indirect {
         "void"
     } else {
-        llvmTypeName(&function.returnType)
+        if structResult.direct == "" {
+            llvmTypeName(&function.returnType)
+        } else {
+            text.Copy(structResult.direct)
+        }
     })
     llvmWrite(&builder, " @" + symbol + "(")
     var wrote = false
@@ -147,6 +152,9 @@ fn llvmNamedFunctionSignature(
             llvmWrite(&builder, ", ")
         }
         llvmWrite(&builder, "ptr")
+    }
+    if function.variadic && native {
+        llvmWrite(&builder, ", ...")
     }
     llvmWrite(&builder, ")")
     discard program

@@ -65,6 +65,7 @@ struct PiiType {
     std::string name;
     std::string abi;
     bool nullable{};
+    std::uint64_t length{};
     std::vector<PiiType> arguments;
 };
 
@@ -126,6 +127,7 @@ struct PiiFunction {
     std::optional<PiiHandle> handle;
     std::optional<PiiCallback> callback;
     std::optional<PiiSourceSpan> source;
+    bool variadic{};
 };
 
 struct ForeignProvenance {

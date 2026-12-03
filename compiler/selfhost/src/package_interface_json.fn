@@ -53,6 +53,9 @@ fn piiTypeJSON(&type piiType) String {
     if type.nullable {
         result += ",\"nullable\":true"
     }
+    if piiKindIs(type.kind, "array") {
+        result += ",\"length\":" + format.U64(type.length)
+    }
     if type.arguments.len() != 0 {
         result += ",\"arguments\":["
         var index u64 = 0
@@ -121,6 +124,7 @@ fn piiFunctionJSON(&function piiFunction) String {
         ",\"c_symbol\":" + applicationJSONString(function.cSymbol) +
         ",\"direction\":" + ("\"export\"" if function.exported else "\"import\"") +
         ",\"abi\":\"c11\",\"parameters\":" + piiParametersJSON(&function.parameters) +
+        (",\"variadic\":true" if function.variadic else "") +
         ",\"result\":" + piiTypeJSON(&function.result) +
         ",\"result_ownership\":" +
         applicationJSONString(piiOwnershipName(function.resultOwnership)) +

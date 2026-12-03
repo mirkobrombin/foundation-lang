@@ -317,6 +317,20 @@ fn semanticFunctionTask(
     value
 }
 
+fn semanticFunctionVariadic(
+    &source program,
+    function u64
+) bool {
+    if function >= source.functions.len() return false
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(declaration): declaration
+    }
+    const value = declaration.variadic
+    source.functions.restore(function, $declaration)
+    value
+}
+
 fn semanticFunctionHasCSymbol(
     &source program,
     function u64
@@ -603,6 +617,10 @@ fn semanticFunctionValueType(
     if suspension.blockingCall {
         analyzer.diagnostics.reportError(
             "FDN2178", "blocking function cannot be used as a function value", span)
+    }
+    if semanticFunctionVariadic(&source, function) {
+        analyzer.diagnostics.reportError(
+            "FDN2511", "variadic C function cannot be used as a function value", span)
     }
     if suspension.callbackCall {
         analyzer.diagnostics.reportError(

@@ -164,6 +164,25 @@ bool isReservedCSymbol(std::string_view value) {
     return value == "main" || value.starts_with("fdn_") || value.starts_with('_');
 }
 
+bool isReservedCImport(std::string_view value) {
+    return value == "main" || value.starts_with("fdn_");
+}
+
+struct CSymbolShape {
+    bool body = false;
+    bool blocking = false;
+    bool callback = false;
+    Type returnType;
+    std::vector<Type> parameterTypes;
+    bool variadic = false;
+
+    bool sharesImport(const CSymbolShape &other) const {
+        return !body && !other.body && !blocking && !other.blocking && !callback &&
+               !other.callback && returnType == other.returnType &&
+               parameterTypes == other.parameterTypes && variadic == other.variadic;
+    }
+};
+
 bool isCParameterType(const Type &type, std::string_view symbol,
                       std::string_view packageName) {
     return (isMachineScalar(type) && type != voidType && type != neverType) ||
@@ -998,6 +1017,11 @@ class Analyzer {
     bool isCRecordType(const Type &type) const {
         std::unordered_set<std::string> active;
         return isCRecordType(type, active);
+    }
+
+    bool isCLayoutRecord(const Type &type) const {
+        return type.kind == TypeKind::Struct && type.arguments.empty() &&
+               type.declaration < model_.structs.size() && model_.structs[type.declaration].cLayout;
     }
 
     Type resolveParameterType(const Parameter &parameter) {
@@ -2094,7 +2118,7 @@ class Analyzer {
 
     void declareFunctions() {
         bool foundMain = false;
-        std::unordered_set<std::string> cSymbols;
+        std::unordered_map<std::string, CSymbolShape> cSymbols;
         std::unordered_set<std::string> callbackCancelSymbols;
         std::unordered_set<std::string> testNames;
         methods_.resize(program_.structs.size() + program_.enums.size());
@@ -2258,12 +2282,24 @@ class Analyzer {
                 }
             }
 
+            if (function.variadic &&
+                (function.hasBody || function.blocking || function.callback ||
+                 function.parameters.empty())) {
+                diagnostics_.error("FDN2511",
+                                   "... is valid only after a fixed parameter of a bodyless extern c fn import",
+                                   function.span);
+            }
             if (function.cSymbol.has_value()) {
                 if (!isCIdentifier(*function.cSymbol)) {
                     diagnostics_.error("FDN2110", "invalid C or C++ symbol " +
                                                        *function.cSymbol,
                                        function.span);
-                } else if (!cSymbols.emplace(*function.cSymbol).second) {
+                } else if (const auto shape =
+                               CSymbolShape{function.hasBody, function.blocking,
+                                            function.callback, semantic.returnType,
+                                            semantic.parameterTypes, function.variadic};
+                           !cSymbols.emplace(*function.cSymbol, shape).second &&
+                           !cSymbols.at(*function.cSymbol).sharesImport(shape)) {
                     diagnostics_.error("FDN2111", "duplicate C symbol " + *function.cSymbol,
                                        function.span);
                 } else if (callbackCancelSymbols.contains(*function.cSymbol)) {
@@ -2276,7 +2312,9 @@ class Analyzer {
                     diagnostics_.error("FDN2112", "C ABI function cannot be generic",
                                        function.span);
                 }
-                if (!isCReturnType(semantic.returnType) &&
+                const auto layoutResult = !function.blocking && !function.callback &&
+                                          isCLayoutRecord(semantic.returnType);
+                if (!isCReturnType(semantic.returnType) && !layoutResult &&
                     !isRuntimeTaskReturn(semantic.returnType, *function.cSymbol,
                                          function.packageName)) {
                     diagnostics_.error("FDN2113", "return type is not C ABI safe",
@@ -2300,7 +2338,8 @@ class Analyzer {
                                            function.parameters[parameter].span);
                     }
                 }
-                if (isReservedCSymbol(*function.cSymbol)) {
+                if (function.hasBody ? isReservedCSymbol(*function.cSymbol)
+                                     : isReservedCImport(*function.cSymbol)) {
                     diagnostics_.error("FDN2115", "C ABI symbol is reserved " +
                                                        *function.cSymbol,
                                        function.span);
@@ -3950,6 +3989,11 @@ class Analyzer {
                                        "callback function cannot be used as a function value",
                                        expression.span);
                 }
+                if (program_.functions[functionId].variadic) {
+                    diagnostics_.error("FDN2511",
+                                       "variadic C function cannot be used as a function value",
+                                       expression.span);
+                }
                 if (expected.has_value() && isCFunction(*expected) &&
                     !program_.functions[functionId].cSymbol.has_value()) {
                     diagnostics_.error(
@@ -5555,8 +5599,34 @@ class Analyzer {
             diagnostics_.error("FDN2213",
                                "C ABI call with a raw pointer requires an unsafe block", span);
         }
-        if (arguments.size() != signature.parameters.size()) {
+        const auto variadic = program_.functions[function].variadic;
+        if (variadic ? arguments.size() < signature.parameters.size()
+                     : arguments.size() != signature.parameters.size()) {
             diagnostics_.error("FDN2010", "wrong argument count for " + call.callee, span);
+        }
+        if (variadic) {
+            if (unsafeDepth_ == 0) {
+                diagnostics_.error("FDN2213", "variadic C call requires an unsafe block", span);
+            }
+            if (arguments.size() > signature.parameters.size()) {
+                rejectNamedArguments(call.argumentNames, "variadic C call", span);
+            }
+            for (auto index = signature.parameters.size(); index < arguments.size(); ++index) {
+                const auto &extra = arguments[index];
+                if (extra == invalidType) {
+                    continue;
+                }
+                if (!(isMachineScalar(extra) && extra != voidType && extra != neverType) &&
+                    !isCFunction(extra) &&
+                    !((extra.kind == TypeKind::Raw || extra.kind == TypeKind::RawConst) &&
+                      extra.arguments.size() == 1)) {
+                    diagnostics_.error(
+                        "FDN2510",
+                        "variadic C argument must be a machine scalar, raw pointer, or C "
+                        "function pointer",
+                        span);
+                }
+            }
         }
         std::vector<std::optional<Type>> inferred(
             program_.functions[function].typeParameters.size());

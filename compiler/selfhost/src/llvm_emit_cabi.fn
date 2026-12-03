@@ -1,0 +1,214 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+// How a @layout(c) struct result crosses the C ABI: in registers as the
+// coerced LLVM type, or in memory through a hidden result pointer.
+struct llvmCResult {
+    direct String
+    indirect bool
+}
+
+// The scalars of a struct flattened to byte offsets, with floating set
+// to 1 for f32 and f64.
+struct llvmCPieces {
+    offsets own arena<u64>
+    sizes own arena<u64>
+    floating own arena<u64>
+}
+
+@target(linux)
+fn llvmCTargetWindows() bool {
+    false
+}
+
+@target(macos)
+fn llvmCTargetWindows() bool {
+    false
+}
+
+@target(windows)
+fn llvmCTargetWindows() bool {
+    true
+}
+
+fn llvmCLayoutResult(&program firProgram, &function firFunction) Option<llvmCResult> {
+    if function.diverges || !optionStringPresent(copyFirStringOption(function.cSymbol)) {
+        return .None
+    }
+    var type = copySemanticType(&function.returnType)
+    if !type.kind.Matches("StructValue") || type.arguments.len() != 0 return .None
+    if !llvmStructIsCLayout(&program, type.declaration) return .None
+    .Some(llvmCClassify(&program, &type))
+}
+
+// The lowering of an imported C function result, empty when the result is
+// not a @layout(c) struct or the signature is not the native one.
+fn llvmCImportResult(&program firProgram, &function firFunction, native bool) llvmCResult {
+    if !native || function.hasBody return llvmCDirect("")
+    match llvmCLayoutResult(&program, &function) {
+        None: llvmCDirect("")
+        Some(found): found
+    }
+}
+
+fn llvmCFlatten(&program firProgram, &type semanticType, base u64, &pieces llvmCPieces) void {
+    if type.kind.Matches("Array") {
+        if type.arguments.len() != 1 return
+        var element = semanticTypeArgument(&type, 0)
+        const stride = llvmMemberSize(&program, &element)
+        var index u64 = 0
+        while index < type.declaration {
+            llvmCFlatten(&program, &element, base + index * stride, &pieces)
+            index += 1
+        }
+        return
+    }
+    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+        var declaration = cStructAt(&program, type.declaration)
+        var index u64 = 0
+        while index < declaration.fields.len() {
+            var field = match declaration.fields.take(index) {
+                None: panic("FIR struct field slot is empty")
+                Some(found): found
+            }
+            const offset = llvmStructFieldOffset(&program, type.declaration, index)
+            llvmCFlatten(&program, &field.type, base + offset, &pieces)
+            declaration.fields.restore(index, $field)
+            index += 1
+        }
+        return
+    }
+    discard pieces.offsets.add(base)
+    discard pieces.sizes.add(llvmMemberSize(&program, &type))
+    discard pieces.floating.add(if type.kind.Matches("F32") || type.kind.Matches("F64") { 1 } else { 0 })
+}
+
+// Lowers a @layout(c) struct result the way the platform C compiler does:
+// SysV x86-64 splits it into two eightbytes, AAPCS64 returns homogeneous
+// float aggregates in vector registers and other aggregates up to 16 bytes
+// in general registers, and Windows x64 returns only 1, 2, 4 or 8 byte
+// aggregates in a register.
+fn llvmCClassify(&program firProgram, &type semanticType) llvmCResult {
+    var pieces = llvmCPieces {
+        offsets = newArena<u64>()
+        sizes = newArena<u64>()
+        floating = newArena<u64>()
+    }
+    llvmCFlatten(&program, &type, 0, &pieces)
+    const size = llvmMemberSize(&program, &type)
+    const alignment = llvmMemberAlignment(&program, &type)
+    const architecture = llvmHostArchitecture()
+    if architecture == "x86_64" || architecture == "amd64" {
+        if llvmCTargetWindows() return llvmCWindowsResult(size)
+        return llvmCSysvResult(&pieces, size)
+    }
+    if architecture == "aarch64" || architecture == "arm64" {
+        return llvmCAapcsResult(&pieces, size, alignment)
+    }
+    panic("C struct results are lowered only on x86_64 and aarch64")
+}
+
+fn llvmCIndirect() llvmCResult {
+    llvmCResult { direct = "" indirect = true }
+}
+
+fn llvmCDirect(type String) llvmCResult {
+    llvmCResult { direct = text.Copy(type) indirect = false }
+}
+
+fn llvmCInteger(bytes u64) String {
+    "i" + format.U64(bytes * 8)
+}
+
+fn llvmCWindowsResult(size u64) llvmCResult {
+    if size == 1 || size == 2 || size == 4 || size == 8 return llvmCDirect(llvmCInteger(size))
+    llvmCIndirect()
+}
+
+fn llvmCSysvResult(&pieces llvmCPieces, size u64) llvmCResult {
+    if size > 16 return llvmCIndirect()
+    var index u64 = 0
+    while index < pieces.offsets.len() {
+        const pieceSize = cU64At(&pieces.sizes, index)
+        if pieceSize != 0 && cU64At(&pieces.offsets, index) % pieceSize != 0 {
+            return llvmCIndirect()
+        }
+        index += 1
+    }
+    const first = llvmCEightbyte(&pieces, 0, size)
+    if size <= 8 return llvmCDirect(first)
+    llvmCDirect("{ " + first + ", " + llvmCEightbyte(&pieces, 8, size) + " }")
+}
+
+fn llvmCEightbyte(&pieces llvmCPieces, start u64, size u64) String {
+    const width = if size - start < 8 { size - start } else { 8 }
+    var floating = true
+    var low = false
+    var high = false
+    var wide = false
+    var index u64 = 0
+    while index < pieces.offsets.len() {
+        const offset = cU64At(&pieces.offsets, index)
+        if offset >= start && offset < start + 8 {
+            floating = floating && cU64At(&pieces.floating, index) == 1
+            wide = wide || cU64At(&pieces.sizes, index) == 8
+            low = low || offset == start
+            high = high || offset >= start + 4
+        }
+        index += 1
+    }
+    if !floating || (!low && !high) return llvmCInteger(width)
+    if wide return "double"
+    if high return "<2 x float>"
+    "float"
+}
+
+fn llvmCAapcsResult(&pieces llvmCPieces, size u64, alignment u64) llvmCResult {
+    const count = pieces.offsets.len()
+    if count != 0 && count <= 4 {
+        const element = cU64At(&pieces.sizes, 0)
+        var homogeneous = size == count * element
+        var index u64 = 0
+        while homogeneous && index < count {
+            homogeneous = cU64At(&pieces.floating, index) == 1 &&
+                cU64At(&pieces.sizes, index) == element &&
+                cU64At(&pieces.offsets, index) == index * element
+            index += 1
+        }
+        if homogeneous {
+            const name = if element == 8 { "double" } else { "float" }
+            var members = text.Copy(name)
+            var member u64 = 1
+            while member < count {
+                members += ", " + text.Copy(name)
+                member += 1
+            }
+            return llvmCDirect("{ " + members + " }")
+        }
+    }
+    if size > 16 return llvmCIndirect()
+    if size <= 8 return llvmCDirect(llvmCInteger(size))
+    if alignment == 16 return llvmCDirect("i128")
+    llvmCDirect("[2 x i64]")
+}
+
+// Moves a value between two types of the same bytes the way a C compiler
+// coerces a struct result: through memory large enough for both.
+fn llvmCCoerce(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    from String,
+    value String,
+    to String,
+    size u64
+) String {
+    const slot = llvmNextTemporary(&state)
+    llvmStackSlot(&state, slot, "[" + format.U64(llvmAlignUp(size, 16)) + " x i8], align 16")
+    llvmInstruction(&builder, &state, "store " + from + " " + value + ", ptr " + slot +
+        ", align 16")
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = load " + to + ", ptr " + slot + ", align 16")
+    result
+}

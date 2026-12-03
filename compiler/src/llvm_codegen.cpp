@@ -1345,7 +1345,8 @@ class LlvmEmitter {
             parameters.push_back(parameter);
         }
         if (!function.hasBody && function.cSymbol.has_value()) {
-            if (containsAggregate(function.returnType) ||
+            if ((containsAggregate(function.returnType) &&
+                 !nativeStructResult(function).has_value()) ||
                 std::any_of(function.parameters.begin(), function.parameters.end(),
                             [&](const FirLocalId local) {
                                 return local < function.locals.size() &&
@@ -1366,9 +1367,216 @@ class LlvmEmitter {
     }
 
     // Every supported C ABI returns fdn_string through a hidden result pointer, whether the
-    // symbol is imported or exported.
-    bool usesNativeResultPointer(const FirFunction &function) const {
-        return function.cSymbol.has_value() && function.returnType == stringType;
+    // symbol is imported or exported. A @layout(c) struct takes one when the target ABI
+    // returns it in memory.
+    bool usesNativeResultPointer(const FirFunction &function) {
+        if (!function.cSymbol.has_value()) {
+            return false;
+        }
+        if (function.returnType == stringType) {
+            return true;
+        }
+        const auto result = nativeStructResult(function);
+        return result.has_value() && result->indirect;
+    }
+
+    struct NativeStructResult {
+        llvm::Type *direct = nullptr;
+        bool indirect = false;
+    };
+
+    struct CScalarPiece {
+        std::uint64_t offset = 0;
+        std::uint64_t size = 0;
+        bool floating = false;
+    };
+
+    bool isCLayoutStruct(const Type &type) const {
+        return type.kind == TypeKind::Struct && type.arguments.empty() &&
+               type.declaration < program_.structs.size() &&
+               program_.structs[type.declaration].cLayout;
+    }
+
+    std::optional<NativeStructResult> nativeStructResult(const FirFunction &function) {
+        if (!function.cSymbol.has_value() || function.diverges ||
+            !isCLayoutStruct(function.returnType)) {
+            return std::nullopt;
+        }
+        return classifyStructResult(function.returnType);
+    }
+
+    bool flattenCPieces(const Type &type, std::uint64_t base,
+                        std::vector<CScalarPiece> &pieces) {
+        const auto &layout = module_.getDataLayout();
+        if (type.kind == TypeKind::Array) {
+            if (type.arguments.size() != 1) {
+                return false;
+            }
+            auto *element = typeOf(type.arguments.front());
+            if (element == nullptr || element->isVoidTy()) {
+                return false;
+            }
+            const auto stride = layout.getTypeAllocSize(element).getFixedValue();
+            for (std::size_t index = 0; index < type.declaration; ++index) {
+                if (!flattenCPieces(type.arguments.front(), base + index * stride, pieces)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (type.kind == TypeKind::Struct) {
+            if (!isCLayoutStruct(type)) {
+                return false;
+            }
+            auto *record = typeOf(type);
+            if (record == nullptr || !record->isStructTy()) {
+                return false;
+            }
+            const auto &declaration = program_.structs[type.declaration];
+            for (std::size_t field = 0; field < declaration.fields.size(); ++field) {
+                std::vector<llvm::Value *> indices{
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0)};
+                for (const auto element : structFieldPath(type.declaration, field)) {
+                    indices.push_back(
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), element));
+                }
+                const auto offset = layout.getIndexedOffsetInType(record, indices);
+                if (offset < 0 ||
+                    !flattenCPieces(declaration.fields[field].type,
+                                    base + static_cast<std::uint64_t>(offset), pieces)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        auto *scalar = typeOf(type);
+        if (scalar == nullptr || scalar->isVoidTy() || scalar->isAggregateType()) {
+            return false;
+        }
+        pieces.push_back({base, layout.getTypeStoreSize(scalar).getFixedValue(),
+                          type.kind == TypeKind::F32 || type.kind == TypeKind::F64});
+        return true;
+    }
+
+    // Lowers a @layout(c) struct result the way the platform C compiler does: SysV x86-64
+    // splits it into two eightbytes, AAPCS64 returns homogeneous float aggregates in
+    // vector registers and other aggregates up to 16 bytes in general registers, and
+    // Windows x64 returns only 1, 2, 4 or 8 byte aggregates in a register.
+    NativeStructResult classifyStructResult(const Type &type) {
+        const auto &layout = module_.getDataLayout();
+        auto *record = typeOf(type);
+        std::vector<CScalarPiece> pieces;
+        if (record == nullptr || !flattenCPieces(type, 0, pieces)) {
+            return {};
+        }
+        const auto size = layout.getTypeAllocSize(record).getFixedValue();
+        const auto alignment = layout.getABITypeAlign(record).value();
+        const llvm::Triple triple(module_.getTargetTriple());
+        const auto integer = [&](std::uint64_t bytes) -> llvm::Type * {
+            return llvm::IntegerType::get(context_, static_cast<unsigned>(bytes * 8));
+        };
+        if (size == 0) {
+            return {};
+        }
+        if (triple.getArch() == llvm::Triple::x86_64 && triple.isOSWindows()) {
+            if (size == 1 || size == 2 || size == 4 || size == 8) {
+                return {integer(size), false};
+            }
+            return {nullptr, true};
+        }
+        if (triple.getArch() == llvm::Triple::x86_64) {
+            if (size > 16) {
+                return {nullptr, true};
+            }
+            for (const auto &piece : pieces) {
+                if (piece.size != 0 && piece.offset % piece.size != 0) {
+                    return {nullptr, true};
+                }
+            }
+            std::vector<llvm::Type *> eightbytes;
+            for (std::uint64_t start = 0; start < size; start += 8) {
+                const auto width = std::min<std::uint64_t>(8, size - start);
+                auto floating = true;
+                auto low = false;
+                auto high = false;
+                auto wide = false;
+                for (const auto &piece : pieces) {
+                    if (piece.offset < start || piece.offset >= start + 8) {
+                        continue;
+                    }
+                    floating = floating && piece.floating;
+                    wide = wide || piece.size == 8;
+                    low = low || piece.offset == start;
+                    high = high || piece.offset >= start + 4;
+                }
+                if (!floating || (!low && !high)) {
+                    eightbytes.push_back(integer(width));
+                    continue;
+                }
+                if (wide) {
+                    eightbytes.push_back(llvm::Type::getDoubleTy(context_));
+                    continue;
+                }
+                if (high) {
+                    eightbytes.push_back(
+                        llvm::FixedVectorType::get(llvm::Type::getFloatTy(context_), 2));
+                    continue;
+                }
+                eightbytes.push_back(llvm::Type::getFloatTy(context_));
+            }
+            if (eightbytes.size() == 1) {
+                return {eightbytes.front(), false};
+            }
+            return {llvm::StructType::get(context_, eightbytes), false};
+        }
+        if (triple.getArch() == llvm::Triple::aarch64) {
+            const auto homogeneous =
+                !pieces.empty() && pieces.size() <= 4 &&
+                std::all_of(pieces.begin(), pieces.end(), [&](const CScalarPiece &piece) {
+                    return piece.floating && piece.size == pieces.front().size;
+                });
+            if (homogeneous) {
+                auto contiguous = size == pieces.size() * pieces.front().size;
+                for (std::size_t index = 0; contiguous && index < pieces.size(); ++index) {
+                    contiguous = pieces[index].offset == index * pieces.front().size;
+                }
+                if (contiguous) {
+                    auto *element = pieces.front().size == 8 ? llvm::Type::getDoubleTy(context_)
+                                                             : llvm::Type::getFloatTy(context_);
+                    return {llvm::StructType::get(
+                                context_, std::vector<llvm::Type *>(pieces.size(), element)),
+                            false};
+                }
+            }
+            if (size > 16) {
+                return {nullptr, true};
+            }
+            if (size <= 8) {
+                return {integer(size), false};
+            }
+            if (alignment == 16) {
+                return {integer(16), false};
+            }
+            return {llvm::ArrayType::get(integer(8), 2), false};
+        }
+        return {};
+    }
+
+    // Moves a value between two types of the same bytes the way a C compiler coerces a
+    // struct result: through memory large enough for both.
+    llvm::Value *coerceThroughMemory(llvm::IRBuilder<> &builder, llvm::Value *value,
+                                     llvm::Type *target) {
+        const auto &layout = module_.getDataLayout();
+        auto *source = value->getType();
+        const auto size = std::max(layout.getTypeAllocSize(source).getFixedValue(),
+                                   layout.getTypeAllocSize(target).getFixedValue());
+        const auto alignment =
+            std::max(layout.getABITypeAlign(source), layout.getABITypeAlign(target));
+        auto *buffer = builder.CreateAlloca(
+            llvm::ArrayType::get(llvm::Type::getInt8Ty(context_), size), nullptr, "c.result");
+        buffer->setAlignment(alignment);
+        builder.CreateAlignedStore(value, buffer, alignment);
+        return builder.CreateAlignedLoad(target, buffer, alignment);
     }
 
     bool containsAggregate(const Type &type) const {
@@ -1477,7 +1685,10 @@ class LlvmEmitter {
             functions_[id] = declaration;
             if (function.cSymbol.has_value()) {
                 auto *nativeSignature = nativeFunctionType(function);
-                if (nativeSignature != nullptr) {
+                auto *shared = function.hasBody ? nullptr : module_.getFunction(*function.cSymbol);
+                if (shared != nullptr && shared->getFunctionType() == nativeSignature) {
+                    nativeFunctions_[id] = shared;
+                } else if (nativeSignature != nullptr) {
                     nativeFunctions_[id] =
                         llvm::Function::Create(nativeSignature, llvm::GlobalValue::ExternalLinkage,
                                                *function.cSymbol, module_);
@@ -2134,7 +2345,15 @@ class LlvmEmitter {
 
     llvm::FunctionType *nativeFunctionType(const FirFunction &function) {
         const auto indirectResult = usesNativeResultPointer(function);
+        const auto structResult = nativeStructResult(function);
+        if (structResult.has_value() && structResult->direct == nullptr &&
+            !structResult->indirect) {
+            fail(function.sourceSpan,
+                 "LLVM backend cannot return a C struct on this target: " + function.name);
+            return nullptr;
+        }
         auto *result = function.diverges || indirectResult ? llvm::Type::getVoidTy(context_)
+                       : structResult.has_value()          ? structResult->direct
                                                            : abiTypeOf(function.returnType);
         if (result == nullptr) {
             fail(function.sourceSpan,
@@ -2155,7 +2374,7 @@ class LlvmEmitter {
             }
             parameters.push_back(parameter);
         }
-        return llvm::FunctionType::get(result, parameters, false);
+        return llvm::FunctionType::get(result, parameters, function.variadic);
     }
 
     void storeEnumTag(llvm::Value* address, const Type& type, FirVariantId variant,
@@ -5235,7 +5454,7 @@ class LlvmEmitter {
                 return {};
             }
             if (program_.functions[call.function].diverges) {
-                builder_.CreateCall(functions_[call.function], values);
+                builder_.CreateCall(callTarget(call), values);
                 builder_.CreateUnreachable();
                 return {llvm::PoisonValue::get(llvm::Type::getInt8Ty(context_)), true};
             }
@@ -5243,12 +5462,12 @@ class LlvmEmitter {
                 auto *storage = createEntryAlloca(typeOf(type), "external.result");
                 auto invocationValues = values;
                 invocationValues.insert(invocationValues.begin(), storage);
-                auto *invocation = builder_.CreateCall(functions_[call.function], invocationValues);
+                auto *invocation = builder_.CreateCall(callTarget(call), invocationValues);
                 invocation->addParamAttr(
                     0, llvm::Attribute::getWithStructRetType(context_, typeOf(type)));
                 result = builder_.CreateLoad(typeOf(type), storage, "external.result.value");
             } else {
-                result = builder_.CreateCall(functions_[call.function], values);
+                result = builder_.CreateCall(callTarget(call), values);
             }
             break;
         case FirCallKind::Print:
@@ -6566,6 +6785,60 @@ class LlvmEmitter {
             if (!wrapper->empty()) {
                 continue;
             }
+            emitNativeWrapper(id, wrapper, target, {});
+        }
+    }
+
+    llvm::Value *promoteVariadic(llvm::IRBuilder<> &builder, llvm::Value *value,
+                                 const Type &type) {
+        if (type.kind == TypeKind::F32) {
+            return builder.CreateFPExt(value, llvm::Type::getDoubleTy(context_));
+        }
+        if (value->getType()->isIntegerTy() &&
+            value->getType()->getIntegerBitWidth() < 32) {
+            return builder.CreateIntCast(value, llvm::Type::getInt32Ty(context_),
+                                         isSignedInteger(type));
+        }
+        return value;
+    }
+
+    llvm::Function *variadicWrapper(FirFunctionId id, const std::vector<Type> &extras) {
+        for (const auto &[key, wrapper] : variadicWrappers_) {
+            if (key.first == id && key.second == extras) {
+                return wrapper;
+            }
+        }
+        auto *base = functions_[id];
+        std::vector<llvm::Type *> parameters(base->getFunctionType()->param_begin(),
+                                             base->getFunctionType()->param_end());
+        for (const auto &extra : extras) {
+            parameters.push_back(typeOf(extra));
+        }
+        auto *wrapper = llvm::Function::Create(
+            llvm::FunctionType::get(base->getReturnType(), parameters, false),
+            llvm::GlobalValue::InternalLinkage,
+            base->getName() + ".va." + std::to_string(variadicWrappers_.size()), module_);
+        variadicWrappers_.push_back({{id, extras}, wrapper});
+        emitNativeWrapper(id, wrapper, nativeFunctions_[id], extras);
+        return wrapper;
+    }
+
+    llvm::Function *callTarget(const FirCallExpression &call) {
+        const auto &callee = program_.functions[call.function];
+        if (!callee.variadic || call.arguments.size() <= callee.parameters.size()) {
+            return functions_[call.function];
+        }
+        std::vector<Type> extras;
+        for (auto index = callee.parameters.size(); index < call.arguments.size(); ++index) {
+            extras.push_back(function_->expressions[call.arguments[index]].type);
+        }
+        return variadicWrapper(call.function, extras);
+    }
+
+    void emitNativeWrapper(FirFunctionId id, llvm::Function *wrapper, llvm::Function *target,
+                           const std::vector<Type> &extras) {
+        const auto &function = program_.functions[id];
+        {
             auto *entry = llvm::BasicBlock::Create(context_, "entry", wrapper);
             llvm::IRBuilder<> builder(entry);
             auto *frame = builder.CreateAlloca(frameType_, nullptr, "frame");
@@ -6573,8 +6846,16 @@ class LlvmEmitter {
             const auto indirectResult = usesExternalResultPointer(function);
             const auto exportedResultPointer =
                 function.hasBody && usesNativeResultPointer(function);
+            const auto structResult = nativeStructResult(function);
+            const auto importedStructPointer =
+                !function.hasBody && structResult.has_value() && structResult->indirect;
+            const auto structCoerced = structResult.has_value() && !structResult->indirect;
             const auto resultOffset = indirectResult || exportedResultPointer ? 1 : 0;
-            auto *resultStorage = resultOffset != 0 ? wrapper->getArg(0) : nullptr;
+            llvm::Value *resultStorage = resultOffset != 0 ? wrapper->getArg(0) : nullptr;
+            if (importedStructPointer) {
+                resultStorage = builder.CreateAlloca(typeOf(function.returnType), nullptr,
+                                                     "c.result");
+            }
             std::vector<llvm::Value *> arguments;
             arguments.reserve(function.parameters.size());
             for (std::size_t index = 0; index < function.parameters.size(); ++index) {
@@ -6584,18 +6865,24 @@ class LlvmEmitter {
                                         ? fromAbi(builder, value, function.locals[local].type)
                                         : toAbi(builder, value, function.locals[local].type));
             }
+            for (std::size_t index = 0; index < extras.size(); ++index) {
+                auto *value = wrapper->getArg(
+                    llvmIndex(function.parameters.size() + index + resultOffset));
+                arguments.push_back(
+                    promoteVariadic(builder, toAbi(builder, value, extras[index]), extras[index]));
+            }
             auto invocationArguments = arguments;
-            if (indirectResult) {
+            if (indirectResult || importedStructPointer) {
                 invocationArguments.insert(invocationArguments.begin(), resultStorage);
             }
             auto *result = builder.CreateCall(target, invocationArguments);
-            if (indirectResult) {
+            if (indirectResult || importedStructPointer) {
                 result->addParamAttr(
                     0, llvm::Attribute::getWithStructRetType(context_, typeOf(function.returnType)));
             }
             if (function.diverges) {
                 builder.CreateUnreachable();
-                continue;
+                return;
             }
             builder.CreateCall(
                 module_.getOrInsertFunction("fdn_frame_leave",
@@ -6606,6 +6893,12 @@ class LlvmEmitter {
                 builder.CreateRetVoid();
             } else if (indirectResult) {
                 builder.CreateRetVoid();
+            } else if (importedStructPointer) {
+                builder.CreateRet(builder.CreateLoad(typeOf(function.returnType), resultStorage));
+            } else if (structCoerced) {
+                builder.CreateRet(coerceThroughMemory(
+                    builder, result,
+                    function.hasBody ? structResult->direct : typeOf(function.returnType)));
             } else if (exportedResultPointer) {
                 builder.CreateStore(toAbi(builder, result, function.returnType), resultStorage);
                 builder.CreateRetVoid();
@@ -6840,6 +7133,8 @@ class LlvmEmitter {
     std::unordered_map<std::string, llvm::StructType *> sliceTypes_;
     std::vector<llvm::Function *> functions_;
     std::vector<llvm::Function *> nativeFunctions_;
+    std::vector<std::pair<std::pair<FirFunctionId, std::vector<Type>>, llvm::Function *>>
+        variadicWrappers_;
     std::vector<llvm::Function *> functionAdapters_;
     std::vector<llvm::Function *> closureDrops_;
     std::map<std::string, ContractSupport> contractSupports_;

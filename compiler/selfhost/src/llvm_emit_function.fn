@@ -217,17 +217,31 @@ fn llvmEmitExportedWrapper(
         None: panic("exported function has no C symbol")
         Some(found): found
     }
-    const result = if function.diverges { "void" } else { llvmTypeName(&function.returnType) }
+    const internal = if function.diverges { "void" } else { llvmTypeName(&function.returnType) }
+    const structResult = match llvmCLayoutResult(&program, &function) {
+        None: llvmCDirect("")
+        Some(found): found
+    }
+    const result = if structResult.indirect {
+        "void"
+    } else {
+        if structResult.direct == "" { text.Copy(internal) } else { text.Copy(structResult.direct) }
+    }
     var builder = text.NewBuilder()
-    llvmWrite(&builder, "define " + result + " @" + symbol + "(")
+    llvmWrite(&builder, "define " + text.Copy(result) + " @" + symbol + "(")
+    if structResult.indirect {
+        llvmWrite(&builder, "ptr sret(" + text.Copy(internal) + ") %fdn_result")
+    }
     var arguments = ""
     var parameter u64 = 0
     while parameter < function.parameters.len() {
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
         const argument = llvmTypeName(&valueType) + " %fdn_arg_" + format.U64(parameter)
-        if parameter != 0 {
+        if parameter != 0 || structResult.indirect {
             llvmWrite(&builder, ", ")
+        }
+        if parameter != 0 {
             arguments += ", "
         }
         llvmWrite(&builder, argument)
@@ -264,9 +278,23 @@ fn llvmEmitExportedWrapper(
             llvmInstruction(&builder, &state, "ret void")
         } else {
             const value = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state, value + " = call " + result + " " + target)
+            llvmInstruction(&builder, &state,
+                value + " = call " + text.Copy(internal) + " " + target)
             llvmInstruction(&builder, &state, "call void @fdn_frame_leave(ptr " + frame + ")")
-            llvmInstruction(&builder, &state, "ret " + result + " " + value)
+            if structResult.indirect {
+                llvmInstruction(&builder, &state, "store " + text.Copy(internal) + " " + value +
+                    ", ptr %fdn_result")
+                llvmInstruction(&builder, &state, "ret void")
+            } else {
+                if structResult.direct == "" {
+                    llvmInstruction(&builder, &state, "ret " + text.Copy(result) + " " + value)
+                } else {
+                    const coerced = llvmCCoerce(&builder, &state, text.Copy(internal), value,
+                        text.Copy(result),
+                        llvmMemberSize(&program, &function.returnType))
+                    llvmInstruction(&builder, &state, "ret " + text.Copy(result) + " " + coerced)
+                }
+            }
         }
     }
     llvmWrite(&builder, "}\n\n")

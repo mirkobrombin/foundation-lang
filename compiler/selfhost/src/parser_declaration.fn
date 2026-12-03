@@ -455,11 +455,29 @@ methods parser {
         discard self.expectToken(
             .LeftParen, "FDN1004", "expected ( after function name")
         var parameters = collections.NewList<parameter>()
+        var variadic = false
         if !self.check(.RightParen) {
             var more = true
             while more {
-                parameters.PushFront($self.parseParameter(false))
-                more = self.matchToken(.Comma)
+                if self.atEllipsis() {
+                    const ellipsis = self.advance()
+                    discard self.advance()
+                    discard self.advance()
+                    variadic = true
+                    if !external {
+                        self.diagnostics.reportError(
+                            "FDN2511", "... ends only the parameters of an extern c fn",
+                            ellipsis.span)
+                    }
+                    if !self.check(.RightParen) {
+                        self.diagnostics.reportError(
+                            "FDN2511", "... must be the last parameter", ellipsis.span)
+                    }
+                    more = false
+                } else {
+                    parameters.PushFront($self.parseParameter(false))
+                    more = self.matchToken(.Comma)
+                }
             }
         }
         discard self.expectToken(
@@ -519,7 +537,15 @@ methods parser {
             stateTimeout = .None
             constructor = false
             typeParameterConstraints = functionConstraints
+            variadic = variadic
         }
+    }
+
+    fn atEllipsis(&self) bool {
+        const second = self.peekToken(1)
+        const third = self.peekToken(2)
+        self.check(.Dot) && tokenCode(second.kind) == tokenCode(.Dot) &&
+            tokenCode(third.kind) == tokenCode(.Dot)
     }
 
     fn parseTestDeclaration(&self) functionDeclaration {

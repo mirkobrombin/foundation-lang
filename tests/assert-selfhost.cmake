@@ -287,6 +287,22 @@ foreach(backend IN ITEMS llvm c)
         "-DBACKEND=${backend}")
 endforeach()
 foreach(backend IN ITEMS llvm c)
+    run_selfhost_script("${backend} C struct result run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-struct-result.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_struct_result.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-struct-result.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} variadic C call run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-variadic.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_variadic.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-variadic.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} shared C import run" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-import-shared.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-import-shared.out"
+        "-DBACKEND=${backend}")
+endforeach()
+foreach(backend IN ITEMS llvm c)
     run_checked("${backend} nested variant payload test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/variant-payload-nested.fn" --backend "${backend}")
 endforeach()
@@ -305,6 +321,18 @@ require_rejected_parity("offset-of-field" 1 "FDN2505]: offsetOf names unknown fi
     check "${ROOT}/tests/cases/reject/offset-of-field.fn")
 require_rejected_parity("offset-of-plain" 1 "FDN2505]: offsetOf requires a @layout\\(c\\) struct"
     check "${ROOT}/tests/cases/reject/offset-of-plain.fn")
+require_rejected_parity("c-import-mismatch" 1 "FDN2111]: duplicate C symbol free"
+    check "${ROOT}/tests/cases/reject/c-import-mismatch.fn")
+require_rejected_parity("c-export-reserved" 1 "FDN2115]: C ABI symbol is reserved _hidden_export"
+    check "${ROOT}/tests/cases/reject/c-export-reserved.fn")
+require_rejected_parity("c-variadic-string" 1 "FDN2510]: variadic C argument must be a machine scalar"
+    check "${ROOT}/tests/cases/reject/c-variadic-string.fn")
+require_rejected_parity("c-variadic-unsafe" 1 "FDN2213]: variadic C call requires an unsafe block"
+    check "${ROOT}/tests/cases/reject/c-variadic-unsafe.fn")
+require_rejected_parity("c-variadic-body" 1 "FDN2511]: ... is valid only after a fixed parameter"
+    check "${ROOT}/tests/cases/reject/c-variadic-body.fn")
+require_rejected_parity("c-variadic-local" 1 "FDN2511]: ... ends only the parameters of an extern c fn"
+    check "${ROOT}/tests/cases/reject/c-variadic-local.fn")
 require_rejected_parity("c-array-plain-record" 1 "FDN2114]: parameter type is not C ABI safe"
     check "${ROOT}/tests/cases/reject/c-array-plain-record.fn")
 require_rejected_parity("c-layout-packed-borrow" 1 "FDN2508]: field Length of a packed struct may be misaligned"
@@ -762,6 +790,28 @@ foreach(format IN ITEMS zig rust go-cgo go-dynamic)
             "${export_work}/stage0-${format}/${file}" "${export_work}/selfhost-${format}/${file}")
     endforeach()
 endforeach()
+set(layout_work "${PARITY_DIRECTORY}/layout-export")
+set(layout_project "${layout_work}/project")
+file(MAKE_DIRECTORY "${layout_project}")
+file(COPY "${ROOT}/tests/projects/c-layout-interface/" DESTINATION "${layout_project}")
+run_checked("layout package resolve" "${STAGE0}" package resolve "${layout_project}")
+foreach(format IN ITEMS zig rust go-cgo)
+    require_report_parity("layout package export ${format}" "${layout_work}" package export
+        "${layout_project}" -o "${layout_work}/<side>-${format}" --format ${format})
+    package_export_files(${format} layout_files)
+    foreach(file IN LISTS layout_files ITEMS native/include/sample_layout.h
+            native/share/foundation/sample_layout.pii.json)
+        require_same_file("layout package export ${format} ${file}"
+            "${layout_work}/stage0-${format}/${file}" "${layout_work}/selfhost-${format}/${file}")
+    endforeach()
+endforeach()
+file(READ "${layout_work}/selfhost-zig/native/share/foundation/sample_layout.pii.json" layout_pii)
+if(NOT layout_pii MATCHES "\"kind\":\"array\",\"length\":3")
+    message(FATAL_ERROR "PII does not record the array length:\n${layout_pii}")
+endif()
+require_rejected_parity("layout package export go-dynamic" 1
+    "go-dynamic cannot return a struct by value" package export "${layout_project}"
+    -o "${layout_work}/dynamic" --format go-dynamic)
 require_command_parity("package export format" package export "${export_project}"
     -o "${export_work}/invalid" --format cobol)
 require_command_parity("package export missing format" package export "${export_project}"

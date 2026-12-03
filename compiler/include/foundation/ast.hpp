@@ -438,6 +438,7 @@ struct Function {
     std::optional<StateTimeoutFunction> stateTimeout;
     bool constructor{};
     std::vector<std::optional<TypeSyntax>> typeParameterConstraints;
+    bool variadic{};
 };
 
 enum class StructKind {

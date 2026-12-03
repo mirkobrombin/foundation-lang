@@ -496,7 +496,16 @@ fn cCallInvocation(
         if cCallKindPanic(call.kind) {
             cWrite(&builder, "fdn_panic")
         } else {
-            cWrite(&builder, cFunctionName(&program, call.function))
+            const variadic = if cCallKindFunction(call.kind) {
+                cVariadicCallSymbol(&program, call.function, arguments.len())
+            } else {
+                ""
+            }
+            cWrite(&builder, if variadic == "" {
+                cFunctionName(&program, call.function)
+            } else {
+                variadic
+            })
         }
     }
     cWrite(&builder, "(")

@@ -1,0 +1,21 @@
+import std.format
+import std.io
+import std.text
+
+extern c fn runThreads() i32 as foreign_thread_run
+
+extern c fn Work(seed i32) i32 as foreign_thread_work {
+    var words = ""
+    var index i32 = 0
+    while index < 16 {
+        words += format.I32(seed) + "-" + format.I32(index) + ";"
+        index += 1
+    }
+    const length = i32.From(text.ByteLen(words)) else { return -1 }
+    length
+}
+
+fn main() i32 {
+    discard io.WriteStdoutText(format.I32(runThreads()) + "\n")
+    0
+}

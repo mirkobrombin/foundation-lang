@@ -375,6 +375,24 @@ fn cEmitStructDefinition(
         None: panic("FIR struct slot is empty")
         Some(found): found
     }
+    var aligned = false
+    var probe u64 = 0
+    while probe < declaration.fields.len() {
+        var field = match declaration.fields.take(probe) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const alignment = field.alignment
+        var fieldType = copySemanticType(&field.type)
+        declaration.fields.restore(probe, $field)
+        aligned = aligned ||
+            cFieldAlignment(&declaration, probe, alignment, &fieldType, nativeArrays) != ""
+        probe += 1
+    }
+    if aligned {
+        cWrite(&builder, "#if defined(_MSC_VER)\n#pragma warning(push)\n" +
+            "#pragma warning(disable : 4324 5273 5274)\n#endif\n")
+    }
     if declaration.packed {
         cWrite(&builder, "FDN_PACKED_BEGIN\n")
     }
@@ -435,7 +453,11 @@ fn cEmitStructDefinition(
             }
         }
     }
-    cWrite(&builder, "} FDN_PACKED;\nFDN_PACKED_END\n\n" if declaration.packed else "};\n\n")
+    cWrite(&builder, "} FDN_PACKED;\nFDN_PACKED_END\n" if declaration.packed else "};\n")
+    if aligned {
+        cWrite(&builder, "#if defined(_MSC_VER)\n#pragma warning(pop)\n#endif\n")
+    }
+    cWrite(&builder, "\n")
     program.structs.restore(id, $declaration)
 }
 

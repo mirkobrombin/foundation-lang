@@ -416,6 +416,76 @@ fn llvmAppendArguments(
     }
 }
 
+// Passes the arguments of a call to a variadic C function, applying the C
+// default argument promotions to the variadic ones.
+fn llvmAppendVariadicArguments(
+    &builder text.Builder,
+    &invocation text.Builder,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &types arena<semanticType>,
+    &values arena<String>,
+    fixed u64
+) void {
+    var parameter u64 = 0
+    while parameter < values.len() {
+        if parameter != 0 {
+            llvmWrite(&invocation, ", ")
+        }
+        var type = semanticTypeArenaAt(&types, parameter)
+        const value = llvmOrderedArgument(&call, &values, parameter)
+        llvmWrite(&invocation, if parameter < fixed {
+            llvmTypeName(&type) + " " + value
+        } else {
+            llvmPromoteVariadic(&builder, &state, &type, value)
+        })
+        parameter += 1
+    }
+}
+
+fn llvmPromoteVariadic(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    value String
+) String {
+    const name = llvmTypeName(&type)
+    if type.kind.Matches("F32") {
+        const promoted = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, promoted + " = fpext float " + value + " to double")
+        return "double " + promoted
+    }
+    if name != "i1" && name != "i8" && name != "i16" return name + " " + value
+    const extension = if type.kind.Matches("I8") || type.kind.Matches("I16") {
+        "sext"
+    } else {
+        "zext"
+    }
+    const promoted = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, promoted + " = " + extension + " " + name + " " + value +
+        " to i32")
+    "i32 " + promoted
+}
+
+fn llvmVariadicCallType(
+    result String,
+    indirect bool,
+    &types arena<semanticType>,
+    fixed u64
+) String {
+    var callType = text.Copy(result) + " ("
+    if indirect {
+        callType = callType + "ptr, "
+    }
+    var parameter u64 = 0
+    while parameter < fixed {
+        var type = semanticTypeArenaAt(&types, parameter)
+        callType = callType + llvmTypeName(&type) + ", "
+        parameter += 1
+    }
+    callType + "...)"
+}
+
 fn llvmEmitDirectCall(
     &builder text.Builder,
     &program firProgram,
@@ -429,7 +499,8 @@ fn llvmEmitDirectCall(
         panic("LLVM function call target is invalid")
     }
     var target = cFunctionAt(&program, call.function)
-    const indirect = llvmUsesExternalResultPointer(&target)
+    const structResult = llvmCImportResult(&program, &target, true)
+    const indirect = llvmUsesExternalResultPointer(&target) || structResult.indirect
     const diverges = target.diverges
     const symbol = llvmCallTargetSymbol(&program, call.function)
     var invocation = text.NewBuilder()
@@ -437,17 +508,33 @@ fn llvmEmitDirectCall(
     if indirect {
         resultAddress = llvmNextTemporary(&state)
         llvmStackSlot(&state, resultAddress, llvmTypeName(&valueType))
-        llvmWrite(&invocation, "call void @" + symbol + "(ptr sret(" +
-            llvmTypeName(&valueType) + ") " + resultAddress)
+        llvmWrite(&invocation, "call " + if target.variadic {
+            llvmVariadicCallType("void", true, &types, target.parameters.len())
+        } else {
+            "void"
+        } + " @" + symbol + "(ptr sret(" + llvmTypeName(&valueType) + ") " + resultAddress)
         if values.len() != 0 {
             llvmWrite(&invocation, ", ")
         }
     } else {
-        llvmWrite(&invocation, "call " +
-            if diverges { "void" } else { llvmTypeName(&valueType) } +
-            " @" + symbol + "(")
+        const resultType = if structResult.direct == "" {
+            llvmTypeName(&valueType)
+        } else {
+            text.Copy(structResult.direct)
+        }
+        const returned = if diverges { "void" } else { resultType }
+        llvmWrite(&invocation, "call " + if target.variadic {
+            llvmVariadicCallType(returned, false, &types, target.parameters.len())
+        } else {
+            returned
+        } + " @" + symbol + "(")
     }
-    llvmAppendArguments(&invocation, &call, &types, &values, 0)
+    if target.variadic {
+        llvmAppendVariadicArguments(&builder, &invocation, &state, &call, &types, &values,
+            target.parameters.len())
+    } else {
+        llvmAppendArguments(&invocation, &call, &types, &values, 0)
+    }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
     if diverges {
@@ -467,6 +554,11 @@ fn llvmEmitDirectCall(
     }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = " + callText)
+    if structResult.direct != "" {
+        const coerced = llvmCCoerce(&builder, &state, text.Copy(structResult.direct), result,
+            llvmTypeName(&valueType), llvmMemberSize(&program, &valueType))
+        return llvmEmitted(coerced, copySemanticType(&valueType), false, false)
+    }
     llvmEmitted(result, copySemanticType(&valueType), false, false)
 }
 

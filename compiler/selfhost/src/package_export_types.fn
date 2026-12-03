@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
 fn exportZigScalar(kind piiTypeKind) Option<String> {
@@ -94,6 +95,13 @@ fn exportZigType(&type piiType) Option<String> {
         None: {}
     }
     if piiKindIs(type.kind, "struct") return .Some(exportTypeName(type.name))
+    if piiKindIs(type.kind, "array") && type.arguments.len() == 1 {
+        var element = piiTypeArgument(&type, 0)
+        return match exportZigType(&element) {
+            None: .None
+            Some(found): .Some("[" + format.U64(type.length) + "]" + found)
+        }
+    }
     if exportRawKind(type.kind) && type.arguments.len() == 1 {
         var target = piiTypeArgument(&type, 0)
         const mapped = match exportZigType(&target) {
@@ -146,6 +154,13 @@ fn exportRustType(&type piiType) Option<String> {
         None: {}
     }
     if piiKindIs(type.kind, "struct") return .Some(exportTypeName(type.name))
+    if piiKindIs(type.kind, "array") && type.arguments.len() == 1 {
+        var element = piiTypeArgument(&type, 0)
+        return match exportRustType(&element) {
+            None: .None
+            Some(found): .Some("[" + found + "; " + format.U64(type.length) + "]")
+        }
+    }
     if exportRawKind(type.kind) && type.arguments.len() == 1 {
         var target = piiTypeArgument(&type, 0)
         const mapped = match exportRustType(&target) {
@@ -206,6 +221,17 @@ fn exportGoType(
         None: {}
     }
     if piiKindIs(type.kind, "struct") return .Some(exportTypeName(type.name))
+    if piiKindIs(type.kind, "array") && type.arguments.len() == 1 {
+        var element = piiTypeArgument(&type, 0)
+        const mappedElement = match exportGoType(&element, &callbacks, dynamicFunction, true) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        if text.IsEmpty(mappedElement) return .None
+        return .Some("[" + format.U64(type.length) + "]" + mappedElement)
+    }
     if exportRawKind(type.kind) && type.arguments.len() == 1 {
         var target = piiTypeArgument(&type, 0)
         const mapped = match exportGoType(&target, &callbacks, dynamicFunction, false) {

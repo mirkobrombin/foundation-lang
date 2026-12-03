@@ -123,21 +123,26 @@ fn cEmitAllFunctionPrototypes(
     &program firProgram
 ) void {
     var callbackCancels = newArena<String>()
+    var prototypes = newArena<String>()
     var index u64 = 0
     while index < program.functions.len() {
         var function = cFunctionAt(&program, index)
         match replace function.cSymbol with .None {
             None: {}
             Some(symbol): {
-                if function.callback {
-                    function.cSymbol = .Some(text.Copy(symbol))
-                    cEmitCallbackStartSignature(&builder, &function, false)
-                    cWrite(&builder, ";\n")
-                } else {
-                    cWrite(&builder, cTypeName(&function.returnType) + " " +
-                        symbol + "(")
-                    cEmitCParameters(&builder, &function, false)
-                    cWrite(&builder, ");\n")
+                const repeated = semanticStringContains(&prototypes, symbol)
+                if !repeated {
+                    discard prototypes.add(text.Copy(symbol))
+                    if function.callback {
+                        function.cSymbol = .Some(text.Copy(symbol))
+                        cEmitCallbackStartSignature(&builder, &function, false)
+                        cWrite(&builder, ";\n")
+                    } else {
+                        cWrite(&builder, cTypeName(&function.returnType) + " " +
+                            symbol + "(")
+                        cEmitCParameters(&builder, &function, false)
+                        cWrite(&builder, ");\n")
+                    }
                 }
             }
         }
@@ -188,6 +193,9 @@ fn cEmitCParameters(
             cWrite(&builder, " fdn_arg_" + format.U64(index))
         }
         index += 1
+    }
+    if function.variadic {
+        cWrite(&builder, ", ...")
     }
 }
 

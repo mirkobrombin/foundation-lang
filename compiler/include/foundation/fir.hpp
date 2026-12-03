@@ -592,6 +592,7 @@ struct FirFunction {
     std::optional<FirStateTimeoutFunction> stateTimeout;
     bool constructor{};
     std::vector<std::optional<Type>> typeParameterConstraints;
+    bool variadic{};
 };
 
 struct FirStructField {

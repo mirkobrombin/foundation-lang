@@ -1,0 +1,169 @@
+import std.format
+import std.io
+
+@layout(c)
+struct I1 {
+    A i32
+}
+
+@layout(c)
+struct I3 {
+    A i32
+    B i32
+    C i32
+}
+
+@layout(c)
+struct F2 {
+    A f32
+    B f32
+}
+
+@layout(c)
+struct F3 {
+    A f32
+    B f32
+    C f32
+}
+
+@layout(c)
+struct D2 {
+    A f64
+    B f64
+}
+
+@layout(c)
+struct Mixed {
+    A i64
+    B f64
+}
+
+@layout(c)
+struct Big {
+    A i64
+    B i64
+    C i64
+}
+
+@layout(c)
+struct U3 {
+    Bytes [3]u8
+}
+
+@layout(c)
+struct H4 {
+    A f64
+    B f64
+    C f64
+    D f64
+}
+
+@layout(c)
+struct FD {
+    A f32
+    B f64
+}
+
+@layout(c)
+struct Vec {
+    Base *u8
+    Len usize
+}
+
+@layout(c)
+struct Nested {
+    Point F2
+    Z f32
+}
+
+@layout(c)
+struct Flags {
+    Set [3]bool
+    Count u8
+}
+
+extern c fn makeI1(seed i32) I1 as struct_result_i1
+extern c fn makeI3(seed i32) I3 as struct_result_i3
+extern c fn makeF2(seed i32) F2 as struct_result_f2
+extern c fn makeF3(seed i32) F3 as struct_result_f3
+extern c fn makeD2(seed i32) D2 as struct_result_d2
+extern c fn makeMixed(seed i32) Mixed as struct_result_mixed
+extern c fn makeBig(seed i32) Big as struct_result_big
+extern c fn makeU3(seed i32) U3 as struct_result_u3
+extern c fn makeH4(seed i32) H4 as struct_result_h4
+extern c fn makeFD(seed i32) FD as struct_result_fd
+extern c fn makeVec() Vec as struct_result_vec
+extern c fn makeNested(seed i32) Nested as struct_result_nested
+extern c fn makeFlags() Flags as struct_result_flags
+extern c fn isBuffer(base *u8) i32 as struct_result_is_buffer
+extern c fn checkExports() i32 as struct_result_check_exports
+
+extern c fn ExportI3(seed i32) I3 as struct_result_export_i3 {
+    I3 { A = seed B = seed + 1 C = seed + 2 }
+}
+
+extern c fn ExportF3(seed i32) F3 as struct_result_export_f3 {
+    discard seed
+    F3 { A = 0.5 B = 1.5 C = 2.5 }
+}
+
+extern c fn ExportMixed(seed i32) Mixed as struct_result_export_mixed {
+    Mixed { A = i64.From(seed) B = 0.75 }
+}
+
+extern c fn ExportBig(seed i32) Big as struct_result_export_big {
+    const value = i64.From(seed)
+    Big { A = value B = value * 2 C = value * 3 }
+}
+
+extern c fn ExportH4(seed i32) H4 as struct_result_export_h4 {
+    discard seed
+    H4 { A = 1.0 B = 2.0 C = 3.0 D = 4.0 }
+}
+
+extern c fn ExportU3(seed i32) U3 as struct_result_export_u3 {
+    const first = u8.From(seed) else { return U3 { Bytes = [0, 0, 0] } }
+    U3 { Bytes = [first, first + 1, first + 2] }
+}
+
+fn passed(value bool) i32 {
+    if value { 1 } else { 0 }
+}
+
+fn main() i32 {
+    var count = 0
+    const i1 = makeI1(7)
+    count += passed(i1.A == 7)
+    const i3 = makeI3(10)
+    count += passed(i3.A == 10 && i3.B == 11 && i3.C == 12)
+    const f2 = makeF2(1)
+    count += passed(f2.A == 1.5 && f2.B == 2.5)
+    const f3 = makeF3(2)
+    count += passed(f3.A == 2.5 && f3.B == 3.5 && f3.C == 4.5)
+    const d2 = makeD2(3)
+    count += passed(d2.A == 3.25 && d2.B == 4.25)
+    const mixed = makeMixed(4)
+    count += passed(mixed.A == 4 && mixed.B == 4.75)
+    const big = makeBig(5)
+    count += passed(big.A == 5 && big.B == 10 && big.C == 15)
+    const u3 = makeU3(20)
+    count += passed(u3.Bytes[0] == 20 && u3.Bytes[1] == 21 && u3.Bytes[2] == 22)
+    const h4 = makeH4(6)
+    count += passed(h4.A == 6.0 && h4.B == 7.0 && h4.C == 8.0 && h4.D == 9.0)
+    const fd = makeFD(8)
+    count += passed(fd.A == 8.5 && fd.B == 8.125)
+    const vec = makeVec()
+    var owned i32 = 0
+    // SAFETY: the base comes from the fixture and is only compared with its static buffer.
+    unsafe {
+        owned = isBuffer(vec.Base)
+    }
+    count += passed(vec.Len == 5 && owned == 1)
+    const nested = makeNested(1)
+    count += passed(nested.Point.A == 1.5 && nested.Point.B == 2.5 && nested.Z == 3.5)
+    const flags = makeFlags()
+    count += passed(flags.Set[0] && !flags.Set[1] && flags.Set[2] && flags.Count == 2)
+    discard io.WriteStdoutText(format.I32(count) + "\n")
+    discard io.WriteStdoutText(format.I32(checkExports()) + "\n")
+    0
+}
