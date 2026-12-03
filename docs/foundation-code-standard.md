@@ -1,7 +1,7 @@
 # Foundation Code Standard
 
-Status: Foundation Code Standard 0.1 for the 0.1 compiler and SDK. Release and implementation
-state is maintained in the [README](../README.md#status).
+Foundation Code Standard 0.1 defines the profiles below. See the [README](../README.md#status)
+for the current SDK release.
 
 The enforcement table separates deterministic mechanical checks from review policy. Advisory rules
 remain non-mechanical when a compiler cannot judge author intent, prose quality, API design, or
