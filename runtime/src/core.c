@@ -4,6 +4,16 @@
 
 #include <limits.h>
 
+/* Panic paths stay out of line and out of the hot layout of their callers, also after the runtime
+   and the program are optimized as one module. */
+#if defined(__GNUC__) || defined(__clang__)
+#define FDN_PANIC_PATH __attribute__((cold, noinline))
+#elif defined(_MSC_VER)
+#define FDN_PANIC_PATH __declspec(noinline)
+#else
+#define FDN_PANIC_PATH
+#endif
+
 #if defined(FOUNDATION_FREESTANDING)
 #include "foundation/freestanding.h"
 /* Triples without lock-free pointer-width atomics lower the counters to the __atomic_ support
@@ -192,7 +202,7 @@ void fdn_frame_leave(fdn_frame *frame) {
 }
 
 #if defined(FOUNDATION_FREESTANDING)
-_Noreturn void fdn_panic(fdn_string message) {
+FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     const fdn_frame *frame = (const fdn_frame *)fdn_hook_context()->fdn_reserved[0];
     fdn_panic_location location;
     const fdn_panic_location *innermost = NULL;
@@ -217,7 +227,7 @@ _Noreturn void fdn_panic(fdn_string message) {
     __builtin_trap();
 }
 #else
-_Noreturn void fdn_panic(fdn_string message) {
+FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     const fdn_frame *frame;
     fputs("foundation panic: ", stderr);
     if (message.data == NULL) {
@@ -244,7 +254,7 @@ _Noreturn void fdn_panic(fdn_string message) {
 }
 #endif
 
-_Noreturn void fdn_panic_cstr(const char *message) {
+FDN_PANIC_PATH _Noreturn void fdn_panic_cstr(const char *message) {
     const char *value = message != NULL ? message : "panic";
 #if defined(FOUNDATION_FREESTANDING)
     size_t length = 0;
@@ -310,7 +320,7 @@ int fdn_abi_string_equal(const fdn_string *left, const fdn_string *right) {
     return fdn_string_equal(*left, *right);
 }
 
-void fdn_abi_panic(const fdn_string *message) { fdn_panic(*message); }
+FDN_PANIC_PATH void fdn_abi_panic(const fdn_string *message) { fdn_panic(*message); }
 
 size_t fdn_bounds_check(size_t index, size_t length) {
     if (index >= length) {
@@ -392,7 +402,7 @@ size_t fdn_live_allocations(void) {
 #endif
 }
 
-_Noreturn void fdn_invalid_enum_tag(void) {
+FDN_PANIC_PATH _Noreturn void fdn_invalid_enum_tag(void) {
     fdn_panic_cstr("invalid enum tag");
 }
 

@@ -64,6 +64,12 @@ struct ArchiveMember {
     std::string_view sourcePath, const LlvmCodegenOptions &options,
     Diagnostics &diagnostics);
 
+// Writes the program as bitcode prepared for link-time optimization with the runtime bitcode.
+[[nodiscard]] bool emitLlvmBitcode(
+    const FirProgram &program, const std::filesystem::path &output,
+    std::string_view sourcePath, const LlvmCodegenOptions &options,
+    Diagnostics &diagnostics);
+
 } // namespace foundation
 
 #endif

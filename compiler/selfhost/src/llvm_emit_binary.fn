@@ -6,19 +6,6 @@ fn llvmBinaryArithmetic(value firBinaryOperator) bool {
     cBinaryArithmetic(value)
 }
 
-fn llvmIntegerOperationName(value firBinaryOperator) String {
-    match value {
-        Add: "add"
-        Subtract: "subtract"
-        Multiply: "multiply"
-        Divide: "divide"
-        Remainder: "remainder"
-        ShiftLeft: "shift_left"
-        ShiftRight: "shift_right"
-        _: panic("LLVM integer operation has no runtime name")
-    }
-}
-
 fn llvmEmitArithmetic(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -87,15 +74,8 @@ fn llvmEmitArithmetic(
             llvmTypeName(&type) + " " + left + ", " + right)
         return result
     }
-    const symbol = "fdn_" + llvmTypeTag(&type) + "_" +
-        llvmIntegerOperationName(operation)
-    const signature = llvmTypeName(&type) + " @" + symbol + "(" +
-        llvmTypeName(&type) + ", " + llvmTypeName(&type) + ")"
-    llvmRequireExternal(&module, symbol, signature)
-    llvmInstruction(&builder, &state, result + " = call " +
-        llvmTypeName(&type) + " @" + symbol + "(" + llvmTypeName(&type) +
-        " " + left + ", " + llvmTypeName(&type) + " " + right + ")")
-    result
+    llvmEmitCheckedInteger(
+        &builder, &module, &state, operation, &type, left, right)
 }
 
 fn llvmEmitComparison(

@@ -155,20 +155,15 @@ fn llvmEmitUnaryExpression(
         }
         panic("LLVM empty test has an unsupported type")
     }
+    if cUnaryNegate(unary.operation) && !isSemanticFloating(&valueType) {
+        const negated = llvmEmitCheckedNegate(
+            &builder, &module, &state, &valueType, value)
+        return llvmEmitted(negated, copySemanticType(&valueType), false, false)
+    }
     const result = llvmNextTemporary(&state)
     if cUnaryNegate(unary.operation) {
-        if isSemanticFloating(&valueType) {
-            llvmInstruction(&builder, &state, result + " = fneg " +
-                llvmTypeName(&valueType) + " " + value)
-        } else {
-            const symbol = "fdn_" + llvmTypeTag(&valueType) + "_negate"
-            const signature = llvmTypeName(&valueType) + " @" + symbol +
-                "(" + llvmTypeName(&valueType) + ")"
-            llvmRequireExternal(&module, symbol, signature)
-            llvmInstruction(&builder, &state, result + " = call " +
-                llvmTypeName(&valueType) + " @" + symbol + "(" +
-                llvmTypeName(&valueType) + " " + value + ")")
-        }
+        llvmInstruction(&builder, &state, result + " = fneg " +
+            llvmTypeName(&valueType) + " " + value)
     } else {
         if cUnaryNot(unary.operation) || cUnaryBitwiseNot(unary.operation) {
             llvmInstruction(&builder, &state, result + " = xor " +
@@ -378,8 +373,6 @@ fn llvmEmitIndexExpression(
             sequenceAddress = llvmEnsureAddress(&builder, &state, &base)
         }
     }
-    llvmRequireExternal(&module, "fdn_bounds_check",
-        "i64 @fdn_bounds_check(i64, i64)")
     var length = ""
     var data = ""
     if sequence.kind.Matches("Array") {
@@ -399,17 +392,14 @@ fn llvmEmitIndexExpression(
         data = dataValue
         length = lengthValue
     }
-    const checked = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, checked +
-        " = call i64 @fdn_bounds_check(i64 " + index + ", i64 " +
-        length + ")")
+    llvmEmitBoundsCheck(&builder, &module, &state, index, length)
     const result = if sequence.kind.Matches("Array") {
         llvmArrayElementAddress(
-            &builder, &program, &state, data, &sequence, checked)
+            &builder, &program, &state, data, &sequence, index)
     } else {
         var element = semanticTypeArgument(&sequence, 0)
         llvmPointerElementAddress(
-            &builder, &state, data, &element, checked)
+            &builder, &state, data, &element, index)
     }
     llvmEmitted(result, copySemanticType(&valueType), true, false)
 }

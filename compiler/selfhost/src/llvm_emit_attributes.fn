@@ -1,0 +1,60 @@
+package foundation.compiler
+
+import std.format
+
+// Returns a lower bound for the allocation size of type, so a
+// dereferenceable attribute never claims more bytes than the pointee owns.
+fn llvmDereferenceableBytes(&program firProgram, &type semanticType) u64 {
+    const kind = type.kind
+    if kind.Matches("Bool") || kind.Matches("I8") || kind.Matches("U8") return 1
+    if kind.Matches("I16") || kind.Matches("U16") return 2
+    if kind.Matches("I32") || kind.Matches("U32") || kind.Matches("F32") return 4
+    if kind.Matches("I64") || kind.Matches("U64") || kind.Matches("Isize") ||
+        kind.Matches("Usize") || kind.Matches("F64") || kind.Matches("Own") ||
+        kind.Matches("Raw") || kind.Matches("RawConst") {
+        return 8
+    }
+    if kind.Matches("StringValue") return 24
+    if kind.Matches("Array") {
+        if type.arguments.len() != 1 return 0
+        var element = semanticTypeArgument(&type, 0)
+        return type.declaration * llvmDereferenceableBytes(&program, &element)
+    }
+    if !kind.Matches("StructValue") || type.declaration >= program.structs.len() {
+        return 0
+    }
+    var declaration = cStructAt(&program, type.declaration)
+    var total u64 = 0
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        total += llvmDereferenceableBytes(&program, &field.type)
+        declaration.fields.restore(index, $field)
+        index += 1
+    }
+    total
+}
+
+// Turns ownership facts into parameter attributes. An owner and an exclusive
+// borrow are the only path to their pointee during the call, and a shared
+// borrow is never written while it lives, so all three are noalias, nonnull,
+// and dereferenceable for the pointee size.
+fn llvmParameterAttributes(&program firProgram, &type semanticType) String {
+    const owned = type.kind.Matches("Own")
+    const shared = type.kind.Matches("View")
+    if !owned && !shared && !type.kind.Matches("Edit") return ""
+    if type.arguments.len() != 1 return ""
+    var target = semanticTypeArgument(&type, 0)
+    if target.kind.Matches("Slice") || target.kind.Matches("ContractValue") ||
+        target.kind.Matches("Parameter") {
+        return ""
+    }
+    const bytes = llvmDereferenceableBytes(&program, &target)
+    " noalias nonnull" + if shared { " readonly" } else { "" } +
+        if bytes == 0 { "" } else {
+        " dereferenceable(" + format.U64(bytes) + ")"
+    }
+}

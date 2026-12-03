@@ -395,6 +395,98 @@ fn emitLlvmFromC(
     compilerRunCommand($command, true)
 }
 
+@target(linux)
+fn compilerClangName() String {
+    "clang"
+}
+
+@target(macos)
+fn compilerClangName() String {
+    "clang"
+}
+
+@target(windows)
+fn compilerClangName() String {
+    "clang.exe"
+}
+
+fn compilerClangProgram(sdkRoot String) String {
+    match packageEnvironment("FOUNDATION_CLANG") {
+        None: {}
+        Some(value): {
+            if !text.IsEmpty(value) return compilerToolPath(value)
+        }
+    }
+    const bundled = path.Join(path.Join(sdkRoot, "bin"), compilerClangName())
+    if isRegularFile(bundled) return bundled
+    compilerToolPath("clang")
+}
+
+fn compilerLineText(value String) String {
+    var end = text.ByteLen(value)
+    while end > 0 && (packageByteAt(value, end - 1) == 10 ||
+        packageByteAt(value, end - 1) == 13) {
+        end -= 1
+    }
+    packageSlice(value, 0, end)
+}
+
+fn compilerClangTriple(clang String) Option<String> {
+    const processOptions = process.Options {
+        WorkingDirectory = .None
+        InheritEnvironment = true
+        OutputLimit = 65536
+    }
+    const opened = process.Open(clang, $processOptions) else error {
+        discard error
+        return .None
+    }
+    var command = opened
+    if !compilerAddArgument(&command, "-dumpmachine") return .None
+    const output = command.Capture() else error {
+        discard error
+        return .None
+    }
+    if output.ExitCode != 0 return .None
+    const stdout = output.StdoutText() else error {
+        discard error
+        return .None
+    }
+    const triple = compilerLineText(stdout)
+    if text.IsEmpty(triple) return .None
+    .Some(triple)
+}
+
+fn compilerExecutableRuntimeBitcode(relative String) Option<String> {
+    match process.Executable() {
+        Err(error): {
+            discard error
+            .None
+        }
+        Ok(executable): {
+            const local = path.Join(path.Parent(path.Normalize(executable)), relative)
+            if isRegularFile(local) return .Some(local)
+            .None
+        }
+    }
+}
+
+// Finds the runtime bitcode shipped for a triple: under the SDK root, then
+// next to the compiler executable, where a build tree places it.
+fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
+    const relative = path.Join(path.Join(path.Join("runtime", "bitcode"), triple),
+        "foundation-runtime.bc")
+    const shipped = path.Join(sdkRoot, relative)
+    if isRegularFile(shipped) return .Some(shipped)
+    compilerExecutableRuntimeBitcode(relative)
+}
+
+// Links the program with the runtime through LLVM link-time optimization, so
+// the runtime's checked operations, strings, and allocation inline into the
+// program. The SDK's Clang drives the link with lld and hands the runtime
+// bitcode to it unchanged; it compiles C only for the native inputs a package
+// declares. Without runtime bitcode for the triple, the runtime sources join
+// the same link.
 fn compileGeneratedLlvm(
     generated String,
     outputPath String,
@@ -402,25 +494,36 @@ fn compileGeneratedLlvm(
     &options compilerNativeOptions,
     verifyAllocations bool
 ) i32 {
+    const clang = compilerClangProgram(sdkRoot)
+    const triple = match compilerClangTriple(clang) {
+        None: {
+            discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
+                "no runtime bitcode for the host triple and no Clang to build it: " +
+                clang + "\n")
+            return 1
+        }
+        Some(value): value
+    }
     const processOptions = process.Options {
         WorkingDirectory = .None
         InheritEnvironment = true
         OutputLimit = 67108864
     }
-    const opened = process.Open(
-        compilerProgram(.Llvm),
-        $processOptions
-    ) else error {
+    const opened = process.Open(clang, $processOptions) else error {
         discard error
         compilerProcessFailure("cannot prepare LLVM compiler")
         return 1
     }
     var command = opened
-    if !compilerAddArgument(&command, "-O2") ||
+    if !compilerAddArgument(&command, "-flto=full") ||
+        !compilerAddArgument(&command, "-O2") ||
+        !compilerAddArgument(&command, "-fuse-ld=lld") ||
+        !compilerAddArgument(&command, "-std=c11") ||
         !compilerAddArgument(&command, "-Wall") ||
         !compilerAddArgument(&command, "-Wextra") ||
         !compilerAddArgument(&command, "-Wpedantic") ||
         !compilerAddArgument(&command, "-Wno-override-module") ||
+        !compilerAddArgument(&command, "-Wno-unused-command-line-argument") ||
         !compilerAddArgument(&command, "-Werror") {
         return 1
     }
@@ -429,9 +532,19 @@ fn compileGeneratedLlvm(
         return 1
     }
     if !compilerAddArgument(&command, generated) return 1
-    const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
-    for source in compilerRuntimeSources() {
-        if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
+    match compilerRuntimeBitcode(sdkRoot, triple) {
+        Some(bitcode): {
+            if !compilerAddArgument(&command, "-Xlinker") ||
+                !compilerAddArgument(&command, bitcode) {
+                return 1
+            }
+        }
+        None: {
+            const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
+            for source in compilerRuntimeSources() {
+                if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
+            }
+        }
     }
     if !compilerAddArgument(&command, "-I") ||
         !compilerAddArgument(

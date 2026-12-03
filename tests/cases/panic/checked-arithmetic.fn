@@ -1,0 +1,39 @@
+fn addI32(a i32, b i32) i32 { a + b }
+fn subU8(a u8, b u8) u8 { a - b }
+fn mulI64(a i64, b i64) i64 { a * b }
+fn divI16(a i16, b i16) i16 { a / b }
+fn remU64(a u64, b u64) u64 { a % b }
+fn shlI32(a i32, b i32) i32 { a << b }
+fn shlU8(a u8, b u8) u8 { a << b }
+fn shrI64(a i64, b i64) i64 { a >> b }
+fn negI8(a i8) i8 { -a }
+fn pick(values [i32], index usize) i32 { values[index] }
+
+fn run(name String) i32 {
+    if name == "add" return addI32(2147483647, 1)
+    if name == "subtract" return i32.From(subU8(0, 1))
+    if name == "multiply" {
+        discard mulI64(4611686018427387904, 2)
+        return 0
+    }
+    if name == "divide-zero" return i32.From(divI16(7, 0))
+    if name == "divide-overflow" return i32.From(divI16(-32767 - 1, -1))
+    if name == "remainder-zero" {
+        discard remU64(7, 0)
+        return 0
+    }
+    if name == "shift-range" return shlI32(1, 32)
+    if name == "shift-negative" return shlI32(1, -1)
+    if name == "shift-overflow" return i32.From(shlU8(255, 1))
+    if name == "shift-right-range" {
+        discard shrI64(1, 64)
+        return 0
+    }
+    if name == "negate" return i32.From(negI8(-127 - 1))
+    if name == "index" return pick([1, 2, 3], 3)
+    0
+}
+
+fn main(args [String]) i32 {
+    run(args[0])
+}

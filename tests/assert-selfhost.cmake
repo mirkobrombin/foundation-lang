@@ -323,6 +323,23 @@ foreach(backend IN ITEMS llvm c)
         "-DEXPECTED=${ROOT}/tests/cases/accept/c-import-shared.out"
         "-DBACKEND=${backend}")
 endforeach()
+run_selfhost_script("checked arithmetic" assert-checked-arithmetic.cmake
+    "-DACCEPT=${ROOT}/tests/cases/accept/checked-arithmetic.fn"
+    "-DEXPECTED=${ROOT}/tests/cases/accept/checked-arithmetic.out"
+    "-DPANIC=${ROOT}/tests/cases/panic/checked-arithmetic.fn"
+    "-DWORK=${OUTPUT_DIRECTORY}/checked-arithmetic"
+    "-DEXECUTABLE_SUFFIX=${EXECUTABLE_SUFFIX}")
+if(DEFINED ENV{FOUNDATION_CLANG})
+    run_selfhost_script("LLVM toolchain" assert-llvm-toolchain.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/hello.fn"
+        "-DCLANG=$ENV{FOUNDATION_CLANG}"
+        "-DWORK=${OUTPUT_DIRECTORY}/llvm-toolchain"
+        "-DEXECUTABLE_SUFFIX=${EXECUTABLE_SUFFIX}")
+endif()
+run_selfhost_script("LLVM ownership attributes" assert-llvm-ownership-attributes.cmake
+    "-DSOURCE=${ROOT}/tests/cases/accept/ownership-attributes.fn"
+    "-DEXPECTED=${ROOT}/tests/cases/accept/ownership-attributes.out"
+    "-DWORK=${OUTPUT_DIRECTORY}/ownership-attributes")
 foreach(backend IN ITEMS llvm c)
     run_checked("${backend} nested variant payload test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/variant-payload-nested.fn" --backend "${backend}")

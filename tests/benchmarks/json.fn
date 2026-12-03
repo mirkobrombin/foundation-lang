@@ -1,0 +1,49 @@
+import std.format
+import std.json
+import std.text
+
+fn document(entries i32) String {
+    var builder = text.NewBuilder()
+    discard builder.Write("[")
+    var index i32 = 0
+    while index < entries {
+        if index != 0 {
+            discard builder.Write(",")
+        }
+        discard builder.Write("{\"id\":" + format.I32(index) +
+            ",\"name\":\"entry-" + format.I32(index * 7) +
+            "\",\"active\":true,\"scores\":[1.5,2.25,3]}")
+        index += 1
+    }
+    discard builder.Write("]")
+    const result = builder.Finish() else error {
+        discard error
+        return ""
+    }
+    result
+}
+
+fn main() i32 {
+    var total u64 = 0
+    var bytes u64 = 0
+    var round i32 = 0
+    while round < 4 {
+        const source = document(15000)
+        bytes = text.ByteLen(source)
+        const parsed = json.Parse(source) else error {
+            discard error
+            return 1
+        }
+        match parsed {
+            Array(values): {
+                total = total + values.Len()
+            }
+            _: {
+                return 2
+            }
+        }
+        round += 1
+    }
+    print("json " + format.U64(total) + " values in " + format.U64(bytes) + " bytes")
+    0
+}

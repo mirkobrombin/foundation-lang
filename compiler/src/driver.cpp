@@ -480,11 +480,7 @@ std::string_view generatedProgramExtension(BackendKind backend) {
     if (backend == BackendKind::C) {
         return ".c";
     }
-#ifdef _WIN32
-    return ".obj";
-#else
-    return ".o";
-#endif
+    return ".bc";
 }
 
 std::filesystem::path generatedProgramPath(const std::filesystem::path &directory,
@@ -688,6 +684,85 @@ std::vector<std::filesystem::path> runtimeSourceFiles() {
         sdkAsset("runtime/src/plugin_sandbox.c",
                  std::filesystem::path{FOUNDATION_RUNTIME_PLUGIN_SANDBOX_SOURCE}),
     };
+}
+
+// Links the program bitcode with the runtime through LLVM link-time optimization, so the runtime's
+// checked operations, strings, and allocation inline into the program. The SDK's Clang drives the
+// link with lld and hands both bitcode modules to it unchanged; it compiles C only for the native
+// inputs a package declares. Without runtime
+// bitcode for the triple, the runtime sources join the same link. Reports FDN8014 when that
+// fallback has no working Clang.
+std::optional<std::vector<std::string>> llvmLinkArguments(
+    const std::filesystem::path &program, const std::filesystem::path &output,
+    const std::filesystem::path &nativeInclude,
+    const std::vector<std::filesystem::path> &nativeInputs,
+    const std::vector<std::string> &nativeLinks, bool verifyAllocations,
+    Diagnostics &diagnostics) {
+    const auto clang = sdkClang();
+    const auto triple = defaultLlvmTargetTriple();
+    const auto bitcode = runtimeBitcode(triple);
+    if (!bitcode.has_value() &&
+        runProcess({clang, "-dumpversion"}, ProcessOutput::Capture) != 0) {
+        diagnostics.error("FDN8014",
+                          "no runtime bitcode for " + triple + " and no Clang to build it: " +
+                              clang,
+                          {});
+        return std::nullopt;
+    }
+    const auto runtimeInclude = runtimeIncludeDirectory();
+    std::vector<std::string> arguments{clang,         "-flto=full", "-O2",
+                                       "-fuse-ld=lld", "-std=c11",   "-Wall",
+                                       "-Wextra",      "-Wpedantic", "-Werror",
+                                       "-Wno-override-module",
+                                       "-Wno-unused-command-line-argument"};
+    appendSourcePathMap(arguments, "Clang", runtimeInclude.parent_path().parent_path(),
+                        "foundation-sdk");
+    appendSourcePathMap(arguments, "Clang", program.parent_path(), "foundation-build");
+    for (std::size_t index = 0; index < nativeInputs.size(); ++index) {
+        if (nativeInputs[index].extension() == ".c") {
+            appendSourcePathMap(arguments, "Clang", nativeInputs[index].parent_path(),
+                                "native/" + std::to_string(index));
+        }
+    }
+    if (verifyAllocations) {
+        arguments.push_back("-DFOUNDATION_VERIFY_ALLOCATIONS=1");
+    }
+    arguments.insert(arguments.end(), {"-Xlinker", program.string()});
+    if (bitcode.has_value()) {
+        arguments.insert(arguments.end(), {"-Xlinker", bitcode->string()});
+    } else {
+        for (const auto &source : runtimeSourceFiles()) {
+            arguments.push_back(source.string());
+        }
+    }
+    arguments.insert(arguments.end(), {"-I", runtimeInclude.string(), "-I",
+                                       nativeInclude.string()});
+    for (const auto &input : nativeInputs) {
+        arguments.push_back(input.string());
+    }
+#ifdef _WIN32
+    arguments.push_back("-Wl,/STACK:16777216");
+#else
+    arguments.push_back("-pthread");
+#if defined(__APPLE__)
+    arguments.insert(arguments.end(), {"-Wl,-no_uuid", "-Wl,-no_adhoc_codesign", "-Wl,-S",
+                                       "-framework", "ApplicationServices"});
+#else
+    arguments.push_back("-ldl");
+#if defined(__linux__)
+    arguments.push_back("-lutil");
+#endif
+#endif
+#endif
+    for (const auto &link : nativeLinks) {
+        arguments.push_back("-l" + link);
+    }
+#ifdef _WIN32
+    arguments.insert(arguments.end(),
+                     {"-lbcrypt", "-lgdi32", "-liphlpapi", "-luser32", "-lws2_32"});
+#endif
+    arguments.insert(arguments.end(), {"-o", output.string()});
+    return arguments;
 }
 
 // Explains an empty native library. Only functions of the manifest's package
@@ -1007,27 +1082,35 @@ int buildCompilation(const std::filesystem::path &source, const std::filesystem:
         !writeFile(temporaryHeader, compilation.generatedCHeader)) {
         return 1;
     }
-    if (backend == BackendKind::Llvm) {
-        if (!compilation.fir.has_value() ||
-            !emitLlvmObject(*compilation.fir, temporarySource,
-                            source.generic_string(),
-                            LlvmCodegenOptions{
-                                .targetTriple = defaultLlvmTargetTriple(),
-                                .optimize = true,
-                                .verifyAllocations = false,
-                                .sourcePaths = llvmSourcePaths(compilation.sources),
-                                .entry = std::nullopt,
-                                .libraryPackage = std::nullopt,
-                            },
-                            compilation.diagnostics)) {
-            return report(source, compilation);
+    if (backend == BackendKind::C) {
+        if (!writeFile(temporarySource, compilation.generatedC)) {
+            return 1;
         }
-    } else if (!writeFile(temporarySource, compilation.generatedC)) {
-        return 1;
+        return runProcess(compilerArguments(temporarySource, output,
+                                            temporaryHeader.parent_path(), native->sources,
+                                            native->links),
+                          ProcessOutput::StdoutToStderrOnFailure);
     }
-    return runProcess(compilerArguments(temporarySource, output, temporaryHeader.parent_path(),
-                                        native->sources, native->links),
-                      ProcessOutput::StdoutToStderrOnFailure);
+    if (!compilation.fir.has_value() ||
+        !emitLlvmBitcode(*compilation.fir, temporarySource, source.generic_string(),
+                         LlvmCodegenOptions{
+                             .targetTriple = defaultLlvmTargetTriple(),
+                             .optimize = true,
+                             .verifyAllocations = false,
+                             .sourcePaths = llvmSourcePaths(compilation.sources),
+                             .entry = std::nullopt,
+                             .libraryPackage = std::nullopt,
+                         },
+                         compilation.diagnostics)) {
+        return report(source, compilation);
+    }
+    const auto link = llvmLinkArguments(temporarySource, output, temporaryHeader.parent_path(),
+                                        native->sources, native->links, false,
+                                        compilation.diagnostics);
+    if (!link.has_value()) {
+        return report(source, compilation);
+    }
+    return runProcess(*link, ProcessOutput::StdoutToStderrOnFailure);
 }
 
 } // namespace
@@ -2517,9 +2600,10 @@ int runTests(const std::filesystem::path &source,
 #else
         const auto executable = temporary->path() / ("test-" + std::to_string(index));
 #endif
+        std::vector<std::string> command;
         if (backend == BackendKind::Llvm) {
             Diagnostics diagnostics;
-            if (!emitLlvmObject(
+            if (!emitLlvmBitcode(
                     fir, generated, source.generic_string(),
                     LlvmCodegenOptions{.targetTriple = defaultLlvmTargetTriple(),
                                        .optimize = true,
@@ -2531,14 +2615,21 @@ int runTests(const std::filesystem::path &source,
                 std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
                 return 1;
             }
-        } else if (!writeFile(generated,
-                              emitTestC(fir, function, source.generic_string()))) {
-            return 1;
+            auto link = llvmLinkArguments(generated, executable, temporary->path(),
+                                          native->sources, native->links, true, diagnostics);
+            if (!link.has_value()) {
+                std::cerr << renderDiagnostics(source.string(), {}, diagnostics);
+                return 1;
+            }
+            command = std::move(*link);
+        } else {
+            if (!writeFile(generated, emitTestC(fir, function, source.generic_string()))) {
+                return 1;
+            }
+            command = compilerArguments(generated, executable, temporary->path(),
+                                        native->sources, native->links, true);
         }
-        const auto compiled = runProcess(
-            compilerArguments(generated, executable, temporary->path(), native->sources,
-                              native->links, true),
-            ProcessOutput::StdoutToStderrOnFailure);
+        const auto compiled = runProcess(command, ProcessOutput::StdoutToStderrOnFailure);
         if (compiled != 0) {
             return compiled;
         }

@@ -328,6 +328,7 @@ if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
     target_link_libraries(foundation_compiler PRIVATE LLVM)
 else()
     llvm_map_components_to_libnames(FOUNDATION_LLVM_LIBRARIES
+        BitWriter
         Core
         Object
         Passes
@@ -405,6 +406,62 @@ find_program(FOUNDATION_SELFHOST_CLANG
 )
 if(NOT FOUNDATION_SELFHOST_CLANG)
     set(FOUNDATION_SELFHOST_CLANG clang)
+endif()
+target_compile_definitions(foundation_compiler PRIVATE
+    FOUNDATION_CLANG="${FOUNDATION_SELFHOST_CLANG}"
+)
+find_program(FOUNDATION_LLVM_LINK
+    NAMES llvm-link-${LLVM_VERSION_MAJOR} llvm-link
+    HINTS "${LLVM_TOOLS_BINARY_DIR}"
+)
+execute_process(
+    COMMAND "${FOUNDATION_SELFHOST_CLANG}" -dumpmachine
+    OUTPUT_VARIABLE FOUNDATION_RUNTIME_BITCODE_TRIPLE
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT
+)
+if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
+   FOUNDATION_RUNTIME_BITCODE_TRIPLE)
+    set(FOUNDATION_RUNTIME_BITCODE_DIRECTORY
+        "${CMAKE_CURRENT_BINARY_DIR}/runtime/bitcode/${FOUNDATION_RUNTIME_BITCODE_TRIPLE}")
+    set(FOUNDATION_RUNTIME_BITCODE "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}/foundation-runtime.bc")
+    get_target_property(FOUNDATION_RUNTIME_BITCODE_SOURCES foundation_runtime SOURCES)
+    file(GLOB FOUNDATION_RUNTIME_BITCODE_HEADERS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include/foundation/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/*.h"
+    )
+    set(FOUNDATION_RUNTIME_BITCODE_OBJECTS)
+    set(FOUNDATION_RUNTIME_BITCODE_PIC)
+    if(NOT WIN32)
+        set(FOUNDATION_RUNTIME_BITCODE_PIC -fPIC)
+    endif()
+    foreach(source IN LISTS FOUNDATION_RUNTIME_BITCODE_SOURCES)
+        get_filename_component(name "${source}" NAME_WE)
+        set(object "${CMAKE_CURRENT_BINARY_DIR}/runtime-bitcode-objects/${name}.bc")
+        add_custom_command(
+            OUTPUT "${object}"
+            COMMAND "${FOUNDATION_SELFHOST_CLANG}" -std=c11 -O2 ${FOUNDATION_RUNTIME_BITCODE_PIC}
+                -Wall -Wextra -Wpedantic -Werror -emit-llvm -c "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+                "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=foundation-sdk"
+                -o "${object}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}" ${FOUNDATION_RUNTIME_BITCODE_HEADERS}
+            VERBATIM
+        )
+        list(APPEND FOUNDATION_RUNTIME_BITCODE_OBJECTS "${object}")
+    endforeach()
+    add_custom_command(
+        OUTPUT "${FOUNDATION_RUNTIME_BITCODE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}"
+        COMMAND "${FOUNDATION_LLVM_LINK}" ${FOUNDATION_RUNTIME_BITCODE_OBJECTS}
+            -o "${FOUNDATION_RUNTIME_BITCODE}"
+        DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OBJECTS}
+        VERBATIM
+    )
+    add_custom_target(foundation_runtime_bitcode ALL DEPENDS "${FOUNDATION_RUNTIME_BITCODE}")
+    add_dependencies(foundationc foundation_runtime_bitcode)
+    install(FILES "${FOUNDATION_RUNTIME_BITCODE}"
+            DESTINATION "runtime/bitcode/${FOUNDATION_RUNTIME_BITCODE_TRIPLE}")
 endif()
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")
@@ -2752,6 +2809,40 @@ if(BUILD_TESTING)
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/hello.out
             -DBACKEND=llvm
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME compiler.run.checked-arithmetic
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DACCEPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/checked-arithmetic.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/checked-arithmetic.out
+            -DPANIC=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/checked-arithmetic.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/checked-arithmetic-test
+            -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+            -DFULL_TRACE=ON
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-checked-arithmetic.cmake
+    )
+    add_test(
+        NAME compiler.build.llvm.toolchain
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/hello.fn
+            -DCLANG=${FOUNDATION_SELFHOST_CLANG}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/llvm-toolchain-test
+            -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-llvm-toolchain.cmake
+    )
+    set_tests_properties(compiler.build.llvm.toolchain PROPERTIES
+        ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    add_test(
+        NAME compiler.emit.llvm.ownership-attributes
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ownership-attributes.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ownership-attributes.out
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/ownership-attributes-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-llvm-ownership-attributes.cmake
     )
     add_test(
         NAME compiler.run.llvm.aggregates

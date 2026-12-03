@@ -32,9 +32,27 @@ final compiler commands on Linux, macOS, and Windows.
 
 ## Build and output
 
-LLVM emits the default native object. The platform compiler driver links it with the C11 runtime
-and the native inputs declared by the package. `--backend c` selects the portable C11 backend, and
-`emit-c` writes that source without linking it.
+`build`, `run`, and `test` use the LLVM backend unless `--backend c` is given. The backend writes
+the program as LLVM bitcode and links it with the runtime bitcode through link-time optimization,
+so checked arithmetic, string operations, and allocation from the runtime inline into the program
+and unreachable runtime code is removed. The runtime bitcode is built by the SDK build for the
+host triple and installed as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from
+its build tree finds it next to its executable. Without bitcode for the triple, the runtime C
+sources join the same link. Clang drives the link with `lld`, so no system C compiler takes part;
+Clang compiles C only for the native sources a package declares. `FOUNDATION_CLANG` selects the
+Clang driver; otherwise the SDK's `bin/clang` is used when present, then the configured Clang.
+`FDN8014` reports a triple without runtime bitcode when no Clang can build it.
+
+Checked integer arithmetic lowers to the `llvm.*.with.overflow` intrinsics and inline comparisons
+for division, remainder, shifts, negation, and index bounds. The failure branch is unlikely and
+calls a `cold`, `noreturn` panic entry point, which the runtime keeps out of line. Owned
+parameters, `&` parameters, and plain read borrows passed by pointer are `noalias`, `nonnull`, and
+`dereferenceable` for the pointee size; read borrows are also `readonly`. The panic messages and
+traces are the same as with the C backend.
+
+`--backend c` selects the portable C11 backend, compiled by the configured C compiler, and `emit-c`
+writes that source without linking it. `tests/benchmarks/compare.sh` compares the two backends,
+with the C path compiled at `-O2 -flto`, on run time, stripped size, and build time.
 
 The root README states the LLVM version required by the current checkout. CMake owns exact version
 checks for LLVM and optional providers. Provider-specific source revisions belong in their build

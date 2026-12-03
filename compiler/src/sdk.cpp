@@ -97,6 +97,50 @@ std::filesystem::path sdkAsset(const std::filesystem::path &relative,
     return fallback;
 }
 
+std::optional<std::filesystem::path> runtimeBitcode(std::string_view triple) {
+    const auto relative = std::filesystem::path("runtime") / "bitcode" / std::string(triple) /
+                          "foundation-runtime.bc";
+    std::vector<std::filesystem::path> candidates;
+    if (const auto *configured = std::getenv("FOUNDATION_SDK_ROOT");
+        configured != nullptr && configured[0] != '\0') {
+        candidates.push_back(std::filesystem::path(configured) / relative);
+    } else if (const auto root = installedSdkRoot(); root.has_value()) {
+        candidates.push_back(*root / relative);
+    }
+    if (const auto executable = executablePath(); executable.has_value()) {
+        candidates.push_back(executable->parent_path() / relative);
+    }
+    for (const auto &candidate : candidates) {
+        std::error_code error;
+        if (std::filesystem::is_regular_file(candidate, error)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string sdkClang() {
+    if (const auto *configured = std::getenv("FOUNDATION_CLANG");
+        configured != nullptr && configured[0] != '\0') {
+        return configured;
+    }
+#ifdef _WIN32
+    const auto bundled = sdkAsset("bin/clang.exe", {});
+#else
+    const auto bundled = sdkAsset("bin/clang", {});
+#endif
+    std::error_code error;
+    if (!bundled.empty() && std::filesystem::is_regular_file(bundled, error)) {
+        return bundled.string();
+    }
+    error.clear();
+    const std::filesystem::path configured{FOUNDATION_CLANG};
+    if (configured.is_absolute() && std::filesystem::is_regular_file(configured, error)) {
+        return configured.string();
+    }
+    return configured.filename().string();
+}
+
 bool freestandingSdkPackage(std::string_view packageName) {
     constexpr std::string_view packages[] = {"std.prelude", "std.text",    "std.align",
                                              "std.path",    "std.pattern", "std.json"};

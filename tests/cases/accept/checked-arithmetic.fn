@@ -1,0 +1,94 @@
+fn addI8(a i8, b i8) i8 { a + b }
+fn subI8(a i8, b i8) i8 { a - b }
+fn mulI8(a i8, b i8) i8 { a * b }
+fn divI8(a i8, b i8) i8 { a / b }
+fn remI8(a i8, b i8) i8 { a % b }
+fn shlI8(a i8, b i8) i8 { a << b }
+fn shrI8(a i8, b i8) i8 { a >> b }
+fn negI8(a i8) i8 { -a }
+
+fn addU8(a u8, b u8) u8 { a + b }
+fn mulU8(a u8, b u8) u8 { a * b }
+fn divU8(a u8, b u8) u8 { a / b }
+fn remU8(a u8, b u8) u8 { a % b }
+fn shlU8(a u8, b u8) u8 { a << b }
+fn shrU8(a u8, b u8) u8 { a >> b }
+
+fn mulI16(a i16, b i16) i16 { a * b }
+fn shlU16(a u16, b u16) u16 { a << b }
+fn subI32(a i32, b i32) i32 { a - b }
+fn remU32(a u32, b u32) u32 { a % b }
+
+fn subI64(a i64, b i64) i64 { a - b }
+fn divI64(a i64, b i64) i64 { a / b }
+fn remI64(a i64, b i64) i64 { a % b }
+fn shlI64(a i64, b i64) i64 { a << b }
+fn shrI64(a i64, b i64) i64 { a >> b }
+fn negI64(a i64) i64 { -a }
+
+fn mulU64(a u64, b u64) u64 { a * b }
+fn shlU64(a u64, b u64) u64 { a << b }
+fn shrU64(a u64, b u64) u64 { a >> b }
+
+fn addIsize(a isize, b isize) isize { a + b }
+fn divIsize(a isize, b isize) isize { a / b }
+fn subUsize(a usize, b usize) usize { a - b }
+fn shrUsize(a usize, b usize) usize { a >> b }
+
+fn sumSlice(values [i32]) i32 {
+    var total i32 = 0
+    for value in values {
+        total = total + value
+    }
+    total
+}
+
+fn pickArray(values [4]i64, index usize) i64 {
+    values[index]
+}
+
+fn main() i32 {
+    if addI8(100, 27) != 127 return 1
+    if subI8(-100, 28) != -128 return 2
+    if mulI8(-16, 8) != -128 return 3
+    if divI8(-7, 2) != -3 return 4
+    if remI8(-7, 2) != -1 return 5
+    if remI8(subI8(-127, 1), -1) != 0 return 6
+    if shlI8(-1, 7) != -128 return 7
+    if shlI8(3, 4) != 48 return 8
+    if shrI8(-7, 1) != -4 return 9
+    if shrI8(subI8(-127, 1), 7) != -1 return 10
+    if shrI8(127, 6) != 1 return 11
+    if negI8(-127) != 127 return 12
+    if shlI8(0, 7) != 0 return 13
+    if addU8(200, 55) != 255 return 20
+    if mulU8(15, 17) != 255 return 21
+    if divU8(255, 16) != 15 return 22
+    if remU8(255, 16) != 15 return 23
+    if shlU8(1, 7) != 128 return 24
+    if shrU8(255, 7) != 1 return 25
+    if mulI16(-128, 256) != -32768 return 30
+    if shlU16(255, 8) != 65280 return 31
+    if subI32(-2147483647, 1) != -2147483647 - 1 return 32
+    if remU32(4000000000, 7) != 3 return 33
+    const minimum = subI64(-9223372036854775807, 1)
+    if divI64(minimum, 1) != minimum return 40
+    if remI64(minimum, -1) != 0 return 41
+    if divI64(-9, 4) != -2 return 42
+    if remI64(-9, 4) != -1 return 43
+    if shlI64(1, 62) != 4611686018427387904 return 44
+    if shrI64(minimum, 63) != -1 return 45
+    if negI64(-9223372036854775807) != 9223372036854775807 return 46
+    if shlI64(-1, 63) != minimum return 47
+    if mulU64(4294967296, 4294967295) != 18446744069414584320 return 50
+    if shlU64(1, 63) != 9223372036854775808 return 51
+    if shrU64(18446744073709551615, 63) != 1 return 52
+    if addIsize(-5, 3) != -2 return 60
+    if divIsize(-9, 2) != -4 return 61
+    if subUsize(9, 9) != 0 return 62
+    if shrUsize(1024, 10) != 1 return 63
+    if sumSlice([1, 2, 3, 4]) != 10 return 70
+    if pickArray([5, 6, 7, 8], 3) != 8 return 71
+    print("checked arithmetic matches the runtime semantics")
+    0
+}

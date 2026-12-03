@@ -1,0 +1,45 @@
+import std.text
+
+struct Pair {
+    left i64
+    right i64
+}
+
+struct Named {
+    label String
+    weight i64
+}
+
+fn total(pair Pair) i64 {
+    pair.left + pair.right
+}
+
+fn bump(&pair Pair) void {
+    pair.left = pair.left + 1
+}
+
+fn consume($pair Pair) i64 {
+    pair.left * pair.right
+}
+
+fn boxed($pair own Pair) i64 {
+    pair.left - pair.right
+}
+
+fn weigh(named Named) i64 {
+    if text.ByteLen(named.label) == 4 return named.weight + 4
+    named.weight
+}
+
+fn main() i32 {
+    var pair = new Pair { left = 3 right = 4 }
+    bump(&pair)
+    const sum = total(pair)
+    const product = consume(pair)
+    const difference = boxed(own Pair { left = 9 right = 2 })
+    const named = new Named { label = "four" weight = 6 }
+    const weight = weigh(named)
+    if sum != 8 || product != 16 || difference != 7 || weight != 10 return 1
+    print("ownership attributes keep program behaviour")
+    0
+}

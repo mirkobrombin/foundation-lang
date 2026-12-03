@@ -74,8 +74,11 @@ fn llvmEmitFunctionDefinitionSignature(
         }
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
-        llvmWrite(&builder, llvmTypeName(&valueType) + " %fdn_arg_" +
-            format.U64(parameter))
+        const attributes = if function.taskFunction { "" } else {
+            llvmParameterAttributes(&program, &valueType)
+        }
+        llvmWrite(&builder, llvmTypeName(&valueType) + attributes +
+            " %fdn_arg_" + format.U64(parameter))
         wrote = true
         parameter += 1
     }

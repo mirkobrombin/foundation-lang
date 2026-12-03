@@ -8,6 +8,7 @@
 #include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/BinaryFormat/Dwarf.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/DataLayout.h>
@@ -18,6 +19,7 @@
 #include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LegacyPassManager.h>
+#include <llvm/IR/MDBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Operator.h>
 #include <llvm/IR/PassManager.h>
@@ -241,6 +243,11 @@ bool validFeatureName(std::string_view name) {
     return std::all_of(name.begin() + 1, name.end(), [&](char value) {
         return alphanumeric(value) || value == '.' || value == '_' || value == '-';
     });
+}
+
+bool runtimePanicFunction(std::string_view name) {
+    return name == "fdn_panic" || name == "fdn_panic_cstr" || name == "fdn_abi_panic" ||
+           name == "fdn_invalid_enum_tag";
 }
 
 class LlvmEmitter {
@@ -1650,6 +1657,46 @@ class LlvmEmitter {
         return target;
     }
 
+    // Turns ownership facts into parameter attributes. An owner and an exclusive borrow are the
+    // only path to their pointee during the call, and a shared borrow is never written while it
+    // lives, so all three are noalias, nonnull, and dereferenceable for the pointee size.
+    void addOwnershipAttributes(const FirFunction &function, llvm::Function &declaration) {
+        unsigned index = (usesExternalResultPointer(function) ? 1U : 0U) +
+                         (function.closure ? 1U : 0U);
+        const auto &layout = module_.getDataLayout();
+        for (const auto local : function.parameters) {
+            const auto position = index++;
+            if (local >= function.locals.size()) {
+                continue;
+            }
+            const auto &type = function.locals[local].type;
+            if ((type.kind != TypeKind::Own && type.kind != TypeKind::View &&
+                 type.kind != TypeKind::Edit) ||
+                type.arguments.size() != 1 || position >= declaration.arg_size() ||
+                !declaration.getArg(position)->getType()->isPointerTy()) {
+                continue;
+            }
+            const auto &pointee = type.arguments.front();
+            if (pointee.kind == TypeKind::Slice || pointee.kind == TypeKind::Contract ||
+                pointee.kind == TypeKind::Parameter) {
+                continue;
+            }
+            auto *target = typeOf(pointee);
+            if (target == nullptr || !target->isSized()) {
+                continue;
+            }
+            const auto size = layout.getTypeAllocSize(target).getFixedValue();
+            declaration.addParamAttr(position, llvm::Attribute::NoAlias);
+            declaration.addParamAttr(position, llvm::Attribute::NonNull);
+            if (size != 0) {
+                declaration.addDereferenceableParamAttr(position, size);
+            }
+            if (type.kind == TypeKind::View) {
+                declaration.addParamAttr(position, llvm::Attribute::ReadOnly);
+            }
+        }
+    }
+
     void declareFunctions() {
         functions_.resize(program_.functions.size());
         nativeFunctions_.resize(program_.functions.size());
@@ -1681,6 +1728,9 @@ class LlvmEmitter {
             if (usesExternalResultPointer(function)) {
                 declaration->addParamAttr(0, llvm::Attribute::getWithStructRetType(
                                                  context_, typeOf(function.returnType)));
+            }
+            if (function.hasBody) {
+                addOwnershipAttributes(function, *declaration);
             }
             functions_[id] = declaration;
             if (function.cSymbol.has_value()) {
@@ -4146,9 +4196,7 @@ class LlvmEmitter {
                 builder_.CreateBr(nextBlock);
             }
             builder_.SetInsertPoint(nextBlock);
-            auto *index = builder_.CreateCall(
-                runtimeFunction("fdn_usize_add", sizeType(), {sizeType(), sizeType()}),
-                {loadLocal(loop.index), llvm::ConstantInt::get(sizeType(), 1)});
+            auto *index = emitIndexIncrement(loadLocal(loop.index), span);
             builder_.CreateStore(index, locals_[loop.index]);
             builder_.CreateBr(conditionBlock);
             builder_.SetInsertPoint(exitBlock);
@@ -4189,9 +4237,7 @@ class LlvmEmitter {
             builder_.CreateBr(nextBlock);
         }
         builder_.SetInsertPoint(nextBlock);
-        auto *next = builder_.CreateCall(
-            runtimeFunction("fdn_usize_add", sizeType(), {sizeType(), sizeType()}),
-            {loadLocal(loop.index), llvm::ConstantInt::get(sizeType(), 1)});
+        auto *next = emitIndexIncrement(loadLocal(loop.index), span);
         builder_.CreateStore(next, locals_[loop.index]);
         builder_.CreateBr(conditionBlock);
         builder_.SetInsertPoint(exitBlock);
@@ -5150,11 +5196,7 @@ class LlvmEmitter {
                 return {builder_.CreateFNeg(operand.value), false};
             }
             if (isSignedInteger(type)) {
-                const auto tag = integerTypeTag(type);
-                auto callee =
-                    runtimeFunction("fdn_" + tag + "_negate", typeOf(type), {typeOf(type)});
-                setLocation(span);
-                return {builder_.CreateCall(callee, {operand.value}), false};
+                return {emitCheckedNegate(type, operand.value, span), false};
             }
             break;
         case FirUnaryOperator::Not:
@@ -5177,6 +5219,120 @@ class LlvmEmitter {
         }
         fail(span, "LLVM backend has not lowered this unary operation yet");
         return {};
+    }
+
+    llvm::Constant *panicMessage(const std::string &message) {
+        if (const auto found = panicMessages_.find(message); found != panicMessages_.end()) {
+            return found->second;
+        }
+        auto *value = builder_.CreateGlobalString(message, "panic.message");
+        panicMessages_.emplace(message, value);
+        return value;
+    }
+
+    void emitFailureCheck(llvm::Value *failed, const std::string &message, SourceSpan span) {
+        auto *owner = builder_.GetInsertBlock()->getParent();
+        auto *failure = llvm::BasicBlock::Create(context_, "check.failed", owner);
+        auto *done = llvm::BasicBlock::Create(context_, "check.passed", owner);
+        builder_.CreateCondBr(failed, failure, done,
+                              llvm::MDBuilder(context_).createUnlikelyBranchWeights());
+        builder_.SetInsertPoint(failure);
+        setLocation(span);
+        builder_.CreateCall(runtimeFunction("fdn_panic_cstr", llvm::Type::getVoidTy(context_),
+                                            {pointerType()}),
+                            {panicMessage(message)});
+        builder_.CreateUnreachable();
+        builder_.SetInsertPoint(done);
+    }
+
+    llvm::Value *emitOverflowIntrinsic(llvm::Intrinsic::ID intrinsic, const Type &type,
+                                       llvm::Value *left, llvm::Value *right, SourceSpan span) {
+        auto *checked = builder_.CreateCall(
+            llvm::Intrinsic::getOrInsertDeclaration(&module_, intrinsic, {left->getType()}),
+            {left, right}, "checked.integer");
+        emitFailureCheck(builder_.CreateExtractValue(checked, 1, "checked.integer.overflow"),
+                         "arithmetic error: " + integerTypeTag(type) + " overflow", span);
+        return builder_.CreateExtractValue(checked, 0, "checked.integer.value");
+    }
+
+    llvm::Value *emitCheckedNegate(const Type &type, llvm::Value *value, SourceSpan span) {
+        return emitOverflowIntrinsic(llvm::Intrinsic::ssub_with_overflow, type,
+                                     llvm::ConstantInt::get(value->getType(), 0), value, span);
+    }
+
+    llvm::Value *emitBoundsCheck(llvm::Value *index, llvm::Value *length, SourceSpan span) {
+        emitFailureCheck(builder_.CreateICmpUGE(index, length), "index out of bounds", span);
+        return index;
+    }
+
+    llvm::Value *emitIndexIncrement(llvm::Value *index, SourceSpan span) {
+        return emitOverflowIntrinsic(llvm::Intrinsic::uadd_with_overflow, Type{TypeKind::Usize},
+                                     index, llvm::ConstantInt::get(index->getType(), 1), span);
+    }
+
+    // Lowers checked integer arithmetic inline with the semantics and panic messages of the
+    // runtime's ABI 1 arithmetic entry points.
+    llvm::Value *emitCheckedInteger(FirBinaryOperator operation, const Type &type,
+                                    llvm::Value *left, llvm::Value *right, SourceSpan span) {
+        const auto isSigned = isSignedInteger(type);
+        auto *valueType = left->getType();
+        const auto width = valueType->getIntegerBitWidth();
+        const auto overflow = "arithmetic error: " + integerTypeTag(type) + " overflow";
+        switch (operation) {
+        case FirBinaryOperator::Add:
+            return emitOverflowIntrinsic(isSigned ? llvm::Intrinsic::sadd_with_overflow
+                                                  : llvm::Intrinsic::uadd_with_overflow,
+                                         type, left, right, span);
+        case FirBinaryOperator::Subtract:
+            return emitOverflowIntrinsic(isSigned ? llvm::Intrinsic::ssub_with_overflow
+                                                  : llvm::Intrinsic::usub_with_overflow,
+                                         type, left, right, span);
+        case FirBinaryOperator::Multiply:
+            return emitOverflowIntrinsic(isSigned ? llvm::Intrinsic::smul_with_overflow
+                                                  : llvm::Intrinsic::umul_with_overflow,
+                                         type, left, right, span);
+        case FirBinaryOperator::Divide:
+            emitFailureCheck(builder_.CreateICmpEQ(right, llvm::ConstantInt::get(valueType, 0)),
+                             "arithmetic error: division by zero", span);
+            if (!isSigned) {
+                return builder_.CreateUDiv(left, right);
+            }
+            emitFailureCheck(
+                builder_.CreateAnd(
+                    builder_.CreateICmpEQ(left, llvm::ConstantInt::get(
+                                                    valueType, llvm::APInt::getSignedMinValue(width))),
+                    builder_.CreateICmpEQ(right, llvm::ConstantInt::getSigned(valueType, -1))),
+                overflow, span);
+            return builder_.CreateSDiv(left, right);
+        case FirBinaryOperator::Remainder: {
+            emitFailureCheck(builder_.CreateICmpEQ(right, llvm::ConstantInt::get(valueType, 0)),
+                             "arithmetic error: remainder by zero", span);
+            if (!isSigned) {
+                return builder_.CreateURem(left, right);
+            }
+            auto *divisor = builder_.CreateSelect(
+                builder_.CreateICmpEQ(right, llvm::ConstantInt::getSigned(valueType, -1)),
+                llvm::ConstantInt::get(valueType, 1), right);
+            return builder_.CreateSRem(left, divisor);
+        }
+        case FirBinaryOperator::ShiftLeft: {
+            emitFailureCheck(builder_.CreateICmpUGE(right, llvm::ConstantInt::get(valueType, width)),
+                             "arithmetic error: shift count out of range", span);
+            auto *shifted = builder_.CreateShl(left, right);
+            auto *restored =
+                isSigned ? builder_.CreateAShr(shifted, right) : builder_.CreateLShr(shifted, right);
+            emitFailureCheck(builder_.CreateICmpNE(restored, left), overflow, span);
+            return shifted;
+        }
+        case FirBinaryOperator::ShiftRight:
+            emitFailureCheck(builder_.CreateICmpUGE(right, llvm::ConstantInt::get(valueType, width)),
+                             "arithmetic error: shift count out of range", span);
+            return isSigned ? builder_.CreateAShr(left, right) : builder_.CreateLShr(left, right);
+        default:
+            break;
+        }
+        fail(span, "LLVM backend has not lowered this arithmetic operation yet");
+        return nullptr;
     }
 
     llvm::Value *emitArithmetic(FirBinaryOperator operation, const Type &type,
@@ -5225,81 +5381,7 @@ class LlvmEmitter {
             if (operation == FirBinaryOperator::BitwiseOr) {
                 return builder_.CreateOr(left, right);
             }
-            if (operation == FirBinaryOperator::Add ||
-                operation == FirBinaryOperator::Subtract ||
-                operation == FirBinaryOperator::Multiply) {
-                llvm::Intrinsic::ID intrinsic{};
-                if (isSignedInteger(type)) {
-                    if (operation == FirBinaryOperator::Add) {
-                        intrinsic = llvm::Intrinsic::sadd_with_overflow;
-                    } else if (operation == FirBinaryOperator::Subtract) {
-                        intrinsic = llvm::Intrinsic::ssub_with_overflow;
-                    } else {
-                        intrinsic = llvm::Intrinsic::smul_with_overflow;
-                    }
-                } else {
-                    if (operation == FirBinaryOperator::Add) {
-                        intrinsic = llvm::Intrinsic::uadd_with_overflow;
-                    } else if (operation == FirBinaryOperator::Subtract) {
-                        intrinsic = llvm::Intrinsic::usub_with_overflow;
-                    } else {
-                        intrinsic = llvm::Intrinsic::umul_with_overflow;
-                    }
-                }
-                auto *checked = builder_.CreateCall(
-                    llvm::Intrinsic::getOrInsertDeclaration(&module_, intrinsic,
-                                                            {typeOf(type)}),
-                    {left, right}, "checked.integer");
-                auto *value = builder_.CreateExtractValue(checked, 0,
-                                                          "checked.integer.value");
-                auto *overflow = builder_.CreateExtractValue(
-                    checked, 1, "checked.integer.overflow");
-                auto *owner = builder_.GetInsertBlock()->getParent();
-                auto *failed = llvm::BasicBlock::Create(context_, "integer.overflow", owner);
-                auto *done = llvm::BasicBlock::Create(context_, "integer.valid", owner);
-                builder_.CreateCondBr(overflow, failed, done);
-                builder_.SetInsertPoint(failed);
-                setLocation(span);
-                auto *message = builder_.CreateGlobalString(
-                    integerTypeTag(type) + " overflow", "integer.overflow.message");
-                builder_.CreateCall(
-                    runtimeFunction("fdn_panic_cstr", llvm::Type::getVoidTy(context_),
-                                    {pointerType()}),
-                    {message});
-                builder_.CreateUnreachable();
-                builder_.SetInsertPoint(done);
-                return value;
-            }
-            std::string name;
-            switch (operation) {
-            case FirBinaryOperator::Add:
-                name = "add";
-                break;
-            case FirBinaryOperator::Subtract:
-                name = "subtract";
-                break;
-            case FirBinaryOperator::Multiply:
-                name = "multiply";
-                break;
-            case FirBinaryOperator::Divide:
-                name = "divide";
-                break;
-            case FirBinaryOperator::Remainder:
-                name = "remainder";
-                break;
-            case FirBinaryOperator::ShiftLeft:
-                name = "shift_left";
-                break;
-            case FirBinaryOperator::ShiftRight:
-                name = "shift_right";
-                break;
-            default:
-                break;
-            }
-            setLocation(span);
-            auto callee = runtimeFunction("fdn_" + integerTypeTag(type) + "_" + name,
-                                          typeOf(type), {typeOf(type), typeOf(type)});
-            return builder_.CreateCall(callee, {left, right});
+            return emitCheckedInteger(operation, type, left, right, span);
         }
         fail(span, "LLVM backend has not lowered this arithmetic operation yet");
         return nullptr;
@@ -6446,20 +6528,14 @@ class LlvmEmitter {
         }
         if (sequence.kind == TypeKind::Array && sequence.arguments.size() == 1) {
             length = llvm::ConstantInt::get(sizeType(), sequence.declaration);
-            setLocation(span);
-            auto *checked = builder_.CreateCall(
-                runtimeFunction("fdn_bounds_check", sizeType(), {sizeType(), sizeType()}),
-                {integerToSize(value.value), length});
+            auto *checked = emitBoundsCheck(integerToSize(value.value), length, span);
             auto *array = llvm::cast<llvm::ArrayType>(typeOf(sequence));
             return builder_.CreateInBoundsGEP(
                 array, data,
                 {llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0), checked});
         }
         if (sequence.kind == TypeKind::Slice && sequence.arguments.size() == 1) {
-            setLocation(span);
-            auto *checked = builder_.CreateCall(
-                runtimeFunction("fdn_bounds_check", sizeType(), {sizeType(), sizeType()}),
-                {integerToSize(value.value), length});
+            auto *checked = emitBoundsCheck(integerToSize(value.value), length, span);
             return builder_.CreateInBoundsGEP(typeOf(sequence.arguments.front()), data, checked);
         }
         fail(span, "LLVM backend cannot index this value");
@@ -6506,8 +6582,16 @@ class LlvmEmitter {
 
     llvm::FunctionCallee runtimeFunction(std::string_view name, llvm::Type *result,
                                          std::vector<llvm::Type *> parameters) {
-        return module_.getOrInsertFunction(llvm::StringRef(name.data(), name.size()),
-                                           llvm::FunctionType::get(result, parameters, false));
+        auto callee = module_.getOrInsertFunction(llvm::StringRef(name.data(), name.size()),
+                                                  llvm::FunctionType::get(result, parameters, false));
+        if (runtimePanicFunction(name)) {
+            if (auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+                function->addFnAttr(llvm::Attribute::Cold);
+                function->addFnAttr(llvm::Attribute::NoReturn);
+                function->addFnAttr(llvm::Attribute::NoUnwind);
+            }
+        }
+        return callee;
     }
 
     llvm::Value *stringAddress(llvm::Value *value) {
@@ -7193,6 +7277,7 @@ class LlvmEmitter {
     std::map<std::string, ContractSupport> contractSupports_;
     std::vector<ChannelDrop> channelDrops_;
     std::vector<DropHelper> dropHelpers_;
+    std::unordered_map<std::string, llvm::Constant *> panicMessages_;
     std::vector<std::optional<TaskAdapter>> taskAdapters_;
     const FirFunction *function_{};
     FirFunctionId functionId_{};
@@ -7212,7 +7297,8 @@ class LlvmEmitter {
 };
 
 std::optional<LlvmModule> buildModule(const FirProgram &program, std::string_view sourcePath,
-                                      const LlvmCodegenOptions &options, Diagnostics &diagnostics) {
+                                      const LlvmCodegenOptions &options, Diagnostics &diagnostics,
+                                      bool linkTimeOptimized = false) {
     const auto triple = options.targetTriple.empty()
                             ? defaultLlvmTargetTriple()
                             : llvm::Triple::normalize(options.targetTriple);
@@ -7255,7 +7341,10 @@ std::optional<LlvmModule> buildModule(const FirProgram &program, std::string_vie
         passes.registerFunctionAnalyses(functions);
         passes.registerLoopAnalyses(loops);
         passes.crossRegisterProxies(loops, functions, cgscc, modules);
-        auto pipeline = passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+        auto pipeline =
+            linkTimeOptimized
+                ? passes.buildLTOPreLinkDefaultPipeline(llvm::OptimizationLevel::O2)
+                : passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
         pipeline.run(*result.module, modules);
     }
     return result;
@@ -7444,6 +7533,28 @@ bool emitLlvmObject(const FirProgram &program, const std::filesystem::path &outp
     object.flush();
     if (object.has_error()) {
         diagnostics.error("FDN8004", "LLVM failed while writing the object file", {});
+        return false;
+    }
+    return true;
+}
+
+bool emitLlvmBitcode(const FirProgram &program, const std::filesystem::path &output,
+                     std::string_view sourcePath, const LlvmCodegenOptions &options,
+                     Diagnostics &diagnostics) {
+    auto generated = buildModule(program, sourcePath, options, diagnostics, true);
+    if (!generated.has_value()) {
+        return false;
+    }
+    std::error_code error;
+    llvm::raw_fd_ostream bitcode(output.string(), error, llvm::sys::fs::OF_None);
+    if (error) {
+        diagnostics.error("FDN8004", "cannot create LLVM bitcode: " + error.message(), {});
+        return false;
+    }
+    llvm::WriteBitcodeToFile(*generated->module, bitcode);
+    bitcode.flush();
+    if (bitcode.has_error()) {
+        diagnostics.error("FDN8004", "LLVM failed while writing the bitcode file", {});
         return false;
     }
     return true;

@@ -1,0 +1,18 @@
+import std.format
+
+fn convert(timestamp u64, origin u64, base u64) u64 {
+    base + ((timestamp - origin) * 48000) / 1000000000
+}
+
+fn main() i32 {
+    var checksum u64 = 0
+    var timestamp u64 = 1000000000000
+    var index u64 = 0
+    while index < 120000000 {
+        checksum = checksum ^ convert(timestamp, 999999000000, 7)
+        timestamp = timestamp + 20833 + (index & 7)
+        index += 1
+    }
+    print("timestamps " + format.U64(checksum))
+    0
+}

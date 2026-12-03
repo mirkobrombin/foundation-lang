@@ -432,6 +432,14 @@ fn llvmEmitStringConstants(
     }
 }
 
+fn llvmExternalAttributes(name String) String {
+    if name == "fdn_panic" || name == "fdn_panic_cstr" ||
+        name == "fdn_abi_panic" || name == "fdn_invalid_enum_tag" {
+        return " cold noreturn nounwind"
+    }
+    ""
+}
+
 fn llvmEmitExternalDeclarations(
     &builder text.Builder,
     &module llvmModuleEmission
@@ -444,7 +452,8 @@ fn llvmEmitExternalDeclarations(
             None: panic("LLVM external declaration slot is empty")
             Some(found): found
         }
-        llvmWrite(&builder, "declare " + selected.signature + "\n")
+        llvmWrite(&builder, "declare " + selected.signature +
+            llvmExternalAttributes(selected.name) + "\n")
         module.externals.restore(index, $selected)
         index += 1
     }

@@ -1,0 +1,27 @@
+import std.format
+
+fn oscillate(samples i32, increment i32) f64 {
+    var phase i32 = 0
+    var state f64 = 0.0
+    var sum f64 = 0.0
+    var index i32 = 0
+    while index < samples {
+        phase = (phase + increment) % 65536
+        const triangle = f64.From(phase) / 32768.0 - 1.0
+        state = state * 0.995 + triangle * 0.005
+        sum = sum + state
+        index += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    var total f64 = 0.0
+    var round i32 = 0
+    while round < 40 {
+        total = total + oscillate(4000000, 941 + round)
+        round += 1
+    }
+    print("oscillator " + format.F64(total))
+    0
+}
