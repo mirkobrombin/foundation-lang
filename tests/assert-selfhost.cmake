@@ -199,15 +199,15 @@ function(require_report_parity label work)
 endfunction()
 
 # Lists the files one package export format writes beside native/.
-function(package_export_files format output)
+function(package_export_files format library output)
     if(format STREQUAL "zig")
         set(files build.zig build.zig.zon src/root.zig foundation.pii.json)
     elseif(format STREQUAL "rust")
         set(files Cargo.toml build.rs src/lib.rs foundation.pii.json)
     elseif(format STREQUAL "go-dynamic")
-        set(files go.mod go.sum sample_native.go foundation.pii.json)
+        set(files go.mod go.sum ${library}.go foundation.pii.json)
     else()
-        set(files go.mod sample_native.go foundation.pii.json)
+        set(files go.mod ${library}.go foundation.pii.json)
     endif()
     set(${output} ${files} PARENT_SCOPE)
 endfunction()
@@ -763,6 +763,17 @@ foreach(kind IN ITEMS static shared)
             "build-library ${kind} published ${actual_libraries}, stage0 ${expected_libraries}")
     endif()
 endforeach()
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set(dependency_work "${PARITY_DIRECTORY}/library-dependency-link")
+    file(MAKE_DIRECTORY "${dependency_work}")
+    file(COPY "${ROOT}/tests/projects/library-dependency-link/"
+        DESTINATION "${dependency_work}/projects")
+    set(dependency_project "${dependency_work}/projects/consumer")
+    run_checked("dependency link package resolve" "${STAGE0}" package resolve
+        "${dependency_project}")
+    require_report_parity("build-library dependency link" "${dependency_work}" build-library
+        "${dependency_project}" -o "${dependency_work}/<side>-shared" --kind shared)
+endif()
 require_rejected_parity("build-library redundant pic" 2 "usage:"
     build-library "${library_project}" -o "${library_work}/redundant" --kind shared --pic)
 require_rejected_parity("build-library missing kind" 2 "usage:"
@@ -856,7 +867,7 @@ foreach(format IN ITEMS zig rust go-cgo go-dynamic)
     require_report_parity("package export ${format}" "${export_work}" package export
         "${export_project}" -o "${export_work}/<side>-${format}" --format ${format}
         --native "${export_project}/native/libfuse/increment.c")
-    package_export_files(${format} export_files)
+    package_export_files(${format} sample_native export_files)
     foreach(file IN LISTS export_files ITEMS native/include/sample_native.h
             native/share/foundation/sample_native.pii.json)
         require_same_file("package export ${format} ${file}"
@@ -871,7 +882,7 @@ run_checked("layout package resolve" "${STAGE0}" package resolve "${layout_proje
 foreach(format IN ITEMS zig rust go-cgo)
     require_report_parity("layout package export ${format}" "${layout_work}" package export
         "${layout_project}" -o "${layout_work}/<side>-${format}" --format ${format})
-    package_export_files(${format} layout_files)
+    package_export_files(${format} sample_layout layout_files)
     foreach(file IN LISTS layout_files ITEMS native/include/sample_layout.h
             native/share/foundation/sample_layout.pii.json)
         require_same_file("layout package export ${format} ${file}"

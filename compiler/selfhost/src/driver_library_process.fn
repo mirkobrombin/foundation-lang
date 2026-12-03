@@ -378,14 +378,15 @@ fn addCompilerSharedLinkOptions(
 
 // Links the library objects into one shared library that exports only the
 // symbols named by the control file, then the native libraries the package
-// declares for its target.
+// declares for its target and those its dependencies declare.
 fn linkCompilerSharedLibrary(
     output String,
     &objects arena<String>,
     &described packageInterface,
     control String,
     importLibrary String,
-    msvc bool
+    msvc bool,
+    &nativeLinks arena<String>
 ) i32 {
     var command = match openCompilerProcess(compilerProgram(.C)) {
         None: {
@@ -399,6 +400,7 @@ fn linkCompilerSharedLibrary(
         !addCompilerSharedLinkOptions(&command, artifactName, control, importLibrary, msvc) {
         return 1
     }
+    var linked = newArena<String>()
     var index u64 = 0
     while index < described.links.len() {
         const link = match described.links.take(index) {
@@ -407,9 +409,24 @@ fn linkCompilerSharedLibrary(
         }
         const active = compilerNativeTargetActive(copyTargetOption(link.target), described.target)
         const added = !active || compilerAddArgument(&command, "-l" + link.name)
+        if active {
+            discard linked.add(text.Copy(link.name))
+        }
         described.links.restore(index, $link)
         if !added return 1
         index += 1
+    }
+    var nativeIndex u64 = 0
+    while nativeIndex < nativeLinks.len() {
+        const name = match nativeLinks.take(nativeIndex) {
+            None: panic("native link slot is empty")
+            Some(found): found
+        }
+        const added = arenaContainsString(&linked, name) ||
+            compilerAddArgument(&command, "-l" + name)
+        nativeLinks.restore(nativeIndex, $name)
+        if !added return 1
+        nativeIndex += 1
     }
     if !compilerAddArgument(&command, "-o") || !compilerAddArgument(&command, output) return 1
     compilerRunCommand($command, false)
