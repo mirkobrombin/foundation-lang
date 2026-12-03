@@ -366,6 +366,103 @@ fn semanticSpawnCallAt(
     result
 }
 
+// Names the variant of an expression node.
+fn semanticExpressionTag(&source program, expression u64) String {
+    const selected = source.expressions.take(expression)
+    const node = match selected {
+        None: panic("expression slot is empty")
+        Some(node): node
+    }
+    const expressionNode { value span } = node
+    var tag = ""
+    const restored = match value {
+        Call(payload): {
+            tag = "Call"
+            expressionValue.Call(payload)
+        }
+        Spawn(payload): {
+            tag = "Spawn"
+            expressionValue.Spawn(payload)
+        }
+        Integer(payload): {
+            tag = "Integer"
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): {
+            tag = "Floating"
+            expressionValue.Floating(payload)
+        }
+        Boolean(payload): {
+            tag = "Boolean"
+            expressionValue.Boolean(payload)
+        }
+        StringValue(payload): {
+            tag = "StringValue"
+            expressionValue.StringValue(payload)
+        }
+        Array(payload): {
+            tag = "Array"
+            expressionValue.Array(payload)
+        }
+        Name(payload): {
+            tag = "Name"
+            expressionValue.Name(payload)
+        }
+        Unary(payload): {
+            tag = "Unary"
+            expressionValue.Unary(payload)
+        }
+        Ownership(payload): {
+            tag = "Ownership"
+            expressionValue.Ownership(payload)
+        }
+        Binary(payload): {
+            tag = "Binary"
+            expressionValue.Binary(payload)
+        }
+        StructValue(payload): {
+            tag = "StructValue"
+            expressionValue.StructValue(payload)
+        }
+        Member(payload): {
+            tag = "Member"
+            expressionValue.Member(payload)
+        }
+        Index(payload): {
+            tag = "Index"
+            expressionValue.Index(payload)
+        }
+        Replace(payload): {
+            tag = "Replace"
+            expressionValue.Replace(payload)
+        }
+        MatchValue(payload): {
+            tag = "MatchValue"
+            expressionValue.MatchValue(payload)
+        }
+        Conditional(payload): {
+            tag = "Conditional"
+            expressionValue.Conditional(payload)
+        }
+        FunctionValue(payload): {
+            tag = "FunctionValue"
+            expressionValue.FunctionValue(payload)
+        }
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored span = span
+    })
+    tag
+}
+
+fn semanticExpressionIsCall(&source program, expression u64) bool {
+    semanticExpressionTag(&source, expression) == "Call"
+}
+
+fn semanticExpressionIsName(&source program, expression u64) bool {
+    semanticExpressionTag(&source, expression) == "Name"
+}
+
 fn semanticDirectCallArguments(
     &source program,
     expression u64

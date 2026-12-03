@@ -832,11 +832,13 @@ methods parser {
             const legacy = self.previousToken()
             discard code
             discard message
-            self.diagnostics.reportError(
-                "FDN1185",
-                "legacy receiver mode was removed; use self, &self, or $self",
-                legacy.span
-            )
+            const replacement = if sameTokenKind(legacy.kind, .Edit) {
+                "edit receiver was removed; use &self"
+            } else {
+                "own receiver was removed; use $self" if sameTokenKind(legacy.kind, .Own) else
+                "view receiver was removed; use self"
+            }
+            self.diagnostics.reportError("FDN1185", $replacement, legacy.span)
             if sameTokenKind(legacy.kind, .Edit) return .Edit
             if sameTokenKind(legacy.kind, .Own) return .Own
             return .View
@@ -871,9 +873,14 @@ methods parser {
         self.parseTypeSyntax("FDN1028", "expected parameter type")
         if parameterModeCode(mode) == parameterModeCode(.Read) &&
             (type.name == "own" || type.name == "view" || type.name == "edit") {
+            const replacement = if type.name == "edit" {
+                "&" + name.text
+            } else {
+                "$" + name.text if type.name == "own" else text.Copy(name.text)
+            }
             self.diagnostics.reportError(
                 "FDN1186",
-                "parameter mode after the name was removed",
+                "parameter mode after the name was removed; use " + replacement,
                 type.span
             )
             mode = .TypeEncoded

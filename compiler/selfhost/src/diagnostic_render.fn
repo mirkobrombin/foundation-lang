@@ -111,6 +111,31 @@ fn writeCompilerSourceDiagnostics(
     discard io.WriteStderrText(renderCompilerDiagnostics(&sources, &values))
 }
 
+// Reports diagnostics against the loaded sources, or against the input path
+// with an empty excerpt when no source was loaded.
+fn writeCompilerInputDiagnostics(
+    input String,
+    &sources arena<projectSource>,
+    &values arena<diagnostic>
+) void {
+    if sources.len() != 0 {
+        writeCompilerSourceDiagnostics(&sources, &values)
+        return
+    }
+    var result = ""
+    var index u64 = 0
+    while index < values.len() {
+        const value = match values.take(index) {
+            None: panic("diagnostic slot is empty")
+            Some(found): found
+        }
+        result += renderSourceDiagnostic(input, "", value)
+        values.restore(index, $value)
+        index += 1
+    }
+    discard io.WriteStderrText(result)
+}
+
 fn writeCompilerFoundDiagnostics($found own diagnostics, &sources arena<projectSource>) void {
     var values = newArena<diagnostic>()
     collectCompilerDiagnostics($found, &values)

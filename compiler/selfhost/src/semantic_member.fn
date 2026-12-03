@@ -10,6 +10,7 @@ struct semanticNameProbe {
 }
 
 struct semanticFieldInfo {
+    name String
     present bool
     exported bool
     defaultFunction Option<u64>
@@ -371,6 +372,7 @@ fn semanticFieldInfoAt(
     target u64
 ) semanticFieldInfo {
     if type >= source.structs.len() return semanticFieldInfo {
+        name = ""
         present = false
         exported = false
         defaultFunction = .None
@@ -383,6 +385,7 @@ fn semanticFieldInfoAt(
     var pending = collections.NewList<structField>()
     var index u64 = 0
     var result = semanticFieldInfo {
+        name = ""
         present = false
         exported = false
         defaultFunction = .None
@@ -399,6 +402,7 @@ fn semanticFieldInfoAt(
                 Some(value): .Some(value)
             }
             result = semanticFieldInfo {
+                name = text.Copy(field.name)
                 present = true
                 exported = field.exported
                 defaultFunction = defaultFunction
@@ -694,7 +698,7 @@ fn analyzeSemanticStruct(
             const info = semanticFieldInfoAt(&source, type, field)
             match info.defaultFunction {
                 None: analyzer.diagnostics.reportError(
-                    "FDN2027", "missing field", span)
+                    "FDN2027", "missing field " + info.name, span)
                 Some(function): {
                     discard defaults.add(defaultFieldTarget {
                         field = field function = function
@@ -845,6 +849,22 @@ fn analyzeSemanticMember(
                     )
                 }
             }
+        }
+        if semanticOptionIDPresent(findSemanticSymbol(&analyzer.state.structs, owner)) {
+            var arguments = semanticCallArgumentIDs(&member.arguments)
+            var argumentIndex u64 = 0
+            while argumentIndex < arguments.len() {
+                discard analyzeSemanticExpressionWithoutExpected(
+                    &analyzer,
+                    &source,
+                    semanticArgumentID(&arguments, argumentIndex),
+                    .Consume
+                )
+                argumentIndex += 1
+            }
+            analyzer.diagnostics.reportError(
+                "FDN2190", "unknown associated function " + member.member, span)
+            return invalidSemanticType()
         }
         var enumName = text.Copy(probe.name)
         var enumFound = semanticOptionIDPresent(findSemanticSymbol(
@@ -1023,11 +1043,33 @@ fn analyzeSemanticMember(
     setSemanticExpressionField(&analyzer, expression, field)
     var result = semanticStructFieldType(
         &analyzer, base.declaration, field, &base.arguments)
-    if use.Matches("Consume") && requiresSemanticDrop(&analyzer, &source, &result) {
-        analyzer.diagnostics.reportError(
-            "FDN2078", "owned field cannot move independently", span)
+    if requiresSemanticDrop(&analyzer, &source, &result) {
+        if use.Matches("Consume") {
+            analyzer.diagnostics.reportError(
+                "FDN2078", "owned field cannot move independently", span)
+        } else {
+            if !isSemanticPlaceExpression(&analyzer, &source, baseExpression) &&
+                semanticStructHasCustomDrop(&analyzer, &source, base.declaration) {
+                analyzer.diagnostics.reportError(
+                    "FDN2078",
+                    "owned field cannot be inspected through a temporary with custom drop",
+                    span
+                )
+            }
+        }
     }
     result
+}
+
+fn semanticStructHasCustomDrop(&analyzer semanticAnalyzer, &source program, type u64) bool {
+    const owner = semanticStructName(&source, type)
+    match findSemanticMethod(&analyzer.state.methodList, owner, "drop") {
+        None: false
+        Some(function): {
+            discard function
+            true
+        }
+    }
 }
 
 fn analyzeSemanticChannelMember(
@@ -1377,6 +1419,16 @@ fn analyzeSemanticMethod(
         }
         Some(function): function
     }
+    if member.member == "drop" {
+        analyzer.diagnostics.reportError(
+            "FDN2138", "drop is called only by deterministic cleanup", span)
+    }
+    if semanticFunctionPackage(&source, function) !=
+        currentSemanticPackage(&analyzer, &source) &&
+        !semanticFunctionExported(&source, function) {
+        analyzer.diagnostics.reportError(
+            "FDN3008", "method " + member.member + " is not exported", span)
+    }
     var declaration = match source.functions.take(function) {
         None: panic("function slot is empty")
         Some(declaration): declaration
@@ -1396,18 +1448,15 @@ fn analyzeSemanticMethod(
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
     if receiver.Matches("Own") {
-        if !sourceType.kind.Matches("Own") {
-            analyzer.diagnostics.reportError(
-                "FDN2102", "own method requires an owned binding", span)
-        }
         match member.base {
             None: {}
-            Some(baseExpression): match semanticPlaceRootLocal(
-                &analyzer, &source, baseExpression) {
-                None: {}
-                Some(local): {
-                    setSemanticMove(&analyzer.state.moveStates, local, .Moved)
-                    setSemanticExpressionMove(&analyzer, baseExpression, true)
+            Some(baseExpression): {
+                if !sourceType.kind.Matches("Own") ||
+                    !semanticExpressionIsName(&source, baseExpression) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2102", "own method requires an owned binding", span)
+                } else {
+                    semanticMoveReceiver(&analyzer, baseExpression, span)
                 }
             }
         }
@@ -1431,13 +1480,11 @@ fn analyzeSemanticMethod(
     )
     const expectedCount = signature.parameters.len() - 1 if
     signature.parameters.len() != 0 else 0
-    if arguments.len() != expectedCount {
-        analyzer.diagnostics.reportError(
-            "FDN2010", "wrong argument count for method " + member.member, span)
-    }
     var borrows = newArena<Option<semanticType>>()
     var conversions = newArena<Option<contractConversion>>()
     var parameters = newArena<u64>()
+    var expectedTypes = newArena<semanticExpected>()
+    var actualTypes = newArena<semanticType>()
     var index u64 = 0
     while index < arguments.len() {
         const mapped = semanticArgumentID(&parameterMap, index)
@@ -1469,27 +1516,19 @@ fn analyzeSemanticMethod(
         var actual = replace analysis.type with invalidSemanticType()
         var implicitBorrow = replace analysis.implicitBorrow with .None
         discard borrows.add($implicitBorrow)
-        var conversion Option<contractConversion> = .None
-        if expected.present {
-            match semanticContractConversion(
-                &analyzer, &source, &expected.type, &actual) {
-                None: requireSameSemanticType(
-                    &analyzer,
-                    &source,
-                    &expected.type,
-                    &actual,
-                    span,
-                    "method argument"
-                )
-                Some(value): { conversion = .Some(value) }
-            }
-        }
-        discard conversions.add($conversion)
+        discard expectedTypes.add($expected)
+        discard actualTypes.add($actual)
         discard parameters.add(mapped)
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
+    if arguments.len() != expectedCount {
+        analyzer.diagnostics.reportError(
+            "FDN2010", "wrong argument count for method " + member.member, span)
+    }
+    semanticConvertMethodArguments(
+        &analyzer, &source, &expectedTypes, &actualTypes, expectedCount, &conversions, span)
     var target = newCallTarget(.Method)
     target.function = function
     target.typeArguments = copySemanticTypeArena(&base.arguments)
@@ -1530,5 +1569,63 @@ fn semanticMemberBaseEditable(
     match member.base {
         None: false
         Some(expression): isSemanticEditablePlace(&analyzer, &source, expression)
+    }
+}
+
+// Records the contract conversion of each argument within the parameter
+// count, or requires the argument type to match its parameter.
+fn semanticConvertMethodArguments(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &expectedTypes arena<semanticExpected>,
+    &actualTypes arena<semanticType>,
+    parameterCount u64,
+    &conversions arena<Option<contractConversion>>,
+    span sourceSpan
+) void {
+    var index u64 = 0
+    while index < actualTypes.len() {
+        var expected = match expectedTypes.take(index) {
+            None: panic("expected argument slot is empty")
+            Some(expected): expected
+        }
+        var actual = semanticTypeArenaAt(&actualTypes, index)
+        var conversion Option<contractConversion> = .None
+        if index < parameterCount && expected.present {
+            match semanticContractConversion(
+                &analyzer, &source, &expected.type, &actual) {
+                None: requireSameSemanticType(
+                    &analyzer,
+                    &source,
+                    &expected.type,
+                    &actual,
+                    span,
+                    "method argument"
+                )
+                Some(value): { conversion = .Some(value) }
+            }
+        }
+        expectedTypes.restore(index, $expected)
+        discard conversions.add($conversion)
+        index += 1
+    }
+}
+
+// Moves the binding an owned receiver names, which must not be borrowed.
+fn semanticMoveReceiver(&analyzer semanticAnalyzer, baseExpression u64, span sourceSpan) void {
+    match semanticExpressionLocal(&analyzer, baseExpression) {
+        None: {}
+        Some(local): {
+            const loan = semanticLoanAt(&analyzer.state.loanStates, local)
+            if !loan.Matches("None") {
+                analyzer.diagnostics.reportError(
+                    "FDN2067",
+                    "cannot move borrowed binding " + semanticLocalName(&analyzer, local),
+                    span
+                )
+            }
+            setSemanticMove(&analyzer.state.moveStates, local, .Moved)
+            setSemanticExpressionMove(&analyzer, baseExpression, true)
+        }
     }
 }

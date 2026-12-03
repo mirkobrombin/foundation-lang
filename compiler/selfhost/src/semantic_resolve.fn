@@ -2914,6 +2914,17 @@ fn declareSemanticDropOwners(
     }
 }
 
+// Reports whether the struct declaration at the index is a service.
+fn semanticStructIsService(&source program, id u64) bool {
+    var declaration = match source.structs.take(id) {
+        None: panic("struct slot is empty")
+        Some(declaration): declaration
+    }
+    const matched = declaration.kind.Matches("Service")
+    source.structs.restore(id, $declaration)
+    matched
+}
+
 fn declareSemanticFunctions(
     &analyzer semanticAnalyzer,
     &source program
@@ -3228,10 +3239,10 @@ fn declareSemanticFunctions(
                 isSemanticCLayoutRecord(&analyzer, &semantic.returnType)
             if !isSemanticCReturnType(&semantic.returnType) && !layoutResult &&
                 !isSemanticRuntimeTaskReturn(
-                    &semantic.returnType,
-                    cSymbol,
-                    function.packageName
-                ) {
+                &semantic.returnType,
+                cSymbol,
+                function.packageName
+            ) {
                 analyzer.diagnostics.reportError(
                     "FDN2113",
                     "return type is not C ABI safe",
@@ -3372,9 +3383,14 @@ fn declareSemanticFunctions(
                 )
                 var ownerFound = false
                 var ownerIsStruct = false
+                var ownerIsService = false
                 match structOwner {
                     None: {}
-                    Some(id): { discard id ownerFound = true ownerIsStruct = true }
+                    Some(id): {
+                        ownerFound = true
+                        ownerIsStruct = true
+                        ownerIsService = semanticStructIsService(&source, id)
+                    }
                 }
                 match enumOwner {
                     None: {}
@@ -3382,7 +3398,7 @@ fn declareSemanticFunctions(
                 }
                 if ownerFound {
                     const methodName = semanticMethodName(function.ownerType, function.name)
-                    if function.actionFunction && !ownerIsStruct {
+                    if function.actionFunction && !ownerIsService {
                         analyzer.diagnostics.reportError(
                             "FDN2215",
                             "action owner must be a service",
@@ -3574,7 +3590,7 @@ fn declareSemanticFunctions(
         analyzer.diagnostics.reportError(
             "FDN2006",
             "program must declare main; a library package without main " +
-                "is built with build-library",
+            "is built with build-library",
             sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 }
         )
     }

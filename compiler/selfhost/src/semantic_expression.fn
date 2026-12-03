@@ -1397,12 +1397,11 @@ fn validateSemanticArithmetic(
     const integerOnly = operation.Matches("ShiftLeft") || operation.Matches("ShiftRight") ||
         operation.Matches("BitwiseAnd") || operation.Matches("BitwiseXor") ||
         operation.Matches("BitwiseOr") || operation.Matches("Remainder")
-    if integerOnly {
-        if !isSemanticInteger(&left) {
-            analyzer.diagnostics.reportError(
-                "FDN2011", "integer operation requires an integer type", span)
-            return invalidSemanticType()
-        }
+    if integerOnly && !isSemanticInteger(&left) {
+        analyzer.diagnostics.reportError(
+            "FDN2011", semanticIntegerOperandName(operation) + " operand requires an integer type",
+            span)
+        return invalidSemanticType()
     }
     if !integerOnly && !isSemanticNumeric(&left) {
         analyzer.diagnostics.reportError(
@@ -1436,8 +1435,25 @@ fn analyzeSemanticBinary(
         var offset = usizeSemanticType()
         rightExpected = expectedSemanticType(&offset)
     }
+    const moveCount = analyzer.state.moveStates.len()
+    var movesBeforeRight = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
     var right = analyzeSemanticExpression(
         &analyzer, &source, binary.right, $rightExpected, .Inspect)
+    if binary.operation.Matches("And") || binary.operation.Matches("Or") {
+        var merged = newArena<moveState>()
+        var local u64 = 0
+        while local < movesBeforeRight.len() {
+            const before = semanticMoveAt(&movesBeforeRight, local)
+            const after = semanticMoveAt(&analyzer.state.moveStates, local)
+            if before.Matches(after.Name()) {
+                discard merged.add(before)
+            } else {
+                discard merged.add(.MaybeMoved)
+            }
+            local += 1
+        }
+        restoreSemanticMoves(&analyzer.state.moveStates, &merged)
+    }
     match binary.operation {
         Add: validateSemanticArithmetic(
             &analyzer, &source, .Add, &left, &right, span)
@@ -1531,4 +1547,10 @@ fn analyzeSemanticLogical(
     requireSameSemanticType(
         &analyzer, &source, &expected, &right, span, "logical operand")
     expected
+}
+
+fn semanticIntegerOperandName(operation binaryOperator) String {
+    if operation.Matches("ShiftLeft") || operation.Matches("ShiftRight") return "shift"
+    if operation.Matches("Remainder") return "remainder"
+    "bitwise"
 }

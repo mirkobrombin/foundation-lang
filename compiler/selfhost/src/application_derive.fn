@@ -96,6 +96,20 @@ fn applicationRequiresHost(&program firProgram) bool {
     false
 }
 
+// Reports whether a checked or built project derives an application host:
+// its entry point is main and it declares a web route or a service
+// constructor. Other projects derive only package source.
+fn applicationDerivesHost(&program firProgram) bool {
+    if program.main >= program.functions.len() return false
+    var mainFunction = match program.functions.take(program.main) {
+        None: panic("main function slot is empty")
+        Some(value): value
+    }
+    const entry = mainFunction.name == "main"
+    program.functions.restore(program.main, $mainFunction)
+    entry && applicationRequiresHost(&program)
+}
+
 fn applicationDisableBodies(
     &source program
 ) own arena<bool> {
@@ -168,7 +182,11 @@ fn deriveApplicationSource(
         }
         Some(value): value
     }
-    var model = planApplication(&lowered, rootPackage, &diagnostics)
+    var model = if applicationDerivesHost(&lowered) {
+        planApplication(&lowered, rootPackage, &diagnostics)
+    } else {
+        planPackageSource(&lowered, rootPackage, &diagnostics)
+    }
     if diagnostics.hasErrors() return .None
     if !model.includeApplicationHost && model.bindings.len() == 0 &&
         model.validations.len() == 0 && model.guards.len() == 0 &&
