@@ -1224,6 +1224,17 @@ fn analyzeSemanticBuiltinCall(
         if types.len() != 1 {
             analyzer.diagnostics.reportError(
                 "FDN2010", "isNull expects one argument", span)
+        } else {
+            var actual = match types.take(0) {
+                None: panic("builtin argument type slot is empty")
+                Some(actual): actual
+            }
+            if !actual.kind.Matches("Raw") && !actual.kind.Matches("RawConst") &&
+                !isCSemanticFunction(&actual) {
+                analyzer.diagnostics.reportError(
+                    "FDN2214", "isNull requires a raw or C function pointer", span)
+            }
+            types.restore(0, $actual)
         }
         var target = newCallTarget(.IsNull)
         setSemanticCallTarget(&analyzer, expression, $target)
