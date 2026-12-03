@@ -339,8 +339,9 @@ fn compileCompilerLibraryUnit(
         const module = emitSelfHostedTargetLlvm(
             &lowered.program, identity, .None, .Some(text.Copy(packageName)),
             compilerEmissionTarget(&target))
-        return writeCompilerObject(
-            input, &target, module, object, build.positionIndependent, false)
+        // Windows library objects must link into images at the default 64-bit load address.
+        const pic = build.positionIndependent || sameTarget(target.platform, .Windows)
+        return writeCompilerObject(input, &target, module, object, pic, false)
     }
     const generated = path.Join(build.temporary, "foundation.c")
     const unit = if freestanding {
