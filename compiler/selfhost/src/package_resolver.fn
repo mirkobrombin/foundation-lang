@@ -872,7 +872,9 @@ fn resolveProjectPackagesPreferring(
         &root,
         sdk,
         target,
-        &registries
+        &registries,
+        &preferred,
+        .None
     )
     var catalog = match replace catalogResult.value with .None {
         None: {
@@ -888,4 +890,40 @@ fn resolveProjectPackagesPreferring(
     var resolvedRoot = copyPackageManifest(&catalog.root)
     resolvePackageGraphPreferring(rootManifestPath, &resolvedRoot, sdk, target, &catalog.candidates,
         &preferred)
+}
+
+// Resolves the project against the stored releases its lock selects, so a
+// newer release in any registry cannot make a valid lock stale.
+fn resolveLockedProjectPackages(
+    rootManifestPath String,
+    &root packageManifest,
+    sdk packageVersion,
+    target targetPlatform,
+    &locked packageLock,
+    store String
+) own packageParseResult<own packageResolution> {
+    var registries = newArena<packageRegistryRoot>()
+    var catalogResult = collectPackageCatalog(
+        rootManifestPath,
+        &root,
+        sdk,
+        target,
+        &registries,
+        &locked,
+        .Some(text.Copy(store))
+    )
+    var catalog = match replace catalogResult.value with .None {
+        None: {
+            var result = own packageParseResult<own packageResolution> {
+                value = .None
+                errors = newPackageErrors()
+            }
+            movePackageErrors(&result.errors, &catalogResult.errors)
+            return result
+        }
+        Some(value): value
+    }
+    var resolvedRoot = copyPackageManifest(&catalog.root)
+    resolvePackageGraphPreferring(rootManifestPath, &resolvedRoot, sdk, target, &catalog.candidates,
+        &locked)
 }

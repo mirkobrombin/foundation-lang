@@ -11,6 +11,8 @@ struct packageOptions {
     cache Option<String>
     target Option<targetPlatform>
     registries own arena<packageRegistryRoot>
+    output Option<String>
+    offline bool
 }
 
 struct packageRegistryRequirement {
@@ -25,6 +27,8 @@ fn newPackageOptions(project String) own packageOptions {
         cache = .None
         target = .None
         registries = newArena<packageRegistryRoot>()
+        output = .None
+        offline = false
     }
 }
 
@@ -33,7 +37,9 @@ fn packageUsage() String {
         "  foundationc package init <project> <package-name>\n" +
         "  foundationc package resolve <project> [--target <platform>] " +
         "[--registry <identity>=<path>]...\n" +
-        "  foundationc package fetch <project> [--cache <path>] " +
+        "  foundationc package update <project> <package-name> " +
+        "[--registry <identity>=<path>]...\n" +
+        "  foundationc package fetch <project> [--cache <path>] [--offline] " +
         "[--registry <identity>=<path>]...\n" +
         "  foundationc package requirements <project> [--target <platform>]\n" +
         "  foundationc package locked <project>\n" +
@@ -43,6 +49,8 @@ fn packageUsage() String {
         "  foundationc package inspect <project>\n" +
         "  foundationc package snapshot <project> -o <directory>\n" +
         "  foundationc package prune <project> [--cache <path>]\n" +
+        "  foundationc package vendor <project> -o <directory> [--cache <path>] " +
+        "[--offline] [--registry <identity>=<path>]...\n" +
         "  foundationc package export <project> -o <directory>" +
         " --format <zig|rust|go-cgo|go-dynamic|go-source>" +
         " [--backend <llvm|c>] [--native <input>]...\n"
@@ -65,9 +73,28 @@ fn parsePackageOptions(
 ) bool {
     var index = start
     while index < arguments.len() {
+        if packageArgument(&arguments, index) == "--offline" {
+            if options.offline return false
+            options.offline = true
+            index += 1
+            continue
+        }
         if index + 1 >= arguments.len() return false
         const option = packageArgument(&arguments, index)
         const value = packageArgument(&arguments, index + 1)
+        if option == "-o" {
+            match copyPackageStringOption(options.output) {
+                Some(existing): {
+                    discard existing
+                    return false
+                }
+                None: {}
+            }
+            if text.IsEmpty(value) return false
+            options.output = .Some(value)
+            index += 2
+            continue
+        }
         if option == "--cache" {
             match copyPackageStringOption(options.cache) {
                 Some(existing): {
@@ -141,7 +168,7 @@ fn packageCacheOption(
         }
         None: {}
     }
-    const cache = defaultPackageCachePath()
+    const cache = defaultPackageStore()
     match cache {
         Some(value): .Some(value)
         None: {
@@ -170,14 +197,44 @@ fn resolvePackageOptions(
         }
         Some(value): value
     }
+    var configured = configuredPackageOptionRegistries(&options)
+    var registries = match replace configured.value with .None {
+        None: {
+            var result = own packageParseResult<own packageResolution> {
+                value = .None
+                errors = newPackageErrors()
+            }
+            movePackageErrors(&result.errors, &configured.errors)
+            return result
+        }
+        Some(value): value
+    }
     resolveProjectPackagesPreferring(
         manifestPath,
         &manifest,
         packageSDKVersion(),
         target,
-        &options.registries,
+        &registries,
         &preferred
     )
+}
+
+// Adds the registries configured in the Foundation home to those named on
+// the command line; a command-line identity replaces the configured one.
+fn configuredPackageOptionRegistries(
+    &options packageOptions
+) own packageParseResult<own arena<packageRegistryRoot>> {
+    var configured = defaultConfiguredPackageRegistries()
+    var values = match replace configured.value with .None {
+        None: {
+            return configured
+        }
+        Some(value): value
+    }
+    own packageParseResult<own arena<packageRegistryRoot>> {
+        value = .Some(mergeConfiguredPackageRegistries(&options.registries, &values))
+        errors = newPackageErrors()
+    }
 }
 
 fn printPackageErrors(&errors arena<packageError>) i32 {
@@ -379,6 +436,10 @@ fn resolvePackageCommand(&options packageOptions) i32 {
         }
         Some(value): value
     }
+    writeResolvedPackageLock(&options, &resolution)
+}
+
+fn writeResolvedPackageLock(&options packageOptions, &resolution packageResolution) i32 {
     var written = writePackageLockAtomically(packageLockPath(options.project), &resolution.lock)
     if written.errors.len() > 0 return printPackageErrors(&written.errors)
     if written.changed.len() == 0 {
@@ -389,6 +450,87 @@ fn resolvePackageCommand(&options packageOptions) i32 {
     discard io.WriteStdoutText("resolved " + packageCountText(resolution.lock.packages.len()) +
         " packages\n")
     0
+}
+
+// Resolves again with every locked release preferred except the named one, so
+// only that package and the releases its new version requires can change.
+fn updatePackageCommand(&options packageOptions, name String) i32 {
+    const lockPath = packageLockPath(options.project)
+    var existingResult = readPackageLock(lockPath)
+    var existing = match replace existingResult.value with .None {
+        None: {
+            return printPackageErrors(&existingResult.errors)
+        }
+        Some(value): value
+    }
+    var preferred = copyPackageLock(&existing)
+    var packages = replace preferred.packages with newArena<lockedPackage>()
+    var found = false
+    var index u64 = 0
+    while index < packages.len() {
+        const value = match packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(value): value
+        }
+        if value.name == name && isRegistryLocation(value.kind) {
+            found = true
+        } else {
+            discard preferred.packages.add(copyLockedPackage(value))
+        }
+        packages.restore(index, $value)
+        index += 1
+    }
+    if !found {
+        var errors = newPackageErrors()
+        addPackageError(&errors, lockPath, 1, 1, "FDN4105",
+            "package " + name + " is not a locked registry package; run package resolve")
+        return printPackageErrors(&errors)
+    }
+    var resolved = resolvePackageOptions(&options, existing.target, &preferred)
+    var resolution = match replace resolved.value with .None {
+        None: {
+            return printPackageErrors(&resolved.errors)
+        }
+        Some(value): value
+    }
+    writeResolvedPackageLock(&options, &resolution)
+}
+
+// Parses `package update <project> <package-name>`, which accepts only
+// registry options.
+fn runPackageUpdateCommand(&arguments arena<String>) i32 {
+    if arguments.len() < 3 {
+        discard io.WriteStderrText(packageUsage())
+        return 2
+    }
+    var options = newPackageOptions(packageArgument(&arguments, 1))
+    if !parsePackageOptions(&arguments, 3, &options) || options.offline ||
+        packageOptionGiven(options.cache) || packageOptionGiven(options.output) ||
+        packageTargetGiven(options.target) {
+        discard io.WriteStderrText(packageUsage())
+        return 2
+    }
+    updatePackageCommand(&options, packageArgument(&arguments, 2))
+}
+
+fn packageOptionGiven(value Option<String>) bool {
+    match value {
+        None: false
+        Some(found): {
+            discard found
+            true
+        }
+    }
+}
+
+fn packageTargetGiven(value Option<targetPlatform>) bool {
+    match value {
+        None: false
+        Some(found): {
+            discard found
+            true
+        }
+    }
 }
 
 fn samePackageLock(&left packageLock, &right packageLock) bool {
@@ -472,7 +614,62 @@ fn fetchPackageCommand(&options packageOptions) i32 {
         }
         None: {}
     }
-    var resolved = resolvePackageOptions(&options, existing.target, &existing)
+    var errors = newPackageErrors()
+    const store = match packageCacheOption(&options, &errors) {
+        None: {
+            return printPackageErrors(&errors)
+        }
+        Some(value): value
+    }
+    var configured = configuredPackageOptionRegistries(&options)
+    var registries = match replace configured.value with .None {
+        None: {
+            return printPackageErrors(&configured.errors)
+        }
+        Some(value): value
+    }
+    var copied = copyPackageLock(&existing)
+    var packages = replace copied.packages with newArena<lockedPackage>()
+    sortArena<lockedPackage>(&packages, compareLockedPackage)
+    var reports = newArena<String>()
+    var index u64 = 0
+    while index < packages.len() {
+        const locked = match packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(value): value
+        }
+        const registry = isRegistryLocation(locked.kind)
+        const current = copyLockedPackage(locked)
+        packages.restore(index, $locked)
+        index += 1
+        if !registry continue
+        var provided = provideLockedPackage(store, current, &registries, options.offline)
+        match replace provided.value with .None {
+            None: {
+                return printPackageErrors(&provided.errors)
+            }
+            Some(value): {
+                const verb = "changed " if value.installed else "verified "
+                discard reports.add(verb + value.root)
+            }
+        }
+    }
+    const manifestPath = packageManifestPath(options.project)
+    var manifestResult = readPackageManifest(manifestPath)
+    var manifest = match replace manifestResult.value with .None {
+        None: {
+            return printPackageErrors(&manifestResult.errors)
+        }
+        Some(value): value
+    }
+    var resolved = resolveLockedProjectPackages(
+        manifestPath,
+        &manifest,
+        packageSDKVersion(),
+        existing.target,
+        &existing,
+        store
+    )
     var resolution = match replace resolved.value with .None {
         None: {
             return printPackageErrors(&resolved.errors)
@@ -480,53 +677,25 @@ fn fetchPackageCommand(&options packageOptions) i32 {
         Some(value): value
     }
     if !samePackageLock(&existing, &resolution.lock) {
-        var errors = newPackageErrors()
         addPackageError(&errors, lockPath, 1, 1, "FDN4105",
             staleLockMessage(&existing, &resolution.lock))
         return printPackageErrors(&errors)
     }
-    var errors = newPackageErrors()
-    const cache = match packageCacheOption(&options, &errors) {
-        None: {
-            return printPackageErrors(&errors)
-        }
-        Some(value): value
-    }
+    printPackageReports(&reports)
+    0
+}
+
+fn printPackageReports(&reports arena<String>) void {
     var index u64 = 0
-    while index < resolution.packages.len() {
-        var candidate = match resolution.packages.take(index) {
-            None: panic("resolved package slot is empty")
-            Some(value): value
+    while index < reports.len() {
+        const value = match reports.take(index) {
+            None: panic("package report slot is empty")
+            Some(found): found
         }
-        if isRegistryLocation(candidate.kind) {
-            const locked = lockedPackageForCandidate(candidate)
-            var cached = verifyPackageInCache(cache, locked)
-            match replace cached.value with .None {
-                Some(value): {
-                    discard io.WriteStdoutText("verified " + value + "\n")
-                }
-                None: {
-                    if !onlyMissingPackageErrors(&cached.errors) {
-                        resolution.packages.restore(index, $candidate)
-                        return printPackageErrors(&cached.errors)
-                    }
-                    var installed = installPackageInCache(cache, &candidate)
-                    match replace installed.value with .None {
-                        None: {
-                            resolution.packages.restore(index, $candidate)
-                            return printPackageErrors(&installed.errors)
-                        }
-                        Some(value): {
-                            discard io.WriteStdoutText("changed " + value + "\n")
-                        }
-                    }
-                }
-            }
-        }
-        resolution.packages.restore(index, $candidate)
+        discard io.WriteStdoutText(value + "\n")
+        reports.restore(index, $value)
         index += 1
     }
-    0
 }
 
 fn onlyMissingPackageErrors(&errors arena<packageError>) bool {
@@ -687,12 +856,15 @@ fn packageRequirementsCommand(&options packageOptions) i32 {
         Some(value): value
     }
     var registries = newArena<packageRegistryRoot>()
+    var unlocked = newPackageLock()
     var collected = collectPackageCatalog(
         manifestPath,
         &manifest,
         packageSDKVersion(),
         target,
-        &registries
+        &registries,
+        &unlocked,
+        .None
     )
     var catalog = match replace collected.value with .None {
         None: {
@@ -902,6 +1074,7 @@ fn runPackageArgumentCommand(command String, &arguments arena<String>) Option<i3
     if command == "select" return .Some(selectPackageVersionCommand(&arguments))
     if command == "snapshot" return .Some(runPackageSnapshotCommand(&arguments))
     if command == "export" return .Some(runPackageExportCommand(&arguments))
+    if command == "update" return .Some(runPackageUpdateCommand(&arguments))
     .None
 }
 
@@ -928,6 +1101,19 @@ fn runPackageCommand(&arguments arena<String>) i32 {
         discard io.WriteStderrText(packageUsage())
         return 2
     }
+    const outputGiven = match copyPackageStringOption(options.output) {
+        None: false
+        Some(value): {
+            discard value
+            true
+        }
+    }
+    if (command == "vendor") != outputGiven ||
+        (options.offline && command != "fetch" && command != "vendor") {
+        discard io.WriteStderrText(packageUsage())
+        return 2
+    }
+    if command == "vendor" return vendorPackageCommand(&options)
     if command == "resolve" return resolvePackageCommand(&options)
     if command == "fetch" return fetchPackageCommand(&options)
     if command == "requirements" return packageRequirementsCommand(&options)

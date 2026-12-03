@@ -545,13 +545,21 @@ fn lockedPackageRoot(
             }
             Some(value): value
         }
-        var verified = verifyPackageInCache(cache, locked)
-        match replace verified.value with .None {
+        var configured = defaultConfiguredPackageRegistries()
+        var registries = match replace configured.value with .None {
             None: {
-                movePackageErrors(&errors, &verified.errors)
+                movePackageErrors(&errors, &configured.errors)
+                return .None
+            }
+            Some(value): value
+        }
+        var provided = provideLockedPackage(cache, locked, &registries, false)
+        match replace provided.value with .None {
+            None: {
+                movePackageErrors(&errors, &provided.errors)
                 .None
             }
-            Some(value): .Some(value)
+            Some(value): .Some(text.Copy(value.root))
         }
     } else {
         if isSdkLocation(locked.kind) {

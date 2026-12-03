@@ -1059,7 +1059,7 @@ std::optional<LoadedProject> loadProject(const std::filesystem::path &input,
     if (packageInput) {
         const auto &sdk = packageSdkVersion();
         const auto package = loadLockedPackageProject(
-            *packageManifest, sdk, target, defaultPackageCachePath(),
+            *packageManifest, sdk, target, defaultPackageStore(),
             mode == ProjectMode::Test);
         if (!package.value.has_value()) {
             for (const auto &packageError : package.errors) {

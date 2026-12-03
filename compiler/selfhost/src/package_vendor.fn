@@ -1,0 +1,219 @@
+package foundation.compiler
+
+import std.fs
+import std.io
+import std.path
+import std.text
+
+fn vendorReleaseMatches(destination String, digest String) bool {
+    var parsed = readPackageManifest(path.Join(destination, "foundation.package"))
+    var manifest = match replace parsed.value with .None {
+        None: {
+            return false
+        }
+        Some(value): value
+    }
+    var inspected = inspectPackageSource(destination, &manifest)
+    match replace inspected.value with .None {
+        None: false
+        Some(snapshot): snapshot.digest == digest
+    }
+}
+
+// Copies one stored release into a directory registry, or verifies the copy
+// an earlier vendor run left there.
+fn vendorRelease(
+    stored String,
+    locked lockedPackage,
+    output String
+) own packageParseResult<String> {
+    var result = own packageParseResult<String> {
+        value = .None
+        errors = newPackageErrors()
+    }
+    var parsed = readPackageManifest(path.Join(stored, "foundation.package"))
+    var manifest = match replace parsed.value with .None {
+        None: {
+            movePackageErrors(&result.errors, &parsed.errors)
+            return result
+        }
+        Some(value): value
+    }
+    var inspected = inspectPackageSource(stored, &manifest)
+    var snapshot = match replace inspected.value with .None {
+        None: {
+            movePackageErrors(&result.errors, &inspected.errors)
+            return result
+        }
+        Some(value): value
+    }
+    const parent = path.Join(output, locked.name)
+    const destination = path.Join(parent, packageVersionString(locked.version))
+    match fs.Kind(destination) {
+        Ok(kind): {
+            match kind {
+                Missing: {}
+                _: {
+                    if !vendorReleaseMatches(destination, locked.digest) {
+                        addPackageError(&result.errors, destination, 1, 1, "FDN4114",
+                            "vendored release does not match the locked digest")
+                        return result
+                    }
+                    result.value = .Some(destination)
+                    return result
+                }
+            }
+        }
+        Err(error): {
+            discard error
+            addPackageError(&result.errors, destination, 1, 1, "FDN4114",
+                "vendored release does not match the locked digest")
+            return result
+        }
+    }
+    match fs.CreateDirectory(parent) {
+        Err(error): {
+            discard error
+            addPackageError(&result.errors, parent, 1, 1, "FDN4114",
+                "cannot create vendor registry directory")
+            return result
+        }
+        Ok: {}
+    }
+    const staging = match fs.CreateTempDirectory(parent, ".vendor.tmp-") {
+        Err(error): {
+            discard error
+            addPackageError(&result.errors, parent, 1, 1, "FDN4114",
+                "cannot create vendor staging directory")
+            return result
+        }
+        Ok(value): value
+    }
+    match fs.WriteTextAtomic(
+        path.Join(staging, "foundation.package"),
+        renderPackageManifest(&manifest),
+        1048576
+    ) {
+        Err(error): {
+            discard error
+            removePackageStaging(staging)
+            addPackageError(&result.errors, staging, 1, 1, "FDN4114",
+                "cannot write vendored manifest")
+            return result
+        }
+        Ok: {}
+    }
+    var index u64 = 0
+    while index < snapshot.files.len() {
+        const file = match snapshot.files.take(index) {
+            None: panic("package source file slot is empty")
+            Some(value): value
+        }
+        const target = path.Join(staging, file.path)
+        const copied = match fs.CreateDirectory(path.Parent(target)) {
+            Err(error): {
+                discard error
+                false
+            }
+            Ok: {
+                match fs.CopyFile(path.Join(stored, file.path), target) {
+                    Ok: true
+                    Err(error): {
+                        discard error
+                        false
+                    }
+                }
+            }
+        }
+        snapshot.files.restore(index, $file)
+        if !copied {
+            removePackageStaging(staging)
+            addPackageError(&result.errors, target, 1, 1, "FDN4114",
+                "cannot copy vendored release")
+            return result
+        }
+        index += 1
+    }
+    if !vendorReleaseMatches(staging, locked.digest) {
+        removePackageStaging(staging)
+        addPackageError(&result.errors, destination, 1, 1, "FDN4114",
+            "vendored release does not match the locked digest")
+        return result
+    }
+    match fs.Rename(staging, destination) {
+        Ok: {
+            result.value = .Some(destination)
+            result
+        }
+        Err(error): {
+            discard error
+            removePackageStaging(staging)
+            addPackageError(&result.errors, destination, 1, 1, "FDN4114",
+                "cannot publish vendored release")
+            result
+        }
+    }
+}
+
+// Copies the releases a lock selects into a directory registry that builds
+// without network access.
+fn vendorPackageCommand(&options packageOptions) i32 {
+    var lockResult = readPackageLock(packageLockPath(options.project))
+    var lock = match replace lockResult.value with .None {
+        None: {
+            return printPackageErrors(&lockResult.errors)
+        }
+        Some(value): value
+    }
+    var errors = newPackageErrors()
+    const store = match packageCacheOption(&options, &errors) {
+        None: {
+            return printPackageErrors(&errors)
+        }
+        Some(value): value
+    }
+    const output = match copyPackageStringOption(options.output) {
+        None: panic("vendor output is absent")
+        Some(value): value
+    }
+    var configured = configuredPackageOptionRegistries(&options)
+    var registries = match replace configured.value with .None {
+        None: {
+            return printPackageErrors(&configured.errors)
+        }
+        Some(value): value
+    }
+    var packages = replace lock.packages with newArena<lockedPackage>()
+    sortArena<lockedPackage>(&packages, compareLockedPackage)
+    var index u64 = 0
+    while index < packages.len() {
+        const locked = match packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(value): value
+        }
+        const current = copyLockedPackage(locked)
+        packages.restore(index, $locked)
+        index += 1
+        if !isRegistryLocation(current.kind) continue
+        var provided = provideLockedPackage(
+            store, copyLockedPackage(current), &registries, options.offline)
+        const stored = match replace provided.value with .None {
+            None: {
+                return printPackageErrors(&provided.errors)
+            }
+            Some(value): value
+        }
+        var vendored = vendorRelease(stored.root, copyLockedPackage(current), output)
+        match replace vendored.value with .None {
+            None: {
+                return printPackageErrors(&vendored.errors)
+            }
+            Some(value): {
+                discard io.WriteStdoutText("vendored " + current.location + " " +
+                    current.name + " " + packageVersionString(current.version) + " " +
+                    value + "\n")
+            }
+        }
+    }
+    0
+}

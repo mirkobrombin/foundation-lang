@@ -5,6 +5,7 @@
 #include <fstream>
 #include <set>
 #include <system_error>
+#include <tuple>
 
 #ifdef _WIN32
 #include <process.h>
@@ -260,6 +261,63 @@ installPackageInCache(const std::filesystem::path &cacheRoot,
     }
     result.value = destination;
     return result;
+}
+
+PackageMutationResult importLegacyPackageCache(const std::filesystem::path &legacyRoot,
+                                              const std::filesystem::path &storeRoot) {
+    PackageMutationResult result;
+    std::error_code error;
+    const auto algorithmRoot = legacyRoot / "sha256";
+    const auto rootStatus = std::filesystem::symlink_status(algorithmRoot, error);
+    if (error || !std::filesystem::is_directory(rootStatus) ||
+        std::filesystem::is_symlink(rootStatus)) {
+        return result;
+    }
+    std::vector<std::filesystem::path> entries;
+    std::filesystem::directory_iterator iterator(algorithmRoot, error);
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        const auto status = iterator->symlink_status(error);
+        if (!error && std::filesystem::is_directory(status) &&
+            !std::filesystem::is_symlink(status)) {
+            entries.push_back(iterator->path());
+        }
+        iterator.increment(error);
+    }
+    std::sort(entries.begin(), entries.end());
+    for (const auto &entry : entries) {
+        const auto digest = "sha256:" + entry.filename().string();
+        if (!digestHex(digest) || !realFile(entry / "foundation.package")) {
+            continue;
+        }
+        const auto manifest = readPackageManifest(entry / "foundation.package");
+        if (!manifest.value.has_value()) {
+            continue;
+        }
+        const PackageCandidate candidate{*manifest.value, digest,
+                                         PackageLocationKind::Registry, {}, entry};
+        const auto installed = installPackageInCache(storeRoot, candidate);
+        if (installed.value.has_value()) {
+            result.changed.push_back(*installed.value);
+        }
+    }
+    return result;
+}
+
+std::optional<std::filesystem::path> defaultPackageStore() {
+    const auto store = defaultPackageCachePath();
+    if (!store.has_value()) {
+        return store;
+    }
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(*store / "sha256", error);
+    if (!error && status.type() != std::filesystem::file_type::not_found) {
+        return store;
+    }
+    if (const auto legacy = legacyPackageCachePath(); legacy.has_value()) {
+        std::ignore = importLegacyPackageCache(*legacy, *store);
+    }
+    return store;
 }
 
 PackageMutationResult prunePackageCache(const std::filesystem::path &cacheRoot,

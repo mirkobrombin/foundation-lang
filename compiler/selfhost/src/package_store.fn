@@ -1,0 +1,467 @@
+package foundation.compiler
+
+import std.fs
+import std.path
+import std.text
+
+struct providedPackage {
+    root String
+    installed bool
+}
+
+fn storeEntryNames(directory String) own arena<String> {
+    var names = newArena<String>()
+    if !isRealDirectory(directory) return names
+    const opened = fs.OpenDir(directory) else error {
+        discard error
+        return names
+    }
+    var reader = opened
+    while true {
+        const next = reader.Next()
+        const name = match next {
+            Err(error): {
+                discard error
+                break
+            }
+            Ok(value): {
+                match value {
+                    None: {
+                        break
+                    }
+                    Some(found): found
+                }
+            }
+        }
+        if isRealDirectory(path.Join(directory, name)) {
+            discard names.add($name)
+        }
+    }
+    sortArena<String>(&names, comparePackagePath)
+    names
+}
+
+// Copies every verified entry of a cache written before the single store
+// into the store. Entries that do not verify are left behind.
+fn importLegacyPackageCache(legacyRoot String, storeRoot String) own packageMutationResult {
+    var result = own packageMutationResult {
+        changed = newArena<String>()
+        errors = newPackageErrors()
+    }
+    const algorithmRoot = path.Join(legacyRoot, "sha256")
+    var names = storeEntryNames(algorithmRoot)
+    var index u64 = 0
+    while index < names.len() {
+        const name = match names.take(index) {
+            None: panic("legacy cache entry slot is empty")
+            Some(value): value
+        }
+        const entry = path.Join(algorithmRoot, name)
+        const digest = "sha256:" + name
+        names.restore(index, $name)
+        index += 1
+        const manifestPath = path.Join(entry, "foundation.package")
+        if !validPackageDigest(digest) || !isRegularFile(manifestPath) continue
+        var parsed = readPackageManifest(manifestPath)
+        const manifest = match replace parsed.value with .None {
+            None: {
+                continue
+            }
+            Some(value): value
+        }
+        var candidate = packageCandidate {
+            manifest = manifest
+            digest = digest
+            kind = .Registry
+            location = ""
+            root = entry
+        }
+        var installed = installPackageInCache(storeRoot, &candidate)
+        match replace installed.value with .None {
+            None: {}
+            Some(value): {
+                discard result.changed.add($value)
+            }
+        }
+    }
+    result
+}
+
+// Returns the default package store, importing the legacy compiler cache
+// the first time the store is used.
+fn defaultPackageStore() Option<String> {
+    const store = match defaultPackageCachePath() {
+        None: {
+            return .None
+        }
+        Some(value): value
+    }
+    match fs.Kind(path.Join(store, "sha256")) {
+        Ok(kind): {
+            match kind {
+                Missing: {}
+                _: {
+                    return .Some(store)
+                }
+            }
+        }
+        Err(error): {
+            discard error
+            return .Some(store)
+        }
+    }
+    match legacyPackageCachePath() {
+        None: {}
+        Some(legacy): {
+            discard importLegacyPackageCache(legacy, store)
+        }
+    }
+    .Some(store)
+}
+
+fn registryConfigurationError(
+    &errors arena<packageError>,
+    filePath String,
+    line u64,
+    message String
+) void {
+    addPackageError(&errors, filePath, line, 1, "FDN4131", message)
+}
+
+fn registryConfigured(&registries arena<packageRegistryRoot>, identity String) bool {
+    match findRegistryRoot(&registries, identity) {
+        None: false
+        Some(root): {
+            discard root
+            true
+        }
+    }
+}
+
+// Reads registries.conf from the Foundation home. A missing file configures
+// no registry.
+fn readConfiguredPackageRegistries(
+    home String
+) own packageParseResult<own arena<packageRegistryRoot>> {
+    var result = own packageParseResult<own arena<packageRegistryRoot>> {
+        value = .None
+        errors = newPackageErrors()
+    }
+    const filePath = path.Join(home, "registries.conf")
+    match fs.Kind(filePath) {
+        Err(error): {
+            discard error
+            registryConfigurationError(&result.errors, filePath, 1,
+                "registry configuration must be a regular file")
+            return result
+        }
+        Ok(kind): {
+            match kind {
+                Missing: {
+                    result.value = .Some(newArena<packageRegistryRoot>())
+                    return result
+                }
+                File: {}
+                _: {
+                    registryConfigurationError(&result.errors, filePath, 1,
+                        "registry configuration must be a regular file")
+                    return result
+                }
+            }
+        }
+    }
+    const source = fs.ReadTextSync(filePath, 1048576) else error {
+        discard error
+        registryConfigurationError(&result.errors, filePath, 1,
+            "cannot read registry configuration")
+        return result
+    }
+    var registries = newArena<packageRegistryRoot>()
+    const length = text.ByteLen(source)
+    var start u64 = 0
+    var number u64 = 0
+    var formatSeen = false
+    while start < length {
+        var end = start
+        while end < length && packageByteAt(source, end) != 10 {
+            end += 1
+        }
+        number += 1
+        var lineEnd = end
+        if lineEnd > start && packageByteAt(source, lineEnd - 1) == 13 {
+            lineEnd -= 1
+        }
+        const line = packageSlice(source, start, lineEnd)
+        start = end + 1
+        if text.IsEmpty(line) || text.StartsWith(line, "#") continue
+        if !formatSeen {
+            if line != "format foundation.registries/v1" {
+                registryConfigurationError(&result.errors, filePath, number,
+                    "registry configuration must start with format foundation.registries/v1")
+                return result
+            }
+            formatSeen = true
+            continue
+        }
+        const lineLength = text.ByteLen(line)
+        const first = match findPackageByte(line, 32, 0) {
+            None: lineLength
+            Some(value): value
+        }
+        var second = lineLength
+        if first < lineLength {
+            second = match findPackageByte(line, 32, first + 1) {
+                None: lineLength
+                Some(value): value
+            }
+        }
+        if first == lineLength || second == lineLength ||
+            packageSlice(line, 0, first) != "registry" || second + 1 >= lineLength {
+            registryConfigurationError(&result.errors, filePath, number,
+                "registry entries are written as registry <identity> <location>")
+            return result
+        }
+        const identity = packageSlice(line, first + 1, second)
+        const location = packageSlice(line, second + 1, lineLength)
+        if !isValidPackageName(identity) {
+            registryConfigurationError(&result.errors, filePath, number,
+                "registry identity " + identity + " is invalid")
+            return result
+        }
+        if text.StartsWith(location, "https://") || text.StartsWith(location, "http://") {
+            registryConfigurationError(&result.errors, filePath, number,
+                "registry " + identity + " uses a URL; this compiler reads directory registries only")
+            return result
+        }
+        if !path.IsAbsolute(location) {
+            registryConfigurationError(&result.errors, filePath, number,
+                "registry " + identity + " must name an absolute directory")
+            return result
+        }
+        if registryConfigured(&registries, identity) {
+            registryConfigurationError(&result.errors, filePath, number,
+                "registry " + identity + " is configured twice")
+            return result
+        }
+        discard registries.add(packageRegistryRoot { identity = identity root = location })
+    }
+    result.value = .Some(registries)
+    result
+}
+
+// Adds the configured registries to those named explicitly; an explicit
+// identity replaces the configured one.
+fn mergeConfiguredPackageRegistries(
+    &explicitRegistries arena<packageRegistryRoot>,
+    &configured arena<packageRegistryRoot>
+) own arena<packageRegistryRoot> {
+    var merged = newArena<packageRegistryRoot>()
+    var index u64 = 0
+    while index < explicitRegistries.len() {
+        const value = match explicitRegistries.take(index) {
+            None: panic("package registry slot is empty")
+            Some(found): found
+        }
+        discard merged.add(packageRegistryRoot {
+            identity = text.Copy(value.identity)
+            root = text.Copy(value.root)
+        })
+        explicitRegistries.restore(index, $value)
+        index += 1
+    }
+    index = 0
+    while index < configured.len() {
+        const value = match configured.take(index) {
+            None: panic("package registry slot is empty")
+            Some(found): found
+        }
+        if !registryConfigured(&merged, value.identity) {
+            discard merged.add(packageRegistryRoot {
+                identity = text.Copy(value.identity)
+                root = text.Copy(value.root)
+            })
+        }
+        configured.restore(index, $value)
+        index += 1
+    }
+    merged
+}
+
+// Reads the registries configured in the default Foundation home.
+fn defaultConfiguredPackageRegistries() own packageParseResult<own arena<packageRegistryRoot>> {
+    match defaultFoundationHome() {
+        Some(home): readConfiguredPackageRegistries(home)
+        None: own packageParseResult<own arena<packageRegistryRoot>> {
+            value = .Some(newArena<packageRegistryRoot>())
+            errors = newPackageErrors()
+        }
+    }
+}
+
+fn providedPackageResult(
+    root String,
+    installed bool
+) own packageParseResult<providedPackage> {
+    own packageParseResult<providedPackage> {
+        value = .Some(providedPackage { root = text.Copy(root) installed = installed })
+        errors = newPackageErrors()
+    }
+}
+
+// Returns the stored copy of one locked release. A release missing from
+// the store is installed from its registry, by exact version and digest,
+// unless offline use forbids registry access.
+fn provideLockedPackage(
+    storeRoot String,
+    locked lockedPackage,
+    &registries arena<packageRegistryRoot>,
+    offline bool
+) own packageParseResult<providedPackage> {
+    var result = own packageParseResult<providedPackage> {
+        value = .None
+        errors = newPackageErrors()
+    }
+    var verified = verifyPackageInCache(storeRoot, copyLockedPackage(locked))
+    match replace verified.value with .None {
+        Some(value): {
+            return providedPackageResult(value, false)
+        }
+        None: {}
+    }
+    if !onlyMissingPackageErrors(&verified.errors) {
+        movePackageErrors(&result.errors, &verified.errors)
+        return result
+    }
+    if offline {
+        addPackageError(&result.errors, storeRoot, 1, 1, "FDN4130",
+            "locked package " + locked.name + " " + packageVersionString(locked.version) +
+            " (" + locked.digest +
+            ") is not in the package store and --offline forbids registry access")
+        return result
+    }
+    const registryRoot = match findRegistryRoot(&registries, locked.location) {
+        None: {
+            movePackageErrors(&result.errors, &verified.errors)
+            return result
+        }
+        Some(value): value
+    }
+    var releases = readLocalPackageRegistry(registryRoot, locked.location, locked.name)
+    var candidates = match replace releases.value with .None {
+        None: {
+            movePackageErrors(&result.errors, &releases.errors)
+            return result
+        }
+        Some(value): value
+    }
+    var index u64 = 0
+    while index < candidates.len() {
+        var candidate = match candidates.take(index) {
+            None: panic("registry release slot is empty")
+            Some(value): value
+        }
+        if samePackageVersion(candidate.manifest.version, locked.version) {
+            if candidate.digest != locked.digest {
+                addPackageError(&result.errors, candidate.root, 1, 1, "FDN4072",
+                    "registry release " + locked.name + " " +
+                    packageVersionString(locked.version) +
+                    " does not match the locked digest")
+                candidates.restore(index, $candidate)
+                return result
+            }
+            var installed = installPackageInCache(storeRoot, &candidate)
+            candidates.restore(index, $candidate)
+            match replace installed.value with .None {
+                Some(value): {
+                    return providedPackageResult(value, true)
+                }
+                None: {
+                    movePackageErrors(&result.errors, &installed.errors)
+                    return result
+                }
+            }
+        }
+        candidates.restore(index, $candidate)
+        index += 1
+    }
+    addPackageError(&result.errors, registryRoot, 1, 1, "FDN4070",
+        "locked package " + locked.name + " " + packageVersionString(locked.version) +
+        " is not in registry " + locked.location)
+    result
+}
+
+fn findLockedRegistryPackage(
+    &locked packageLock,
+    name String,
+    location String
+) Option<lockedPackage> {
+    var index u64 = 0
+    while index < locked.packages.len() {
+        const value = match locked.packages.take(index) {
+            None: panic("locked package slot is empty")
+            Some(found): found
+        }
+        const matched = isRegistryLocation(value.kind) && value.name == name &&
+            value.location == location
+        const copied = copyLockedPackage(value)
+        locked.packages.restore(index, $value)
+        if matched return .Some(copied)
+        index += 1
+    }
+    .None
+}
+
+// Adds the stored release that the lock selects for one registry dependency.
+// A dependency that is not locked, or whose requirement rejects the locked
+// version, makes the lock stale.
+fn collectLockedPackageCandidate(
+    &discovered arena<packageCandidate>,
+    &errors arena<packageError>,
+    &locked packageLock,
+    store String,
+    dependency packageDependency,
+    requirer String,
+    rootManifestPath String
+) bool {
+    const lockFile = path.Join(path.Parent(rootManifestPath), "foundation.lock")
+    const entry = match findLockedRegistryPackage(&locked, dependency.name, dependency.location) {
+        None: {
+            addPackageError(&errors, lockFile, 1, 1, "FDN4105",
+                "package lock is stale: " + dependency.name +
+                " is required but not locked; run package resolve")
+            return false
+        }
+        Some(value): value
+    }
+    if !packageRequirementAccepts(dependency.requirement, entry.version) {
+        addPackageError(&errors, lockFile, 1, 1, "FDN4105",
+            "package lock is stale: " + dependency.name + " is locked at " +
+            packageVersionString(entry.version) + " but " + requirer + " requires " +
+            packageRequirementString(dependency.requirement) + "; run package resolve")
+        return false
+    }
+    var stored = verifyPackageInCache(store, copyLockedPackage(entry))
+    const root = match replace stored.value with .None {
+        None: {
+            movePackageErrors(&errors, &stored.errors)
+            return false
+        }
+        Some(value): value
+    }
+    var parsed = readPackageManifest(path.Join(root, "foundation.package"))
+    const manifest = match replace parsed.value with .None {
+        None: {
+            movePackageErrors(&errors, &parsed.errors)
+            return false
+        }
+        Some(value): value
+    }
+    discard discovered.add(packageCandidate {
+        manifest = manifest
+        digest = text.Copy(entry.digest)
+        kind = .Registry
+        location = text.Copy(entry.location)
+        root = root
+    })
+    true
+}

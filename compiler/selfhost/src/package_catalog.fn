@@ -121,6 +121,22 @@ fn packageCatalogKey(dependency packageDependency) String {
         dependency.name + "\n" + packageRequirementString(dependency.requirement)
 }
 
+// Returns the registry a dependency is read from; a catalog against the
+// locked store reads no registry.
+fn registryLookupRoot(
+    &registries arena<packageRegistryRoot>,
+    identity String,
+    lockedStore Option<String>
+) Option<String> {
+    match lockedStore {
+        Some(store): {
+            discard store
+            .None
+        }
+        None: findRegistryRoot(&registries, identity)
+    }
+}
+
 fn findRegistryRoot(
     &registries arena<packageRegistryRoot>,
     identity String
@@ -194,7 +210,9 @@ fn collectPackageCatalog(
     &root packageManifest,
     sdk packageVersion,
     target targetPlatform,
-    &registries arena<packageRegistryRoot>
+    &registries arena<packageRegistryRoot>,
+    &locked packageLock,
+    lockedStore Option<String>
 ) own packageParseResult<own packageCatalog> {
     var result = own packageParseResult<own packageCatalog> {
         value = .None
@@ -232,6 +250,7 @@ fn collectPackageCatalog(
         Some(value): value
     }
     var pending = newArena<packageDependency>()
+    var requirers = newArena<String>()
     var index u64 = 0
     while index < normalizedRoot.dependencies.len() {
         const value = match normalizedRoot.dependencies.take(index) {
@@ -239,6 +258,7 @@ fn collectPackageCatalog(
             Some(value): value
         }
         discard pending.add(copyPackageDependency(value))
+        discard requirers.add(text.Copy(normalizedRoot.name))
         normalizedRoot.dependencies.restore(index, $value)
         index += 1
     }
@@ -288,7 +308,31 @@ fn collectPackageCatalog(
                     dependency
                 )
             } else {
-                match findRegistryRoot(&registries, dependency.location) {
+                match copyPackageStringOption(lockedStore) {
+                    Some(store): {
+                        const requirer = match requirers.take(cursor - 1) {
+                            None: panic("pending package requirer slot is empty")
+                            Some(value): value
+                        }
+                        const collected = collectLockedPackageCandidate(
+                            &discovered,
+                            &result.errors,
+                            &locked,
+                            store,
+                            dependency,
+                            requirer,
+                            rootManifestPath
+                        )
+                        requirers.restore(cursor - 1, $requirer)
+                        if !collected {
+                            pending.restore(cursor - 1, $dependency)
+                            return result
+                        }
+                    }
+                    None: {}
+                }
+                match registryLookupRoot(
+                    &registries, dependency.location, copyPackageStringOption(lockedStore)) {
                     None: {}
                     Some(registryRoot): {
                         var loaded = readLocalPackageRegistry(
@@ -342,7 +386,8 @@ fn collectPackageCatalog(
                 const candidateKey = packageCandidateKey(candidate)
                 if !arenaContainsString(&seenCandidates, candidateKey) {
                     discard seenCandidates.add($candidateKey)
-                    enqueueRuntimeDependencies(&pending, &candidate.manifest, target)
+                    enqueueRuntimeDependencies(
+                        &pending, &requirers, &candidate.manifest, target)
                     discard candidates.add(copyPackageCandidate(&candidate))
                 }
             }
@@ -434,6 +479,7 @@ fn collectDirectoryPackageCandidate(
 
 fn enqueueRuntimeDependencies(
     &pending arena<packageDependency>,
+    &requirers arena<String>,
     &manifest packageManifest,
     target targetPlatform
 ) void {
@@ -445,6 +491,7 @@ fn enqueueRuntimeDependencies(
         }
         if packageDependencyActive(child, target) && !isTestScope(child.scope) {
             discard pending.add(copyPackageDependency(child))
+            discard requirers.add(text.Copy(manifest.name))
         }
         manifest.dependencies.restore(index, $child)
         index += 1
