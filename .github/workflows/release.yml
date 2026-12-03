@@ -58,6 +58,8 @@ jobs:
             cxx: g++
             llvm-archive: LLVM-21.1.8-Linux-X64.tar.xz
             llvm-sha256: b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b
+            seed-archive: foundation-1.1.0-linux-x86_64.tar.gz
+            seed-sha256: b67ad8ac953f03d82c153775d0529714c9bae5ccf067824316e058c8b794b588
           - name: Linux aarch64
             os: ubuntu-24.04-arm
             platform: linux
@@ -65,6 +67,8 @@ jobs:
             cxx: g++
             llvm-archive: LLVM-21.1.8-Linux-ARM64.tar.xz
             llvm-sha256: 65ce0b329514e5643407db2d02a5bd34bf33d159055dafa82825c8385bd01993
+            seed-archive: foundation-1.1.0-linux-aarch64.tar.gz
+            seed-sha256: 3f4b21226cbde9aa3cca51ab697aa2c138791283bc3d29e8a18f400daf5a62b6
           - name: macOS arm64
             os: macos-15
             platform: macos
@@ -72,6 +76,8 @@ jobs:
             cxx: clang++
             llvm-archive: LLVM-21.1.8-macOS-ARM64.tar.xz
             llvm-sha256: b95bdd32a33a81ee4d40363aaeb26728a26783fcef26a4d80f65457433ea4669
+            seed-archive: foundation-1.1.0-macos-aarch64.tar.gz
+            seed-sha256: be4207d768ee121221baba182d826d4c4138ad39a50690b5fccc36fe965eb83d
           - name: macOS x86_64
             os: macos-15-intel
             platform: macos
@@ -79,6 +85,8 @@ jobs:
             cxx: clang++
             llvm-source: llvm-project-21.1.8.src.tar.xz
             llvm-sha256: 4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
+            seed-archive: foundation-1.1.0-macos-x86_64.tar.gz
+            seed-sha256: b75e327a160ccad1eafd16d1dd5f17c98ae20df2ca4b1d3fa4c0e4fef109ac41
           - name: Windows x86_64
             os: windows-2025
             platform: windows
@@ -87,6 +95,8 @@ jobs:
             msvc-architecture: x64
             llvm-archive: clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz
             llvm-sha256: 749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47
+            seed-archive: foundation-1.1.0-windows-x86_64.zip
+            seed-sha256: 79d6503cd5ddf7b6abd68e58bc50c7578768222608f995c8b625d9667e884232
           - name: Windows aarch64
             os: windows-11-arm
             platform: windows
@@ -95,12 +105,54 @@ jobs:
             msvc-architecture: arm64
             llvm-archive: clang+llvm-21.1.8-aarch64-pc-windows-msvc.tar.xz
             llvm-sha256: f214b1226d8de005b5f691dd29d9dfea2b49e22d0de445429916173dbb626f7f
+            seed-archive: foundation-1.1.0-windows-aarch64.zip
+            seed-sha256: 3ec26bd51268602c6182f139eb4d9e6da4407c4e9dd5794728d93060e5847c40
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      # Release N builds its compiler with the SDK of the previous minor release, then with
+      # itself until stage2 and stage3 are identical. Stage0 is only the cold bootstrap path.
+      - name: Download previous SDK on Unix
+        if: runner.os != 'Windows'
+        env:
+          SEED_ARCHIVE: ${{ matrix.seed-archive }}
+          SEED_SHA256: ${{ matrix.seed-sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/$SEED_ARCHIVE"
+          curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.1.0/$SEED_ARCHIVE"
+          if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$SEED_SHA256" ]; then
+            echo "previous SDK checksum mismatch" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/seed"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/seed" --strip-components=1
+          rm "$archive"
+          echo "FOUNDATION_BOOTSTRAP_COMPILER=$RUNNER_TEMP/seed/bin/foundationc" >> "$GITHUB_ENV"
+
+      - name: Download previous SDK on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SEED_ARCHIVE: ${{ matrix.seed-archive }}
+          SEED_SHA256: ${{ matrix.seed-sha256 }}
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP $env:SEED_ARCHIVE
+          $seed = Join-Path $env:RUNNER_TEMP "seed"
+          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.1.0/$env:SEED_ARCHIVE" -OutFile $archive
+          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne $env:SEED_SHA256) {
+            throw "previous SDK checksum mismatch"
+          }
+          Expand-Archive -Path $archive -DestinationPath $seed
+          $compiler = Get-ChildItem -Path $seed -Recurse -Filter foundationc.exe | Select-Object -First 1
+          if ($null -eq $compiler) {
+            throw "previous SDK has no foundationc.exe"
+          }
+          "FOUNDATION_BOOTSTRAP_COMPILER=$($compiler.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Checkout Foundation v2 baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -238,6 +290,7 @@ jobs:
             -DBUILD_TESTING=ON \
             -DFOUNDATION_WARNINGS_AS_ERRORS=ON \
             -DLLVM_DIR="$LLVM_DIR" \
+            "-DFOUNDATION_BOOTSTRAP_COMPILER=$FOUNDATION_BOOTSTRAP_COMPILER" \
             "-DCMAKE_EXE_LINKER_FLAGS=$linker" \
             "-DCMAKE_SHARED_LINKER_FLAGS=$linker" \
             "-DCMAKE_MODULE_LINKER_FLAGS=$linker" \
@@ -253,6 +306,7 @@ jobs:
           -DBUILD_TESTING=ON
           -DFOUNDATION_WARNINGS_AS_ERRORS=ON
           "-DLLVM_DIR=$env:LLVM_DIR"
+          "-DFOUNDATION_BOOTSTRAP_COMPILER=$env:FOUNDATION_BOOTSTRAP_COMPILER"
           -DFOUNDATION_V2_SOURCE=${{ github.workspace }}/build/go-foundation-v2
 
       - name: Build
