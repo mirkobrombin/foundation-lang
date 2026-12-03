@@ -500,7 +500,8 @@ foreach(version IN ITEMS 0.1.0 1.0.0 1.0.1 1.0.2 1.1.0 1.1.1 2.0.0)
     file(WRITE "${sdk_project}/src/main.fn"
         "package selfhost.sdk\n\nfn main() i32 {\n    0\n}\n")
     if(version STREQUAL "2.0.0")
-        require_rejected_parity("future SDK requirement" 1 "SDK 1\\.1\\.1 does not satisfy"
+        require_rejected_parity("future SDK requirement" 1
+            "FDN4050.*SDK [0-9]+\\.[0-9]+\\.[0-9]+ does not satisfy root requirement \\^2\\.0\\.0"
             package resolve "${sdk_project}")
     else()
         run_checked("stage0 SDK ${version}" "${STAGE0}" package resolve "${sdk_project}")
