@@ -109,7 +109,7 @@ fn lintProject(
             }
         }
     }
-    findLintSyntaxRules(&syntax, &sources, &flags, profile, &findings)
+    findLintSyntaxRules(&syntax, &sources, &flags, profile, &settings, &findings)
     lintEnabledFindings(&findings, &suppressions, profile, &settings)
 }
 
@@ -130,7 +130,7 @@ fn lintAnalyzedProject(
     if !lintProfileIs(profile, "valid") {
         findLintDiscardReasons(&syntax, &model, &sources, &flags, &findings)
     }
-    findLintSyntaxRules(&syntax, &sources, &flags, profile, &findings)
+    findLintSyntaxRules(&syntax, &sources, &flags, profile, &settings, &findings)
     lintEnabledFindings(&findings, &suppressions, profile, &settings)
 }
 
@@ -139,6 +139,7 @@ fn findLintSyntaxRules(
     &sources arena<projectSource>,
     &flags arena<bool>,
     profile codeStandardProfile,
+    &settings arena<codeStandardRuleSetting>,
     &findings arena<lintFinding>
 ) void {
     if lintProfileIs(profile, "valid") return
@@ -146,7 +147,13 @@ fn findLintSyntaxRules(
     findLintUpperCaseBindings(&syntax, &flags, &findings)
     findLintPublicUnsafeBoundaries(&syntax, &sources, &flags, &findings)
     findLintComplexity(&syntax, &flags, lintProfileIs(profile, "strict"), &findings)
-    findLintExportedDocumentation(&syntax, &sources, &flags, &findings)
+    const reportDocumentation = match lintConfiguredSeverity("FCS2001", &settings) {
+        None: lintProfileIs(profile, "strict")
+        Some(severity): codeStandardSeverityName(severity) != "off"
+    }
+    if reportDocumentation {
+        findLintExportedDocumentation(&syntax, &sources, &flags, &findings)
+    }
 }
 
 fn lintEnabledFindings(

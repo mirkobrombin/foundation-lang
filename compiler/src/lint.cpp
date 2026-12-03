@@ -671,7 +671,10 @@ Diagnostics lintProject(const ProjectAnalysis &analysis, CodeStandardProfile pro
         }
         findPublicUnsafeBoundaries(analysis, projectSources, findings);
         findComplexity(analysis, profile, projectSources, findings);
-        findExportedDocumentation(analysis, projectSources, findings);
+        if (enabled("FCS2001", profile, settings) &&
+            configuredSeverity("FCS2001", settings) != CodeStandardSeverity::Off) {
+            findExportedDocumentation(analysis, projectSources, findings);
+        }
     }
     std::stable_sort(findings.begin(), findings.end(), [](const auto &left, const auto &right) {
         return std::tie(left.span.source, left.span.offset, left.code) < std::tie(right.span.source, right.span.offset, right.code);
