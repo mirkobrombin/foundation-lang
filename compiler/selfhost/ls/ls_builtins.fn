@@ -125,6 +125,79 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
             parameter = "number usize"
         })
     }
+    if name == "addressOf" {
+        return .Some(lsBuiltin {
+            name = "addressOf"
+            signature = "fn addressOf(place T) *T"
+            insertText = "addressOf(${1:place})"
+            documentation = "Returns a raw pointer to a local, field, or array element: `*T` for a " +
+                "mutable place and `*const T` for a read-only one. This is available " +
+                "only inside `unsafe`."
+            parameter = "place T"
+        })
+    }
+    if name == "volatileRead" {
+        return .Some(lsBuiltin {
+            name = "volatileRead"
+            signature = "fn volatileRead(pointer *const T) T"
+            insertText = "volatileRead(${1:pointer})"
+            documentation = "Reads one machine scalar or raw pointer with a single access that is " +
+                "never removed, merged, or reordered against other volatile accesses. " +
+                "This is available only inside `unsafe`."
+            parameter = "pointer *const T"
+        })
+    }
+    if name == "volatileWrite" {
+        return .Some(lsBuiltin {
+            name = "volatileWrite"
+            signature = "fn volatileWrite(pointer *T, value T) void"
+            insertText = "volatileWrite(${1:pointer}, ${2:value})"
+            documentation = "Writes one machine scalar or raw pointer with a single access that is " +
+                "never removed, merged, or reordered against other volatile accesses. " +
+                "This is available only inside `unsafe`."
+            parameter = "pointer *T"
+        })
+    }
+    if name == "pointerFromAddress" {
+        return .Some(lsBuiltin {
+            name = "pointerFromAddress"
+            signature = "fn pointerFromAddress<P>(address usize) P"
+            insertText = "pointerFromAddress<${1:P}>(${2:address})"
+            documentation = "Produces a raw or C function pointer from an integer address. This is " +
+                "available only inside `unsafe`."
+            parameter = "address usize"
+        })
+    }
+    if name == "pointerAddress" {
+        return .Some(lsBuiltin {
+            name = "pointerAddress"
+            signature = "fn pointerAddress(pointer P) usize"
+            insertText = "pointerAddress(${1:pointer})"
+            documentation = "Returns the address of a raw or C function pointer without " +
+                "dereferencing it."
+            parameter = "pointer P"
+        })
+    }
+    if name == "copyMemory" {
+        return .Some(lsBuiltin {
+            name = "copyMemory"
+            signature = "fn copyMemory(destination *void, source *const void, length usize) void"
+            insertText = "copyMemory(${1:destination}, ${2:source}, ${3:length})"
+            documentation = "Copies `length` bytes between non-overlapping regions, with `memcpy` " +
+                "semantics. This is available only inside `unsafe`."
+            parameter = "destination *void"
+        })
+    }
+    if name == "setMemory" {
+        return .Some(lsBuiltin {
+            name = "setMemory"
+            signature = "fn setMemory(destination *void, value u8, length usize) void"
+            insertText = "setMemory(${1:destination}, ${2:value}, ${3:length})"
+            documentation = "Sets `length` bytes to `value`, with `memset` semantics. This is " +
+                "available only inside `unsafe`."
+            parameter = "destination *void"
+        })
+    }
     if name == "channel" {
         return .Some(lsBuiltin {
             name = "channel"
@@ -152,6 +225,13 @@ fn lsBuiltinNames() own arena<String> {
     discard result.add("offsetOf")
     discard result.add("pointerCast")
     discard result.add("syscall")
+    discard result.add("addressOf")
+    discard result.add("volatileRead")
+    discard result.add("volatileWrite")
+    discard result.add("pointerFromAddress")
+    discard result.add("pointerAddress")
+    discard result.add("copyMemory")
+    discard result.add("setMemory")
     discard result.add("channel")
     result
 }
