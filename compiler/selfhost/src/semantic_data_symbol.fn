@@ -246,7 +246,7 @@ fn declareSemanticDataSymbols(&analyzer semanticAnalyzer, &source program) void 
         var type = resolveSemanticType(&analyzer, &source, &declaration.type)
         const key = semanticDataSymbolKey(declaration.packageName, declaration.name)
         var duplicate = false
-        match findSemanticSymbol(&analyzer.state.functions, key) {
+        match findSemanticTableSymbol(&analyzer.state.functions, key) {
             None: {}
             Some(found): { discard found duplicate = true }
         }
@@ -553,8 +553,8 @@ fn semanticConstantFunction(
     var result = newFirConstant(&type)
     var found Option<u64> = .None
     const qualified = semanticDataSymbolKey(analyzer.state.currentPackageOverride, probe.text)
-    match findSemanticSymbol(&analyzer.state.functions, qualified) {
-        None: { found = findSemanticSymbol(&analyzer.state.functions, probe.text) }
+    match findSemanticTableSymbol(&analyzer.state.functions, qualified) {
+        None: { found = findSemanticTableSymbol(&analyzer.state.functions, probe.text) }
         Some(value): { found = .Some(value) }
     }
     var function u64 = 0
