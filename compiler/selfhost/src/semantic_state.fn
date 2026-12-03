@@ -89,14 +89,14 @@ methods loanState {
 }
 
 struct semanticAnalyzerState {
-    structs own arena<semanticSymbol>
+    structs own semanticSymbolTable
     structTypeParameterCounts own arena<u64>
-    enums own arena<semanticSymbol>
+    enums own semanticSymbolTable
     enumTypeParameterCounts own arena<u64>
-    contracts own arena<semanticSymbol>
+    contracts own semanticSymbolTable
     contractTypeParameterCounts own arena<u64>
-    attributes own arena<semanticSymbol>
-    functions own arena<semanticSymbol>
+    attributes own semanticSymbolTable
+    functions own semanticSymbolTable
     dropOwners own arena<String>
     methodList own arena<semanticMethodSymbol>
     typeParameters own arena<semanticSymbol>
@@ -148,14 +148,14 @@ fn newSemanticAnalyzerState() own semanticAnalyzerState {
     var taskWaitRoot Option<u64> = .None
     var channelElseRoot Option<u64> = .None
     own semanticAnalyzerState {
-        structs = newArena<semanticSymbol>()
+        structs = newSemanticSymbolTable()
         structTypeParameterCounts = newArena<u64>()
-        enums = newArena<semanticSymbol>()
+        enums = newSemanticSymbolTable()
         enumTypeParameterCounts = newArena<u64>()
-        contracts = newArena<semanticSymbol>()
+        contracts = newSemanticSymbolTable()
         contractTypeParameterCounts = newArena<u64>()
-        attributes = newArena<semanticSymbol>()
-        functions = newArena<semanticSymbol>()
+        attributes = newSemanticSymbolTable()
+        functions = newSemanticSymbolTable()
         dropOwners = newArena<String>()
         methodList = newArena<semanticMethodSymbol>()
         typeParameters = newArena<semanticSymbol>()
@@ -216,6 +216,88 @@ fn findSemanticSymbol(&symbols arena<semanticSymbol>, name String) Option<u64> {
         index += 1
     }
     .None
+}
+
+// Declared names in insertion order, hashed by name so that each lookup
+// visits only the entries of one bucket.
+struct semanticSymbolTable {
+    entries own arena<semanticSymbol>
+    buckets own arena<own arena<u64>>
+
+    fn len(self) u64 {
+        self.entries.len()
+    }
+
+    fn take(&self, id u64) Option<semanticSymbol> {
+        self.entries.take(id)
+    }
+
+    fn restore(&self, id u64, $value semanticSymbol) void {
+        self.entries.restore(id, $value)
+    }
+}
+
+fn newSemanticSymbolTable() own semanticSymbolTable {
+    var buckets = newArena<own arena<u64>>()
+    while buckets.len() < 4096 {
+        discard buckets.add($newArena<u64>())
+    }
+    own semanticSymbolTable { entries = newArena<semanticSymbol>() buckets = buckets }
+}
+
+fn semanticSymbolBucket(name String) u64 {
+    projectHashText(11, name) % 4096
+}
+
+fn findSemanticTableSymbol(&symbols semanticSymbolTable, name String) Option<u64> {
+    const bucket = semanticSymbolBucket(name)
+    var slot = match symbols.buckets.take(bucket) {
+        None: panic("semantic symbol bucket is empty")
+        Some(slot): slot
+    }
+    var result Option<u64> = .None
+    var index u64 = 0
+    while index < slot.len() {
+        const entry = projectBucketEntry(&slot, index)
+        const symbol = match symbols.entries.take(entry) {
+            None: panic("semantic symbol slot is empty")
+            Some(symbol): symbol
+        }
+        const found = symbol.name == name
+        const id = symbol.id
+        symbols.entries.restore(entry, $symbol)
+        if found {
+            result = .Some(id)
+            break
+        }
+        index += 1
+    }
+    symbols.buckets.restore(bucket, $slot)
+    result
+}
+
+fn addSemanticTableSymbol(
+    &symbols semanticSymbolTable,
+    name String,
+    id u64
+) bool {
+    match findSemanticTableSymbol(&symbols, name) {
+        None: {
+            const entry = symbols.entries.add(semanticSymbol { name = text.Copy(name) id = id })
+            const bucket = semanticSymbolBucket(name)
+            var slot = match symbols.buckets.take(bucket) {
+                None: panic("semantic symbol bucket is empty")
+                Some(slot): slot
+            }
+            discard slot.add(entry)
+            symbols.buckets.restore(bucket, $slot)
+            true
+        }
+        Some(existing): {
+            discard existing
+            false
+        }
+    }
 }
 
 fn addSemanticSymbol(

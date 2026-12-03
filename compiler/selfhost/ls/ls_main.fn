@@ -1,0 +1,470 @@
+package foundation.compiler
+
+import std.io
+import std.text
+
+fn lsInitializeResult() String {
+    var sync = newLsJsonObject()
+    sync.Set("openClose", "true")
+    sync.Set("change", "1")
+    sync.Set("willSaveWaitUntil", "true")
+    sync.Set("save", "{\"includeText\":false}")
+    var legend = newLsJsonObject()
+    legend.Set(
+        "tokenTypes",
+        "[\"function\",\"method\",\"struct\",\"property\",\"enum\",\"enumMember\"," +
+        "\"interface\",\"decorator\",\"parameter\",\"variable\"]"
+    )
+    legend.Set("tokenModifiers", "[\"declaration\"]")
+    var tokens = newLsJsonObject()
+    tokens.Set("legend", legend.Render())
+    tokens.Set("full", "true")
+    var capabilities = newLsJsonObject()
+    capabilities.Set("positionEncoding", lsJsonQuote("utf-16"))
+    capabilities.Set("textDocumentSync", sync.Render())
+    capabilities.Set("hoverProvider", "true")
+    capabilities.Set("declarationProvider", "true")
+    capabilities.Set("definitionProvider", "true")
+    capabilities.Set("typeDefinitionProvider", "true")
+    capabilities.Set("implementationProvider", "true")
+    capabilities.Set("documentHighlightProvider", "true")
+    capabilities.Set("codeLensProvider", "{\"resolveProvider\":false}")
+    capabilities.Set("typeHierarchyProvider", "true")
+    capabilities.Set("callHierarchyProvider", "true")
+    capabilities.Set("referencesProvider", "true")
+    capabilities.Set("renameProvider", "{\"prepareProvider\":true}")
+    capabilities.Set("completionProvider", "{\"triggerCharacters\":[\".\",\"@\"]}")
+    capabilities.Set("signatureHelpProvider", "{\"triggerCharacters\":[\"(\",\",\"]}")
+    capabilities.Set("semanticTokensProvider", tokens.Render())
+    capabilities.Set("inlayHintProvider", "true")
+    capabilities.Set(
+        "codeActionProvider",
+        "{\"codeActionKinds\":[\"quickfix\",\"source.organizeImports\"]}"
+    )
+    capabilities.Set("foldingRangeProvider", "true")
+    capabilities.Set("selectionRangeProvider", "true")
+    capabilities.Set("documentFormattingProvider", "true")
+    capabilities.Set("documentRangeFormattingProvider", "true")
+    capabilities.Set("documentSymbolProvider", "true")
+    capabilities.Set("workspaceSymbolProvider", "true")
+    capabilities.Set(
+        "workspace",
+        "{\"workspaceFolders\":{\"changeNotifications\":true,\"supported\":true}}"
+    )
+    var result = newLsJsonObject()
+    result.Set("capabilities", capabilities.Render())
+    var serverInfo = newLsJsonObject()
+    serverInfo.Set("name", lsJsonQuote("foundation-ls"))
+    serverInfo.Set("version", lsJsonQuote(packageVersionString(packageSDKVersion())))
+    result.Set("serverInfo", serverInfo.Render())
+    result.Render()
+}
+
+methods lsServer {
+    fn Initialize(&self, &request lsJsonDocument, params Option<u64>) void {
+        self.initialized = true
+        const folders = lsJsonField(&request, params, "workspaceFolders")
+        match lsJsonArrayItems(&request, folders) {
+            None: {}
+            Some(found): {
+                var items = found
+                var index u64 = 0
+                while index < items.len() {
+                    const folder = lsU64At(&items, index)
+                    self.AddWorkspaceUri(lsJsonStringField(&request, .Some(folder), "uri"))
+                    index += 1
+                }
+            }
+        }
+        if self.roots.len() == 0 {
+            self.AddWorkspaceUri(lsJsonStringField(&request, params, "rootUri"))
+        }
+        if self.roots.len() == 0 {
+            match lsJsonStringField(&request, params, "rootPath") {
+                None: {}
+                Some(rootPath): {
+                    self.AddWorkspaceRoot(lsNormalizedPath(rootPath))
+                }
+            }
+        }
+    }
+
+    fn DidOpen(&self, &request lsJsonDocument, params Option<u64>) void {
+        const textDocument = lsParamsTextDocument(&request, params)
+        const uri = match lsJsonStringField(&request, textDocument, "uri") {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const contents = match lsJsonStringField(&request, textDocument, "text") {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const documentPath = match lsFileUriToPath(uri) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const versionField = lsJsonField(&request, textDocument, "version")
+        const version = match lsJsonNumberValue(&request, versionField) {
+            None: 0.0
+            Some(found): found
+        }
+        var document = lsDocument {
+            uri = text.Copy(uri)
+            path = lsNormalizedPath(documentPath)
+            contents = text.Copy(contents)
+            version = version
+        }
+        self.SetDocument($document)
+        self.InvalidateAnalyses()
+        self.PublishDiagnostics(uri)
+    }
+
+    fn DidChange(&self, &request lsJsonDocument, params Option<u64>) void {
+        const textDocument = lsParamsTextDocument(&request, params)
+        const uri = match lsJsonStringField(&request, textDocument, "uri") {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        const changesField = lsJsonField(&request, params, "contentChanges")
+        var changes = match lsJsonArrayItems(&request, changesField) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        if changes.len() == 0 return
+        const found = match self.FindDocument(uri) {
+            None: {
+                return
+            }
+            Some(value): value
+        }
+        var document = lsDocumentAt(&self.documents, found)
+        const versionField = lsJsonField(&request, textDocument, "version")
+        const incoming = lsJsonNumberValue(&request, versionField)
+        match incoming {
+            None: {}
+            Some(value): {
+                if value <= document.version return
+            }
+        }
+        const changeCount = changes.len()
+        const change Option<u64> = .Some(lsU64At(&changes, changeCount - 1))
+        const range = lsJsonField(&request, change, "range")
+        const contents = match lsJsonStringField(&request, change, "text") {
+            None: {
+                discard io.WriteStderrText(
+                    "foundation-ls: only full document changes are accepted\n")
+                return
+            }
+            Some(value): value
+        }
+        if optionU64Present(range) {
+            discard io.WriteStderrText("foundation-ls: only full document changes are accepted\n")
+            return
+        }
+        document.contents = text.Copy(contents)
+        match incoming {
+            None: {}
+            Some(value): {
+                document.version = value
+            }
+        }
+        self.SetDocument($document)
+        self.InvalidateAnalyses()
+        self.PublishDiagnostics(uri)
+    }
+
+    fn DidClose(&self, &request lsJsonDocument, params Option<u64>) void {
+        const uri = match lsParamsUri(&request, params) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        self.EraseDocument(uri)
+        self.InvalidateAnalyses()
+        self.PublishDiagnostics(uri)
+    }
+
+    fn DidChangeWorkspaceFolders(&self, &request lsJsonDocument, params Option<u64>) void {
+        const event = lsJsonField(&request, params, "event")
+        const removedField = lsJsonField(&request, event, "removed")
+        match lsJsonArrayItems(&request, removedField) {
+            None: {}
+            Some(found): {
+                var items = found
+                var index u64 = 0
+                while index < items.len() {
+                    const folder Option<u64> = .Some(lsU64At(&items, index))
+                    index += 1
+                    const uri = match lsJsonStringField(&request, folder, "uri") {
+                        None: {
+                            continue
+                        }
+                        Some(value): value
+                    }
+                    match lsFileUriToPath(uri) {
+                        None: {}
+                        Some(value): {
+                            lsSetErase(&self.roots, lsNormalizedPath(value))
+                        }
+                    }
+                }
+            }
+        }
+        const addedField = lsJsonField(&request, event, "added")
+        match lsJsonArrayItems(&request, addedField) {
+            None: {}
+            Some(found): {
+                var items = found
+                var index u64 = 0
+                while index < items.len() {
+                    const folder Option<u64> = .Some(lsU64At(&items, index))
+                    self.AddWorkspaceUri(lsJsonStringField(&request, folder, "uri"))
+                    index += 1
+                }
+            }
+        }
+        self.InvalidateAnalyses()
+    }
+
+    fn DidChangeWatchedFiles(&self) void {
+        self.InvalidateAnalyses()
+        var publishedRoots = newArena<String>()
+        var index u64 = 0
+        while index < self.documents.len() {
+            const document = lsDocumentAt(&self.documents, index)
+            index += 1
+            const root = self.AnalysisRoot(document.path)
+            if lsSetInsert(&publishedRoots, root) {
+                self.PublishDiagnostics(document.uri)
+            }
+        }
+    }
+
+    fn Reply(&self, id String, result String) void {
+        lsSendMessage(lsResponse(id, result))
+    }
+
+    // Handles one JSON-RPC message and reports whether the server keeps
+    // reading.
+    fn Handle(&self, &request lsJsonDocument) bool {
+        const root Option<u64> = .Some(request.root)
+        const method = lsJsonStringField(&request, root, "method")
+        const version = lsJsonStringField(&request, root, "jsonrpc")
+        const idField = lsJsonField(&request, root, "id")
+        const hasId = optionU64Present(idField)
+        var id = "null"
+        var validId = true
+        match idField {
+            None: {}
+            Some(found): {
+                id = lsJsonRender(&request, found)
+                validId = lsJsonKindIs(&request, found, "Null") ||
+                    lsJsonKindIs(&request, found, "Text") ||
+                    lsJsonKindIs(&request, found, "Number")
+            }
+        }
+        const versionOk = match version {
+            None: false
+            Some(value): value == "2.0"
+        }
+        var name = ""
+        match method {
+            None: {
+                lsSendMessage(lsErrorResponse(id, -32600, "invalid JSON-RPC request"))
+                return true
+            }
+            Some(value): {
+                name = text.Copy(value)
+            }
+        }
+        if !versionOk || !validId {
+            lsSendMessage(lsErrorResponse(id, -32600, "invalid JSON-RPC request"))
+            return true
+        }
+        const params = lsJsonField(&request, root, "params")
+        if name == "initialize" {
+            if self.initialized {
+                if hasId {
+                    lsSendMessage(lsErrorResponse(id, -32600, "server is already initialized"))
+                }
+                return true
+            }
+            self.Initialize(&request, params)
+            if hasId {
+                self.Reply(id, lsInitializeResult())
+            }
+            return true
+        }
+        if name == "exit" {
+            self.cleanExit = self.shutdown
+            return false
+        }
+        if !self.initialized {
+            if hasId {
+                lsSendMessage(lsErrorResponse(id, -32002, "server is not initialized"))
+            }
+            return true
+        }
+        if self.shutdown {
+            if hasId {
+                lsSendMessage(lsErrorResponse(id, -32600, "server is shutting down"))
+            }
+            return true
+        }
+        if name == "shutdown" {
+            self.shutdown = true
+            if hasId {
+                self.Reply(id, "null")
+            }
+            return true
+        }
+        if name == "textDocument/didOpen" {
+            self.DidOpen(&request, params)
+            return true
+        }
+        if name == "textDocument/didChange" {
+            self.DidChange(&request, params)
+            return true
+        }
+        if name == "textDocument/didClose" {
+            self.DidClose(&request, params)
+            return true
+        }
+        if name == "workspace/didChangeWorkspaceFolders" {
+            self.DidChangeWorkspaceFolders(&request, params)
+            return true
+        }
+        if name == "workspace/didChangeWatchedFiles" {
+            self.DidChangeWatchedFiles()
+            return true
+        }
+        if name == "$/cancelRequest" || name == "initialized" ||
+            name == "workspace/didChangeConfiguration" {
+            return true
+        }
+        if !hasId return true
+        match self.Provide(name, &request, params) {
+            None: {
+                lsSendMessage(lsErrorResponse(id, -32601, "method not found"))
+            }
+            Some(result): {
+                self.Reply(id, result)
+            }
+        }
+        true
+    }
+
+    fn Provide(&self, name String, &request lsJsonDocument, params Option<u64>) Option<String> {
+        if name == "textDocument/documentSymbol" {
+            return .Some(self.DocumentSymbols(&request, params))
+        }
+        if name == "workspace/symbol" return .Some(self.WorkspaceSymbols(&request, params))
+        if name == "textDocument/hover" {
+            return .Some(self.WithAnalysis(&request, params, "null", "hover"))
+        }
+        if name == "textDocument/declaration" || name == "textDocument/definition" {
+            return .Some(self.WithAnalysis(&request, params, "null", "definition"))
+        }
+        if name == "textDocument/typeDefinition" {
+            return .Some(self.WithAnalysis(&request, params, "null", "typeDefinition"))
+        }
+        if name == "textDocument/implementation" {
+            return .Some(self.WithAnalysis(&request, params, "[]", "implementation"))
+        }
+        if name == "textDocument/documentHighlight" {
+            return .Some(self.WithAnalysis(&request, params, "[]", "highlight"))
+        }
+        if name == "textDocument/codeLens" {
+            return .Some(self.WithAnalysis(&request, params, "[]", "codeLens"))
+        }
+        if name == "textDocument/prepareTypeHierarchy" {
+            return .Some(self.WithAnalysis(&request, params, "null", "prepareTypeHierarchy"))
+        }
+        if name == "typeHierarchy/supertypes" return .Some(self.TypeHierarchy(&request, params, true))
+        if name == "typeHierarchy/subtypes" return .Some(self.TypeHierarchy(&request, params, false))
+        if name == "textDocument/prepareCallHierarchy" {
+            return .Some(self.WithAnalysis(&request, params, "null", "prepareCallHierarchy"))
+        }
+        if name == "callHierarchy/incomingCalls" {
+            return .Some(self.CallHierarchy(&request, params, true))
+        }
+        if name == "callHierarchy/outgoingCalls" {
+            return .Some(self.CallHierarchy(&request, params, false))
+        }
+        if name == "textDocument/references" {
+            return .Some(self.WithAnalysis(&request, params, "[]", "references"))
+        }
+        if name == "textDocument/prepareRename" {
+            return .Some(self.WithAnalysis(&request, params, "null", "prepareRename"))
+        }
+        if name == "textDocument/rename" {
+            if !optionStringPresent(lsJsonStringField(&request, params, "newName")) {
+                return .Some("null")
+            }
+            return .Some(self.WithAnalysis(&request, params, "null", "rename"))
+        }
+        if name == "textDocument/completion" return .Some(self.Completions(&request, params))
+        if name == "foundation/compositeType" return .Some(self.CompositeType(&request, params))
+        if name == "foundation/builtinDocument" return .Some(self.BuiltinDocument(&request, params))
+        if name == "textDocument/signatureHelp" {
+            return .Some(self.WithAnalysis(&request, params, "null", "signatureHelp"))
+        }
+        if name == "textDocument/semanticTokens/full" {
+            return .Some(self.WithAnalysis(&request, params, "{\"data\":[]}", "semanticTokens"))
+        }
+        if name == "textDocument/inlayHint" {
+            return .Some(self.WithAnalysis(&request, params, "[]", "inlayHint"))
+        }
+        if name == "textDocument/codeAction" {
+            return .Some(self.WithAnalysis(&request, params, "[]", "codeAction"))
+        }
+        if name == "textDocument/foldingRange" return .Some(self.FoldingRanges(&request, params))
+        if name == "textDocument/selectionRange" return .Some(self.SelectionRanges(&request, params))
+        if name == "textDocument/formatting" || name == "textDocument/willSaveWaitUntil" {
+            return .Some(self.Formatting(&request, params))
+        }
+        if name == "textDocument/rangeFormatting" return .Some(self.RangeFormatting(&request, params))
+        .None
+    }
+}
+
+fn main(args [String]) i32 {
+    discard args
+    var server = newLsServer()
+    var input = lsInput { eof = false }
+    while true {
+        const status = lsReadMessage(&input)
+        match status {
+            End: {
+                break
+            }
+            Invalid: {
+                discard io.WriteStderrText("foundation-ls: invalid LSP message framing\n")
+                return 1
+            }
+            Message(body): {
+                match parseLsJson(body) {
+                    None: {
+                        lsSendMessage(lsErrorResponse("null", -32700, "parse error"))
+                    }
+                    Some(found): {
+                        var request = found
+                        if !server.Handle(&request) break
+                    }
+                }
+            }
+        }
+    }
+    0 if server.cleanExit else 1
+}

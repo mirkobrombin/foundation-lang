@@ -1,0 +1,984 @@
+package foundation.compiler
+
+import std.text
+
+fn lsTakeView(&entry lsCachedAnalysis) own lsCompletionView {
+    var syntax = replace entry.analysis.loaded.program with newProgram()
+    const sources = replace entry.analysis.loaded.sources with newArena<projectSource>()
+    var empty = newProgram()
+    var model = newSemanticModel(&empty)
+    var hasModel = false
+    match replace entry.analysis.model with .None {
+        None: {}
+        Some(found): {
+            model = found
+            hasModel = true
+        }
+    }
+    own lsCompletionView { syntax = syntax sources = sources model = model hasModel = hasModel }
+}
+
+fn lsRestoreView(&entry lsCachedAnalysis, $current own lsCompletionView) void {
+    const lsCompletionView { syntax sources model hasModel } = current
+    entry.analysis.loaded.program = syntax
+    entry.analysis.loaded.sources = sources
+    if hasModel {
+        entry.analysis.model = .Some(model)
+    }
+}
+
+fn lsSymbolDetail(&index lsIndex, id lsSymbolId, fallback String) String {
+    match index.Symbol(id) {
+        None: text.Copy(fallback)
+        Some(found): text.Copy(found.detail)
+    }
+}
+
+fn lsSymbolDocumentation(&index lsIndex, id lsSymbolId) String {
+    match index.Symbol(id) {
+        None: ""
+        Some(found): text.Copy(found.documentation)
+    }
+}
+
+fn lsAddPackageMemberCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    &index lsIndex,
+    sourceId u64,
+    alias String,
+    attributeContext bool
+) bool {
+    const packageName = match lsImportedPackage(&current.syntax, sourceId, alias) {
+        None: {
+            return false
+        }
+        Some(found): found
+    }
+    if attributeContext {
+        var declaration u64 = 0
+        while declaration < current.syntax.attributeDeclarations.len() {
+            var value = match current.syntax.attributeDeclarations.take(declaration) {
+                None: panic("attribute slot is empty")
+                Some(found): found
+            }
+            if value.packageName == packageName && value.exported {
+                const name = metadataShortName(value.name)
+                const id = lsId(lsKindAttribute(), declaration, 0)
+                items.Add(
+                    name,
+                    10,
+                    lsSymbolDetail(&index, id, "typed Foundation attribute"),
+                    .Some(lsCallSnippet(name, &value.parameters, 0)),
+                    lsSymbolDocumentation(&index, id)
+                )
+            }
+            current.syntax.attributeDeclarations.restore(declaration, $value)
+            declaration += 1
+        }
+        return true
+    }
+    var function u64 = 0
+    while function < current.syntax.functions.len() {
+        var value = match current.syntax.functions.take(function) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        if value.packageName == packageName && value.exported && text.IsEmpty(value.ownerType) &&
+            !value.closure {
+            const name = metadataShortName(value.name)
+            items.Add(
+                name,
+                3,
+                lsFunctionDetail(&value),
+                .Some(lsFunctionCallSnippet(&value, name)),
+                lsSymbolDocumentation(&index, lsId(lsKindFunction(), function, 0))
+            )
+        }
+        current.syntax.functions.restore(function, $value)
+        function += 1
+    }
+    var declaration u64 = 0
+    while declaration < current.syntax.structs.len() {
+        const value = match current.syntax.structs.take(declaration) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const selected = value.packageName == packageName && value.exported
+        const name = metadataShortName(value.name)
+        current.syntax.structs.restore(declaration, $value)
+        if selected {
+            const id = lsId(lsKindStruct(), declaration, 0)
+            items.Add(
+                name,
+                22,
+                lsSymbolDetail(&index, id, "Foundation struct"),
+                .None,
+                lsSymbolDocumentation(&index, id)
+            )
+        }
+        declaration += 1
+    }
+    declaration = 0
+    while declaration < current.syntax.enums.len() {
+        const value = match current.syntax.enums.take(declaration) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        const selected = value.packageName == packageName && value.exported &&
+            value.builtin.Matches("None")
+        const name = metadataShortName(value.name)
+        current.syntax.enums.restore(declaration, $value)
+        if selected {
+            const id = lsId(lsKindEnum(), declaration, 0)
+            items.Add(
+                name, 13, lsSymbolDetail(&index, id, "Foundation enum"), .None,
+                lsSymbolDocumentation(&index, id)
+            )
+        }
+        declaration += 1
+    }
+    declaration = 0
+    while declaration < current.syntax.contracts.len() {
+        const value = match current.syntax.contracts.take(declaration) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        const selected = value.packageName == packageName && value.exported
+        const name = metadataShortName(value.name)
+        current.syntax.contracts.restore(declaration, $value)
+        if selected {
+            const id = lsId(lsKindContract(), declaration, 0)
+            items.Add(
+                name, 8, lsSymbolDetail(&index, id, "Foundation contract"), .None,
+                lsSymbolDocumentation(&index, id)
+            )
+        }
+        declaration += 1
+    }
+    true
+}
+
+fn lsPathContains(&path arena<u64>, id u64) bool {
+    lsU64Contains(&path, id)
+}
+
+fn lsAddVisibleLocalCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    sourceId u64,
+    offset u64,
+    source String
+) void {
+    var delimiters = lsDelimiterRanges(source, sourceId)
+    const functionId = match lsCompletionFunction(&current.syntax, sourceId, offset, &delimiters) {
+        None: {
+            return
+        }
+        Some(found): found
+    }
+    var function = match current.syntax.functions.take(functionId) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const ownerType = text.Copy(function.ownerType)
+    const body = function.body
+    var parameters = lsListTake<parameter>(&function.parameters)
+    var index u64 = 0
+    while index < parameters.len() {
+        var value = match parameters.take(index) {
+            None: panic("parameter slot is empty")
+            Some(found): found
+        }
+        var detail = text.Copy(ownerType)
+        if value.name != "self" {
+            detail = value.name + " " + lsTypeText(&value.type)
+        }
+        items.Replace(value.name, 6, detail)
+        parameters.restore(index, $value)
+        index += 1
+    }
+    lsListRestore<parameter>(&function.parameters, $parameters)
+    var captures = lsListTake<closureCapture>(&function.captures)
+    index = 0
+    while index < captures.len() {
+        const captured = match captures.take(index) {
+            None: panic("capture slot is empty")
+            Some(found): found
+        }
+        items.Replace(captured.name, 6, "Foundation closure capture")
+        captures.restore(index, $captured)
+        index += 1
+    }
+    lsListRestore<closureCapture>(&function.captures, $captures)
+    current.syntax.functions.restore(functionId, $function)
+    var path = newArena<u64>()
+    if !lsCompletionBlockPath(&current.syntax, body, sourceId, offset, &delimiters, &path) return
+    var block u64 = 0
+    while block < path.len() {
+        var statements = lsBlockStatements(&current.syntax, lsU64At(&path, block))
+        block += 1
+        var position u64 = 0
+        while position < statements.len() {
+            const statementId = lsU64At(&statements, position)
+            position += 1
+            if statementId >= current.syntax.statements.len() continue
+            var info = lsStatement(&current.syntax, statementId)
+            lsAddStatementCompletions(&items, &current, &info, &path, &delimiters, offset)
+        }
+    }
+}
+
+fn lsAddStatementCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    &info lsStmtInfo,
+    &path arena<u64>,
+    &delimiters arena<lsDelimiter>,
+    offset u64
+) void {
+    if info.kind == "Variable" {
+        const hasElse = info.blocks.len() != 0
+        const insideElse = hasElse && lsPathContains(&path, lsU64At(&info.blocks, 0))
+        var ready = lsCompletionExpressionEnd(&current.syntax, info.initializer, &delimiters)
+        if hasElse {
+            match lsCompletionBlockRange(&current.syntax, lsU64At(&info.blocks, 0), &delimiters) {
+                None: {}
+                Some(range): {
+                    if range.offset + range.length > ready {
+                        ready = range.offset + range.length
+                    }
+                }
+            }
+        }
+        if !insideElse && ready <= offset {
+            items.Replace(info.name, 6, "Foundation local binding")
+        }
+        if insideElse {
+            match copyFirStringOption(info.elseBinding) {
+                None: {}
+                Some(binding): {
+                    items.Replace(binding, 6, "Foundation error binding")
+                }
+            }
+        }
+        return
+    }
+    if info.kind == "ResultElse" {
+        match copyFirStringOption(info.elseBinding) {
+            None: {}
+            Some(binding): {
+                if lsPathContains(&path, lsU64At(&info.blocks, 0)) {
+                    items.Replace(binding, 6, "Foundation error binding")
+                }
+            }
+        }
+        return
+    }
+    if info.kind == "StructDestructure" {
+        if lsCompletionExpressionEnd(&current.syntax, info.initializer, &delimiters) <= offset {
+            var index u64 = 0
+            while index < info.patterns.len() {
+                const pattern = match info.patterns.take(index) {
+                    None: panic("pattern slot is empty")
+                    Some(found): found
+                }
+                items.Replace(pattern.binding, 6, "Foundation local binding")
+                info.patterns.restore(index, $pattern)
+                index += 1
+            }
+        }
+        return
+    }
+    if info.kind == "ForValue" && lsPathContains(&path, lsU64At(&info.blocks, 0)) {
+        match copyFirStringOption(info.indexBinding) {
+            None: {}
+            Some(binding): {
+                items.Replace(binding, 6, "Foundation loop index")
+            }
+        }
+        const detail = "Foundation editable loop binding" if info.editable else
+        "Foundation loop binding"
+        items.Replace(info.name, 6, detail)
+    }
+}
+
+fn lsCompletionKeywords() own arena<String> {
+    var result = newArena<String>()
+    const words = "package import as extern struct service enum contract attribute implements " +
+        "extends delegate methods fn ctor action task test state_machine state on from to " +
+        "after pipeline saga step using retry exponential max compensate spawn unsafe const " +
+        "var return discard if else while for in break continue select timeout match capture " +
+        "replace with own view edit transferable true false"
+    lsSplitWords(words, &result)
+    result
+}
+
+fn lsCompletionTypeNames() own arena<String> {
+    var result = newArena<String>()
+    lsSplitWords(
+        "i8 i16 i32 i64 u8 u16 u32 u64 isize usize f32 f64 bool String void never Option " +
+        "Result ChannelError NumberError Task Channel Sender Receiver",
+        &result
+    )
+    result
+}
+
+fn lsSplitWords(value String, &result arena<String>) void {
+    var start u64 = 0
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index <= size {
+        if index == size || lsByte(value, index) == 32 {
+            if index > start {
+                discard result.add(lsSlice(value, start, index))
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+}
+
+// Package aliases visible from one source, keyed by package name; a later
+// import of the same package replaces an earlier alias.
+struct lsAliases {
+    packages own lsNameMap
+    names own arena<String>
+
+    fn Find(&self, packageName String) Option<String> {
+        match self.packages.Find(packageName) {
+            None: .None
+            Some(found): .Some(lsStringAt(&self.names, found))
+        }
+    }
+}
+
+fn lsSourceAliases(&syntax program, sourceId u64) own lsAliases {
+    var result = own lsAliases { packages = newLsNameMap() names = newArena<String>() }
+    var index u64 = 0
+    while index < syntax.imports.len() {
+        const imported = match syntax.imports.take(index) {
+            None: panic("import slot is empty")
+            Some(found): found
+        }
+        if imported.span.source == sourceId {
+            var alias = text.Copy(imported.alias)
+            if text.IsEmpty(alias) {
+                alias = metadataShortName(imported.packageName)
+            }
+            const position = result.names.add($alias)
+            result.packages.Set(imported.packageName, position)
+        }
+        syntax.imports.restore(index, $imported)
+        index += 1
+    }
+    result
+}
+
+fn lsQualified(
+    &aliases lsAliases,
+    sourcePackage String,
+    packageName String,
+    name String,
+    exported bool
+) Option<String> {
+    if packageName == sourcePackage return .Some(text.Copy(name))
+    if packageName == "std.prelude" && exported return .Some(text.Copy(name))
+    if !exported return .None
+    match aliases.Find(packageName) {
+        None: .None
+        Some(found): .Some(found + "." + name)
+    }
+}
+
+fn lsEraseCompletionText(contents String, start u64, end u64) String {
+    var result = lsSlice(contents, 0, start)
+    var index = start
+    while index < end {
+        const current = lsByte(contents, index)
+        if current == 13 || current == 10 {
+            result += lsSlice(contents, index, index + 1)
+        }
+        if current != 13 && current != 10 {
+            result += " "
+        }
+        index += 1
+    }
+    result + lsSlice(contents, end, text.ByteLen(contents))
+}
+
+fn lsFirstLineContent(contents String, lineStart u64) Option<u64> {
+    var index = lineStart
+    const size = text.ByteLen(contents)
+    while index < size {
+        const current = lsByte(contents, index)
+        if current != 32 && current != 9 && current != 13 return .Some(index)
+        index += 1
+    }
+    .None
+}
+
+methods lsServer {
+    // Analyzes the document with the member access blanked out, so the
+    // receiver expression type-checks on its own.
+    fn AnalyzeCompletion(
+        &self,
+        document lsDocument,
+        access lsCompletionAccess,
+        receiverStart Option<u64>
+    ) u64 {
+        const size = text.ByteLen(document.contents)
+        const end = access.suffixEnd if access.suffixEnd < size else size
+        var start = match receiverStart {
+            None: access.dot
+            Some(found): found
+        }
+        if start > end {
+            start = end
+        }
+        const source = lsEraseCompletionText(document.contents, start, end)
+        const root = lsNormalizedPath(self.AnalysisRoot(document.path))
+        match replace self.completion with .None {
+            None: {}
+            Some(found): {
+                const same = found.key == root && found.document == document.path &&
+                    found.contents == source
+                self.completion = .Some(found)
+                if same return lsCompletionSlot()
+            }
+        }
+        var overlays = newArena<projectOverlay>()
+        var replaced = false
+        var index u64 = 0
+        while index < self.documents.len() {
+            const value = lsDocumentAt(&self.documents, index)
+            index += 1
+            if !replaced && lsNormalizedPath(value.path) == document.path {
+                discard overlays.add(newProjectOverlay(value.path, source))
+                replaced = true
+                continue
+            }
+            discard overlays.add(newProjectOverlay(value.path, value.contents))
+        }
+        if !replaced {
+            discard overlays.add(newProjectOverlay(document.path, source))
+        }
+        const analysis = analyzeCompilerProjectWithOverlays(
+            root, false, true, .Test, hostTargetPlatform(), true, &overlays)
+        self.completion = .Some(own lsCachedAnalysis {
+            key = root
+            document = text.Copy(document.path)
+            contents = source
+            analysis = analysis
+            index = .None
+        })
+        lsCompletionSlot()
+    }
+
+    fn Completions(&self, &request lsJsonDocument, params Option<u64>) String {
+        const uri = match lsParamsUri(&request, params) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const slot = match self.AnalyzeUri(uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var entry = self.TakeCached(slot)
+        const result = self.CompletionsIn(&entry, uri, &request, params)
+        self.RestoreCached(slot, $entry)
+        result
+    }
+
+    fn CompletionsIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const source = lsSourceAt(&entry.analysis.loaded.sources, sourceId)
+        const contents = text.Copy(source.contents)
+        var attributeContext = false
+        var requested Option<u64> = .None
+        match lsRequestPosition(&request, params) {
+            None: {}
+            Some(position): {
+                requested = lsOffsetAt(contents, position)
+            }
+        }
+        var completionOffset u64 = 0
+        match requested {
+            None: {}
+            Some(found): {
+                completionOffset = found
+            }
+        }
+        if optionU64Present(requested) {
+            var previous = completionOffset
+            while previous != 0 &&
+                (lsByte(contents, previous - 1) == 32 || lsByte(contents, previous - 1) == 9) {
+                previous -= 1
+            }
+            attributeContext = previous != 0 && lsByte(contents, previous - 1) == 64
+        }
+        var items = newLsCompletionItems()
+        lsEnsureIndex(&entry)
+        var index = match replace entry.index with .None {
+            None: panic("language index is missing")
+            Some(found): found
+        }
+        var current = lsTakeView(&entry)
+        var access Option<lsCompletionAccess> = .None
+        if optionU64Present(requested) {
+            access = lsCompletionAccessAt(contents, completionOffset)
+        }
+        const result = match access {
+            None: {
+                lsAddGeneralCompletions(
+                    &items, &current, &index, sourceId, source, completionOffset, attributeContext)
+                items.Render()
+            }
+            Some(found): self.MemberCompletions(
+                &items, &current, &index, uri, sourceId, source, found)
+        }
+        lsRestoreView(&entry, $current)
+        entry.index = .Some(index)
+        result
+    }
+
+    fn MemberCompletions(
+        &self,
+        &items lsCompletionItems,
+        &current lsCompletionView,
+        &index lsIndex,
+        uri String,
+        sourceId u64,
+        source projectSource,
+        access lsCompletionAccess
+    ) String {
+        const contents = text.Copy(source.contents)
+        const receiver = lsIdentifierBefore(contents, access.receiverEnd)
+        match receiver {
+            None: {}
+            Some(found): {
+                const alias = lsSlice(contents, found.start, found.end)
+                const attributeAccess = found.start != 0 && lsByte(contents, found.start - 1) == 64
+                if lsAddPackageMemberCompletions(
+                    &items, &current, &index, sourceId, alias, attributeAccess) {
+                    return items.Render()
+                }
+            }
+        }
+        const documentIndex = match self.FindDocument(uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const document = lsDocumentAt(&self.documents, documentIndex)
+        if current.hasModel {
+            match lsCompletionReceiverType(&current, sourceId, access.receiverEnd) {
+                None: {}
+                Some(type): {
+                    lsAddValueMemberCompletions(&items, &current, $type, source.packageName)
+                    return items.Render()
+                }
+            }
+        }
+        match receiver {
+            None: {}
+            Some(found): {
+                if current.hasModel {
+                    match lsReceiverSymbolType(&current.model, &index, sourceId, found.start) {
+                        None: {}
+                        Some(type): {
+                            lsAddValueMemberCompletions(&items, &current, $type, source.packageName)
+                            return items.Render()
+                        }
+                    }
+                }
+            }
+        }
+        var eraseReceiver Option<u64> = .None
+        match receiver {
+            None: {}
+            Some(found): {
+                var lineStart u64 = 0
+                if found.start != 0 {
+                    lineStart = match lsFindLastBefore(contents, 10, found.start - 1) {
+                        None: 0
+                        Some(newline): newline + 1
+                    }
+                }
+                const firstContent = lsFirstLineContent(contents, lineStart)
+                const firstOnLine = match firstContent {
+                    None: true
+                    Some(first): first >= found.start
+                }
+                if (found.start == 0 || lsByte(contents, found.start - 1) != 46) && firstOnLine &&
+                    lsUpper(lsByte(contents, found.start)) {
+                    eraseReceiver = .Some(found.start)
+                }
+            }
+        }
+        const completionSlot = self.AnalyzeCompletion(document, access, eraseReceiver)
+        var completion = self.TakeCached(completionSlot)
+        const result = lsCompletionAnalysisItems(&items, &completion, uri, contents, receiver, access)
+        self.RestoreCached(completionSlot, $completion)
+        result
+    }
+}
+
+fn lsReceiverSymbolType(
+    &model semanticModel,
+    &index lsIndex,
+    sourceId u64,
+    receiverStart u64
+) Option<semanticType> {
+    const occurrence = match index.OccurrenceAt(sourceId, receiverStart) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const kind = occurrence.symbol.kind
+    if kind != lsKindParameter() && kind != lsKindLocal() return .None
+    if occurrence.symbol.owner >= model.functions.len() return .None
+    match lsSemanticLocal(&model, occurrence.symbol.owner, occurrence.symbol.member) {
+        None: .None
+        Some(found): {
+            const lsLocalInfo { name type readBinding } = found
+            discard name
+            discard readBinding
+            .Some(type)
+        }
+    }
+}
+
+fn lsCompletionAnalysisItems(
+    &items lsCompletionItems,
+    &completion lsCachedAnalysis,
+    uri String,
+    contents String,
+    receiver Option<lsWordRange>,
+    access lsCompletionAccess
+) String {
+    const completionSource = match lsSourceIdForUri(&completion.analysis.loaded.sources, uri) {
+        None: {
+            return "[]"
+        }
+        Some(found): found
+    }
+    var current = lsTakeView(&completion)
+    const currentPackage = lsSourcePackage(&current.sources, completionSource)
+    var handled = false
+    if current.hasModel {
+        match lsCompletionReceiverType(&current, completionSource, access.receiverEnd) {
+            None: {}
+            Some(type): {
+                lsAddValueMemberCompletions(&items, &current, $type, currentPackage)
+                handled = true
+            }
+        }
+    }
+    if !handled {
+        match receiver {
+            None: {}
+            Some(found): {
+                lsAddTypeNameCompletions(
+                    &items, &current, contents, found, completionSource, currentPackage)
+            }
+        }
+    }
+    lsRestoreView(&completion, $current)
+    items.Render()
+}
+
+fn lsAddTypeNameCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    contents String,
+    receiver lsWordRange,
+    completionSource u64,
+    currentPackage String
+) void {
+    const name = lsSlice(contents, receiver.start, receiver.end)
+    if lsMachineScalarName(name) {
+        items.Add(
+            "From",
+            2,
+            "fn From(value numeric) " + name + " or Result<" + name + ", NumberError>",
+            .Some("From(${1:value})"),
+            "Performs an explicit numeric conversion. Conversions that can lose information " +
+            "return a typed Result."
+        )
+        return
+    }
+    var receiverPackage = text.Copy(currentPackage)
+    if receiver.start > 0 && lsByte(contents, receiver.start - 1) == 46 {
+        match lsIdentifierBefore(contents, receiver.start - 1) {
+            None: {}
+            Some(qualifier): {
+                const alias = lsSlice(contents, qualifier.start, qualifier.end)
+                match lsImportedPackage(&current.syntax, completionSource, alias) {
+                    None: {}
+                    Some(found): {
+                        receiverPackage = found
+                    }
+                }
+            }
+        }
+    }
+    var declaration u64 = 0
+    while declaration < current.syntax.structs.len() {
+        const value = match current.syntax.structs.take(declaration) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const selected = metadataShortName(value.name) == name &&
+            (value.packageName == receiverPackage ||
+            (receiverPackage == currentPackage && value.packageName == "std.prelude"))
+        const ownerName = text.Copy(value.name)
+        current.syntax.structs.restore(declaration, $value)
+        declaration += 1
+        if selected {
+            lsAddAssociatedFunctionCompletions(&items, &current, ownerName, currentPackage)
+        }
+    }
+    declaration = 0
+    while declaration < current.syntax.enums.len() {
+        const value = match current.syntax.enums.take(declaration) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        const selected = metadataShortName(value.name) == name &&
+            (!value.builtin.Matches("None") || value.packageName == currentPackage ||
+            value.packageName == "std.prelude")
+        current.syntax.enums.restore(declaration, $value)
+        if selected {
+            var type = invalidSemanticType()
+            type.kind = .EnumValue
+            type.declaration = declaration
+            lsAddValueMemberCompletions(&items, &current, $type, currentPackage)
+        }
+        declaration += 1
+    }
+}
+
+fn lsAddGeneralCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    &index lsIndex,
+    sourceId u64,
+    source projectSource,
+    offset u64,
+    attributeContext bool
+) void {
+    if !attributeContext {
+        var keywords = lsCompletionKeywords()
+        var position u64 = 0
+        while position < keywords.len() {
+            items.Add(lsStringAt(&keywords, position), 14, "", .None, "")
+            position += 1
+        }
+        var types = lsCompletionTypeNames()
+        position = 0
+        while position < types.len() {
+            items.Add(lsStringAt(&types, position), 25, "", .None, "")
+            position += 1
+        }
+        var builtins = lsBuiltinNames()
+        position = 0
+        while position < builtins.len() {
+            match lsBuiltinInfo(lsStringAt(&builtins, position)) {
+                None: {}
+                Some(builtin): {
+                    items.Add(
+                        builtin.name,
+                        3,
+                        builtin.signature,
+                        .Some(text.Copy(builtin.insertText)),
+                        builtin.documentation
+                    )
+                }
+            }
+            position += 1
+        }
+        items.Add(
+            "range",
+            3,
+            "fn range(start i32, stop i32, step i32) Range",
+            .Some("range(${1:start}, ${2:stop}, step = ${3:1})"),
+            ""
+        )
+        items.Add(
+            "test",
+            14,
+            "Declare an isolated Foundation test",
+            .Some("test \"${1:behavior}\" {\n    ${2}\n}"),
+            ""
+        )
+        items.Add(
+            "expect", 3, "fn expect(condition bool) void", .Some("expect(${1:condition})"), "")
+        items.Add("fail", 3, "fn fail<T>(value T) never", .Some("fail(${1:value})"), "")
+        items.Add("pass", 3, "fn pass() void", .Some("pass()"), "")
+    }
+    var aliases = lsSourceAliases(&current.syntax, sourceId)
+    var declaration u64 = 0
+    while declaration < current.syntax.attributeDeclarations.len() {
+        var value = match current.syntax.attributeDeclarations.take(declaration) {
+            None: panic("attribute slot is empty")
+            Some(found): found
+        }
+        match lsQualified(
+            &aliases,
+            source.packageName,
+            value.packageName,
+            metadataShortName(value.name),
+            value.exported
+        ) {
+            None: {}
+            Some(label): {
+                const application = "@" + label
+                const id = lsId(lsKindAttribute(), declaration, 0)
+                items.Add(
+                    application,
+                    10,
+                    lsSymbolDetail(&index, id, "typed Foundation attribute"),
+                    .Some(lsCallSnippet(application, &value.parameters, 0)),
+                    lsSymbolDocumentation(&index, id)
+                )
+            }
+        }
+        current.syntax.attributeDeclarations.restore(declaration, $value)
+        declaration += 1
+    }
+    if attributeContext {
+        items.Add(
+            "@blocking",
+            10,
+            "Run a bodyless C ABI import on the blocking executor",
+            .Some("@blocking"),
+            ""
+        )
+        items.Add(
+            "@callback",
+            10,
+            "Suspend a task on a native callback operation",
+            .Some("@callback"),
+            ""
+        )
+        return
+    }
+    var function u64 = 0
+    while function < current.syntax.functions.len() {
+        var value = match current.syntax.functions.take(function) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        const tested = optionStringPresent(value.testName)
+        if text.IsEmpty(value.ownerType) && !value.closure && !tested {
+            match lsQualified(
+                &aliases,
+                source.packageName,
+                value.packageName,
+                metadataShortName(value.name),
+                value.exported || value.name == "main"
+            ) {
+                None: {}
+                Some(label): {
+                    items.Add(
+                        label,
+                        3,
+                        lsFunctionDetail(&value),
+                        .Some(lsFunctionCallSnippet(&value, label)),
+                        lsSymbolDocumentation(&index, lsId(lsKindFunction(), function, 0))
+                    )
+                }
+            }
+        }
+        current.syntax.functions.restore(function, $value)
+        function += 1
+    }
+    declaration = 0
+    while declaration < current.syntax.structs.len() {
+        const value = match current.syntax.structs.take(declaration) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const label = lsQualified(
+            &aliases, source.packageName, value.packageName, metadataShortName(value.name),
+            value.exported)
+        current.syntax.structs.restore(declaration, $value)
+        match label {
+            None: {}
+            Some(found): {
+                const id = lsId(lsKindStruct(), declaration, 0)
+                items.Add(
+                    found, 22, lsSymbolDetail(&index, id, "Foundation struct"), .None,
+                    lsSymbolDocumentation(&index, id)
+                )
+            }
+        }
+        declaration += 1
+    }
+    declaration = 0
+    while declaration < current.syntax.enums.len() {
+        const value = match current.syntax.enums.take(declaration) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        var label Option<String> = .None
+        if value.builtin.Matches("None") {
+            label = lsQualified(
+                &aliases, source.packageName, value.packageName, metadataShortName(value.name),
+                value.exported)
+        }
+        current.syntax.enums.restore(declaration, $value)
+        match label {
+            None: {}
+            Some(found): {
+                const id = lsId(lsKindEnum(), declaration, 0)
+                items.Add(
+                    found, 13, lsSymbolDetail(&index, id, "Foundation enum"), .None,
+                    lsSymbolDocumentation(&index, id)
+                )
+            }
+        }
+        declaration += 1
+    }
+    declaration = 0
+    while declaration < current.syntax.contracts.len() {
+        const value = match current.syntax.contracts.take(declaration) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        const label = lsQualified(
+            &aliases, source.packageName, value.packageName, metadataShortName(value.name),
+            value.exported)
+        current.syntax.contracts.restore(declaration, $value)
+        match label {
+            None: {}
+            Some(found): {
+                const id = lsId(lsKindContract(), declaration, 0)
+                items.Add(
+                    found, 8, lsSymbolDetail(&index, id, "Foundation contract"), .None,
+                    lsSymbolDocumentation(&index, id)
+                )
+            }
+        }
+        declaration += 1
+    }
+    lsAddVisibleLocalCompletions(&items, &current, sourceId, offset, source.contents)
+}

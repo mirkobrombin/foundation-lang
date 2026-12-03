@@ -86,9 +86,26 @@ fn analyzeCompilerProject(
     target targetPlatform,
     completeSdk bool
 ) own compilerAnalysis {
+    var overlays = newArena<projectOverlay>()
+    analyzeCompilerProjectWithOverlays(
+        input, requireMain, retainInvalidModel, mode, target, completeSdk, &overlays)
+}
+
+// Analyzes a project like analyzeCompilerProject while unsaved editor text
+// replaces or adds the sources named by overlays.
+fn analyzeCompilerProjectWithOverlays(
+    input String,
+    requireMain bool,
+    retainInvalidModel bool,
+    mode projectMode,
+    target targetPlatform,
+    completeSdk bool,
+    &overlays arena<projectOverlay>
+) own compilerAnalysis {
     var result = newCompilerAnalysis()
     var found = newDiagnostics()
-    const selected = loadProjectScope(input, &found, mode, target, .None, completeSdk)
+    const selected = loadProjectInternal(
+        input, &found, mode, target, .None, completeSdk, &overlays)
     const loadFailed = found.hasErrors()
     collectCompilerDiagnostics($found, &result.diagnostics)
     var loaded = match selected {
@@ -116,8 +133,8 @@ fn analyzeCompilerProject(
         None: {}
         Some(source): {
             var reloaded = newDiagnostics()
-            const complete = loadProjectScope(
-                input, &reloaded, mode, target, .Some(text.Copy(source)), completeSdk)
+            const complete = loadProjectInternal(
+                input, &reloaded, mode, target, .Some(text.Copy(source)), completeSdk, &overlays)
             const reloadFailed = reloaded.hasErrors()
             collectCompilerDiagnostics($reloaded, &result.diagnostics)
             match complete {

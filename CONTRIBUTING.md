@@ -19,9 +19,9 @@ public pull request.
 
 | Path | Responsibility |
 | --- | --- |
-| `compiler/src/` | C++20 stage0, compiler services, language server, and command entry points |
+| `compiler/src/` | C++20 stage0, compiler services, stage0 language server, and command entry points |
 | `compiler/include/` | Stage0 interfaces |
-| `compiler/selfhost/` | Compiler implementation written in Foundation and its bootstrap tests |
+| `compiler/selfhost/` | Compiler and language server written in Foundation, and their bootstrap tests |
 | `runtime/` | Stable C11 ABI, platform adapters, and native runtime tests |
 | `std/` | General-purpose Foundation packages |
 | `foundation/` | Application packages built on the language and standard library |

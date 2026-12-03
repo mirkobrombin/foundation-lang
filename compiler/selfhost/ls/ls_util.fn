@@ -1,0 +1,348 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+// Moves every list element into an arena in list order, so the elements can
+// be visited by position. lsListRestore puts them back.
+fn lsListTake<T>(&values collections.List<T>) own arena<T> {
+    var result = newArena<T>()
+    while !values.IsEmpty() {
+        const value = match values.PopFront() {
+            None: panic("list invariant failed")
+            Some(found): found
+        }
+        discard result.add($value)
+    }
+    result
+}
+
+// Returns the elements taken by lsListTake to their list in their order.
+fn lsListRestore<T>(&values collections.List<T>, $items own arena<T>) void {
+    var pending = items
+    var index = pending.len()
+    while index > 0 {
+        index -= 1
+        const value = match pending.take(index) {
+            None: panic("list restore invariant failed")
+            Some(found): found
+        }
+        values.PushFront($value)
+    }
+}
+
+fn lsU64At(&values arena<u64>, index u64) u64 {
+    const value = match values.take(index) {
+        None: panic("integer slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsOptionU64At(&values arena<Option<u64>>, index u64) Option<u64> {
+    if index >= values.len() return .None
+    const value = match values.take(index) {
+        None: panic("optional integer slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsBoolAt(&values arena<bool>, index u64) bool {
+    const value = match values.take(index) {
+        None: panic("boolean slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsStringAt(&values arena<String>, index u64) String {
+    arenaStringAt(&values, index)
+}
+
+fn lsOptionStringAt(&values arena<Option<String>>, index u64) Option<String> {
+    const value = match values.take(index) {
+        None: panic("optional text slot is empty")
+        Some(found): found
+    }
+    const result = copyFirStringOption(value)
+    values.restore(index, $value)
+    result
+}
+
+fn lsOptionSpanAt(&values arena<Option<sourceSpan>>, index u64) Option<sourceSpan> {
+    const value = match values.take(index) {
+        None: panic("optional span slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsTypeAt(&values arena<semanticType>, index u64) semanticType {
+    var value = match values.take(index) {
+        None: panic("type slot is empty")
+        Some(found): found
+    }
+    const result = copySemanticType(&value)
+    values.restore(index, $value)
+    result
+}
+
+fn lsSourceCount(&sources arena<projectSource>) u64 {
+    sources.len()
+}
+
+fn lsSourceText(&sources arena<projectSource>, index u64) String {
+    compilerProjectSourceContents(&sources, index)
+}
+
+fn lsSourcePath(&sources arena<projectSource>, index u64) String {
+    const value = match sources.take(index) {
+        None: panic("source slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value.path)
+    sources.restore(index, $value)
+    result
+}
+
+fn lsSourceIdentity(&sources arena<projectSource>, index u64) String {
+    const value = match sources.take(index) {
+        None: panic("source slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value.identity)
+    sources.restore(index, $value)
+    result
+}
+
+fn lsSpace(value u64) bool {
+    value == 32 || value == 9 || value == 10 || value == 11 || value == 12 || value == 13
+}
+
+fn lsTrim(value String) String {
+    var start u64 = 0
+    var end = text.ByteLen(value)
+    while start < end && lsSpace(lsByte(value, start)) {
+        start += 1
+    }
+    while end > start && lsSpace(lsByte(value, end - 1)) {
+        end -= 1
+    }
+    lsSlice(value, start, end)
+}
+
+fn lsIdentifierByte(value u64) bool {
+    (value >= 97 && value <= 122) || (value >= 65 && value <= 90) ||
+        (value >= 48 && value <= 57) || value == 95
+}
+
+fn lsUpper(value u64) bool {
+    value >= 65 && value <= 90
+}
+
+fn lsStartsWith(value String, prefix String) bool {
+    text.StartsWith(value, prefix)
+}
+
+fn lsEndsWith(value String, suffix String) bool {
+    const size = text.ByteLen(value)
+    const length = text.ByteLen(suffix)
+    if length > size return false
+    lsSlice(value, size - length, size) == suffix
+}
+
+// Finds needle at or after start, as std::string::find does.
+fn lsFindFrom(value String, needle String, start u64) Option<u64> {
+    const size = text.ByteLen(value)
+    if start > size return .None
+    match text.Find(lsSlice(value, start, size), needle) {
+        None: .None
+        Some(found): .Some(start + found)
+    }
+}
+
+// Finds the last needle that starts at or before limit, as rfind does.
+fn lsFindLastBefore(value String, needle u64, limit u64) Option<u64> {
+    var index = limit + 1
+    const size = text.ByteLen(value)
+    if index > size {
+        index = size
+    }
+    while index > 0 {
+        index -= 1
+        if lsByte(value, index) == needle return .Some(index)
+    }
+    .None
+}
+
+fn lsContains(value String, needle String) bool {
+    match text.Find(value, needle) {
+        None: false
+        Some(found): {
+            discard found
+            true
+        }
+    }
+}
+
+fn lsShortName(name String) String {
+    metadataShortName(name)
+}
+
+fn lsDecimal(value u64) String {
+    format.U64(value)
+}
+
+// A map from names to integers with hashed buckets.
+struct lsNameMap {
+    keys own arena<String>
+    values own arena<u64>
+    buckets own arena<own arena<u64>>
+
+    fn Find(&self, key String) Option<u64> {
+        const bucket = lsNameBucket(key)
+        var slot = match self.buckets.take(bucket) {
+            None: panic("name map bucket is empty")
+            Some(found): found
+        }
+        var result Option<u64> = .None
+        var index u64 = 0
+        while index < slot.len() {
+            const entry = lsU64At(&slot, index)
+            const name = match self.keys.take(entry) {
+                None: panic("name map key is empty")
+                Some(found): found
+            }
+            const same = name == key
+            self.keys.restore(entry, $name)
+            if same {
+                result = .Some(lsU64At(&self.values, entry))
+                break
+            }
+            index += 1
+        }
+        self.buckets.restore(bucket, $slot)
+        result
+    }
+
+    fn Set(&self, key String, value u64) void {
+        const bucket = lsNameBucket(key)
+        var slot = match self.buckets.take(bucket) {
+            None: panic("name map bucket is empty")
+            Some(found): found
+        }
+        var index u64 = 0
+        while index < slot.len() {
+            const entry = lsU64At(&slot, index)
+            const name = match self.keys.take(entry) {
+                None: panic("name map key is empty")
+                Some(found): found
+            }
+            const same = name == key
+            self.keys.restore(entry, $name)
+            if same {
+                discard self.values.take(entry)
+                self.values.restore(entry, value)
+                self.buckets.restore(bucket, $slot)
+                return
+            }
+            index += 1
+        }
+        const entry = self.keys.add(text.Copy(key))
+        discard self.values.add(value)
+        discard slot.add(entry)
+        self.buckets.restore(bucket, $slot)
+    }
+
+    fn Insert(&self, key String, value u64) bool {
+        match self.Find(key) {
+            None: {
+                self.Set(key, value)
+                true
+            }
+            Some(found): {
+                discard found
+                false
+            }
+        }
+    }
+}
+
+fn lsNameBucket(key String) u64 {
+    projectHashText(13, key) % 1024
+}
+
+fn newLsNameMap() own lsNameMap {
+    var buckets = newArena<own arena<u64>>()
+    while buckets.len() < 1024 {
+        discard buckets.add($newArena<u64>())
+    }
+    own lsNameMap { keys = newArena<String>() values = newArena<u64>() buckets = buckets }
+}
+
+// Spells a semantic type kind the way the compiler names it in messages.
+fn lsKindName(kind semanticTypeKind) String {
+    match kind {
+        Invalid: "<invalid>"
+        Void: "void"
+        Never: "never"
+        I8: "i8"
+        I16: "i16"
+        I32: "i32"
+        I64: "i64"
+        U8: "u8"
+        U16: "u16"
+        U32: "u32"
+        U64: "u64"
+        Isize: "isize"
+        Usize: "usize"
+        F32: "f32"
+        F64: "f64"
+        Bool: "bool"
+        StringValue: "String"
+        Raw: "*"
+        RawConst: "*const"
+        Array: "<array>"
+        Slice: "<slice>"
+        Own: "own"
+        View: "view"
+        Edit: "edit"
+        Parameter: "<type parameter>"
+        StructValue: "<struct>"
+        EnumValue: "<enum>"
+        ContractValue: "<contract>"
+        Function: "fn"
+        Task: "Task"
+        Channel: "Channel"
+        Sender: "Sender"
+        Receiver: "Receiver"
+    }
+}
+
+fn lsKindIs(&type semanticType, name String) bool {
+    type.kind.Matches(name)
+}
+
+fn lsTypeArgumentCount(&type semanticType) u64 {
+    type.arguments.len()
+}
+
+fn lsTypeArgument(&type semanticType, index u64) semanticType {
+    lsTypeAt(&type.arguments, index)
+}
+
+// Strips owner and borrow wrappers from a type.
+fn lsValueType(&type semanticType) semanticType {
+    var current = copySemanticType(&type)
+    while (current.kind.Matches("Own") || current.kind.Matches("View") ||
+        current.kind.Matches("Edit")) && current.arguments.len() == 1 {
+        current = lsTypeAt(&current.arguments, 0)
+    }
+    current
+}

@@ -1,0 +1,1443 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+fn lsSignatureResult(signature String, activeParameter u64) String {
+    var signatures = newLsJsonArray()
+    signatures.Add(signature)
+    var object = newLsJsonObject()
+    object.Set("signatures", signatures.Render())
+    object.Set("activeSignature", "0")
+    object.Set("activeParameter", lsJsonInt(activeParameter))
+    object.Render()
+}
+
+fn lsBuiltinSignature(&builtin lsBuiltin) String {
+    var signature = newLsJsonObject()
+    signature.Set("label", lsJsonQuote(builtin.signature))
+    signature.Set("documentation", lsMarkdown(builtin.documentation))
+    if !text.IsEmpty(builtin.parameter) {
+        var parameter = newLsJsonObject()
+        parameter.Set("label", lsJsonQuote(builtin.parameter))
+        var parameters = newLsJsonArray()
+        parameters.Add(parameter.Render())
+        signature.Set("parameters", parameters.Render())
+    }
+    lsSignatureResult(signature.Render(), 0)
+}
+
+// The call a signature request sits in: the opening parenthesis and the
+// callee name before it.
+struct lsSignatureCall {
+    open u64
+    start u64
+    nameEnd u64
+}
+
+fn lsSignatureCallAt(source String, requested u64) Option<lsSignatureCall> {
+    var open = requested
+    var depth u64 = 0
+    while open != 0 {
+        open -= 1
+        const current = lsByte(source, open)
+        if current == 41 {
+            depth += 1
+            continue
+        }
+        if current == 40 {
+            if depth == 0 break
+            depth -= 1
+        }
+    }
+    if open == 0 && (text.IsEmpty(source) || lsByte(source, open) != 40) return .None
+    var nameEnd = open
+    while nameEnd != 0 {
+        const previous = lsByte(source, nameEnd - 1)
+        if previous != 32 && previous != 9 && previous != 13 && previous != 10 break
+        nameEnd -= 1
+    }
+    if nameEnd != 0 && lsByte(source, nameEnd - 1) == 62 {
+        var cursor = nameEnd
+        var angleDepth u64 = 0
+        while cursor != 0 {
+            cursor -= 1
+            const current = lsByte(source, cursor)
+            if current == 62 {
+                angleDepth += 1
+                continue
+            }
+            if current == 60 {
+                if angleDepth == 1 {
+                    nameEnd = cursor
+                    break
+                }
+                if angleDepth != 0 {
+                    angleDepth -= 1
+                }
+            }
+        }
+    }
+    var start = nameEnd
+    while start != 0 && lsIdentifierByte(lsByte(source, start - 1)) {
+        start -= 1
+    }
+    if start == nameEnd return .None
+    .Some(lsSignatureCall { open = open start = start nameEnd = nameEnd })
+}
+
+// The parameter a call argument list has reached, and where that argument
+// starts.
+struct lsActiveArgument {
+    index u64
+    start u64
+}
+
+fn lsActiveArgumentAt(source String, open u64, requested u64) lsActiveArgument {
+    var result = lsActiveArgument { index = 0 start = open + 1 }
+    var depth u64 = 0
+    var offset = open + 1
+    while offset < requested {
+        const current = lsByte(source, offset)
+        if current == 40 || current == 91 || current == 123 {
+            depth += 1
+        }
+        if (current == 41 || current == 93 || current == 125) && depth != 0 {
+            depth -= 1
+        }
+        if current == 44 && depth == 0 {
+            result.index += 1
+            result.start = offset + 1
+        }
+        offset += 1
+    }
+    result
+}
+
+fn lsNamedArgument(source String, start u64, requested u64) Option<String> {
+    var argumentStart = start
+    while argumentStart < requested && lsIsSpace(lsByte(source, argumentStart)) {
+        argumentStart += 1
+    }
+    var nameEnd = argumentStart
+    while nameEnd < requested && lsIdentifierByte(lsByte(source, nameEnd)) {
+        nameEnd += 1
+    }
+    var equals = nameEnd
+    while equals < requested && lsIsSpace(lsByte(source, equals)) {
+        equals += 1
+    }
+    if nameEnd == argumentStart || equals >= requested || lsByte(source, equals) != 61 {
+        return .None
+    }
+    if equals + 1 < text.ByteLen(source) && lsByte(source, equals + 1) == 61 return .None
+    .Some(lsSlice(source, argumentStart, nameEnd))
+}
+
+fn lsSignatureExpressionText(
+    &syntax program,
+    &model semanticModel,
+    contents String,
+    sourceId u64,
+    start u64
+) Option<String> {
+    match lsExpressionLookup(&syntax, &model, contents, sourceId, start, "conversion") {
+        None: {}
+        Some(hit): {
+            match lsCallTarget(&model, hit.expression) {
+                None: {}
+                Some(found): {
+                    var target = found
+                    if target.typeArguments.len() == 2 {
+                        var source = lsTypeAt(&target.typeArguments, 0)
+                        var result = lsExpressionType(&model, hit.expression)
+                        const parameter = "value " + lsSemanticTypeText(&syntax, &source)
+                        var item = newLsJsonObject()
+                        item.Set("label", lsJsonQuote(parameter))
+                        var parameters = newLsJsonArray()
+                        parameters.Add(item.Render())
+                        var signature = newLsJsonObject()
+                        signature.Set(
+                            "label",
+                            lsJsonQuote(
+                                "fn From(" + parameter + ") " + lsSemanticTypeText(&syntax, &result))
+                        )
+                        signature.Set("documentation", lsMarkdown("Explicit checked numeric conversion."))
+                        signature.Set("parameters", parameters.Render())
+                        return .Some(lsSignatureResult(signature.Render(), 0))
+                    }
+                }
+            }
+        }
+    }
+    const operation = lsExpressionLookup(&syntax, &model, contents, sourceId, start, "channel")
+    match lsExpressionLookup(&syntax, &model, contents, sourceId, start, "clone") {
+        None: {}
+        Some(hit): {
+            var type = lsExpressionType(&model, hit.expression)
+            var signature = newLsJsonObject()
+            signature.Set("label", lsJsonQuote("fn clone() " + lsSemanticTypeText(&syntax, &type)))
+            signature.Set(
+                "documentation", lsMarkdown("Creates another owned sender handle for the same channel."))
+            return .Some(lsSignatureResult(signature.Render(), 0))
+        }
+    }
+    match operation {
+        None: {}
+        Some(hit): {
+            const info = lsExpression(&syntax, hit.expression)
+            var endpoint = invalidSemanticType()
+            match info.base {
+                None: {}
+                Some(base): {
+                    endpoint = lsExpressionType(&model, base)
+                }
+            }
+            var label = "fn " + info.name + "("
+            var parameters = newLsJsonArray()
+            if lsChannelOperationSends(&model, hit.expression) && endpoint.arguments.len() == 1 {
+                var value = lsTypeAt(&endpoint.arguments, 0)
+                if !lsIsVoidType(&value) {
+                    const parameter = "value " + lsSemanticTypeText(&syntax, &value)
+                    label += parameter
+                    var item = newLsJsonObject()
+                    item.Set("label", lsJsonQuote(parameter))
+                    item.Set(
+                        "documentation",
+                        lsJsonQuote("Value ownership transfers only when the send succeeds.")
+                    )
+                    parameters.Add(item.Render())
+                }
+            }
+            var resultType = lsExpressionType(&model, hit.expression)
+            label += ") " + lsSemanticTypeText(&syntax, &resultType)
+            var signature = newLsJsonObject()
+            signature.Set("label", lsJsonQuote(label))
+            if parameters.Len() != 0 {
+                signature.Set("parameters", parameters.Render())
+            }
+            return .Some(lsSignatureResult(signature.Render(), 0))
+        }
+    }
+    .None
+}
+
+fn lsSemanticTokenType(kind u64) Option<u64> {
+    if kind == lsKindFunction() return .Some(0)
+    if kind == lsKindMethod() || kind == lsKindContractMethod() return .Some(1)
+    if kind == lsKindStruct() return .Some(2)
+    if kind == lsKindField() return .Some(3)
+    if kind == lsKindEnum() return .Some(4)
+    if kind == lsKindEnumVariant() return .Some(5)
+    if kind == lsKindEnumPayload() return .Some(8)
+    if kind == lsKindContract() return .Some(6)
+    if kind == lsKindAttribute() return .Some(7)
+    if kind == lsKindParameter() return .Some(8)
+    if kind == lsKindLocal() return .Some(9)
+    .None
+}
+
+fn lsSpanKey(span sourceSpan) String {
+    lsJsonInt(span.offset) + ":" + lsJsonInt(span.length)
+}
+
+fn lsCallParameterNames(&syntax program, &model semanticModel, &target lsCallInfo) own arena<String> {
+    var result = newArena<String>()
+    if target.kind == "Function" || target.kind == "Method" {
+        if target.function >= syntax.functions.len() return result
+        var function = match syntax.functions.take(target.function) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        var items = lsListTake<parameter>(&function.parameters)
+        var index u64 = 1 if target.kind == "Method" else 0
+        while index < items.len() {
+            const item = match items.take(index) {
+                None: panic("parameter slot is empty")
+                Some(found): found
+            }
+            discard result.add(text.Copy(item.name))
+            items.restore(index, $item)
+            index += 1
+        }
+        lsListRestore<parameter>(&function.parameters, $items)
+        syntax.functions.restore(target.function, $function)
+        return result
+    }
+    if target.kind != "ContractMethod" || target.contractID >= model.contracts.len() return result
+    var contractValue = match model.contracts.take(target.contractID) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    if target.method < contractValue.methodList.len() {
+        var method = match contractValue.methodList.take(target.method) {
+            None: panic("contract method slot is empty")
+            Some(found): found
+        }
+        var index u64 = 0
+        while index < method.parameterNames.len() {
+            discard result.add(lsStringAt(&method.parameterNames, index))
+            index += 1
+        }
+        contractValue.methodList.restore(target.method, $method)
+    }
+    model.contracts.restore(target.contractID, $contractValue)
+    result
+}
+
+fn lsObviousArgument(&syntax program, argument u64, name String) bool {
+    if argument >= syntax.expressions.len() return false
+    const info = lsExpression(&syntax, argument)
+    info.kind == "Name" && metadataShortName(info.name) == name
+}
+
+fn lsInlayHintsText(
+    &syntax program,
+    &model semanticModel,
+    source String,
+    sourceId u64,
+    start u64,
+    end u64
+) String {
+    var result = newLsJsonArray()
+    var id u64 = 0
+    while id < syntax.expressions.len() && id < model.emptyTests.len() {
+        const current = id
+        id += 1
+        if !lsBoolAt(&model.emptyTests, current) continue
+        const span = lsExpressionSpan(&syntax, current)
+        if span.source != sourceId || span.offset < start || span.offset >= end continue
+        var hint = newLsJsonObject()
+        hint.Set("position", lsPositionJson(lsPositionAt(source, span.offset + span.length)))
+        hint.Set("label", lsJsonQuote("is empty"))
+        hint.Set("kind", "1")
+        hint.Set("foundationKind", lsJsonQuote("emptyTest"))
+        hint.Set("paddingLeft", "true")
+        result.Add(hint.Render())
+    }
+    id = 0
+    while id < syntax.expressions.len() {
+        const current = id
+        id += 1
+        var names = newArena<String>()
+        var known = false
+        match lsCallTarget(&model, current) {
+            None: {}
+            Some(found): {
+                var target = found
+                names = lsCallParameterNames(&syntax, &model, &target)
+                known = true
+            }
+        }
+        if !known && current < model.channelOperationTargets.len() &&
+            lsChannelOperationPresent(&model, current) && lsChannelOperationSends(&model, current) {
+            discard names.add("value")
+            known = true
+        }
+        if !known continue
+        var info = lsExpression(&syntax, current)
+        if info.kind != "Call" && info.kind != "Member" continue
+        var count = info.arguments.len()
+        if names.len() < count {
+            count = names.len()
+        }
+        var argument u64 = 0
+        while argument < count {
+            const expression = lsU64At(&info.arguments, argument)
+            const name = lsStringAt(&names, argument)
+            argument += 1
+            if expression >= syntax.expressions.len() continue
+            const span = lsExpressionSpan(&syntax, expression)
+            if span.source != sourceId || span.offset < start || span.offset >= end || name == "self" ||
+                lsObviousArgument(&syntax, expression, name) {
+                continue
+            }
+            var hint = newLsJsonObject()
+            hint.Set("position", lsPositionJson(lsPositionAt(source, span.offset)))
+            hint.Set("label", lsJsonQuote(name + ":"))
+            hint.Set("kind", "2")
+            hint.Set("paddingRight", "true")
+            result.Add(hint.Render())
+        }
+    }
+    result.Render()
+}
+
+fn lsTextEditJson(range String, newText String) String {
+    var object = newLsJsonObject()
+    object.Set("range", range)
+    object.Set("newText", lsJsonQuote(newText))
+    object.Render()
+}
+
+fn lsWorkspaceEditJson(uri String, change String) String {
+    var edits = newLsJsonArray()
+    edits.Add(change)
+    var changes = newLsJsonObject()
+    changes.Set(uri, edits.Render())
+    var object = newLsJsonObject()
+    object.Set("changes", changes.Render())
+    object.Render()
+}
+
+// One folding range, ordered by start line and then by the longer range.
+struct lsFold {
+    startLine u64
+    endLine u64
+    item String
+}
+
+fn compareLsFold(left lsFold, right lsFold) i32 {
+    if left.startLine < right.startLine return -1
+    if left.startLine > right.startLine return 1
+    if left.endLine > right.endLine return -1
+    if left.endLine < right.endLine return 1
+    0
+}
+
+fn compareLsSelectionSpan(left sourceSpan, right sourceSpan) i32 {
+    if left.length < right.length return -1
+    if left.length > right.length return 1
+    if left.offset > right.offset return -1
+    if left.offset < right.offset return 1
+    0
+}
+
+fn lsSpanArenaAt(&values arena<sourceSpan>, index u64) sourceSpan {
+    const value = match values.take(index) {
+        None: panic("span slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsSelectionRange(source String, position lsPosition, &delimiters arena<lsDelimiter>) String {
+    const size = text.ByteLen(source)
+    const offset = match lsOffsetAt(source, position) {
+        None: size
+        Some(found): found
+    }
+    var candidates = newArena<sourceSpan>()
+    match lsTokenSpanAt(source, offset, 0) {
+        None: {}
+        Some(found): {
+            discard candidates.add(found)
+        }
+    }
+    var index u64 = 0
+    while index < delimiters.len() {
+        const delimiter = lsDelimiterAt(&delimiters, index)
+        index += 1
+        const end = delimiter.span.offset + delimiter.span.length
+        if delimiter.span.offset <= offset && offset < end {
+            discard candidates.add(delimiter.span)
+        }
+    }
+    discard candidates.add(sourceSpan { offset = 0 length = size line = 1 column = 1 source = 0 })
+    lsSortArena<sourceSpan>(&candidates, compareLsSelectionSpan)
+    var chain = newArena<sourceSpan>()
+    index = 0
+    while index < candidates.len() {
+        const candidate = lsSpanArenaAt(&candidates, index)
+        index += 1
+        const chainLength = chain.len()
+        if chainLength != 0 {
+            const child = lsSpanArenaAt(&chain, chainLength - 1)
+            const duplicate = candidate.offset == child.offset && candidate.length == child.length
+            const contains = candidate.offset <= child.offset &&
+                candidate.offset + candidate.length >= child.offset + child.length
+            if duplicate || !contains continue
+        }
+        discard chain.add(candidate)
+    }
+    const maxSelectionRanges u64 = 256
+    var count = chain.len()
+    var last = lsSpanArenaAt(&chain, count - 1)
+    if count > maxSelectionRanges {
+        count = maxSelectionRanges
+    }
+    var current = newLsJsonObject()
+    current.Set("range", lsSpanRange(source, last))
+    var rendered = current.Render()
+    var level u64 = count - 1
+    while level != 0 {
+        const span = lsSpanArenaAt(&chain, level - 1)
+        level -= 1
+        var parent = newLsJsonObject()
+        parent.Set("range", lsSpanRange(source, span))
+        parent.Set("parent", rendered)
+        rendered = parent.Render()
+    }
+    discard last
+    rendered
+}
+
+// One method declared outside the struct body it belongs to.
+struct lsMethodFragment {
+    name String
+    identity String
+    function u64
+    extent sourceSpan
+}
+
+fn compareLsMethodFragment(left lsMethodFragment, right lsMethodFragment) i32 {
+    const byName = text.Compare(left.name, right.name)
+    if byName != 0 return byName
+    const bySource = text.Compare(left.identity, right.identity)
+    if bySource != 0 return bySource
+    if left.extent.offset < right.extent.offset return -1
+    if left.extent.offset > right.extent.offset return 1
+    0
+}
+
+methods lsServer {
+    fn CompositeFragment(
+        &self,
+        &sources arena<projectSource>,
+        key String,
+        kind String,
+        name String,
+        span sourceSpan,
+        indent u64
+    ) String {
+        const identity = lsSourceIdentity(&sources, span.source)
+        const contents = lsSourceText(&sources, span.source)
+        var object = newLsJsonObject()
+        object.Set("key", lsJsonQuote(key))
+        object.Set("kind", lsJsonQuote(kind))
+        object.Set("name", lsJsonQuote(name))
+        object.Set("uri", lsJsonQuote(self.SourceUri(identity)))
+        object.Set("path", lsJsonQuote(identity))
+        object.Set("line", lsJsonInt(lsPositionAt(contents, span.offset).line + 1))
+        object.Set("range", lsSpanRange(contents, span))
+        object.Set("text", lsJsonQuote(lsSlice(contents, span.offset, span.offset + span.length)))
+        object.Set("indent", lsJsonInt(indent))
+        object.Render()
+    }
+
+    fn SignatureHelpIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        const position = match lsRequestPosition(&request, params) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        const source = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+        const requested = match lsOffsetAt(source, position) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        const call = match lsSignatureCallAt(source, requested) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        const name = lsSlice(source, call.start, call.nameEnd)
+        match lsBuiltinInfo(name) {
+            None: {}
+            Some(found): {
+                var builtin = found
+                return lsBuiltinSignature(&builtin)
+            }
+        }
+        var symbol Option<lsSymbol> = .None
+        match lsIndexOccurrenceAt(&entry, sourceId, call.start) {
+            None: {}
+            Some(found): {
+                symbol = lsIndexSymbol(&entry, found.symbol)
+            }
+        }
+        const value = match symbol {
+            None: {
+                if !lsHasModel(&entry.analysis) return "null"
+                var syntax = replace entry.analysis.loaded.program with newProgram()
+                var model = match replace entry.analysis.model with .None {
+                    None: panic("semantic model is missing")
+                    Some(found): found
+                }
+                const result = lsSignatureExpressionText(&syntax, &model, source, sourceId, call.start)
+                entry.analysis.model = .Some(model)
+                entry.analysis.loaded.program = syntax
+                return match result {
+                    None: "null"
+                    Some(found): found
+                }
+            }
+            Some(found): found
+        }
+        const argument = lsActiveArgumentAt(source, call.open, requested)
+        var activeParameter = argument.index
+        var signature = newLsJsonObject()
+        signature.Set("label", lsJsonQuote(value.detail))
+        if !text.IsEmpty(value.documentation) {
+            signature.Set("documentation", lsMarkdown(value.documentation))
+        }
+        var signatureTypes = self.SymbolTypeTargets(&entry, lsSymbolCopy(value))
+        if signatureTypes.Len() != 0 {
+            signature.Set("foundationTypes", signatureTypes.Render())
+        }
+        var parameters = newLsJsonArray()
+        var names = newArena<String>()
+        self.SignatureParameters(&entry, value.id, &parameters, &names)
+        if parameters.Len() != 0 {
+            signature.Set("parameters", parameters.Render())
+        }
+        match lsNamedArgument(source, argument.start, requested) {
+            None: {}
+            Some(argumentName): {
+                var index u64 = 0
+                while index < names.len() {
+                    if lsStringAt(&names, index) == argumentName {
+                        activeParameter = index
+                        break
+                    }
+                    index += 1
+                }
+            }
+        }
+        lsSignatureResult(signature.Render(), activeParameter)
+    }
+
+    fn SignatureParameters(
+        &self,
+        &entry lsCachedAnalysis,
+        id lsSymbolId,
+        &parameters lsJsonArray,
+        &names arena<String>
+    ) void {
+        var syntax = replace entry.analysis.loaded.program with newProgram()
+        const kind = id.kind
+        const owner = id.owner
+        if (kind == lsKindFunction() || kind == lsKindMethod()) && owner < syntax.functions.len() {
+            var function = match syntax.functions.take(owner) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            const first u64 = 1 if optionReceiverPresent(function.receiver) else 0
+            self.AppendSignatureParameters(&entry, &function.parameters, first, &parameters, &names)
+            syntax.functions.restore(owner, $function)
+        }
+        if kind == lsKindContractMethod() && owner < syntax.contracts.len() {
+            var contractValue = match syntax.contracts.take(owner) {
+                None: panic("contract slot is empty")
+                Some(found): found
+            }
+            var methodItems = lsListTake<contractMethod>(&contractValue.methodList)
+            if id.member < methodItems.len() {
+                var method = match methodItems.take(id.member) {
+                    None: panic("method slot is empty")
+                    Some(found): found
+                }
+                self.AppendSignatureParameters(&entry, &method.parameters, 0, &parameters, &names)
+                methodItems.restore(id.member, $method)
+            }
+            lsListRestore<contractMethod>(&contractValue.methodList, $methodItems)
+            syntax.contracts.restore(owner, $contractValue)
+        }
+        if kind == lsKindAttribute() && owner < syntax.attributeDeclarations.len() {
+            var declaration = match syntax.attributeDeclarations.take(owner) {
+                None: panic("attribute slot is empty")
+                Some(found): found
+            }
+            self.AppendSignatureParameters(&entry, &declaration.parameters, 0, &parameters, &names)
+            syntax.attributeDeclarations.restore(owner, $declaration)
+        }
+        if kind == lsKindEnumVariant() && owner < syntax.enums.len() {
+            var declaration = match syntax.enums.take(owner) {
+                None: panic("enum slot is empty")
+                Some(found): found
+            }
+            var variants = lsListTake<enumVariant>(&declaration.variants)
+            if id.member < variants.len() {
+                var variant = match variants.take(id.member) {
+                    None: panic("variant slot is empty")
+                    Some(found): found
+                }
+                match replace variant.payloadType with .None {
+                    None: {}
+                    Some(found): {
+                        var payload = found
+                        const payloadName = match copyFirStringOption(variant.payloadName) {
+                            None: "value"
+                            Some(name): name
+                        }
+                        var item = newLsJsonObject()
+                        item.Set("label", lsJsonQuote(payloadName + " " + lsTypeText(&payload)))
+                        parameters.Add(item.Render())
+                        discard names.add($payloadName)
+                        variant.payloadType = .Some(payload)
+                    }
+                }
+                variants.restore(id.member, $variant)
+            }
+            lsListRestore<enumVariant>(&declaration.variants, $variants)
+            syntax.enums.restore(owner, $declaration)
+        }
+        entry.analysis.loaded.program = syntax
+    }
+
+    fn AppendSignatureParameters(
+        &self,
+        &entry lsCachedAnalysis,
+        &declarations collections.List<parameter>,
+        first u64,
+        &parameters lsJsonArray,
+        &names arena<String>
+    ) void {
+        var items = lsListTake<parameter>(&declarations)
+        var index = first
+        while index < items.len() {
+            var declaration = match items.take(index) {
+                None: panic("parameter slot is empty")
+                Some(found): found
+            }
+            var item = newLsJsonObject()
+            item.Set("label", lsJsonQuote(lsParameterDetail(&declaration)))
+            const documentation = symbolParameterDocumentation(
+                &entry.analysis.loaded.sources, &declaration)
+            if !text.IsEmpty(documentation) {
+                item.Set("documentation", lsMarkdown(documentation))
+            }
+            var targets = newLsTypeTargets()
+            self.AppendTypeSyntaxTargets(&entry, &declaration.type, &targets)
+            if targets.items.Len() != 0 {
+                item.Set("foundationTypes", targets.items.Render())
+            }
+            discard names.add(text.Copy(declaration.name))
+            parameters.Add(item.Render())
+            items.restore(index, $declaration)
+            index += 1
+        }
+        lsListRestore<parameter>(&declarations, $items)
+    }
+
+    fn SemanticTokensIn(&self, &entry lsCachedAnalysis, uri String) String {
+        const empty = "{\"data\":[]}"
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return empty
+            }
+            Some(found): found
+        }
+        lsEnsureIndex(&entry)
+        var index = match replace entry.index with .None {
+            None: panic("language index is missing")
+            Some(found): found
+        }
+        const source = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+        var data = newLsJsonArray()
+        var previous = lsPosition { line = 0 character = 0 }
+        var first = true
+        var emitted = newLsNameMap()
+        var position u64 = 0
+        while position < index.occurrences.len() {
+            const occurrence = lsOccurrenceAt(&index.occurrences, position)
+            position += 1
+            if occurrence.span.source != sourceId continue
+            if !emitted.Insert(lsSpanKey(occurrence.span), 0) continue
+            const tokenType = match index.Symbol(occurrence.symbol) {
+                None: {
+                    continue
+                }
+                Some(found): match lsSemanticTokenType(found.id.kind) {
+                    None: {
+                        continue
+                    }
+                    Some(value): value
+                }
+            }
+            const at = lsPositionAt(source, occurrence.span.offset)
+            const deltaLine = at.line if first else at.line - previous.line
+            const deltaStart = at.character if first || deltaLine != 0 else
+            at.character - previous.character
+            data.Add(lsJsonInt(deltaLine))
+            data.Add(lsJsonInt(deltaStart))
+            data.Add(lsJsonInt(occurrence.span.length))
+            data.Add(lsJsonInt(tokenType))
+            data.Add("1" if occurrence.definition else "0")
+            previous = at
+            first = false
+        }
+        entry.index = .Some(index)
+        var object = newLsJsonObject()
+        object.Set("data", data.Render())
+        object.Render()
+    }
+
+    fn InlayHintsIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        if !lsHasModel(&entry.analysis) return "[]"
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const range = lsJsonField(&request, params, "range")
+        const source = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+        var start u64 = 0
+        const startField = lsJsonField(&request, range, "start")
+        match lsJsonPosition(&request, startField) {
+            None: {}
+            Some(found): {
+                start = match lsOffsetAt(source, found) {
+                    None: {
+                        return "[]"
+                    }
+                    Some(value): value
+                }
+            }
+        }
+        var end = text.ByteLen(source)
+        const endField = lsJsonField(&request, range, "end")
+        match lsJsonPosition(&request, endField) {
+            None: {}
+            Some(found): {
+                end = match lsOffsetAt(source, found) {
+                    None: {
+                        return "[]"
+                    }
+                    Some(value): value
+                }
+            }
+        }
+        var syntax = replace entry.analysis.loaded.program with newProgram()
+        var model = match replace entry.analysis.model with .None {
+            None: panic("semantic model is missing")
+            Some(found): found
+        }
+        const result = lsInlayHintsText(&syntax, &model, source, sourceId, start, end)
+        entry.analysis.model = .Some(model)
+        entry.analysis.loaded.program = syntax
+        result
+    }
+
+    fn CodeActionsIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const range = lsJsonField(&request, params, "range")
+        const startPositionField = lsJsonField(&request, range, "start")
+        const startPosition = match lsJsonPosition(&request, startPositionField) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const endPositionField = lsJsonField(&request, range, "end")
+        const endPosition = match lsJsonPosition(&request, endPositionField) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const source = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+        const start = match lsOffsetAt(source, startPosition) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const end = match lsOffsetAt(source, endPosition) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var result = newLsJsonArray()
+        var emitted = newLsNameMap()
+        var index u64 = 0
+        while index < entry.analysis.diagnostics.len() {
+            const value = match entry.analysis.diagnostics.take(index) {
+                None: panic("diagnostic slot is empty")
+                Some(found): found
+            }
+            const span = value.span
+            const code = text.Copy(value.code)
+            entry.analysis.diagnostics.restore(index, $value)
+            index += 1
+            if span.source != sourceId || (code != "FDN2051" && code != "FDN2076") continue
+            const diagnosticEnd = span.offset + span.length
+            var selected = span.offset < end && diagnosticEnd > start
+            if start == end {
+                selected = span.offset <= start && start <= diagnosticEnd
+            }
+            if !selected continue
+            if !emitted.Insert(lsSpanKey(span), 0) continue
+            const insertion = lsPositionAt(source, span.offset)
+            var fix = newLsJsonObject()
+            fix.Set("title", lsJsonQuote("Handle explicitly with discard"))
+            fix.Set("kind", lsJsonQuote("quickfix"))
+            fix.Set("isPreferred", "true")
+            fix.Set(
+                "edit",
+                lsWorkspaceEditJson(uri, lsTextEditJson(lsRangeJson(insertion, insertion), "discard "))
+            )
+            result.Add(fix.Render())
+        }
+        const organized = organizeImports(&entry.analysis, sourceId)
+        if !organized.diagnostics.hasErrors() && organized.contents != source {
+            const documentStart = lsPosition { line = 0 character = 0 }
+            const documentEnd = lsPositionAt(source, text.ByteLen(source))
+            var fix = newLsJsonObject()
+            fix.Set("title", lsJsonQuote("Organize imports"))
+            fix.Set("kind", lsJsonQuote("source.organizeImports"))
+            fix.Set(
+                "edit",
+                lsWorkspaceEditJson(
+                    uri,
+                    lsTextEditJson(lsRangeJson(documentStart, documentEnd), organized.contents)
+                )
+            )
+            result.Add(fix.Render())
+        }
+        result.Render()
+    }
+
+    fn CompositeTypeIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        var declarationIndex Option<u64> = .None
+        match lsJsonStringField(&request, params, "typeName") {
+            None: {
+                match lsSemanticSymbolAt(&entry, uri, &request, params) {
+                    None: {}
+                    Some(found): {
+                        var symbol Option<lsSymbol> = .None
+                        match lsIndexSymbol(&entry, found.id) {
+                            None: {}
+                            Some(value): {
+                                if value.id.kind != lsKindStruct() {
+                                    symbol = lsIndexTypeDefinition(&entry, value.id)
+                                }
+                                if value.id.kind == lsKindStruct() {
+                                    symbol = .Some(value)
+                                }
+                            }
+                        }
+                        match symbol {
+                            None: {}
+                            Some(value): {
+                                if value.id.kind == lsKindStruct() &&
+                                    value.id.owner < entry.analysis.loaded.program.structs.len() {
+                                    declarationIndex = .Some(value.id.owner)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(typeName): {
+                const packageName = lsJsonStringField(&request, params, "packageName")
+                var current u64 = 0
+                while current < entry.analysis.loaded.program.structs.len() {
+                    const candidate = match entry.analysis.loaded.program.structs.take(current) {
+                        None: panic("struct slot is empty")
+                        Some(found): found
+                    }
+                    var selected = metadataShortName(candidate.name) == typeName
+                    match copyFirStringOption(packageName) {
+                        None: {}
+                        Some(expected): {
+                            selected = selected && candidate.packageName == expected
+                        }
+                    }
+                    entry.analysis.loaded.program.structs.restore(current, $candidate)
+                    if selected {
+                        declarationIndex = .Some(current)
+                        break
+                    }
+                    current += 1
+                }
+            }
+        }
+        const declarationId = match declarationIndex {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        var syntax = replace entry.analysis.loaded.program with newProgram()
+        const result = self.CompositeTypeText(&entry, &syntax, declarationId)
+        entry.analysis.loaded.program = syntax
+        result
+    }
+
+    fn CompositeTypeText(&self, &entry lsCachedAnalysis, &syntax program, declarationId u64) String {
+        var declaration = match syntax.structs.take(declarationId) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const declarationName = text.Copy(declaration.name)
+        const declarationPackage = text.Copy(declaration.packageName)
+        const declarationSpan = declaration.span
+        const fieldCount = listLength<structField>(&declaration.fields)
+        const declarationKind = "service" if declaration.kind.Matches("Service") else "struct"
+        syntax.structs.restore(declarationId, $declaration)
+        const sources = entry.analysis.loaded.sources.len()
+        if declarationSpan.source >= sources return "null"
+        const structContents = lsSourceText(&entry.analysis.loaded.sources, declarationSpan.source)
+        const structExtent = match lsDeclarationExtent(structContents, declarationSpan) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        if structExtent.length < 2 return "null"
+        var externalMethods = newArena<lsMethodFragment>()
+        var methodCount u64 = 0
+        var constructorCount u64 = 0
+        var sourceFiles = newArena<u64>()
+        discard sourceFiles.add(declarationSpan.source)
+        var function u64 = 0
+        while function < syntax.functions.len() {
+            const value = match syntax.functions.take(function) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            const selected = value.ownerType == declarationName && value.span.source < sources
+            const constructor = value.constructor
+            const span = value.span
+            const name = metadataShortName(value.name)
+            syntax.functions.restore(function, $value)
+            const current = function
+            function += 1
+            if !selected continue
+            if constructor {
+                constructorCount += 1
+            }
+            if !constructor {
+                methodCount += 1
+            }
+            if !lsU64Contains(&sourceFiles, span.source) {
+                discard sourceFiles.add(span.source)
+            }
+            const contents = lsSourceText(&entry.analysis.loaded.sources, span.source)
+            const extent = match lsDeclarationExtent(contents, span) {
+                None: {
+                    continue
+                }
+                Some(found): found
+            }
+            const end = extent.offset + extent.length
+            const structEnd = structExtent.offset + structExtent.length
+            if extent.source == structExtent.source && structExtent.offset <= extent.offset &&
+                end <= structEnd {
+                continue
+            }
+            discard externalMethods.add(lsMethodFragment {
+                name = name
+                identity = lsSourceIdentity(&entry.analysis.loaded.sources, extent.source)
+                function = current
+                extent = extent
+            })
+        }
+        lsSortArena<lsMethodFragment>(&externalMethods, compareLsMethodFragment)
+        var fragments = newLsJsonArray()
+        const prefix = sourceSpan {
+            offset = structExtent.offset
+            length = structExtent.length - 1
+            line = structExtent.line
+            column = structExtent.column
+            source = structExtent.source
+        }
+        const suffixOffset = structExtent.offset + structExtent.length - 1
+        const suffixPosition = lsPositionAt(structContents, suffixOffset)
+        const suffix = sourceSpan {
+            offset = suffixOffset
+            length = 1
+            line = suffixPosition.line + 1
+            column = suffixPosition.character + 1
+            source = structExtent.source
+        }
+        const shortName = metadataShortName(declarationName)
+        fragments.Add(self.CompositeFragment(
+                &entry.analysis.loaded.sources, "struct-prefix", declarationKind, shortName, prefix, 0))
+        var index u64 = 0
+        while index < externalMethods.len() {
+            const method = match externalMethods.take(index) {
+                None: panic("method fragment slot is empty")
+                Some(found): found
+            }
+            const value = match syntax.functions.take(method.function) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            var kind = "method"
+            if value.actionFunction {
+                kind = "action"
+            }
+            if value.constructor {
+                kind = "constructor"
+            }
+            syntax.functions.restore(method.function, $value)
+            const key = kind + ":" + method.identity + ":" + lsJsonInt(method.extent.offset) + ":" +
+                method.name
+            fragments.Add(self.CompositeFragment(
+                    &entry.analysis.loaded.sources, key, kind, method.name, method.extent, 4))
+            externalMethods.restore(index, $method)
+            index += 1
+        }
+        fragments.Add(self.CompositeFragment(
+                &entry.analysis.loaded.sources, "struct-suffix", declarationKind, shortName, suffix, 0))
+        var imports = newArena<String>()
+        index = 0
+        while index < syntax.imports.len() {
+            const imported = match syntax.imports.take(index) {
+                None: panic("import slot is empty")
+                Some(found): found
+            }
+            var line = ""
+            var selected = imported.span.source < sources
+            if selected {
+                selected = lsSourcePackage(&entry.analysis.loaded.sources, imported.span.source) ==
+                    declarationPackage
+            }
+            if selected {
+                line = "import " + imported.packageName
+                if !text.IsEmpty(imported.alias) {
+                    line += " as " + imported.alias
+                }
+            }
+            syntax.imports.restore(index, $imported)
+            index += 1
+            if selected {
+                discard lsSetInsert(&imports, line)
+            }
+        }
+        var importValues = newLsJsonArray()
+        index = 0
+        while index < imports.len() {
+            importValues.Add(lsJsonQuote(lsStringAt(&imports, index)))
+            index += 1
+        }
+        const documentation = match lsIndexSymbol(&entry, lsId(lsKindStruct(), declarationId, 0)) {
+            None: ""
+            Some(found): text.Copy(found.documentation)
+        }
+        const structIdentity = lsSourceIdentity(&entry.analysis.loaded.sources, declarationSpan.source)
+        var object = newLsJsonObject()
+        object.Set("typeName", lsJsonQuote(shortName))
+        object.Set("packageName", lsJsonQuote(declarationPackage))
+        object.Set("sourceUri", lsJsonQuote(self.SourceUri(structIdentity)))
+        object.Set("documentation", lsJsonQuote(documentation))
+        object.Set("fieldCount", lsJsonInt(fieldCount))
+        object.Set("constructorCount", lsJsonInt(constructorCount))
+        object.Set("methodCount", lsJsonInt(methodCount))
+        object.Set("fileCount", lsJsonInt(sourceFiles.len()))
+        object.Set("imports", importValues.Render())
+        object.Set("fragments", fragments.Render())
+        object.Render()
+    }
+
+    fn OpenDocumentFor(&self, &request lsJsonDocument, params Option<u64>) Option<lsDocument> {
+        const uri = match lsParamsUri(&request, params) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        match self.FindDocument(uri) {
+            None: .None
+            Some(found): .Some(lsDocumentAt(&self.documents, found))
+        }
+    }
+
+    fn FoldingRanges(&self, &request lsJsonDocument, params Option<u64>) String {
+        const document = match self.OpenDocumentFor(&request, params) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var folds = newArena<lsFold>()
+        var delimiters = lsDelimiterRanges(document.contents, 0)
+        var index u64 = 0
+        while index < delimiters.len() {
+            const delimiter = lsDelimiterAt(&delimiters, index)
+            index += 1
+            if delimiter.opening != "LeftBrace" continue
+            const start = lsPositionAt(document.contents, delimiter.span.offset)
+            const closing = lsPositionAt(
+                document.contents, delimiter.span.offset + delimiter.span.length - 1)
+            if closing.line <= start.line + 1 continue
+            var object = newLsJsonObject()
+            object.Set("startLine", lsJsonInt(start.line))
+            object.Set("endLine", lsJsonInt(closing.line - 1))
+            discard folds.add(lsFold {
+                startLine = start.line endLine = closing.line - 1 item = object.Render()
+            })
+        }
+        match self.AnalyzeUri(document.uri) {
+            None: {}
+            Some(slot): {
+                var entry = self.TakeCached(slot)
+                lsAppendImportFold(&entry, document.uri, &folds)
+                self.RestoreCached(slot, $entry)
+            }
+        }
+        lsSortArena<lsFold>(&folds, compareLsFold)
+        var result = newLsJsonArray()
+        index = 0
+        while index < folds.len() {
+            const fold = match folds.take(index) {
+                None: panic("fold slot is empty")
+                Some(found): found
+            }
+            result.Add(fold.item)
+            folds.restore(index, $fold)
+            index += 1
+        }
+        result.Render()
+    }
+
+    fn SelectionRanges(&self, &request lsJsonDocument, params Option<u64>) String {
+        const document = match self.OpenDocumentFor(&request, params) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const positions = lsJsonField(&request, params, "positions")
+        var items = match lsJsonArrayItems(&request, positions) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var delimiters = lsDelimiterRanges(document.contents, 0)
+        var result = newLsJsonArray()
+        var index u64 = 0
+        while index < items.len() {
+            const item = lsU64At(&items, index)
+            index += 1
+            const position = match lsJsonPosition(&request, .Some(item)) {
+                None: lsPositionAt(document.contents, text.ByteLen(document.contents))
+                Some(found): found
+            }
+            result.Add(lsSelectionRange(document.contents, position, &delimiters))
+        }
+        result.Render()
+    }
+
+    fn Formatting(&self, &request lsJsonDocument, params Option<u64>) String {
+        const document = match self.OpenDocumentFor(&request, params) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var contents = text.Copy(document.contents)
+        match self.AnalyzeUri(document.uri) {
+            None: {}
+            Some(slot): {
+                var entry = self.TakeCached(slot)
+                match lsSourceIdForUri(&entry.analysis.loaded.sources, document.uri) {
+                    None: {}
+                    Some(sourceId): {
+                        const organized = organizeImports(&entry.analysis, sourceId)
+                        if !organized.diagnostics.hasErrors() {
+                            contents = text.Copy(organized.contents)
+                        }
+                    }
+                }
+                self.RestoreCached(slot, $entry)
+            }
+        }
+        const formatted = formatSource(contents, 0)
+        if formatted.diagnostics.hasErrors() || formatted.contents == document.contents return "[]"
+        const end = lsPositionAt(document.contents, text.ByteLen(document.contents))
+        var result = newLsJsonArray()
+        result.Add(lsTextEditJson(
+                lsRangeJson(lsPosition { line = 0 character = 0 }, end), formatted.contents))
+        result.Render()
+    }
+
+    fn RangeFormatting(&self, &request lsJsonDocument, params Option<u64>) String {
+        const document = match self.OpenDocumentFor(&request, params) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const range = lsJsonField(&request, params, "range")
+        const startField = lsJsonField(&request, range, "start")
+        const start = match lsJsonPosition(&request, startField) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const endField = lsJsonField(&request, range, "end")
+        const end = match lsJsonPosition(&request, endField) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const formatted = formatSource(document.contents, 0)
+        if formatted.diagnostics.hasErrors() || formatted.contents == document.contents return "[]"
+        var originalLines = lsTextLines(document.contents)
+        var formattedLines = lsTextLines(formatted.contents)
+        const count = originalLines.len()
+        if count != formattedLines.len() || start.line >= count || end.line >= count ||
+            end.line < start.line {
+            return "[]"
+        }
+        var last = end.line
+        if last != start.line && end.character == 0 {
+            last -= 1
+        }
+        var edits = newLsJsonArray()
+        var line = start.line
+        while line <= last {
+            const originalLine = lsTextLineAt(&originalLines, line)
+            const formattedLine = lsTextLineAt(&formattedLines, line)
+            const current = line
+            line += 1
+            const original = lsSlice(
+                document.contents, originalLine.offset, originalLine.offset + originalLine.length)
+            const replacement = lsSlice(
+                formatted.contents, formattedLine.offset, formattedLine.offset + formattedLine.length)
+            if original == replacement continue
+            const lineEnd = lsPositionAt(document.contents, originalLine.offset + originalLine.length)
+            edits.Add(lsTextEditJson(
+                    lsRangeJson(lsPosition { line = current character = 0 }, lineEnd), replacement))
+        }
+        edits.Render()
+    }
+
+    fn BuiltinDocument(&self, &request lsJsonDocument, params Option<u64>) String {
+        const name = match lsJsonStringField(&request, params, "name") {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        var builtin = match lsBuiltinInfo(name) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        var object = newLsJsonObject()
+        object.Set("languageId", lsJsonQuote("foundation"))
+        object.Set("contents", lsJsonQuote(lsBuiltinDocument(&builtin)))
+        object.Render()
+    }
+
+    fn CompositeType(&self, &request lsJsonDocument, params Option<u64>) String {
+        var uri = lsParamsUri(&request, params)
+        if !optionStringPresent(copyFirStringOption(uri)) {
+            uri = lsJsonStringField(&request, params, "sourceUri")
+        }
+        const value = match uri {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        const slot = match self.AnalyzeUri(value) {
+            None: {
+                return "null"
+            }
+            Some(found): found
+        }
+        var entry = self.TakeCached(slot)
+        const result = self.CompositeTypeIn(&entry, value, &request, params)
+        self.RestoreCached(slot, $entry)
+        result
+    }
+
+    fn ProvideMoreIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>,
+        kind String
+    ) String {
+        if kind == "signatureHelp" return self.SignatureHelpIn(&entry, uri, &request, params)
+        if kind == "semanticTokens" return self.SemanticTokensIn(&entry, uri)
+        if kind == "inlayHint" return self.InlayHintsIn(&entry, uri, &request, params)
+        if kind == "codeAction" return self.CodeActionsIn(&entry, uri, &request, params)
+        panic("unknown language request kind")
+    }
+}
+
+fn lsAppendImportFold(&entry lsCachedAnalysis, uri String, &folds arena<lsFold>) void {
+    const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+        None: {
+            return
+        }
+        Some(found): found
+    }
+    var lines = newArena<u64>()
+    var index u64 = 0
+    while index < entry.analysis.loaded.program.imports.len() {
+        const imported = match entry.analysis.loaded.program.imports.take(index) {
+            None: panic("import slot is empty")
+            Some(found): found
+        }
+        const span = imported.span
+        entry.analysis.loaded.program.imports.restore(index, $imported)
+        index += 1
+        if span.source == sourceId {
+            discard lines.add(span.line - 1)
+        }
+    }
+    if lines.len() < 2 return
+    var smallest = lsU64At(&lines, 0)
+    var largest = smallest
+    index = 1
+    while index < lines.len() {
+        const line = lsU64At(&lines, index)
+        if line < smallest {
+            smallest = line
+        }
+        if line > largest {
+            largest = line
+        }
+        index += 1
+    }
+    if smallest >= largest return
+    var object = newLsJsonObject()
+    object.Set("startLine", lsJsonInt(smallest))
+    object.Set("endLine", lsJsonInt(largest))
+    object.Set("kind", lsJsonQuote("imports"))
+    discard folds.add(lsFold { startLine = smallest endLine = largest item = object.Render() })
+}

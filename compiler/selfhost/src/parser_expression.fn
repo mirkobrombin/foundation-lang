@@ -148,21 +148,18 @@ methods parser {
         var value = self.parseTerm()
         var running = true
         while running && self.continuesLine() {
-            const first = self.currentToken()
-            const second = self.peekToken(1)
-            const third = self.peekToken(2)
-            const adjacent = spanEnd(first.span) == second.span.offset
-            const assignment = spanEnd(second.span) == third.span.offset &&
-                sameTokenKind(third.kind, .Equal)
-            const left = sameTokenKind(first.kind, .Less) &&
-                sameTokenKind(second.kind, .Less)
-            const right = sameTokenKind(first.kind, .Greater) &&
-                sameTokenKind(second.kind, .Greater)
+            const first = self.currentSpan()
+            const second = self.peekSpan(1)
+            const third = self.peekSpan(2)
+            const adjacent = spanEnd(first) == second.offset
+            const assignment = spanEnd(second) == third.offset && self.peekIs(2, .Equal)
+            const left = self.check(.Less) && self.peekIs(1, .Less)
+            const right = self.check(.Greater) && self.peekIs(1, .Greater)
             if !adjacent || assignment || !left && !right {
                 running = false
             } else {
-                discard self.advance()
-                discard self.advance()
+                self.skip()
+                self.skip()
                 value = self.addBinary(
                     value,
                     .ShiftLeft if left else .ShiftRight,
@@ -206,7 +203,7 @@ methods parser {
             self.diagnostics.reportError(
                 "FDN1029", "expression nesting exceeds 256 levels", bad.span)
             if !self.atEnd() {
-                discard self.advance()
+                self.skip()
             }
             return self.addExpression(
                 .Integer(integerExpression { magnitude = 0 negative = false }),
@@ -430,7 +427,7 @@ methods parser {
                 result = self.finishCall($name, $typeArguments)
             } else {
                 if self.isStructLiteralStart() {
-                    discard self.advance()
+                    self.skip()
                     result = self.finishStruct(typeSyntax {
                         name = text.Copy(name.text)
                         arguments = typeArguments
@@ -463,7 +460,7 @@ methods parser {
             self.diagnostics.reportError(
                 "FDN1023", "expected expression", bad.span)
             if !self.atEnd() {
-                discard self.advance()
+                self.skip()
             }
             result = self.addExpression(
                 .Integer(integerExpression { magnitude = 0 negative = false }),
@@ -525,7 +522,7 @@ methods parser {
                 None: {}
                 Some(type): {
                     const qualifiedStructType { name arguments span } = type
-                    discard self.advance()
+                    self.skip()
                     result = self.finishStruct(typeSyntax {
                         name = name
                         arguments = arguments
@@ -576,9 +573,9 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN1038",
                     "expected struct literal field name",
-                    self.currentToken().span
+                    self.currentSpan()
                 )
-                discard self.advance()
+                self.skip()
             } else {
                 const field = self.advance()
                 discard self.expectToken(
@@ -667,9 +664,9 @@ methods parser {
                 var name Option<String> = .None
                 var span Option<sourceSpan> = .None
                 if self.check(.Identifier) &&
-                    sameTokenKind(self.peekToken(1).kind, .Equal) {
+                    self.peekIs(1, .Equal) {
                     const token = self.advance()
-                    discard self.advance()
+                    self.skip()
                     name = .Some(text.Copy(token.text))
                     span = .Some(token.span)
                 }
@@ -714,7 +711,7 @@ methods parser {
             var pattern Option<u64> = .None
             if self.matchToken(.LeftParen) {
                 if self.check(.Identifier) &&
-                    sameTokenKind(self.peekToken(1).kind, .RightParen) {
+                    self.peekIs(1, .RightParen) {
                     const name = self.advance()
                     binding = .Some(text.Copy(name.text))
                 } else {
@@ -853,7 +850,7 @@ methods parser {
         discard self.expectToken(
             .RightParen, "FDN1125", "expected ) after closure parameters")
         const inferredReturn = self.check(.Capture) || self.check(.LeftBrace)
-        const returnType = emptyType(self.currentToken().span) if inferredReturn else
+        const returnType = emptyType(self.currentSpan()) if inferredReturn else
         self.parseTypeSyntax("FDN1126", "expected closure return type")
         var captures = collections.NewList<closureCapture>()
         if self.matchToken(.Capture) {
@@ -861,15 +858,15 @@ methods parser {
             var more = true
             while more {
                 var mode = captureMode.Copy
-                var span = self.currentToken().span
+                var span = self.currentSpan()
                 if self.matchToken(.Dollar) {
                     mode = .Own
-                    span = self.previousToken().span
+                    span = self.previousSpan()
                 }
                 if captureModeCode(mode) == captureModeCode(.Copy) &&
                     self.matchToken(.Ampersand) {
                     mode = .Edit
-                    span = self.previousToken().span
+                    span = self.previousSpan()
                 }
                 if captureModeCode(mode) == captureModeCode(.Copy) &&
                     (self.matchToken(.Own) || self.matchToken(.View) ||
@@ -1001,7 +998,7 @@ methods parser {
         const first = self.peekToken(1)
         sameTokenKind(first.kind, .RightBrace) ||
             sameTokenKind(first.kind, .Identifier) &&
-            sameTokenKind(self.peekToken(2).kind, .Equal)
+            self.peekIs(2, .Equal)
     }
 }
 

@@ -1,0 +1,784 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// The member access a completion request sits in: the dot, the end of the
+// receiver before it, and the end of the partial member name after it.
+struct lsCompletionAccess {
+    dot u64
+    receiverEnd u64
+    suffixEnd u64
+}
+
+fn lsCompletionAccessAt(source String, offset u64) Option<lsCompletionAccess> {
+    const size = text.ByteLen(source)
+    if offset > size return .None
+    var prefix = offset
+    while prefix != 0 && lsIdentifierByte(lsByte(source, prefix - 1)) {
+        prefix -= 1
+    }
+    if prefix == 0 || lsByte(source, prefix - 1) != 46 return .None
+    var receiverEnd = prefix - 1
+    while receiverEnd != 0 &&
+        (lsByte(source, receiverEnd - 1) == 32 || lsByte(source, receiverEnd - 1) == 9) {
+        receiverEnd -= 1
+    }
+    if receiverEnd == 0 return .None
+    var suffixEnd = offset
+    while suffixEnd < size && lsIdentifierByte(lsByte(source, suffixEnd)) {
+        suffixEnd += 1
+    }
+    .Some(lsCompletionAccess { dot = prefix - 1 receiverEnd = receiverEnd suffixEnd = suffixEnd })
+}
+
+// The identifier that ends at end, as start and end offsets.
+struct lsWordRange {
+    start u64
+    end u64
+}
+
+fn lsIdentifierBefore(source String, end u64) Option<lsWordRange> {
+    if end == 0 || end > text.ByteLen(source) || !lsIdentifierByte(lsByte(source, end - 1)) {
+        return .None
+    }
+    var start = end - 1
+    while start != 0 && lsIdentifierByte(lsByte(source, start - 1)) {
+        start -= 1
+    }
+    .Some(lsWordRange { start = start end = end })
+}
+
+fn lsCompletionBlockRange(&syntax program, id u64, &delimiters arena<lsDelimiter>) Option<sourceSpan> {
+    if id >= syntax.blocks.len() return .None
+    const span = lsBlockSpan(&syntax, id)
+    var index u64 = 0
+    while index < delimiters.len() {
+        const delimiter = lsDelimiterAt(&delimiters, index)
+        index += 1
+        if delimiter.opening == "LeftBrace" && delimiter.span.offset == span.offset &&
+            delimiter.span.source == span.source {
+            return .Some(delimiter.span)
+        }
+    }
+    .None
+}
+
+fn lsSpanContains(span sourceSpan, sourceId u64, offset u64) bool {
+    span.source == sourceId && offset >= span.offset && offset < span.offset + span.length
+}
+
+fn lsFunctionBody(&syntax program, function u64) Option<u64> {
+    const value = match syntax.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const hasBody = value.hasBody
+    const body = value.body
+    syntax.functions.restore(function, $value)
+    if !hasBody return .None
+    .Some(body)
+}
+
+fn lsCompletionFunction(
+    &syntax program,
+    sourceId u64,
+    offset u64,
+    &delimiters arena<lsDelimiter>
+) Option<u64> {
+    var result Option<u64> = .None
+    var selectedLength u64 = 0
+    var function u64 = 0
+    while function < syntax.functions.len() {
+        const current = function
+        function += 1
+        const body = match lsFunctionBody(&syntax, current) {
+            None: {
+                continue
+            }
+            Some(found): found
+        }
+        const range = match lsCompletionBlockRange(&syntax, body, &delimiters) {
+            None: {
+                continue
+            }
+            Some(found): found
+        }
+        if !lsSpanContains(range, sourceId, offset) continue
+        const better = match result {
+            None: true
+            Some(found): {
+                discard found
+                range.length < selectedLength
+            }
+        }
+        if better {
+            result = .Some(current)
+            selectedLength = range.length
+        }
+    }
+    result
+}
+
+fn lsStatementHasBlockPath(kind String) bool {
+    kind == "Variable" || kind == "ResultElse" || kind == "IfValue" || kind == "WhileValue" ||
+        kind == "ForValue" || kind == "SelectValue"
+}
+
+fn lsCompletionBlockPath(
+    &syntax program,
+    id u64,
+    sourceId u64,
+    offset u64,
+    &delimiters arena<lsDelimiter>,
+    &path arena<u64>
+) bool {
+    const range = match lsCompletionBlockRange(&syntax, id, &delimiters) {
+        None: {
+            return false
+        }
+        Some(found): found
+    }
+    if !lsSpanContains(range, sourceId, offset) return false
+    discard path.add(id)
+    var statements = lsBlockStatements(&syntax, id)
+    var index u64 = 0
+    while index < statements.len() {
+        const statementId = lsU64At(&statements, index)
+        index += 1
+        if statementId >= syntax.statements.len() continue
+        var info = lsStatement(&syntax, statementId)
+        if !lsStatementHasBlockPath(info.kind) continue
+        var block u64 = 0
+        while block < info.blocks.len() {
+            const child = lsU64At(&info.blocks, block)
+            block += 1
+            if lsCompletionBlockPath(&syntax, child, sourceId, offset, &delimiters, &path) {
+                return true
+            }
+        }
+    }
+    true
+}
+
+fn lsCompletionExpressionEnd(&syntax program, id u64, &delimiters arena<lsDelimiter>) u64 {
+    if id >= syntax.expressions.len() return 0
+    var info = lsExpression(&syntax, id)
+    var end = info.span.offset + info.span.length
+    if info.kind == "Spawn" || info.kind == "Name" return end
+    var index u64 = 0
+    while index < info.children.len() {
+        const child = lsCompletionExpressionEnd(&syntax, lsU64At(&info.children, index), &delimiters)
+        if child > end {
+            end = child
+        }
+        index += 1
+    }
+    if info.kind == "MatchValue" || info.kind == "Conditional" {
+        index = 0
+        while index < info.blocks.len() {
+            match lsCompletionBlockRange(&syntax, lsU64At(&info.blocks, index), &delimiters) {
+                None: {}
+                Some(range): {
+                    if range.offset + range.length > end {
+                        end = range.offset + range.length
+                    }
+                }
+            }
+            index += 1
+        }
+    }
+    if info.kind == "FunctionValue" && info.function < syntax.functions.len() {
+        match lsFunctionBody(&syntax, info.function) {
+            None: {}
+            Some(body): {
+                match lsCompletionBlockRange(&syntax, body, &delimiters) {
+                    None: {}
+                    Some(range): {
+                        if range.offset + range.length > end {
+                            end = range.offset + range.length
+                        }
+                    }
+                }
+            }
+        }
+    }
+    end
+}
+
+// One completion item and the label it is ordered by.
+struct lsCompletionEntry {
+    label String
+    item String
+}
+
+fn compareLsCompletionEntry(left lsCompletionEntry, right lsCompletionEntry) i32 {
+    text.Compare(left.label, right.label)
+}
+
+// Completion items keyed by label. Add keeps the first item for a label and
+// Replace keeps the last, as the protocol result lists one item per label.
+struct lsCompletionItems {
+    labels own lsNameMap
+    entries own arena<lsCompletionEntry>
+}
+
+fn newLsCompletionItems() own lsCompletionItems {
+    own lsCompletionItems { labels = newLsNameMap() entries = newArena<lsCompletionEntry>() }
+}
+
+fn lsCompletionKind(symbolKind u64) u64 {
+    if symbolKind == 6 || symbolKind == 12 return 3
+    if symbolKind == 8 return 5
+    if symbolKind == 10 return 13
+    if symbolKind == 11 return 8
+    if symbolKind == 22 return 20
+    if symbolKind == 23 return 22
+    6
+}
+
+methods lsCompletionItems {
+    fn Store(&self, label String, item String, replaceExisting bool) void {
+        match self.labels.Find(label) {
+            None: {
+                self.labels.Set(label, self.entries.len())
+                discard self.entries.add(lsCompletionEntry {
+                    label = text.Copy(label) item = text.Copy(item)
+                })
+            }
+            Some(found): {
+                if replaceExisting {
+                    discard self.entries.take(found)
+                    self.entries.restore(found, lsCompletionEntry {
+                        label = text.Copy(label) item = text.Copy(item)
+                    })
+                }
+            }
+        }
+    }
+
+    fn Has(&self, label String) bool {
+        match self.labels.Find(label) {
+            None: false
+            Some(found): {
+                discard found
+                true
+            }
+        }
+    }
+
+    fn Add(
+        &self,
+        label String,
+        kind u64,
+        detail String,
+        insertText Option<String>,
+        documentation String
+    ) void {
+        if self.Has(label) return
+        var item = newLsJsonObject()
+        item.Set("label", lsJsonQuote(label))
+        item.Set("kind", lsJsonInt(kind))
+        if !text.IsEmpty(detail) {
+            item.Set("detail", lsJsonQuote(detail))
+        }
+        if !text.IsEmpty(documentation) {
+            item.Set("documentation", lsMarkdown(documentation))
+        }
+        match insertText {
+            None: {}
+            Some(found): {
+                item.Set("insertText", lsJsonQuote(found))
+                item.Set("insertTextFormat", "2")
+                if lsContains(found, "${1:") {
+                    item.Set(
+                        "command",
+                        "{\"command\":\"editor.action.triggerParameterHints\"," +
+                        "\"title\":\"Show parameter information\"}"
+                    )
+                }
+            }
+        }
+        self.Store(label, item.Render(), false)
+    }
+
+    fn Replace(&self, label String, kind u64, detail String) void {
+        var item = newLsJsonObject()
+        item.Set("label", lsJsonQuote(label))
+        item.Set("kind", lsJsonInt(kind))
+        if !text.IsEmpty(detail) {
+            item.Set("detail", lsJsonQuote(detail))
+        }
+        self.Store(label, item.Render(), true)
+    }
+
+    fn Render(&self) String {
+        var sorted = newArena<lsCompletionEntry>()
+        var index u64 = 0
+        while index < self.entries.len() {
+            const entry = match self.entries.take(index) {
+                None: panic("completion slot is empty")
+                Some(found): found
+            }
+            discard sorted.add(lsCompletionEntry {
+                label = text.Copy(entry.label) item = text.Copy(entry.item)
+            })
+            self.entries.restore(index, $entry)
+            index += 1
+        }
+        lsSortArena<lsCompletionEntry>(&sorted, compareLsCompletionEntry)
+        var result = newLsJsonArray()
+        index = 0
+        while index < sorted.len() {
+            const entry = match sorted.take(index) {
+                None: panic("completion slot is empty")
+                Some(found): found
+            }
+            result.Add(entry.item)
+            sorted.restore(index, $entry)
+            index += 1
+        }
+        result.Render()
+    }
+}
+
+fn lsCompletionValueType($type semanticType) semanticType {
+    var current = type
+    while (current.kind.Matches("Own") || current.kind.Matches("View") ||
+        current.kind.Matches("Edit")) &&
+        current.arguments.len() == 1 {
+        const next = lsTypeAt(&current.arguments, 0)
+        current = next
+    }
+    current
+}
+
+fn lsAccessible(ownerPackage String, exported bool, currentPackage String) bool {
+    ownerPackage == currentPackage || exported
+}
+
+fn lsSourceAt(&sources arena<projectSource>, index u64) projectSource {
+    const source = match sources.take(index) {
+        None: panic("project source slot is empty")
+        Some(found): found
+    }
+    const result = projectSource {
+        path = text.Copy(source.path)
+        contents = text.Copy(source.contents)
+        identity = text.Copy(source.identity)
+        packageName = text.Copy(source.packageName)
+    }
+    sources.restore(index, $source)
+    result
+}
+
+fn lsCompletionReceiverType(
+    &current lsCompletionView,
+    sourceId u64,
+    receiverEnd u64
+) Option<semanticType> {
+    var selected Option<u64> = .None
+    var selectedLength u64 = 0
+    var id u64 = 0
+    while id < current.syntax.expressions.len() && id < current.model.expressionTypes.len() {
+        const candidate = id
+        id += 1
+        const span = lsExpressionSpan(&current.syntax, candidate)
+        if span.source != sourceId || span.offset + span.length != receiverEnd continue
+        const type = lsExpressionType(&current.model, candidate)
+        if type.kind.Matches("Invalid") continue
+        const better = match selected {
+            None: true
+            Some(found): {
+                discard found
+                span.length > selectedLength
+            }
+        }
+        if better {
+            selected = .Some(candidate)
+            selectedLength = span.length
+        }
+    }
+    match selected {
+        None: .None
+        Some(found): .Some(lsExpressionType(&current.model, found))
+    }
+}
+
+fn lsMethodDeclarationAt(&syntax program, &method semanticContractMethod) Option<u64> {
+    if method.originContract >= syntax.contracts.len() return .None
+    var contractValue = match syntax.contracts.take(method.originContract) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    var methodValues = lsListTake<contractMethod>(&contractValue.methodList)
+    var result Option<u64> = .None
+    var index u64 = 0
+    while index < methodValues.len() {
+        const candidate = match methodValues.take(index) {
+            None: panic("method slot is empty")
+            Some(found): found
+        }
+        const same = candidate.name == method.name &&
+            candidate.span.source == method.span.source &&
+            candidate.span.offset == method.span.offset
+        methodValues.restore(index, $candidate)
+        if same {
+            result = .Some(index)
+            break
+        }
+        index += 1
+    }
+    lsListRestore<contractMethod>(&contractValue.methodList, $methodValues)
+    syntax.contracts.restore(method.originContract, $contractValue)
+    result
+}
+
+// The detail and call snippet of a contract method declaration.
+struct lsMethodPresentation {
+    detail String
+    snippet String
+    span sourceSpan
+    packageName String
+}
+
+fn lsSemanticMethodPresentation(&syntax program, &method semanticContractMethod) lsMethodPresentation {
+    var result = lsMethodPresentation {
+        detail = "Foundation contract method"
+        snippet = method.name + "($0)"
+        span = method.span
+        packageName = ""
+    }
+    if method.originContract >= syntax.contracts.len() return result
+    var contractValue = match syntax.contracts.take(method.originContract) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    result.packageName = text.Copy(contractValue.packageName)
+    syntax.contracts.restore(method.originContract, $contractValue)
+    const position = match lsMethodDeclarationAt(&syntax, &method) {
+        None: {
+            return result
+        }
+        Some(found): found
+    }
+    var origin = match syntax.contracts.take(method.originContract) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    var methodValues = lsListTake<contractMethod>(&origin.methodList)
+    var declaration = match methodValues.take(position) {
+        None: panic("method slot is empty")
+        Some(found): found
+    }
+    result.detail = lsContractMethodDetail(&declaration)
+    result.snippet = lsCallSnippet(method.name, &declaration.parameters, 0)
+    result.span = declaration.span
+    methodValues.restore(position, $declaration)
+    lsListRestore<contractMethod>(&origin.methodList, $methodValues)
+    syntax.contracts.restore(method.originContract, $origin)
+    result
+}
+
+// The program, sources, semantic model, and index of one analysis, taken
+// out of the cache entry while completions read them together.
+struct lsCompletionView {
+    syntax own program
+    sources own arena<projectSource>
+    model own semanticModel
+    hasModel bool
+}
+
+fn lsAddContractCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    contractId u64,
+    currentPackage String,
+    defaultsOnly bool
+) void {
+    if !current.hasModel || contractId >= current.model.contracts.len() return
+    var contractValue = match current.model.contracts.take(contractId) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    var index u64 = 0
+    while index < contractValue.methodList.len() {
+        var method = match contractValue.methodList.take(index) {
+            None: panic("contract method slot is empty")
+            Some(found): found
+        }
+        index += 1
+        var skip = false
+        if defaultsOnly {
+            skip = match method.defaultFunction {
+                None: true
+                Some(found): {
+                    discard found
+                    false
+                }
+            }
+        }
+        const presentation = lsSemanticMethodPresentation(&current.syntax, &method)
+        const accessible = lsAccessible(presentation.packageName, method.exported, currentPackage)
+        const name = text.Copy(method.name)
+        contractValue.methodList.restore(index - 1, $method)
+        if skip || !accessible continue
+        items.Add(
+            name,
+            2,
+            presentation.detail,
+            .Some(text.Copy(presentation.snippet)),
+            lsSpanDocumentation(&current.sources, presentation.span)
+        )
+    }
+    current.model.contracts.restore(contractId, $contractValue)
+}
+
+fn lsAddReceiverMethods(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    packageName String,
+    ownerName String,
+    currentPackage String,
+    skipDrop bool
+) void {
+    var index u64 = 0
+    while index < current.syntax.functions.len() {
+        var function = match current.syntax.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        index += 1
+        const name = metadataShortName(function.name)
+        const selected = optionReceiverPresent(function.receiver) &&
+            !(skipDrop && name == "drop") && function.packageName == packageName &&
+            metadataShortName(function.ownerType) == metadataShortName(ownerName) &&
+            lsAccessible(function.packageName, function.exported, currentPackage)
+        if selected {
+            const detail = lsFunctionDetail(&function)
+            const snippet = lsFunctionCallSnippet(&function, name)
+            const span = function.span
+            current.syntax.functions.restore(index - 1, $function)
+            items.Add(name, 2, detail, .Some(snippet), lsSpanDocumentation(&current.sources, span))
+            continue
+        }
+        current.syntax.functions.restore(index - 1, $function)
+    }
+}
+
+fn lsAddValueMemberCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    $sourceType semanticType,
+    currentPackage String
+) void {
+    const editable = sourceType.kind.Matches("Edit")
+    var type = lsCompletionValueType($sourceType)
+    const count = type.arguments.len()
+    if type.kind.Matches("Slice") && count == 1 {
+        var element = lsTypeAt(&type.arguments, 0)
+        const prefix = "*" if editable else "*const "
+        items.Add(
+            "pointer",
+            5,
+            prefix + lsSemanticTypeText(&current.syntax, &element),
+            .None,
+            "Exposes the slice storage inside a documented unsafe block."
+        )
+        return
+    }
+    if type.kind.Matches("Channel") && count == 1 {
+        items.Add("sender", 5, "Sender endpoint", .None, "")
+        items.Add("receiver", 5, "Receiver endpoint", .None, "")
+        return
+    }
+    if type.kind.Matches("Sender") && count == 1 {
+        var element = lsTypeAt(&type.arguments, 0)
+        const payload = lsSemanticTypeText(&current.syntax, &element)
+        items.Add(
+            "clone",
+            2,
+            "fn clone() Sender<" + payload + ">",
+            .Some("clone()"),
+            "Creates another owned sender handle for the same channel."
+        )
+        const isVoid = lsIsVoidType(&element)
+        var snippet = "send(${1:value})"
+        var detail = "fn send(value " + payload + ") Result<void, ChannelError>"
+        if isVoid {
+            snippet = "send()"
+            detail = "fn send() Result<void, ChannelError>"
+        }
+        items.Add(
+            "send",
+            2,
+            detail,
+            .Some(snippet),
+            "Suspends the current task until ownership of the value transfers or the " +
+            "operation reports a typed channel error."
+        )
+        return
+    }
+    if type.kind.Matches("Receiver") && count == 1 {
+        var element = lsTypeAt(&type.arguments, 0)
+        const payload = lsSemanticTypeText(&current.syntax, &element)
+        items.Add(
+            "receive",
+            2,
+            "fn receive() Result<" + payload + ", ChannelError>",
+            .Some("receive()"),
+            "Suspends the current task until a value arrives or the operation reports a " +
+            "typed channel error."
+        )
+        return
+    }
+    if type.kind.Matches("StructValue") && type.declaration < current.syntax.structs.len() {
+        var declaration = match current.syntax.structs.take(type.declaration) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const packageName = text.Copy(declaration.packageName)
+        const ownerName = text.Copy(declaration.name)
+        var fields = lsListTake<structField>(&declaration.fields)
+        var index u64 = 0
+        while index < fields.len() {
+            var field = match fields.take(index) {
+                None: panic("field slot is empty")
+                Some(found): found
+            }
+            if lsAccessible(packageName, field.exported, currentPackage) {
+                const fieldType = lsTypeText(&field.type)
+                items.Add(
+                    field.name,
+                    5,
+                    field.name + " " + fieldType,
+                    .None,
+                    lsSpanDocumentation(&current.sources, field.span)
+                )
+            }
+            fields.restore(index, $field)
+            index += 1
+        }
+        lsListRestore<structField>(&declaration.fields, $fields)
+        current.syntax.structs.restore(type.declaration, $declaration)
+        lsAddReceiverMethods(&items, &current, packageName, ownerName, currentPackage, true)
+        if current.hasModel && type.declaration < current.model.structs.len() {
+            var value = match current.model.structs.take(type.declaration) {
+                None: panic("struct slot is empty")
+                Some(found): found
+            }
+            var implementations = copySemanticTypeArena(&value.implementations)
+            current.model.structs.restore(type.declaration, $value)
+            index = 0
+            while index < implementations.len() {
+                const implementation = lsTypeAt(&implementations, index)
+                index += 1
+                if implementation.kind.Matches("ContractValue") {
+                    lsAddContractCompletions(
+                        &items, &current, implementation.declaration, currentPackage, true)
+                }
+            }
+        }
+        return
+    }
+    if type.kind.Matches("ContractValue") {
+        lsAddContractCompletions(&items, &current, type.declaration, currentPackage, false)
+        return
+    }
+    if type.kind.Matches("EnumValue") && type.declaration < current.syntax.enums.len() {
+        var declaration = match current.syntax.enums.take(type.declaration) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        const packageName = text.Copy(declaration.packageName)
+        const ownerName = text.Copy(declaration.name)
+        var variants = lsListTake<enumVariant>(&declaration.variants)
+        var index u64 = 0
+        while index < variants.len() {
+            var variant = match variants.take(index) {
+                None: panic("variant slot is empty")
+                Some(found): found
+            }
+            if lsAccessible(packageName, variant.exported, currentPackage) {
+                var snippet Option<String> = .None
+                var hasPayload = false
+                match replace variant.payloadType with .None {
+                    None: {}
+                    Some(found): {
+                        variant.payloadType = .Some(found)
+                        hasPayload = true
+                    }
+                }
+                if hasPayload {
+                    const payloadName = match copyFirStringOption(variant.payloadName) {
+                        None: "value"
+                        Some(found): found
+                    }
+                    snippet = .Some(variant.name + "(${1:" + payloadName + "})$0")
+                }
+                const detail = lsVariantDetail(&variant)
+                items.Add(
+                    variant.name, 20, detail, snippet, lsSpanDocumentation(&current.sources, variant.span))
+            }
+            variants.restore(index, $variant)
+            index += 1
+        }
+        lsListRestore<enumVariant>(&declaration.variants, $variants)
+        current.syntax.enums.restore(type.declaration, $declaration)
+        lsAddReceiverMethods(&items, &current, packageName, ownerName, currentPackage, false)
+    }
+}
+
+fn lsIsVoidType(&type semanticType) bool {
+    type.kind.Matches("Void") && type.arguments.len() == 0 && type.declaration == 0
+}
+
+fn lsAddAssociatedFunctionCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    ownerName String,
+    currentPackage String
+) void {
+    var index u64 = 0
+    while index < current.syntax.functions.len() {
+        var function = match current.syntax.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        index += 1
+        const selected = !optionReceiverPresent(function.receiver) &&
+            function.ownerType == ownerName &&
+            lsAccessible(function.packageName, function.exported, currentPackage)
+        if selected {
+            const name = metadataShortName(function.name)
+            const kind u64 = 4 if function.constructor else 2
+            const detail = lsFunctionDetail(&function)
+            const snippet = lsFunctionCallSnippet(&function, name)
+            const span = function.span
+            current.syntax.functions.restore(index - 1, $function)
+            items.Add(name, kind, detail, .Some(snippet), lsSpanDocumentation(&current.sources, span))
+            continue
+        }
+        current.syntax.functions.restore(index - 1, $function)
+    }
+}
+
+fn lsImportedPackage(&syntax program, sourceId u64, alias String) Option<String> {
+    var index u64 = 0
+    while index < syntax.imports.len() {
+        const imported = match syntax.imports.take(index) {
+            None: panic("import slot is empty")
+            Some(found): found
+        }
+        var currentAlias = text.Copy(imported.alias)
+        if text.IsEmpty(currentAlias) {
+            currentAlias = metadataShortName(imported.packageName)
+        }
+        const found = imported.span.source == sourceId && currentAlias == alias
+        const packageName = text.Copy(imported.packageName)
+        syntax.imports.restore(index, $imported)
+        if found return .Some(packageName)
+        index += 1
+    }
+    .None
+}
