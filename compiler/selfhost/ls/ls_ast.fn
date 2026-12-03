@@ -1,0 +1,547 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// One match arm as the language server reads it.
+struct lsArmInfo {
+    wildcard bool
+    variant String
+    binding Option<String>
+    pattern Option<u64>
+    guard Option<u64>
+    block u64
+    expression Option<u64>
+    span sourceSpan
+}
+
+// The parts of one expression the language server reads, copied out of the
+// syntax tree. kind is the expression variant name; children and blocks are
+// the nested expressions and blocks in source visiting order.
+struct lsExprInfo {
+    kind String
+    span sourceSpan
+    children own arena<u64>
+    blocks own arena<u64>
+    name String
+    base Option<u64>
+    invoked bool
+    typeArguments own arena<typeSyntax>
+    arguments own arena<u64>
+    argumentNames own arena<Option<String>>
+    argumentNameSpans own arena<Option<sourceSpan>>
+    literalType Option<typeSyntax>
+    fieldNames own arena<String>
+    fieldSpans own arena<sourceSpan>
+    fieldValues own arena<u64>
+    arms own arena<lsArmInfo>
+    function u64
+    operand u64
+    value u64
+    negation bool
+}
+
+fn newLsExprInfo(kind String, span sourceSpan) lsExprInfo {
+    lsExprInfo {
+        kind = text.Copy(kind)
+        span = span
+        children = newArena<u64>()
+        blocks = newArena<u64>()
+        name = ""
+        base = .None
+        invoked = false
+        typeArguments = newArena<typeSyntax>()
+        arguments = newArena<u64>()
+        argumentNames = newArena<Option<String>>()
+        argumentNameSpans = newArena<Option<sourceSpan>>()
+        literalType = .None
+        fieldNames = newArena<String>()
+        fieldSpans = newArena<sourceSpan>()
+        fieldValues = newArena<u64>()
+        arms = newArena<lsArmInfo>()
+        function = 0
+        operand = 0
+        value = 0
+        negation = false
+    }
+}
+
+fn lsCopyTypeList(&values collections.List<typeSyntax>, &target arena<typeSyntax>) void {
+    var items = lsListTake<typeSyntax>(&values)
+    var index u64 = 0
+    while index < items.len() {
+        var item = match items.take(index) {
+            None: panic("type slot is empty")
+            Some(found): found
+        }
+        discard target.add(copyTypeSyntax(&item))
+        items.restore(index, $item)
+        index += 1
+    }
+    lsListRestore<typeSyntax>(&values, $items)
+}
+
+fn lsCopyIdList(&values collections.List<u64>, &target arena<u64>) void {
+    var items = lsListTake<u64>(&values)
+    var index u64 = 0
+    while index < items.len() {
+        discard target.add(lsU64At(&items, index))
+        index += 1
+    }
+    lsListRestore<u64>(&values, $items)
+}
+
+fn lsCopyNameList(&values collections.List<Option<String>>, &target arena<Option<String>>) void {
+    var items = lsListTake<Option<String>>(&values)
+    var index u64 = 0
+    while index < items.len() {
+        discard target.add(lsOptionStringAt(&items, index))
+        index += 1
+    }
+    lsListRestore<Option<String>>(&values, $items)
+}
+
+fn lsCopySpanList(
+    &values collections.List<Option<sourceSpan>>,
+    &target arena<Option<sourceSpan>>
+) void {
+    var items = lsListTake<Option<sourceSpan>>(&values)
+    var index u64 = 0
+    while index < items.len() {
+        discard target.add(lsOptionSpanAt(&items, index))
+        index += 1
+    }
+    lsListRestore<Option<sourceSpan>>(&values, $items)
+}
+
+fn lsAddOptional(&target arena<u64>, value Option<u64>) void {
+    match value {
+        None: {}
+        Some(found): {
+            discard target.add(found)
+        }
+    }
+}
+
+fn lsReadMatchArms(&expression matchExpression, &info lsExprInfo) void {
+    var arms = lsListTake<matchArm>(&expression.arms)
+    var index u64 = 0
+    while index < arms.len() {
+        const arm = match arms.take(index) {
+            None: panic("match arm slot is empty")
+            Some(found): found
+        }
+        lsAddOptional(&info.children, arm.pattern)
+        lsAddOptional(&info.children, arm.guard)
+        discard info.blocks.add(arm.block)
+        lsAddOptional(&info.children, arm.expression)
+        discard info.arms.add(lsArmInfo {
+            wildcard = arm.wildcard
+            variant = text.Copy(arm.variant)
+            binding = copyFirStringOption(arm.binding)
+            pattern = arm.pattern
+            guard = arm.guard
+            block = arm.block
+            expression = arm.expression
+            span = arm.span
+        })
+        arms.restore(index, $arm)
+        index += 1
+    }
+    lsListRestore<matchArm>(&expression.arms, $arms)
+}
+
+fn lsReadStructFields(&expression structExpression, &info lsExprInfo) void {
+    var fields = lsListTake<structFieldInitializer>(&expression.fields)
+    var index u64 = 0
+    while index < fields.len() {
+        const field = match fields.take(index) {
+            None: panic("struct field slot is empty")
+            Some(found): found
+        }
+        discard info.children.add(field.value)
+        discard info.fieldNames.add(text.Copy(field.name))
+        discard info.fieldSpans.add(field.span)
+        discard info.fieldValues.add(field.value)
+        fields.restore(index, $field)
+        index += 1
+    }
+    lsListRestore<structFieldInitializer>(&expression.fields, $fields)
+}
+
+// Copies the parts of one expression out of the syntax tree.
+fn lsExpression(&syntax program, id u64) lsExprInfo {
+    const node = match syntax.expressions.take(id) {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    const expressionNode { value span } = node
+    var info = newLsExprInfo("", span)
+    const restored = match value {
+        Integer(payload): {
+            info.kind = "Integer"
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): {
+            info.kind = "Floating"
+            expressionValue.Floating(payload)
+        }
+        Boolean(payload): {
+            info.kind = "Boolean"
+            expressionValue.Boolean(payload)
+        }
+        StringValue(payload): {
+            info.kind = "StringValue"
+            expressionValue.StringValue(payload)
+        }
+        Array(payload): {
+            var expression = payload
+            info.kind = "Array"
+            lsCopyIdList(&expression.elements, &info.children)
+            expressionValue.Array(expression)
+        }
+        Name(payload): {
+            var expression = payload
+            info.kind = "Name"
+            info.name = text.Copy(expression.name)
+            lsCopyTypeList(&expression.typeArguments, &info.typeArguments)
+            expressionValue.Name(expression)
+        }
+        Unary(payload): {
+            info.kind = "Unary"
+            info.operand = payload.operand
+            info.negation = payload.operation.Matches("Not")
+            discard info.children.add(payload.operand)
+            expressionValue.Unary(payload)
+        }
+        Ownership(payload): {
+            info.kind = "Ownership"
+            info.operand = payload.operand
+            discard info.children.add(payload.operand)
+            expressionValue.Ownership(payload)
+        }
+        Binary(payload): {
+            info.kind = "Binary"
+            discard info.children.add(payload.left)
+            discard info.children.add(payload.right)
+            expressionValue.Binary(payload)
+        }
+        Call(payload): {
+            var expression = payload
+            info.kind = "Call"
+            info.name = text.Copy(expression.callee)
+            lsCopyTypeList(&expression.typeArguments, &info.typeArguments)
+            lsCopyIdList(&expression.arguments, &info.arguments)
+            lsCopyIdList(&expression.arguments, &info.children)
+            lsCopyNameList(&expression.argumentNames, &info.argumentNames)
+            lsCopySpanList(&expression.argumentNameSpans, &info.argumentNameSpans)
+            expressionValue.Call(expression)
+        }
+        StructValue(payload): {
+            var expression = payload
+            info.kind = "StructValue"
+            info.literalType = .Some(copyTypeSyntax(&expression.type))
+            lsReadStructFields(&expression, &info)
+            expressionValue.StructValue(expression)
+        }
+        Member(payload): {
+            var expression = payload
+            info.kind = "Member"
+            info.name = text.Copy(expression.member)
+            info.base = expression.base
+            info.invoked = expression.invoked
+            lsAddOptional(&info.children, expression.base)
+            lsCopyTypeList(&expression.typeArguments, &info.typeArguments)
+            lsCopyIdList(&expression.arguments, &info.arguments)
+            lsCopyIdList(&expression.arguments, &info.children)
+            lsCopyNameList(&expression.argumentNames, &info.argumentNames)
+            lsCopySpanList(&expression.argumentNameSpans, &info.argumentNameSpans)
+            expressionValue.Member(expression)
+        }
+        Index(payload): {
+            info.kind = "Index"
+            info.base = .Some(payload.base)
+            discard info.children.add(payload.base)
+            discard info.children.add(payload.index)
+            expressionValue.Index(payload)
+        }
+        Replace(payload): {
+            info.kind = "Replace"
+            discard info.children.add(payload.target)
+            discard info.children.add(payload.value)
+            expressionValue.Replace(payload)
+        }
+        Spawn(payload): {
+            info.kind = "Spawn"
+            info.operand = payload.call
+            expressionValue.Spawn(payload)
+        }
+        MatchValue(payload): {
+            var expression = payload
+            info.kind = "MatchValue"
+            info.value = expression.value
+            discard info.children.add(expression.value)
+            lsReadMatchArms(&expression, &info)
+            expressionValue.MatchValue(expression)
+        }
+        Conditional(payload): {
+            info.kind = "Conditional"
+            discard info.children.add(payload.condition)
+            discard info.blocks.add(payload.thenBlock)
+            discard info.children.add(payload.thenValue)
+            discard info.blocks.add(payload.elseBlock)
+            discard info.children.add(payload.elseValue)
+            expressionValue.Conditional(payload)
+        }
+        FunctionValue(payload): {
+            info.kind = "FunctionValue"
+            info.function = payload.function
+            expressionValue.FunctionValue(payload)
+        }
+    }
+    syntax.expressions.restore(id, $expressionNode { value = restored span = span })
+    info
+}
+
+fn lsExpressionSpan(&syntax program, id u64) sourceSpan {
+    const node = match syntax.expressions.take(id) {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    const span = node.span
+    syntax.expressions.restore(id, $node)
+    span
+}
+
+// One struct pattern field of a destructuring statement.
+struct lsPatternInfo {
+    field String
+    binding String
+    span sourceSpan
+}
+
+// The parts of one statement the language server reads, copied out of the
+// syntax tree. kind is the statement variant name; children and blocks are
+// the nested expressions and blocks in source visiting order.
+struct lsStmtInfo {
+    kind String
+    span sourceSpan
+    children own arena<u64>
+    blocks own arena<u64>
+    name String
+    declaredType Option<typeSyntax>
+    elseBinding Option<String>
+    indexBinding Option<String>
+    patterns own arena<lsPatternInfo>
+    selectBindings own arena<Option<String>>
+    selectSpans own arena<sourceSpan>
+    initializer u64
+    body u64
+    editable bool
+}
+
+fn newLsStmtInfo(span sourceSpan) lsStmtInfo {
+    lsStmtInfo {
+        kind = ""
+        span = span
+        children = newArena<u64>()
+        blocks = newArena<u64>()
+        name = ""
+        declaredType = .None
+        elseBinding = .None
+        indexBinding = .None
+        patterns = newArena<lsPatternInfo>()
+        selectBindings = newArena<Option<String>>()
+        selectSpans = newArena<sourceSpan>()
+        initializer = 0
+        body = 0
+        editable = false
+    }
+}
+
+fn lsReadPatterns(&statement structDestructureStatement, &info lsStmtInfo) void {
+    var fields = lsListTake<structPatternField>(&statement.fields)
+    var index u64 = 0
+    while index < fields.len() {
+        const field = match fields.take(index) {
+            None: panic("pattern field slot is empty")
+            Some(found): found
+        }
+        discard info.patterns.add(lsPatternInfo {
+            field = text.Copy(field.field) binding = text.Copy(field.binding) span = field.span
+        })
+        fields.restore(index, $field)
+        index += 1
+    }
+    lsListRestore<structPatternField>(&statement.fields, $fields)
+}
+
+fn lsReadSelect(&statement selectStatement, &info lsStmtInfo) void {
+    var operations = lsListTake<selectOperationArm>(&statement.operations)
+    var index u64 = 0
+    while index < operations.len() {
+        const operation = match operations.take(index) {
+            None: panic("select arm slot is empty")
+            Some(found): found
+        }
+        discard info.children.add(operation.operation)
+        discard info.blocks.add(operation.body)
+        discard info.selectBindings.add(copyFirStringOption(operation.binding))
+        discard info.selectSpans.add(operation.span)
+        operations.restore(index, $operation)
+        index += 1
+    }
+    lsListRestore<selectOperationArm>(&statement.operations, $operations)
+    match replace statement.timeoutArm with .None {
+        None: {}
+        Some(timeoutValue): {
+            lsAddOptional(&info.children, timeoutValue.duration)
+            discard info.blocks.add(timeoutValue.body)
+            statement.timeoutArm = .Some(timeoutValue)
+        }
+    }
+    discard info.blocks.add(statement.errorBlock)
+    info.name = text.Copy(statement.errorBinding)
+}
+
+// Copies the parts of one statement out of the syntax tree.
+fn lsStatement(&syntax program, id u64) lsStmtInfo {
+    const node = match syntax.statements.take(id) {
+        None: panic("statement slot is empty")
+        Some(found): found
+    }
+    const statementNode { value span } = node
+    var info = newLsStmtInfo(span)
+    const restored = match value {
+        Variable(payload): {
+            var statement = payload
+            info.kind = "Variable"
+            info.name = text.Copy(statement.name)
+            info.initializer = statement.initializer
+            discard info.children.add(statement.initializer)
+            lsAddOptional(&info.blocks, statement.elseBlock)
+            info.elseBinding = copyFirStringOption(statement.elseBinding)
+            match replace statement.type with .None {
+                None: {}
+                Some(found): {
+                    var declared = found
+                    info.declaredType = .Some(copyTypeSyntax(&declared))
+                    statement.type = .Some(declared)
+                }
+            }
+            statementValue.Variable(statement)
+        }
+        StructDestructure(payload): {
+            var statement = payload
+            info.kind = "StructDestructure"
+            info.initializer = statement.initializer
+            discard info.children.add(statement.initializer)
+            info.declaredType = .Some(copyTypeSyntax(&statement.type))
+            lsReadPatterns(&statement, &info)
+            statementValue.StructDestructure(statement)
+        }
+        Assignment(payload): {
+            info.kind = "Assignment"
+            discard info.children.add(payload.target)
+            discard info.children.add(payload.value)
+            statementValue.Assignment(payload)
+        }
+        Expression(payload): {
+            info.kind = "Expression"
+            discard info.children.add(payload.expression)
+            statementValue.Expression(payload)
+        }
+        ResultElse(payload): {
+            info.kind = "ResultElse"
+            discard info.children.add(payload.expression)
+            discard info.blocks.add(payload.elseBlock)
+            info.elseBinding = copyFirStringOption(payload.errorBinding)
+            statementValue.ResultElse(payload)
+        }
+        ReturnValue(payload): {
+            info.kind = "ReturnValue"
+            lsAddOptional(&info.children, payload.value)
+            statementValue.ReturnValue(payload)
+        }
+        DiscardValue(payload): {
+            info.kind = "DiscardValue"
+            discard info.children.add(payload.value)
+            statementValue.DiscardValue(payload)
+        }
+        IfValue(payload): {
+            info.kind = "IfValue"
+            discard info.children.add(payload.condition)
+            discard info.blocks.add(payload.thenBlock)
+            lsAddOptional(&info.blocks, payload.elseBlock)
+            statementValue.IfValue(payload)
+        }
+        WhileValue(payload): {
+            info.kind = "WhileValue"
+            discard info.children.add(payload.condition)
+            discard info.blocks.add(payload.body)
+            statementValue.WhileValue(payload)
+        }
+        ForValue(payload): {
+            info.kind = "ForValue"
+            info.editable = payload.editable
+            info.name = text.Copy(payload.valueBinding)
+            info.indexBinding = copyFirStringOption(payload.indexBinding)
+            discard info.children.add(payload.sequence)
+            discard info.blocks.add(payload.body)
+            statementValue.ForValue(payload)
+        }
+        BreakValue: {
+            info.kind = "BreakValue"
+            statementValue.BreakValue
+        }
+        ContinueValue: {
+            info.kind = "ContinueValue"
+            statementValue.ContinueValue
+        }
+        SelectValue(payload): {
+            var statement = payload
+            info.kind = "SelectValue"
+            lsReadSelect(&statement, &info)
+            statementValue.SelectValue(statement)
+        }
+        UnsafeValue(payload): {
+            info.kind = "UnsafeValue"
+            info.body = payload.body
+            statementValue.UnsafeValue(payload)
+        }
+    }
+    syntax.statements.restore(id, $statementNode { value = restored span = span })
+    info
+}
+
+// Returns the statement ids of one block and its span.
+fn lsBlockStatements(&syntax program, id u64) own arena<u64> {
+    var node = match syntax.blocks.take(id) {
+        None: panic("block slot is empty")
+        Some(found): found
+    }
+    var result = newArena<u64>()
+    lsCopyIdList(&node.statements, &result)
+    syntax.blocks.restore(id, $node)
+    result
+}
+
+fn lsBlockSpan(&syntax program, id u64) sourceSpan {
+    const node = match syntax.blocks.take(id) {
+        None: panic("block slot is empty")
+        Some(found): found
+    }
+    const span = node.span
+    syntax.blocks.restore(id, $node)
+    span
+}
+
+fn lsHasStateTimeout(&function functionDeclaration) bool {
+    match replace function.stateTimeout with .None {
+        None: false
+        Some(found): {
+            function.stateTimeout = .Some(found)
+            true
+        }
+    }
+}

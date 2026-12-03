@@ -75,8 +75,8 @@ methods parser {
                 discard selected
                 if self.check(.Extern) {
                     self.diagnostics.reportError(
-                        "FDN2117", "C ABI function cannot be a method", self.currentToken().span)
-                    discard self.advance()
+                        "FDN2117", "C ABI function cannot be a method", self.currentSpan())
+                    self.skip()
                     discard applications
                     continue
                 }
@@ -90,8 +90,8 @@ methods parser {
                 }
                 if !self.check(.Identifier) {
                     self.diagnostics.reportError(
-                        "FDN1034", "expected struct field or method", self.currentToken().span)
-                    discard self.advance()
+                        "FDN1034", "expected struct field or method", self.currentSpan())
+                    self.skip()
                     discard applications
                     continue
                 }
@@ -101,11 +101,11 @@ methods parser {
                 var defaultFunction Option<u64> = .None
                 var defaultSpan Option<sourceSpan> = .None
                 if self.matchToken(.Equal) {
-                    const defaultStart = self.currentToken().span
+                    const defaultStart = self.currentSpan()
                     const previousContext = self.activateGenericContext(&typeParameters)
                     const value = self.parseExpression()
                     self.restoreGenericContext($previousContext)
-                    const defaultEnd = self.previousToken().span
+                    const defaultEnd = self.previousSpan()
                     defaultSpan = .Some(spanBetween(defaultStart, defaultEnd))
                     const returned = self.addStatement(.ReturnValue(returnStatement {
                         value = .Some(value)
@@ -200,15 +200,15 @@ methods parser {
             discard selected
             if self.check(.Extern) {
                 self.diagnostics.reportError(
-                    "FDN2117", "C ABI function cannot be a method", self.currentToken().span)
-                discard self.advance()
+                    "FDN2117", "C ABI function cannot be a method", self.currentSpan())
+                self.skip()
                 discard applications
                 continue
             }
             if !self.check(.Fn) && !self.check(.Ctor) && !self.check(.Action) {
                 self.diagnostics.reportError(
-                    "FDN1164", "expected method declaration", self.currentToken().span)
-                discard self.advance()
+                    "FDN1164", "expected method declaration", self.currentSpan())
+                self.skip()
                 discard applications
                 continue
             }
@@ -237,15 +237,15 @@ methods parser {
             discard selected
             if self.check(.Ctor) {
                 self.diagnostics.reportError(
-                    "FDN1243", "enum cannot declare constructors", self.currentToken().span)
+                    "FDN1243", "enum cannot declare constructors", self.currentSpan())
                 self.discardConstructor(name.text)
                 discard applications
                 continue
             }
             if !self.check(.Identifier) {
                 self.diagnostics.reportError(
-                    "FDN1045", "expected enum variant name", self.currentToken().span)
-                discard self.advance()
+                    "FDN1045", "expected enum variant name", self.currentSpan())
+                self.skip()
                 discard applications
                 continue
             }
@@ -326,22 +326,22 @@ methods parser {
             discard selected
             if self.check(.Extern) {
                 self.diagnostics.reportError(
-                    "FDN2117", "C ABI function cannot be a method", self.currentToken().span)
-                discard self.advance()
+                    "FDN2117", "C ABI function cannot be a method", self.currentSpan())
+                self.skip()
                 discard applications
                 continue
             }
             if self.check(.Ctor) {
                 self.diagnostics.reportError(
-                    "FDN1244", "contract cannot declare constructors", self.currentToken().span)
+                    "FDN1244", "contract cannot declare constructors", self.currentSpan())
                 self.discardConstructor(name.text)
                 discard applications
                 continue
             }
             if !self.check(.Fn) {
                 self.diagnostics.reportError(
-                    "FDN1098", "expected contract method", self.currentToken().span)
-                discard self.advance()
+                    "FDN1098", "expected contract method", self.currentSpan())
+                self.skip()
                 discard applications
                 continue
             }
@@ -415,7 +415,7 @@ methods parser {
             .RightParen, "FDN1156", "expected ) after attribute targets")
         var repeatable = false
         if self.check(.Identifier) && self.currentToken().text == "repeatable" {
-            discard self.advance()
+            self.skip()
             repeatable = true
         }
         attributeDeclaration {
@@ -461,8 +461,8 @@ methods parser {
             while more {
                 if self.atEllipsis() {
                     const ellipsis = self.advance()
-                    discard self.advance()
-                    discard self.advance()
+                    self.skip()
+                    self.skip()
                     variadic = true
                     if !external {
                         self.diagnostics.reportError(
@@ -825,7 +825,7 @@ methods parser {
         if self.check(.Identifier) && self.currentToken().text == "self" {
             discard code
             discard message
-            discard self.advance()
+            self.skip()
             return .View
         }
         if self.matchToken(.View) || self.matchToken(.Edit) || self.matchToken(.Own) {
@@ -841,9 +841,9 @@ methods parser {
             if sameTokenKind(legacy.kind, .Own) return .Own
             return .View
         }
-        self.diagnostics.reportError($code, $message, self.currentToken().span)
+        self.diagnostics.reportError($code, $message, self.currentSpan())
         if !self.atEnd() {
-            discard self.advance()
+            self.skip()
         }
         .View
     }
@@ -854,7 +854,7 @@ methods parser {
             applications
         } = self.parseAttributes(false)
         discard selected
-        const start = self.currentToken().span
+        const start = self.currentSpan()
         var mode = parameterMode.Read
         if self.matchToken(.Ampersand) {
             mode = .Edit
@@ -901,7 +901,7 @@ methods parser {
         var sawTransition = false
         while !self.check(.RightBrace) && !self.atEnd() {
             if self.check(.Identifier) && self.currentToken().text == "state" {
-                discard self.advance()
+                self.skip()
                 const state = self.expectToken(
                     .Identifier, "FDN1194", "expected state name")
                 if sawTransition {
@@ -939,7 +939,7 @@ methods parser {
                 continue
             }
             if self.check(.Identifier) && self.currentToken().text == "on" {
-                discard self.advance()
+                self.skip()
                 sawTransition = true
                 const event = self.expectToken(
                     .Identifier, "FDN1199", "expected transition event name")
@@ -988,7 +988,7 @@ methods parser {
                 }
                 var timeoutNanoseconds Option<u64> = .None
                 if self.check(.Identifier) && self.currentToken().text == "after" {
-                    discard self.advance()
+                    self.skip()
                     const amount = self.expectToken(
                         .Integer,
                         "FDN1250",
@@ -1062,9 +1062,9 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN1207",
                     "expected state or on declaration",
-                    self.currentToken().span
+                    self.currentSpan()
                 )
-                discard self.advance()
+                self.skip()
             }
         }
         discard self.expectToken(
@@ -1384,7 +1384,7 @@ methods parser {
         var stepNames = collections.NewList<String>()
         var compensationCount u64 = 0
         while !self.check(.RightBrace) && !self.atEnd() {
-            const stepSpan = self.currentToken().span
+            const stepSpan = self.currentSpan()
             self.expectContextual("step", "FDN1221", "expected step in workflow")
             const stepName = self.expectToken(
                 .Identifier, "FDN1222", "expected workflow step name")
@@ -1393,7 +1393,7 @@ methods parser {
                 "FDN1224", "expected workflow step function", false)
             var attempts u64 = 1
             if self.check(.Identifier) && self.currentToken().text == "retry" {
-                discard self.advance()
+                self.skip()
                 self.expectContextual(
                     "exponential", "FDN1225", "expected exponential retry strategy")
                 discard self.expectToken(
@@ -1419,7 +1419,7 @@ methods parser {
             var compensationSpan Option<sourceSpan> = .None
             if !isPipeline && self.check(.Identifier) &&
                 self.currentToken().text == "compensate" {
-                discard self.advance()
+                self.skip()
                 const value = self.qualifiedName(
                     "FDN1232", "expected compensation function", false)
                 compensation = .Some(text.Copy(value.name))
@@ -1616,7 +1616,7 @@ methods parser {
         self.check(.View) || self.check(.Edit) || self.check(.Own) ||
             self.check(.Identifier) && self.currentToken().text == "self" ||
             (self.check(.Ampersand) || self.check(.Dollar)) &&
-            sameTokenKind(self.peekToken(1).kind, .Identifier) &&
+            self.peekIs(1, .Identifier) &&
             self.peekToken(1).text == "self"
     }
 }
@@ -1977,8 +1977,8 @@ fn builtinOption(span sourceSpan) enumDeclaration {
     var parameters = collections.NewList<String>()
     parameters.PushFront($"T")
     var variants = collections.NewList<enumVariant>()
-    variants.PushFront($builtinVariant("Some", .Some(namedType("T", span)), span))
-    variants.PushFront($builtinVariant("None", .None, span))
+    variants.PushFront($builtinPayloadVariant("Some", "value", "T", span))
+    variants.PushFront($builtinVariant("None", span))
     enumDeclaration {
         name = "Option"
         typeParameters = parameters
@@ -1998,8 +1998,8 @@ fn builtinResult(span sourceSpan) enumDeclaration {
     parameters.PushFront($"E")
     parameters.PushFront($"T")
     var variants = collections.NewList<enumVariant>()
-    variants.PushFront($builtinVariant("Err", .Some(namedType("E", span)), span))
-    variants.PushFront($builtinVariant("Ok", .Some(namedType("T", span)), span))
+    variants.PushFront($builtinPayloadVariant("Err", "error", "E", span))
+    variants.PushFront($builtinPayloadVariant("Ok", "value", "T", span))
     enumDeclaration {
         name = "Result"
         typeParameters = parameters
@@ -2023,9 +2023,9 @@ fn builtinSimpleEnum(
     third String
 ) enumDeclaration {
     var variants = collections.NewList<enumVariant>()
-    variants.PushFront($builtinVariant(third, .None, span))
-    variants.PushFront($builtinVariant(second, .None, span))
-    variants.PushFront($builtinVariant(first, .None, span))
+    variants.PushFront($builtinVariant(third, span))
+    variants.PushFront($builtinVariant(second, span))
+    variants.PushFront($builtinVariant(first, span))
     enumDeclaration {
         name = text.Copy(name)
         typeParameters = collections.NewList<String>()
@@ -2040,18 +2040,26 @@ fn builtinSimpleEnum(
     }
 }
 
-fn builtinVariant(
-    name String,
-    $payload Option<typeSyntax>,
-    span sourceSpan
-) enumVariant {
+fn builtinVariant(name String, span sourceSpan) enumVariant {
     enumVariant {
         name = text.Copy(name)
-        payloadType = payload
+        payloadType = .None
         exported = true
         span = span
         attributes = collections.NewList<attributeApplication>()
         payloadName = .None
         payloadNameSpan = .None
+    }
+}
+
+fn builtinPayloadVariant(name String, payloadName String, type String, span sourceSpan) enumVariant {
+    enumVariant {
+        name = text.Copy(name)
+        payloadType = .Some(namedType(type, span))
+        exported = true
+        span = span
+        attributes = collections.NewList<attributeApplication>()
+        payloadName = .Some(text.Copy(payloadName))
+        payloadNameSpan = .Some(span)
     }
 }

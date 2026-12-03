@@ -100,6 +100,54 @@ static int read_line_test(void) {
     return status;
 }
 
+static int read_bytes_test(void) {
+    const char *input_path = "foundation-runtime-io-bytes.bin";
+    static const uint8_t input[] = {'a', '\r', '\n', 0, 0xff, 'z'};
+    FILE *fixture = fopen(input_path, "wb");
+    uint64_t handle = 0;
+    int status = 0;
+    if (fixture == NULL) {
+        return 1;
+    }
+    const size_t written = fwrite(input, 1, sizeof(input), fixture);
+    const int close_status = fclose(fixture);
+    if (written != sizeof(input) || close_status != 0 ||
+        redirect_stdin(input_path) == NULL) {
+        (void)remove(input_path);
+        return 1;
+    }
+    if (foundation_runtime_io_read_stdin_bytes(3, &handle) != 0 ||
+        !bytes_are(handle, input, 3)) {
+        status = 1;
+    }
+    foundation_runtime_bytes_close(&handle);
+    if (status == 0 &&
+        (foundation_runtime_io_read_stdin_bytes(64, &handle) != 0 ||
+         !bytes_are(handle, input + 3, sizeof(input) - 3))) {
+        status = 1;
+    }
+    foundation_runtime_bytes_close(&handle);
+    if (status == 0 &&
+        (foundation_runtime_io_read_stdin_bytes(8, &handle) != 0 ||
+         !bytes_are(handle, input, 0))) {
+        status = 1;
+    }
+    foundation_runtime_bytes_close(&handle);
+#if defined(_WIN32)
+    if (redirect_stdin("NUL") == NULL) {
+        status = 1;
+    }
+#else
+    if (redirect_stdin("/dev/null") == NULL) {
+        status = 1;
+    }
+#endif
+    if (remove(input_path) != 0) {
+        status = 1;
+    }
+    return status;
+}
+
 int main(int argc, char **argv) {
     static const uint8_t expected_stdout[] = {'o', 0, 0xff, 'u', 't'};
     static const uint8_t expected_stderr[] = {'e', 0, 0xfe, 'r', 'r'};
@@ -117,7 +165,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     program = text(argv[0]);
-    if (read_line_test() != 0 ||
+    if (read_line_test() != 0 || read_bytes_test() != 0 ||
+        foundation_runtime_io_read_stdin_bytes(1, NULL) != 1 ||
         foundation_runtime_io_read_stdin_line(NULL, NULL) != 1 ||
         foundation_runtime_io_write_stdout_bytes(0) != 1 ||
         foundation_runtime_io_write_stderr_bytes(0) != 1 ||

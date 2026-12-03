@@ -1,0 +1,994 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// The symbol under a request position and the word that names it.
+struct lsSymbolAt {
+    id lsSymbolId
+    word sourceSpan
+}
+
+fn lsSemanticSymbolAt(
+    &entry lsCachedAnalysis,
+    uri String,
+    &request lsJsonDocument,
+    params Option<u64>
+) Option<lsSymbolAt> {
+    const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const position = match lsRequestPosition(&request, params) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+    const word = match lsWordAt(contents, position, sourceId) {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    const occurrence = index.OccurrenceAt(sourceId, word.offset)
+    entry.index = .Some(index)
+    match occurrence {
+        None: .None
+        Some(found): .Some(lsSymbolAt { id = found.symbol word = word })
+    }
+}
+
+fn lsIndexSymbol(&entry lsCachedAnalysis, id lsSymbolId) Option<lsSymbol> {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    const result = index.Symbol(id)
+    entry.index = .Some(index)
+    result
+}
+
+fn lsIndexTypeDefinition(&entry lsCachedAnalysis, id lsSymbolId) Option<lsSymbol> {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    const result = index.TypeDefinition(id)
+    entry.index = .Some(index)
+    result
+}
+
+fn lsIndexOccurrenceAt(&entry lsCachedAnalysis, source u64, offset u64) Option<lsOccurrence> {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    const result = index.OccurrenceAt(source, offset)
+    entry.index = .Some(index)
+    result
+}
+
+// An import declaration copied out of the program.
+struct lsImport {
+    packageName String
+    alias String
+    span sourceSpan
+}
+
+fn lsImportAt(&syntax program, sourceId u64, offset u64) Option<lsImport> {
+    var index u64 = 0
+    while index < syntax.imports.len() {
+        const imported = match syntax.imports.take(index) {
+            None: panic("import slot is empty")
+            Some(found): found
+        }
+        const value = lsImport {
+            packageName = text.Copy(imported.packageName)
+            alias = text.Copy(imported.alias)
+            span = imported.span
+        }
+        syntax.imports.restore(index, $imported)
+        index += 1
+        if value.span.source == sourceId && value.span.offset <= offset &&
+            offset <= value.span.offset + text.ByteLen(value.packageName) {
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+fn lsSourcePackage(&sources arena<projectSource>, index u64) String {
+    const source = match sources.take(index) {
+        None: panic("project source slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(source.packageName)
+    sources.restore(index, $source)
+    result
+}
+
+fn lsHorizontalSpace(value u64) bool {
+    value == 32 || value == 9 || value == 13
+}
+
+// Finds the package name after the package keyword of a source.
+fn lsPackageNameSpan(contents String, packageName String, sourceId u64) sourceSpan {
+    const size = text.ByteLen(contents)
+    var lineStart u64 = 0
+    while lineStart < size {
+        const lineEnd = lsFindFrom(contents, "\n", lineStart)
+        const limit = match lineEnd {
+            None: size
+            Some(found): found
+        }
+        var offset = lineStart
+        while offset < limit && lsHorizontalSpace(lsByte(contents, offset)) {
+            offset += 1
+        }
+        if lsStartsWith(lsSlice(contents, offset, size), "package") {
+            offset += 7
+            while offset < limit && lsHorizontalSpace(lsByte(contents, offset)) {
+                offset += 1
+            }
+            if lsStartsWith(lsSlice(contents, offset, size), packageName) {
+                return sourceSpan {
+                    offset = offset
+                    length = text.ByteLen(packageName)
+                    line = 1
+                    column = 1
+                    source = sourceId
+                }
+            }
+        }
+        match lineEnd {
+            None: {
+                break
+            }
+            Some(found): {
+                lineStart = found + 1
+            }
+        }
+    }
+    sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = sourceId }
+}
+
+fn lsLocationJson(uri String, contents String, span sourceSpan) String {
+    var object = newLsJsonObject()
+    object.Set("uri", lsJsonQuote(uri))
+    object.Set("range", lsSpanRange(contents, span))
+    object.Render()
+}
+
+fn lsMarkdown(value String) String {
+    var object = newLsJsonObject()
+    object.Set("kind", lsJsonQuote("markdown"))
+    object.Set("value", lsJsonQuote(value))
+    object.Render()
+}
+
+fn lsHoverJson(value String, contents String, span sourceSpan) String {
+    var object = newLsJsonObject()
+    object.Set("contents", lsMarkdown(value))
+    object.Set("range", lsSpanRange(contents, span))
+    object.Render()
+}
+
+fn lsIsAlnum(value u64) bool {
+    (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
+}
+
+fn lsIsSpace(value u64) bool {
+    value == 32 || (value >= 9 && value <= 13)
+}
+
+fn lsAfterDocumentation(contents String, offset u64) String {
+    var lineStart u64 = 0
+    if offset != 0 {
+        lineStart = match lsFindLastBefore(contents, 10, offset - 1) {
+            None: 0
+            Some(found): found + 1
+        }
+    }
+    const prefix = lsSlice(contents, lineStart, offset)
+    var event = "Expire"
+    match text.Find(prefix, "on ") {
+        None: {}
+        Some(declaration): {
+            const size = text.ByteLen(prefix)
+            var begin = declaration + 3
+            while begin < size && lsIsSpace(lsByte(prefix, begin)) {
+                begin += 1
+            }
+            var end = begin
+            while end < size && (lsIsAlnum(lsByte(prefix, end)) || lsByte(prefix, end) == 95) {
+                end += 1
+            }
+            if end != begin {
+                event = lsSlice(prefix, begin, end)
+            }
+        }
+    }
+    const accessor = ("TimeoutFor" if lsUpper(lsByte(event, 0)) else "timeoutFor") + event
+    "```foundation\non " + event + " from Pending to Expired after 30.seconds\n```\n\n" +
+        "Declares one positive compile-time timeout for each source state. The compiler " +
+        "retains the duration in metadata and generates a typed `" + accessor +
+        "` accessor for runtime binding."
+}
+
+fn lsKeywordDocumentation(contents String, word sourceSpan, keyword String) String {
+    const attributed = word.offset != 0 && lsByte(contents, word.offset - 1) == 64
+    if keyword == "select" {
+        return "```foundation\nselect { ... }\n```\n\nSuspends the current task until a " +
+            "typed channel operation is ready. Ready branches use source order. Close and " +
+            "cancellation enter `else error`; timeout uses a monotonic deadline."
+    }
+    if keyword == "timeout" {
+        return "```foundation\ntimeout delay: action\n```\n\nRuns only when no channel " +
+            "operation completes before the monotonic duration. The duration may be a unit " +
+            "literal or a dynamic `u64` nanosecond expression. Deadline addition saturates " +
+            "instead of wrapping."
+    }
+    if keyword == "after" return lsAfterDocumentation(contents, word.offset)
+    if keyword == "blocking" && attributed {
+        return "```foundation\n@blocking\nextern c fn read() i32 as native_read\n```\n\n" +
+            "Runs a bodyless C ABI import on the bounded native worker pool. The call is a " +
+            "suspension point and is valid only as a standalone binding or discard inside a " +
+            "task."
+    }
+    if keyword == "callback" && attributed {
+        return "```foundation\n@callback(cancel = native_cancel)\nextern c fn " +
+            "read(&result i32) i32 as native_read_start\n```\n\nRegisters a bodyless C ABI " +
+            "import with the native completion reactor. The start symbol receives an " +
+            "operation token after its declared arguments and completes it exactly once with " +
+            "an `i32` status. The optional cancel symbol receives the same token. Calls are " +
+            "valid only as a standalone binding or discard inside a task."
+    }
+    if keyword == "unsafe" {
+        return "```foundation\n// SAFETY: proof\nunsafe { ... }\n```\n\nBounds raw pointer " +
+            "construction, arithmetic, dereference, slice storage access, and C ABI calls " +
+            "whose signature contains a raw pointer. Type checking and ownership rules remain " +
+            "active."
+    }
+    if keyword == "ctor" {
+        return "```foundation\nctor New(value String) {\n    Item { value = value }\n}\n```" +
+            "\n\nDeclares an associated constructor. The owner type and infallible result " +
+            "are implicit. Use `Result<Error>` after the parameter list for a fallible " +
+            "constructor."
+    }
+    ""
+}
+
+// Explains a value-level construct that has no symbol: an empty test, a
+// numeric conversion, a sender clone, or a channel operation.
+fn lsExpressionHover(&entry lsCachedAnalysis, sourceId u64, offset u64) Option<String> {
+    if !lsHasModel(&entry.analysis) return .None
+    var syntax = replace entry.analysis.loaded.program with newProgram()
+    var model = match replace entry.analysis.model with .None {
+        None: panic("semantic model is missing")
+        Some(found): found
+    }
+    const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+    const result = lsExpressionHoverText(&syntax, &model, contents, sourceId, offset)
+    entry.analysis.model = .Some(model)
+    entry.analysis.loaded.program = syntax
+    result
+}
+
+fn lsExpressionHoverText(
+    &syntax program,
+    &model semanticModel,
+    contents String,
+    sourceId u64,
+    offset u64
+) Option<String> {
+    match lsExpressionLookup(&syntax, &model, contents, sourceId, offset, "empty") {
+        None: {}
+        Some(hit): {
+            const operand = lsExpression(&syntax, hit.expression).operand
+            var operandType = lsExpressionType(&model, operand)
+            return .Some(lsHoverJson(
+                    "```foundation\n!" + lsSemanticTypeText(&syntax, &operandType) +
+                    " bool\n```\n\nTests whether the value is empty. It does not test absence " +
+                    "or truthiness.",
+                    contents,
+                    hit.span
+                ))
+        }
+    }
+    match lsExpressionLookup(&syntax, &model, contents, sourceId, offset, "conversion") {
+        None: {}
+        Some(hit): {
+            match lsCallTarget(&model, hit.expression) {
+                None: {}
+                Some(found): {
+                    var target = found
+                    if target.typeArguments.len() == 2 {
+                        var source = lsTypeAt(&target.typeArguments, 0)
+                        var result = lsExpressionType(&model, hit.expression)
+                        const detail = "fn From(value " + lsSemanticTypeText(&syntax, &source) +
+                            ") " + lsSemanticTypeText(&syntax, &result)
+                        return .Some(lsHoverJson(
+                                "```foundation\n" + detail + "\n```\n\nPerforms an explicit " +
+                                "numeric conversion. A conversion that can lose information " +
+                                "returns `Result<T, NumberError>`.",
+                                contents,
+                                hit.span
+                            ))
+                    }
+                }
+            }
+        }
+    }
+    match lsExpressionLookup(&syntax, &model, contents, sourceId, offset, "clone") {
+        None: {}
+        Some(hit): {
+            var type = lsExpressionType(&model, hit.expression)
+            return .Some(lsHoverJson(
+                    "```foundation\nfn clone() " + lsSemanticTypeText(&syntax, &type) +
+                    "\n```\n\nCreates another owned sender handle for the same channel.",
+                    contents,
+                    hit.span
+                ))
+        }
+    }
+    match lsExpressionLookup(&syntax, &model, contents, sourceId, offset, "channel") {
+        None: {}
+        Some(hit): {
+            const info = lsExpression(&syntax, hit.expression)
+            const sends = lsChannelOperationSends(&model, hit.expression)
+            var endpoint = invalidSemanticType()
+            match info.base {
+                None: {}
+                Some(base): {
+                    endpoint = lsExpressionType(&model, base)
+                }
+            }
+            var resultType = lsExpressionType(&model, hit.expression)
+            var detail = "fn " + info.name + "("
+            if sends && endpoint.arguments.len() == 1 {
+                var value = lsTypeAt(&endpoint.arguments, 0)
+                if !value.kind.Matches("Void") || value.arguments.len() != 0 ||
+                    value.declaration != 0 {
+                    detail += "value " + lsSemanticTypeText(&syntax, &value)
+                }
+            }
+            detail += ") " + lsSemanticTypeText(&syntax, &resultType)
+            var documentation = "Suspends this task until a value arrives. Channel close " +
+                "and structured cancellation return a typed `ChannelError`."
+            if sends {
+                documentation = "Suspends this task until ownership transfers. A closed or " +
+                    "cancelled operation returns `ChannelError`; a failed send drops the value."
+            }
+            return .Some(lsHoverJson(
+                    "```foundation\n" + detail + "\n```\n\n" + documentation,
+                    contents,
+                    hit.span
+                ))
+        }
+    }
+    .None
+}
+
+fn lsAppendDocumentedMember(value String, heading String, name String, documentation String) String {
+    if text.IsEmpty(documentation) return text.Copy(value)
+    var result = text.Copy(value)
+    if !lsContains(result, "\n\n**" + heading + "**") {
+        result += "\n\n**" + heading + "**"
+    }
+    result + "\n\n- `" + name + "`: " + lsReplaceNewlines(documentation)
+}
+
+fn lsReplaceNewlines(value String) String {
+    var result = ""
+    var start u64 = 0
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index < size {
+        if lsByte(value, index) == 10 {
+            result += lsSlice(value, start, index) + " "
+            start = index + 1
+        }
+        index += 1
+    }
+    result + lsSlice(value, start, size)
+}
+
+fn lsSpanDocumentation(&sources arena<projectSource>, span sourceSpan) String {
+    if span.source >= sources.len() return ""
+    symbolDocumentationBefore(lsSourceText(&sources, span.source), span.offset)
+}
+
+fn lsParameterMembers(
+    value String,
+    &sources arena<projectSource>,
+    &parameters collections.List<parameter>,
+    first u64
+) String {
+    var result = text.Copy(value)
+    var items = lsListTake<parameter>(&parameters)
+    var index = first
+    while index < items.len() {
+        var item = match items.take(index) {
+            None: panic("parameter slot is empty")
+            Some(found): found
+        }
+        const documentation = symbolParameterDocumentation(&sources, &item)
+        result = lsAppendDocumentedMember(result, "Parameters", item.name, documentation)
+        items.restore(index, $item)
+        index += 1
+    }
+    lsListRestore<parameter>(&parameters, $items)
+    result
+}
+
+fn lsDocumentedMembers(
+    &syntax program,
+    &sources arena<projectSource>,
+    symbol lsSymbol,
+    value String
+) String {
+    const kind = symbol.id.kind
+    const owner = symbol.id.owner
+    if (kind == lsKindFunction() || kind == lsKindMethod()) && owner < syntax.functions.len() {
+        var function = match syntax.functions.take(owner) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        const first u64 = 1 if optionReceiverPresent(function.receiver) else 0
+        const result = lsParameterMembers(value, &sources, &function.parameters, first)
+        syntax.functions.restore(owner, $function)
+        return result
+    }
+    if kind == lsKindContractMethod() && owner < syntax.contracts.len() {
+        var contractId = match syntax.contracts.take(owner) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        var methodItems = lsListTake<contractMethod>(&contractId.methodList)
+        var result = text.Copy(value)
+        if symbol.id.member < methodItems.len() {
+            var method = match methodItems.take(symbol.id.member) {
+                None: panic("method slot is empty")
+                Some(found): found
+            }
+            result = lsParameterMembers(value, &sources, &method.parameters, 0)
+            methodItems.restore(symbol.id.member, $method)
+        }
+        lsListRestore<contractMethod>(&contractId.methodList, $methodItems)
+        syntax.contracts.restore(owner, $contractId)
+        return result
+    }
+    if kind == lsKindAttribute() && owner < syntax.attributeDeclarations.len() {
+        var declaration = match syntax.attributeDeclarations.take(owner) {
+            None: panic("attribute slot is empty")
+            Some(found): found
+        }
+        const result = lsParameterMembers(value, &sources, &declaration.parameters, 0)
+        syntax.attributeDeclarations.restore(owner, $declaration)
+        return result
+    }
+    var result = text.Copy(value)
+    if kind == lsKindStruct() && owner < syntax.structs.len() {
+        var declaration = match syntax.structs.take(owner) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        var fields = lsListTake<structField>(&declaration.fields)
+        var index u64 = 0
+        while index < fields.len() {
+            const field = match fields.take(index) {
+                None: panic("field slot is empty")
+                Some(found): found
+            }
+            result = lsAppendDocumentedMember(
+                result, "Fields", field.name, lsSpanDocumentation(&sources, field.span))
+            fields.restore(index, $field)
+            index += 1
+        }
+        lsListRestore<structField>(&declaration.fields, $fields)
+        syntax.structs.restore(owner, $declaration)
+    }
+    if kind == lsKindEnum() && owner < syntax.enums.len() {
+        var declaration = match syntax.enums.take(owner) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        var variants = lsListTake<enumVariant>(&declaration.variants)
+        var index u64 = 0
+        while index < variants.len() {
+            const variant = match variants.take(index) {
+                None: panic("variant slot is empty")
+                Some(found): found
+            }
+            result = lsAppendDocumentedMember(
+                result, "Variants", variant.name, lsSpanDocumentation(&sources, variant.span))
+            variants.restore(index, $variant)
+            index += 1
+        }
+        lsListRestore<enumVariant>(&declaration.variants, $variants)
+        syntax.enums.restore(owner, $declaration)
+    }
+    if kind == lsKindContract() && owner < syntax.contracts.len() {
+        var declaration = match syntax.contracts.take(owner) {
+            None: panic("contract slot is empty")
+            Some(found): found
+        }
+        var methodItems = lsListTake<contractMethod>(&declaration.methodList)
+        var index u64 = 0
+        while index < methodItems.len() {
+            const method = match methodItems.take(index) {
+                None: panic("method slot is empty")
+                Some(found): found
+            }
+            result = lsAppendDocumentedMember(
+                result, "Methods", method.name, lsSpanDocumentation(&sources, method.span))
+            methodItems.restore(index, $method)
+            index += 1
+        }
+        lsListRestore<contractMethod>(&declaration.methodList, $methodItems)
+        syntax.contracts.restore(owner, $declaration)
+    }
+    result
+}
+
+fn optionReceiverPresent(value Option<receiverKind>) bool {
+    match value {
+        None: false
+        Some(found): {
+            discard found
+            true
+        }
+    }
+}
+
+fn lsPlural(count u64, singular String, plural String) String {
+    if count == 1 return lsDecimal(count) + singular
+    lsDecimal(count) + plural
+}
+
+// A struct declaration summarized for hover and the composite type view.
+struct lsStructSummary {
+    name String
+    packageName String
+    span sourceSpan
+    kind structKind
+    fieldCount u64
+    methodCount u64
+    constructorCount u64
+    fileCount u64
+}
+
+fn lsStructSummaryOf(&syntax program, declaration u64, requireSource bool, sourceCount u64) lsStructSummary {
+    var value = match syntax.structs.take(declaration) {
+        None: panic("struct slot is empty")
+        Some(found): found
+    }
+    var summary = lsStructSummary {
+        name = text.Copy(value.name)
+        packageName = text.Copy(value.packageName)
+        span = value.span
+        kind = value.kind
+        fieldCount = 0
+        methodCount = 0
+        constructorCount = 0
+        fileCount = 0
+    }
+    var fields = lsListTake<structField>(&value.fields)
+    summary.fieldCount = fields.len()
+    lsListRestore<structField>(&value.fields, $fields)
+    syntax.structs.restore(declaration, $value)
+    var files = newArena<u64>()
+    discard files.add(summary.span.source)
+    var index u64 = 0
+    while index < syntax.functions.len() {
+        const function = match syntax.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        const owned = function.ownerType == summary.name &&
+            (!requireSource || function.span.source < sourceCount)
+        const constructor = function.constructor
+        const source = function.span.source
+        syntax.functions.restore(index, $function)
+        index += 1
+        if !owned continue
+        if constructor {
+            summary.constructorCount += 1
+        }
+        if !constructor {
+            summary.methodCount += 1
+        }
+        if !lsU64Contains(&files, source) {
+            discard files.add(source)
+        }
+    }
+    summary.fileCount = files.len()
+    summary
+}
+
+fn lsU64Contains(&values arena<u64>, value u64) bool {
+    var index u64 = 0
+    while index < values.len() {
+        if lsU64At(&values, index) == value return true
+        index += 1
+    }
+    false
+}
+
+fn lsPositionLocation(uri String, contents String, offset u64) String {
+    var object = newLsJsonObject()
+    object.Set("uri", lsJsonQuote(uri))
+    object.Set("position", lsPositionJson(lsPositionAt(contents, offset)))
+    object.Render()
+}
+
+// Collects the nominal types a symbol refers to, each once, in the order
+// they appear.
+struct lsTypeTargets {
+    seen own arena<lsSymbolId>
+    items own lsJsonArray
+}
+
+fn newLsTypeTargets() own lsTypeTargets {
+    own lsTypeTargets { seen = newArena<lsSymbolId>() items = newLsJsonArray() }
+}
+
+methods lsServer {
+    fn AppendTypeTarget(
+        &self,
+        &entry lsCachedAnalysis,
+        symbol Option<lsSymbol>,
+        &targets lsTypeTargets
+    ) void {
+        var value = lsEmptySymbol()
+        match symbol {
+            None: {
+                return
+            }
+            Some(found): {
+                value = lsSymbolCopy(found)
+            }
+        }
+        const kind = value.id.kind
+        if kind != lsKindStruct() && kind != lsKindEnum() && kind != lsKindContract() return
+        if value.definition.source >= entry.analysis.loaded.sources.len() return
+        var index u64 = 0
+        while index < targets.seen.len() {
+            const seen = match targets.seen.take(index) {
+                None: panic("type target slot is empty")
+                Some(found): found
+            }
+            targets.seen.restore(index, seen)
+            if lsSameId(seen, value.id) return
+            index += 1
+        }
+        discard targets.seen.add(value.id)
+        const identity = lsSourceIdentity(&entry.analysis.loaded.sources, value.definition.source)
+        const contents = lsSourceText(&entry.analysis.loaded.sources, value.definition.source)
+        var object = newLsJsonObject()
+        object.Set("label", lsJsonQuote(value.name))
+        object.Set("uri", lsJsonQuote(self.SourceUri(identity)))
+        object.Set("position", lsPositionJson(lsPositionAt(contents, value.definition.offset)))
+        targets.items.Add(object.Render())
+    }
+
+    fn AppendTypeSyntaxTargets(
+        &self,
+        &entry lsCachedAnalysis,
+        &type typeSyntax,
+        &targets lsTypeTargets
+    ) void {
+        var symbol Option<lsSymbol> = .None
+        match lsIndexOccurrenceAt(&entry, type.span.source, type.span.offset) {
+            None: {}
+            Some(found): {
+                symbol = lsIndexSymbol(&entry, found.symbol)
+            }
+        }
+        self.AppendTypeTarget(&entry, symbol, &targets)
+        var arguments = lsListTake<typeSyntax>(&type.arguments)
+        var index u64 = 0
+        while index < arguments.len() {
+            var argument = match arguments.take(index) {
+                None: panic("type argument slot is empty")
+                Some(found): found
+            }
+            self.AppendTypeSyntaxTargets(&entry, &argument, &targets)
+            arguments.restore(index, $argument)
+            index += 1
+        }
+        lsListRestore<typeSyntax>(&type.arguments, $arguments)
+    }
+
+    fn AppendParameterTargets(
+        &self,
+        &entry lsCachedAnalysis,
+        &parameters collections.List<parameter>,
+        first u64,
+        &targets lsTypeTargets
+    ) void {
+        var items = lsListTake<parameter>(&parameters)
+        var index = first
+        while index < items.len() {
+            var item = match items.take(index) {
+                None: panic("parameter slot is empty")
+                Some(found): found
+            }
+            self.AppendTypeSyntaxTargets(&entry, &item.type, &targets)
+            items.restore(index, $item)
+            index += 1
+        }
+        lsListRestore<parameter>(&parameters, $items)
+    }
+
+    fn SymbolTypeTargets(&self, &entry lsCachedAnalysis, symbol lsSymbol) own lsJsonArray {
+        var targets = newLsTypeTargets()
+        const kind = symbol.id.kind
+        const owner = symbol.id.owner
+        var syntax = replace entry.analysis.loaded.program with newProgram()
+        var handled = false
+        if (kind == lsKindFunction() || kind == lsKindMethod()) && owner < syntax.functions.len() {
+            var function = match syntax.functions.take(owner) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            const first u64 = 1 if optionReceiverPresent(function.receiver) else 0
+            self.AppendParameterTargets(&entry, &function.parameters, first, &targets)
+            self.AppendTypeSyntaxTargets(&entry, &function.returnType, &targets)
+            syntax.functions.restore(owner, $function)
+            handled = true
+        }
+        if !handled && kind == lsKindContractMethod() && owner < syntax.contracts.len() {
+            var contractId = match syntax.contracts.take(owner) {
+                None: panic("contract slot is empty")
+                Some(found): found
+            }
+            var methodItems = lsListTake<contractMethod>(&contractId.methodList)
+            if symbol.id.member < methodItems.len() {
+                var method = match methodItems.take(symbol.id.member) {
+                    None: panic("method slot is empty")
+                    Some(found): found
+                }
+                self.AppendParameterTargets(&entry, &method.parameters, 0, &targets)
+                self.AppendTypeSyntaxTargets(&entry, &method.returnType, &targets)
+                methodItems.restore(symbol.id.member, $method)
+                handled = true
+            }
+            lsListRestore<contractMethod>(&contractId.methodList, $methodItems)
+            syntax.contracts.restore(owner, $contractId)
+        }
+        if !handled && kind == lsKindAttribute() && owner < syntax.attributeDeclarations.len() {
+            var declaration = match syntax.attributeDeclarations.take(owner) {
+                None: panic("attribute slot is empty")
+                Some(found): found
+            }
+            self.AppendParameterTargets(&entry, &declaration.parameters, 0, &targets)
+            syntax.attributeDeclarations.restore(owner, $declaration)
+            handled = true
+        }
+        entry.analysis.loaded.program = syntax
+        if !handled {
+            const definition = lsIndexTypeDefinition(&entry, symbol.id)
+            self.AppendTypeTarget(&entry, definition, &targets)
+        }
+        const lsTypeTargets { seen items } = targets
+        discard seen
+        items
+    }
+
+    fn HoverIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const sourceId = lsSourceIdForUri(&entry.analysis.loaded.sources, uri)
+        const position = lsRequestPosition(&request, params)
+        var requestOffset Option<u64> = .None
+        match sourceId {
+            None: {}
+            Some(id): {
+                match position {
+                    None: {}
+                    Some(at): {
+                        const contents = lsSourceText(&entry.analysis.loaded.sources, id)
+                        requestOffset = lsOffsetAt(contents, at)
+                        match self.KeywordHover(&entry, id, contents, at, requestOffset) {
+                            None: {}
+                            Some(found): {
+                                return found
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        const found = lsSemanticSymbolAt(&entry, uri, &request, params)
+        var symbol Option<lsSymbol> = .None
+        var word = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+        match found {
+            None: {}
+            Some(value): {
+                symbol = lsIndexSymbol(&entry, value.id)
+                word = value.word
+            }
+        }
+        const resolved = match symbol {
+            None: {
+                match sourceId {
+                    None: {}
+                    Some(id): {
+                        match requestOffset {
+                            None: {}
+                            Some(offset): {
+                                match lsExpressionHover(&entry, id, offset) {
+                                    None: {}
+                                    Some(hover): {
+                                        return hover
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return "null"
+            }
+            Some(value): value
+        }
+        const id = match sourceId {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        return self.SymbolHover(&entry, resolved, id, word)
+    }
+
+    fn KeywordHover(
+        &self,
+        &entry lsCachedAnalysis,
+        sourceId u64,
+        contents String,
+        position lsPosition,
+        offset Option<u64>
+    ) Option<String> {
+        match offset {
+            None: {}
+            Some(at): {
+                match lsImportAt(&entry.analysis.loaded.program, sourceId, at) {
+                    None: {}
+                    Some(imported): {
+                        var count u64 = 0
+                        var index u64 = 0
+                        while index < entry.analysis.loaded.sources.len() {
+                            if lsSourcePackage(&entry.analysis.loaded.sources, index) ==
+                                imported.packageName {
+                                count += 1
+                            }
+                            index += 1
+                        }
+                        var detail = "package " + imported.packageName
+                        if !text.IsEmpty(imported.alias) {
+                            detail += " as " + imported.alias
+                        }
+                        detail += "\n\n" + lsPlural(count, " source file", " source files")
+                        return .Some(lsHoverJson(
+                                "```foundation\n" + detail + "\n```", contents, imported.span))
+                    }
+                }
+            }
+        }
+        const word = match lsWordAt(contents, position, sourceId) {
+            None: {
+                return .None
+            }
+            Some(found): found
+        }
+        const keyword = lsSlice(contents, word.offset, word.offset + word.length)
+        match lsBuiltinInfo(keyword) {
+            None: {}
+            Some(found): {
+                var builtin = found
+                return .Some(lsHoverJson(lsBuiltinHover(&builtin), contents, word))
+            }
+        }
+        const documentation = lsKeywordDocumentation(contents, word, keyword)
+        if text.IsEmpty(documentation) return .None
+        .Some(lsHoverJson(documentation, contents, word))
+    }
+
+    fn SymbolHover(
+        &self,
+        &entry lsCachedAnalysis,
+        symbol lsSymbol,
+        sourceId u64,
+        word sourceSpan
+    ) String {
+        var value = "```foundation\n" + symbol.detail + "\n```"
+        if !text.IsEmpty(symbol.documentation) {
+            value += "\n\n" + symbol.documentation
+        }
+        var syntax = replace entry.analysis.loaded.program with newProgram()
+        value = lsDocumentedMembers(&syntax, &entry.analysis.loaded.sources, symbol, value)
+        entry.analysis.loaded.program = syntax
+        var result = newLsJsonObject()
+        var type Option<lsSymbol> = .None
+        if symbol.id.kind == lsKindStruct() {
+            type = .Some(lsSymbolCopy(symbol))
+        }
+        if symbol.id.kind != lsKindStruct() {
+            type = lsIndexTypeDefinition(&entry, symbol.id)
+        }
+        match type {
+            None: {}
+            Some(found): {
+                if found.id.kind == lsKindStruct() {
+                    const summary = lsStructSummaryOf(
+                        &entry.analysis.loaded.program, found.id.owner, false, 0)
+                    var line = "\n\n" + lsPlural(summary.fieldCount, " field", " fields")
+                    if summary.constructorCount != 0 {
+                        line += ", " + lsPlural(
+                            summary.constructorCount, " constructor", " constructors")
+                    }
+                    line += ", " + lsPlural(
+                        summary.methodCount, " method across ", " methods across ") +
+                        lsPlural(summary.fileCount, " file", " files")
+                    value += line
+                    const identity = lsSourceIdentity(
+                        &entry.analysis.loaded.sources, summary.span.source)
+                    const contents = lsSourceText(
+                        &entry.analysis.loaded.sources, summary.span.source)
+                    result.Set(
+                        "foundationComposite",
+                        lsPositionLocation(self.SourceUri(identity), contents, summary.span.offset)
+                    )
+                }
+            }
+        }
+        var types = self.SymbolTypeTargets(&entry, symbol)
+        if types.Len() != 0 {
+            result.Set("foundationTypes", types.Render())
+        }
+        result.Set("contents", lsMarkdown(value))
+        result.Set(
+            "range", lsSpanRange(lsSourceText(&entry.analysis.loaded.sources, sourceId), word))
+        result.Render()
+    }
+}
+
+fn lsEmptySymbol() lsSymbol {
+    lsSymbol {
+        id = lsId(0, 0, 0)
+        name = ""
+        detail = ""
+        scope = ""
+        definition = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+        renameable = false
+        documentation = ""
+    }
+}
+
+fn lsSymbolCopy(value lsSymbol) lsSymbol {
+    lsSymbol {
+        id = value.id
+        name = text.Copy(value.name)
+        detail = text.Copy(value.detail)
+        scope = text.Copy(value.scope)
+        definition = value.definition
+        renameable = value.renameable
+        documentation = text.Copy(value.documentation)
+    }
+}

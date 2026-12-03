@@ -62,11 +62,11 @@ methods parser {
                         var more = true
                         while more {
                             var argumentName Option<String> = .None
-                            const argumentSpan = self.currentToken().span
+                            const argumentSpan = self.currentSpan()
                             if self.check(.Identifier) &&
-                                sameTokenKind(self.peekToken(1).kind, .Equal) {
+                                self.peekIs(1, .Equal) {
                                 const named = self.advance()
-                                discard self.advance()
+                                self.skip()
                                 argumentName = .Some(text.Copy(named.text))
                             }
                             const value = self.parseExpression()
@@ -111,7 +111,7 @@ methods parser {
             self.diagnostics.reportError(
                 "FDN1154", "expected attribute target", current.span)
             if !self.atEnd() {
-                discard self.advance()
+                self.skip()
             }
             return .None
         }

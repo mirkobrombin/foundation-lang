@@ -30,6 +30,9 @@ struct parser {
     diagnostics own diagnostics
     program own program
     current u64
+    currentCode i32
+    currentSnapshot tokenSnapshot
+    previousSnapshot tokenSnapshot
     blockDepth u64
     expressionDepth u64
     expressionCalls u64
@@ -50,11 +53,18 @@ fn parse(
     installBuiltins bool,
     target targetPlatform
 ) own parseResult {
+    var buffer = newTokenBuffer($tokens)
+    const first = buffer.firstSnapshot()
+    const firstCode = tokenCode(first.kind)
+    const previous = copyTokenSnapshot(first)
     var state = own parser {
-        tokens = newTokenBuffer($tokens)
+        tokens = buffer
         diagnostics = diagnostics
         program = newProgram()
         current = 0
+        currentCode = firstCode
+        currentSnapshot = first
+        previousSnapshot = previous
         blockDepth = 0
         expressionDepth = 0
         expressionCalls = 0
@@ -113,12 +123,11 @@ methods parser {
     }
 
     fn currentToken(&self) tokenSnapshot {
-        self.tokens.snapshot(self.current)
+        copyTokenSnapshot(self.currentSnapshot)
     }
 
     fn previousToken(&self) tokenSnapshot {
-        if self.current == 0 return self.currentToken()
-        self.tokens.snapshot(self.current - 1)
+        copyTokenSnapshot(self.previousSnapshot)
     }
 
     fn peekToken(&self, distance u64) tokenSnapshot {
@@ -127,21 +136,49 @@ methods parser {
         self.tokens.snapshot(self.tokens.len() - 1)
     }
 
+    fn currentSpan(&self) sourceSpan {
+        self.currentSnapshot.span
+    }
+
+    fn previousSpan(&self) sourceSpan {
+        self.previousSnapshot.span
+    }
+
+    fn peekIndex(&self, distance u64) u64 {
+        const index = self.current + distance
+        if index < self.tokens.len() return index
+        self.tokens.len() - 1
+    }
+
+    fn peekIs(&self, distance u64, kind tokenKind) bool {
+        self.tokens.kindIs(self.peekIndex(distance), kind)
+    }
+
+    fn peekSpan(&self, distance u64) sourceSpan {
+        self.tokens.span(self.peekIndex(distance))
+    }
+
     fn advance(&self) tokenSnapshot {
-        if !self.atEnd() {
-            self.current += 1
-        }
+        self.skip()
         self.previousToken()
     }
 
+    fn skip(&self) void {
+        if !self.atEnd() {
+            self.current += 1
+            const next = self.tokens.snapshot(self.current)
+            self.currentCode = tokenCode(next.kind)
+            self.previousSnapshot = replace self.currentSnapshot with next
+        }
+    }
+
     fn check(&self, kind tokenKind) bool {
-        const current = self.currentToken()
-        tokenCode(current.kind) == tokenCode(kind)
+        self.currentCode == tokenCode(kind)
     }
 
     fn matchToken(&self, kind tokenKind) bool {
         if !self.check(kind) return false
-        discard self.advance()
+        self.skip()
         true
     }
 
@@ -159,7 +196,7 @@ methods parser {
 
     fn continuesLine(&self) bool {
         if self.current == 0 return false
-        self.currentToken().span.line == self.previousToken().span.line
+        self.currentSnapshot.span.line == self.previousSnapshot.span.line
     }
 
     fn parseProgram(&self) void {
@@ -196,7 +233,7 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN1093",
                     "an import ending in a keyword requires an explicit alias",
-                    self.previousToken().span
+                    self.previousSpan()
                 )
             }
             discard self.program.imports.add($importDeclaration {
@@ -233,7 +270,7 @@ methods parser {
                     self.diagnostics.reportError(
                         "FDN1160",
                         "methods block cannot be attributed",
-                        self.currentToken().span
+                        self.currentSpan()
                     )
                 }
                 discard declarationAttributes
@@ -322,7 +359,7 @@ methods parser {
                     self.diagnostics.reportError(
                         "FDN1159",
                         "attribute declaration cannot be attributed",
-                        self.currentToken().span
+                        self.currentSpan()
                     )
                 }
                 const declaration = self.parseAttributeDeclaration()
@@ -385,7 +422,7 @@ methods parser {
             const current = self.currentToken()
             self.diagnostics.reportError(
                 "FDN1001", "expected type or function declaration", current.span)
-            discard self.advance()
+            self.skip()
         }
     }
 
@@ -413,9 +450,9 @@ methods parser {
         var name = text.Copy(first.text)
         const span = first.span
         while self.matchToken(.Dot) {
-            if self.currentToken().span.line != self.previousToken().span.line {
+            if self.currentSpan().line != self.previousSpan().line {
                 self.diagnostics.reportError(
-                    text.Copy(code), text.Copy(message), self.currentToken().span)
+                    text.Copy(code), text.Copy(message), self.currentSpan())
                 break
             }
             const segment = self.nameSegment(

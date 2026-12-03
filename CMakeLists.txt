@@ -389,8 +389,8 @@ endif()
 add_executable(foundationc compiler/src/main.cpp)
 target_link_libraries(foundationc PRIVATE foundation_compiler)
 
-add_executable(foundation-ls compiler/src/lsp_main.cpp)
-target_link_libraries(foundation-ls PRIVATE foundation_compiler)
+add_executable(foundation-ls-stage0 compiler/src/lsp_main.cpp)
+target_link_libraries(foundation-ls-stage0 PRIVATE foundation_compiler)
 
 if(WIN32)
     set(FOUNDATION_SELFHOST_TARGET windows)
@@ -417,13 +417,23 @@ set(FOUNDATION_SELFHOST_STAGE1 "${FOUNDATION_SELFHOST_DIRECTORY}/stage1.c")
 set(FOUNDATION_SELFHOST_STAGE2 "${FOUNDATION_SELFHOST_DIRECTORY}/stage2.c")
 set(FOUNDATION_SELFHOST_STAGE3 "${FOUNDATION_SELFHOST_DIRECTORY}/stage3.c")
 set(FOUNDATION_SELFHOST_STAMP "${FOUNDATION_SELFHOST_DIRECTORY}/bootstrap.stamp")
-file(GLOB_RECURSE FOUNDATION_SELFHOST_INPUTS CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/*.fn"
+file(GLOB_RECURSE FOUNDATION_SELFHOST_LIBRARY_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/src/*.fn"
     "${CMAKE_CURRENT_SOURCE_DIR}/foundation/*.fn"
     "${CMAKE_CURRENT_SOURCE_DIR}/std/*.fn"
 )
-list(APPEND FOUNDATION_SELFHOST_INPUTS
+list(APPEND FOUNDATION_SELFHOST_LIBRARY_INPUTS
     "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/foundation.package"
+)
+file(GLOB_RECURSE FOUNDATION_SELFHOST_TEST_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/tests/*.fn"
+)
+set(FOUNDATION_SELFHOST_INPUTS
+    ${FOUNDATION_SELFHOST_LIBRARY_INPUTS}
+    ${FOUNDATION_SELFHOST_TEST_INPUTS}
+)
+file(GLOB_RECURSE FOUNDATION_LS_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/*.fn"
 )
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
@@ -514,9 +524,42 @@ add_custom_target(foundation_selfhost_verify
     VERBATIM
 )
 add_dependencies(foundation_selfhost_verify foundation_selfhost_bootstrap)
+set(FOUNDATION_LS_PROJECT "${FOUNDATION_SELFHOST_DIRECTORY}/ls")
+set(FOUNDATION_LS_SOURCE "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-ls.c")
+add_custom_command(
+    OUTPUT "${FOUNDATION_LS_SOURCE}"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOUNDATION_LS_PROJECT}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_LS_PROJECT}"
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/foundation.package"
+        "${FOUNDATION_LS_PROJECT}/foundation.package"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/src"
+        "${FOUNDATION_LS_PROJECT}/src"
+    COMMAND ${CMAKE_COMMAND} -E rm "${FOUNDATION_LS_PROJECT}/src/main.fn"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls"
+        "${FOUNDATION_LS_PROJECT}/src"
+    COMMAND ${CMAKE_COMMAND} -E env
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        $<TARGET_FILE:foundationc> package resolve
+        "${FOUNDATION_LS_PROJECT}"
+        --target "${FOUNDATION_SELFHOST_TARGET}"
+    COMMAND ${CMAKE_COMMAND} -E env
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        $<TARGET_FILE:foundationc> emit-c
+        "${FOUNDATION_LS_PROJECT}"
+        -o "${FOUNDATION_LS_SOURCE}"
+    DEPENDS foundationc ${FOUNDATION_SELFHOST_LIBRARY_INPUTS} ${FOUNDATION_LS_INPUTS}
+    VERBATIM
+)
+add_executable(foundation-ls "${FOUNDATION_LS_SOURCE}")
+target_include_directories(foundation-ls PRIVATE runtime/include)
+target_link_libraries(foundation-ls PRIVATE foundation_runtime)
 if(MSVC)
     target_link_options(foundationc PRIVATE /STACK:16777216)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
+    target_link_options(foundation-ls-stage0 PRIVATE /STACK:16777216)
     target_link_options(foundationc_selfhost_stage1 PRIVATE /STACK:16777216)
     target_link_options(foundationc_selfhost PRIVATE /STACK:16777216)
 endif()
@@ -570,7 +613,8 @@ if(MSVC)
     target_compile_options(foundation_runtime PRIVATE /W4)
     target_compile_options(foundation_compiler PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundationc PRIVATE /W4 /permissive- /EHsc)
-    target_compile_options(foundation-ls PRIVATE /W4 /permissive- /EHsc)
+    target_compile_options(foundation-ls-stage0 PRIVATE /W4 /permissive- /EHsc)
+    target_compile_options(foundation-ls PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
     set_source_files_properties(
         compiler/src/driver.cpp
         compiler/src/llvm_codegen.cpp
@@ -587,6 +631,7 @@ if(MSVC)
         target_compile_options(foundation_compiler PRIVATE /WX)
         target_compile_options(foundationc PRIVATE /WX)
         target_compile_options(foundation-ls PRIVATE /WX)
+        target_compile_options(foundation-ls-stage0 PRIVATE /WX)
         target_compile_options(foundationc_selfhost_stage1 PRIVATE /WX)
         target_compile_options(foundationc_selfhost PRIVATE /WX)
     endif()
@@ -594,7 +639,8 @@ else()
     target_compile_options(foundation_runtime PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundation_compiler PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc PRIVATE -Wall -Wextra -Wpedantic)
-    target_compile_options(foundation-ls PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(foundation-ls-stage0 PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(foundation-ls PRIVATE -O2 -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE -O2 -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc_selfhost PRIVATE -O2 -Wall -Wextra -Wpedantic)
     if(FOUNDATION_WARNINGS_AS_ERRORS)
@@ -602,6 +648,7 @@ else()
         target_compile_options(foundation_compiler PRIVATE -Werror)
         target_compile_options(foundationc PRIVATE -Werror)
         target_compile_options(foundation-ls PRIVATE -Werror)
+        target_compile_options(foundation-ls-stage0 PRIVATE -Werror)
         target_compile_options(foundationc_selfhost_stage1 PRIVATE -Werror)
         target_compile_options(foundationc_selfhost PRIVATE -Werror)
     endif()
@@ -621,7 +668,9 @@ if(FOUNDATION_BUILD_FUZZERS)
         FOUNDATION_GENERATED_ADDRESS_UNDEFINED_SANITIZER=1
     )
     target_link_options(foundationc PRIVATE -fsanitize=address,undefined)
+    target_compile_options(foundation-ls PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-ls PRIVATE -fsanitize=address,undefined)
+    target_link_options(foundation-ls-stage0 PRIVATE -fsanitize=address,undefined)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE -fsanitize=address,undefined)
     target_link_options(foundationc_selfhost_stage1 PRIVATE -fsanitize=address,undefined)
     target_compile_options(foundationc_selfhost PRIVATE -fsanitize=address,undefined)
@@ -1849,6 +1898,11 @@ if(BUILD_TESTING)
 
     add_test(NAME compiler.unit COMMAND foundation_compiler_tests)
     add_test(NAME tooling.lsp.unit COMMAND foundation_lsp_tests)
+    add_test(NAME tooling.lsp.selfhost COMMAND foundation_lsp_tests)
+    set_tests_properties(tooling.lsp.selfhost PROPERTIES
+        ENVIRONMENT "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>"
+        TIMEOUT 3600
+    )
     add_test(NAME tooling.formatter.unit COMMAND foundation_formatter_tests)
     if(FOUNDATION_BUILD_FUZZERS)
         set_tests_properties(tooling.lsp.unit PROPERTIES TIMEOUT 3600)

@@ -1,0 +1,178 @@
+package foundation.compiler
+
+import std.text
+
+// An expression found at a request offset and the span it is presented with.
+struct lsHit {
+    expression u64
+    span sourceSpan
+}
+
+fn lsChannelOperationPresent(&model semanticModel, id u64) bool {
+    var value = match model.channelOperationTargets.take(id) {
+        None: panic("channel target slot is empty")
+        Some(found): found
+    }
+    var present = false
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            present = true
+            value = .Some(found)
+        }
+    }
+    model.channelOperationTargets.restore(id, $value)
+    present
+}
+
+// Reports whether the channel operation of an expression sends.
+fn lsChannelOperationSends(&model semanticModel, id u64) bool {
+    var value = match model.channelOperationTargets.take(id) {
+        None: panic("channel target slot is empty")
+        Some(found): found
+    }
+    var sends = false
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            sends = found.kind.Matches("Send")
+            value = .Some(found)
+        }
+    }
+    model.channelOperationTargets.restore(id, $value)
+    sends
+}
+
+fn lsNumericConversionPresent(&model semanticModel, id u64) bool {
+    var value = match model.callTargets.take(id) {
+        None: panic("call target slot is empty")
+        Some(found): found
+    }
+    var present = false
+    match replace value with .None {
+        None: {}
+        Some(found): {
+            var target = found
+            present = target.kind.Matches("NumericConversion")
+            value = .Some(target)
+        }
+    }
+    model.callTargets.restore(id, $value)
+    present
+}
+
+fn lsMemberHit(&syntax program, source String, sourceId u64, id u64, offset u64) Option<lsHit> {
+    const info = lsExpression(&syntax, id)
+    if info.kind != "Member" || info.span.source != sourceId return .None
+    const span = lsNameSpan(source, info.span, info.name)
+    if offset >= span.offset && offset <= span.offset + span.length {
+        return .Some(lsHit { expression = id span = span })
+    }
+    .None
+}
+
+// The kinds of expression a hover can explain without a symbol.
+fn lsExpressionLookup(
+    &syntax program,
+    &model semanticModel,
+    source String,
+    sourceId u64,
+    offset u64,
+    kind String
+) Option<lsHit> {
+    var id u64 = 0
+    while id < syntax.expressions.len() {
+        const current = id
+        id += 1
+        if kind == "channel" {
+            if current >= model.channelOperationTargets.len() break
+            if !lsChannelOperationPresent(&model, current) continue
+        }
+        if kind == "clone" {
+            if current >= model.channelSenderClones.len() break
+            if !lsBoolAt(&model.channelSenderClones, current) continue
+        }
+        if kind == "conversion" {
+            if current >= model.callTargets.len() break
+            if !lsNumericConversionPresent(&model, current) continue
+        }
+        if kind == "empty" {
+            if current >= model.emptyTests.len() break
+            if !lsBoolAt(&model.emptyTests, current) continue
+            if !lsUnaryNot(&syntax, current) continue
+            const expressionSpan = lsExpressionSpan(&syntax, current)
+            if expressionSpan.source != sourceId continue
+            const span = sourceSpan {
+                offset = sourceId
+                length = expressionSpan.offset
+                line = 1
+                column = 0
+                source = 0
+            }
+            if offset >= span.offset && offset <= span.offset + span.length {
+                return .Some(lsHit { expression = current span = span })
+            }
+            continue
+        }
+        match lsMemberHit(&syntax, source, sourceId, current, offset) {
+            None: {}
+            Some(found): {
+                return .Some(found)
+            }
+        }
+    }
+    .None
+}
+
+fn lsUnaryNot(&syntax program, id u64) bool {
+    const info = lsExpression(&syntax, id)
+    info.kind == "Unary" && info.negation
+}
+
+fn lsContractExtends(&model semanticModel, contractId u64, target u64, &visited arena<u64>) bool {
+    if contractId == target return true
+    if contractId >= model.contracts.len() return false
+    var index u64 = 0
+    while index < visited.len() {
+        if lsU64At(&visited, index) == contractId return false
+        index += 1
+    }
+    discard visited.add(contractId)
+    var declaration = match model.contracts.take(contractId) {
+        None: panic("contract slot is empty")
+        Some(found): found
+    }
+    var parents = copySemanticTypeArena(&declaration.parents)
+    model.contracts.restore(contractId, $declaration)
+    index = 0
+    while index < parents.len() {
+        const parent = lsTypeAt(&parents, index)
+        index += 1
+        if parent.kind.Matches("ContractValue") &&
+            lsContractExtends(&model, parent.declaration, target, &visited) {
+            return true
+        }
+    }
+    false
+}
+
+fn lsStructImplements(&model semanticModel, declaration u64, contractId u64) bool {
+    if declaration >= model.structs.len() return false
+    var value = match model.structs.take(declaration) {
+        None: panic("struct slot is empty")
+        Some(found): found
+    }
+    var implementations = copySemanticTypeArena(&value.implementations)
+    model.structs.restore(declaration, $value)
+    var index u64 = 0
+    while index < implementations.len() {
+        const implementation = lsTypeAt(&implementations, index)
+        index += 1
+        var visited = newArena<u64>()
+        if implementation.kind.Matches("ContractValue") &&
+            lsContractExtends(&model, implementation.declaration, contractId, &visited) {
+            return true
+        }
+    }
+    false
+}

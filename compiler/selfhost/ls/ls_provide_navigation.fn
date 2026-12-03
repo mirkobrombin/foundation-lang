@@ -1,0 +1,352 @@
+package foundation.compiler
+
+import std.text
+
+fn lsStructIndexByName(&syntax program, name String) Option<u64> {
+    var index u64 = 0
+    while index < syntax.structs.len() {
+        const value = match syntax.structs.take(index) {
+            None: panic("struct slot is empty")
+            Some(found): found
+        }
+        const same = value.name == name
+        syntax.structs.restore(index, $value)
+        if same return .Some(index)
+        index += 1
+    }
+    .None
+}
+
+fn lsSymbolLocation(&entry lsCachedAnalysis, symbol lsSymbol) String {
+    const identity = lsSourceIdentity(&entry.analysis.loaded.sources, symbol.definition.source)
+    const contents = lsSourceText(&entry.analysis.loaded.sources, symbol.definition.source)
+    lsLocationJson(lsPathToFileUri(identity), contents, symbol.definition)
+}
+
+methods lsServer {
+    fn WithAnalysis(&self, &request lsJsonDocument, params Option<u64>, empty String, kind String) String {
+        const uri = match lsParamsUri(&request, params) {
+            None: {
+                return text.Copy(empty)
+            }
+            Some(found): found
+        }
+        const slot = match self.AnalyzeUri(uri) {
+            None: {
+                return text.Copy(empty)
+            }
+            Some(found): found
+        }
+        var entry = self.TakeCached(slot)
+        const result = self.ProvideIn(&entry, uri, &request, params, kind)
+        self.RestoreCached(slot, $entry)
+        result
+    }
+
+    fn ProvideIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>,
+        kind String
+    ) String {
+        if kind == "definition" return self.DefinitionIn(&entry, uri, &request, params)
+        if kind == "typeDefinition" return self.TypeDefinitionIn(&entry, uri, &request, params)
+        if kind == "implementation" return self.ImplementationsIn(&entry, uri, &request, params)
+        if kind == "highlight" return self.HighlightsIn(&entry, uri, &request, params)
+        if kind == "hover" return self.HoverIn(&entry, uri, &request, params)
+        if kind == "codeLens" return self.CodeLensesIn(&entry, uri)
+        if kind == "prepareTypeHierarchy" {
+            return self.PrepareHierarchyIn(&entry, uri, &request, params, false)
+        }
+        if kind == "prepareCallHierarchy" {
+            return self.PrepareHierarchyIn(&entry, uri, &request, params, true)
+        }
+        if kind == "references" return self.ReferencesIn(&entry, uri, &request, params)
+        if kind == "prepareRename" return self.PrepareRenameIn(&entry, uri, &request, params)
+        if kind == "rename" return self.RenameIn(&entry, uri, &request, params)
+        self.ProvideMoreIn(&entry, uri, &request, params, kind)
+    }
+
+    fn PackageLocations(&self, &entry lsCachedAnalysis, packageName String) String {
+        var result = newLsJsonArray()
+        var index u64 = 0
+        while index < entry.analysis.loaded.sources.len() {
+            const sourceId = index
+            index += 1
+            const identity = lsSourceIdentity(&entry.analysis.loaded.sources, sourceId)
+            if lsSourcePackage(&entry.analysis.loaded.sources, sourceId) != packageName ||
+                text.IsEmpty(identity) {
+                continue
+            }
+            const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+            result.Add(lsLocationJson(
+                    self.SourceUri(identity),
+                    contents,
+                    lsPackageNameSpan(contents, packageName, sourceId)
+                ))
+        }
+        result.Render()
+    }
+
+    fn DefinitionIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const position = lsRequestPosition(&request, params)
+        match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {}
+            Some(sourceId): {
+                match position {
+                    None: {}
+                    Some(at): {
+                        const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+                        match lsOffsetAt(contents, at) {
+                            None: {}
+                            Some(offset): {
+                                match lsImportAt(&entry.analysis.loaded.program, sourceId, offset) {
+                                    None: {}
+                                    Some(imported): {
+                                        return self.PackageLocations(&entry, imported.packageName)
+                                    }
+                                }
+                            }
+                        }
+                        match lsWordAt(contents, at, sourceId) {
+                            None: {}
+                            Some(word): {
+                                const name = lsSlice(contents, word.offset, word.offset + word.length)
+                                match lsBuiltinInfo(name) {
+                                    None: {}
+                                    Some(found): {
+                                        var builtin = found
+                                        return lsBuiltinLocation(&builtin)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        const symbol = match lsIndexSymbol(&entry, found.id) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        if symbol.definition.source >= entry.analysis.loaded.sources.len() return "null"
+        var target = lsSymbolCopy(symbol)
+        const definitionPath = lsSourcePath(&entry.analysis.loaded.sources, symbol.definition.source)
+        if lsEndsWith(definitionPath, ".foundation.generated.fn") &&
+            symbol.id.kind == lsKindMethod() &&
+            symbol.id.owner < entry.analysis.loaded.program.functions.len() {
+            const owner = lsFunctionOwnerType(&entry.analysis.loaded.program, symbol.id.owner)
+            match lsStructIndexByName(&entry.analysis.loaded.program, owner) {
+                None: {}
+                Some(declaration): {
+                    match lsIndexSymbol(&entry, lsId(lsKindStruct(), declaration, 0)) {
+                        None: {}
+                        Some(type): {
+                            target = type
+                        }
+                    }
+                }
+            }
+        }
+        lsSymbolLocation(&entry, target)
+    }
+
+    fn TypeDefinitionIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        const type = match lsIndexTypeDefinition(&entry, found.id) {
+            None: {
+                return "null"
+            }
+            Some(value): value
+        }
+        if type.definition.source >= entry.analysis.loaded.sources.len() return "null"
+        lsSymbolLocation(&entry, type)
+    }
+
+    fn ImplementationsIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        if !lsHasModel(&entry.analysis) return "[]"
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "[]"
+            }
+            Some(value): value
+        }
+        const kind = found.id.kind
+        if kind != lsKindContract() && kind != lsKindContractMethod() return "[]"
+        const contractId = found.id.owner
+        var method Option<lsSymbol> = .None
+        if kind == lsKindContractMethod() {
+            method = lsIndexSymbol(&entry, found.id)
+        }
+        var methodName = ""
+        var hasMethod = false
+        match method {
+            None: {}
+            Some(value): {
+                methodName = text.Copy(value.name)
+                hasMethod = true
+            }
+        }
+        var result = newLsJsonArray()
+        var seen = newArena<sourceSpan>()
+        var syntax = replace entry.analysis.loaded.program with newProgram()
+        var model = match replace entry.analysis.model with .None {
+            None: panic("semantic model is missing")
+            Some(value): value
+        }
+        var declaration u64 = 0
+        while declaration < syntax.structs.len() {
+            const current = declaration
+            declaration += 1
+            if !lsStructImplements(&model, current, contractId) continue
+            var foundMethod = false
+            if hasMethod {
+                const ownerName = lsProgramStructName(&syntax, current)
+                var function u64 = 0
+                while function < syntax.functions.len() {
+                    const candidate = function
+                    function += 1
+                    const value = match syntax.functions.take(candidate) {
+                        None: panic("function slot is empty")
+                        Some(found): found
+                    }
+                    const matches = optionReceiverPresent(value.receiver) &&
+                        value.ownerType == ownerName && metadataShortName(value.name) == methodName
+                    syntax.functions.restore(candidate, $value)
+                    if !matches continue
+                    match lsIndexSymbol(&entry, lsId(lsKindMethod(), candidate, 0)) {
+                        None: {}
+                        Some(symbol): {
+                            lsAddLocation(&entry, symbol.definition, &seen, &result)
+                            foundMethod = true
+                        }
+                    }
+                }
+            }
+            if !hasMethod || !foundMethod {
+                match lsIndexSymbol(&entry, lsId(lsKindStruct(), current, 0)) {
+                    None: {}
+                    Some(symbol): {
+                        lsAddLocation(&entry, symbol.definition, &seen, &result)
+                    }
+                }
+            }
+        }
+        entry.analysis.model = .Some(model)
+        entry.analysis.loaded.program = syntax
+        result.Render()
+    }
+
+    fn HighlightsIn(
+        &self,
+        &entry lsCachedAnalysis,
+        uri String,
+        &request lsJsonDocument,
+        params Option<u64>
+    ) String {
+        const sourceId = match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {
+                return "[]"
+            }
+            Some(value): value
+        }
+        const found = match lsSemanticSymbolAt(&entry, uri, &request, params) {
+            None: {
+                return "[]"
+            }
+            Some(value): value
+        }
+        var references = lsIndexReferences(&entry, found.id, true)
+        const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+        var result = newLsJsonArray()
+        var index u64 = 0
+        while index < references.len() {
+            const reference = lsOccurrenceAt(&references, index)
+            index += 1
+            if reference.span.source != sourceId continue
+            var object = newLsJsonObject()
+            object.Set("range", lsSpanRange(contents, reference.span))
+            object.Set("kind", "1")
+            result.Add(object.Render())
+        }
+        result.Render()
+    }
+}
+
+fn lsIndexReferences(&entry lsCachedAnalysis, id lsSymbolId, includeDefinition bool) own arena<lsOccurrence> {
+    lsEnsureIndex(&entry)
+    var index = match replace entry.index with .None {
+        None: panic("language index is missing")
+        Some(found): found
+    }
+    var result = index.References(id, includeDefinition)
+    entry.index = .Some(index)
+    result
+}
+
+fn lsAddLocation(
+    &entry lsCachedAnalysis,
+    span sourceSpan,
+    &seen arena<sourceSpan>,
+    &result lsJsonArray
+) void {
+    if span.source >= entry.analysis.loaded.sources.len() return
+    var index u64 = 0
+    while index < seen.len() {
+        const current = match seen.take(index) {
+            None: panic("location slot is empty")
+            Some(found): found
+        }
+        seen.restore(index, current)
+        if current.source == span.source && current.offset == span.offset return
+        index += 1
+    }
+    discard seen.add(span)
+    const identity = lsSourceIdentity(&entry.analysis.loaded.sources, span.source)
+    const contents = lsSourceText(&entry.analysis.loaded.sources, span.source)
+    result.Add(lsLocationJson(lsPathToFileUri(identity), contents, span))
+}
+
+fn lsBuiltinLocation(&builtin lsBuiltin) String {
+    const end u64 = 3 + text.ByteLen(builtin.name)
+    var object = newLsJsonObject()
+    object.Set("uri", lsJsonQuote(lsBuiltinDefinitionUri(&builtin)))
+    object.Set(
+        "range",
+        lsRangeJson(lsPosition { line = 3 character = 3 }, lsPosition { line = 3 character = end })
+    )
+    object.Render()
+}

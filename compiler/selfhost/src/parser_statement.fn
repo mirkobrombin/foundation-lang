@@ -108,8 +108,8 @@ methods parser {
         while !self.check(.RightBrace) && !self.atEnd() {
             if !self.check(.Identifier) {
                 self.diagnostics.reportError(
-                    "FDN1133", "expected field in struct pattern", self.currentToken().span)
-                discard self.advance()
+                    "FDN1133", "expected field in struct pattern", self.currentSpan())
+                self.skip()
             } else {
                 const field = self.advance()
                 var binding = text.Copy(field.text)
@@ -171,7 +171,7 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN1066",
                     "expected error binding or { after else",
-                    self.currentToken().span
+                    self.currentSpan()
                 )
             }
             elseBlock = .Some(self.parseBlock(false))
@@ -189,7 +189,7 @@ methods parser {
     fn parseReturnStatement(&self, start tokenSnapshot) u64 {
         var value Option<u64> = .None
         if !self.check(.RightBrace) && !self.atEnd() &&
-            self.currentToken().span.line == start.span.line {
+            self.currentSpan().line == start.span.line {
             value = .Some(self.parseExpression())
         }
         self.addStatement(.ReturnValue(returnStatement {
@@ -210,14 +210,14 @@ methods parser {
         const condition = self.parseExpression()
         self.structLiteralsAllowed = allowed
         if !self.check(.LeftBrace) {
-            const sameLine = self.currentToken().span.line == start.span.line
+            const sameLine = self.currentSpan().line == start.span.line
             const jump = self.check(.Return) || self.check(.Break) ||
                 self.check(.Continue)
             if !sameLine || !jump {
                 self.diagnostics.reportError(
                     "FDN1173",
                     "short if requires return, break, or continue on the same line",
-                    self.currentToken().span
+                    self.currentSpan()
                 )
             }
             var guarded u64 = 0
@@ -311,12 +311,12 @@ methods parser {
         continues bool
     ) u64 {
         if !self.check(.RightBrace) && !self.atEnd() &&
-            self.currentToken().span.line == start.span.line {
+            self.currentSpan().line == start.span.line {
             self.diagnostics.reportError(
                 "FDN1179",
                 "continue does not accept a value" if continues else
                 "break does not accept a value",
-                self.currentToken().span
+                self.currentSpan()
             )
         }
         if continues {
@@ -327,7 +327,7 @@ methods parser {
 
     fn parseSelectArmBlock(&self) u64 {
         if self.check(.LeftBrace) return self.parseBlock(false)
-        const span = self.currentToken().span
+        const span = self.currentSpan()
         var statements = collections.NewList<u64>()
         statements.PushFront($self.parseStatement())
         self.addBlock($statements, span)
@@ -345,10 +345,10 @@ methods parser {
                 var nanoseconds u64 = 0
                 var duration Option<u64> = .None
                 if self.check(.Integer) &&
-                    sameTokenKind(self.peekToken(1).kind, .Dot) &&
-                    sameTokenKind(self.peekToken(2).kind, .Identifier) {
+                    self.peekIs(1, .Dot) &&
+                    self.peekIs(2, .Identifier) {
                     const amount = self.advance()
-                    discard self.advance()
+                    self.skip()
                     const unit = self.advance()
                     const parsedMagnitude = parseUnsigned(text.Copy(amount.text))
                     if !parsedMagnitude.valid {
@@ -430,9 +430,9 @@ methods parser {
                 continue
             }
             var binding Option<String> = .None
-            var span = self.currentToken().span
+            var span = self.currentSpan()
             if self.matchToken(.Const) {
-                span = self.previousToken().span
+                span = self.previousSpan()
                 const name = self.expectToken(
                     .Identifier,
                     "FDN1151",
@@ -484,7 +484,7 @@ methods parser {
     }
 
     fn parseExpressionStatement(&self) u64 {
-        const start = self.currentToken().span
+        const start = self.currentSpan()
         const value = self.parseExpression()
         var assignment Option<assignmentOperator> = .None
         var assigned = false
@@ -541,7 +541,7 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN1214",
                     "expected error binding or { after else",
-                    self.currentToken().span
+                    self.currentSpan()
                 )
             }
             return self.addStatement(.ResultElse(resultElseStatement {
@@ -556,19 +556,16 @@ methods parser {
     }
 
     fn matchShiftAssignment(&self, marker tokenKind) bool {
-        const first = self.currentToken()
-        const second = self.peekToken(1)
-        const third = self.peekToken(2)
-        if !sameTokenKind(first.kind, marker) ||
-            !sameTokenKind(second.kind, marker) ||
-            !sameTokenKind(third.kind, .Equal) ||
-            spanEnd(first.span) != second.span.offset ||
-            spanEnd(second.span) != third.span.offset {
+        const first = self.currentSpan()
+        const second = self.peekSpan(1)
+        const third = self.peekSpan(2)
+        if !self.check(marker) || !self.peekIs(1, marker) || !self.peekIs(2, .Equal) ||
+            spanEnd(first) != second.offset || spanEnd(second) != third.offset {
             return false
         }
-        discard self.advance()
-        discard self.advance()
-        discard self.advance()
+        self.skip()
+        self.skip()
+        self.skip()
         true
     }
 
@@ -594,7 +591,7 @@ methods parser {
             if self.matchToken(.RightBrace) {
                 depth -= 1
             } else {
-                discard self.advance()
+                self.skip()
             }
         }
         self.addBlock(collections.NewList<u64>(), span)
@@ -602,38 +599,38 @@ methods parser {
 
     fn startsStructPattern(&self) bool {
         var distance u64 = 0
-        if !sameTokenKind(self.peekToken(distance).kind, .Identifier) return false
+        if !self.peekIs(distance, .Identifier) return false
         distance += 1
-        while sameTokenKind(self.peekToken(distance).kind, .Dot) &&
-            sameTokenKind(self.peekToken(distance + 1).kind, .Identifier) {
+        while self.peekIs(distance, .Dot) &&
+            self.peekIs(distance + 1, .Identifier) {
             distance += 2
         }
-        sameTokenKind(self.peekToken(distance).kind, .LeftBrace)
+        self.peekIs(distance, .LeftBrace)
     }
 
     fn startsTailIfExpression(&self) bool {
         if !self.check(.If) return false
         var position = self.current + 1
         while position < self.tokens.len() &&
-            !sameTokenKind(self.tokens.snapshot(position).kind, .LeftBrace) &&
-            !sameTokenKind(self.tokens.snapshot(position).kind, .Eof) {
+            !self.tokens.kindIs(position, .LeftBrace) &&
+            !self.tokens.kindIs(position, .Eof) {
             position += 1
         }
         const thenBlock = self.scanTailBlock(position)
         if !thenBlock.matched || !thenBlock.hasValue ||
             thenBlock.next >= self.tokens.len() ||
-            !sameTokenKind(self.tokens.snapshot(thenBlock.next).kind, .Else) {
+            !self.tokens.kindIs(thenBlock.next, .Else) {
             return false
         }
         const elseBlock = self.scanTailBlock(thenBlock.next + 1)
         elseBlock.matched && elseBlock.hasValue &&
             elseBlock.next < self.tokens.len() &&
-            sameTokenKind(self.tokens.snapshot(elseBlock.next).kind, .RightBrace)
+            self.tokens.kindIs(elseBlock.next, .RightBrace)
     }
 
     fn scanTailBlock(&self, position u64) tailBlockLookahead {
         if position >= self.tokens.len() ||
-            !sameTokenKind(self.tokens.snapshot(position).kind, .LeftBrace) {
+            !self.tokens.kindIs(position, .LeftBrace) {
             return tailBlockLookahead {
                 matched = false next = position hasValue = false
             }
@@ -642,11 +639,10 @@ methods parser {
         var current = contentStart
         var depth u64 = 1
         while current < self.tokens.len() && depth != 0 {
-            const kind = self.tokens.snapshot(current).kind
-            if sameTokenKind(kind, .LeftBrace) {
+            if self.tokens.kindIs(current, .LeftBrace) {
                 depth += 1
             }
-            if sameTokenKind(kind, .RightBrace) {
+            if self.tokens.kindIs(current, .RightBrace) {
                 depth -= 1
             }
             current += 1
@@ -658,16 +654,15 @@ methods parser {
         }
         const closing = current - 1
         var tailStart = closing - 1
-        const tailLine = self.tokens.snapshot(tailStart).span.line
+        const tailLine = self.tokens.span(tailStart).line
         while tailStart > contentStart &&
-            self.tokens.snapshot(tailStart - 1).span.line == tailLine {
+            self.tokens.span(tailStart - 1).line == tailLine {
             tailStart -= 1
         }
-        const kind = self.tokens.snapshot(tailStart).kind
-        const hasValue = !sameTokenKind(kind, .Let) &&
-            !sameTokenKind(kind, .Const) && !sameTokenKind(kind, .Var) &&
-            !sameTokenKind(kind, .Return) && !sameTokenKind(kind, .Discard) &&
-            !sameTokenKind(kind, .While) && !sameTokenKind(kind, .Select)
+        const hasValue = !self.tokens.kindIs(tailStart, .Let) &&
+            !self.tokens.kindIs(tailStart, .Const) && !self.tokens.kindIs(tailStart, .Var) &&
+            !self.tokens.kindIs(tailStart, .Return) && !self.tokens.kindIs(tailStart, .Discard) &&
+            !self.tokens.kindIs(tailStart, .While) && !self.tokens.kindIs(tailStart, .Select)
         tailBlockLookahead {
             matched = true next = current hasValue = hasValue
         }

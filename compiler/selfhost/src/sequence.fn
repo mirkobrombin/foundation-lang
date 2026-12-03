@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.collections
 import std.text
 
@@ -10,8 +11,18 @@ struct tokenSnapshot {
     leadingSafetyProof bool
 }
 
+fn copyTokenSnapshot(value tokenSnapshot) tokenSnapshot {
+    tokenSnapshot {
+        kind = value.kind
+        text = text.Copy(value.text)
+        span = value.span
+        leadingSafetyProof = value.leadingSafetyProof
+    }
+}
+
 struct tokenBuffer {
     values own arena<token>
+    codes own bytes.Bytes
     length u64
 
     fn len(self) u64 {
@@ -37,6 +48,38 @@ struct tokenBuffer {
         result
     }
 
+    fn firstSnapshot(&self) tokenSnapshot {
+        if self.length == 0 {
+            return tokenSnapshot {
+                kind = .Eof
+                text = ""
+                span = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+                leadingSafetyProof = false
+            }
+        }
+        self.snapshot(0)
+    }
+
+    fn span(&self, index u64) sourceSpan {
+        if index >= self.length {
+            panic("token index out of bounds")
+        }
+        const value = match self.values.take(index) {
+            None: panic("token slot is empty")
+            Some(value): value
+        }
+        const result = value.span
+        self.values.restore(index, $value)
+        result
+    }
+
+    fn kindIs(&self, index u64, kind tokenKind) bool {
+        if index >= self.length {
+            panic("token index out of bounds")
+        }
+        byteAt(self.codes, index) == tokenCodeByte(kind)
+    }
+
     fn drop(&self) void {
         self.clear()
     }
@@ -52,16 +95,33 @@ fn newTokenBuffer(
 ) own tokenBuffer {
     var pending = tokens
     var values = newArena<token>()
+    var codes = newByteBuilder(listLength<token>(&pending))
     var length u64 = 0
     while !pending.IsEmpty() {
         const value = match pending.PopFront() {
             None: panic("token list invariant failed")
             Some(value): value
         }
+        writeByte(&codes, tokenCodeByte(value.kind))
         discard values.add($value)
         length += 1
     }
-    own tokenBuffer { values = values length = length }
+    const finished = match codes.Finish() {
+        Err(error): {
+            discard error
+            panic("token code table failed")
+        }
+        Ok(value): value
+    }
+    own tokenBuffer { values = values codes = finished length = length }
+}
+
+fn tokenCodeByte(kind tokenKind) u64 {
+    const converted = u64.From(tokenCode(kind)) else error {
+        discard error
+        panic("token code is negative")
+    }
+    converted
 }
 
 fn reverseList<T>(

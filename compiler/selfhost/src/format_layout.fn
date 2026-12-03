@@ -327,11 +327,18 @@ fn formatTypeOpeningBrackets(
 
 // Builds a lookahead-only parser over the scanned tokens.
 fn newFormatLookahead($tokens own collections.List<token>) own parser {
+    var buffer = newTokenBuffer($tokens)
+    const first = buffer.firstSnapshot()
+    const firstCode = tokenCode(first.kind)
+    const previous = copyTokenSnapshot(first)
     own parser {
-        tokens = newTokenBuffer($tokens)
+        tokens = buffer
         diagnostics = newDiagnostics()
         program = newProgram()
         current = 0
+        currentCode = firstCode
+        currentSnapshot = first
+        previousSnapshot = previous
         blockDepth = 0
         expressionDepth = 0
         expressionCalls = 0

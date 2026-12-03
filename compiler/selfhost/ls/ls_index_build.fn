@@ -1,0 +1,672 @@
+package foundation.compiler
+
+import std.text
+
+fn lsExpressionFieldAt(&model semanticModel, expression u64) Option<u64> {
+    lsOptionU64At(&model.expressionFields, expression)
+}
+
+fn lsEnumPayloadName(&syntax program, declaration u64, variant u64) Option<String> {
+    if declaration >= syntax.enums.len() return .None
+    var value = match syntax.enums.take(declaration) {
+        None: panic("enum slot is empty")
+        Some(found): found
+    }
+    var variants = lsListTake<enumVariant>(&value.variants)
+    var result Option<String> = .None
+    if variant < variants.len() {
+        const selected = match variants.take(variant) {
+            None: panic("variant slot is empty")
+            Some(found): found
+        }
+        result = copyFirStringOption(selected.payloadName)
+        variants.restore(variant, $selected)
+    }
+    lsListRestore<enumVariant>(&value.variants, $variants)
+    syntax.enums.restore(declaration, $value)
+    result
+}
+
+fn lsFunctionOwnerType(&syntax program, function u64) String {
+    const value = match syntax.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(value.ownerType)
+    syntax.functions.restore(function, $value)
+    result
+}
+
+fn lsSameOptionString(left Option<String>, right Option<String>) bool {
+    match left {
+        None: !optionStringPresent(right)
+        Some(value): match right {
+            None: false
+            Some(other): value == other
+        }
+    }
+}
+
+// One step of a workflow function as both the syntax tree and the semantic
+// model describe it.
+struct lsWorkflowStepInfo {
+    functionSpan sourceSpan
+    compensationSpan Option<sourceSpan>
+    target u64
+    compensation Option<u64>
+}
+
+fn lsSourceWorkflowSteps(&syntax program, function u64) Option<own arena<lsWorkflowStepInfo>> {
+    var value = match syntax.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    var result Option<own arena<lsWorkflowStepInfo>> = .None
+    match replace value.workflow with .None {
+        None: {}
+        Some(found): {
+            var workflow = found
+            var steps = lsListTake<workflowStep>(&workflow.steps)
+            var collected = newArena<lsWorkflowStepInfo>()
+            var index u64 = 0
+            while index < steps.len() {
+                const step = match steps.take(index) {
+                    None: panic("workflow step slot is empty")
+                    Some(item): item
+                }
+                discard collected.add(lsWorkflowStepInfo {
+                    functionSpan = step.functionSpan
+                    compensationSpan = step.compensationSpan
+                    target = 0
+                    compensation = .None
+                })
+                steps.restore(index, $step)
+                index += 1
+            }
+            lsListRestore<workflowStep>(&workflow.steps, $steps)
+            value.workflow = .Some(workflow)
+            result = .Some(collected)
+        }
+    }
+    syntax.functions.restore(function, $value)
+    result
+}
+
+fn lsSemanticWorkflowSteps(&model semanticModel, function u64) Option<own arena<lsWorkflowStepInfo>> {
+    var value = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var result Option<own arena<lsWorkflowStepInfo>> = .None
+    match replace value.workflow with .None {
+        None: {}
+        Some(found): {
+            var workflow = found
+            var collected = newArena<lsWorkflowStepInfo>()
+            var index u64 = 0
+            while index < workflow.steps.len() {
+                const step = match workflow.steps.take(index) {
+                    None: panic("workflow step slot is empty")
+                    Some(item): item
+                }
+                discard collected.add(lsWorkflowStepInfo {
+                    functionSpan = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+                    compensationSpan = .None
+                    target = step.function
+                    compensation = step.compensation
+                })
+                workflow.steps.restore(index, $step)
+                index += 1
+            }
+            value.workflow = .Some(workflow)
+            result = .Some(collected)
+        }
+    }
+    model.functions.restore(function, $value)
+    result
+}
+
+fn lsWorkflowStepAt(&values arena<lsWorkflowStepInfo>, index u64) lsWorkflowStepInfo {
+    const value = match values.take(index) {
+        None: panic("workflow step slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn lsCompareOccurrence(left lsOccurrence, right lsOccurrence) i32 {
+    if left.span.source != right.span.source {
+        return -1 if left.span.source < right.span.source else 1
+    }
+    if left.span.offset != right.span.offset {
+        return -1 if left.span.offset < right.span.offset else 1
+    }
+    if left.definition != right.definition return -1 if left.definition else 1
+    lsCompareId(left.symbol, right.symbol)
+}
+
+fn lsSameOccurrence(left lsOccurrence, right lsOccurrence) bool {
+    lsSameId(left.symbol, right.symbol) && left.span.source == right.span.source &&
+        left.span.offset == right.span.offset && left.span.length == right.span.length &&
+        left.definition == right.definition
+}
+
+fn lsCompareCall(left lsCall, right lsCall) i32 {
+    const caller = lsCompareId(left.caller, right.caller)
+    if caller != 0 return caller
+    const callee = lsCompareId(left.callee, right.callee)
+    if callee != 0 return callee
+    if left.span.source != right.span.source {
+        return -1 if left.span.source < right.span.source else 1
+    }
+    if left.span.offset != right.span.offset {
+        return -1 if left.span.offset < right.span.offset else 1
+    }
+    0
+}
+
+fn lsSameCall(left lsCall, right lsCall) bool {
+    lsSameId(left.caller, right.caller) && lsSameId(left.callee, right.callee) &&
+        left.span.source == right.span.source && left.span.offset == right.span.offset &&
+        left.span.length == right.span.length
+}
+
+fn lsCompareTypeLink(left lsTypeLink, right lsTypeLink) i32 {
+    const symbol = lsCompareId(left.symbol, right.symbol)
+    if symbol != 0 return symbol
+    lsCompareId(left.type, right.type)
+}
+
+fn lsCompareSymbol(left lsSymbol, right lsSymbol) i32 {
+    lsCompareId(left.id, right.id)
+}
+
+methods lsIndexBuilder {
+    fn AddExpressionReferences(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var id u64 = 0
+        while id < syntax.expressions.len() {
+            var info = lsExpression(&syntax, id)
+            self.AddExpressionReference(&syntax, &model, &sources, id, &info)
+            id += 1
+        }
+    }
+
+    fn AddExpressionReference(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        id u64,
+        &info lsExprInfo
+    ) void {
+        if info.kind == "Name" {
+            self.AddTypeReferences(&sources, &info.typeArguments)
+            const owner = lsOptionU64At(&self.expressionOwners, id)
+            const local = lsOptionU64At(&model.expressionLocals, id)
+            match owner {
+                None: {}
+                Some(function): {
+                    match local {
+                        None: {}
+                        Some(value): {
+                            match self.ResolveLocal(function, value) {
+                                None: {}
+                                Some(symbol): {
+                                    self.AddOccurrence(&sources, symbol, info.span)
+                                }
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+            match lsFunctionValueTarget(&model, id) {
+                None: {}
+                Some(function): {
+                    match lsFunctionSymbolAt(&self.functionSymbols, function) {
+                        None: {}
+                        Some(symbol): {
+                            self.AddNamedOccurrence(&sources, symbol, info.span, 0)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if info.kind == "Call" {
+            self.AddTypeReferences(&sources, &info.typeArguments)
+            var target = match lsCallTarget(&model, id) {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            self.AddCallReference(&syntax, &model, &sources, id, &target, info.span)
+            var names = replace info.argumentNames with newArena<Option<String>>()
+            var spans = replace info.argumentNameSpans with newArena<Option<sourceSpan>>()
+            self.AddNamedArgumentReferences(&model, &sources, &target, &names, &spans)
+            return
+        }
+        if info.kind == "StructValue" {
+            match replace info.literalType with .None {
+                None: {}
+                Some(found): {
+                    var literal = found
+                    self.AddTypeReference(&sources, &literal)
+                }
+            }
+            var target = match lsLiteralTargetFields(&model, id) {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            const type = lsValueType(&target.type)
+            if !type.kind.Matches("StructValue") return
+            var field u64 = 0
+            while field < info.fieldSpans.len() && field < target.fields.len() {
+                self.AddNamedOccurrence(
+                    &sources,
+                    lsId(lsKindField(), type.declaration, lsU64At(&target.fields, field)),
+                    lsSpanAt(&info.fieldSpans, field),
+                    0
+                )
+                field += 1
+            }
+            return
+        }
+        if info.kind == "Member" {
+            self.AddMemberReference(&syntax, &model, &sources, id, &info)
+            return
+        }
+        if info.kind != "MatchValue" return
+        var target = match lsMatchTarget(&model, id) {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        var arm u64 = 0
+        while arm < info.arms.len() && arm < target.variants.len() {
+            const value = match info.arms.take(arm) {
+                None: panic("arm slot is empty")
+                Some(found): found
+            }
+            const wildcard = value.wildcard
+            const span = value.span
+            info.arms.restore(arm, $value)
+            if !wildcard {
+                self.AddNamedOccurrence(
+                    &sources,
+                    lsId(lsKindEnumVariant(), target.type.declaration, lsU64At(&target.variants, arm)),
+                    span,
+                    0
+                )
+            }
+            arm += 1
+        }
+    }
+
+    fn AddMemberReference(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>,
+        id u64,
+        &info lsExprInfo
+    ) void {
+        self.AddTypeReferences(&sources, &info.typeArguments)
+        match lsCallTarget(&model, id) {
+            None: {}
+            Some(found): {
+                var target = found
+                self.AddCallReference(&syntax, &model, &sources, id, &target, info.span)
+                var names = replace info.argumentNames with newArena<Option<String>>()
+                var spans = replace info.argumentNameSpans with newArena<Option<sourceSpan>>()
+                self.AddNamedArgumentReferences(&model, &sources, &target, &names, &spans)
+                info.argumentNames = names
+                info.argumentNameSpans = spans
+                if target.kind != "Function" || target.function >= syntax.functions.len() return
+                const base = match info.base {
+                    None: {
+                        return
+                    }
+                    Some(value): value
+                }
+                const ownerType = lsFunctionOwnerType(&syntax, target.function)
+                if text.IsEmpty(ownerType) return
+                match self.typeSymbols.Find(ownerType) {
+                    None: {}
+                    Some(owner): {
+                        self.AddNamedOccurrence(
+                            &sources, lsDecodeId(owner), lsExpressionSpan(&syntax, base), 0)
+                    }
+                }
+                return
+            }
+        }
+        match lsEnumTarget(&model, id) {
+            None: {}
+            Some(target): {
+                self.AddNamedOccurrence(
+                    &sources,
+                    lsId(lsKindEnumVariant(), target.declaration, target.variant),
+                    info.span,
+                    0
+                )
+                const payloadName = lsEnumPayloadName(&syntax, target.declaration, target.variant)
+                if optionStringPresent(payloadName) {
+                    var argument u64 = 0
+                    while argument < info.argumentNames.len() &&
+                        argument < info.argumentNameSpans.len() {
+                        const name = lsOptionStringAt(&info.argumentNames, argument)
+                        match lsOptionSpanAt(&info.argumentNameSpans, argument) {
+                            None: {}
+                            Some(span): {
+                                if lsSameOptionString(name, payloadName) {
+                                    self.AddNamedOccurrence(
+                                        &sources,
+                                        lsId(lsKindEnumPayload(), target.declaration, target.variant),
+                                        span,
+                                        0
+                                    )
+                                }
+                            }
+                        }
+                        argument += 1
+                    }
+                }
+                match info.base {
+                    None: {}
+                    Some(base): {
+                        self.AddNamedOccurrence(
+                            &sources,
+                            lsId(lsKindEnum(), target.declaration, 0),
+                            lsExpressionSpan(&syntax, base),
+                            0
+                        )
+                    }
+                }
+                return
+            }
+        }
+        const field = match lsExpressionFieldAt(&model, id) {
+            None: {
+                return
+            }
+            Some(value): value
+        }
+        const base = match info.base {
+            None: {
+                return
+            }
+            Some(value): value
+        }
+        var baseType = lsExpressionType(&model, base)
+        const type = lsValueType(&baseType)
+        if type.kind.Matches("StructValue") {
+            self.AddNamedOccurrence(
+                &sources, lsId(lsKindField(), type.declaration, field), info.span, 0)
+        }
+    }
+
+    fn AddStatementReferences(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var id u64 = 0
+        while id < syntax.statements.len() {
+            var info = lsStatement(&syntax, id)
+            if info.kind == "Variable" {
+                match replace info.declaredType with .None {
+                    None: {}
+                    Some(found): {
+                        var declared = found
+                        self.AddTypeReference(&sources, &declared)
+                    }
+                }
+            }
+            if info.kind == "StructDestructure" {
+                match replace info.declaredType with .None {
+                    None: {}
+                    Some(found): {
+                        var declared = found
+                        self.AddTypeReference(&sources, &declared)
+                    }
+                }
+                match lsStatementTargetFields(&model, id) {
+                    None: {}
+                    Some(found): {
+                        var target = found
+                        const type = lsValueType(&target.type)
+                        if type.kind.Matches("StructValue") {
+                            var field u64 = 0
+                            while field < info.patterns.len() && field < target.fields.len() {
+                                const pattern = match info.patterns.take(field) {
+                                    None: panic("pattern slot is empty")
+                                    Some(value): value
+                                }
+                                const span = pattern.span
+                                info.patterns.restore(field, $pattern)
+                                self.AddNamedOccurrence(
+                                    &sources,
+                                    lsId(lsKindField(), type.declaration, lsU64At(&target.fields, field)),
+                                    span,
+                                    0
+                                )
+                                field += 1
+                            }
+                        }
+                    }
+                }
+            }
+            id += 1
+        }
+    }
+
+    fn AddWorkflowReferences(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var function u64 = 0
+        while function < syntax.functions.len() && function < model.functions.len() {
+            var sourceSteps = match lsSourceWorkflowSteps(&syntax, function) {
+                None: {
+                    function += 1
+                    continue
+                }
+                Some(found): found
+            }
+            var targetSteps = match lsSemanticWorkflowSteps(&model, function) {
+                None: {
+                    function += 1
+                    continue
+                }
+                Some(found): found
+            }
+            const caller = lsFunctionSymbolAt(&self.functionSymbols, function)
+            const count = sourceSteps.len() if sourceSteps.len() < targetSteps.len() else
+            targetSteps.len()
+            var index u64 = 0
+            while index < count {
+                const sourceStep = lsWorkflowStepAt(&sourceSteps, index)
+                const targetStep = lsWorkflowStepAt(&targetSteps, index)
+                index += 1
+                match lsFunctionSymbolAt(&self.functionSymbols, targetStep.target) {
+                    None: {}
+                    Some(target): {
+                        match self.SymbolName(target) {
+                            None: {}
+                            Some(name): {
+                                const span = lsIdentifierSpan(
+                                    &sources, sourceStep.functionSpan, name, 0)
+                                self.AddOccurrence(&sources, target, span)
+                                match caller {
+                                    None: {}
+                                    Some(callerId): {
+                                        discard self.calls.add(lsCall {
+                                            caller = callerId callee = target span = span
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                const compensation = match targetStep.compensation {
+                    None: {
+                        continue
+                    }
+                    Some(value): value
+                }
+                const compensationSpan = match sourceStep.compensationSpan {
+                    None: {
+                        continue
+                    }
+                    Some(value): value
+                }
+                const symbol = match lsFunctionSymbolAt(&self.functionSymbols, compensation) {
+                    None: {
+                        continue
+                    }
+                    Some(value): value
+                }
+                const name = match self.SymbolName(symbol) {
+                    None: {
+                        continue
+                    }
+                    Some(value): value
+                }
+                const span = lsIdentifierSpan(&sources, compensationSpan, name, 0)
+                self.AddOccurrence(&sources, symbol, span)
+                match caller {
+                    None: {}
+                    Some(callerId): {
+                        discard self.calls.add(lsCall { caller = callerId callee = symbol span = span })
+                    }
+                }
+            }
+            function += 1
+        }
+    }
+
+    fn Finish(&self) void {
+        lsSortArena<lsSymbol>(&self.symbols, lsCompareSymbol)
+        lsSortArena<lsOccurrence>(&self.occurrences, lsCompareOccurrence)
+        var occurrences = newArena<lsOccurrence>()
+        var index u64 = 0
+        while index < self.occurrences.len() {
+            const value = lsOccurrenceAt(&self.occurrences, index)
+            var keep = occurrences.len() == 0
+            if !keep {
+                const last = occurrences.len() - 1
+                keep = !lsSameOccurrence(lsOccurrenceAt(&occurrences, last), value)
+            }
+            if keep {
+                discard occurrences.add(value)
+            }
+            index += 1
+        }
+        self.occurrences = occurrences
+        lsSortArena<lsCall>(&self.calls, lsCompareCall)
+        var calls = newArena<lsCall>()
+        index = 0
+        while index < self.calls.len() {
+            const value = lsCallAt(&self.calls, index)
+            var keep = calls.len() == 0
+            if !keep {
+                const last = calls.len() - 1
+                keep = !lsSameCall(lsCallAt(&calls, last), value)
+            }
+            if keep {
+                discard calls.add(value)
+            }
+            index += 1
+        }
+        self.calls = calls
+        lsSortArena<lsTypeLink>(&self.typeLinks, lsCompareTypeLink)
+        var links = newArena<lsTypeLink>()
+        index = 0
+        while index < self.typeLinks.len() {
+            const value = lsTypeLinkAt(&self.typeLinks, index)
+            var keep = links.len() == 0
+            if !keep {
+                const lastIndex = links.len() - 1
+                const last = lsTypeLinkAt(&links, lastIndex)
+                keep = !lsSameId(last.symbol, value.symbol) || !lsSameId(last.type, value.type)
+            }
+            if keep {
+                discard links.add(value)
+            }
+            index += 1
+        }
+        self.typeLinks = links
+    }
+}
+
+// Builds the symbol index of one analysis: declarations, locals, every
+// reference, calls between functions, and the types symbols resolve to.
+fn buildLsIndex(&analysis compilerAnalysis) own lsIndex {
+    var syntax = replace analysis.loaded.program with newProgram()
+    var sources = replace analysis.loaded.sources with newArena<projectSource>()
+    var builder = newLsIndexBuilder(&syntax)
+    builder.AssignOwners(&syntax)
+    builder.AddDeclarations(&syntax, &sources)
+    match replace analysis.model with .None {
+        None: {}
+        Some(found): {
+            var model = found
+            builder.PrepareLocals(&model)
+            builder.AddLocalDeclarations(&syntax, &model, &sources)
+            builder.AddTypeLinks(&syntax, &model)
+            builder.BindCaptures(&syntax, &model, &sources)
+            builder.AddStatementReferences(&syntax, &model, &sources)
+            builder.AddExpressionReferences(&syntax, &model, &sources)
+            builder.AddWorkflowReferences(&syntax, &model, &sources)
+            analysis.model = .Some(model)
+        }
+    }
+    builder.AddDeclarationTypeReferences(&syntax, &sources)
+    builder.Finish()
+    analysis.loaded.program = syntax
+    analysis.loaded.sources = sources
+    const lsIndexBuilder {
+        symbols
+        symbolOffsets
+        occurrences
+        calls
+        typeLinks
+        expressionOwners
+        statementOwners
+        localSymbols
+        localAliases
+        typeSymbols
+        attributeSymbols
+        functionSymbols
+        generatedWorkflowTypes
+        contractNames
+        dropOwners
+    } = builder
+    discard symbolOffsets
+    discard expressionOwners
+    discard statementOwners
+    discard localSymbols
+    discard localAliases
+    discard typeSymbols
+    discard attributeSymbols
+    discard functionSymbols
+    discard generatedWorkflowTypes
+    discard contractNames
+    discard dropOwners
+    own lsIndex { symbols = symbols occurrences = occurrences calls = calls typeLinks = typeLinks }
+}

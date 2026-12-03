@@ -109,13 +109,52 @@ fn lintProject(
             }
         }
     }
+    findLintSyntaxRules(&syntax, &sources, &flags, profile, &findings)
+    lintEnabledFindings(&findings, &suppressions, profile, &settings)
+}
+
+// Lints an analyzed project like lintProject but only borrows its semantic
+// model, so tooling can keep answering questions about the same analysis.
+fn lintAnalyzedProject(
+    &syntax program,
+    &sources arena<projectSource>,
+    &model semanticModel,
+    profile codeStandardProfile,
+    &roots arena<u64>,
+    &settings arena<codeStandardRuleSetting>
+) own arena<diagnostic> {
+    var flags = docProjectFlags(&sources, &roots)
+    var findings = newArena<lintFinding>()
+    var suppressions = newArena<String>()
+    findLintSourceRules(&sources, &flags, profile, &findings, &suppressions)
     if !lintProfileIs(profile, "valid") {
-        findLintPostfixComplexity(&syntax, &flags, &findings)
-        findLintUpperCaseBindings(&syntax, &flags, &findings)
-        findLintPublicUnsafeBoundaries(&syntax, &sources, &flags, &findings)
-        findLintComplexity(&syntax, &flags, lintProfileIs(profile, "strict"), &findings)
-        findLintExportedDocumentation(&syntax, &sources, &flags, &findings)
+        findLintDiscardReasons(&syntax, &model, &sources, &flags, &findings)
     }
+    findLintSyntaxRules(&syntax, &sources, &flags, profile, &findings)
+    lintEnabledFindings(&findings, &suppressions, profile, &settings)
+}
+
+fn findLintSyntaxRules(
+    &syntax program,
+    &sources arena<projectSource>,
+    &flags arena<bool>,
+    profile codeStandardProfile,
+    &findings arena<lintFinding>
+) void {
+    if lintProfileIs(profile, "valid") return
+    findLintPostfixComplexity(&syntax, &flags, &findings)
+    findLintUpperCaseBindings(&syntax, &flags, &findings)
+    findLintPublicUnsafeBoundaries(&syntax, &sources, &flags, &findings)
+    findLintComplexity(&syntax, &flags, lintProfileIs(profile, "strict"), &findings)
+    findLintExportedDocumentation(&syntax, &sources, &flags, &findings)
+}
+
+fn lintEnabledFindings(
+    &findings arena<lintFinding>,
+    &suppressions arena<String>,
+    profile codeStandardProfile,
+    &settings arena<codeStandardRuleSetting>
+) own arena<diagnostic> {
     sortArena<lintFinding>(&findings, compareLintFinding)
     var result = newArena<diagnostic>()
     var index u64 = 0

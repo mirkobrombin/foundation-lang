@@ -9,8 +9,20 @@ LLVM output, and native build, run, and test commands. It formats sources, organ
 lints against the Foundation Code Standard, and renders API documentation. It emits the C ABI
 header, package interface, program metadata, application plan, OpenAPI document, and
 state-machine diagrams, writes package snapshots, builds native libraries, and exports packages
-for Zig, Rust, and Go, with output identical to stage0. Stage0 remains available for bootstrap and
-the language server.
+for Zig, Rust, and Go, with output identical to stage0. Stage0 remains available for bootstrap.
+
+## Language server
+
+`foundation-ls` is written in Foundation on the same front end. Its sources live in
+`compiler/selfhost/ls`; the build copies them next to the compiler sources, leaves out the compiler
+entry point, and emits and links one executable. It serves the same Language Server Protocol
+methods, responses, and error codes as the stage0 server, which stays in the build as
+`foundation-ls-stage0` for tests and is not installed.
+
+The LSP suite runs twice. `tooling.lsp.unit` drives the stage0 server in process.
+`tooling.lsp.selfhost` sets `FOUNDATION_LS_SERVER` to the built `foundation-ls`, runs every
+transcript through both servers, and fails when the responses, error output, or exit status
+differ by a single byte.
 
 ## Bootstrap
 

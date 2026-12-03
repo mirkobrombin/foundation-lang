@@ -1,0 +1,181 @@
+package foundation.compiler
+
+import std.text
+
+fn lsLowerText(value String) String {
+    var result = ""
+    var start u64 = 0
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index < size {
+        const current = lsByte(value, index)
+        if current >= 65 && current <= 90 {
+            result += lsSlice(value, start, index) + lsSlice(
+                "abcdefghijklmnopqrstuvwxyz", current - 65, current - 64)
+            start = index + 1
+        }
+        index += 1
+    }
+    result + lsSlice(value, start, size)
+}
+
+fn lsMatchesQuery(name String, query String) bool {
+    lsContains(lsLowerText(name), lsLowerText(query))
+}
+
+fn lsWorkspaceSymbolJson(
+    name String,
+    kind u64,
+    span sourceSpan,
+    identity String,
+    contents String,
+    container Option<String>
+) String {
+    var location = newLsJsonObject()
+    location.Set("uri", lsJsonQuote(lsPathToFileUri(identity)))
+    location.Set("range", lsSpanRange(contents, lsNameSpan(contents, span, name)))
+    var object = newLsJsonObject()
+    object.Set("name", lsJsonQuote(name))
+    object.Set("kind", lsJsonInt(kind))
+    object.Set("location", location.Render())
+    match container {
+        None: {}
+        Some(found): {
+            object.Set("containerName", lsJsonQuote(found))
+        }
+    }
+    object.Render()
+}
+
+fn lsAppendWorkspaceSymbols(
+    &result lsJsonArray,
+    &item lsSymbolItem,
+    identity String,
+    contents String,
+    query String
+) void {
+    if lsMatchesQuery(item.name, query) {
+        result.Add(lsWorkspaceSymbolJson(item.name, item.kind, item.span, identity, contents, .None))
+    }
+    var index u64 = 0
+    while index < item.children.len() {
+        const child = match item.children.take(index) {
+            None: panic("symbol child slot is empty")
+            Some(found): found
+        }
+        if lsMatchesQuery(child.name, query) {
+            result.Add(lsWorkspaceSymbolJson(
+                    child.name, child.kind, child.span, identity, contents, .Some(text.Copy(item.name))))
+        }
+        item.children.restore(index, $child)
+        index += 1
+    }
+}
+
+methods lsServer {
+    fn DocumentSymbols(&self, &request lsJsonDocument, params Option<u64>) String {
+        const uri = match lsParamsUri(&request, params) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        const slot = match self.AnalyzeUri(uri) {
+            None: {
+                return "[]"
+            }
+            Some(found): found
+        }
+        var entry = self.TakeCached(slot)
+        var result = newLsJsonArray()
+        match lsSourceIdForUri(&entry.analysis.loaded.sources, uri) {
+            None: {}
+            Some(sourceId): {
+                const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+                var items = lsDocumentSymbols(&entry.analysis.loaded.program, sourceId)
+                var index u64 = 0
+                while index < items.len() {
+                    var item = match items.take(index) {
+                        None: panic("symbol slot is empty")
+                        Some(found): found
+                    }
+                    result.Add(lsSymbolItemJson(&item, contents))
+                    items.restore(index, $item)
+                    index += 1
+                }
+            }
+        }
+        self.RestoreCached(slot, $entry)
+        result.Render()
+    }
+
+    fn WorkspaceSymbols(&self, &request lsJsonDocument, params Option<u64>) String {
+        const query = match lsJsonStringField(&request, params, "query") {
+            None: ""
+            Some(found): found
+        }
+        var roots = newArena<String>()
+        var index u64 = 0
+        while index < self.roots.len() {
+            const workspace = lsStringAt(&self.roots, index)
+            index += 1
+            var hasDocument = false
+            var document u64 = 0
+            while document < self.documents.len() {
+                const value = lsDocumentAt(&self.documents, document)
+                document += 1
+                if lsContainsPath(workspace, value.path) {
+                    const root = self.AnalysisRoot(value.path)
+                    if !arenaContainsString(&roots, root) {
+                        discard roots.add(text.Copy(root))
+                    }
+                    hasDocument = true
+                }
+            }
+            if !hasDocument && !arenaContainsString(&roots, workspace) {
+                discard roots.add(text.Copy(workspace))
+            }
+        }
+        if self.roots.len() == 0 {
+            var document u64 = 0
+            while document < self.documents.len() {
+                const value = lsDocumentAt(&self.documents, document)
+                document += 1
+                const root = self.AnalysisRoot(value.path)
+                if !arenaContainsString(&roots, root) {
+                    discard roots.add(text.Copy(root))
+                }
+            }
+        }
+        var result = newLsJsonArray()
+        index = 0
+        while index < roots.len() {
+            const slot = self.AnalyzeRoot(lsStringAt(&roots, index))
+            index += 1
+            var entry = self.TakeCached(slot)
+            var sourceId u64 = 0
+            while sourceId < entry.analysis.loaded.sources.len() {
+                const identity = lsSourceIdentity(&entry.analysis.loaded.sources, sourceId)
+                if text.IsEmpty(identity) {
+                    sourceId += 1
+                    continue
+                }
+                const contents = lsSourceText(&entry.analysis.loaded.sources, sourceId)
+                var items = lsDocumentSymbols(&entry.analysis.loaded.program, sourceId)
+                var item u64 = 0
+                while item < items.len() {
+                    var value = match items.take(item) {
+                        None: panic("symbol slot is empty")
+                        Some(found): found
+                    }
+                    lsAppendWorkspaceSymbols(&result, &value, identity, contents, query)
+                    items.restore(item, $value)
+                    item += 1
+                }
+                sourceId += 1
+            }
+            self.RestoreCached(slot, $entry)
+        }
+        result.Render()
+    }
+}
