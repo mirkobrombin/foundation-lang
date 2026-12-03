@@ -393,6 +393,19 @@ target_link_libraries(foundationc PRIVATE foundation_compiler)
 add_executable(foundation-ls compiler/src/lsp_main.cpp)
 target_link_libraries(foundation-ls PRIVATE foundation_compiler)
 
+add_executable(foundation-mcp compiler/src/mcp_main.cpp compiler/src/mcp.cpp)
+target_link_libraries(foundation-mcp PRIVATE foundation_compiler)
+target_include_directories(foundation-mcp SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_options(foundation-mcp PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
+
+file(GLOB_RECURSE FOUNDATION_REFERENCE_PAGES CONFIGURE_DEPENDS
+     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/docs" "${CMAKE_CURRENT_SOURCE_DIR}/docs/*.md")
+list(SORT FOUNDATION_REFERENCE_PAGES)
+list(JOIN FOUNDATION_REFERENCE_PAGES "\n" FOUNDATION_REFERENCE_INDEX)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
+     CONTENT "${FOUNDATION_REFERENCE_INDEX}\n")
+
+
 if(WIN32)
     set(FOUNDATION_SELFHOST_TARGET windows)
 elseif(APPLE)
@@ -581,7 +594,7 @@ if(MSVC)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS foundationc foundation-ls RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS foundationc foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS foundationc_selfhost
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} OPTIONAL)
 if(TARGET foundation_openssl_provider)
@@ -613,6 +626,10 @@ install(FILES
         DESTINATION providers/openssl)
 install(DIRECTORY providers/sdl/ DESTINATION providers/sdl)
 install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
+        DESTINATION share/foundation/mcp)
+install(DIRECTORY tools/mcp/templates/ DESTINATION share/foundation/mcp/templates)
+
 install(DIRECTORY examples/ DESTINATION examples
         FILES_MATCHING
         PATTERN "*.fn"
@@ -630,6 +647,7 @@ if(MSVC)
     target_compile_options(foundation_compiler PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundationc PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls PRIVATE /W4 /permissive- /EHsc)
+    target_compile_options(foundation-mcp PRIVATE /W4 /permissive- /EHsc)
     set_source_files_properties(
         compiler/src/driver.cpp
         compiler/src/llvm_codegen.cpp
@@ -646,6 +664,7 @@ if(MSVC)
         target_compile_options(foundation_compiler PRIVATE /WX)
         target_compile_options(foundationc PRIVATE /WX)
         target_compile_options(foundation-ls PRIVATE /WX)
+        target_compile_options(foundation-mcp PRIVATE /WX)
         target_compile_options(foundationc_selfhost_stage1 PRIVATE /WX)
         target_compile_options(foundationc_selfhost PRIVATE /WX)
     endif()
@@ -654,6 +673,7 @@ else()
     target_compile_options(foundation_compiler PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundation-ls PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(foundation-mcp PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE -O2 -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc_selfhost PRIVATE -O2 -Wall -Wextra -Wpedantic)
     if(FOUNDATION_WARNINGS_AS_ERRORS)
@@ -661,6 +681,7 @@ else()
         target_compile_options(foundation_compiler PRIVATE -Werror)
         target_compile_options(foundationc PRIVATE -Werror)
         target_compile_options(foundation-ls PRIVATE -Werror)
+        target_compile_options(foundation-mcp PRIVATE -Werror)
         target_compile_options(foundationc_selfhost_stage1 PRIVATE -Werror)
         target_compile_options(foundationc_selfhost PRIVATE -Werror)
     endif()

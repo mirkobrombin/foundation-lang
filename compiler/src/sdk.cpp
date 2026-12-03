@@ -58,6 +58,8 @@ std::optional<std::filesystem::path> executablePath() {
 #endif
 }
 
+} // namespace
+
 std::optional<std::filesystem::path> installedSdkRoot() {
     const auto executable = executablePath();
     if (!executable.has_value()) {
@@ -80,8 +82,6 @@ std::optional<std::filesystem::path> installedSdkRoot() {
     }
     return std::nullopt;
 }
-
-} // namespace
 
 std::filesystem::path sdkAsset(const std::filesystem::path &relative,
                                const std::filesystem::path &fallback) {

@@ -7,6 +7,8 @@
 
 namespace foundation {
 
+[[nodiscard]] std::optional<std::filesystem::path> installedSdkRoot();
+
 std::filesystem::path sdkAsset(const std::filesystem::path &relative,
                                const std::filesystem::path &fallback);
 

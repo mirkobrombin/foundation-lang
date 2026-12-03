@@ -1,0 +1,25 @@
+name: Foundation
+on: [push, pull_request]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Foundation SDK
+        run: |
+          sdk=foundation-@SDK_VERSION@-linux-x86_64
+          url=https://github.com/mirkobrombin/foundation-lang/releases/download/v@SDK_VERSION@
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$url/$sdk.tar.gz"
+          curl -fsSLO "$url/$sdk.tar.gz.sha256"
+          sha256sum -c "$sdk.tar.gz.sha256"
+          tar -xzf "$sdk.tar.gz"
+          echo "$RUNNER_TEMP/$sdk/bin" >> "$GITHUB_PATH"
+      - name: Check the project and run its tests
+        run: |
+          if ! grep -q "^target linux$" foundation.lock; then
+            foundationc package resolve . --target linux
+          fi
+          foundation-mcp verify .
+          foundationc test .

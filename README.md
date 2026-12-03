@@ -157,6 +157,7 @@ cmake --build --preset dev --target foundation_selfhost_bootstrap
 
 - [Language reference](docs/language.md)
 - [Code standard](docs/foundation-code-standard.md)
+- [Use with a coding agent](docs/coding-agents.md)
 - [Standard library](docs/stdlib/)
 - [Foundation application packages](docs/framework/)
 - [Native UI](docs/framework/ui.md)
