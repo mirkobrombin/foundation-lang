@@ -72,40 +72,40 @@ fn lowerAssignmentOperator(operation assignmentOperator) firAssignmentOperator {
     }
 }
 
-fn newLowerMap(length u64) own arena<Option<u64>> {
-    var result = newArena<Option<u64>>()
-    var index u64 = 0
-    while index < length {
-        var missing Option<u64> = .None
-        discard result.add($missing)
-        index += 1
-    }
-    result
+struct lowerMapEntry {
+    generation u64
+    value u64
 }
 
-fn lowerMapValue(&values arena<Option<u64>>, index u64) Option<u64> {
-    const selected = values.take(index)
-    const value = match selected {
+struct lowerMap {
+    entries own arena<lowerMapEntry>
+    generation u64
+}
+
+fn newLowerMap(length u64) own lowerMap {
+    var entries = newArena<lowerMapEntry>()
+    while entries.len() < length {
+        discard entries.add(lowerMapEntry { generation = 0 value = 0 })
+    }
+    own lowerMap { entries = entries generation = 0 }
+}
+
+fn lowerMapValue(&values lowerMap, index u64) Option<u64> {
+    const entry = match values.entries.take(index) {
         None: panic("lower map slot is empty")
         Some(value): value
     }
-    match value {
-        None: {
-            var restored Option<u64> = .None
-            values.restore(index, $restored)
-            .None
-        }
-        Some(id): {
-            var restored Option<u64> = .Some(id)
-            values.restore(index, $restored)
-            .Some(id)
-        }
-    }
+    values.entries.restore(index, entry)
+    if entry.generation != values.generation return .None
+    .Some(entry.value)
 }
 
-fn setLowerMap(&values arena<Option<u64>>, index u64, value u64) void {
-    var target Option<u64> = .Some(value)
-    setArenaValue<Option<u64>>(&values, index, $target)
+fn setLowerMap(&values lowerMap, index u64, value u64) void {
+    const generation = values.generation
+    setArenaValue(&values.entries, index, lowerMapEntry {
+        generation = generation
+        value = value
+    })
 }
 
 fn lowerExpressionType(
