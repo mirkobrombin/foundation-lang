@@ -989,8 +989,7 @@ struct parser {
         const value = self.parseScalar(source, byte) else error {
             return .Err(error)
         }
-        self.pending = .Some(value)
-        .Ok(true)
+        self.attachValue(source, $value)
     }
 
     fn openArray(&self, source String) Result<bool, Error> {
@@ -998,8 +997,7 @@ struct parser {
         self.skipWhitespace(source)
         if self.offset < self.length && readByte(source, self.offset) == 93 {
             self.offset = self.offset + 1
-            self.pending = .Some(.Array(newArray()))
-            return .Ok(true)
+            return self.attachValue(source, .Array(newArray()))
         }
         self.stack.push(.Items(newArray()), "")
         .Ok(true)
@@ -1010,8 +1008,7 @@ struct parser {
         self.skipWhitespace(source)
         if self.offset < self.length && readByte(source, self.offset) == 125 {
             self.offset = self.offset + 1
-            self.pending = .Some(.Object(newObject()))
-            return .Ok(true)
+            return self.attachValue(source, .Object(newObject()))
         }
         var object = newObject()
         const key = self.parseKey(source, &object) else error {
