@@ -845,6 +845,16 @@ void appendWindowsSystemLibraries(std::vector<std::string> &arguments, TargetPla
     }
 }
 
+constexpr const char *generatedRuntimeSanitizer() {
+#if defined(FOUNDATION_GENERATED_ADDRESS_UNDEFINED_SANITIZER)
+    return "-fsanitize=address,undefined";
+#elif defined(FOUNDATION_GENERATED_THREAD_SANITIZER)
+    return "-fsanitize=thread";
+#else
+    return nullptr;
+#endif
+}
+
 std::vector<std::string> compilerArguments(const BuildTarget &target, const std::string &compiler,
                                            const std::filesystem::path &generated,
                                            const std::filesystem::path &output,
@@ -947,11 +957,9 @@ std::vector<std::string> compilerArguments(const BuildTarget &target, const std:
                                 "native/" + std::to_string(index));
         }
     }
-#if defined(FOUNDATION_GENERATED_ADDRESS_UNDEFINED_SANITIZER)
-    arguments.push_back("-fsanitize=address,undefined");
-#elif defined(FOUNDATION_GENERATED_THREAD_SANITIZER)
-    arguments.push_back("-fsanitize=thread");
-#endif
+    if (const auto *sanitizer = generatedRuntimeSanitizer()) {
+        arguments.push_back(sanitizer);
+    }
     for (const auto &source : runtimeSources) {
         arguments.push_back(source.string());
     }
@@ -1025,7 +1033,8 @@ std::optional<std::vector<std::string>> llvmLinkArguments(
     Diagnostics &diagnostics) {
     const auto clang = sdkClang();
     const auto triple = defaultLlvmTargetTriple();
-    const auto bitcode = runtimeBitcode(triple);
+    const auto *sanitizer = generatedRuntimeSanitizer();
+    const auto bitcode = sanitizer == nullptr ? runtimeBitcode(triple) : std::nullopt;
     if (!bitcode.has_value() &&
         runProcess({clang, "-dumpversion"}, ProcessOutput::Capture) != 0) {
         diagnostics.error("FDN8014",
@@ -1040,6 +1049,9 @@ std::optional<std::vector<std::string>> llvmLinkArguments(
                                        "-Wextra",      "-Wpedantic", "-Werror",
                                        "-Wno-override-module",
                                        "-Wno-unused-command-line-argument"};
+    if (sanitizer != nullptr) {
+        arguments.push_back(sanitizer);
+    }
     appendSourcePathMap(arguments, "Clang", runtimeInclude.parent_path().parent_path(),
                         "foundation-sdk");
     appendSourcePathMap(arguments, "Clang", program.parent_path(), "foundation-build");
