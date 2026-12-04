@@ -107,3 +107,39 @@ test "array additions follow values already waiting to be read" {
     }
     expect(items.Len() == 0)
 }
+
+test "array blocks keep values in order across partial reads" {
+    var items = json.NewArray()
+    var index u64 = 0
+    while index < 17 {
+        items.Add(.Bool((index & 1) == 0))
+        index += 1
+    }
+    index = 0
+    while index < 9 {
+        expectArrayFlag(items.PopFront(), (index & 1) == 0)
+        index += 1
+    }
+    var added u64 = 17
+    while added < 26 {
+        items.Add(.Bool((added & 1) == 0))
+        added += 1
+    }
+    while index < 26 {
+        expectArrayFlag(items.PopFront(), (index & 1) == 0)
+        index += 1
+    }
+    expect(items.Len() == 0)
+    items.Add(.Bool(true))
+    expectArrayFlag(items.PopFront(), true)
+}
+
+fn expectArrayFlag($selected Option<json.Value>, expected bool) void {
+    match selected {
+        Some(value): match value {
+            Bool(flag): expect(flag == expected)
+            _: { fail("expected boolean") }
+        }
+        None: { fail("missing array item") }
+    }
+}

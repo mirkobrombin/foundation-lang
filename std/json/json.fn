@@ -127,8 +127,8 @@ fn discardFrame($selected Option<openFrame>) bool {
 
 struct valueRelease {
     pending Option<own item>
-    items Option<own item>
-    back Option<own item> = .None
+    items Option<own itemBlock>
+    back Option<own itemBlock> = .None
     fields Option<own field>
 
     fn run(&self) void {
@@ -154,9 +154,9 @@ struct valueRelease {
         }
     }
 
-    fn acceptItem(&self, $node own item) bool {
-        const item { value next } = node
-        self.items = next
+    fn acceptItem(&self, $node own itemBlock) bool {
+        const poppedBlock { value remainder } = popBlock($node)
+        self.items = remainder
         self.keep($value)
         true
     }
@@ -234,6 +234,23 @@ struct valueRelease {
         drained.length = 0
         self.items = replace drained.head with .None
         self.back = replace drained.back with .None
+        const first = replace drained.small with .None
+        self.keepSmall($first)
+    }
+
+    fn keepSmall(&self, $first Option<own item>) void {
+        var current = first
+        while true {
+            const selected = replace current with .None
+            match selected {
+                None: { return }
+                Some(node): {
+                    const item { value next } = node
+                    current = next
+                    self.keep($value)
+                }
+            }
+        }
     }
 }
 
@@ -254,18 +271,64 @@ struct field {
     next Option<own field>
 }
 
-struct itemReverse {
-    current Option<own item>
-    result Option<own item>
+struct itemBlock {
+    values [8]Value
+    first usize = 0
+    used usize = 1
+    next Option<own itemBlock>
+}
 
-    fn step(&self, $selected Option<own item>) bool {
+struct poppedBlock {
+    value Value
+    remainder Option<own itemBlock>
+}
+
+fn popBlock($node own itemBlock) poppedBlock {
+    var block = node
+    const value = replace block.values[block.first] with .Null
+    block.first += 1
+    if block.first == block.used {
+        const remainder = replace block.next with .None
+        return poppedBlock { value = value remainder = remainder }
+    }
+    poppedBlock { value = value remainder = .Some($block) }
+}
+
+fn newBlock($value Value, $next Option<own itemBlock>) own itemBlock {
+    own itemBlock {
+        values = [value, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
+        next = next
+    }
+}
+
+fn appendBlock($previous Option<own itemBlock>, $value Value) own itemBlock {
+    match previous {
+        None: newBlock($value, .None)
+        Some(node): {
+            var block = node
+            if block.used == len(block.values) {
+                return newBlock($value, .Some($block))
+            }
+            const empty = replace block.values[block.used] with value
+            discard empty
+            block.used += 1
+            block
+        }
+    }
+}
+
+struct itemReverse {
+    current Option<own itemBlock>
+    result Option<own itemBlock>
+
+    fn step(&self, $selected Option<own itemBlock>) bool {
         match selected {
             None: false
             Some(node): self.accept($node)
         }
     }
 
-    fn accept(&self, $node own item) bool {
+    fn accept(&self, $node own itemBlock) bool {
         var current = node
         const previous = replace self.result with .None
         self.current = replace current.next with previous
@@ -361,8 +424,9 @@ struct fieldTake {
 }
 
 struct Array {
-    head Option<own item>
-    back Option<own item> = .None
+    small Option<own item> = .None
+    head Option<own itemBlock>
+    back Option<own itemBlock> = .None
     length u64
 
     fn drop(&self) void {
@@ -372,6 +436,8 @@ struct Array {
             back = replace self.back with .None
             fields = .None
         }
+        const first = replace self.small with .None
+        release.keepSmall($first)
         release.run()
     }
 
@@ -394,7 +460,7 @@ struct Array {
         self.head = result
     }
 
-    fn takeFirst(&self) Option<own item> {
+    fn takeFirst(&self) Option<own itemBlock> {
         const current = replace self.head with .None
         match current {
             None: {
@@ -407,16 +473,62 @@ struct Array {
     }
 
     fn PopFront(&self) Option<Value> {
+        if self.length <= 2 {
+            const first = replace self.small with .None
+            match first {
+                None: {}
+                Some(node): {
+                    const item { value next } = node
+                    self.small = next
+                    self.length -= 1
+                    return .Some(value)
+                }
+            }
+        }
         const current = self.takeFirst()
         match current {
             None: .None
-            Some(node): popItem(&self, $node)
+            Some(node): {
+                const poppedBlock { value remainder } = popBlock($node)
+                self.head = remainder
+                self.length -= 1
+                .Some(value)
+            }
         }
     }
 
     fn Add(&self, $value Value) void {
+        if self.length == 0 {
+            self.small = .Some(own item { value = value next = .None })
+            self.length = 1
+            return
+        }
+        if self.length <= 2 {
+            const first = replace self.small with .None
+            match first {
+                None: {}
+                Some(node): {
+                    if self.length == 1 {
+                        var head = node
+                        head.next = .Some(own item { value = value next = .None })
+                        self.small = .Some($head)
+                        self.length = 2
+                        return
+                    }
+                    const item { value as firstValue next } = node
+                    const second = match next {
+                        None: panic("JSON array prefix is incomplete")
+                        Some(found): found
+                    }
+                    const item { value as secondValue next as tail } = second
+                    discard tail
+                    const block = newBlock($firstValue, .None)
+                    self.back = .Some(appendBlock(.Some($block), $secondValue))
+                }
+            }
+        }
         const previous = replace self.back with .None
-        self.back = .Some(own item { value = value next = previous })
+        self.back = .Some(appendBlock($previous, $value))
         self.length += 1
     }
 }
@@ -1204,13 +1316,6 @@ struct parser {
         }
         .Err(parseError(.UnexpectedToken, self.offset))
     }
-}
-
-fn popItem(&array Array, $node own item) Option<Value> {
-    const item { value next } = node
-    array.head = next
-    array.length = array.length - 1
-    .Some(value)
 }
 
 fn popField(&object Object, $node own field) Option<ObjectEntry> {
