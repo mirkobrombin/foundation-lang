@@ -156,6 +156,7 @@ if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow")
 endif()
 
 set(leaf_source "${source_directory}/leaf-values.fn")
+run_compiler("scalar leaf C run" run "${leaf_source}" --backend c)
 run_compiler("scalar leaf run" run "${leaf_source}" --backend llvm)
 run_compiler("scalar leaf emission" emit-llvm "${leaf_source}" -o "${WORK}/leaf-values.ll")
 file(READ "${WORK}/leaf-values.ll" module)

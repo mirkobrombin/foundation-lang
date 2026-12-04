@@ -856,7 +856,9 @@ fn cEmitCallExpression(
         return cEmitted($temporary, false)
     }
 
-    cEmitLocation(&builder, span, depth)
+    if !state.frameless {
+        cEmitLocation(&builder, span, depth)
+    }
     const invocation = cCallInvocation(&program, &function, &call, &arguments)
     var targetDiverges = false
     if cCallKindFunction(call.kind) && call.function < program.functions.len() {
