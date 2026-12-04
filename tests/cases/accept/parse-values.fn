@@ -135,7 +135,24 @@ fn durationMatchesWithMicrosecond(codePoint u64) bool {
     matches
 }
 
+fn integerFailsAs(value Result<u64, parse.IntegerError>, expected i32) bool {
+    match value {
+        Ok(number): false
+        Err(error): match error {
+            Empty: expected == 1
+            Invalid: expected == 2
+            Overflow: expected == 3
+        }
+    }
+}
+
 fn main() i32 {
+    if !integerFailsAs(parse.U64(""), 1) ||
+        !integerFailsAs(parse.U64("0000000x0"), 2) ||
+        !integerFailsAs(parse.U64("18446744073709551616x"), 3) ||
+        valueOr(parse.U64("00000000000000000018446744073709551615")) != 18446744073709551615 {
+        return 61
+    }
     const maximum = "18446744073709551615"
     const overflow = "18446744073709551616"
     const invalid = "12x"
