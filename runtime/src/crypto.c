@@ -7,6 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
+    !defined(_MSC_VER) && !defined(FOUNDATION_FREESTANDING) && !defined(FDN_SHA256_SCALAR_ONLY)
+#define FDN_SHA256_X86 1
+#include <cpuid.h>
+#include <immintrin.h>
+#include <stdatomic.h>
+#endif
+
 #if defined(__APPLE__)
 extern void arc4random_buf(void *buffer, size_t length);
 #endif
@@ -538,25 +546,123 @@ static void fdn_sha256_init(fdn_sha256 *context) {
     context->block_length = 0;
 }
 
+#if defined(FDN_SHA256_X86)
+static bool fdn_sha256_has_x86(void) {
+    static atomic_uint capability;
+    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
+    if (selected == 0) {
+        unsigned eax, ebx, ecx, edx;
+        const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+                               (ecx & bit_SSSE3) != 0 && (ecx & bit_SSE4_1) != 0 &&
+                               __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
+                               (ebx & bit_SHA) != 0;
+        selected = available ? 2 : 1;
+        atomic_store_explicit(&capability, selected, memory_order_relaxed);
+    }
+    return selected == 2;
+}
+
+__attribute__((target("sha,ssse3,sse4.1")))
+static void fdn_sha256_blocks_x86(fdn_sha256 *context, const uint8_t *value, size_t count) {
+    const __m128i reverse_words = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4,
+                                               11, 10, 9, 8, 15, 14, 13, 12);
+    const __m128i first = _mm_loadu_si128((const __m128i_u *)(context->state));
+    const __m128i last = _mm_loadu_si128((const __m128i_u *)(context->state + 4));
+
+    /* SHA256RNDS2 interleaves ABEF with CDGH. */
+    const __m128i abcd = _mm_shuffle_epi32(first, 0xb1);
+    const __m128i efgh = _mm_shuffle_epi32(last, 0x1b);
+    __m128i abef = _mm_alignr_epi8(abcd, efgh, 8);
+    __m128i cdgh = _mm_blend_epi16(efgh, abcd, 0xf0);
+    __m128i words[4];
+
+    for (size_t block = 0; block < count; ++block) {
+        const __m128i previous_abef = abef;
+        const __m128i previous_cdgh = cdgh;
+        for (size_t group = 0; group < 4; ++group) {
+            const __m128i input = _mm_loadu_si128((const __m128i_u *)(value + group * 16));
+            words[group] = _mm_shuffle_epi8(input, reverse_words);
+        }
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#else
+#pragma GCC unroll 16
+#endif
+        for (size_t group = 0; group < 16; ++group) {
+            const size_t slot = group & 3;
+            if (group >= 4) {
+                const __m128i recent = words[(slot + 3) & 3];
+                const __m128i middle = _mm_alignr_epi8(recent, words[(slot + 2) & 3], 4);
+                const __m128i first_step = _mm_sha256msg1_epu32(words[slot],
+                                                              words[(slot + 1) & 3]);
+                words[slot] = _mm_sha256msg2_epu32(_mm_add_epi32(first_step, middle), recent);
+            }
+            const __m128i constants = _mm_loadu_si128(
+                (const __m128i_u *)(fdn_sha256_constants + group * 4));
+            const __m128i rounds = _mm_add_epi32(words[slot], constants);
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, rounds);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(rounds, 0x0e));
+        }
+        abef = _mm_add_epi32(abef, previous_abef);
+        cdgh = _mm_add_epi32(cdgh, previous_cdgh);
+        value += 64;
+    }
+
+    const __m128i first_half = _mm_shuffle_epi32(abef, 0x1b);
+    const __m128i last_half = _mm_shuffle_epi32(cdgh, 0xb1);
+    _mm_storeu_si128((__m128i_u *)(context->state),
+                     _mm_blend_epi16(first_half, last_half, 0xf0));
+    _mm_storeu_si128((__m128i_u *)(context->state + 4),
+                     _mm_alignr_epi8(last_half, first_half, 8));
+    fdn_secure_zero(words, sizeof(words));
+}
+#endif
+
+static void fdn_sha256_blocks(fdn_sha256 *context, const uint8_t *value, size_t count) {
+#if defined(FDN_SHA256_X86)
+    if (fdn_sha256_has_x86()) {
+        fdn_sha256_blocks_x86(context, value, count);
+        return;
+    }
+#endif
+    for (size_t block = 0; block < count; ++block) {
+        fdn_sha256_transform(context, value + block * sizeof(context->block));
+    }
+}
+
 static void fdn_sha256_update(fdn_sha256 *context, const uint8_t *value, size_t length) {
-    size_t offset = 0;
     if (length > (UINT64_MAX - context->length) / 8U) {
         fdn_panic_cstr("SHA-256 input is too large");
     }
     context->length += (uint64_t)length * 8U;
-    while (offset < length) {
-        size_t available = sizeof(context->block) - context->block_length;
-        size_t count = length - offset;
-        if (count > available) {
-            count = available;
+    if (length == 0) {
+        return;
+    }
+
+    const size_t block_size = sizeof(context->block);
+    if (context->block_length != 0) {
+        const size_t room = block_size - context->block_length;
+        const size_t taken = length < room ? length : room;
+        memcpy(context->block + context->block_length, value, taken);
+        context->block_length += taken;
+        if (context->block_length != block_size) {
+            return;
         }
-        (void)memcpy(context->block + context->block_length, value + offset, count);
-        context->block_length += count;
-        offset += count;
-        if (context->block_length == sizeof(context->block)) {
-            fdn_sha256_transform(context, context->block);
-            context->block_length = 0;
-        }
+        fdn_sha256_blocks(context, context->block, 1);
+        context->block_length = 0;
+        value += taken;
+        length -= taken;
+    }
+
+    const size_t blocks = length / block_size;
+    if (blocks != 0) {
+        fdn_sha256_blocks(context, value, blocks);
+        value += blocks * block_size;
+        length %= block_size;
+    }
+    if (length != 0) {
+        memcpy(context->block, value, length);
+        context->block_length = length;
     }
 }
 
@@ -566,14 +672,14 @@ static void fdn_sha256_finish(fdn_sha256 *context, uint8_t output[32]) {
     if (context->block_length > 56) {
         (void)memset(context->block + context->block_length, 0,
                      sizeof(context->block) - context->block_length);
-        fdn_sha256_transform(context, context->block);
+        fdn_sha256_blocks(context, context->block, 1);
         context->block_length = 0;
     }
     (void)memset(context->block + context->block_length, 0, 56 - context->block_length);
     for (index = 0; index < 8; ++index) {
         context->block[63 - index] = (uint8_t)(context->length >> (index * 8U));
     }
-    fdn_sha256_transform(context, context->block);
+    fdn_sha256_blocks(context, context->block, 1);
     for (index = 0; index < 8; ++index) {
         fdn_store_u32_be(output + index * 4, context->state[index]);
     }

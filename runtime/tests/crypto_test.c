@@ -15,6 +15,36 @@ static void assert_text(fdn_string value, const char *expected) {
     assert(memcmp(value.data, expected, value.length) == 0);
 }
 
+static void assert_sha256_split_blocks(void) {
+    static const uint8_t expected[32] = {
+        0x61, 0xa5, 0x31, 0xd1, 0xa4, 0x45, 0x0d, 0x7c,
+        0x76, 0xd0, 0x10, 0x39, 0xe9, 0x2e, 0x58, 0xc3,
+        0x4a, 0x19, 0xc9, 0xc8, 0x8e, 0x98, 0x4c, 0x28,
+        0x35, 0x57, 0xa6, 0x8e, 0x36, 0x98, 0x84, 0x61,
+    };
+    static const size_t chunks[] = {7, 128, 58};
+    uint8_t input[193];
+    uint8_t actual[32];
+    uint64_t hash = foundation_runtime_sha256_open();
+    uint64_t result = 0;
+    for (size_t index = 0; index < sizeof(input); ++index) {
+        input[index] = (uint8_t)(index * 73 + 11);
+    }
+    size_t offset = 0;
+    for (size_t index = 0; index < sizeof(chunks) / sizeof(*chunks); ++index) {
+        uint64_t part = 0;
+        assert(foundation_runtime_bytes_copy_from_raw(input + offset, chunks[index], &part) == 0);
+        assert(foundation_runtime_sha256_update_bytes(hash, part) == 0);
+        foundation_runtime_bytes_close(&part);
+        offset += chunks[index];
+    }
+    assert(foundation_runtime_sha256_finish(&hash, &result) == 0);
+    assert(hash == 0);
+    assert(foundation_runtime_bytes_copy_to_raw(result, actual, sizeof(actual)) == 0);
+    assert(memcmp(expected, actual, sizeof(expected)) == 0);
+    foundation_runtime_bytes_close(&result);
+}
+
 int main(void) {
     static const char hmac_key[20] = {
         '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b',
@@ -193,6 +223,7 @@ int main(void) {
     assert(foundation_runtime_pbkdf2_sha256(key, message, 0, &stored) == 2);
     assert(stored == 0);
 
+    assert_sha256_split_blocks();
     sha256 = foundation_runtime_sha256_open();
     assert(sha256 != 0);
     assert(foundation_runtime_sha256_update_text(sha256, &sha256_prefix) == 0);
