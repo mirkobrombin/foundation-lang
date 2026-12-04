@@ -1049,6 +1049,9 @@ std::optional<std::vector<std::string>> llvmLinkArguments(
                                        "-Wextra",      "-Wpedantic", "-Werror",
                                        "-Wno-override-module",
                                        "-Wno-unused-command-line-argument"};
+#if defined(__APPLE__)
+    arguments.insert(arguments.end(), {"-Xclang", "-triple", "-Xclang", triple});
+#endif
     if (sanitizer != nullptr) {
         arguments.push_back(sanitizer);
     }

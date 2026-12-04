@@ -482,7 +482,7 @@ fn compileGeneratedLlvm(
     verifyAllocations bool,
     &target compilerBuildTarget
 ) i32 {
-    const triple = match compilerToolLine(clang, "-dumpmachine") {
+    const clangTriple = match compilerToolLine(clang, "-dumpmachine") {
         None: {
             discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
                 "no runtime bitcode for the host triple and no Clang to build it: " +
@@ -491,6 +491,8 @@ fn compileGeneratedLlvm(
         }
         Some(value): value
     }
+    const macos = sameTarget(target.platform, .MacOS)
+    const triple = text.Copy(target.selection.triple) if macos else clangTriple
     const processOptions = process.Options {
         WorkingDirectory = .None
         InheritEnvironment = true
@@ -512,6 +514,12 @@ fn compileGeneratedLlvm(
         !compilerAddArgument(&command, "-Wno-override-module") ||
         !compilerAddArgument(&command, "-Wno-unused-command-line-argument") ||
         !compilerAddArgument(&command, "-Werror") {
+        return 1
+    }
+    if macos && (!compilerAddArgument(&command, "-Xclang") ||
+        !compilerAddArgument(&command, "-triple") ||
+        !compilerAddArgument(&command, "-Xclang") ||
+        !compilerAddArgument(&command, triple)) {
         return 1
     }
     if verifyAllocations &&
