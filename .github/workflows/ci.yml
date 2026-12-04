@@ -202,7 +202,7 @@ jobs:
           -DFOUNDATION_V2_SOURCE=${{ github.workspace }}/build/go-foundation-v2
 
       - name: Build
-        run: cmake --build build/windows --config Debug
+        run: cmake --build build/windows --config Debug --target ALL_BUILD foundationc_selfhost
 
       - name: Prepare package locks for host
         shell: pwsh
@@ -217,19 +217,20 @@ jobs:
           cmake --build build/windows --config Release
           --target foundation_selfhost_verify
 
+      - name: Build release SDK tools
+        run: >-
+          cmake --build build/windows --config Release
+          --target foundation-ls foundation-mcp foundation_lsp_tests
+
       - name: Test three times
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=x64
-          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 || exit /b 1
-          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 || exit /b 1
-          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 || exit /b 1
-
-      - name: Build release SDK tools
-        run: >-
-          cmake --build build/windows --config Release
-          --target foundation-ls foundation-mcp
+          ctest --test-dir build/windows -C Release --output-on-failure -R "^tooling[.]lsp[.]selfhost$" || exit /b 1
+          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost$" || exit /b 1
+          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost$" || exit /b 1
+          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost$" || exit /b 1
 
       - name: Package SDK
         shell: pwsh
@@ -280,6 +281,8 @@ jobs:
         run: >-
           cmake -S . -B build/fuzz -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
+          "-DCMAKE_C_FLAGS_DEBUG=-O1 -g"
+          "-DCMAKE_CXX_FLAGS_DEBUG=-O1 -g"
           -DBUILD_TESTING=ON
           -DFOUNDATION_WARNINGS_AS_ERRORS=ON
           -DFOUNDATION_BUILD_FUZZERS=ON
@@ -706,7 +709,7 @@ jobs:
           -DFOUNDATION_WAMR_LIBRARY=${{ github.workspace }}/build/deps/wamr-build/Release/libiwasm.lib
 
       - name: Build providers
-        run: cmake --build build/providers --config Release --parallel 4
+        run: cmake --build build/providers --config Release --parallel 4 --target ALL_BUILD foundationc_selfhost
 
       - name: Prepare package locks for host
         shell: pwsh

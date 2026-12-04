@@ -1,6 +1,7 @@
 #include <foundation/ui.h>
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 
 #include <string.h>
 
@@ -269,5 +270,8 @@ int main(void) {
     fdn_string_drop(&group_second);
     fdn_string_drop(&action_value);
     foundation_ui_close(&handle);
+    if (result != 0) {
+        fprintf(stderr, "SDL edit test failed at check %d\n", result);
+    }
     return result;
 }
