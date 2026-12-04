@@ -98,12 +98,42 @@ static const char *fdn_trace_value(const char *value) {
 }
 #endif
 
+static unsigned fdn_utf8_common_three(const unsigned char *value) {
+    return (value[0] >= 0xe1) & (value[0] <= 0xec) &
+           ((((value[1] ^ 0x80) | (value[2] ^ 0x80)) & 0xc0) == 0);
+}
+
 bool fdn_utf8_valid(const char *value, size_t length) {
     size_t offset = 0;
     while (offset < length) {
         const unsigned char first = (unsigned char)value[offset];
         if (first <= 0x7f) {
+#if !defined(FOUNDATION_FREESTANDING)
+            while (length - offset >= 4 * sizeof(uint64_t)) {
+                uint64_t first_word, second_word, third_word, fourth_word;
+                memcpy(&first_word, value + offset, sizeof(first_word));
+                memcpy(&second_word, value + offset + sizeof(uint64_t), sizeof(second_word));
+                memcpy(&third_word, value + offset + 2 * sizeof(uint64_t), sizeof(third_word));
+                memcpy(&fourth_word, value + offset + 3 * sizeof(uint64_t), sizeof(fourth_word));
+                if (((first_word | second_word | third_word | fourth_word) &
+                     UINT64_C(0x8080808080808080)) != 0) {
+                    break;
+                }
+                offset += 4 * sizeof(uint64_t);
+            }
+            while (length - offset >= sizeof(uint64_t)) {
+                uint64_t word;
+                memcpy(&word, value + offset, sizeof(word));
+                if ((word & UINT64_C(0x8080808080808080)) != 0) {
+                    break;
+                }
+                offset += sizeof(word);
+            }
+            if (offset == length) break;
+            if ((unsigned char)value[offset] <= 0x7f) ++offset;
+#else
             ++offset;
+#endif
             continue;
         }
         if (first >= 0xc2 && first <= 0xdf) {
@@ -115,6 +145,17 @@ bool fdn_utf8_valid(const char *value, size_t length) {
             continue;
         }
         if (first >= 0xe0 && first <= 0xef) {
+            const unsigned char *bytes = (const unsigned char *)value + offset;
+            if (length - offset >= 12 &&
+                (fdn_utf8_common_three(bytes) & fdn_utf8_common_three(bytes + 3) &
+                 fdn_utf8_common_three(bytes + 6) & fdn_utf8_common_three(bytes + 9))) {
+                offset += 12;
+                continue;
+            }
+            if (length - offset >= 3 && fdn_utf8_common_three(bytes)) {
+                offset += 3;
+                continue;
+            }
             unsigned char second;
             unsigned char third;
             if (offset + 2 >= length) {
