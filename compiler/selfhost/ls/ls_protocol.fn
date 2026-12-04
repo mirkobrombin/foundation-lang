@@ -259,6 +259,10 @@ fn lsFileUriToPath(uri String) Option<String> {
         discard error
         return .None
     }
+    if path.Separator() == "\\" && text.ByteLen(decoded) >= 3 &&
+        lsByte(decoded, 0) == 47 && lsByte(decoded, 2) == 58 {
+        return .Some(lsSlice(decoded, 1, text.ByteLen(decoded)))
+    }
     .Some(decoded)
 }
 
@@ -280,25 +284,34 @@ fn lsAbsolutePath(value String) String {
 // Spells a path as a file URI with every byte outside the unreserved set
 // percent-encoded in upper-case hex.
 fn lsPathToFileUri(value String) String {
-    const absolute = lsAbsolutePath(value)
+    const uriPath = projectDisplayPath(lsAbsolutePath(value))
     const digits = "0123456789ABCDEF"
     var result = "file://"
+    if path.Separator() == "\\" && !text.IsEmpty(uriPath) && !text.StartsWith(uriPath, "/") {
+        result += "/"
+    }
     var start u64 = 0
     var index u64 = 0
-    const size = text.ByteLen(absolute)
+    const size = text.ByteLen(uriPath)
     while index < size {
-        const current = lsByte(absolute, index)
+        const current = lsByte(uriPath, index)
         if lsUnreservedUriByte(current) {
             index += 1
             continue
         }
-        result += lsSlice(absolute, start, index) + "%" +
+        if start < index {
+            result += lsSlice(uriPath, start, index)
+        }
+        result += "%" +
             lsSlice(digits, current / 16, current / 16 + 1) +
             lsSlice(digits, current % 16, current % 16 + 1)
         index += 1
         start = index
     }
-    result + lsSlice(absolute, start, size)
+    if start < size {
+        result += lsSlice(uriPath, start, size)
+    }
+    result
 }
 
 // Resolves a path as weakly_canonical does: the longest existing prefix is
