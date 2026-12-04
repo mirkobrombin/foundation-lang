@@ -27,7 +27,10 @@
 #include <string.h>
 
 #if defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 34)
 #include <dlfcn.h>
+#define FDN_HAVE_LIBC_THREAD_FLAG 1
+#endif
 #endif
 
 #if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
@@ -418,7 +421,7 @@ size_t fdn_bounds_check(size_t index, size_t length) {
 }
 
 #if !defined(_WIN32) || defined(FOUNDATION_FREESTANDING)
-#if defined(__GLIBC__) && !defined(FOUNDATION_FREESTANDING)
+#if defined(FDN_HAVE_LIBC_THREAD_FLAG)
 static _Atomic(const char *) fdn_libc_thread_flag;
 
 /* Older glibc versions leave the counter updates on the atomic path. */
@@ -430,7 +433,7 @@ static void fdn_resolve_libc_thread_flag(void) {
 #endif
 
 static inline size_t fdn_increment_allocation_counter(atomic_size_t *counter, memory_order order) {
-#if defined(__GLIBC__) && !defined(FOUNDATION_FREESTANDING)
+#if defined(FDN_HAVE_LIBC_THREAD_FLAG)
     const char *flag = atomic_load_explicit(&fdn_libc_thread_flag, memory_order_relaxed);
     if (flag != NULL && *flag != 0) {
         const size_t previous = atomic_load_explicit(counter, memory_order_relaxed);
