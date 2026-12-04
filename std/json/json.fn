@@ -128,6 +128,7 @@ fn discardFrame($selected Option<openFrame>) bool {
 struct valueRelease {
     pending Option<own item>
     items Option<own item>
+    back Option<own item> = .None
     fields Option<own field>
 
     fn run(&self) void {
@@ -142,7 +143,13 @@ struct valueRelease {
     fn releaseItem(&self) bool {
         const selected = replace self.items with .None
         match selected {
-            None: false
+            None: {
+                const remaining = replace self.back with .None
+                match remaining {
+                    None: false
+                    Some(node): self.acceptItem($node)
+                }
+            }
             Some(node): self.acceptItem($node)
         }
     }
@@ -204,9 +211,7 @@ struct valueRelease {
         const item { value next } = node
         self.pending = next
         match value {
-            Array(array): {
-                self.items = takeItems($array)
-            }
+            Array(array): self.takeArray($array)
             Object(object): {
                 self.fields = takeFields($object)
             }
@@ -223,12 +228,13 @@ struct valueRelease {
         }
         true
     }
-}
 
-fn takeItems($array own Array) Option<own item> {
-    var drained = array
-    drained.length = 0
-    replace drained.head with .None
+    fn takeArray(&self, $array own Array) void {
+        var drained = array
+        drained.length = 0
+        self.items = replace drained.head with .None
+        self.back = replace drained.back with .None
+    }
 }
 
 fn takeFields($object own Object) Option<own field> {
@@ -356,12 +362,14 @@ struct fieldTake {
 
 struct Array {
     head Option<own item>
+    back Option<own item> = .None
     length u64
 
     fn drop(&self) void {
         var release = valueRelease {
             pending = .None
             items = replace self.head with .None
+            back = replace self.back with .None
             fields = .None
         }
         release.run()
@@ -371,15 +379,9 @@ struct Array {
         self.length
     }
 
-    fn pushFront(&self, $value Value) void {
-        const previous = replace self.head with .None
-        self.head = .Some(own item { value = value next = previous })
-        self.length = self.length + 1
-    }
-
-    fn reverse(&self) void {
+    fn refill(&self) void {
         var state = itemReverse {
-            current = replace self.head with .None
+            current = replace self.back with .None
             result = .None
         }
         var running = true
@@ -392,8 +394,20 @@ struct Array {
         self.head = result
     }
 
-    fn PopFront(&self) Option<Value> {
+    fn takeFirst(&self) Option<own item> {
         const current = replace self.head with .None
+        match current {
+            None: {
+                if self.length == 0 return .None
+                self.refill()
+                replace self.head with .None
+            }
+            Some(node): .Some(node)
+        }
+    }
+
+    fn PopFront(&self) Option<Value> {
+        const current = self.takeFirst()
         match current {
             None: .None
             Some(node): popItem(&self, $node)
@@ -401,9 +415,9 @@ struct Array {
     }
 
     fn Add(&self, $value Value) void {
-        self.reverse()
-        self.pushFront($value)
-        self.reverse()
+        const previous = replace self.back with .None
+        self.back = .Some(own item { value = value next = previous })
+        self.length += 1
     }
 }
 
@@ -1087,7 +1101,7 @@ struct parser {
     ) Result<bool, Error> {
         discard key
         var items = array
-        items.pushFront($value)
+        items.Add($value)
         self.skipWhitespace(source)
         if self.offset >= self.length {
             return .Err(parseError(.UnexpectedEnd, self.offset))
@@ -1095,7 +1109,6 @@ struct parser {
         const delimiter = readByte(source, self.offset)
         self.offset = self.offset + 1
         if delimiter == 93 {
-            items.reverse()
             self.pending = .Some(.Array(items))
             return .Ok(true)
         }

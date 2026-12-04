@@ -78,3 +78,32 @@ test "wide JSON objects reject escaped duplicates" {
         }
     }
 }
+
+test "array additions follow values already waiting to be read" {
+    var items = json.NewArray()
+    items.Add(.Bool(true))
+    items.Add(.Bool(false))
+    match items.PopFront() {
+        Some(value): match value {
+            Bool(flag): expect(flag)
+            _: { fail("expected boolean") }
+        }
+        None: { fail("missing array item") }
+    }
+    items.Add(.Null)
+    match items.PopFront() {
+        Some(value): match value {
+            Bool(flag): expect(!flag)
+            _: { fail("expected boolean") }
+        }
+        None: { fail("missing array item") }
+    }
+    match items.PopFront() {
+        Some(value): match value {
+            Null: {}
+            _: { fail("expected null") }
+        }
+        None: { fail("missing array item") }
+    }
+    expect(items.Len() == 0)
+}
