@@ -375,19 +375,28 @@ fn llvmCountStatement(&function firFunction, id u64) firStatementValue {
     value
 }
 
-struct llvmConditionalCountBound {
+struct llvmAccumulationBound {
     accumulator u64
     limit u64
+    initial u64
+    step u64
 }
 
-// A guarded increment and its counter both start in this block. Only the
-// counter must advance, so the accumulator cannot exceed it before the test.
-fn llvmConditionalCount(
+struct llvmAccumulationUpdate {
+    local u64
+    step u64
+    guarded bool
+}
+
+// Both locals are initialized immediately before the loop. Each iteration
+// advances the counter once and increases the accumulator by at most step.
+fn llvmBoundedAccumulation(
+    &program firProgram,
     &function firFunction,
     &block firBlock,
     position u64,
     loop firWhileStatement
-) Option<llvmConditionalCountBound> {
+) Option<llvmAccumulationBound> {
     if position < 2 return .None
     const comparison = match llvmCountExpression(&function, loop.condition) {
         Binary(binary): binary
@@ -410,18 +419,11 @@ fn llvmConditionalCount(
     if cLocalAt(&function, counter).captured return .None
     var body = cBlockAt(&function, loop.body)
     if body.statements.len() != 2 || body.drops.len() != 0 return .None
-    const guard = match llvmCountStatement(&function, cU64At(&body.statements, 0)) {
-        IfValue(branch): branch
-        _: { return .None }
-    }
-    match guard.elseBlock { Some(block): { discard block return .None } None: {} }
-    if !llvmCountGuard(&function, guard.condition, 16) return .None
-    var guarded = cBlockAt(&function, guard.thenBlock)
-    if guarded.statements.len() != 1 || guarded.drops.len() != 0 return .None
-    const accumulator = match llvmUnitIncrement(&function, cU64At(&guarded.statements, 0)) {
-        Some(local): local
+    const update = match llvmAccumulationStep(&program, &function, cU64At(&body.statements, 0)) {
+        Some(found): found
         None: { return .None }
     }
+    const accumulator = update.local
     if accumulator == counter || cLocalAt(&function, accumulator).captured return .None
     match llvmUnitIncrement(&function, cU64At(&body.statements, 1)) {
         Some(local): { if local != counter return .None }
@@ -443,14 +445,107 @@ fn llvmConditionalCount(
         if variable.local == accumulator { total = .Some(literal) }
         cursor += 1
     }
-    match beginning {
-        Some(start): match total {
-            Some(initial): if initial <= start {
-                .Some(llvmConditionalCountBound { accumulator = accumulator limit = comparison.right })
-            } else { .None }
-            None: .None
+    const start = match beginning {
+        Some(value): value
+        None: { return .None }
+    }
+    const initial = match total {
+        Some(value): value
+        None: { return .None }
+    }
+    if update.guarded && initial > start return .None
+    .Some(llvmAccumulationBound {
+        accumulator = accumulator
+        limit = comparison.right
+        initial = if update.guarded { 0 } else { initial }
+        step = update.step
+    })
+}
+
+fn llvmAccumulationStep(
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<llvmAccumulationUpdate> {
+    match llvmCountStatement(&function, id) {
+        IfValue(guard): {
+            match guard.elseBlock { Some(block): { discard block return .None } None: {} }
+            if !llvmCountGuard(&function, guard.condition, 16) return .None
+            var guarded = cBlockAt(&function, guard.thenBlock)
+            if guarded.statements.len() != 1 || guarded.drops.len() != 0 return .None
+            match llvmUnitIncrement(&function, cU64At(&guarded.statements, 0)) {
+                Some(local): .Some(llvmAccumulationUpdate { local = local step = 1 guarded = true })
+                None: .None
+            }
         }
-        None: .None
+        Assignment(assignment): {
+            const local = match llvmAddLocal(&function, assignment) {
+                Some(found): found
+                None: { return .None }
+            }
+            match llvmCountExpression(&function, assignment.value) {
+                Binary(binary): {
+                    if !match binary.operation { Multiply: true _: false } return .None
+                }
+                _: { return .None }
+            }
+            match llvmUnsignedMagnitude(&program, &function, assignment.value, 16) {
+                Some(step): if step != 0 {
+                    .Some(llvmAccumulationUpdate { local = local step = step guarded = false })
+                } else { .None }
+                None: .None
+            }
+        }
+        _: .None
+    }
+}
+
+fn llvmUnsignedMaximum(&program firProgram, &type semanticType) u64 {
+    const bits = llvmIntegerBits(&program, &type)
+    if bits == 64 return 18446744073709551615
+    const one u64 = 1
+    (one << bits) - 1
+}
+
+fn llvmUnsignedMagnitude(
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    depth u64
+) Option<u64> {
+    if depth == 0 return .None
+    var type = llvmExpressionTypeAt(&function, id)
+    if !isUnsignedSemanticInteger(&type) return .None
+    const maximum = llvmUnsignedMaximum(&program, &type)
+    match llvmCountExpression(&function, id) {
+        Integer(value): if value.negative { .None } else { .Some(value.magnitude) }
+        Call(payload): {
+            var call = payload
+            if !cCallKindNumericConversion(call.kind) || call.arguments.len() != 1 return .None
+            const argument = cU64At(&call.arguments, 0)
+            var sourceType = llvmExpressionTypeAt(&function, argument)
+            if !isUnsignedSemanticInteger(&sourceType) || !llvmCountGuard(&function, argument, depth - 1) {
+                return .None
+            }
+            const upper = llvmUnsignedMaximum(&program, &sourceType)
+            if upper <= maximum { .Some(upper) } else { .None }
+        }
+        Binary(binary): {
+            if !match binary.operation { Multiply: true _: false } {
+                return if llvmCountGuard(&function, id, depth) { .Some(maximum) } else { .None }
+            }
+            const left = match llvmUnsignedMagnitude(&program, &function, binary.left, depth - 1) {
+                Some(value): value
+                None: { return .None }
+            }
+            const right = match llvmUnsignedMagnitude(&program, &function, binary.right, depth - 1) {
+                Some(value): value
+                None: { return .None }
+            }
+            if right == 0 { return .Some(0) }
+            if left <= maximum / right { .Some(left * right) } else { .None }
+        }
+        _: { if llvmCountGuard(&function, id, depth) { .Some(maximum) } else { .None } }
     }
 }
 
@@ -459,11 +554,15 @@ fn llvmUnitIncrement(&function firFunction, id u64) Option<u64> {
         Assignment(found): found
         _: { return .None }
     }
-    if !match assignment.operation { Add: true _: false } return .None
     match llvmCountExpression(&function, assignment.value) {
         Integer(value): { if value.negative || value.magnitude != 1 return .None }
         _: { return .None }
     }
+    llvmAddLocal(&function, assignment)
+}
+
+fn llvmAddLocal(&function firFunction, assignment firAssignmentStatement) Option<u64> {
+    if !match assignment.operation { Add: true _: false } return .None
     var type = llvmExpressionTypeAt(&function, assignment.target)
     if !isUnsignedSemanticInteger(&type) return .None
     match llvmCountExpression(&function, assignment.target) {
@@ -492,7 +591,7 @@ fn llvmCountGuard(&function firFunction, id u64, depth u64) bool {
     }
 }
 
-fn llvmEmitConditionalCountBound(
+fn llvmEmitAccumulationBound(
     &builder text.Builder,
     &module llvmModuleEmission,
     &program firProgram,
@@ -504,7 +603,7 @@ fn llvmEmitConditionalCountBound(
 ) void {
     if state.taskPoll || position < 2 return
     var block = cBlockAt(&function, blockId)
-    const bound = match llvmConditionalCount(&function, &block, position, loop) {
+    const bound = match llvmBoundedAccumulation(&program, &function, &block, position, loop) {
         Some(found): found
         None: { return }
     }
@@ -513,6 +612,8 @@ fn llvmEmitConditionalCountBound(
     const countBits = llvmIntegerBits(&program, &countType)
     const limitBits = llvmIntegerBits(&program, &limitType)
     if countBits < limitBits return
+    const maximum = llvmUnsignedMaximum(&program, &countType)
+    if bound.initial > maximum || bound.step > maximum return
     const savedLine = state.locationLine
     const savedColumn = state.locationColumn
     var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, bound.limit)
@@ -528,7 +629,25 @@ fn llvmEmitConditionalCountBound(
     }
     const address = llvmLocal(&state, bound.accumulator)
     const count = llvmLoad(&program, &builder, &state, &countType, address)
-    const inside = llvmEmitCompare(&program, &builder, &state, "ult", &countType, count, limit)
+    const inside = if bound.initial == 0 && bound.step == 1 {
+        llvmEmitCompare(&program, &builder, &state, "ult", &countType, count, limit)
+    } else {
+        const safeLimit = (maximum - bound.initial) / bound.step
+        const safe = llvmEmitCompare(&program, &builder, &state, "ule", &countType, limit,
+            format.U64(safeLimit))
+        // In the body, counter < limit. Ignore the bound if the limit cannot
+        // prove that even the last increment fits the accumulator type.
+        const last = llvmEmitIntegerInstruction(&program, &builder, &state, "sub", &countType,
+            limit, "1")
+        const increase = llvmEmitIntegerInstruction(&program, &builder, &state, "mul", &countType,
+            last, format.U64(bound.step))
+        const upper = llvmEmitIntegerInstruction(&program, &builder, &state, "add", &countType,
+            increase, format.U64(bound.initial))
+        const within = llvmEmitCompare(&program, &builder, &state, "ule", &countType, count, upper)
+        const guarded = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, guarded + " = select i1 " + safe + ", i1 " + within + ", i1 true")
+        guarded
+    }
     llvmRequireExternal(&module, "llvm.assume", "void @llvm.assume(i1)")
     llvmInstruction(&builder, &state, "call void @llvm.assume(i1 " + inside + ")")
 }

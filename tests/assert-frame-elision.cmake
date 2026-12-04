@@ -143,6 +143,10 @@ function_body("${module}" "define [^\n]*@fdn_fn_countZeroes_[0-9]+\\(" counted)
 if(NOT counted MATCHES "call void @llvm.assume")
     message(FATAL_ERROR "generated LLVM gives no range information for a bounded count:\n${counted}")
 endif()
+function_body("${module}" "define [^\n]*@fdn_fn_boundedDot_[0-9]+\\(" dot)
+if(NOT dot MATCHES "call void @llvm.assume")
+    message(FATAL_ERROR "generated LLVM gives no range information for a bounded dot product:\n${dot}")
+endif()
 foreach(name IN ITEMS borrowed variableStride guardedOverflow aliasingGuard)
     function_body("${module}" "define [^\n]*@fdn_fn_${name}_[0-9]+\\(" unbounded)
     if(unbounded MATCHES "call void @llvm.assume|!llvm.loop")
@@ -179,6 +183,17 @@ execute_process(
 if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
    NOT error MATCHES "at main.aliasingGuard")
     message(FATAL_ERROR "aliasing guard lost an overflow check (${status}):\n${output}${error}")
+endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- dot
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
+   NOT error MATCHES "at main.overflowingDot")
+    message(FATAL_ERROR "dot product lost an overflow check (${status}):\n${output}${error}")
 endif()
 
 set(leaf_source "${source_directory}/leaf-values.fn")
