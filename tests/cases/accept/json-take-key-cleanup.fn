@@ -12,3 +12,38 @@ test "taking a JSON value drops its key" {
         _: { fail("expected object") }
     }
 }
+
+fn expectEntry($entry Option<json.ObjectEntry>, expected String, flag bool) void {
+    match entry {
+        None: { fail("missing object entry") }
+        Some(selected): {
+            const json.ObjectEntry { Key as key Value as value } = selected
+            expect(key == expected)
+            match value {
+                Bool(parsed): expect(parsed == flag)
+                _: { fail("expected boolean") }
+            }
+        }
+    }
+}
+
+test "popping a JSON field transfers its key and value in order" {
+    const parsed = json.Parse("{\"first\":true,\"second\":false}") else { fail("expected JSON") }
+    match parsed {
+        Object(object): {
+            var fields = object
+            expectEntry(fields.PopFront(), "first", true)
+            expect(fields.Len() == 1)
+            expectEntry(fields.PopFront(), "second", false)
+            expect(fields.Len() == 0)
+            match fields.PopFront() {
+                Some(entry): {
+                    discard entry
+                    fail("expected empty object")
+                }
+                None: {}
+            }
+        }
+        _: { fail("expected object") }
+    }
+}
