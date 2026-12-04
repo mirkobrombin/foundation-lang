@@ -28,12 +28,20 @@ struct Tagged {
     union Value Payload;
 };
 
+#if defined(_MSC_VER)
+#pragma pack(push, 1)
+struct Packed {
+#else
 struct __attribute__((packed)) Packed {
+#endif
     uint8_t Head;
     uint16_t Low : 4;
     uint16_t High : 9;
     uint32_t Next;
 };
+#if defined(_MSC_VER)
+#pragma pack(pop)
+#endif
 
 extern const struct Flags sample_flags_defaults;
 extern const union Value sample_value_default;

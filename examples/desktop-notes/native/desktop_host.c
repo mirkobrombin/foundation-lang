@@ -27,8 +27,14 @@ static int foundation_desktop_text(const fdn_string *value, char **result) {
 }
 
 bool foundation_desktop_is_headless(void) {
+#ifdef _WIN32
+    WCHAR value[2];
+    return GetEnvironmentVariableW(L"FOUNDATION_DESKTOP_HEADLESS", value, 2) == 1 &&
+           value[0] == L'1';
+#else
     const char *value = getenv("FOUNDATION_DESKTOP_HEADLESS");
     return value != NULL && strcmp(value, "1") == 0;
+#endif
 }
 
 #ifdef _WIN32
