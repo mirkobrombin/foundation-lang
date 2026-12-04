@@ -1,0 +1,22 @@
+state_machine Work {
+    state Queued
+    state Running
+    state Finished
+    state Failed
+    state Cancelled
+
+    on Start from Queued to Running
+    on Finish from Running to Finished
+    on Fail from Running to Failed
+    on Cancel from Queued to Cancelled
+}
+
+fn main() i32 {
+    var work Work = .Queued
+    work.Start() else { return 1 }
+    work.Cancel() else {
+        print("cannot cancel a running job")
+        return 0
+    }
+    1
+}

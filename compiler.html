@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="How Foundation compiles native code with LLVM or C11 and how the SDK compiler bootstraps.">
+<title>Compiler and backends | Foundation Lang</title>
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body class="compiler-page">
+<header>
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples">Examples</a></li>
+                        <li><a href="compiler.html" aria-current="page">Compiler and backends</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md">Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+
+<main>
+    <div class="intro">
+        <h1>Compiler and backends</h1>
+        <p>Foundation builds native code ahead of time. The SDK uses LLVM by default and can also generate C11 for a C toolchain.</p>
+    </div>
+
+    <h2 id="build">Build a program</h2>
+    <p>Start with a Foundation source file or a package. Use <code>--backend c</code> to select C generation.</p>
+    <div class="snippet"><pre><code>foundationc build main.fn -o main
+foundationc build main.fn --backend c -o main</code></pre></div>
+
+    <dl class="compiler-paths">
+        <div>
+            <dt>Default build</dt>
+            <dd>Foundation source &rarr; FIR &rarr; LLVM IR &rarr; native code</dd>
+        </div>
+        <div>
+            <dt><code>--backend c</code></dt>
+            <dd>Foundation source &rarr; FIR &rarr; C11 &rarr; native code</dd>
+        </div>
+    </dl>
+
+    <h2 id="fir">Foundation IR</h2>
+    <p>After checking the source, the compiler lowers it to Foundation IR (FIR). FIR represents typed control flow, ownership transfers, cleanup, and task suspension. Both backends start from this representation.</p>
+    <p>Use <code>emit-llvm</code> or <code>emit-c</code> to inspect the output of either backend.</p>
+    <div class="snippet"><pre><code>foundationc emit-llvm main.fn -o main.ll
+foundationc emit-c main.fn -o main.c</code></pre></div>
+
+    <h2 id="bootstrap">How the SDK compiler builds itself</h2>
+    <p>The SDK ships a compiler written in Foundation. To build a new release, a previous SDK compiles the new compiler through the C backend. The resulting compiler repeats the process, and the bootstrap verifies that the last two stages emit identical C source.</p>
+    <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compiler.md">Read the implementation guide</a></p>
+</main>
+</body>
+</html>

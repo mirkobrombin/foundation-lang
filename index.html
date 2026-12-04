@@ -6,7 +6,8 @@
 <meta name="description" content="The Foundation programming language, SDK, and documentation.">
 <title>Foundation Lang</title>
 <link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=2">
+<script src="home.js?v=2" defer></script>
 </head>
 <body class="home">
 <header>
@@ -23,6 +24,7 @@
                         <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/stdlib">Standard library</a></li>
                         <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/framework">Application framework</a></li>
                         <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples">Examples</a></li>
+                        <li><a href="compiler.html">Compiler and backends</a></li>
                         <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md">Compatibility</a></li>
                     </ul>
                 </details>
@@ -37,15 +39,31 @@
 
 <main>
     <div class="intro">
-        <div class="page-width intro-layout">
-            <div>
-                <h1>Write the rules once.</h1>
-                <p>Foundation is a compiled programming language with explicit ownership. Declare workflows, state transitions, and service dependencies in source so the compiler can catch structural mistakes before the program runs.</p>
-                <a class="action-link hero-action" href="getting-started.html">Getting started <span aria-hidden="true">→</span></a>
-            </div>
-            <figure class="snippet" id="example">
-                <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples/state-machine">Order state machine</a></figcaption>
-                <pre><code><span class="keyword">state_machine</span> Order {
+        <div class="page-width example-carousel" id="example" role="group" aria-label="Foundation code examples">
+            <div class="example-slides">
+                <div class="intro-layout" id="example-hello">
+                    <div>
+                        <h1>Hello, World!</h1>
+                        <p>Write your first Foundation program and run it with the SDK. Foundation compiles to native code.</p>
+                        <a class="action-link hero-action" href="getting-started.html">Getting started <span aria-hidden="true">→</span></a>
+                    </div>
+                    <figure class="snippet">
+                        <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples/hello">Hello, World!</a></figcaption>
+                        <pre><code><span class="keyword">fn</span> main() i32 {
+    print(<span class="string">"Hello, World!"</span>)
+    0
+}</code></pre>
+                    </figure>
+                </div>
+                <div class="intro-layout" id="example-order" hidden>
+                    <div>
+                        <h1>Write the rules once.</h1>
+                        <p>Foundation is a programming language for native applications. Declare the states your program can enter and the transitions it can take. The compiler checks those rules every time you build.</p>
+                        <a class="action-link hero-action" href="getting-started.html">Getting started <span aria-hidden="true">→</span></a>
+                    </div>
+                    <figure class="snippet">
+                        <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples/state-machine">Order state machine</a></figcaption>
+                        <pre><code><span class="keyword">state_machine</span> Order {
     <span class="keyword">state</span> Draft
     <span class="keyword">state</span> Submitted
     <span class="keyword">state</span> Paid(receipt i32)
@@ -53,9 +71,67 @@
     <span class="keyword">on</span> Submit <span class="keyword">from</span> Draft <span class="keyword">to</span> Submitted
     <span class="keyword">on</span> Pay(receipt i32) <span class="keyword">from</span> Submitted <span class="keyword">to</span> Paid(receipt)
 }</code></pre>
-            </figure>
+                    </figure>
+                </div>
+                <div class="intro-layout" id="example-ownership" hidden>
+                    <div>
+                        <h1>Make ownership explicit.</h1>
+                        <p>Use <code>$</code> to mark where a value changes owners. Foundation checks the transfer at compile time and releases the value when its owner goes out of scope.</p>
+                        <a class="action-link hero-action" href="getting-started.html">Getting started <span aria-hidden="true">→</span></a>
+                    </div>
+                    <figure class="snippet">
+                        <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#target-ownership-spelling">Explicit ownership</a></figcaption>
+                        <pre><code><span class="keyword">fn</span> consume($message String) void {
+    print(message)
+}
+
+<span class="keyword">fn</span> main() i32 {
+    <span class="keyword">const</span> message = <span class="string">"Build complete"</span>
+    consume($message)
+    0
+}</code></pre>
+                    </figure>
+                </div>
+            </div>
+            <div class="example-controls" hidden>
+                <button class="example-progress" type="button" aria-label="Hello, World!" aria-controls="example-hello" aria-current="true"></button>
+                <button class="example-progress" type="button" aria-label="Order state machine" aria-controls="example-order"></button>
+                <button class="example-progress" type="button" aria-label="Explicit ownership" aria-controls="example-ownership"></button>
+                <button class="example-playback" type="button">Pause</button>
+            </div>
         </div>
     </div>
+
+    <section class="language-section" aria-labelledby="language-title">
+        <div class="page-width">
+            <h2 id="language-title">Why Foundation?</h2>
+            <p>Keep application rules in one place. Declare how an order moves through its states, which steps a workflow runs, or which services a component needs. The compiler checks those declarations at build time.</p>
+            <div class="feature-layout">
+                <section>
+                    <h3>See the whole workflow</h3>
+                    <div>
+                        <p>Put the states of an order, its payment event, and the type of its receipt in one declaration. Use that same declaration to generate a state diagram for review.</p>
+                        <p><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples/state-machine">Explore the order example</a></p>
+                    </div>
+                </section>
+                <section>
+                    <h3>Concurrent workers</h3>
+                    <div>
+                        <p>Pass work between tasks through typed channels. Ownership is explicit, and values are released when their owner goes out of scope.</p>
+                        <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#tasks-channels-and-selection">Tasks and channels</a></p>
+                    </div>
+                </section>
+                <section>
+                    <h3>Native libraries</h3>
+                    <div>
+                        <p>Use an existing C library from Foundation, or add a Foundation library to an existing native program through its C ABI.</p>
+                        <p><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples/c-abi">C interoperability example</a></p>
+                    </div>
+                </section>
+            </div>
+            <p><a class="action-link" href="book/">Read the Book <span aria-hidden="true">&rarr;</span></a></p>
+        </div>
+    </section>
 
     <section class="agent-banner" aria-labelledby="agent-banner-title">
         <div class="page-width">
@@ -116,37 +192,6 @@
             </article>
         </div>
     </section>
-
-    <div class="page-width">
-        <section class="feature-section" aria-labelledby="why-foundation">
-            <h2 id="why-foundation">Why Foundation?</h2>
-            <div class="feature-layout">
-                <section>
-                    <h3>Rules checked at compile time</h3>
-                    <div>
-                        <p>Declare state transitions, workflow steps, and service dependencies in source. The compiler checks that transition targets exist, step signatures agree, and required services have providers.</p>
-                        <p>The same order declaration above can produce a state diagram.</p>
-                        <p><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/examples/state-machine">State machine example</a></p>
-                    </div>
-                </section>
-                <section>
-                    <h3>Explicit ownership</h3>
-                    <div>
-                        <p>Ownership transfers are visible at the call site. Owned values are destroyed deterministically, without a garbage collector.</p>
-                        <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#ownership-representation">Ownership in Foundation</a></p>
-                    </div>
-                </section>
-                <section>
-                    <h3>Native interoperability</h3>
-                    <div>
-                        <p>Call existing C libraries through checked declarations. Build Foundation libraries for other languages with a stable C ABI for the same target and platform ABI.</p>
-                        <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#c-abi">C interoperability</a></p>
-                    </div>
-                </section>
-            </div>
-        </section>
-
-    </div>
 
     <div class="page-width">
         <section class="feature-section" id="github-syntax" aria-labelledby="github-syntax-title">

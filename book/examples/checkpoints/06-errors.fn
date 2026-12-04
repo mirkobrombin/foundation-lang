@@ -1,0 +1,32 @@
+import std.fs
+import std.io
+import std.text
+
+fn explain(error fs.HostError) String {
+    match error {
+        NotFound: "file not found"
+        Permission: "permission denied"
+        InvalidUtf8: "the input is not UTF-8"
+        TooLarge: "the input exceeds 64 KiB"
+        _: "filesystem error"
+    }
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 {
+        discard io.WriteStderrText("Usage: preview INPUT\n")
+        return 2
+    }
+    const input = text.Copy(args[0])
+    const source = fs.ReadTextSync(input, 65536) else error {
+        discard io.WriteStderrText(input + ": " + explain(error) + "\n")
+        return 1
+    }
+    const end = match text.Find(source, "\n") {
+        Some(offset): offset
+        None: text.ByteLen(source)
+    }
+    const line = text.Slice(source, 0, end) else { return 1 }
+    print(line)
+    0
+}

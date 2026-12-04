@@ -1,0 +1,18 @@
+import std.text
+
+extern c fn firstLineBoundary(source *const u8, size usize) usize as book_first_line_boundary
+
+fn firstLine(source [u8]) usize {
+    // SAFETY: the C function reads at most len(source) bytes and retains no pointer.
+    unsafe {
+        return firstLineBoundary(source.pointer, len(source))
+    }
+}
+
+fn main() i32 {
+    const document [7]u8 = [99, 97, 102, 195, 169, 10, 120]
+    const source = "café\nx"
+    const line = text.Slice(source, 0, u64.From(firstLine(document))) else { return 1 }
+    print(line)
+    0
+}
