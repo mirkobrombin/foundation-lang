@@ -243,10 +243,10 @@ struct itemReverse {
     }
 
     fn accept(&self, $node own item) bool {
-        const item { value next } = node
+        var current = node
         const previous = replace self.result with .None
-        self.result = .Some(own item { value = value next = previous })
-        self.current = next
+        self.current = replace current.next with previous
+        self.result = .Some($current)
         true
     }
 }
@@ -263,10 +263,10 @@ struct fieldReverse {
     }
 
     fn accept(&self, $node own field) bool {
-        const field { key value next } = node
+        var current = node
         const previous = replace self.result with .None
-        self.result = .Some(own field { key = key value = value next = previous })
-        self.current = next
+        self.current = replace current.next with previous
+        self.result = .Some($current)
         true
     }
 }
@@ -284,13 +284,13 @@ struct fieldSearch {
     }
 
     fn accept(&self, expected String, $node own field) bool {
-        const field { key value next } = node
-        if text.Equal(key, expected) {
+        var current = node
+        if text.Equal(current.key, expected) {
             self.found = true
         }
         const previous = replace self.result with .None
-        self.result = .Some(own field { key = key value = value next = previous })
-        self.current = next
+        self.current = replace current.next with previous
+        self.result = .Some($current)
         true
     }
 }
@@ -309,20 +309,18 @@ struct fieldTake {
     }
 
     fn accept(&self, expected String, $node own field) bool {
-        const field { key value next } = node
-        if !self.found && text.Equal(key, expected) {
+        if !self.found && text.Equal(node.key, expected) {
+            const field { key value next } = node
             discard key
             self.value = .Some(value)
             self.found = true
+            self.current = next
         } else {
+            var current = node
             const previous = replace self.remaining with .None
-            self.remaining = .Some(own field {
-                key = key
-                value = value
-                next = previous
-            })
+            self.current = replace current.next with previous
+            self.remaining = .Some($current)
         }
-        self.current = next
         true
     }
 }
@@ -587,9 +585,8 @@ struct fieldChoice {
 }
 
 fn restoreFirstField(&object Object, $node own field) Option<String> {
-    const field { key value next } = node
-    const result = text.Copy(key)
-    object.fields = .Some(own field { key = key value = value next = next })
+    const result = text.Copy(node.key)
+    object.fields = .Some($node)
     .Some(result)
 }
 
