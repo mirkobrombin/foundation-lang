@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
 fn llvmActivateLocal(
@@ -456,12 +457,24 @@ fn llvmEmitWhile(
     const value = llvmEnsureValue(&program, &builder, &state, &condition)
     llvmConditionalBranch(&builder, &state, value, bodyBlock, endBlock)
     llvmBlock(&builder, &state, bodyBlock)
+    const period = llvmEmitCountedLoopBounds(&builder, &module, &program, &function, &state, loop)
     llvmPushLoop(&state, endBlock, conditionBlock)
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, loop.body)
     llvmPopLoop(&state)
     if !exits {
-        llvmBranch(&builder, &state, conditionBlock)
+        if period == 0 {
+            llvmBranch(&builder, &state, conditionBlock)
+        } else {
+            const node = llvmDebugReserve(&module)
+            const count = llvmDebugReserve(&module)
+            llvmDebugNode(&module, node, "distinct !{" + node + ", " + count + "}")
+            llvmDebugNode(&module, count, "!{!\"llvm.loop.unroll.count\", i32 " +
+                format.U64(period) + "}")
+            llvmInstruction(&builder, &state, "br label %" + conditionBlock +
+                ", !llvm.loop " + node)
+            state.terminated = true
+        }
     }
     llvmBlock(&builder, &state, endBlock)
     false

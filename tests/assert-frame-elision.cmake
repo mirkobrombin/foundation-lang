@@ -97,3 +97,56 @@ endforeach()
 if(location_stores EQUAL 0)
     message(FATAL_ERROR "generated LLVM never writes the failure location:\n${loop}")
 endif()
+
+function_body("${module}" "define [^\n]*@fdn_fn_increment_[0-9]+\\(" checked_leaf)
+string(FIND "${checked_leaf}" "\ncheck.failed." failure_start)
+if(failure_start LESS 0)
+    message(FATAL_ERROR "generated LLVM has no failure block for the leaf:\n${checked_leaf}")
+endif()
+string(SUBSTRING "${checked_leaf}" 0 ${failure_start} entry_path)
+if(entry_path MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the checked leaf frame on entry:\n${checked_leaf}")
+endif()
+string(SUBSTRING "${checked_leaf}" ${failure_start} -1 failure_path)
+if(NOT failure_path MATCHES "store ptr [^\n]*@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM omits the checked leaf frame on failure:\n${checked_leaf}")
+endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${SOURCE}" --backend llvm -- overflow
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: i32 overflow" OR
+   NOT error MATCHES "at main.increment" OR NOT error MATCHES "at main.main")
+    message(FATAL_ERROR "checked leaf overflow lost its traceback (${status}):\n${output}${error}")
+endif()
+
+get_filename_component(source_directory "${SOURCE}" DIRECTORY)
+set(loop_source "${source_directory}/loop-bounds.fn")
+run_compiler("counted loop run" run "${loop_source}" --backend llvm)
+run_compiler("counted loop emission" emit-llvm "${loop_source}" -o "${WORK}/loop-bounds.ll")
+file(READ "${WORK}/loop-bounds.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_bounded_[0-9]+\\(" bounded)
+if(NOT bounded MATCHES "call void @llvm.assume")
+    message(FATAL_ERROR "generated LLVM gives no range information for a bounded loop:\n${bounded}")
+endif()
+if(NOT bounded MATCHES "!llvm.loop" OR NOT module MATCHES "llvm.loop.unroll.count")
+    message(FATAL_ERROR "generated LLVM gives no unroll hint for the masked counter:\n${bounded}")
+endif()
+foreach(name IN ITEMS borrowed variableStride)
+    function_body("${module}" "define [^\n]*@fdn_fn_${name}_[0-9]+\\(" unbounded)
+    if(unbounded MATCHES "call void @llvm.assume|!llvm.loop")
+        message(FATAL_ERROR "generated LLVM assumes a bound on ${name}:\n${unbounded}")
+    endif()
+endforeach()
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- overflow
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow")
+    message(FATAL_ERROR "counted loop lost an overflow check (${status}):\n${output}${error}")
+endif()

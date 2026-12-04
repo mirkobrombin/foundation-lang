@@ -73,10 +73,10 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    if firFunctionOmitsFrame(&program, state.function) return
+    const policy = firFunctionFramePolicy(&program, state.function)
+    if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
-    state.frame = "" + frame
     const packageName = llvmStringConstantName(&module,
         if function.packageName == "" {
         "main"
@@ -90,6 +90,16 @@ fn llvmEmitFrameEnter(
     } else {
         "" + function.sourcePath
     })
+    if match policy { OnCheckFailure: true _: false } {
+        state.deferredFrame = llvmDeferredFrame {
+            address = frame
+            packageName = packageName
+            functionName = functionName
+            sourceName = sourceName
+        }
+        return
+    }
+    state.frame = "" + frame
     llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
         sourceName, function.sourceSpan, false)
     const location = llvmNextTemporary(&state)
@@ -99,6 +109,27 @@ fn llvmEmitFrameEnter(
     state.storedLine = function.sourceSpan.line
     state.storedColumn = function.sourceSpan.column
     llvmSetLocation(&state, function.sourceSpan)
+}
+
+fn llvmEmitDeferredFrame(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission
+) void {
+    if state.deferredFrame.address == "" return
+    const frame = "" + state.deferredFrame.address
+    const packageName = "" + state.deferredFrame.packageName
+    const functionName = "" + state.deferredFrame.functionName
+    const sourceName = "" + state.deferredFrame.sourceName
+    const span = sourceSpan {
+        offset = 0
+        length = 0
+        line = state.locationLine
+        column = state.locationColumn
+        source = 0
+    }
+    llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
+        sourceName, span, false)
 }
 
 fn llvmEmitFrameLeave(

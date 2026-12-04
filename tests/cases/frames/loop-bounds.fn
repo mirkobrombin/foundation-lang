@@ -1,0 +1,50 @@
+fn bounded() u64 {
+    var total u64 = 10
+    var index u64 = 0
+    while index < 4 {
+        total = total + 3 + (index & 1)
+        index += 1
+    }
+    total
+}
+
+fn replaceValue(&value u64) u64 {
+    value = 1
+    1
+}
+
+fn borrowed() u64 {
+    var total u64 = 10
+    var index u64 = 0
+    while index < 4 {
+        total = replaceValue(&total)
+        index += 1
+    }
+    total
+}
+
+fn variableStride(increment u64) u64 {
+    var total u64 = 10
+    var index u64 = 0
+    while index < 4 {
+        total += 3
+        index += increment & 1
+    }
+    total
+}
+
+fn overflowing() u64 {
+    var total u64 = 18446744073709551614
+    var index u64 = 0
+    while index < 4 {
+        total += 2
+        index += 1
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 0 { discard overflowing() }
+    if bounded() != 24 || borrowed() != 1 || variableStride(1) != 22 return 1
+    0
+}

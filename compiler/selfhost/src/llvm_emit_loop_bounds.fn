@@ -1,0 +1,363 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+struct llvmLoopBound {
+    local u64
+    minimum u64
+    maximum u64
+}
+
+struct llvmLoopUpdate {
+    local u64
+    step Option<u64>
+}
+
+fn llvmLoopInteger(&function firFunction, id u64) Option<u64> {
+    const expression = cExpressionAt(&function, id)
+    if !expression.type.kind.Matches("U64") return .None
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Integer(integer): if integer.negative { .None } else { .Some(integer.magnitude) }
+        _: .None
+    }
+}
+
+fn llvmLoopLocal(&function firFunction, id u64) Option<u64> {
+    const expression = cExpressionAt(&function, id)
+    if !expression.type.kind.Matches("U64") return .None
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Local(local): {
+            const declaration = cLocalAt(&function, local.local)
+            if declaration.captured { .None } else { .Some(local.local) }
+        }
+        _: .None
+    }
+}
+
+// These expressions cannot lend or capture the storage of a bounded local.
+fn llvmLoopValue(&program firProgram, &function firFunction, id u64, depth u64) bool {
+    if depth == 0 return false
+    const expression = cExpressionAt(&function, id)
+    if !expression.type.kind.Matches("U64") return false
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Integer(integer): !integer.negative
+        Local(local): {
+            const declaration = cLocalAt(&function, local.local)
+            !declaration.captured
+        }
+        Binary(binary): llvmLoopValue(&program, &function, binary.left, depth - 1) &&
+            llvmLoopValue(&program, &function, binary.right, depth - 1)
+        Call(payload): {
+            var call = payload
+            if call.function >= program.functions.len() return false
+            match call.kind {
+                Function: {}
+                _: {
+                    return false
+                }
+            }
+            var callee = cFunctionAt(&program, call.function)
+            if !callee.hasBody || callee.closure || callee.variadic ||
+                call.arguments.len() != callee.parameters.len() {
+                return false
+            }
+            var argument u64 = 0
+            while argument < call.arguments.len() {
+                const parameterId = cU64At(&callee.parameters, argument)
+                const parameter = cLocalAt(&callee, parameterId)
+                const value = cU64At(&call.arguments, argument)
+                if !parameter.type.kind.Matches("U64") ||
+                    !llvmLoopValue(&program, &function, value, depth - 1) {
+                    return false
+                }
+                argument += 1
+            }
+            true
+        }
+        _: false
+    }
+}
+
+fn llvmLoopDelta(&function firFunction, id u64) Option<u64> {
+    const expression = cExpressionAt(&function, id)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Binary(binary): {
+            match binary.operation {
+                BitwiseAnd: {}
+                _: { return .None }
+            }
+            llvmLoopInteger(&function, binary.right)
+        }
+        _: llvmLoopInteger(&function, id)
+    }
+}
+
+fn llvmLoopAdditiveStep(
+    &function firFunction,
+    id u64,
+    local u64,
+    depth u64
+) Option<u64> {
+    if depth == 0 return .None
+    match llvmLoopLocal(&function, id) {
+        Some(found): { return if found == local { .Some(0) } else { .None } }
+        None: {}
+    }
+    const expression = cExpressionAt(&function, id)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Binary(binary): {
+            match binary.operation {
+                Add: {}
+                _: { return .None }
+            }
+            const left = llvmLoopAdditiveStep(&function, binary.left, local, depth - 1)
+            const right = llvmLoopDelta(&function, binary.right)
+            match left {
+                Some(first): match right {
+                    Some(second): if second <= 18446744073709551615 - first {
+                        .Some(first + second)
+                    } else { .None }
+                    None: .None
+                }
+                None: .None
+            }
+        }
+        _: .None
+    }
+}
+
+// A low-bit mask of the counter repeats after mask + 1 iterations.
+fn llvmLoopMaskPeriod(&function firFunction, id u64, counter u64, depth u64) u64 {
+    if depth == 0 return 0
+    const expression = cExpressionAt(&function, id)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Binary(binary): match binary.operation {
+            Add: {
+                const left = llvmLoopMaskPeriod(&function, binary.left, counter, depth - 1)
+                const right = llvmLoopMaskPeriod(&function, binary.right, counter, depth - 1)
+                if left > right { left } else { right }
+            }
+            BitwiseAnd: {
+                match llvmLoopLocal(&function, binary.left) {
+                    Some(local): { if local != counter return 0 }
+                    None: { return 0 }
+                }
+                const mask = match llvmLoopInteger(&function, binary.right) {
+                    Some(found): found
+                    None: { return 0 }
+                }
+                if mask == 1 || mask == 3 || mask == 7 { mask + 1 } else { 0 }
+            }
+            _: 0
+        }
+        _: 0
+    }
+}
+
+// Recognizes a top-level unsigned counted loop with literal initializers, a unit counter
+// increment, and at most one assignment to each local per iteration. Bounds include the
+// value after the final update. Anything that can expose a local address is excluded.
+fn llvmCountedLoopBounds(
+    &program firProgram,
+    &function firFunction,
+    loop firWhileStatement,
+    &bounds arena<llvmLoopBound>
+) u64 {
+    const condition = cExpressionAt(&function, loop.condition)
+    const firExpression { value type span } = condition
+    discard type
+    discard span
+    const comparison = match value {
+        Binary(binary): binary
+        _: { return 0 }
+    }
+    match comparison.operation {
+        Less: {}
+        _: { return 0 }
+    }
+    const counter = match llvmLoopLocal(&function, comparison.left) {
+        Some(found): found
+        None: { return 0 }
+    }
+    const limit = match llvmLoopInteger(&function, comparison.right) {
+        Some(found): found
+        None: { return 0 }
+    }
+
+    var initial = newArena<llvmLoopBound>()
+    var start Option<u64> = .None
+    var reached = false
+    const outerId = function.body
+    var outer = cBlockAt(&function, outerId)
+    var index u64 = 0
+    while index < outer.statements.len() {
+        const id = cU64At(&outer.statements, index)
+        const statement = cStatementAt(&function, id)
+        const firStatement { value span } = statement
+        discard span
+        match value {
+            Variable(variable): {
+                const value = match llvmLoopInteger(&function, variable.initializer) {
+                    Some(found): found
+                    None: { return 0 }
+                }
+                if variable.local == counter { start = .Some(value) }
+                discard initial.add(llvmLoopBound {
+                    local = variable.local minimum = value maximum = value
+                })
+            }
+            WhileValue(found): {
+                reached = found.condition == loop.condition && found.body == loop.body
+                break
+            }
+            _: { return 0 }
+        }
+        index += 1
+    }
+    if !reached return 0
+    const first = match start {
+        Some(found): found
+        None: { return 0 }
+    }
+    if first >= limit return 0
+    const iterations = limit - first
+
+    var updates = newArena<llvmLoopUpdate>()
+    var unitStep = false
+    var period u64 = 0
+    var body = cBlockAt(&function, loop.body)
+    index = 0
+    while index < body.statements.len() {
+        const id = cU64At(&body.statements, index)
+        const statement = cStatementAt(&function, id)
+        const firStatement { value span } = statement
+        discard span
+        const assignment = match value {
+            Assignment(found): found
+            _: { return 0 }
+        }
+        const target = match llvmLoopLocal(&function, assignment.target) {
+            Some(found): found
+            None: { return 0 }
+        }
+        if !llvmLoopValue(&program, &function, assignment.value, 32) return 0
+        var previous u64 = 0
+        while previous < updates.len() {
+            const update = match updates.take(previous) {
+                Some(found): found
+                None: panic("loop update slot is empty")
+            }
+            const duplicate = update.local == target
+            updates.restore(previous, $update)
+            if duplicate return 0
+            previous += 1
+        }
+        const step = match assignment.operation {
+            Assign: llvmLoopAdditiveStep(&function, assignment.value, target, 32)
+            Add: llvmLoopDelta(&function, assignment.value)
+            _: .None
+        }
+        if target == counter {
+            match assignment.operation {
+                Add: {}
+                _: { return 0 }
+            }
+            unitStep = match llvmLoopInteger(&function, assignment.value) {
+                Some(found): found == 1
+                None: false
+            }
+        }
+        if body.statements.len() <= 4 && function.expressions.len() <= 96 {
+            const candidate = llvmLoopMaskPeriod(&function, assignment.value, counter, 8)
+            if candidate > period { period = candidate }
+        }
+        discard updates.add(llvmLoopUpdate { local = target step = step })
+        index += 1
+    }
+    if !unitStep return 0
+
+    index = 0
+    while index < initial.len() {
+        var bound = match initial.take(index) {
+            Some(found): found
+            None: panic("loop initializer slot is empty")
+        }
+        var updateIndex u64 = 0
+        while updateIndex < updates.len() {
+            const update = match updates.take(updateIndex) {
+                Some(found): found
+                None: panic("loop update slot is empty")
+            }
+            if update.local == bound.local {
+                match update.step {
+                    Some(step): {
+                        if step <= (18446744073709551615 - bound.minimum) / iterations {
+                            bound.maximum = bound.minimum + iterations * step
+                            discard bounds.add(bound)
+                        }
+                    }
+                    None: {}
+                }
+                updates.restore(updateIndex, $update)
+                break
+            }
+            updates.restore(updateIndex, $update)
+            updateIndex += 1
+        }
+        index += 1
+    }
+    if period == 0 || iterations < 2 * period || iterations % period != 0 return 0
+    period
+}
+
+fn llvmEmitCountedLoopBounds(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    loop firWhileStatement
+) u64 {
+    if state.taskPoll return 0
+    var bounds = newArena<llvmLoopBound>()
+    const period = llvmCountedLoopBounds(&program, &function, loop, &bounds)
+    var index u64 = 0
+    while index < bounds.len() {
+        const bound = match bounds.take(index) {
+            Some(found): found
+            None: panic("loop bound slot is empty")
+        }
+        var type = u64SemanticType()
+        const address = llvmLocal(&state, bound.local)
+        const value = llvmLoad(&program, &builder, &state, &type, address)
+        const lower = llvmEmitCompare(
+            &program, &builder, &state, "uge", &type, value, format.U64(bound.minimum))
+        const upper = llvmEmitCompare(
+            &program, &builder, &state, "ule", &type, value, format.U64(bound.maximum))
+        const inside = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, inside + " = and i1 " + lower + ", " + upper)
+        llvmRequireExternal(&module, "llvm.assume", "void @llvm.assume(i1)")
+        llvmInstruction(&builder, &state, "call void @llvm.assume(i1 " + inside + ")")
+        index += 1
+    }
+    period
+}

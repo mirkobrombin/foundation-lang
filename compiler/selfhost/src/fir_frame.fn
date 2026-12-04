@@ -1,5 +1,11 @@
 package foundation.compiler
 
+enum firFramePolicy {
+    Omitted
+    OnCheckFailure
+    Eager
+}
+
 fn firFrameFreeType(&value semanticType) bool {
     match value.kind {
         Void: true
@@ -40,7 +46,14 @@ fn firFrameFreeComparison(&operand semanticType) bool {
     }
 }
 
-fn firFrameFreeExpression(&function firFunction, id u64) bool {
+fn firFrameArithmetic(&operand semanticType, &checked bool) bool {
+    if firFrameFreeFloating(&operand) return true
+    if !isSemanticInteger(&operand) return false
+    checked = true
+    true
+}
+
+fn firFrameFreeExpression(&function firFunction, id u64, &checked bool) bool {
     const expression = cExpressionAt(&function, id)
     const firExpression { value type span } = expression
     discard span
@@ -63,10 +76,10 @@ fn firFrameFreeExpression(&function firFunction, id u64) bool {
         Binary(payload): {
             var operand = cExpressionTypeAt(&function, payload.left)
             match payload.operation {
-                Add: firFrameFreeFloating(&operand)
-                Subtract: firFrameFreeFloating(&operand)
-                Multiply: firFrameFreeFloating(&operand)
-                Divide: firFrameFreeFloating(&operand)
+                Add: firFrameArithmetic(&operand, &checked)
+                Subtract: firFrameArithmetic(&operand, &checked)
+                Multiply: firFrameArithmetic(&operand, &checked)
+                Divide: firFrameArithmetic(&operand, &checked)
                 Remainder: false
                 ShiftLeft: false
                 ShiftRight: false
@@ -106,63 +119,70 @@ fn firFrameFreeStatement(&function firFunction, id u64) bool {
     }
 }
 
-// Reports whether a function can never appear in a trace: its body performs no call, no checked
-// operation, no panic, and no operation that can fail, so generated code may omit its frame.
-fn firFunctionOmitsFrame(&program firProgram, id u64) bool {
-    if id >= program.functions.len() || id == program.main return false
+// A leaf whose only failure path is checked arithmetic needs its frame only on that path.
+fn firFunctionFramePolicy(&program firProgram, id u64) firFramePolicy {
+    if id >= program.functions.len() || id == program.main return .Eager
     var function = cFunctionAt(&program, id)
     if !function.hasBody || function.generic || function.taskFunction ||
         function.blocking || function.callback || function.closure ||
         function.diverges || function.variadic {
-        return false
+        return .Eager
     }
     if optionStringPresent(copyFirStringOption(function.testName)) ||
         optionStringPresent(copyFirStringOption(function.cSymbol)) {
-        return false
+        return .Eager
     }
     match replace function.stateTransition with .None {
         None: {}
         Some(found): {
             discard found
-            return false
+            return .Eager
         }
     }
     match replace function.stateTimeout with .None {
         None: {}
         Some(found): {
             discard found
-            return false
+            return .Eager
         }
     }
     match replace function.workflow with .None {
         None: {}
         Some(found): {
             discard found
-            return false
+            return .Eager
         }
     }
-    if !firFrameFreeType(&function.returnType) return false
+    if !firFrameFreeType(&function.returnType) return .Eager
     var local u64 = 0
     while local < function.locals.len() {
         var declaration = cLocalAt(&function, local)
-        if declaration.captured || !firFrameFreeType(&declaration.type) return false
+        if declaration.captured || !firFrameFreeType(&declaration.type) return .Eager
         local += 1
     }
     var block u64 = 0
     while block < function.blocks.len() {
         const value = cBlockAt(&function, block)
-        if value.drops.len() != 0 return false
+        if value.drops.len() != 0 return .Eager
         block += 1
     }
     var statement u64 = 0
     while statement < function.statements.len() {
-        if !firFrameFreeStatement(&function, statement) return false
+        if !firFrameFreeStatement(&function, statement) return .Eager
         statement += 1
     }
+    var checked = false
     var expression u64 = 0
     while expression < function.expressions.len() {
-        if !firFrameFreeExpression(&function, expression) return false
+        if !firFrameFreeExpression(&function, expression, &checked) return .Eager
         expression += 1
     }
-    true
+    if checked { .OnCheckFailure } else { .Omitted }
+}
+
+fn firFunctionOmitsFrame(&program firProgram, id u64) bool {
+    match firFunctionFramePolicy(&program, id) {
+        Omitted: true
+        _: false
+    }
 }
