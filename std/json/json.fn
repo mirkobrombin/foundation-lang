@@ -1695,10 +1695,15 @@ fn writeString(
         }
         offset = offset + 1
     }
-    writeRange(&builder, value, segment, length) else error {
-        return .Err(error)
+    const tail = if segment == 0 && length != 0 {
+        writeRaw(&builder, value)
+    } else {
+        writeRange(&builder, value, segment, length)
     }
-    writeRaw(&builder, "\"")
+    match tail {
+        Ok: writeRaw(&builder, "\"")
+        Err(error): .Err(error)
+    }
 }
 
 fn writeEscapedByte(
