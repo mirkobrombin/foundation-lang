@@ -1125,8 +1125,7 @@ struct parser {
             self.offset = self.offset + 1
             return self.attachValue(source, .Array(newArray()))
         }
-        self.stack.push(.Items(newArray()), "")
-        .Ok(true)
+        self.resumeArray(source, newArray())
     }
 
     fn openObject(&self, source String) Result<bool, Error> {
@@ -1214,22 +1213,38 @@ struct parser {
         discard key
         var items = array
         items.Add($value)
-        self.skipWhitespace(source)
-        if self.offset >= self.length {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        const delimiter = readByte(source, self.offset)
-        self.offset = self.offset + 1
-        if delimiter == 93 {
+        const closed = self.delimiter(source, 93) else error { return .Err(error) }
+        if closed {
             self.pending = .Some(.Array(items))
             return .Ok(true)
         }
-        if delimiter != 44 {
-            return .Err(parseError(.UnexpectedToken, self.offset - 1))
+        self.resumeArray(source, $items)
+    }
+
+    fn resumeArray(&self, source String, $array own Array) Result<bool, Error> {
+        var items = array
+        while true {
+            // The local array contributes one level before its next child is read.
+            if self.stack.depth >= self.maxDepth {
+                return .Err(parseError(.DepthLimit, self.offset))
+            }
+            if self.offset >= self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
+            const byte = readByte(source, self.offset)
+            if byte == 91 || byte == 123 {
+                self.stack.push(.Items(items), "")
+                return .Ok(true)
+            }
+            const value = self.parseScalar(source, byte) else error { return .Err(error) }
+            items.Add($value)
+            const closed = self.delimiter(source, 93) else error { return .Err(error) }
+            if closed {
+                self.pending = .Some(.Array(items))
+                return .Ok(true)
+            }
         }
-        self.skipWhitespace(source)
-        self.stack.push(.Items(items), "")
-        .Ok(true)
+        .Ok(false)
     }
 
     fn attachField(
@@ -1241,7 +1256,7 @@ struct parser {
     ) Result<bool, Error> {
         var fields = object
         fields.pushFront($key, $value)
-        const closed = self.fieldDelimiter(source) else error { return .Err(error) }
+        const closed = self.delimiter(source, 125) else error { return .Err(error) }
         if closed {
             fields.reverse()
             self.pending = .Some(.Object(fields))
@@ -1264,7 +1279,7 @@ struct parser {
     ) Result<bool, Error> {
         var fields = object
         fields.append($key, $value)
-        const closed = self.fieldDelimiter(source) else error { return .Err(error) }
+        const closed = self.delimiter(source, 125) else error { return .Err(error) }
         if closed {
             self.pending = .Some(.Object(fields.finish()))
             return .Ok(true)
@@ -1279,14 +1294,14 @@ struct parser {
         .Ok(true)
     }
 
-    fn fieldDelimiter(&self, source String) Result<bool, Error> {
+    fn delimiter(&self, source String, closing u64) Result<bool, Error> {
         self.skipWhitespace(source)
         if self.offset >= self.length {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
         const delimiter = readByte(source, self.offset)
         self.offset += 1
-        if delimiter == 125 return .Ok(true)
+        if delimiter == closing return .Ok(true)
         if delimiter != 44 return .Err(parseError(.UnexpectedToken, self.offset - 1))
         self.skipWhitespace(source)
         .Ok(false)
