@@ -53,12 +53,58 @@ fn firFrameArithmetic(&operand semanticType, &checked bool) bool {
     true
 }
 
-fn firFrameFreeExpression(&function firFunction, id u64, &checked bool) bool {
+fn firFrameTrivialValue(&program firProgram, &value semanticType) bool {
+    if firFrameFreeType(&value) return true
+    match value.kind {
+        EnumValue: !cTypeRequiresDrop(&program, &value)
+        _: false
+    }
+}
+
+// These SDK ABI calls only inspect a borrowed String and write scalar results.
+fn firFrameStringRead(&program firProgram, id u64, callerPackage String) bool {
+    if callerPackage != "std.text" || id >= program.functions.len() return false
+    const function = cFunctionAt(&program, id)
+    if function.hasBody || function.packageName != "std.text" return false
+    match copyFirStringOption(function.cSymbol) {
+        Some(symbol): symbol == "foundation_runtime_string_byte_at" ||
+            symbol == "foundation_runtime_string_byte_length"
+        None: false
+    }
+}
+
+fn firFramePlaceLoan(&function firFunction, loan firOwnershipExpression) bool {
+    if match loan.operation { Own: true _: false } return false
+    const operand = cExpressionAt(&function, loan.operand)
+    const firExpression { value type span } = operand
+    discard type
+    discard span
+    match value {
+        Local(payload): { discard payload true }
+        Read(payload): { discard payload true }
+        _: false
+    }
+}
+
+fn firFrameFreeExpression(
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &checked bool
+) bool {
     const expression = cExpressionAt(&function, id)
     const firExpression { value type span } = expression
     discard span
     var valueType = type
-    if !firFrameFreeType(&valueType) return false
+    if valueType.kind.Matches("StringValue") {
+        return match value {
+            Local(payload): { discard payload true }
+            Read(payload): { discard payload true }
+            Ownership(loan): firFramePlaceLoan(&function, loan)
+            _: false
+        }
+    }
+    if !firFrameTrivialValue(&program, &valueType) return false
     match value {
         Integer(payload): { discard payload true }
         Floating(payload): { discard payload true }
@@ -67,6 +113,8 @@ fn firFrameFreeExpression(&function firFunction, id u64, &checked bool) bool {
         Read(payload): { discard payload true }
         Field(payload): { discard payload true }
         Conditional(payload): { discard payload true }
+        EnumValue(payload): { discard payload true }
+        Ownership(loan): firFramePlaceLoan(&function, loan)
         Unary(payload): match payload.operation {
             Not: true
             BitwiseNot: true
@@ -90,6 +138,10 @@ fn firFrameFreeExpression(&function firFunction, id u64, &checked bool) bool {
             SizeOf: true
             AlignOf: true
             OffsetOf: true
+            Function: {
+                const packageName = "" + function.packageName
+                firFrameStringRead(&program, payload.function, packageName)
+            }
             _: false
         }
         _: false
@@ -153,11 +205,15 @@ fn firFunctionFramePolicy(&program firProgram, id u64) firFramePolicy {
             return .Eager
         }
     }
-    if !firFrameFreeType(&function.returnType) return .Eager
+    if !firFrameTrivialValue(&program, &function.returnType) return .Eager
     var local u64 = 0
     while local < function.locals.len() {
         var declaration = cLocalAt(&function, local)
-        if declaration.captured || !firFrameFreeType(&declaration.type) return .Eager
+        if declaration.captured return .Eager
+        if !declaration.type.kind.Matches("StringValue") &&
+            !firFrameTrivialValue(&program, &declaration.type) {
+            return .Eager
+        }
         local += 1
     }
     var block u64 = 0
@@ -174,7 +230,7 @@ fn firFunctionFramePolicy(&program firProgram, id u64) firFramePolicy {
     var checked = false
     var expression u64 = 0
     while expression < function.expressions.len() {
-        if !firFrameFreeExpression(&function, expression, &checked) return .Eager
+        if !firFrameFreeExpression(&program, &function, expression, &checked) return .Eager
         expression += 1
     }
     if checked { .OnCheckFailure } else { .Omitted }
