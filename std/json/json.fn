@@ -619,15 +619,8 @@ struct Object {
     }
 
     fn sort(&self) void {
-        var state = fieldSort {
-            pending = replace self.fields with .None
-            sorted = .None
-        }
-        while state.step() {}
-        state.reverse()
-        const fieldSort { pending sorted } = state
-        discard pending
-        self.fields = sorted
+        const fields = replace self.fields with .None
+        self.fields = sortFields($fields, self.length)
     }
 
     // Removes the first remaining key and value in object order.
@@ -645,88 +638,77 @@ struct ObjectEntry {
     Value Value
 }
 
-struct fieldSort {
-    pending Option<own field>
-    sorted Option<own field>
+fn sortFields($fields Option<own field>, length u64) Option<own field> {
+    if length <= 1 return fields
+    const leftLength = length / 2
+    var split = fieldReverse { current = fields result = .None }
+    var remaining = leftLength
+    while remaining > 0 {
+        const selected = replace split.current with .None
+        if !split.step($selected) {
+            panic("JSON object length invariant failed")
+        }
+        remaining -= 1
+    }
+    const fieldReverse { current as right result as left } = split
+    mergeFields(sortFields($left, leftLength), sortFields($right, length - leftLength))
+}
+
+struct fieldMerge {
+    left Option<own field>
+    right Option<own field>
+    reversed Option<own field>
 
     fn step(&self) bool {
-        const selected = replace self.pending with .None
-        match selected {
+        const left = replace self.left with .None
+        match left {
             None: false
             Some(node): self.choose($node)
         }
     }
 
-    fn choose(&self, $node own field) bool {
-        const field { key value next } = node
-        var choice = fieldChoice {
-            bestKey = key
-            bestValue = value
-            candidates = next
-            remaining = .None
+    fn choose(&self, $left own field) bool {
+        const right = replace self.right with .None
+        match right {
+            None: {
+                self.left = .Some($left)
+                false
+            }
+            Some(node): {
+                self.mergePair($left, $node)
+                true
+            }
         }
-        while choice.step() {}
-        const fieldChoice { bestKey bestValue candidates remaining } = choice
-        discard candidates
-        const previous = replace self.sorted with .None
-        self.sorted = .Some(own field {
-            key = bestKey
-            value = bestValue
-            next = previous
-        })
-        self.pending = remaining
-        true
     }
 
-    fn reverse(&self) void {
-        var state = fieldReverse {
-            current = replace self.sorted with .None
-            result = .None
+    fn mergePair(&self, $left own field, $right own field) void {
+        if text.Compare(left.key, right.key) <= 0 {
+            var selected = left
+            const previous = replace self.reversed with .None
+            self.left = replace selected.next with previous
+            self.right = .Some($right)
+            self.reversed = .Some($selected)
+        } else {
+            var selected = right
+            const previous = replace self.reversed with .None
+            self.right = replace selected.next with previous
+            self.left = .Some($left)
+            self.reversed = .Some($selected)
         }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step($selected)
-        }
-        const fieldReverse { current result } = state
-        discard current
-        self.sorted = result
     }
+
 }
 
-struct fieldChoice {
-    bestKey String
-    bestValue Value
-    candidates Option<own field>
-    remaining Option<own field>
-
-    fn step(&self) bool {
-        const selected = replace self.candidates with .None
-        match selected {
-            None: false
-            Some(node): self.accept($node)
+fn mergeFields($left Option<own field>, $right Option<own field>) Option<own field> {
+    var merge = fieldMerge { left = left right = right reversed = .None }
+    while merge.step() {}
+    const fieldMerge { left as restLeft right as restRight reversed } = merge
+    match restLeft {
+        None: reverseFields($reversed, $restRight)
+        Some(node): {
+            discard restRight
+            reverseFields($reversed, .Some($node))
         }
-    }
-
-    fn accept(&self, $node own field) bool {
-        const field { key value next } = node
-        self.candidates = next
-        if text.Compare(key, self.bestKey) < 0 {
-            const previous = replace self.remaining with .None
-            self.remaining = .Some(own field {
-                key = replace self.bestKey with key
-                value = replace self.bestValue with value
-                next = previous
-            })
-        } else {
-            const previous = replace self.remaining with .None
-            self.remaining = .Some(own field {
-                key = key
-                value = value
-                next = previous
-            })
-        }
-        true
     }
 }
 
