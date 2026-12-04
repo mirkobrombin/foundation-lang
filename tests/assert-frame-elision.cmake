@@ -127,6 +127,26 @@ if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: i32 overflow" OR
     message(FATAL_ERROR "checked leaf overflow lost its traceback (${status}):\n${output}${error}")
 endif()
 
+function_body("${module}" "define [^\n]*@fdn_fn_fraction_[0-9]+\\(" remainder)
+string(FIND "${remainder}" "\ncheck.failed." remainder_failure_start)
+if(remainder_failure_start LESS 0)
+    message(FATAL_ERROR "generated LLVM has no remainder failure block:\n${remainder}")
+endif()
+string(SUBSTRING "${remainder}" 0 ${remainder_failure_start} remainder_entry)
+if(remainder_entry MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the remainder frame on entry:\n${remainder}")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" run "${SOURCE}" --backend llvm -- remainder
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: remainder by zero" OR
+   NOT error MATCHES "at main.fraction" OR NOT error MATCHES "at main.main")
+    message(FATAL_ERROR "remainder by zero lost its traceback (${status}):\n${output}${error}")
+endif()
+
 get_filename_component(source_directory "${SOURCE}" DIRECTORY)
 set(loop_source "${source_directory}/loop-bounds.fn")
 run_compiler("counted loop run" run "${loop_source}" --backend llvm)
