@@ -71,32 +71,124 @@ fn missingValue<T>() T {
     panic("collection option invariant failed")
 }
 
+struct listReverse<T> {
+    current Option<own listNode<T>>
+    reversed Option<own listNode<T>>
+
+    fn step(&self) bool {
+        const node = replace self.current with .None
+        match node {
+            None: false
+            Some(value): {
+                var item = value
+                const previous = replace self.reversed with .None
+                self.current = replace item.next with previous
+                self.reversed = .Some($item)
+                true
+            }
+        }
+    }
+}
+
+fn reverseNodes<T>(
+    $nodes Option<own listNode<T>>,
+    $tail Option<own listNode<T>>
+) Option<own listNode<T>> {
+    var reversal = listReverse<T> { current = nodes reversed = tail }
+    while reversal.step() {}
+    const listReverse { current reversed } = reversal
+    discard current
+    reversed
+}
+
+struct listMerge<T> {
+    left Option<own listNode<T>>
+    right Option<own listNode<T>>
+    reversed Option<own listNode<T>>
+
+    fn step(&self, compare fn(T, T) i32) bool {
+        const left = replace self.left with .None
+        match left {
+            None: false
+            Some(node): self.choose($node, compare)
+        }
+    }
+
+    fn choose(&self, $left own listNode<T>, compare fn(T, T) i32) bool {
+        const right = replace self.right with .None
+        match right {
+            None: {
+                self.left = .Some($left)
+                false
+            }
+            Some(node): {
+                self.mergePair($left, $node, compare)
+                true
+            }
+        }
+    }
+
+    fn mergePair(&self, $left own listNode<T>, $right own listNode<T>, compare fn(T, T) i32) void {
+        const previous = replace self.reversed with .None
+        if compare(left.value, right.value) <= 0 {
+            var selected = left
+            self.left = replace selected.next with previous
+            self.right = .Some($right)
+            self.reversed = .Some($selected)
+        } else {
+            var selected = right
+            self.right = replace selected.next with previous
+            self.left = .Some($left)
+            self.reversed = .Some($selected)
+        }
+    }
+}
+
+fn mergeNodes<T>(
+    $left Option<own listNode<T>>,
+    $right Option<own listNode<T>>,
+    compare fn(T, T) i32
+) Option<own listNode<T>> {
+    var merge = listMerge<T> { left = left right = right reversed = .None }
+    while merge.step(compare) {}
+    const listMerge { left as restLeft right as restRight reversed } = merge
+    match restLeft {
+        None: reverseNodes($reversed, $restRight)
+        Some(node): {
+            discard restRight
+            reverseNodes($reversed, .Some($node))
+        }
+    }
+}
+
+fn sortNodes<T>(
+    $nodes Option<own listNode<T>>,
+    length i32,
+    compare fn(T, T) i32
+) Option<own listNode<T>> {
+    if length <= 1 return nodes
+    const leftLength = length / 2
+    var split = listReverse<T> { current = nodes reversed = .None }
+    var remaining = leftLength
+    while remaining > 0 {
+        if !split.step() {
+            panic("collection list length invariant failed")
+        }
+        remaining -= 1
+    }
+    const listReverse { current as right reversed as backwardLeft } = split
+    const left = reverseNodes($backwardLeft, .None)
+    const sortedLeft = sortNodes($left, leftLength, compare)
+    const sortedRight = sortNodes($right, length - leftLength, compare)
+    mergeNodes($sortedLeft, $sortedRight, compare)
+}
+
 fn Sort<T>(
     $values own List<T>,
     compare fn(T, T) i32
 ) own List<T> {
-    var pending = values
-    var selected = NewList<T>()
-    while !pending.IsEmpty() {
-        var best = optionValue(pending.PopFront())
-        var remaining = NewList<T>()
-        while !pending.IsEmpty() {
-            const candidate = optionValue(pending.PopFront())
-            if compare(candidate, best) < 0 {
-                remaining.PushFront($best)
-                best = candidate
-            } else {
-                remaining.PushFront($candidate)
-            }
-        }
-        selected.PushFront($best)
-        const empty = replace pending with remaining
-        discard empty
-    }
-
-    var result = NewList<T>()
-    while !selected.IsEmpty() {
-        result.PushFront(optionValue(selected.PopFront()))
-    }
-    result
+    var sorted = values
+    const nodes = replace sorted.head with .None
+    sorted.head = sortNodes($nodes, sorted.length, compare)
+    sorted
 }
