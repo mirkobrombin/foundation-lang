@@ -54,8 +54,7 @@ enum container {
 }
 
 struct frame {
-    container container
-    key String
+    value Option<openFrame>
     below Option<own frame>
 }
 
@@ -66,11 +65,17 @@ struct openFrame {
 
 struct frameStack {
     top Option<own frame>
+    spare Option<own frame>
     depth u64
 
     fn push(&self, $container container, $key String) void {
+        const value = openFrame { container = container key = key }
         const below = replace self.top with .None
-        self.top = .Some(own frame { container = container key = key below = below })
+        const available = replace self.spare with .None
+        self.top = match available {
+            None: .Some(own frame { value = .Some(value) below = below })
+            Some(node): fillFrame($node, $value, $below)
+        }
         self.depth = self.depth + 1
     }
 
@@ -83,10 +88,12 @@ struct frameStack {
     }
 
     fn detach(&self, $node own frame) Option<openFrame> {
-        const frame { container key below } = node
-        self.top = below
+        var detached = node
+        const value = replace detached.value with .None
+        self.top = replace detached.below with .None
+        self.spare = .Some(detached)
         self.depth = self.depth - 1
-        .Some(openFrame { container = container key = key })
+        value
     }
 
     fn drop(&self) void {
@@ -96,6 +103,13 @@ struct frameStack {
             running = discardFrame($selected)
         }
     }
+}
+
+fn fillFrame($node own frame, $value openFrame, $below Option<own frame>) Option<own frame> {
+    var current = node
+    current.value = .Some(value)
+    current.below = below
+    .Some(current)
 }
 
 fn discardFrame($selected Option<openFrame>) bool {
@@ -1116,7 +1130,7 @@ fn ParseWithOptions(source String, options ParseOptions) Result<Value, Error> {
         offset = 0
         length = text.ByteLen(source)
         maxDepth = options.MaxDepth
-        stack = frameStack { top = .None depth = 0 }
+        stack = frameStack { top = .None spare = .None depth = 0 }
         pending = .None
         result = .None
     }
@@ -1145,7 +1159,7 @@ fn Stringify($value Value) Result<String, WriteError> {
 fn StringifyWithOptions($value Value, options StringifyOptions) Result<String, WriteError> {
     var builder = text.NewBuilder()
     var state = writer {
-        stack = frameStack { top = .None depth = 0 }
+        stack = frameStack { top = .None spare = .None depth = 0 }
         next = .Some(value)
         maxDepth = options.MaxDepth
     }
