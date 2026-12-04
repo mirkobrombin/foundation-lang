@@ -650,81 +650,111 @@ struct parser {
         .Ok(result)
     }
 
+    fn scanString(&self, source String) u64 {
+        var offset = self.offset
+        while offset < self.length {
+            const byte = readByte(source, offset)
+            if byte == 34 || byte == 92 || byte < 32 {
+                self.offset = offset
+                return byte
+            }
+            offset += 1
+        }
+        self.offset = offset
+        0
+    }
+
     fn parseString(&self, source String) Result<String, Error> {
-        self.offset = self.offset + 1
+        self.offset += 1
+        const start = self.offset
+        const byte = self.scanString(source)
+        if self.offset == self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        if byte == 34 {
+            const value = readSlice(source, start, self.offset)
+            self.offset += 1
+            return .Ok(value)
+        }
+        if byte == 92 {
+            return self.parseEscapedString(source, start)
+        }
+        .Err(parseError(.InvalidString, self.offset))
+    }
+
+    fn parseEscapedString(&self, source String, start u64) Result<String, Error> {
         var builder = text.NewBuilder()
-        var segment = self.offset
+        var segment = start
         while self.offset < self.length {
-            const byte = readByte(source, self.offset)
+            const appended = appendRange(&builder, source, segment, self.offset) else error {
+                discard error
+                return .Err(parseError(.InvalidString, self.offset))
+            }
+            discard appended
+            self.offset = self.offset + 1
+            if self.offset >= self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
+            const escaped = readByte(source, self.offset)
+            self.offset = self.offset + 1
+            var codePoint u64 = 0
+            const simple = simpleEscape(escaped)
+            if simple != 0 {
+                codePoint = simple
+            } else {
+                if escaped != 117 {
+                    return .Err(parseError(.InvalidEscape, self.offset - 1))
+                }
+                const first = self.parseHex(source) else error {
+                    return .Err(error)
+                }
+                if first >= 55296 && first <= 56319 {
+                    if self.offset + 2 > self.length ||
+                        readByte(source, self.offset) != 92 ||
+                        readByte(source, self.offset + 1) != 117 {
+                        return .Err(parseError(.InvalidEscape, self.offset))
+                    }
+                    self.offset = self.offset + 2
+                    const second = self.parseHex(source) else error {
+                        return .Err(error)
+                    }
+                    if second < 56320 || second > 57343 {
+                        return .Err(parseError(.InvalidEscape, self.offset - 4))
+                    }
+                    codePoint = 65536 + (first - 55296) * 1024 + (second - 56320)
+                } else {
+                    if first >= 56320 && first <= 57343 {
+                        return .Err(parseError(.InvalidEscape, self.offset - 4))
+                    } else {
+                        codePoint = first
+                    }
+                }
+            }
+            const wrote = builder.WriteCodePoint(codePoint) else error {
+                discard error
+                return .Err(parseError(.InvalidEscape, self.offset))
+            }
+            discard wrote
+            segment = self.offset
+            const byte = self.scanString(source)
+            if self.offset == self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
             if byte == 34 {
                 const appended = appendRange(&builder, source, segment, self.offset) else error {
                     discard error
                     return .Err(parseError(.InvalidString, self.offset))
                 }
                 discard appended
-                self.offset = self.offset + 1
+                self.offset += 1
                 const value = builder.Finish() else error {
                     discard error
                     return .Err(parseError(.InvalidString, self.offset))
                 }
                 return .Ok(value)
             }
-            if byte < 32 {
-                return .Err(parseError(.InvalidString, self.offset))
-            }
             if byte != 92 {
-                self.offset = self.offset + 1
-            } else {
-                const appended = appendRange(&builder, source, segment, self.offset) else error {
-                    discard error
-                    return .Err(parseError(.InvalidString, self.offset))
-                }
-                discard appended
-                self.offset = self.offset + 1
-                if self.offset >= self.length {
-                    return .Err(parseError(.UnexpectedEnd, self.offset))
-                }
-                const escaped = readByte(source, self.offset)
-                self.offset = self.offset + 1
-                var codePoint u64 = 0
-                const simple = simpleEscape(escaped)
-                if simple != 0 {
-                    codePoint = simple
-                } else {
-                    if escaped != 117 {
-                        return .Err(parseError(.InvalidEscape, self.offset - 1))
-                    }
-                    const first = self.parseHex(source) else error {
-                        return .Err(error)
-                    }
-                    if first >= 55296 && first <= 56319 {
-                        if self.offset + 2 > self.length ||
-                            readByte(source, self.offset) != 92 ||
-                            readByte(source, self.offset + 1) != 117 {
-                            return .Err(parseError(.InvalidEscape, self.offset))
-                        }
-                        self.offset = self.offset + 2
-                        const second = self.parseHex(source) else error {
-                            return .Err(error)
-                        }
-                        if second < 56320 || second > 57343 {
-                            return .Err(parseError(.InvalidEscape, self.offset - 4))
-                        }
-                        codePoint = 65536 + (first - 55296) * 1024 + (second - 56320)
-                    } else {
-                        if first >= 56320 && first <= 57343 {
-                            return .Err(parseError(.InvalidEscape, self.offset - 4))
-                        } else {
-                            codePoint = first
-                        }
-                    }
-                }
-                const wrote = builder.WriteCodePoint(codePoint) else error {
-                    discard error
-                    return .Err(parseError(.InvalidEscape, self.offset))
-                }
-                discard wrote
-                segment = self.offset
+                return .Err(parseError(.InvalidString, self.offset))
             }
         }
         .Err(parseError(.UnexpectedEnd, self.offset))
