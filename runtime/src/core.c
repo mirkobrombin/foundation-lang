@@ -26,6 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+#include <emmintrin.h>
+#endif
+
 #if defined(__linux__) && defined(__clang__)
 #if __has_feature(address_sanitizer)
 #include <unistd.h>
@@ -108,6 +112,21 @@ bool fdn_utf8_valid(const char *value, size_t length) {
         const unsigned char first = (unsigned char)value[offset];
         if (first <= 0x7f) {
 #if !defined(FOUNDATION_FREESTANDING)
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+            while (length - offset >= 64) {
+                __m128i first_block, second_block, third_block, fourth_block;
+                memcpy(&first_block, value + offset, sizeof(first_block));
+                memcpy(&second_block, value + offset + 16, sizeof(second_block));
+                memcpy(&third_block, value + offset + 32, sizeof(third_block));
+                memcpy(&fourth_block, value + offset + 48, sizeof(fourth_block));
+                const __m128i combined = _mm_or_si128(_mm_or_si128(first_block, second_block),
+                                                       _mm_or_si128(third_block, fourth_block));
+                if (_mm_movemask_epi8(combined) != 0) {
+                    break;
+                }
+                offset += 64;
+            }
+#else
             while (length - offset >= 4 * sizeof(uint64_t)) {
                 uint64_t first_word, second_word, third_word, fourth_word;
                 memcpy(&first_word, value + offset, sizeof(first_word));
@@ -120,6 +139,7 @@ bool fdn_utf8_valid(const char *value, size_t length) {
                 }
                 offset += 4 * sizeof(uint64_t);
             }
+#endif
             while (length - offset >= sizeof(uint64_t)) {
                 uint64_t word;
                 memcpy(&word, value + offset, sizeof(word));
