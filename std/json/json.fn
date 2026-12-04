@@ -619,51 +619,43 @@ enum Value {
     Object(own Object)
 }
 
-struct parsedKey {
-    hash u64
-    key String
-    collisions Option<own Object> = .None
-    zero keyBranch = keyBranch {}
-    one keyBranch = keyBranch {}
+struct parsedHash {
+    values [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    count usize = 0
+    zero hashBranch = hashBranch {}
+    one hashBranch = hashBranch {}
 
-    fn insert(&self, key String, hash u64, bits u64) bool {
-        if self.hash == hash {
-            if text.Equal(self.key, key) return false
-            return self.insertCollision(key)
+    fn insert(&self, hash u64, bits u64) bool {
+        var index usize = 0
+        while index < self.count {
+            if self.values[index] == hash return false
+            index += 1
         }
-
+        if self.count < len(self.values) {
+            self.values[self.count] = hash
+            self.count += 1
+            return true
+        }
         if (bits & 1) == 0 {
-            return self.zero.insert(key, hash, bits >> 1)
+            return self.zero.insert(hash, bits >> 1)
         }
-        self.one.insert(key, hash, bits >> 1)
-    }
-
-    fn insertCollision(&self, key String) bool {
-        const selected = replace self.collisions with .None
-        var entries = match selected {
-            None: newObject()
-            Some(object): object
-        }
-        const unique = !entries.hasKey(key)
-        if unique { entries.pushFront(text.Copy(key), .Null) }
-        self.collisions = .Some($entries)
-        unique
+        self.one.insert(hash, bits >> 1)
     }
 }
 
-struct keyBranch {
-    node Option<own parsedKey> = .None
+struct hashBranch {
+    node Option<own parsedHash> = .None
 
-    fn insert(&self, key String, hash u64, bits u64) bool {
+    fn insert(&self, hash u64, bits u64) bool {
         const current = replace self.node with .None
         match current {
             None: {
-                self.node = .Some(own parsedKey { hash = hash key = text.Copy(key) })
+                self.node = .Some(own parsedHash { values = [hash, 0, 0, 0, 0, 0, 0, 0] count = 1 })
                 true
             }
             Some(node): {
                 var entry = node
-                const inserted = entry.insert(key, hash, bits)
+                const inserted = entry.insert(hash, bits)
                 self.node = .Some($entry)
                 inserted
             }
@@ -672,14 +664,21 @@ struct keyBranch {
 }
 
 struct parsedObject {
-    keys keyBranch
+    hashes hashBranch
     odd Object
     even Object
     count u64
 
     fn insertKey(&self, key String) bool {
         const hash = keyHash(key)
-        self.keys.insert(key, hash, hash)
+        if self.hashes.insert(hash, hash) return true
+        // Check the owned keys on a hash hit, then restore both chains.
+        const oddMatch = self.odd.hasKey(key)
+        self.odd.reverse()
+        if oddMatch return false
+        const evenMatch = self.even.hasKey(key)
+        self.even.reverse()
+        !evenMatch
     }
 
     fn append(&self, $key String, $value Value) void {
@@ -712,7 +711,7 @@ struct parsedObject {
 fn indexObject($source own Object) own parsedObject {
     var fields = source
     var indexed = own parsedObject {
-        keys = keyBranch {}
+        hashes = hashBranch {}
         odd = Object { fields = .None length = 0 }
         even = Object { fields = .None length = 0 }
         count = fields.length
@@ -724,7 +723,8 @@ fn indexObject($source own Object) own parsedObject {
             None: panic("JSON field count is incorrect")
             Some(field): field
         }
-        discard indexed.insertKey(node.key)
+        const hash = keyHash(node.key)
+        discard indexed.hashes.insert(hash, hash)
         if remaining > indexed.count / 2 {
             fields.fields = replace node.next with replace indexed.even.fields with .None
             indexed.even.fields = .Some($node)
