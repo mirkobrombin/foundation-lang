@@ -138,6 +138,7 @@ extern c fn pbkdf2Sha256Native(
     iterations u64,
     &result u64
 ) i32 as foundation_runtime_pbkdf2_sha256
+extern c fn sumSha256Native(handle u64, result *u8) i32 as foundation_runtime_sha256_sum
 extern c fn openSha256Native() u64 as foundation_runtime_sha256_open
 extern c fn updateSha256TextNative(
     handle u64,
@@ -487,6 +488,22 @@ fn NewBuilder(limit u64) Result<own Builder, Error> {
         return .Err(.TooLarge)
     }
     .Ok(own Builder { handle = result })
+}
+
+// Computes a SHA-256 digest without allocating a streaming state.
+fn SumSha256(value Bytes) Result<[32]u8, Error> {
+    var digest [32]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    var status i32 = 0
+    // SAFETY: digest provides 32 writable bytes for the duration of this call.
+    unsafe {
+        status = sumSha256Native(value.handle, addressOf(digest[0]))
+    }
+    if status == 0 return .Ok(digest)
+    if status == 1 return .Err(.Closed)
+    .Err(.TooLarge)
 }
 
 // Opens an empty streaming SHA-256 computation.

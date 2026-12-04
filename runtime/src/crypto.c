@@ -1347,6 +1347,21 @@ int32_t foundation_runtime_pbkdf2_sha256(uint64_t password_handle, uint64_t salt
     return 0;
 }
 
+int32_t foundation_runtime_sha256_sum(uint64_t handle, uint8_t *result) {
+    const fdn_bytes *value = fdn_bytes_value(handle);
+    if (value == NULL || result == NULL) {
+        return 1;
+    }
+    fdn_sha256 context;
+    fdn_sha256_init(&context);
+    if (!fdn_sha256_accepts(&context, value->length)) {
+        return 2;
+    }
+    fdn_sha256_update(&context, value->data, value->length);
+    fdn_sha256_finish(&context, result);
+    return 0;
+}
+
 uint64_t foundation_runtime_sha256_open(void) {
     fdn_sha256 *context = fdn_alloc(sizeof(*context));
     fdn_sha256_init(context);

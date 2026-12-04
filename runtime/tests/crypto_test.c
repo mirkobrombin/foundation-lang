@@ -43,6 +43,16 @@ static void assert_sha256_split_blocks(void) {
     assert(foundation_runtime_bytes_copy_to_raw(result, actual, sizeof(actual)) == 0);
     assert(memcmp(expected, actual, sizeof(expected)) == 0);
     foundation_runtime_bytes_close(&result);
+
+    uint64_t full = 0;
+    assert(foundation_runtime_bytes_copy_from_raw(input, sizeof(input), &full) == 0);
+    const size_t before_sum = fdn_total_allocations();
+    memset(actual, 0, sizeof(actual));
+    assert(foundation_runtime_sha256_sum(full, actual) == 0);
+    assert(memcmp(expected, actual, sizeof(expected)) == 0);
+    assert(fdn_total_allocations() == before_sum);
+    assert(foundation_runtime_sha256_sum(0, actual) == 1);
+    foundation_runtime_bytes_close(&full);
 }
 
 int main(void) {
