@@ -651,6 +651,15 @@ if(DEFINED ENV{FOUNDATION_CLANG} AND NOT "$ENV{FOUNDATION_CLANG}" STREQUAL "")
         --target=wasm32-unknown-unknown -std=c11 -ffreestanding -nostdlibinc -O2 -Wall -Wextra
         -Wpedantic -Werror -DFOUNDATION_FREESTANDING=1 -I "${ROOT}/runtime/include"
         -c "${freestanding_c}" -o "${OUTPUT_DIRECTORY}/freestanding.o")
+    if(WASM_LLVM_TARGET)
+        set(freestanding_wasm_ir "${OUTPUT_DIRECTORY}/freestanding-wasm32.ll")
+        run_checked("freestanding wasm32 LLVM emission" "${COMPILER}" emit-llvm
+            "${ROOT}/tests/projects/freestanding-silent" -o "${freestanding_wasm_ir}"
+            --target freestanding --triple wasm32-unknown-unknown --cc "$ENV{FOUNDATION_CLANG}")
+        run_checked("freestanding wasm32 LLVM compilation" "$ENV{FOUNDATION_CLANG}"
+            --target=wasm32-unknown-unknown -c "${freestanding_wasm_ir}"
+            -o "${OUTPUT_DIRECTORY}/freestanding-wasm32.o")
+    endif()
 endif()
 
 set(native_first "${PARITY_DIRECTORY}/native-first/project")

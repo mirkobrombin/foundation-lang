@@ -12,10 +12,18 @@ fn llvmOrderedArgument(
     cOrderedArgument(&call, &values, parameter)
 }
 
-fn llvmNumericWidth(&value semanticType) u64 {
+fn llvmNumericKind(&program firProgram, &value semanticType) semanticTypeKind {
     match value.kind {
+        Isize: if program.pointerBits == 32 { .I32 } else { .I64 }
+        Usize: if program.pointerBits == 32 { .U32 } else { .U64 }
+        _: value.kind
+    }
+}
+
+fn llvmNumericWidth(&program firProgram, &value semanticType) u64 {
+    match llvmNumericKind(&program, &value) {
         I8: 8 U8: 8 I16: 16 U16: 16 I32: 32 U32: 32
-        I64: 64 U64: 64 Isize: 64 Usize: 64
+        I64: 64 U64: 64
         F32: 32 F64: 64
         _: 0
     }
@@ -32,8 +40,8 @@ fn llvmUncheckedNumericConversion(
     if sameSemanticType(&source, &target) return "" + value
     const result = llvmNextTemporary(&state)
     if isSemanticInteger(&source) && isSemanticInteger(&target) {
-        const sourceWidth = llvmNumericWidth(&source)
-        const targetWidth = llvmNumericWidth(&target)
+        const sourceWidth = llvmNumericWidth(&program, &source)
+        const targetWidth = llvmNumericWidth(&program, &target)
         if sourceWidth == targetWidth return "" + value
         const operation = if targetWidth < sourceWidth {
             "trunc"
@@ -61,7 +69,7 @@ fn llvmUncheckedNumericConversion(
     }
     if isSemanticFloating(&source) && isSemanticFloating(&target) {
         llvmInstruction(&builder, &state, result + " = " +
-            if llvmNumericWidth(&target) < llvmNumericWidth(&source) {
+            if llvmNumericWidth(&program, &target) < llvmNumericWidth(&program, &source) {
             "fptrunc "
         } else {
             "fpext "
@@ -72,50 +80,44 @@ fn llvmUncheckedNumericConversion(
     panic("LLVM numeric conversion has unsupported types")
 }
 
-fn llvmIntegerMinimumValue(&value semanticType) String {
-    match value.kind {
+fn llvmIntegerMinimumValue(&program firProgram, &value semanticType) String {
+    match llvmNumericKind(&program, &value) {
         I8: "-128"
         I16: "-32768"
         I32: "-2147483648"
         I64: "-9223372036854775808"
-        Isize: "-9223372036854775808"
         _: "0"
     }
 }
 
-fn llvmIntegerMaximumValue(&value semanticType) String {
-    match value.kind {
+fn llvmIntegerMaximumValue(&program firProgram, &value semanticType) String {
+    match llvmNumericKind(&program, &value) {
         I8: "127" U8: "255"
         I16: "32767" U16: "65535"
         I32: "2147483647" U32: "4294967295"
         I64: "9223372036854775807"
-        Isize: "9223372036854775807"
         U64: "18446744073709551615"
-        Usize: "18446744073709551615"
         _: "0"
     }
 }
 
-fn llvmFloatIntegerLower(&value semanticType) String {
-    match value.kind {
+fn llvmFloatIntegerLower(&program firProgram, &value semanticType) String {
+    match llvmNumericKind(&program, &value) {
         I8: "-1.280000e+02"
         I16: "-3.276800e+04"
         I32: "-2.147483648000e+09"
         I64: "-9.223372036854775808000e+18"
-        Isize: "-9.223372036854775808000e+18"
         _: "0.000000e+00"
     }
 }
 
-fn llvmFloatIntegerUpper(&value semanticType) String {
-    match value.kind {
+fn llvmFloatIntegerUpper(&program firProgram, &value semanticType) String {
+    match llvmNumericKind(&program, &value) {
         I8: "1.280000e+02" U8: "2.560000e+02"
         I16: "3.276800e+04" U16: "6.553600e+04"
         I32: "2.147483648000e+09" U32: "4.294967296000e+09"
         I64: "9.223372036854775808000e+18"
-        Isize: "9.223372036854775808000e+18"
         U64: "1.844674407370955161600e+19"
-        Usize: "1.844674407370955161600e+19"
         _: "0.000000e+00"
     }
 }
@@ -152,10 +154,10 @@ fn llvmEmitIntegerRangeCondition(
         llvmTypeName(&program, &source) + " " + value + " to i128")
     const lower = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, lower + " = icmp sge i128 " + wide +
-        ", " + llvmIntegerMinimumValue(&target))
+        ", " + llvmIntegerMinimumValue(&program, &target))
     const upper = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, upper + " = icmp sle i128 " + wide +
-        ", " + llvmIntegerMaximumValue(&target))
+        ", " + llvmIntegerMaximumValue(&program, &target))
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
         result + " = and i1 " + lower + ", " + upper)
@@ -173,11 +175,11 @@ fn llvmEmitFloatIntegerRangeCondition(
     const lower = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, lower + " = fcmp oge " +
         llvmTypeName(&program, &source) + " " + value + ", " +
-        llvmFloatIntegerLower(&target))
+        llvmFloatIntegerLower(&program, &target))
     const upper = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, upper + " = fcmp olt " +
         llvmTypeName(&program, &source) + " " + value + ", " +
-        llvmFloatIntegerUpper(&target))
+        llvmFloatIntegerUpper(&program, &target))
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
         result + " = and i1 " + lower + ", " + upper)
