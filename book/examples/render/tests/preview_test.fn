@@ -1,0 +1,18 @@
+package book.render
+
+import std.text
+
+test "keeps the first line at a UTF-8 boundary" {
+    const line = FirstLine("café\nrest") else { fail("expected a preview") }
+    expect(text.Equal(line, "café"))
+}
+
+test "keeps the whole document when there is no newline" {
+    const line = FirstLine("title") else { fail("expected a preview") }
+    expect(text.Equal(line, "title"))
+}
+
+test "allows an empty first line" {
+    const line = FirstLine("\nrest") else { fail("expected an empty preview") }
+    expect(text.IsEmpty(line))
+}

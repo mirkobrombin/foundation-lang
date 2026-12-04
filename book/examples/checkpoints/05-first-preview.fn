@@ -1,0 +1,22 @@
+import std.fs
+import std.io
+import std.text
+
+fn main(args [String]) i32 {
+    if len(args) != 1 {
+        discard io.WriteStderrText("Usage: preview INPUT\n")
+        return 2
+    }
+
+    const source = fs.ReadTextSync(args[0], 65536) else {
+        discard io.WriteStderrText("Cannot read the input\n")
+        return 1
+    }
+    const end = match text.Find(source, "\n") {
+        Some(offset): offset
+        None: text.ByteLen(source)
+    }
+    const line = text.Slice(source, 0, end) else { return 1 }
+    print(line)
+    0
+}

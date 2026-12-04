@@ -1,0 +1,92 @@
+package book.preview
+
+import book.render
+import std.fs
+import std.text
+
+fn documentLimit() u64 { 65536 }
+
+state_machine Work {
+    state Queued
+    state Running
+    state Finished
+    state Failed
+    state Cancelled
+
+    on Start from Queued to Running
+    on Finish from Running to Finished
+    on Fail from Running to Failed
+    on Cancel from Queued to Cancelled
+}
+
+enum JobError {
+    ReadInput(fs.HostError)
+    ReadQueue(fs.HostError)
+    WriteQueue(fs.HostError)
+    WriteOutput(fs.HostError)
+    MoveQueue(fs.HostError)
+    Lookup(fs.HostError)
+    OutputExists
+    DuplicateJob
+    BadPreview
+    BadTransition
+    WorkerStopped
+}
+
+fn pending(output String) String {
+    output + ".pending"
+}
+
+fn submit(input String, output String) Result<void, JobError> {
+    if text.Equal(input, output) return .Err(.OutputExists)
+    const exists = fs.Exists(output) else error { return .Err(.Lookup(error)) }
+    if exists return .Err(.OutputExists)
+
+    const queue = pending(output)
+    const alreadyQueued = fs.Exists(queue) else error { return .Err(.Lookup(error)) }
+    if alreadyQueued return .Err(.DuplicateJob)
+
+    const source = fs.ReadTextSync(input, documentLimit()) else error {
+        return .Err(.ReadInput(error))
+    }
+    fs.WriteTextAtomic(queue, source, documentLimit()) else error {
+        return .Err(.WriteQueue(error))
+    }
+    .Ok
+}
+
+fn cancel(output String) Result<void, JobError> {
+    var work Work = .Queued
+    work.Cancel() else { return .Err(.BadTransition) }
+    fs.RemoveFile(pending(output)) else error { return .Err(.MoveQueue(error)) }
+    .Ok
+}
+
+fn renderQueued(output String) Result<void, JobError> {
+    const queue = pending(output)
+    const source = fs.ReadTextSync(queue, documentLimit()) else error {
+        return .Err(.ReadQueue(error))
+    }
+    var work Work = .Queued
+    work.Start() else { return .Err(.BadTransition) }
+
+    const line = render.FirstLine(source) else {
+        work.Fail() else { return .Err(.BadTransition) }
+        return .Err(.BadPreview)
+    }
+    const exists = fs.Exists(output) else error { return .Err(.Lookup(error)) }
+    if exists {
+        const previous = fs.ReadTextSync(output, documentLimit()) else {
+            return .Err(.OutputExists)
+        }
+        if !text.Equal(previous, line) return .Err(.OutputExists)
+    } else {
+        fs.WriteTextAtomic(output, line, documentLimit()) else error {
+            work.Fail() else { return .Err(.BadTransition) }
+            return .Err(.WriteOutput(error))
+        }
+    }
+    work.Finish() else { return .Err(.BadTransition) }
+    fs.RemoveFile(queue) else error { return .Err(.MoveQueue(error)) }
+    .Ok
+}
