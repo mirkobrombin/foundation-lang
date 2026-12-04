@@ -34,7 +34,7 @@ fn llvmEmitBlock(
     while statement < block.statements.len() {
         const selected = cU64At(&block.statements, statement)
         if llvmEmitStatement(&builder, &module, &program, &function,
-            &state, selected) {
+            &state, selected, id, statement) {
             return true
         }
         statement += 1
@@ -444,7 +444,9 @@ fn llvmEmitWhile(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    loop firWhileStatement
+    loop firWhileStatement,
+    blockId u64,
+    position u64
 ) bool {
     const conditionBlock = llvmNextBlock(&state, "while.test")
     const bodyBlock = llvmNextBlock(&state, "while.body")
@@ -458,6 +460,8 @@ fn llvmEmitWhile(
     llvmConditionalBranch(&builder, &state, value, bodyBlock, endBlock)
     llvmBlock(&builder, &state, bodyBlock)
     const period = llvmEmitCountedLoopBounds(&builder, &module, &program, &function, &state, loop)
+    llvmEmitConditionalCountBound(&builder, &module, &program, &function, &state,
+        loop, blockId, position)
     llvmPushLoop(&state, endBlock, conditionBlock)
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, loop.body)
@@ -594,7 +598,9 @@ fn llvmEmitStatement(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    id u64
+    id u64,
+    blockId u64,
+    position u64
 ) bool {
     if state.taskPoll && llvmEmitSuspendingStatement(&builder, &module,
         &program, &function, &state, id) {
@@ -603,7 +609,7 @@ fn llvmEmitStatement(
     const outerLine = state.locationLine
     const outerColumn = state.locationColumn
     const result = llvmEmitStatementValue(
-        &builder, &module, &program, &function, &state, id)
+        &builder, &module, &program, &function, &state, id, blockId, position)
     state.locationLine = outerLine
     state.locationColumn = outerColumn
     result
@@ -615,7 +621,9 @@ fn llvmEmitStatementValue(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    id u64
+    id u64,
+    blockId u64,
+    position u64
 ) bool {
     const statement = cStatementAt(&function, id)
     const firStatement { value span } = statement
@@ -657,7 +665,7 @@ fn llvmEmitStatementValue(
         IfValue(branch): llvmEmitIf(&builder, &module, &program,
             &function, &state, $branch)
         WhileValue(loop): llvmEmitWhile(&builder, &module, &program,
-            &function, &state, loop)
+            &function, &state, loop, blockId, position)
         ForValue(loop): {
             var selected = loop
             llvmEmitFor(&builder, &module, &program,

@@ -19,7 +19,7 @@ fn llvmEmitConditionalBranchValue(
     var statement u64 = 0
     while statement < selected.statements.len() {
         if llvmEmitStatement(&builder, &module, &program, &function,
-            &state, cU64At(&selected.statements, statement)) {
+            &state, cU64At(&selected.statements, statement), block, statement) {
             return true
         }
         statement += 1
@@ -234,7 +234,7 @@ fn llvmEmitMatchExpression(
         var statement u64 = 0
         while statement < block.statements.len() && !armExits {
             armExits = llvmEmitStatement(&builder, &module, &program,
-                &function, &state, cU64At(&block.statements, statement))
+                &function, &state, cU64At(&block.statements, statement), arm.block, statement)
             statement += 1
         }
         if !armExits {

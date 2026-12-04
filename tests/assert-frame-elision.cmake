@@ -139,7 +139,11 @@ endif()
 if(NOT bounded MATCHES "!llvm.loop" OR NOT module MATCHES "llvm.loop.unroll.count")
     message(FATAL_ERROR "generated LLVM gives no unroll hint for the masked counter:\n${bounded}")
 endif()
-foreach(name IN ITEMS borrowed variableStride)
+function_body("${module}" "define [^\n]*@fdn_fn_countZeroes_[0-9]+\\(" counted)
+if(NOT counted MATCHES "call void @llvm.assume")
+    message(FATAL_ERROR "generated LLVM gives no range information for a bounded count:\n${counted}")
+endif()
+foreach(name IN ITEMS borrowed variableStride guardedOverflow aliasingGuard)
     function_body("${module}" "define [^\n]*@fdn_fn_${name}_[0-9]+\\(" unbounded)
     if(unbounded MATCHES "call void @llvm.assume|!llvm.loop")
         message(FATAL_ERROR "generated LLVM assumes a bound on ${name}:\n${unbounded}")
@@ -153,6 +157,28 @@ execute_process(
 )
 if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow")
     message(FATAL_ERROR "counted loop lost an overflow check (${status}):\n${output}${error}")
+endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- guarded
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
+   NOT error MATCHES "at main.guardedOverflow")
+    message(FATAL_ERROR "guarded count lost an overflow check (${status}):\n${output}${error}")
+endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- alias
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
+   NOT error MATCHES "at main.aliasingGuard")
+    message(FATAL_ERROR "aliasing guard lost an overflow check (${status}):\n${output}${error}")
 endif()
 
 set(leaf_source "${source_directory}/leaf-values.fn")
