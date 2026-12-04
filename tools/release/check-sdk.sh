@@ -41,7 +41,7 @@ mcp="$root/bin/foundation-mcp$suffix"
 grep -q 'foundation-mcp' mcp-config.json
 grep -q '"stdio"' mcp-config.json
 
-"$mcp" stdio > mcp-project.jsonl <<'JSON'
+FOUNDATION_MCP_OFFLINE=1 "$mcp" stdio > mcp-project.jsonl <<'JSON'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"sdk-check","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
@@ -51,6 +51,7 @@ grep -q '"stdio"' mcp-config.json
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"project_verify","arguments":{"path":"order demo"}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"reference_read","arguments":{"path":"../README.md"}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"project_init","arguments":{"path":"order demo","name":"example.other","kind":"library"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"sdk_check_update"}}
 JSON
 grep -q "\"name\":\"foundation-mcp\",\"version\":\"$version\"" mcp-project.jsonl
 grep '"id":2,' mcp-project.jsonl | grep -q '"name":"project_verify"'
@@ -60,6 +61,9 @@ grep '"id":5,' mcp-project.jsonl | grep -q '"isError":false'
 grep '"id":6,' mcp-project.jsonl | grep -q '"status":0'
 grep '"id":7,' mcp-project.jsonl | grep -q '"isError":true'
 grep '"id":8,' mcp-project.jsonl | grep -q '"isError":true'
+grep '"id":1,' mcp-project.jsonl | grep -qv '"instructions"'
+grep '"id":2,' mcp-project.jsonl | grep -q '"name":"sdk_check_update"'
+grep '"id":9,' mcp-project.jsonl | grep -q 'Unable to check for Foundation SDK updates.'
 grep -q '^name example.order$' 'order demo/foundation.package'
 test -f 'order demo/foundation.lock'
 test -f 'order demo/.github/workflows/foundation.yml'

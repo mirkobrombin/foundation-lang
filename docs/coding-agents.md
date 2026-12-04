@@ -22,6 +22,7 @@ The server provides these tools:
 
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
+| `sdk_check_update` | None | Check for a newer stable SDK and read its release notes. |
 | `reference_search` | `query` | Search headings in this SDK's bundled reference. |
 | `reference_read` | `path`, optional `heading` | Read a page from the reference index or one of its sections. |
 | `project_init` | `path`, `name`, `kind` | Create an application or library in a new directory. |
@@ -31,6 +32,11 @@ The server provides these tools:
 Give the server an absolute path when the client and your command shell use
 different working directories. Compiler diagnostics include their FDN or FCS
 code and source location.
+
+On startup, the server uses `curl`, if available, to check the latest stable
+release on GitHub. It tells the client when a newer SDK is available. The
+installed SDK stays in use until you choose to update it. Set
+`FOUNDATION_MCP_OFFLINE=1` in the server environment to disable release checks.
 
 ## Create and verify a project
 

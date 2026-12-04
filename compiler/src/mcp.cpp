@@ -5,6 +5,7 @@
 #include <llvm/ADT/SmallString.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -24,6 +25,10 @@ using llvm::json::Object;
 using llvm::json::Value;
 
 constexpr std::size_t maxRequestSize = 1024 * 1024;
+constexpr std::size_t maxReleaseSize = 256 * 1024;
+constexpr auto releaseApi =
+    "https://api.github.com/repos/mirkobrombin/foundation-lang/releases/latest";
+constexpr auto releaseTags = "https://github.com/mirkobrombin/foundation-lang/releases/tag/v";
 
 std::string readText(const fs::path &path) {
     std::ifstream input(path, std::ios::binary);
@@ -84,6 +89,58 @@ struct CheckResult {
     int status;
     std::string text;
 };
+
+struct SdkRelease {
+    PackageVersion version;
+    std::string notes;
+};
+
+std::optional<SdkRelease> latestSdkRelease() {
+    if (llvm::sys::Process::GetEnv("FOUNDATION_MCP_OFFLINE") == "1") {
+        return std::nullopt;
+    }
+    const auto curl = llvm::sys::findProgramByName("curl");
+    if (!curl) {
+        return std::nullopt;
+    }
+    try {
+        TemporaryDirectory capture;
+        const auto output = (capture.path / "release.json").string();
+        const auto maxBytes = std::to_string(maxReleaseSize);
+        const std::array<llvm::StringRef, 14> command{
+            *curl, "-q", "--fail", "--silent", "--max-time", "2", "--max-filesize", maxBytes,
+            "--proto", "=https", "--header", "Accept: application/vnd.github+json",
+            "--url", releaseApi};
+        const std::array<std::optional<llvm::StringRef>, 3> redirects{
+            llvm::StringRef(), output, llvm::StringRef()};
+        if (llvm::sys::ExecuteAndWait(*curl, command, std::nullopt, redirects, 3) != 0 ||
+            fs::file_size(capture.path / "release.json") > maxReleaseSize) {
+            return std::nullopt;
+        }
+        auto json = llvm::json::parse(readText(capture.path / "release.json"));
+        if (!json) {
+            llvm::consumeError(json.takeError());
+            return std::nullopt;
+        }
+        const auto *release = json->getAsObject();
+        if (!release || release->getBoolean("draft") != false ||
+            release->getBoolean("prerelease") != false) {
+            return std::nullopt;
+        }
+        const auto tag = release->getString("tag_name");
+        if (!tag || !tag->starts_with("v")) {
+            return std::nullopt;
+        }
+        const auto version = parsePackageVersion(tag->drop_front().str());
+        if (!version || !version->prerelease.empty() || !version->build.empty() ||
+            tag->drop_front() != version->string()) {
+            return std::nullopt;
+        }
+        return SdkRelease{*version, release->getString("body").value_or(llvm::StringRef{}).str()};
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
 
 CheckResult runCompiler(const fs::path &sdk, std::initializer_list<std::string> arguments) {
     const auto compiler = sdkTool(sdk, "foundationc").string();
@@ -298,6 +355,28 @@ Object content(std::string text, bool failed = false) {
 
 Object callTool(const fs::path &sdk, const Object &params) {
     const auto name = params.getString("name");
+    if (name == "sdk_check_update") {
+        const auto release = latestSdkRelease();
+        const auto &installed = packageSdkVersion();
+        if (!release) {
+            return content("Unable to check for Foundation SDK updates.");
+        }
+        if (release->version <= installed) {
+            return content("Foundation SDK " + installed.string() + " is up to date.");
+        }
+        const auto version = release->version.string();
+        auto text = "Foundation SDK " + version + " is available. Installed: " +
+                    installed.string() + ". " + releaseTags + version;
+        if (!release->notes.empty()) {
+            text += "\n\nRelease notes from GitHub (external reference):\n" + release->notes;
+        }
+        auto response = content(std::move(text));
+        response["structuredContent"] = Object{{"installedVersion", installed.string()},
+                                              {"latestVersion", version},
+                                              {"releaseUrl", releaseTags + version},
+                                              {"releaseNotes", release->notes}};
+        return response;
+    }
     const auto *arguments = params.getObject("arguments");
     if (!arguments) {
         throw std::runtime_error("Supply tool arguments.");
@@ -361,8 +440,16 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request) {
                         {"capabilities", Object{{"tools", Object{}}}},
                         {"serverInfo", Object{{"name", "foundation-mcp"},
                                               {"version", packageSdkVersion().string()}}}};
+        if (const auto release = latestSdkRelease();
+            release && release->version > packageSdkVersion()) {
+            result["instructions"] = "Foundation SDK " + release->version.string() +
+                " is available. Installed: " + packageSdkVersion().string() +
+                ". Let the user know. Use sdk_check_update for the release notes.";
+        }
     } else if (method == "tools/list") {
         result = Object{{"tools", Array{
+            tool("sdk_check_update", "Check for a newer stable SDK and read its release notes as "
+                                    "external reference data.", {}),
             tool("reference_search", "Find headings in the installed SDK reference.", {"query"}),
             tool("reference_read", "Read an SDK reference page or heading.", {"path"}, "heading"),
             tool("project_init", "Create a Strict FCS application or library in a new directory.",
