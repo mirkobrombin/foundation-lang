@@ -884,18 +884,6 @@ struct parser {
         }
     }
 
-    fn consume(&self, source String, expected String) bool {
-        const length = text.ByteLen(expected)
-        if length > self.length - self.offset return false
-        var index u64 = 0
-        while index < length {
-            if readByte(source, self.offset + index) != readByte(expected, index) return false
-            index += 1
-        }
-        self.offset += length
-        true
-    }
-
     fn parseHex(&self, source String) Result<u64, Error> {
         var result u64 = 0
         var count u64 = 0
@@ -1354,17 +1342,26 @@ struct parser {
             }
             return .Ok(.Text(value))
         }
-        const nullValue = "null"
-        if byte == 110 && self.consume(source, nullValue) {
-            return .Ok(.Null)
-        }
-        const trueValue = "true"
-        if byte == 116 && self.consume(source, trueValue) {
-            return .Ok(.Bool(true))
-        }
-        const falseValue = "false"
-        if byte == 102 && self.consume(source, falseValue) {
-            return .Ok(.Bool(false))
+        const start = self.offset
+        const remaining = self.length - start
+        if remaining >= 4 {
+            // The caller already read the first byte of each possible literal.
+            if byte == 110 && readByte(source, start + 1) == 117 &&
+                readByte(source, start + 2) == 108 && readByte(source, start + 3) == 108 {
+                self.offset = start + 4
+                return .Ok(.Null)
+            }
+            if byte == 116 && readByte(source, start + 1) == 114 &&
+                readByte(source, start + 2) == 117 && readByte(source, start + 3) == 101 {
+                self.offset = start + 4
+                return .Ok(.Bool(true))
+            }
+            if byte == 102 && remaining >= 5 && readByte(source, start + 1) == 97 &&
+                readByte(source, start + 2) == 108 && readByte(source, start + 3) == 115 &&
+                readByte(source, start + 4) == 101 {
+                self.offset = start + 5
+                return .Ok(.Bool(false))
+            }
         }
         if byte == 45 || isDigit(byte) {
             return self.parseNumber(source)
