@@ -98,6 +98,10 @@ if(location_stores EQUAL 0)
     message(FATAL_ERROR "generated LLVM never writes the failure location:\n${loop}")
 endif()
 
+if(NOT CHECK_SELFHOST_OPTIMIZATIONS)
+    return()
+endif()
+
 function_body("${module}" "define [^\n]*@fdn_fn_increment_[0-9]+\\(" checked_leaf)
 string(FIND "${checked_leaf}" "\ncheck.failed." failure_start)
 if(failure_start LESS 0)

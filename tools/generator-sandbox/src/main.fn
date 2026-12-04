@@ -1,5 +1,6 @@
 package foundation.tool.sandbox
 
+import std.env
 import std.format
 import std.fs
 import std.io
@@ -360,6 +361,17 @@ fn pointerArray(values [3] *const u8) *u8 {
     block
 }
 
+fn skipLeakCheck() bool {
+    const options = env.Get("LSAN_OPTIONS") else failure {
+        discard failure
+        return false
+    }
+    match options {
+        Some(value): value == "detect_leaks=0"
+        None: false
+    }
+}
+
 // Runs the generator inside the prepared root and returns its wait status.
 fn runChild(interfaceDescriptor isize, program *u8) isize {
     const generator = cText("/generator")
@@ -367,7 +379,11 @@ fn runChild(interfaceDescriptor isize, program *u8) isize {
     // SAFETY: argv and envp are null-terminated pointer arrays of live strings.
     unsafe {
         const argv = pointerArray([generator, output, null<*const u8>()])
-        const envp = pointerArray([null<*const u8>(), null<*const u8>(), null<*const u8>()])
+        // LeakSanitizer cannot inspect the generator in the isolated PID namespace.
+        const leakSetting = if skipLeakCheck() {
+            cText("LSAN_OPTIONS=detect_leaks=0")
+        } else { null<*const u8>() }
+        const envp = pointerArray([leakSetting, null<*const u8>(), null<*const u8>()])
         const status = allocate(8)
         const child = syscall("clone", 17, 0, 0, 0, 0)
         if failed(child) return child

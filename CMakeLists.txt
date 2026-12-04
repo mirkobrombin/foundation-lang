@@ -741,6 +741,17 @@ add_custom_target(foundation_selfhost_verify
         -DQEMU=${FOUNDATION_QEMU_AARCH64}
         -DQEMU_PREFIX=${FOUNDATION_QEMU_AARCH64_PREFIX}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-selfhost.cmake
+    COMMAND ${CMAKE_COMMAND} -E env
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
+        "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
+        "FOUNDATION_ARCHIVER=${CMAKE_AR}"
+        ${CMAKE_COMMAND}
+        -DCOMPILER=$<TARGET_FILE:foundationc_selfhost>
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/elision.fn
+        -DWORK=${FOUNDATION_SELFHOST_DIRECTORY}/frame-elision-test
+        -DCHECK_SELFHOST_OPTIMIZATIONS=ON
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-frame-elision.cmake
     VERBATIM
 )
 add_dependencies(foundation_selfhost_verify foundation_selfhost_bootstrap)
@@ -3048,6 +3059,12 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-generators-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-generators.cmake
         )
+        if(FOUNDATION_BUILD_FUZZERS)
+            # LeakSanitizer cannot inspect the generator in its isolated PID namespace.
+            set_tests_properties(compiler.package.export-generators PROPERTIES
+                ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0"
+            )
+        endif()
     endif()
     find_program(FOUNDATION_VALAC_EXECUTABLE NAMES valac)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FOUNDATION_VALAC_EXECUTABLE AND
