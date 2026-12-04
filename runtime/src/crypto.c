@@ -1153,16 +1153,25 @@ int32_t foundation_runtime_base64_encode(uint64_t handle, fdn_string *result) {
         return 0;
     }
     output = fdn_alloc(output_length);
-    while (source < value->length) {
-        const size_t remaining = value->length - source;
-        const uint32_t first = value->data[source++];
-        const uint32_t second = remaining > 1 ? value->data[source++] : 0;
-        const uint32_t third = remaining > 2 ? value->data[source++] : 0;
-        const uint32_t group = (first << 16U) | (second << 8U) | third;
-        output[target++] = alphabet[(group >> 18U) & 63U];
-        output[target++] = alphabet[(group >> 12U) & 63U];
-        output[target++] = remaining > 1 ? alphabet[(group >> 6U) & 63U] : '=';
-        output[target++] = remaining > 2 ? alphabet[group & 63U] : '=';
+    while (value->length - source >= 3) {
+        const uint32_t group = ((uint32_t)value->data[source] << 16U) |
+                               ((uint32_t)value->data[source + 1] << 8U) |
+                               value->data[source + 2];
+        output[target] = alphabet[group >> 18U];
+        output[target + 1] = alphabet[(group >> 12U) & 63U];
+        output[target + 2] = alphabet[(group >> 6U) & 63U];
+        output[target + 3] = alphabet[group & 63U];
+        source += 3;
+        target += 4;
+    }
+    if (source < value->length) {
+        const uint32_t first = value->data[source];
+        const bool pair = value->length - source == 2;
+        const uint32_t second = pair ? value->data[source + 1] : 0;
+        output[target++] = alphabet[first >> 2U];
+        output[target++] = alphabet[((first & 3U) << 4U) | (second >> 4U)];
+        output[target++] = pair ? alphabet[(second & 15U) << 2U] : '=';
+        output[target++] = '=';
     }
     result->data = output;
     result->length = target;
@@ -1170,24 +1179,24 @@ int32_t foundation_runtime_base64_encode(uint64_t handle, fdn_string *result) {
     return 0;
 }
 
-static int32_t fdn_base64_digit(uint8_t value) {
-    if (value >= 'A' && value <= 'Z') {
-        return (int32_t)(value - 'A');
-    }
-    if (value >= 'a' && value <= 'z') {
-        return (int32_t)(value - 'a') + 26;
-    }
-    if (value >= '0' && value <= '9') {
-        return (int32_t)(value - '0') + 52;
-    }
-    if (value == '+') {
-        return 62;
-    }
-    if (value == '/') {
-        return 63;
-    }
-    return -1;
-}
+static const int8_t fdn_base64_digits[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
+    -1,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
+    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *result) {
     size_t padding = 0;
@@ -1211,36 +1220,37 @@ int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *resu
     }
     output_length = value->length / 4 * 3 - padding;
     output = output_length == 0 ? NULL : fdn_alloc(output_length);
-    for (source = 0; source < value->length; source += 4) {
-        const bool last = source + 4 == value->length;
-        const bool third_padding = value->data[source + 2] == '=';
-        const bool fourth_padding = value->data[source + 3] == '=';
-        const int32_t a = fdn_base64_digit((uint8_t)value->data[source]);
-        const int32_t b = fdn_base64_digit((uint8_t)value->data[source + 1]);
-        const int32_t c = third_padding ? 0 :
-            fdn_base64_digit((uint8_t)value->data[source + 2]);
-        const int32_t d = fourth_padding ? 0 :
-            fdn_base64_digit((uint8_t)value->data[source + 3]);
+    for (source = 0; value->length - source > 4; source += 4) {
+        const int32_t a = fdn_base64_digits[(uint8_t)value->data[source]];
+        const int32_t b = fdn_base64_digits[(uint8_t)value->data[source + 1]];
+        const int32_t c = fdn_base64_digits[(uint8_t)value->data[source + 2]];
+        const int32_t d = fdn_base64_digits[(uint8_t)value->data[source + 3]];
         uint32_t group;
-        if (a < 0 || b < 0 || c < 0 || d < 0 || (!last && (third_padding || fourth_padding)) ||
-            (third_padding && !fourth_padding) || (third_padding && (b & 15) != 0) ||
-            (!third_padding && fourth_padding && (c & 3) != 0)) {
-            if (output != NULL) {
-                fdn_secure_zero(output, output_length);
-                fdn_dealloc(output);
-            }
-            return 2;
+        if ((a | b | c | d) < 0) {
+            goto invalid;
         }
         group = ((uint32_t)a << 18U) | ((uint32_t)b << 12U) |
                 ((uint32_t)c << 6U) | (uint32_t)d;
-        if (target < output_length) {
-            output[target++] = (uint8_t)(group >> 16U);
+        output[target] = (uint8_t)(group >> 16U);
+        output[target + 1] = (uint8_t)(group >> 8U);
+        output[target + 2] = (uint8_t)group;
+        target += 3;
+    }
+    if (source < value->length) {
+        const int32_t a = fdn_base64_digits[(uint8_t)value->data[source]];
+        const int32_t b = fdn_base64_digits[(uint8_t)value->data[source + 1]];
+        const int32_t c = padding == 2 ? 0 : fdn_base64_digits[(uint8_t)value->data[source + 2]];
+        const int32_t d = padding != 0 ? 0 : fdn_base64_digits[(uint8_t)value->data[source + 3]];
+        if ((a | b | c | d) < 0 || (padding == 2 && (b & 15) != 0) ||
+            (padding == 1 && (c & 3) != 0)) {
+            goto invalid;
         }
-        if (target < output_length) {
-            output[target++] = (uint8_t)(group >> 8U);
+        output[target++] = (uint8_t)(((uint32_t)a << 2U) | ((uint32_t)b >> 4U));
+        if (padding < 2) {
+            output[target++] = (uint8_t)(((uint32_t)b << 4U) | ((uint32_t)c >> 2U));
         }
-        if (target < output_length) {
-            output[target++] = (uint8_t)group;
+        if (padding == 0) {
+            output[target++] = (uint8_t)(((uint32_t)c << 6U) | (uint32_t)d);
         }
     }
     if (output_length == 0) {
@@ -1253,6 +1263,13 @@ int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *resu
         *result = (uint64_t)(uintptr_t)bytes;
     }
     return 0;
+
+invalid:
+    if (output != NULL) {
+        fdn_secure_zero(output, output_length);
+        fdn_dealloc(output);
+    }
+    return 2;
 }
 
 int32_t foundation_runtime_hmac_sha256(uint64_t key_handle, uint64_t value_handle,

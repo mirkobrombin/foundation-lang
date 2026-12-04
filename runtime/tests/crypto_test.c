@@ -209,6 +209,18 @@ int main(void) {
     foundation_runtime_bytes_close(&stored);
     encoded_standard = fdn_string_static("YWJjZA=", 7);
     assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+    encoded_standard = fdn_string_static("YWI=", 4);
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 0);
+    assert(foundation_runtime_bytes_to_text(stored, &text) == 0);
+    assert_text(text, "ab");
+    foundation_runtime_bytes_close(&stored);
+    static const char *invalid_standard[] = {"ZA==YWJj", "YQ=A", "YR==", "YWJ="};
+    for (size_t index = 0; index < sizeof(invalid_standard) / sizeof(*invalid_standard); ++index) {
+        const char *input = invalid_standard[index];
+        encoded_standard = fdn_string_static(input, strlen(input));
+        assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+        assert(stored == 0);
+    }
 
     assert(foundation_runtime_hmac_sha256(key, message, &digest) == 0);
     assert(foundation_runtime_bytes_constant_time_equal(digest, expected_digest));
