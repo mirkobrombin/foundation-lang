@@ -1135,12 +1135,7 @@ struct parser {
             self.offset = self.offset + 1
             return self.attachValue(source, .Object(newObject()))
         }
-        var object = newObject()
-        const key = self.parseKey(source, &object) else error {
-            return .Err(error)
-        }
-        self.stack.push(.Fields(object), $key)
-        .Ok(true)
+        self.resumeObject(source, newObject())
     }
 
     fn parseKey(&self, source String, &object Object) Result<String, Error> {
@@ -1265,9 +1260,31 @@ struct parser {
         if fields.length == 8 {
             return self.resumeIndexedObject(source, indexObject($fields))
         }
-        const next = self.parseKey(source, &fields) else error { return .Err(error) }
-        self.stack.push(.Fields(fields), $next)
-        .Ok(true)
+        self.resumeObject(source, $fields)
+    }
+
+    fn resumeObject(&self, source String, $object own Object) Result<bool, Error> {
+        var fields = object
+        while true {
+            const key = self.parseKey(source, &fields) else error { return .Err(error) }
+            const byte = self.memberByte(source) else error { return .Err(error) }
+            if byte == 91 || byte == 123 {
+                self.stack.push(.Fields(fields), $key)
+                return .Ok(true)
+            }
+            const value = self.parseScalar(source, byte) else error { return .Err(error) }
+            fields.pushFront($key, $value)
+            const closed = self.delimiter(source, 125) else error { return .Err(error) }
+            if closed {
+                fields.reverse()
+                self.pending = .Some(.Object(fields))
+                return .Ok(true)
+            }
+            if fields.length == 8 {
+                return self.resumeIndexedObject(source, indexObject($fields))
+            }
+        }
+        .Ok(false)
     }
 
     fn attachIndexedField(
@@ -1289,9 +1306,32 @@ struct parser {
 
     fn resumeIndexedObject(&self, source String, $object own parsedObject) Result<bool, Error> {
         var fields = object
-        const next = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
-        self.stack.push(.ParsedFields(fields), $next)
-        .Ok(true)
+        while true {
+            const key = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
+            const byte = self.memberByte(source) else error { return .Err(error) }
+            if byte == 91 || byte == 123 {
+                self.stack.push(.ParsedFields(fields), $key)
+                return .Ok(true)
+            }
+            const value = self.parseScalar(source, byte) else error { return .Err(error) }
+            fields.append($key, $value)
+            const closed = self.delimiter(source, 125) else error { return .Err(error) }
+            if closed {
+                self.pending = .Some(.Object(fields.finish()))
+                return .Ok(true)
+            }
+        }
+        .Ok(false)
+    }
+
+    fn memberByte(&self, source String) Result<u64, Error> {
+        if self.stack.depth >= self.maxDepth {
+            return .Err(parseError(.DepthLimit, self.offset))
+        }
+        if self.offset >= self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        .Ok(readByte(source, self.offset))
     }
 
     fn delimiter(&self, source String, closing u64) Result<bool, Error> {
