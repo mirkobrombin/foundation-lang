@@ -25,6 +25,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__linux__) && defined(__clang__)
+#if __has_feature(address_sanitizer)
+#include <unistd.h>
+
+/* The generator sandbox has no procfs. Clang reads its sanitizer environment and
+   enumerates threads through procfs, so use the startup hook for this case. */
+const char *__asan_default_options(void) {
+    return access("/proc/self/task", R_OK) == 0 ? "" : "detect_leaks=0";
+}
+#endif
+#endif
 #endif
 
 /* Hosted builds keep the frame chain in thread-local storage. Freestanding builds keep it in the

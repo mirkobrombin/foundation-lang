@@ -3060,7 +3060,7 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-generators.cmake
         )
         if(FOUNDATION_BUILD_FUZZERS)
-            # LeakSanitizer cannot inspect the generator in its isolated PID namespace.
+            # The sandbox helper pivots to a root without procfs before exiting.
             set_tests_properties(compiler.package.export-generators PROPERTIES
                 ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0"
             )
