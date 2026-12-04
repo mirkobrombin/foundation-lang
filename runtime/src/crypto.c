@@ -8,8 +8,11 @@
 #include <string.h>
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
-    !defined(_MSC_VER) && !defined(FOUNDATION_FREESTANDING) && !defined(FDN_SHA256_SCALAR_ONLY)
+    !defined(_MSC_VER) && !defined(FOUNDATION_FREESTANDING)
+#define FDN_CRYPTO_X86 1
+#if !defined(FDN_SHA256_SCALAR_ONLY)
 #define FDN_SHA256_X86 1
+#endif
 #include <cpuid.h>
 #include <immintrin.h>
 #include <stdatomic.h>
@@ -1215,6 +1218,60 @@ static const int8_t fdn_base64_digits[256] = {
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 };
 
+#if defined(FDN_CRYPTO_X86)
+static bool fdn_base64_has_x86(void) {
+    static atomic_uint capability;
+    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
+    if (selected == 0) {
+        unsigned eax, ebx, ecx, edx;
+        const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+                               (ecx & bit_SSSE3) != 0;
+        selected = available ? 2 : 1;
+        atomic_store_explicit(&capability, selected, memory_order_relaxed);
+    }
+    return selected == 2;
+}
+
+__attribute__((target("ssse3")))
+static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *output) {
+    const __m128i shuffle = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12,
+                                          -1, -1, -1, -1);
+    for (size_t offset = 0; offset < length; offset += 16) {
+        const __m128i bytes = _mm_loadu_si128((const __m128i_u *)(input + offset));
+        const __m128i uppercase = _mm_and_si128(
+            _mm_cmpgt_epi8(bytes, _mm_set1_epi8('A' - 1)),
+            _mm_cmpgt_epi8(_mm_set1_epi8('Z' + 1), bytes));
+        const __m128i lowercase = _mm_and_si128(
+            _mm_cmpgt_epi8(bytes, _mm_set1_epi8('a' - 1)),
+            _mm_cmpgt_epi8(_mm_set1_epi8('z' + 1), bytes));
+        const __m128i digits = _mm_and_si128(
+            _mm_cmpgt_epi8(bytes, _mm_set1_epi8('0' - 1)),
+            _mm_cmpgt_epi8(_mm_set1_epi8('9' + 1), bytes));
+        const __m128i plus = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('+'));
+        const __m128i slash = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('/'));
+        const __m128i letters = _mm_or_si128(uppercase, lowercase);
+        const __m128i symbols = _mm_or_si128(plus, slash);
+        if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(letters, symbols), digits)) != 0xffff) {
+            return false;
+        }
+        const __m128i upper_values = _mm_and_si128(uppercase, _mm_sub_epi8(bytes, _mm_set1_epi8('A')));
+        const __m128i lower_values = _mm_and_si128(lowercase, _mm_sub_epi8(bytes, _mm_set1_epi8('a' - 26)));
+        const __m128i digit_values = _mm_and_si128(digits, _mm_sub_epi8(bytes, _mm_set1_epi8('0' - 52)));
+        const __m128i symbol_values = _mm_or_si128(_mm_and_si128(plus, _mm_set1_epi8(62)),
+                                                   _mm_and_si128(slash, _mm_set1_epi8(63)));
+        const __m128i sextets = _mm_or_si128(_mm_or_si128(upper_values, lower_values),
+                                             _mm_or_si128(digit_values, symbol_values));
+        // Combine four six-bit values into each 24-bit group before packing.
+        const __m128i pairs = _mm_maddubs_epi16(sextets, _mm_set1_epi16(0x0140));
+        const __m128i groups = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00011000));
+        const __m128i packed = _mm_shuffle_epi8(groups, shuffle);
+        memcpy(output, &packed, 12);
+        output += 12;
+    }
+    return true;
+}
+#endif
+
 int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *result) {
     size_t padding = 0;
     size_t output_length;
@@ -1239,7 +1296,17 @@ int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *resu
     output_length = value->length / 4 * 3 - padding;
     decoded = fdn_bytes_allocate(output_length);
     output = decoded->data;
-    for (source = 0; value->length - source > 4; source += 4) {
+    source = 0;
+#if defined(FDN_CRYPTO_X86)
+    if (value->length >= 32 && fdn_base64_has_x86()) {
+        source = (value->length - 4) / 16 * 16;
+        if (!fdn_base64_decode_x86(value->data, source, output)) {
+            goto invalid;
+        }
+        target = source / 4 * 3;
+    }
+#endif
+    for (; value->length - source > 4; source += 4) {
         const int32_t a = fdn_base64_digits[(uint8_t)value->data[source]];
         const int32_t b = fdn_base64_digits[(uint8_t)value->data[source + 1]];
         const int32_t c = fdn_base64_digits[(uint8_t)value->data[source + 2]];

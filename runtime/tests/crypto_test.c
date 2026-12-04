@@ -234,6 +234,25 @@ int main(void) {
         assert(stored == 0);
     }
 
+    char vector_encoded[] = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMA==";
+    encoded_standard = fdn_string_static(vector_encoded, sizeof(vector_encoded) - 1);
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 0);
+    assert(foundation_runtime_bytes_length(stored, &length) == 0);
+    assert(length == 49);
+    for (uint64_t index = 0; index < length; ++index) {
+        assert(foundation_runtime_bytes_at(stored, index, &byte) == 0);
+        assert(byte == index);
+    }
+    foundation_runtime_bytes_close(&stored);
+    const char saved = vector_encoded[17];
+    vector_encoded[17] = '=';
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+    assert(stored == 0);
+    vector_encoded[17] = saved;
+    vector_encoded[sizeof(vector_encoded) - 4] = 'B';
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+    assert(stored == 0);
+
     assert(foundation_runtime_hmac_sha256(key, message, &digest) == 0);
     assert(foundation_runtime_bytes_constant_time_equal(digest, expected_digest));
     assert(!foundation_runtime_bytes_constant_time_equal(digest, abc));
