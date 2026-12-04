@@ -496,7 +496,7 @@ static void fdn_bytes_builder_release(fdn_bytes_builder *builder) {
 }
 
 static void fdn_sha256_transform(fdn_sha256 *context, const uint8_t block[64]) {
-    uint32_t words[64];
+    uint32_t words[16];
     uint32_t a;
     uint32_t b;
     uint32_t c;
@@ -510,15 +510,6 @@ static void fdn_sha256_transform(fdn_sha256 *context, const uint8_t block[64]) {
     for (index = 0; index < 16; ++index) {
         words[index] = fdn_load_u32_be(block + index * 4);
     }
-    for (index = 16; index < 64; ++index) {
-        const uint32_t left = fdn_rotate_right(words[index - 15], 7) ^
-                              fdn_rotate_right(words[index - 15], 18) ^
-                              (words[index - 15] >> 3U);
-        const uint32_t right = fdn_rotate_right(words[index - 2], 17) ^
-                               fdn_rotate_right(words[index - 2], 19) ^
-                               (words[index - 2] >> 10U);
-        words[index] = words[index - 16] + left + words[index - 7] + right;
-    }
 
     a = context->state[0];
     b = context->state[1];
@@ -528,23 +519,41 @@ static void fdn_sha256_transform(fdn_sha256 *context, const uint8_t block[64]) {
     f = context->state[5];
     g = context->state[6];
     h = context->state[7];
-    for (index = 0; index < 64; ++index) {
-        const uint32_t sum1 = fdn_rotate_right(e, 6) ^ fdn_rotate_right(e, 11) ^
-                              fdn_rotate_right(e, 25);
-        const uint32_t choice = (e & f) ^ ((~e) & g);
-        const uint32_t first = h + sum1 + choice + fdn_sha256_constants[index] + words[index];
-        const uint32_t sum0 = fdn_rotate_right(a, 2) ^ fdn_rotate_right(a, 13) ^
-                              fdn_rotate_right(a, 22);
-        const uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
-        const uint32_t second = sum0 + majority;
-        h = g;
-        g = f;
-        f = e;
-        e = d + first;
-        d = c;
-        c = b;
-        b = a;
-        a = first + second;
+    for (size_t group = 0; group < 64; group += 16) {
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 16
+#endif
+        for (size_t slot = 0; slot < 16; ++slot) {
+            const uint32_t sum1 = fdn_rotate_right(e, 6) ^ fdn_rotate_right(e, 11) ^
+                                  fdn_rotate_right(e, 25);
+            const uint32_t choice = (e & f) ^ ((~e) & g);
+            const uint32_t first =
+                h + sum1 + choice + fdn_sha256_constants[group + slot] + words[slot];
+            const uint32_t sum0 = fdn_rotate_right(a, 2) ^ fdn_rotate_right(a, 13) ^
+                                  fdn_rotate_right(a, 22);
+            const uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t second = sum0 + majority;
+            h = g;
+            g = f;
+            f = e;
+            e = d + first;
+            d = c;
+            c = b;
+            b = a;
+            a = first + second;
+            // Reuse the consumed word to prepare the next group of rounds.
+            if (group < 48) {
+                const uint32_t older = words[(slot + 1U) & 15U];
+                const uint32_t newer = words[(slot + 14U) & 15U];
+                const uint32_t left = fdn_rotate_right(older, 7) ^
+                                      fdn_rotate_right(older, 18) ^ (older >> 3U);
+                const uint32_t right = fdn_rotate_right(newer, 17) ^
+                                       fdn_rotate_right(newer, 19) ^ (newer >> 10U);
+                words[slot] += left + words[(slot + 9U) & 15U] + right;
+            }
+        }
     }
     context->state[0] += a;
     context->state[1] += b;
