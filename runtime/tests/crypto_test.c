@@ -199,7 +199,9 @@ int main(void) {
 
     assert(foundation_runtime_base64_encode(abc, &encoded_standard) == 0);
     assert_text(encoded_standard, "YWJj");
+    const size_t before_decode = fdn_total_allocations();
     assert(foundation_runtime_base64_decode(&encoded_standard, &decoded_standard) == 0);
+    assert(fdn_total_allocations() - before_decode == 1);
     assert(foundation_runtime_bytes_constant_time_equal(abc, decoded_standard));
     fdn_string_drop(&encoded_standard);
     encoded_standard = fdn_string_static("YWJjZA==", 8);

@@ -426,6 +426,7 @@ int32_t fdn_bytes_adopt(uint8_t *data, size_t length, size_t capacity,
     value->data = data;
     value->length = length;
     value->capacity = capacity;
+    value->inline_data = false;
     *result = (uint64_t)(uintptr_t)value;
     return 0;
 }

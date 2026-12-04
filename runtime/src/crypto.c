@@ -395,13 +395,21 @@ static fdn_bytes *fdn_bytes_value(uint64_t handle) {
     return (fdn_bytes *)(uintptr_t)handle;
 }
 
-static uint64_t fdn_bytes_create(const uint8_t *value, size_t length) {
-    fdn_bytes *result = fdn_alloc(sizeof(*result));
-    result->data = NULL;
+static fdn_bytes *fdn_bytes_allocate(size_t length) {
+    if (length > SIZE_MAX - sizeof(fdn_bytes)) {
+        fdn_panic_cstr("byte allocation size overflow");
+    }
+    fdn_bytes *result = fdn_alloc(sizeof(*result) + length);
+    result->data = length == 0 ? NULL : (uint8_t *)(result + 1);
     result->length = length;
     result->capacity = length;
+    result->inline_data = true;
+    return result;
+}
+
+static uint64_t fdn_bytes_create(const uint8_t *value, size_t length) {
+    fdn_bytes *result = fdn_bytes_allocate(length);
     if (length != 0) {
-        result->data = fdn_alloc(length);
         (void)memcpy(result->data, value, length);
     }
     return (uint64_t)(uintptr_t)result;
@@ -413,7 +421,9 @@ static void fdn_bytes_release(fdn_bytes *value) {
     }
     if (value->data != NULL) {
         fdn_secure_zero(value->data, value->capacity);
-        fdn_dealloc(value->data);
+        if (!value->inline_data) {
+            fdn_dealloc(value->data);
+        }
     }
     fdn_secure_zero(value, sizeof(*value));
     fdn_dealloc(value);
@@ -745,12 +755,8 @@ int32_t foundation_runtime_bytes_random(uint64_t length, uint64_t *result) {
     if (length > UINT64_C(16777216) || length > SIZE_MAX) {
         return 2;
     }
-    value = fdn_alloc(sizeof(*value));
-    value->data = NULL;
-    value->length = (size_t)length;
-    value->capacity = (size_t)length;
+    value = fdn_bytes_allocate((size_t)length);
     if (length != 0) {
-        value->data = fdn_alloc((size_t)length);
         if (!fdn_crypto_random(value->data, (size_t)length)) {
             fdn_bytes_release(value);
             return 3;
@@ -962,6 +968,7 @@ int32_t foundation_runtime_bytes_builder_finish(uint64_t *handle, uint64_t *resu
     value->data = builder->data;
     value->length = builder->length;
     value->capacity = builder->capacity;
+    value->inline_data = false;
     builder->data = NULL;
     builder->length = 0;
     builder->capacity = 0;
@@ -1127,6 +1134,7 @@ int32_t foundation_runtime_base64url_decode(const fdn_string *value, uint64_t *r
         bytes->data = output;
         bytes->length = target;
         bytes->capacity = output_length;
+        bytes->inline_data = false;
         *result = (uint64_t)(uintptr_t)bytes;
     }
     return 0;
@@ -1201,6 +1209,7 @@ static const int8_t fdn_base64_digits[256] = {
 int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *result) {
     size_t padding = 0;
     size_t output_length;
+    fdn_bytes *decoded;
     uint8_t *output;
     size_t source;
     size_t target = 0;
@@ -1219,7 +1228,8 @@ int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *resu
         }
     }
     output_length = value->length / 4 * 3 - padding;
-    output = output_length == 0 ? NULL : fdn_alloc(output_length);
+    decoded = fdn_bytes_allocate(output_length);
+    output = decoded->data;
     for (source = 0; value->length - source > 4; source += 4) {
         const int32_t a = fdn_base64_digits[(uint8_t)value->data[source]];
         const int32_t b = fdn_base64_digits[(uint8_t)value->data[source + 1]];
@@ -1253,22 +1263,11 @@ int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *resu
             output[target++] = (uint8_t)(((uint32_t)c << 6U) | (uint32_t)d);
         }
     }
-    if (output_length == 0) {
-        *result = fdn_bytes_create(NULL, 0);
-    } else {
-        fdn_bytes *bytes = fdn_alloc(sizeof(*bytes));
-        bytes->data = output;
-        bytes->length = target;
-        bytes->capacity = output_length;
-        *result = (uint64_t)(uintptr_t)bytes;
-    }
+    *result = (uint64_t)(uintptr_t)decoded;
     return 0;
 
 invalid:
-    if (output != NULL) {
-        fdn_secure_zero(output, output_length);
-        fdn_dealloc(output);
-    }
+    fdn_bytes_release(decoded);
     return 2;
 }
 
@@ -1469,6 +1468,7 @@ int32_t foundation_runtime_aes256_gcm_encrypt(uint64_t key_handle,
         bytes->data = output;
         bytes->length = output_length;
         bytes->capacity = output_length;
+        bytes->inline_data = false;
         *result = (uint64_t)(uintptr_t)bytes;
     }
     fdn_secure_zero(round_keys, sizeof(round_keys));
@@ -1538,6 +1538,7 @@ int32_t foundation_runtime_aes256_gcm_decrypt(uint64_t key_handle,
         bytes->data = output;
         bytes->length = plaintext_length;
         bytes->capacity = plaintext_length;
+        bytes->inline_data = false;
         *result = (uint64_t)(uintptr_t)bytes;
     }
     fdn_secure_zero(round_keys, sizeof(round_keys));
