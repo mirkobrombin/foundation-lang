@@ -26,6 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__GLIBC__)
+#include <dlfcn.h>
+#endif
+
 #if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
 #include <emmintrin.h>
 #endif
@@ -413,6 +417,31 @@ size_t fdn_bounds_check(size_t index, size_t length) {
     return index;
 }
 
+#if !defined(_WIN32) || defined(FOUNDATION_FREESTANDING)
+#if defined(__GLIBC__) && !defined(FOUNDATION_FREESTANDING)
+static _Atomic(const char *) fdn_libc_thread_flag;
+
+/* Older glibc versions leave the counter updates on the atomic path. */
+__attribute__((constructor))
+static void fdn_resolve_libc_thread_flag(void) {
+    const char *flag = dlsym(RTLD_DEFAULT, "__libc_single_threaded");
+    atomic_store_explicit(&fdn_libc_thread_flag, flag, memory_order_relaxed);
+}
+#endif
+
+static inline size_t fdn_increment_allocation_counter(atomic_size_t *counter, memory_order order) {
+#if defined(__GLIBC__) && !defined(FOUNDATION_FREESTANDING)
+    const char *flag = atomic_load_explicit(&fdn_libc_thread_flag, memory_order_relaxed);
+    if (flag != NULL && *flag != 0) {
+        const size_t previous = atomic_load_explicit(counter, memory_order_relaxed);
+        atomic_store_explicit(counter, previous + 1, memory_order_relaxed);
+        return previous;
+    }
+#endif
+    return atomic_fetch_add_explicit(counter, 1, order);
+}
+#endif
+
 void *fdn_alloc(size_t size) {
 #if defined(FOUNDATION_FREESTANDING)
     void *value = fdn_hook_alloc(size == 0 ? 1 : size);
@@ -428,7 +457,7 @@ void *fdn_alloc(size_t size) {
         fdn_panic_cstr("allocation counter overflow");
     }
 #else
-    if (atomic_fetch_add_explicit(&fdn_allocation_count, 1, memory_order_relaxed) == SIZE_MAX) {
+    if (fdn_increment_allocation_counter(&fdn_allocation_count, memory_order_relaxed) == SIZE_MAX) {
         fdn_panic_cstr("allocation counter overflow");
     }
 #endif
@@ -444,8 +473,8 @@ void fdn_dealloc(void *value) {
         }
 #else
         /* Each release publishes its allocation to subsequent deallocations. */
-        const size_t released = atomic_fetch_add_explicit(&fdn_deallocation_count, 1,
-                                                           memory_order_acq_rel);
+        const size_t released =
+            fdn_increment_allocation_counter(&fdn_deallocation_count, memory_order_acq_rel);
         if (released >= atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed)) {
             fdn_panic_cstr("allocation counter underflow");
         }
