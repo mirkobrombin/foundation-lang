@@ -508,7 +508,7 @@ methods lsServer {
         object.Set("kind", lsJsonQuote(kind))
         object.Set("name", lsJsonQuote(name))
         object.Set("uri", lsJsonQuote(self.SourceUri(identity)))
-        object.Set("path", lsJsonQuote(identity))
+        object.Set("path", lsJsonQuote(projectDisplayPath(identity)))
         object.Set("line", lsJsonInt(lsPositionAt(contents, span.offset).line + 1))
         object.Set("range", lsSpanRange(contents, span))
         object.Set("text", lsJsonQuote(lsSlice(contents, span.offset, span.offset + span.length)))
@@ -1061,7 +1061,8 @@ methods lsServer {
             }
             discard externalMethods.add(lsMethodFragment {
                 name = name
-                identity = lsSourceIdentity(&entry.analysis.loaded.sources, extent.source)
+                identity = projectDisplayPath(
+                    lsSourceIdentity(&entry.analysis.loaded.sources, extent.source))
                 function = current
                 extent = extent
             })
