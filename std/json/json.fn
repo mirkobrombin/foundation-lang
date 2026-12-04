@@ -2,6 +2,8 @@ package std.json
 
 import std.text
 
+extern c fn keyHash(value String) u64 as foundation_runtime_string_hash_fnv1a
+
 enum ErrorKind {
     UnexpectedEnd
     UnexpectedToken
@@ -51,6 +53,7 @@ fn DefaultStringifyOptions() StringifyOptions {
 enum container {
     Items(own Array)
     Fields(own Object)
+    ParsedFields(own parsedObject)
 }
 
 struct frame {
@@ -285,6 +288,18 @@ struct fieldReverse {
     }
 }
 
+fn reverseFields($head Option<own field>, $tail Option<own field>) Option<own field> {
+    var state = fieldReverse { current = head result = tail }
+    var running = true
+    while running {
+        const selected = replace state.current with .None
+        running = state.step($selected)
+    }
+    const fieldReverse { current result } = state
+    discard current
+    result
+}
+
 struct fieldSearch {
     current Option<own field>
     result Option<own field>
@@ -425,18 +440,8 @@ struct Object {
     }
 
     fn reverse(&self) void {
-        var state = fieldReverse {
-            current = replace self.fields with .None
-            result = .None
-        }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step($selected)
-        }
-        const fieldReverse { current result } = state
-        discard current
-        self.fields = result
+        const selected = replace self.fields with .None
+        self.fields = reverseFields($selected, .None)
     }
 
     fn hasKey(&self, expected String) bool {
@@ -612,6 +617,125 @@ enum Value {
     Text(String)
     Array(own Array)
     Object(own Object)
+}
+
+struct parsedKey {
+    hash u64
+    key String
+    collisions Option<own Object> = .None
+    zero keyBranch = keyBranch {}
+    one keyBranch = keyBranch {}
+
+    fn insert(&self, key String, hash u64, bits u64) bool {
+        if self.hash == hash {
+            if text.Equal(self.key, key) return false
+            return self.insertCollision(key)
+        }
+
+        if (bits & 1) == 0 {
+            return self.zero.insert(key, hash, bits >> 1)
+        }
+        self.one.insert(key, hash, bits >> 1)
+    }
+
+    fn insertCollision(&self, key String) bool {
+        const selected = replace self.collisions with .None
+        var entries = match selected {
+            None: newObject()
+            Some(object): object
+        }
+        const unique = !entries.hasKey(key)
+        if unique { entries.pushFront(text.Copy(key), .Null) }
+        self.collisions = .Some($entries)
+        unique
+    }
+}
+
+struct keyBranch {
+    node Option<own parsedKey> = .None
+
+    fn insert(&self, key String, hash u64, bits u64) bool {
+        const current = replace self.node with .None
+        match current {
+            None: {
+                self.node = .Some(own parsedKey { hash = hash key = text.Copy(key) })
+                true
+            }
+            Some(node): {
+                var entry = node
+                const inserted = entry.insert(key, hash, bits)
+                self.node = .Some($entry)
+                inserted
+            }
+        }
+    }
+}
+
+struct parsedObject {
+    keys keyBranch
+    odd Object
+    even Object
+    count u64
+
+    fn insertKey(&self, key String) bool {
+        const hash = keyHash(key)
+        self.keys.insert(key, hash, hash)
+    }
+
+    fn append(&self, $key String, $value Value) void {
+        if (self.count & 1) == 0 {
+            self.odd.pushFront($key, $value)
+        } else {
+            self.even.pushFront($key, $value)
+        }
+        self.count += 1
+    }
+
+    fn finish(&self) own Object {
+        var result = newObject()
+        // Previous decoders reversed the prefix for each duplicate check.
+        const tail = if (self.count & 1) == 0 {
+            replace self.even.fields with .None
+        } else { replace self.odd.fields with .None }
+        const head = if (self.count & 1) == 0 {
+            replace self.odd.fields with .None
+        } else { replace self.even.fields with .None }
+        const prefix = reverseFields($head, .None)
+        const suffix = reverseFields($tail, .None)
+        result.fields = reverseFields($prefix, $suffix)
+        result.length = self.count
+        result
+    }
+}
+
+// The eight-field prefix contains descending evens followed by ascending odds.
+fn indexObject($source own Object) own parsedObject {
+    var fields = source
+    var indexed = own parsedObject {
+        keys = keyBranch {}
+        odd = Object { fields = .None length = 0 }
+        even = Object { fields = .None length = 0 }
+        count = fields.length
+    }
+    var remaining = fields.length
+    while remaining != 0 {
+        const extracted = replace fields.fields with .None
+        var node = match extracted {
+            None: panic("JSON field count is incorrect")
+            Some(field): field
+        }
+        discard indexed.insertKey(node.key)
+        if remaining > indexed.count / 2 {
+            fields.fields = replace node.next with replace indexed.even.fields with .None
+            indexed.even.fields = .Some($node)
+        } else {
+            fields.fields = replace node.next with replace indexed.odd.fields with .None
+            indexed.odd.fields = .Some($node)
+        }
+        remaining -= 1
+    }
+    indexed.even.reverse()
+    indexed
 }
 
 struct parser {
@@ -898,25 +1022,41 @@ struct parser {
     }
 
     fn parseKey(&self, source String, &object Object) Result<String, Error> {
+        const key = self.readKey(source) else error { return .Err(error) }
+        if object.hasKey(key) {
+            return .Err(parseError(.DuplicateKey, self.offset))
+        }
+        self.keySeparator(source) else error { return .Err(error) }
+        .Ok(key)
+    }
+
+    fn parseIndexedKey(&self, source String, &object parsedObject) Result<String, Error> {
+        const key = self.readKey(source) else error { return .Err(error) }
+        if !object.insertKey(key) {
+            return .Err(parseError(.DuplicateKey, self.offset))
+        }
+        self.keySeparator(source) else error { return .Err(error) }
+        .Ok(key)
+    }
+
+    fn readKey(&self, source String) Result<String, Error> {
         if self.offset >= self.length {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
         if readByte(source, self.offset) != 34 {
             return .Err(parseError(.UnexpectedToken, self.offset))
         }
-        const key = self.parseString(source) else error {
-            return .Err(error)
-        }
-        if object.hasKey(key) {
-            return .Err(parseError(.DuplicateKey, self.offset))
-        }
+        self.parseString(source)
+    }
+
+    fn keySeparator(&self, source String) Result<void, Error> {
         self.skipWhitespace(source)
         if self.offset >= self.length || readByte(source, self.offset) != 58 {
             return .Err(parseError(.UnexpectedToken, self.offset))
         }
         self.offset = self.offset + 1
         self.skipWhitespace(source)
-        .Ok(key)
+        .Ok
     }
 
     fn attachValue(&self, source String, $value Value) Result<bool, Error> {
@@ -937,6 +1077,7 @@ struct parser {
         match container {
             Items(array): self.attachItem(source, $array, $key, $value)
             Fields(object): self.attachField(source, $object, $key, $value)
+            ParsedFields(object): self.attachIndexedField(source, $object, $key, $value)
         }
     }
 
@@ -978,26 +1119,55 @@ struct parser {
     ) Result<bool, Error> {
         var fields = object
         fields.pushFront($key, $value)
+        const closed = self.fieldDelimiter(source) else error { return .Err(error) }
+        if closed {
+            fields.reverse()
+            self.pending = .Some(.Object(fields))
+            return .Ok(true)
+        }
+        if fields.length == 8 {
+            return self.resumeIndexedObject(source, indexObject($fields))
+        }
+        const next = self.parseKey(source, &fields) else error { return .Err(error) }
+        self.stack.push(.Fields(fields), $next)
+        .Ok(true)
+    }
+
+    fn attachIndexedField(
+        &self,
+        source String,
+        $object own parsedObject,
+        $key String,
+        $value Value
+    ) Result<bool, Error> {
+        var fields = object
+        fields.append($key, $value)
+        const closed = self.fieldDelimiter(source) else error { return .Err(error) }
+        if closed {
+            self.pending = .Some(.Object(fields.finish()))
+            return .Ok(true)
+        }
+        self.resumeIndexedObject(source, $fields)
+    }
+
+    fn resumeIndexedObject(&self, source String, $object own parsedObject) Result<bool, Error> {
+        var fields = object
+        const next = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
+        self.stack.push(.ParsedFields(fields), $next)
+        .Ok(true)
+    }
+
+    fn fieldDelimiter(&self, source String) Result<bool, Error> {
         self.skipWhitespace(source)
         if self.offset >= self.length {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
         const delimiter = readByte(source, self.offset)
-        self.offset = self.offset + 1
-        if delimiter == 125 {
-            fields.reverse()
-            self.pending = .Some(.Object(fields))
-            return .Ok(true)
-        }
-        if delimiter != 44 {
-            return .Err(parseError(.UnexpectedToken, self.offset - 1))
-        }
+        self.offset += 1
+        if delimiter == 125 return .Ok(true)
+        if delimiter != 44 return .Err(parseError(.UnexpectedToken, self.offset - 1))
         self.skipWhitespace(source)
-        const next = self.parseKey(source, &fields) else error {
-            return .Err(error)
-        }
-        self.stack.push(.Fields(fields), $next)
-        .Ok(true)
+        .Ok(false)
     }
 
     fn parseScalar(&self, source String, byte u64) Result<Value, Error> {
@@ -1261,6 +1431,7 @@ struct writer {
         match container {
             Items(array): self.nextItem(&builder, $array, opened)
             Fields(object): self.nextField(&builder, $object, opened)
+            ParsedFields(object): panic("JSON writer found a parser frame")
         }
     }
 

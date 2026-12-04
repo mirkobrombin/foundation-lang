@@ -47,3 +47,34 @@ test "popping a JSON field transfers its key and value in order" {
         _: { fail("expected object") }
     }
 }
+
+test "wide JSON objects retain field order" {
+    const source = "{\"a\":true,\"b\":true,\"c\":true,\"d\":true,\"e\":true," +
+        "\"f\":true,\"g\":true,\"h\":true,\"i\":true,\"j\":true}"
+    const parsed = json.Parse(source) else { fail("expected JSON") }
+    match parsed {
+        Object(object): {
+            var fields = object
+            const order [10]String = ["i", "g", "e", "c", "a", "b", "d", "f", "h", "j"]
+            var index usize = 0
+            while index < len(order) {
+                expectEntry(fields.PopFront(), order[index], true)
+                index += 1
+            }
+            expect(fields.Len() == 0)
+        }
+        _: { fail("expected object") }
+    }
+}
+
+test "wide JSON objects reject escaped duplicates" {
+    const source = "{\"a\":true,\"b\":true,\"c\":true,\"d\":true,\"e\":true," +
+        "\"f\":true,\"g\":true,\"h\":true,\"i\":true,\"\\u0061\":false}"
+    match json.Parse(source) {
+        Ok(value): { fail("expected duplicate key") }
+        Err(error): match error.Kind {
+            DuplicateKey: {}
+            _: { fail("expected duplicate key") }
+        }
+    }
+}
