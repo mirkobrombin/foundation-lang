@@ -58,24 +58,38 @@ fn projectRelativePath(base String, target String) String {
 fn projectPortablePath(value String) String {
     if !text.Contains(value, "\\") return text.Copy(value)
     var builder = text.NewBuilder()
+    var start u64 = 0
     var index u64 = 0
     while index < text.ByteLen(value) {
         const byte = text.ByteAt(value, index) else error {
             discard error
             return text.Copy(value)
         }
-        const written = builder.WriteCodePoint(47 if byte == 92 else byte) else error {
-            discard error
-            return text.Copy(value)
+        if byte == 92 {
+            const written = builder.Write(projectSlice(value, start, index) + "/") else error {
+                discard error
+                return text.Copy(value)
+            }
+            discard written
+            start = index + 1
         }
-        discard written
         index += 1
     }
+    const written = builder.Write(projectSlice(value, start, index)) else error {
+        discard error
+        return text.Copy(value)
+    }
+    discard written
     const portable = builder.Finish() else error {
         discard error
         return text.Copy(value)
     }
     portable
+}
+
+fn projectDiagnosticPath(value String) String {
+    if path.Separator() == "\\" return projectPortablePath(value)
+    text.Copy(value)
 }
 
 fn addProjectInputFile(
@@ -617,7 +631,7 @@ fn reportProjectPackageErrors(
         } = value
         diagnostics.reportError(
             $code,
-            $(errorPath + ": " + message),
+            $(projectDiagnosticPath(errorPath) + ": " + message),
             sourceSpan {
             offset = 0 length = 0 line = line column = column
             source = 0
@@ -1001,7 +1015,7 @@ fn loadProjectInternal(
                     &inputs,
                     &seen,
                     generatedPath,
-                    generatedDisplayPath,
+                    projectDiagnosticPath(generatedDisplayPath),
                     contents
                 )
                 sortProjectGeneratedInput(&inputs, sdkRootOf(input))
