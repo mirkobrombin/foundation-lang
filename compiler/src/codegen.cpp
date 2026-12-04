@@ -6586,6 +6586,10 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         }
         out << "#include \"foundation/runtime.h\"\n\n";
     }
+    // GCC 15 can miscompile CRC loops at -O2.
+    out << "#if defined(__GNUC__) && __GNUC__ == 15 && !defined(__clang__)\n"
+           "#pragma GCC optimize (\"no-optimize-crc\")\n"
+           "#endif\n\n";
     out << "#if defined(__GNUC__) || defined(__clang__)\n";
     out << "#define FDN_MAYBE_UNUSED __attribute__((unused))\n";
     out << "#else\n";

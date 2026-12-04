@@ -49,6 +49,9 @@ fn emitSelfHostedCImpl(
     } else {
         cEmitPreamble(&builder, true)
     }
+    // GCC 15 can miscompile CRC loops at -O2.
+    cWrite(&builder, "#if defined(__GNUC__) && __GNUC__ == 15 && !defined(__clang__)\n" +
+        "#pragma GCC optimize (\"no-optimize-crc\")\n#endif\n\n")
     cEmitTypeForwards(&builder, &program, &collected)
     cEmitFunctionTypeDefinitions(&builder, &collected)
     cEmitSliceDefinitions(&builder, &collected)
