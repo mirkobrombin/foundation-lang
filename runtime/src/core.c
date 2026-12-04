@@ -55,7 +55,6 @@ static volatile LONG64 fdn_live_allocation_count;
 #else
 static atomic_size_t fdn_allocation_count;
 static atomic_size_t fdn_deallocation_count;
-static atomic_size_t fdn_live_allocation_count;
 #endif
 static fdn_handle_count fdn_live_string_builder_count;
 
@@ -409,10 +408,7 @@ void *fdn_alloc(size_t size) {
         fdn_panic_cstr("allocation counter overflow");
     }
 #else
-    if (atomic_fetch_add_explicit(&fdn_allocation_count, 1, memory_order_relaxed) ==
-            SIZE_MAX ||
-        atomic_fetch_add_explicit(&fdn_live_allocation_count, 1, memory_order_relaxed) ==
-            SIZE_MAX) {
+    if (atomic_fetch_add_explicit(&fdn_allocation_count, 1, memory_order_relaxed) == SIZE_MAX) {
         fdn_panic_cstr("allocation counter overflow");
     }
 #endif
@@ -427,10 +423,10 @@ void fdn_dealloc(void *value) {
             fdn_panic_cstr("allocation counter underflow");
         }
 #else
-        if (atomic_fetch_add_explicit(&fdn_deallocation_count, 1,
-                                      memory_order_relaxed) == SIZE_MAX ||
-            atomic_fetch_sub_explicit(&fdn_live_allocation_count, 1,
-                                      memory_order_relaxed) == 0) {
+        /* Each release publishes its allocation to subsequent deallocations. */
+        const size_t released = atomic_fetch_add_explicit(&fdn_deallocation_count, 1,
+                                                           memory_order_acq_rel);
+        if (released >= atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed)) {
             fdn_panic_cstr("allocation counter underflow");
         }
 #endif
@@ -463,7 +459,15 @@ size_t fdn_live_allocations(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
     return (size_t)InterlockedCompareExchange64(&fdn_live_allocation_count, 0, 0);
 #else
-    return atomic_load_explicit(&fdn_live_allocation_count, memory_order_relaxed);
+    size_t released;
+    size_t allocated;
+    /* Read the allocation total while the deallocation total is stable. */
+    do {
+        released = atomic_load_explicit(&fdn_deallocation_count, memory_order_acquire);
+        allocated = atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+    } while (released != atomic_load_explicit(&fdn_deallocation_count, memory_order_relaxed));
+    return allocated - released;
 #endif
 }
 
