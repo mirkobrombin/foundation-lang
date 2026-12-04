@@ -207,3 +207,31 @@ foreach(symbol IN ITEMS std_text_ByteAt sample)
         message(FATAL_ERROR "generated LLVM gives ${symbol} a frame:\n${leaf}")
     endif()
 endforeach()
+
+set(owner_source "${source_directory}/moved-owners.fn")
+foreach(backend IN ITEMS c llvm)
+    execute_process(
+        COMMAND "${COMPILER}" run "${owner_source}" --backend ${backend}
+        RESULT_VARIABLE status
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE error
+    )
+    string(REPLACE "\r\n" "\n" output "${output}")
+    if(NOT status EQUAL 0 OR NOT output STREQUAL "token\ntoken\n")
+        message(FATAL_ERROR "${backend} moved owner cleanup failed (${status}):\n${output}${error}")
+    endif()
+endforeach()
+run_compiler("moved owners emission" emit-llvm "${owner_source}" -o "${WORK}/moved-owners.ll")
+file(READ "${WORK}/moved-owners.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_unbox_[0-9]+\\(" moved)
+if(NOT moved MATCHES "call void @fdn_dealloc" OR moved MATCHES "call void @fdn_drop_(enum|struct)")
+    message(FATAL_ERROR "generated LLVM retains redundant cleanup for a moved owner:\n${moved}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_unwrap_[0-9]+\\(" matched)
+if(matched MATCHES "call void @fdn_drop_enum")
+    message(FATAL_ERROR "generated LLVM retains redundant cleanup for a moved enum payload:\n${matched}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_discardToken_[0-9]+\\(" retained)
+if(NOT retained MATCHES "call void @fdn_drop_enum")
+    message(FATAL_ERROR "generated LLVM omits the drop of an unbound payload:\n${retained}")
+endif()

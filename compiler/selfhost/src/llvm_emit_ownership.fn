@@ -3,6 +3,16 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn llvmEmitDeallocate(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    address String
+) void {
+    llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
+    llvmInstruction(&builder, &state, "call void @fdn_dealloc(ptr " + address + ")")
+}
+
 fn llvmEmitDropAddress(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -55,9 +65,7 @@ fn llvmEmitDropAddress(
             llvmEmitDropAddress(
                 &builder, &module, &program, &state, &target, owned)
         }
-        llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
-        llvmInstruction(&builder, &state,
-            "call void @fdn_dealloc(ptr " + owned + ")")
+        llvmEmitDeallocate(&builder, &module, &state, owned)
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
         llvmStore(&program, &builder, &state, &valueType, "null", address)

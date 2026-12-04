@@ -1,0 +1,49 @@
+struct Token {
+    value i32
+
+    fn drop(&self) void {
+        if self.value != 7 {
+            panic("invalid token")
+        }
+        print("token")
+    }
+}
+
+struct Box {
+    token Option<own Token>
+    value i32
+}
+
+fn unbox($box own Box) Option<own Token> {
+    const Box { token value } = box
+    if value != 3 {
+        panic("invalid box")
+    }
+    token
+}
+
+fn unwrap($box own Box) i32 {
+    match unbox($box) {
+        Some(owner): owner.value
+        None: 0
+    }
+}
+
+fn discardToken($token Option<own Token>) i32 {
+    match token {
+        None: 0
+        _: 1
+    }
+}
+
+fn main() i32 {
+    const token = own Token { value = 7 }
+    const box = own Box { token = .Some($token) value = 3 }
+    if unwrap($box) != 7 return 1
+    const empty = own Box { token = .None value = 3 }
+    if unwrap($empty) != 0 return 2
+    const other = own Token { value = 7 }
+    const ignored = Option<own Token>.Some($other)
+    if discardToken($ignored) != 1 return 3
+    0
+}

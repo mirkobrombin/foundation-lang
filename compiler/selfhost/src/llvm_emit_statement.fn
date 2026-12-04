@@ -153,6 +153,8 @@ fn llvmEmitStructDestructure(
         &function, &state, destructure.initializer)
     if initializer.diverges return true
     var structureType = copySemanticType(&destructure.type)
+    // The checker requires every field and rejects structs with a custom drop.
+    const movedOwner = destructure.owned && structureType.kind.Matches("StructValue")
     const source = if destructure.owned {
         llvmEnsureValue(&program, &builder, &state, &initializer)
     } else {
@@ -184,11 +186,15 @@ fn llvmEmitStructDestructure(
             localAddress)
         llvmActivateLocal(
             &builder, &program, &function, &state, selected.local)
-        if llvmTypeRequiresDrop(&program, &valueType) {
+        if !movedOwner && llvmTypeRequiresDrop(&program, &valueType) {
             const empty = llvmZeroValue(&valueType)
             llvmStore(&program, &builder, &state, &valueType, empty, field)
         }
         binding += 1
+    }
+    if movedOwner {
+        llvmEmitDeallocate(&builder, &module, &state, source)
+        return false
     }
     if destructure.owned {
         var ownerType = llvmExpressionTypeAt(

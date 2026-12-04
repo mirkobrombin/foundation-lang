@@ -101,7 +101,7 @@ fn llvmEmitMatchBinding(
     local u64,
     payload String,
     &payloadType semanticType
-) void {
+) bool {
     var localType = llvmLocalTypeAt(&function, local)
     if localType.kind.Matches("View") &&
         !payloadType.kind.Matches("Own") &&
@@ -122,6 +122,7 @@ fn llvmEmitMatchBinding(
         }
     }
     llvmActivateLocal(&builder, &program, &function, &state, local)
+    localType.kind.Matches("Own")
 }
 
 fn llvmEmitMatchExpression(
@@ -205,7 +206,7 @@ fn llvmEmitMatchExpression(
         match arm.guardBinding {
             None: {}
             Some(local): {
-                llvmEmitMatchBinding(&builder, &program, &function,
+                discard llvmEmitMatchBinding(&builder, &program, &function,
                     &state, local, payload, &payloadType)
             }
         }
@@ -222,12 +223,10 @@ fn llvmEmitMatchExpression(
                 llvmBlock(&builder, &state, guardedBlock)
             }
         }
-        match arm.binding {
-            None: {}
-            Some(local): {
-                llvmEmitMatchBinding(&builder, &program, &function,
-                    &state, local, payload, &payloadType)
-            }
+        const movedOwner = match arm.binding {
+            None: false
+            Some(local): llvmEmitMatchBinding(&builder, &program, &function,
+                &state, local, payload, &payloadType)
         }
         var armExits = false
         var block = cBlockAt(&function, arm.block)
@@ -262,8 +261,10 @@ fn llvmEmitMatchExpression(
         if !armExits {
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &arm.drops)
-            llvmEmitDropAddress(&builder, &module, &program,
-                &state, &sourceType, sourceAddress)
+            if arm.wildcard || (!movedOwner && llvmTypeRequiresDrop(&program, &payloadType)) {
+                llvmEmitDropAddress(&builder, &module, &program,
+                    &state, &sourceType, sourceAddress)
+            }
             llvmBranch(&builder, &state, doneBlock)
         }
         nextBlock = following
