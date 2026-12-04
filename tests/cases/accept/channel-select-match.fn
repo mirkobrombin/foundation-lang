@@ -1,0 +1,56 @@
+struct Message {
+    value Option<String>
+}
+
+task sendMessage($sender Sender<Message>) Result<void, ChannelError> {
+    const sent = sender.send(Message { value = .Some("relay") })
+    sent
+}
+
+task relay($input Receiver<Message>, $output Sender<String>) Result<void, ChannelError> {
+    select {
+        const message = input.receive(): {
+            const Message { value } = message
+            return match value {
+                Some(payload): {
+                    const sent = output.send(payload)
+                    sent
+                }
+                None: .Ok
+            }
+        }
+        else error: return .Err(error)
+    }
+}
+
+task receiveMessage($receiver Receiver<String>) Result<String, ChannelError> {
+    const received = receiver.receive()
+    received
+}
+
+fn main() i32 {
+    const Channel { sender as inputSender receiver as inputReceiver } = channel<Message>(1)
+    const Channel { sender as outputSender receiver as outputReceiver } = channel<String>(1)
+    const forwarding = spawn relay($inputReceiver, $outputSender)
+    const sending = spawn sendMessage($inputSender)
+    const receiving = spawn receiveMessage($outputReceiver)
+    const sent = $sending.wait()
+    match sent {
+        Ok: {}
+        Err(error): { discard error return 1 }
+    }
+    const forwarded = $forwarding.wait()
+    match forwarded {
+        Ok: {}
+        Err(error): { discard error return 2 }
+    }
+    const received = $receiving.wait()
+    match received {
+        Ok(message): {
+            if message != "relay" return 3
+        }
+        Err(error): { discard error return 4 }
+    }
+    print("channel select match")
+    0
+}

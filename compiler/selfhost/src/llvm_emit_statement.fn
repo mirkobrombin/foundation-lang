@@ -32,11 +32,6 @@ fn llvmEmitBlock(
     var statement u64 = 0
     while statement < block.statements.len() {
         const selected = cU64At(&block.statements, statement)
-        if state.taskPoll && llvmEmitSuspendingStatement(&builder, &module,
-            &program, &function, &state, selected) {
-            statement += 1
-            continue
-        }
         if llvmEmitStatement(&builder, &module, &program, &function,
             &state, selected) {
             return true
@@ -588,6 +583,10 @@ fn llvmEmitStatement(
     &state llvmFunctionEmission,
     id u64
 ) bool {
+    if state.taskPoll && llvmEmitSuspendingStatement(&builder, &module,
+        &program, &function, &state, id) {
+        return false
+    }
     const outerLine = state.locationLine
     const outerColumn = state.locationColumn
     const result = llvmEmitStatementValue(
