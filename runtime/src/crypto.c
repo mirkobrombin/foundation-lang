@@ -99,12 +99,21 @@ static void fdn_store_u32_be(uint8_t *output, uint32_t value) {
 }
 
 static void fdn_secure_zero(void *value, size_t length) {
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && \
+    !defined(FOUNDATION_FREESTANDING) && !defined(__wasm__)
+    if (length != 0) {
+        memset(value, 0, length);
+        // Keep the writes even when the caller releases the storage immediately.
+        __asm__ __volatile__("" : : "r"(value) : "memory");
+    }
+#else
     volatile uint8_t *bytes = value;
     while (length != 0) {
         *bytes = 0;
         ++bytes;
         --length;
     }
+#endif
 }
 
 static const uint8_t fdn_aes_sbox[256] = {
