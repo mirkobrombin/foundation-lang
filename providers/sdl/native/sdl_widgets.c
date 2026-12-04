@@ -25,9 +25,9 @@ bool foundation_ui_button_input(nk_flags* state, struct nk_rect bounds,
         *state = NK_WIDGET_STATE_HOVERED;
         if (nk_input_is_mouse_down(input, NK_BUTTON_LEFT))
             *state = NK_WIDGET_STATE_ACTIVE;
-        if (nk_input_has_mouse_click_in_button_rect(input, NK_BUTTON_LEFT, bounds))
-            pressed = nk_input_is_mouse_released(input, NK_BUTTON_LEFT);
     }
+    if (nk_input_has_mouse_click_in_button_rect(input, NK_BUTTON_LEFT, bounds))
+        pressed = nk_input_is_mouse_released(input, NK_BUTTON_LEFT);
     if ((*state & NK_WIDGET_STATE_HOVER) != 0 &&
         !nk_input_is_mouse_prev_hovering_rect(input, bounds)) {
         *state |= NK_WIDGET_STATE_ENTERED;

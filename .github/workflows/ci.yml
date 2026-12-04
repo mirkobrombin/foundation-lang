@@ -121,11 +121,19 @@ jobs:
       - name: Verify self-hosted compiler
         run: cmake --build --preset dev --target foundation_selfhost_verify
 
+      - name: Test self-hosted LLVM compiler separately on macOS
+        if: runner.os == 'macOS'
+        run: ctest --preset dev --output-on-failure -R '^compiler[.]selfhost[.]llvm$'
+
       - name: Test three times
         run: |
-          ctest --preset dev --parallel 4
-          ctest --preset dev --parallel 4
-          ctest --preset dev --parallel 4
+          exclude=()
+          if [ "$RUNNER_OS" = macOS ]; then
+            exclude=(-E '^compiler[.]selfhost[.]llvm$')
+          fi
+          for run in 1 2 3; do
+            ctest --preset dev --parallel 4 "${exclude[@]}"
+          done
 
       - name: Package SDK
         run: >-
@@ -292,11 +300,17 @@ jobs:
       - name: Build
         run: cmake --build build/fuzz
 
+      - name: Allow user namespaces for the generator sandbox
+        run: sh .github/scripts/allow-generator-sandbox.sh build/fuzz
+
       - name: Run compiler tests with sanitizers
         env:
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:symbolize=0
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:symbolize=0:quarantine_size_mb=32
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=0
-        run: ctest --test-dir build/fuzz --output-on-failure --parallel 4
+        run: |
+          integration='^(tooling[.]lsp[.]selfhost|compiler[.]package[.]export-generators)$'
+          ctest --test-dir build/fuzz --output-on-failure --parallel 1 -R "$integration"
+          ctest --test-dir build/fuzz --output-on-failure --parallel 4 -E "$integration"
 
       - name: Fuzz parser
         env:

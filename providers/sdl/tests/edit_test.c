@@ -117,36 +117,18 @@ static bool draw_action_field(uint64_t handle, fdn_string* value, bool enabled, 
     return foundation_ui_end_frame(handle) == FOUNDATION_UI_OK;
 }
 
-static bool push_click(SDL_WindowID id, float y) {
-    SDL_Event event = {0};
-    event.type = SDL_EVENT_MOUSE_MOTION;
-    event.motion.windowID = id;
-    event.motion.x = 100.0f;
-    event.motion.y = y;
-    if (!SDL_PushEvent(&event))
-        return false;
-    event = (SDL_Event){0};
-    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
-    event.button.windowID = id;
-    event.button.button = SDL_BUTTON_LEFT;
-    event.button.down = true;
-    event.button.clicks = 1;
-    event.button.x = 100.0f;
-    event.button.y = y;
-    if (!SDL_PushEvent(&event))
-        return false;
-    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
-    event.button.down = false;
-    return SDL_PushEvent(&event);
-}
-
-static bool push_click_at(SDL_WindowID id, float x, float y) {
+static bool push_motion(SDL_WindowID id, float x, float y) {
     SDL_Event event = {0};
     event.type = SDL_EVENT_MOUSE_MOTION;
     event.motion.windowID = id;
     event.motion.x = x;
     event.motion.y = y;
-    if (!SDL_PushEvent(&event))
+    return SDL_PushEvent(&event);
+}
+
+static bool push_click_at(SDL_WindowID id, float x, float y) {
+    SDL_Event event;
+    if (!push_motion(id, x, y))
         return false;
     event = (SDL_Event){0};
     event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
@@ -161,6 +143,10 @@ static bool push_click_at(SDL_WindowID id, float x, float y) {
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     event.button.down = false;
     return SDL_PushEvent(&event);
+}
+
+static bool push_click(SDL_WindowID id, float y) {
+    return push_click_at(id, 100.0f, y);
 }
 
 static bool push_text(SDL_WindowID id, const char* value) {
@@ -222,7 +208,7 @@ int main(void) {
     if (result == 0 &&
         (!draw_button_then_field(handle, &navigation, &pressed) || pressed ||
          !push_click(id, 60.0f) || !draw_button_then_field(handle, &navigation, &pressed) ||
-         pressed || !push_click(id, 20.0f) ||
+         pressed || !push_click(id, 20.0f) || !push_motion(id, 100.0f, 60.0f) ||
          !draw_button_then_field(handle, &navigation, &pressed) || !pressed)) {
         result = 6;
     }
