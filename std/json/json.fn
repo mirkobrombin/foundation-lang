@@ -635,15 +635,14 @@ struct parser {
     }
 
     fn consume(&self, source String, expected String) bool {
-        const end = self.offset + text.ByteLen(expected)
-        if end > self.length {
-            return false
+        const length = text.ByteLen(expected)
+        if length > self.length - self.offset return false
+        var index u64 = 0
+        while index < length {
+            if readByte(source, self.offset + index) != readByte(expected, index) return false
+            index += 1
         }
-        const selected = readSlice(source, self.offset, end)
-        if !text.Equal(selected, expected) {
-            return false
-        }
-        self.offset = end
+        self.offset += length
         true
     }
 
