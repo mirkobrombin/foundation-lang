@@ -1012,54 +1012,13 @@ struct parser {
         .Err(parseError(.UnexpectedEnd, self.offset))
     }
 
-    fn parseNumber(&self, source String) Result<Value, Error> {
+    fn parseNumber(&self, source String, first u64) Result<Value, Error> {
         const start = self.offset
-        if readByte(source, self.offset) == 45 {
-            self.offset = self.offset + 1
-            if self.offset >= self.length {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
+        const end = scanNumber(source, self.length, start, first) else error {
+            return .Err(error)
         }
-        const first = readByte(source, self.offset)
-        if first == 48 {
-            self.offset = self.offset + 1
-            if self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-        } else {
-            if first >= 49 && first <= 57 {
-                self.offset = self.offset + 1
-                while self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                    self.offset = self.offset + 1
-                }
-            } else {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-        }
-        if self.offset < self.length && readByte(source, self.offset) == 46 {
-            self.offset = self.offset + 1
-            if self.offset >= self.length || !isDigit(readByte(source, self.offset)) {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-            while self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                self.offset = self.offset + 1
-            }
-        }
-        if self.offset < self.length &&
-            (readByte(source, self.offset) == 101 || readByte(source, self.offset) == 69) {
-            self.offset = self.offset + 1
-            if self.offset < self.length &&
-                (readByte(source, self.offset) == 43 || readByte(source, self.offset) == 45) {
-                self.offset = self.offset + 1
-            }
-            if self.offset >= self.length || !isDigit(readByte(source, self.offset)) {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-            while self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                self.offset = self.offset + 1
-            }
-        }
-        .Ok(.Number(readSlice(source, start, self.offset)))
+        self.offset = end
+        .Ok(.Number(readSlice(source, start, end)))
     }
 
     fn parseDocument(&self, source String) Result<Value, Error> {
@@ -1364,7 +1323,7 @@ struct parser {
             }
         }
         if byte == 45 || isDigit(byte) {
-            return self.parseNumber(source)
+            return self.parseNumber(source, byte)
         }
         .Err(parseError(.UnexpectedToken, self.offset))
     }
@@ -1420,6 +1379,58 @@ fn appendRange(
 
 fn isDigit(value u64) bool {
     value >= 48 && value <= 57
+}
+
+fn numberByte(source String, length u64, offset u64) u64 {
+    if offset >= length return 0
+    readByte(source, offset)
+}
+
+fn scanDigits(source String, length u64, start u64) u64 {
+    var offset = start
+    while offset < length && isDigit(readByte(source, offset)) {
+        offset += 1
+    }
+    offset
+}
+
+fn scanNumber(source String, length u64, start u64, initial u64) Result<u64, Error> {
+    var offset = start
+    var first = initial
+    if first == 45 {
+        offset += 1
+        first = numberByte(source, length, offset)
+    }
+    if !isDigit(first) return .Err(parseError(.InvalidNumber, offset))
+
+    offset += 1
+    if first == 48 {
+        if isDigit(numberByte(source, length, offset)) {
+            return .Err(parseError(.InvalidNumber, offset))
+        }
+    } else {
+        offset = scanDigits(source, length, offset)
+    }
+
+    var next = numberByte(source, length, offset)
+    if next == 46 {
+        offset += 1
+        const end = scanDigits(source, length, offset)
+        if end == offset return .Err(parseError(.InvalidNumber, offset))
+        offset = end
+        next = numberByte(source, length, offset)
+    }
+    if next == 101 || next == 69 {
+        offset += 1
+        const sign = numberByte(source, length, offset)
+        if sign == 43 || sign == 45 {
+            offset += 1
+        }
+        const end = scanDigits(source, length, offset)
+        if end == offset return .Err(parseError(.InvalidNumber, offset))
+        offset = end
+    }
+    .Ok(offset)
 }
 
 fn simpleEscape(value u64) u64 {
@@ -1667,19 +1678,13 @@ fn writeNumber(
     &builder text.Builder,
     value String
 ) Result<void, WriteError> {
-    const parsed = Parse(value) else error {
+    const length = text.ByteLen(value)
+    const first = numberByte(value, length, 0)
+    const end = scanNumber(value, length, 0, first) else error {
         discard error
         return .Err(WriteError { Kind = .InvalidNumber })
     }
-    const valid = match parsed {
-        Number(canonical): text.Equal(canonical, value)
-        Null: false
-        Bool(state): state && false
-        Text(textValue): !textValue && false
-        Array(array): array.Len() == 0 && false
-        Object(object): object.Len() == 0 && false
-    }
-    if !valid {
+    if end != length {
         return .Err(WriteError { Kind = .InvalidNumber })
     }
     writeRaw(&builder, value)
