@@ -248,6 +248,10 @@ int main(void) {
     assert_text(encoded_vector, vector_encoded);
     assert(foundation_runtime_base64url_encode(stored, &encoded_vector) == 0);
     assert_text(encoded_vector, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMA");
+    uint64_t decoded_vector = 0;
+    assert(foundation_runtime_base64url_decode(&encoded_vector, &decoded_vector) == 0);
+    assert(foundation_runtime_bytes_constant_time_equal(stored, decoded_vector));
+    foundation_runtime_bytes_close(&decoded_vector);
     fdn_string_drop(&encoded_vector);
     foundation_runtime_bytes_close(&stored);
     const char saved = vector_encoded[17];

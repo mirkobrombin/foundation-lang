@@ -1125,105 +1125,6 @@ int32_t foundation_runtime_base64url_encode(uint64_t handle, fdn_string *result)
     return 0;
 }
 
-static int32_t fdn_base64url_digit(uint8_t value) {
-    if (value >= 'A' && value <= 'Z') {
-        return (int32_t)(value - 'A');
-    }
-    if (value >= 'a' && value <= 'z') {
-        return (int32_t)(value - 'a') + 26;
-    }
-    if (value >= '0' && value <= '9') {
-        return (int32_t)(value - '0') + 52;
-    }
-    if (value == '-') {
-        return 62;
-    }
-    if (value == '_') {
-        return 63;
-    }
-    return -1;
-}
-
-int32_t foundation_runtime_base64url_decode(const fdn_string *value, uint64_t *result) {
-    size_t output_length;
-    uint8_t *output;
-    size_t source = 0;
-    size_t target = 0;
-    if (result == NULL || value == NULL || (value->length != 0 && value->data == NULL)) {
-        return 1;
-    }
-    *result = 0;
-    if (value->length % 4 == 1) {
-        return 2;
-    }
-    output_length = value->length / 4 * 3;
-    if (value->length % 4 == 2) {
-        output_length += 1;
-    } else if (value->length % 4 == 3) {
-        output_length += 2;
-    }
-    output = output_length == 0 ? NULL : fdn_alloc(output_length);
-    while (source + 4 <= value->length) {
-        const int32_t a = fdn_base64url_digit((uint8_t)value->data[source]);
-        const int32_t b = fdn_base64url_digit((uint8_t)value->data[source + 1]);
-        const int32_t c = fdn_base64url_digit((uint8_t)value->data[source + 2]);
-        const int32_t d = fdn_base64url_digit((uint8_t)value->data[source + 3]);
-        uint32_t group;
-        if (a < 0 || b < 0 || c < 0 || d < 0) {
-            if (output != NULL) {
-                fdn_dealloc(output);
-            }
-            return 2;
-        }
-        if (output == NULL || target > output_length - 3) {
-            if (output != NULL) {
-                fdn_dealloc(output);
-            }
-            return 2;
-        }
-        group = ((uint32_t)a << 18U) | ((uint32_t)b << 12U) |
-                ((uint32_t)c << 6U) | (uint32_t)d;
-        output[target++] = (uint8_t)(group >> 16U);
-        output[target++] = (uint8_t)(group >> 8U);
-        output[target++] = (uint8_t)group;
-        source += 4;
-    }
-    if (value->length - source == 2) {
-        const int32_t a = fdn_base64url_digit((uint8_t)value->data[source]);
-        const int32_t b = fdn_base64url_digit((uint8_t)value->data[source + 1]);
-        if (a < 0 || b < 0 || (b & 15) != 0) {
-            if (output != NULL) {
-                fdn_dealloc(output);
-            }
-            return 2;
-        }
-        output[target++] = (uint8_t)(((uint32_t)a << 2U) | ((uint32_t)b >> 4U));
-    } else if (value->length - source == 3) {
-        const int32_t a = fdn_base64url_digit((uint8_t)value->data[source]);
-        const int32_t b = fdn_base64url_digit((uint8_t)value->data[source + 1]);
-        const int32_t c = fdn_base64url_digit((uint8_t)value->data[source + 2]);
-        if (a < 0 || b < 0 || c < 0 || (c & 3) != 0) {
-            if (output != NULL) {
-                fdn_dealloc(output);
-            }
-            return 2;
-        }
-        output[target++] = (uint8_t)(((uint32_t)a << 2U) | ((uint32_t)b >> 4U));
-        output[target++] = (uint8_t)(((uint32_t)b << 4U) | ((uint32_t)c >> 2U));
-    }
-    if (output_length == 0) {
-        *result = fdn_bytes_create(NULL, 0);
-    } else {
-        fdn_bytes *bytes = fdn_alloc(sizeof(*bytes));
-        bytes->data = output;
-        bytes->length = target;
-        bytes->capacity = output_length;
-        bytes->inline_data = false;
-        *result = (uint64_t)(uintptr_t)bytes;
-    }
-    return 0;
-}
-
 int32_t foundation_runtime_base64_encode(uint64_t handle, fdn_string *result) {
     static const char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1294,9 +1195,12 @@ static const int8_t fdn_base64_digits[256] = {
 
 #if defined(FDN_CRYPTO_X86)
 __attribute__((target("ssse3")))
-static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *output) {
+static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *output,
+                                 bool url) {
     const __m128i shuffle = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12,
                                           -1, -1, -1, -1);
+    const __m128i symbol62 = _mm_set1_epi8(url ? '-' : '+');
+    const __m128i symbol63 = _mm_set1_epi8(url ? '_' : '/');
     for (size_t offset = 0; offset < length; offset += 16) {
         const __m128i bytes = _mm_loadu_si128((const __m128i_u *)(input + offset));
         const __m128i uppercase = _mm_and_si128(
@@ -1308,8 +1212,8 @@ static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *out
         const __m128i digits = _mm_and_si128(
             _mm_cmpgt_epi8(bytes, _mm_set1_epi8('0' - 1)),
             _mm_cmpgt_epi8(_mm_set1_epi8('9' + 1), bytes));
-        const __m128i plus = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('+'));
-        const __m128i slash = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('/'));
+        const __m128i plus = _mm_cmpeq_epi8(bytes, symbol62);
+        const __m128i slash = _mm_cmpeq_epi8(bytes, symbol63);
         const __m128i letters = _mm_or_si128(uppercase, lowercase);
         const __m128i symbols = _mm_or_si128(plus, slash);
         if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(letters, symbols), digits)) != 0xffff) {
@@ -1333,71 +1237,54 @@ static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *out
 }
 #endif
 
-int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *result) {
-    size_t padding = 0;
-    size_t output_length;
-    fdn_bytes *decoded;
-    uint8_t *output;
-    size_t source;
+static int32_t fdn_base64_digit(uint8_t value, bool url) {
+    if (url && value == '-') return 62;
+    if (url && value == '_') return 63;
+    if (url && (value == '+' || value == '/')) return -1;
+    return fdn_base64_digits[value];
+}
+
+static int32_t fdn_base64_decode_value(const fdn_string *value, size_t full_length,
+                                       size_t tail, bool url, uint64_t *result) {
+    const size_t output_length = full_length / 4 * 3 + (tail == 0 ? 0 : tail - 1);
+    fdn_bytes *decoded = fdn_bytes_allocate(output_length);
+    uint8_t *output = decoded->data;
+    size_t source = 0;
     size_t target = 0;
-    if (result == NULL || value == NULL ||
-        (value->length != 0 && value->data == NULL)) {
-        return 1;
-    }
-    *result = 0;
-    if (value->length % 4 != 0) {
-        return 2;
-    }
-    if (value->length != 0 && value->data[value->length - 1] == '=') {
-        padding = 1;
-        if (value->data[value->length - 2] == '=') {
-            padding = 2;
-        }
-    }
-    output_length = value->length / 4 * 3 - padding;
-    decoded = fdn_bytes_allocate(output_length);
-    output = decoded->data;
-    source = 0;
 #if defined(FDN_CRYPTO_X86)
-    if (value->length >= 32 && fdn_base64_has_x86()) {
-        source = (value->length - 4) / 16 * 16;
-        if (!fdn_base64_decode_x86(value->data, source, output)) {
+    if (full_length >= 32 && fdn_base64_has_x86()) {
+        source = full_length / 16 * 16;
+        if (!fdn_base64_decode_x86(value->data, source, output, url)) {
             goto invalid;
         }
         target = source / 4 * 3;
     }
 #endif
-    for (; value->length - source > 4; source += 4) {
-        const int32_t a = fdn_base64_digits[(uint8_t)value->data[source]];
-        const int32_t b = fdn_base64_digits[(uint8_t)value->data[source + 1]];
-        const int32_t c = fdn_base64_digits[(uint8_t)value->data[source + 2]];
-        const int32_t d = fdn_base64_digits[(uint8_t)value->data[source + 3]];
-        uint32_t group;
+    for (; source < full_length; source += 4) {
+        const int32_t a = fdn_base64_digit((uint8_t)value->data[source], url);
+        const int32_t b = fdn_base64_digit((uint8_t)value->data[source + 1], url);
+        const int32_t c = fdn_base64_digit((uint8_t)value->data[source + 2], url);
+        const int32_t d = fdn_base64_digit((uint8_t)value->data[source + 3], url);
         if ((a | b | c | d) < 0) {
             goto invalid;
         }
-        group = ((uint32_t)a << 18U) | ((uint32_t)b << 12U) |
-                ((uint32_t)c << 6U) | (uint32_t)d;
+        const uint32_t group = ((uint32_t)a << 18U) | ((uint32_t)b << 12U) |
+                               ((uint32_t)c << 6U) | (uint32_t)d;
         output[target] = (uint8_t)(group >> 16U);
         output[target + 1] = (uint8_t)(group >> 8U);
         output[target + 2] = (uint8_t)group;
         target += 3;
     }
-    if (source < value->length) {
-        const int32_t a = fdn_base64_digits[(uint8_t)value->data[source]];
-        const int32_t b = fdn_base64_digits[(uint8_t)value->data[source + 1]];
-        const int32_t c = padding == 2 ? 0 : fdn_base64_digits[(uint8_t)value->data[source + 2]];
-        const int32_t d = padding != 0 ? 0 : fdn_base64_digits[(uint8_t)value->data[source + 3]];
-        if ((a | b | c | d) < 0 || (padding == 2 && (b & 15) != 0) ||
-            (padding == 1 && (c & 3) != 0)) {
+    if (tail != 0) {
+        const int32_t a = fdn_base64_digit((uint8_t)value->data[source], url);
+        const int32_t b = fdn_base64_digit((uint8_t)value->data[source + 1], url);
+        const int32_t c = tail == 2 ? 0 : fdn_base64_digit((uint8_t)value->data[source + 2], url);
+        if ((a | b | c) < 0 || (tail == 2 && (b & 15) != 0) || (tail == 3 && (c & 3) != 0)) {
             goto invalid;
         }
-        output[target++] = (uint8_t)(((uint32_t)a << 2U) | ((uint32_t)b >> 4U));
-        if (padding < 2) {
-            output[target++] = (uint8_t)(((uint32_t)b << 4U) | ((uint32_t)c >> 2U));
-        }
-        if (padding == 0) {
-            output[target++] = (uint8_t)(((uint32_t)c << 6U) | (uint32_t)d);
+        output[target] = (uint8_t)(((uint32_t)a << 2U) | ((uint32_t)b >> 4U));
+        if (tail == 3) {
+            output[target + 1] = (uint8_t)(((uint32_t)b << 4U) | ((uint32_t)c >> 2U));
         }
     }
     *result = (uint64_t)(uintptr_t)decoded;
@@ -1406,6 +1293,33 @@ int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *resu
 invalid:
     fdn_bytes_release(decoded);
     return 2;
+}
+
+int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *result) {
+    if (result == NULL || value == NULL || (value->length != 0 && value->data == NULL)) {
+        return 1;
+    }
+    *result = 0;
+    if (value->length % 4 != 0) {
+        return 2;
+    }
+    if (value->length != 0 && value->data[value->length - 1] == '=') {
+        const size_t tail = value->data[value->length - 2] == '=' ? 2 : 3;
+        return fdn_base64_decode_value(value, value->length - 4, tail, false, result);
+    }
+    return fdn_base64_decode_value(value, value->length, 0, false, result);
+}
+
+int32_t foundation_runtime_base64url_decode(const fdn_string *value, uint64_t *result) {
+    if (result == NULL || value == NULL || (value->length != 0 && value->data == NULL)) {
+        return 1;
+    }
+    *result = 0;
+    const size_t tail = value->length % 4;
+    if (tail == 1) {
+        return 2;
+    }
+    return fdn_base64_decode_value(value, value->length - tail, tail, true, result);
 }
 
 int32_t foundation_runtime_hmac_sha256(uint64_t key_handle, uint64_t value_handle,
