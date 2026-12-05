@@ -1,3 +1,5 @@
+import std.format
+
 struct Position {
     line u64
 }
@@ -52,4 +54,29 @@ test "empty checks release temporary strings and their owners" {
     const value = "Hello, " + "Foundation"
     expect(!(!value))
     expect(value == "Hello, Foundation")
+}
+
+struct Label {
+    text String
+}
+
+fn renamed($label Label) Label {
+    Label { text = label.text + "!" }
+}
+
+test "assignment after a move restores local cleanup" {
+    var label = Label { text = format.U64(12345) }
+    label = renamed($label)
+    expect(label.text == "12345!")
+}
+
+task refreshLabel() i32 {
+    var label = Label { text = format.U64(12345) }
+    label = renamed($label)
+    0 if label.text == "12345!" else 1
+}
+
+test "task assignment after a move restores local cleanup" {
+    const pending = spawn refreshLabel()
+    expect($pending.wait() == 0)
 }
