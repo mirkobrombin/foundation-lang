@@ -186,7 +186,7 @@ static size_t fdn_decimal_records_x86(const char *data, size_t length, uint8_t s
 #endif
 
 int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t separator,
-                                             uint64_t *offset, uint64_t results[8],
+                                             uint64_t *offset, uint64_t *results,
                                              size_t *count) {
     if (value == NULL || offset == NULL || results == NULL || count == NULL ||
         *offset > (uint64_t)value->length || (value->data == NULL && value->length != 0) ||
