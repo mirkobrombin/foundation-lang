@@ -29,11 +29,10 @@ struct Queue<T> {
     }
 
     fn rotate(&self) void {
-        var pending = replace self.back with NewList<T>()
-        while !pending.IsEmpty() {
-            self.front.PushFront(optionValue(pending.PopFront()))
-        }
-        discard pending
+        const pending = replace self.back.head with .None
+        self.front.head = reverseNodes($pending, .None)
+        self.front.length = self.back.length
+        self.back.length = 0
     }
 
     fn drop(&self) void {
