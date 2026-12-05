@@ -51,36 +51,47 @@ fn llvmEmitDiscard(
     &state llvmFunctionEmission,
     id u64
 ) bool {
-    const firExpression { value type span } = llvmExpressionAt(&function, id)
-    discard type
-    match value {
-        Ownership(ownership): {
-            if cOwnershipOwn(ownership.operation) {
-                var operandType = llvmExpressionTypeAt(&function, ownership.operand)
-                if llvmStackOwnerPayload(&program, &operandType) {
-                    var value = llvmEmitExpression(&builder, &module, &program,
-                        &function, &state, ownership.operand)
-                    if value.diverges return true
-                    const address = llvmNextTemporary(&state)
-                    const stored = llvmEnsureValue(&program, &builder, &state, &value)
-                    llvmStackSlot(&state, address, llvmTypeName(&program, &operandType))
-                    const outerLine = state.locationLine
-                    const outerColumn = state.locationColumn
-                    llvmSetLocation(&state, span)
-                    llvmStore(&program, &builder, &state, &operandType, stored, address)
-                    state.locationLine = outerLine
-                    state.locationColumn = outerColumn
-                    llvmEmitDropAddress(&builder, &module, &program,
-                        &state, &operandType, address)
-                    return false
+    var type = llvmExpressionTypeAt(&function, id)
+    if type.kind.Matches("Own") && type.arguments.len() == 1 {
+        var payload = semanticTypeArgument(&type, 0)
+        if llvmStackOwnerPayload(&program, &payload) {
+            match llvmCountExpression(&function, id) {
+                Ownership(ownership): {
+                    if cOwnershipOwn(ownership.operation) {
+                        const slot = llvmNextTemporary(&state)
+                        llvmStackSlot(&state, slot, llvmTypeName(&program, &payload))
+                        const emitted = llvmEmitOwnerToSlot(&builder, &module,
+                            &program, &function, &state, ownership.operand, slot)
+                        if emitted.diverges return true
+                        llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+                        return false
+                    }
                 }
+                Call(call): {
+                    if cCallKindFunction(call.kind) &&
+                        llvmCanReturnOwnerInSlot(&program, call.function) {
+                        const slot = llvmNextTemporary(&state)
+                        llvmStackSlot(&state, slot, llvmTypeName(&program, &payload))
+                        const emitted = llvmEmitOwnerCallInSlot(&builder, &module,
+                            &program, &function, &state, id, slot)
+                        if emitted.diverges return true
+                        llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+                        return false
+                    }
+                }
+                _: {}
             }
         }
-        _: {}
     }
     var emitted = llvmEmitExpression(&builder, &module, &program,
         &function, &state, id)
     if emitted.diverges return true
+    if state.ownerReplacement.enabled && state.ownerReplacement.discardValue == id {
+        var payload = semanticTypeArgument(&emitted.type, 0)
+        const slot = llvmEnsureValue(&program, &builder, &state, &emitted)
+        llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+        return false
+    }
     if llvmTypeRequiresDrop(&program, &emitted.type) {
         const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
         llvmEmitDropAddress(&builder, &module, &program, &state, &emitted.type, address)
@@ -96,8 +107,15 @@ fn llvmEmitVariableStatement(
     &state llvmFunctionEmission,
     variable firVariableStatement
 ) bool {
-    var initializer = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, variable.initializer)
+    var initializer = if state.ownerReplacement.enabled &&
+        state.ownerReplacement.initializer == variable.initializer {
+        const slot = "" + state.ownerReplacement.first
+        llvmEmitOwnerCallInSlot(&builder, &module, &program, &function, &state,
+            variable.initializer, slot)
+    } else {
+        llvmEmitExpression(&builder, &module, &program,
+            &function, &state, variable.initializer)
+    }
     if initializer.diverges return true
     var valueType = llvmLocalTypeAt(&function, variable.local)
     const value = llvmEnsureValue(&program, &builder, &state, &initializer)
@@ -119,10 +137,19 @@ fn llvmEmitResultElse(
     errorLocal u64,
     elseBlock u64
 ) bool {
-    var initializer = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, expression)
-    if initializer.diverges return true
     var resultType = llvmExpressionTypeAt(&function, expression)
+    const place = match state.ownerSlotInitializer {
+        None: false
+        Some(initializer): initializer == expression
+    }
+    var initializer = if place {
+        llvmEmitOwnerCallInSlot(&builder, &module, &program, &function, &state,
+            expression, "%fdn_owner_slot")
+    } else {
+        llvmEmitExpression(&builder, &module, &program,
+            &function, &state, expression)
+    }
+    if initializer.diverges return true
     const result = llvmEnsureValue(&program, &builder, &state, &initializer)
     llvmEmitResultElseValue(&builder, &module, &program, &function, &state,
         result, &resultType, successLocal, errorLocal, elseBlock)
@@ -442,7 +469,7 @@ fn llvmEmitReturn(
             llvmInstruction(&builder, &state, "ret void")
         }
         Some(expression): {
-            var emitted = llvmEmitExpression(&builder, &module, &program,
+            var emitted = llvmEmitOwnerSlotReturnValue(&builder, &module, &program,
                 &function, &state, expression)
             if emitted.diverges return true
             const result = llvmEnsureValue(&program, &builder, &state, &emitted)

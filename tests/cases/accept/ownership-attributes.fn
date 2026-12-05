@@ -43,7 +43,35 @@ fn discardPayload(value i64) void {
     discard own Payload { value = value }
 }
 
+fn payloadResult(value i64) Result<own Payload, bool> {
+    if value == 0 return .Err(false)
+    .Ok(own Payload { value = value })
+}
+
+fn requirePayload(value i64) own Payload {
+    const payload = payloadResult(value) else { panic("payload missing") }
+    payload
+}
+
+fn replacePayload(rounds i64) i64 {
+    var payload = requirePayload(1)
+    var round i64 = 0
+    while round < rounds {
+        round += 1
+        const previous = replace payload with requirePayload(round + 1)
+        discard previous
+    }
+    payload.value
+}
+
+fn forwardPayload($payload own Payload) own Payload {
+    $payload
+}
+
 fn main() i32 {
+    if replacePayload(0) != 1 || replacePayload(2) != 3 return 3
+    const escaped = forwardPayload(requirePayload(4))
+    if escaped.value != 4 return 4
     discardPayload(3)
     var pair = new Pair { left = 3 right = 4 }
     bump(&pair)

@@ -88,7 +88,8 @@ fn llvmEmitEnumExpression(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    &constructor firEnumExpression
+    &constructor firEnumExpression,
+    ownerSlot String
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
     llvmStackSlot(&state, address, llvmTypeName(&program, &constructor.type))
@@ -96,8 +97,17 @@ fn llvmEmitEnumExpression(
     match constructor.payload {
         None: {}
         Some(expression): {
-            var emitted = llvmEmitExpression(&builder, &module, &program,
-                &function, &state, expression)
+            var emitted = if ownerSlot != "" {
+                const operand = match llvmFreshOwnerOperand(&function, expression) {
+                    None: panic("stack Result must construct an owner")
+                    Some(found): found
+                }
+                llvmEmitOwnerToSlot(&builder, &module, &program,
+                    &function, &state, operand, ownerSlot)
+            } else {
+                llvmEmitExpression(&builder, &module, &program,
+                    &function, &state, expression)
+            }
             if emitted.diverges return emitted
             const value = llvmEnsureValue(&program, &builder, &state, &emitted)
             const variant = constructor.variant
@@ -458,8 +468,23 @@ fn llvmEmitReplaceExpression(
     replaceValue firReplaceExpression,
     &valueType semanticType
 ) llvmEmittedValue {
-    var value = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, replaceValue.value)
+    var value = if state.ownerReplacement.enabled &&
+        state.ownerReplacement.replacement == replaceValue.value {
+        const local = state.ownerReplacement.local
+        const first = "" + state.ownerReplacement.first
+        const second = "" + state.ownerReplacement.second
+        const owner = llvmLocal(&state, local)
+        const live = llvmLoad(&program, &builder, &state, &valueType, owner)
+        const firstLive = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, firstLive + " = icmp eq ptr " + live + ", " + first)
+        const slot = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, slot + " = select i1 " + firstLive +
+            ", ptr " + second + ", ptr " + first)
+        llvmEmitOwnerCallInSlot(&builder, &module, &program, &function, &state,
+            replaceValue.value, slot)
+    } else {
+        llvmEmitExpression(&builder, &module, &program, &function, &state, replaceValue.value)
+    }
     if value.diverges return value
     var target = llvmEmitExpression(&builder, &module, &program,
         &function, &state, replaceValue.target)
@@ -564,7 +589,7 @@ fn llvmEmitExpressionValue(
         Call(call): {
             var selected = call
             llvmEmitCallExpression(&builder, &module, &program,
-                &function, &state, &selected, &valueType)
+                &function, &state, &selected, &valueType, "")
         }
         ContractValue(contractValue): {
             var selected = contractValue
@@ -623,7 +648,7 @@ fn llvmEmitExpressionValue(
         EnumValue(constructor): {
             var selected = constructor
             llvmEmitEnumExpression(&builder, &module, &program,
-                &function, &state, &selected)
+                &function, &state, &selected, "")
         }
         MatchValue(matchValue): {
             var selected = matchValue

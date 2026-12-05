@@ -1,0 +1,242 @@
+package foundation.compiler
+
+import std.text
+
+struct llvmOwnerReplacement {
+    enabled bool = false
+    local u64 = 0
+    previous u64 = 0
+    initializer u64 = 0
+    replacement u64 = 0
+    discardValue u64 = 0
+    first String = ""
+    second String = ""
+}
+
+fn llvmOwnerRefersToLocal(&function firFunction, expression u64, local u64) bool {
+    match llvmCountExpression(&function, expression) {
+        Local(value): value.local == local
+        Read(value): value.local == local
+        Move(value): value.local == local
+        _: false
+    }
+}
+
+fn llvmOwnerProducer(&program firProgram, &function firFunction, expression u64) bool {
+    match llvmCountExpression(&function, expression) {
+        Call(call): cCallKindFunction(call.kind) &&
+            llvmCanReturnOwnerInSlot(&program, call.function)
+        _: false
+    }
+}
+
+fn llvmOwnerReplacementUsesStayLocal(
+    &function firFunction,
+    &plan llvmOwnerReplacement,
+    replacementExpression u64
+) bool {
+    var statement u64 = 0
+    while statement < function.statements.len() {
+        match llvmCountStatement(&function, statement) {
+            UnsafeValue(value): {
+                discard value
+                return false
+            }
+            Assignment(value): {
+                if llvmOwnerRefersToLocal(&function, value.target, plan.local) ||
+                    llvmOwnerRefersToLocal(&function, value.target, plan.previous) {
+                    return false
+                }
+            }
+            _: {}
+        }
+        statement += 1
+    }
+    var expression u64 = 0
+    while expression < function.expressions.len() {
+        match llvmCountExpression(&function, expression) {
+            Move(value): {
+                if value.local == plan.local ||
+                    (value.local == plan.previous && expression != plan.discardValue) {
+                    return false
+                }
+            }
+            Local(value): {
+                if value.local == plan.previous return false
+            }
+            Read(value): {
+                if value.local == plan.previous return false
+            }
+            ReplaceValue(value): {
+                if expression != replacementExpression &&
+                    llvmOwnerRefersToLocal(&function, value.target, plan.local) {
+                    return false
+                }
+            }
+            Ownership(value): {
+                if !cOwnershipView(value.operation) &&
+                    llvmOwnerRefersToLocal(&function, value.operand, plan.local) {
+                    return false
+                }
+            }
+            Call(value): {
+                if cCallKindDataAddress(value.kind) || cCallKindAddressOf(value.kind) return false
+            }
+            Closure(value): {
+                discard value
+                return false
+            }
+            RawPointer(value): {
+                discard value
+                return false
+            }
+            _: {}
+        }
+        expression += 1
+    }
+    true
+}
+
+fn llvmOwnerReplacementInBlock(
+    &program firProgram,
+    &function firFunction,
+    &root firBlock,
+    &block firBlock,
+    position u64
+) llvmOwnerReplacement {
+    const previous = match llvmCountStatement(&function, cU64At(&block.statements, position)) {
+        Variable(value): value
+        _: { return llvmOwnerReplacement {} }
+    }
+    const replacement = match llvmCountExpression(&function, previous.initializer) {
+        ReplaceValue(value): value
+        _: { return llvmOwnerReplacement {} }
+    }
+    const discarded = match llvmCountStatement(&function, cU64At(&block.statements, position + 1)) {
+        Discard(value): value.expression
+        _: { return llvmOwnerReplacement {} }
+    }
+    match llvmCountExpression(&function, discarded) {
+        Move(value): {
+            if value.local != previous.local return llvmOwnerReplacement {}
+        }
+        _: { return llvmOwnerReplacement {} }
+    }
+    const local = match llvmCountExpression(&function, replacement.target) {
+        Local(value): value.local
+        _: { return llvmOwnerReplacement {} }
+    }
+    const declaration = cLocalAt(&function, local)
+    if declaration.captured || !declaration.mutableBinding ||
+        !llvmOwnerProducer(&program, &function, replacement.value) {
+        return llvmOwnerReplacement {}
+    }
+    var type = llvmLocalTypeAt(&function, local)
+    if !type.kind.Matches("Own") || type.arguments.len() != 1 return llvmOwnerReplacement {}
+    var payload = semanticTypeArgument(&type, 0)
+    if !llvmStackOwnerPayload(&program, &payload) return llvmOwnerReplacement {}
+    var initial u64 = 0
+    while initial < root.statements.len() {
+        match llvmCountStatement(&function, cU64At(&root.statements, initial)) {
+            Variable(value): {
+                if value.local == local {
+                    var plan = llvmOwnerReplacement {
+                        enabled = true
+                        local = local
+                        previous = previous.local
+                        initializer = value.initializer
+                        replacement = replacement.value
+                        discardValue = discarded
+                    }
+                    if llvmOwnerProducer(&program, &function, value.initializer) &&
+                        llvmOwnerReplacementUsesStayLocal(&function, &plan, previous.initializer) {
+                        return plan
+                    }
+                    return llvmOwnerReplacement {}
+                }
+            }
+            _: {}
+        }
+        initial += 1
+    }
+    llvmOwnerReplacement {}
+}
+
+// Only the new owner and the value immediately consumed by discard may use
+// these two slots. Other moves, replacement sites and writable loans keep
+// the function on the usual heap path.
+fn llvmPrepareOwnerReplacement(
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    if function.taskFunction || function.closure || function.callback ||
+        function.actionFunction || state.ownerSlotReturn {
+        return
+    }
+    const rootId = function.body
+    var root = cBlockAt(&function, rootId)
+    var candidate = false
+    var statement u64 = 0
+    while statement < root.statements.len() {
+        match llvmCountStatement(&function, cU64At(&root.statements, statement)) {
+            Variable(value): {
+                const local = cLocalAt(&function, value.local)
+                if local.mutableBinding && local.type.kind.Matches("Own") {
+                    candidate = true
+                    break
+                }
+            }
+            _: {}
+        }
+        statement += 1
+    }
+    if !candidate return
+    var id u64 = 0
+    while id < function.blocks.len() {
+        var block = cBlockAt(&function, id)
+        var position u64 = 0
+        while position + 1 < block.statements.len() {
+            var plan = llvmOwnerReplacementInBlock(&program, &function, &root, &block, position)
+            if plan.enabled {
+                var type = llvmLocalTypeAt(&function, plan.local)
+                var payload = semanticTypeArgument(&type, 0)
+                const first = llvmNextTemporary(&state)
+                const second = llvmNextTemporary(&state)
+                llvmStackSlot(&state, first, llvmTypeName(&program, &payload))
+                llvmStackSlot(&state, second, llvmTypeName(&program, &payload))
+                plan.first = text.Copy(first)
+                plan.second = text.Copy(second)
+                state.ownerReplacement = $plan
+                return
+            }
+            position += 1
+        }
+        id += 1
+    }
+}
+
+fn llvmEmitOwnerCallInSlot(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    expression u64,
+    slot String
+) llvmEmittedValue {
+    const firExpression { value type span } = llvmExpressionAt(&function, expression)
+    var call = match value {
+        Call(found): found
+        _: panic("stack owner initializer must be a call")
+    }
+    var resultType = type
+    const outerLine = state.locationLine
+    const outerColumn = state.locationColumn
+    llvmSetLocation(&state, span)
+    const emitted = llvmEmitCallExpression(&builder, &module, &program,
+        &function, &state, &call, &resultType, slot)
+    state.locationLine = outerLine
+    state.locationColumn = outerColumn
+    emitted
+}
