@@ -422,20 +422,23 @@ size_t fdn_bounds_check(size_t index, size_t length) {
 
 #if !defined(_WIN32) || defined(FOUNDATION_FREESTANDING)
 #if defined(FDN_HAVE_LIBC_THREAD_FLAG)
-static _Atomic(const char *) fdn_libc_thread_flag;
+static const char fdn_libc_thread_flag_fallback;
+static _Atomic(const char *) fdn_libc_thread_flag = &fdn_libc_thread_flag_fallback;
 
 /* Older glibc versions leave the counter updates on the atomic path. */
 __attribute__((constructor))
 static void fdn_resolve_libc_thread_flag(void) {
     const char *flag = dlsym(RTLD_DEFAULT, "__libc_single_threaded");
-    atomic_store_explicit(&fdn_libc_thread_flag, flag, memory_order_relaxed);
+    if (flag != NULL) {
+        atomic_store_explicit(&fdn_libc_thread_flag, flag, memory_order_relaxed);
+    }
 }
 #endif
 
 static inline size_t fdn_increment_allocation_counter(atomic_size_t *counter, memory_order order) {
 #if defined(FDN_HAVE_LIBC_THREAD_FLAG)
     const char *flag = atomic_load_explicit(&fdn_libc_thread_flag, memory_order_relaxed);
-    if (flag != NULL && *flag != 0) {
+    if (*flag != 0) {
         const size_t previous = atomic_load_explicit(counter, memory_order_relaxed);
         atomic_store_explicit(counter, previous + 1, memory_order_relaxed);
         return previous;
