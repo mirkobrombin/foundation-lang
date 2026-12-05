@@ -247,9 +247,14 @@ bool foundation_runtime_string_starts_with(const fdn_string *value, const fdn_st
 bool foundation_runtime_string_ends_with(const fdn_string *value, const fdn_string *suffix);
 bool foundation_runtime_string_matches_at(const fdn_string *value, uint64_t offset,
                                           const fdn_string *part);
-// Skip JSON whitespace and return the byte at the new offset, or 256 at end.
+// Return the next quote, backslash, or control byte, or zero at end.
 uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value,
                                                           uint64_t *offset);
+// Copy a plain JSON string and advance past the quote. Other bytes stop the
+// scan without writing the result. Return 256 at end.
+uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint64_t *offset,
+                                                   fdn_string *result);
+// Skip JSON whitespace and return the byte at the new offset, or 256 at end.
 uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint64_t *offset);
 // Advance to the delimiter only after reading eight consecutive JSON literals.
 bool foundation_runtime_json_literal_block(const fdn_string *value, uint64_t *offset,

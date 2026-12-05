@@ -20,6 +20,12 @@ extern c fn nextStringByte(
     &offset u64
 ) u64 as foundation_runtime_string_next_json_string_byte
 
+extern c fn readPlainString(
+    value String,
+    &offset u64,
+    &result String
+) u64 as foundation_runtime_json_read_plain_string
+
 extern c fn scanNumber(
     value String,
     &offset u64
@@ -932,15 +938,10 @@ struct parser {
     fn parseString(&self, source String) Result<String, Error> {
         self.offset += 1
         const start = self.offset
-        const byte = self.scanString(source)
-        if self.offset == self.length {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        if byte == 34 {
-            const value = readSlice(source, start, self.offset)
-            self.offset += 1
-            return .Ok(value)
-        }
+        var value = ""
+        const byte = readPlainString(source, &self.offset, &value)
+        if byte == 256 return .Err(parseError(.UnexpectedEnd, self.offset))
+        if byte == 34 return .Ok(value)
         if byte == 92 {
             return self.parseEscapedString(source, start)
         }

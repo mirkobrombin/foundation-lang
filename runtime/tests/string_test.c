@@ -112,6 +112,26 @@ int main(void) {
         index != json_string.length) {
         return 29;
     }
+    fdn_string plain_result = fdn_string_static("", 0);
+    index = 17;
+    if (foundation_runtime_json_read_plain_string(&json_string, &index, &plain_result) != '"' ||
+        index != 33 || plain_result.length != 15 ||
+        memcmp(plain_result.data, json_string_data + 17, 15) != 0) {
+        fdn_string_drop(&plain_result);
+        return 30;
+    }
+    const char *plain_data = plain_result.data;
+    const bool preserves_plain =
+        foundation_runtime_json_read_plain_string(&json_string, &index, &plain_result) == 0 &&
+        index == 33 && plain_result.data == plain_data;
+    index = json_string.length;
+    const bool at_end =
+        foundation_runtime_json_read_plain_string(&json_string, &index, &plain_result) == 256 &&
+        index == json_string.length && plain_result.data == plain_data;
+    fdn_string_drop(&plain_result);
+    if (!preserves_plain || !at_end) {
+        return 31;
+    }
     const fdn_string digits = fdn_string_static("x0123456789\xc2\xb2", 13);
     const fdn_string digits_only = fdn_string_static("01234567890123456789", 20);
     if (foundation_runtime_string_skip_ascii_digits(&digits, 0) != 0 ||

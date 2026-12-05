@@ -1061,3 +1061,24 @@ void foundation_runtime_string_builder_close(uint64_t handle) {
 uint64_t foundation_runtime_string_builder_live_handles(void) {
     return fdn_handle_count_read(&fdn_live_string_builder_count);
 }
+
+uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint64_t *offset,
+                                                   fdn_string *result) {
+    if (value == NULL || offset == NULL || result == NULL) {
+        fdn_panic_cstr("invalid JSON scan argument");
+    }
+    const size_t start = (size_t)*offset;
+    const uint64_t byte = foundation_runtime_string_next_json_string_byte(value, offset);
+    if (byte != '"') {
+        return byte == 0 && *offset >= (uint64_t)value->length ? UINT64_C(256) : byte;
+    }
+    if (!fdn_string_boundary(value, start)) {
+        fdn_panic_cstr("JSON parser slice invariant failed");
+    }
+    const fdn_string copy = foundation_runtime_string_copy(
+        &(fdn_string){value->data + start, (size_t)*offset - start, 0});
+    fdn_string_drop(result);
+    *result = copy;
+    ++*offset;
+    return byte;
+}
