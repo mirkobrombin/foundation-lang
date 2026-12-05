@@ -472,11 +472,10 @@ fn llvmEmitWhile(
     const endBlock = llvmNextBlock(&state, "while.end")
     llvmBranch(&builder, &state, conditionBlock)
     llvmBlock(&builder, &state, conditionBlock)
-    var condition = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, loop.condition)
-    if condition.diverges return true
-    const value = llvmEnsureValue(&program, &builder, &state, &condition)
-    llvmConditionalBranch(&builder, &state, value, bodyBlock, endBlock)
+    if llvmEmitWhileCondition(&builder, &module, &program, &function,
+        &state, loop.condition, bodyBlock, endBlock) {
+        return true
+    }
     llvmBlock(&builder, &state, bodyBlock)
     const period = llvmEmitCountedLoopBounds(&builder, &module, &program, &function, &state, loop)
     const outerAccumulation = state.narrowAccumulation

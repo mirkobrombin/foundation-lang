@@ -3,6 +3,52 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn llvmEmitWhileCondition(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    condition u64,
+    bodyBlock String,
+    endBlock String
+) bool {
+    const firExpression { value type span } = cExpressionAt(&function, condition)
+    discard type
+    discard span
+    match value {
+        Binary(binary): {
+            const conjunction = match binary.operation { And: true _: false }
+            if conjunction || match binary.operation { Or: true _: false } {
+                var left = llvmEmitExpression(
+                    &builder, &module, &program, &function, &state, binary.left)
+                if left.diverges return true
+                const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
+                const rightBlock = llvmNextBlock(&state, "while.right")
+                if conjunction {
+                    llvmConditionalBranch(&builder, &state, leftValue, rightBlock, endBlock)
+                } else {
+                    llvmConditionalBranch(&builder, &state, leftValue, bodyBlock, rightBlock)
+                }
+                llvmBlock(&builder, &state, rightBlock)
+                var right = llvmEmitExpression(
+                    &builder, &module, &program, &function, &state, binary.right)
+                if !right.diverges {
+                    const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
+                    llvmConditionalBranch(&builder, &state, rightValue, bodyBlock, endBlock)
+                }
+                return false
+            }
+        }
+        _: {}
+    }
+    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, condition)
+    if emitted.diverges return true
+    const conditionValue = llvmEnsureValue(&program, &builder, &state, &emitted)
+    llvmConditionalBranch(&builder, &state, conditionValue, bodyBlock, endBlock)
+    false
+}
+
 fn llvmEmitConditionalBranchValue(
     &builder text.Builder,
     &module llvmModuleEmission,

@@ -121,6 +121,29 @@ fn overflowingDot() u64 {
     total
 }
 
+fn recordGuard(&calls u64, result bool) bool {
+    calls += 1
+    result
+}
+
+fn shortCircuitGuards() bool {
+    var calls u64 = 0
+    var index u64 = 0
+    while index < 3 && recordGuard(&calls, true) {
+        index += 1
+    }
+    if index != 3 || calls != 3 return false
+    index = 0
+    while index < 3 || recordGuard(&calls, false) {
+        index += 1
+    }
+    if index != 3 || calls != 4 return false
+    while index < 3 && panic("unreachable guard") {
+        index += 1
+    }
+    true
+}
+
 fn main(args [String]) i32 {
     if len(args) != 0 {
         if args[0] == "guarded" { discard guardedOverflow() }
@@ -133,5 +156,6 @@ fn main(args [String]) i32 {
     if countZeroes(sample) != 3 return 2
     if boundedDot(sample, sample, 5) != 26 || boundedDot(sample, sample, 0) != 0 return 3
     if fixedDot(sample, sample) != 33 || wideDot(255) != 4551750000 return 4
+    if !shortCircuitGuards() return 5
     0
 }
