@@ -378,6 +378,7 @@ fn llvmCountStatement(&function firFunction, id u64) firStatementValue {
 struct llvmAccumulationBound {
     accumulator u64
     limit u64
+    start u64
     initial u64
     step u64
 }
@@ -457,6 +458,7 @@ fn llvmBoundedAccumulation(
     .Some(llvmAccumulationBound {
         accumulator = accumulator
         limit = comparison.right
+        start = start
         initial = if update.guarded { 0 } else { initial }
         step = update.step
     })
@@ -591,6 +593,33 @@ fn llvmCountGuard(&function firFunction, id u64, depth u64) bool {
     }
 }
 
+fn llvmConstantLoopLimit(&function firFunction, expression u64) Option<u64> {
+    const value = llvmCountExpression(&function, expression)
+    const local = match value {
+        Integer(integer): { return .Some(integer.magnitude) }
+        Local(found): found.local
+        _: { return .None }
+    }
+    const declaration = cLocalAt(&function, local)
+    if declaration.mutableBinding || declaration.captured return .None
+    var statement u64 = 0
+    while statement < function.statements.len() {
+        match llvmCountStatement(&function, statement) {
+            Variable(variable): {
+                if variable.local == local {
+                    return match llvmCountExpression(&function, variable.initializer) {
+                        Integer(integer): if integer.negative { .None } else { .Some(integer.magnitude) }
+                        _: .None
+                    }
+                }
+            }
+            _: {}
+        }
+        statement += 1
+    }
+    .None
+}
+
 fn llvmEmitAccumulationBound(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -600,20 +629,33 @@ fn llvmEmitAccumulationBound(
     loop firWhileStatement,
     blockId u64,
     position u64
-) void {
-    if state.taskPoll || position < 2 return
+) Option<u64> {
+    if state.taskPoll || position < 2 return .None
     var block = cBlockAt(&function, blockId)
     const bound = match llvmBoundedAccumulation(&program, &function, &block, position, loop) {
         Some(found): found
-        None: { return }
+        None: { return .None }
     }
     var countType = llvmLocalTypeAt(&function, bound.accumulator)
     var limitType = llvmExpressionTypeAt(&function, bound.limit)
     const countBits = llvmIntegerBits(&program, &countType)
     const limitBits = llvmIntegerBits(&program, &limitType)
-    if countBits < limitBits return
+    if countBits < limitBits return .None
+    const narrowMaximum u64 = 2147483647
+    if countBits == 64 && bound.step > 1 && bound.initial <= narrowMaximum {
+        match llvmConstantLoopLimit(&function, bound.limit) {
+            Some(limit): {
+                if limit > bound.start &&
+                    limit - bound.start <= (narrowMaximum - bound.initial) / bound.step {
+                    var body = cBlockAt(&function, loop.body)
+                    return .Some(cU64At(&body.statements, 0))
+                }
+            }
+            None: {}
+        }
+    }
     const maximum = llvmUnsignedMaximum(&program, &countType)
-    if bound.initial > maximum || bound.step > maximum return
+    if bound.initial > maximum || bound.step > maximum return .None
     const savedLine = state.locationLine
     const savedColumn = state.locationColumn
     var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, bound.limit)
@@ -650,4 +692,5 @@ fn llvmEmitAccumulationBound(
     }
     llvmRequireExternal(&module, "llvm.assume", "void @llvm.assume(i1)")
     llvmInstruction(&builder, &state, "call void @llvm.assume(i1 " + inside + ")")
+    .None
 }

@@ -299,7 +299,8 @@ fn llvmEmitAssignment(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    assignment firAssignmentStatement
+    assignment firAssignmentStatement,
+    narrow bool
 ) bool {
     match llvmAssignmentBitfield(&program, &function, assignment.target) {
         None: {}
@@ -324,8 +325,20 @@ fn llvmEmitAssignment(
         return false
     }
     const current = llvmLoad(&program, &builder, &state, &targetType, address)
-    const replacement = llvmEmitArithmetic(&program, &builder, &module, &state,
-        cAssignmentBinary(assignment.operation), &targetType, current, emitted)
+    const replacement = if narrow {
+        const left = llvmNextTemporary(&state)
+        const right = llvmNextTemporary(&state)
+        const sum = llvmNextTemporary(&state)
+        const extended = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, left + " = trunc i64 " + current + " to i32")
+        llvmInstruction(&builder, &state, right + " = trunc i64 " + emitted + " to i32")
+        llvmInstruction(&builder, &state, sum + " = add nuw nsw i32 " + left + ", " + right)
+        llvmInstruction(&builder, &state, extended + " = zext i32 " + sum + " to i64")
+        extended
+    } else {
+        llvmEmitArithmetic(&program, &builder, &module, &state,
+            cAssignmentBinary(assignment.operation), &targetType, current, emitted)
+    }
     if targetType.kind.Matches("StringValue") {
         llvmEmitDropAddress(&builder, &module, &program,
             &state, &targetType, address)
@@ -466,11 +479,13 @@ fn llvmEmitWhile(
     llvmConditionalBranch(&builder, &state, value, bodyBlock, endBlock)
     llvmBlock(&builder, &state, bodyBlock)
     const period = llvmEmitCountedLoopBounds(&builder, &module, &program, &function, &state, loop)
-    llvmEmitAccumulationBound(&builder, &module, &program, &function, &state,
-        loop, blockId, position)
+    const outerAccumulation = state.narrowAccumulation
+    state.narrowAccumulation = llvmEmitAccumulationBound(
+        &builder, &module, &program, &function, &state, loop, blockId, position)
     llvmPushLoop(&state, endBlock, conditionBlock)
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, loop.body)
+    state.narrowAccumulation = outerAccumulation
     llvmPopLoop(&state)
     if !exits {
         if period == 0 {
@@ -648,8 +663,13 @@ fn llvmEmitStatementValue(
             llvmEmitStructDestructure(&builder, &module, &program,
                 &function, &state, &selected)
         }
-        Assignment(assignment): llvmEmitAssignment(&builder, &module,
-            &program, &function, &state, assignment)
+        Assignment(assignment): {
+            const narrow = match state.narrowAccumulation {
+                Some(selected): selected == id
+                None: false
+            }
+            llvmEmitAssignment(&builder, &module, &program, &function, &state, assignment, narrow)
+        }
         Expression(expression): {
             const emitted = llvmEmitExpression(&builder, &module, &program,
                 &function, &state, expression.expression)
