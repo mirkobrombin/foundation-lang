@@ -168,5 +168,23 @@ int main(void) {
         fdn_live_allocations() != 0) {
         return 13;
     }
+    char text[261];
+    memset(text, 'a', sizeof(text));
+    if (!fdn_utf8_valid(text, sizeof(text))) {
+        return 25;
+    }
+    text[127] = (char)0xe2;
+    text[128] = (char)0x82;
+    text[129] = (char)0xac;
+    if (!fdn_utf8_valid(text, sizeof(text)) || fdn_utf8_valid(text, 129)) {
+        return 26;
+    }
+    text[127] = 'a';
+    text[128] = 'a';
+    text[129] = 'a';
+    text[256] = (char)0x80;
+    if (fdn_utf8_valid(text, sizeof(text))) {
+        return 27;
+    }
     return 0;
 }

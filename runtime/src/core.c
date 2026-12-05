@@ -36,6 +36,11 @@
 #if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
 #include <emmintrin.h>
 #endif
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#include <cpuid.h>
+#include <immintrin.h>
+#define FDN_UTF8_AVX2 1
+#endif
 
 #if defined(__linux__) && defined(__clang__)
 #if __has_feature(address_sanitizer)
@@ -113,7 +118,52 @@ static unsigned fdn_utf8_common_three(const unsigned char *value) {
            ((((value[1] ^ 0x80) | (value[2] ^ 0x80)) & 0xc0) == 0);
 }
 
+#if defined(FDN_UTF8_AVX2)
+__attribute__((target("xsave")))
+static bool fdn_utf8_avx_state(void) {
+    return (_xgetbv(0) & 6) == 6;
+}
+
+static bool fdn_utf8_has_avx2(void) {
+    static atomic_uint capability;
+    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
+    if (selected == 0) {
+        unsigned eax, ebx, ecx, edx;
+        const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+                               (ecx & (bit_AVX | bit_OSXSAVE)) == (bit_AVX | bit_OSXSAVE) &&
+                               __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
+                               (ebx & bit_AVX2) != 0 && fdn_utf8_avx_state();
+        selected = available ? 2 : 1;
+        atomic_store_explicit(&capability, selected, memory_order_relaxed);
+    }
+    return selected == 2;
+}
+
+__attribute__((target("avx2")))
+static size_t fdn_ascii_prefix_avx2(const char *value, size_t length) {
+    size_t offset = 0;
+    while (length - offset >= 128) {
+        const __m256i first = _mm256_loadu_si256((const __m256i_u *)(value + offset));
+        const __m256i second = _mm256_loadu_si256((const __m256i_u *)(value + offset + 32));
+        const __m256i third = _mm256_loadu_si256((const __m256i_u *)(value + offset + 64));
+        const __m256i fourth = _mm256_loadu_si256((const __m256i_u *)(value + offset + 96));
+        const __m256i combined = _mm256_or_si256(_mm256_or_si256(first, second),
+                                                  _mm256_or_si256(third, fourth));
+        if (_mm256_movemask_epi8(combined) != 0) {
+            break;
+        }
+        offset += 128;
+    }
+    return offset;
+}
+#endif
+
+#if defined(FDN_UTF8_AVX2)
+__attribute__((noinline))
+static bool fdn_utf8_valid_tail(const char *value, size_t length) {
+#else
 bool fdn_utf8_valid(const char *value, size_t length) {
+#endif
     size_t offset = 0;
     while (offset < length) {
         const unsigned char first = (unsigned char)value[offset];
@@ -221,6 +271,17 @@ bool fdn_utf8_valid(const char *value, size_t length) {
     }
     return 1;
 }
+
+#if defined(FDN_UTF8_AVX2)
+bool fdn_utf8_valid(const char *value, size_t length) {
+    if (length >= 128 && (unsigned char)value[0] < 0x80 && fdn_utf8_has_avx2()) {
+        const size_t prefix = fdn_ascii_prefix_avx2(value, length);
+        value += prefix;
+        length -= prefix;
+    }
+    return fdn_utf8_valid_tail(value, length);
+}
+#endif
 
 #if defined(FOUNDATION_FREESTANDING)
 void fdn_context_init(fdn_context *context) {
