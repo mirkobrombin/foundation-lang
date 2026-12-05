@@ -238,6 +238,12 @@ fn llvmEmitOwnershipExpression(
     }
     if valueType.arguments.len() == 1 {
         var target = semanticTypeArgument(&valueType, 0)
+        if target.kind.Matches("Own") && operandType.kind.Matches("Own") {
+            operand.value = llvmEnsureAddress(&program, &builder, &state, &operand)
+            operand.type = copySemanticType(&valueType)
+            operand.address = false
+            return operand
+        }
         if target.kind.Matches("Slice") {
             var borrowedSlice = false
             if (operandType.kind.Matches("View") ||

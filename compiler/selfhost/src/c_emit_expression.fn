@@ -468,6 +468,10 @@ fn cEmitOwnershipExpression(
     }
     if valueType.arguments.len() == 1 {
         var target = semanticTypeArgument(&valueType, 0)
+        if target.kind.Matches("Own") && operandType.kind.Matches("Own") {
+            operand.value = "&" + operand.value
+            return operand
+        }
         if target.kind.Matches("Slice") {
             if operandType.kind.Matches("Slice") return operand
             if (operandType.kind.Matches("View") ||

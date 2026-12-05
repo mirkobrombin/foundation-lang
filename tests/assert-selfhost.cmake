@@ -256,6 +256,8 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/channel-select-match.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/channel-select-match.out"
         "-DBACKEND=${backend}")
+    run_checked("${backend} read owned generic argument" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/read-owned-generic.fn" --backend "${backend}")
     run_checked("${backend} test" "${COMPILER}" test "${tests}" --backend "${backend}")
     if(NOT command_output MATCHES "ok addition returns the sum" OR
        NOT command_output MATCHES "ok explicit pass" OR

@@ -469,8 +469,8 @@ fn semanticAnalyzeCallArgument(
         !target.kind.Matches("ContractValue") && !target.kind.Matches("Slice") {
         return semanticCallArgumentWithoutBorrow($actual)
     }
-    if (actual.kind.Matches("Own") || actual.kind.Matches("Edit")) &&
-        actual.arguments.len() == 1 {
+    if actual.arguments.len() == 1 && (actual.kind.Matches("Edit") ||
+        (actual.kind.Matches("Own") && !sameSemanticType(&actual, &target))) {
         actual = semanticTypeArgument(&actual, 0)
     }
     if actual.kind.Matches("Array") && actual.arguments.len() == 1 {
