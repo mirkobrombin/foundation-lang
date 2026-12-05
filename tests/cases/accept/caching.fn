@@ -270,10 +270,7 @@ fn main() i32 {
 
     const cache = caching.NewWith<i32>(
         $cloneI32,
-        caching.Policy {
-        DefaultTTL = time.Milliseconds(2)
-        MaxEntries = 2
-    }
+        caching.Policy { MaxEntries = 2 }
     ) else error {
         discard error
         return 3
@@ -291,8 +288,17 @@ fn main() i32 {
 
     requireVoid($cache.Invalidate("two").wait())
     if requireI32($cache.Len().wait()) != 1 return 8
+
+    const expiring = caching.NewWith<i32>(
+        $cloneI32,
+        caching.Policy { DefaultTTL = time.Milliseconds(2) }
+    ) else error {
+        discard error
+        return 19
+    }
+    requireVoid($expiring.Set("one", 1, time.Zero()).wait())
     waitFor(time.Milliseconds(3))
-    if requireI32($cache.Len().wait()) != 0 return 9
+    if requireI32($expiring.Len().wait()) != 0 return 9
 
     const unbounded = caching.NewWith<i32>(
         $cloneI32,
