@@ -59,7 +59,106 @@ int main(void) {
         UINT64_C(0xa430d84680aabd0b)) {
         return 14;
     }
+    const fdn_string json_input = fdn_string_static(" \t\n\rtrue\v", 9);
+    const fdn_string json_true = fdn_string_static("true", 4);
+    index = 0;
+    if (foundation_runtime_string_next_json_byte(&json_input, &index) != 't' || index != 4 ||
+        !foundation_runtime_string_matches_at(&json_input, index, &json_true) ||
+        foundation_runtime_string_matches_at(&json_input, 6, &json_true) ||
+        foundation_runtime_string_matches_at(&json_input, UINT64_MAX, &json_true)) {
+        return 17;
+    }
+    index = 8;
+    if (foundation_runtime_string_next_json_byte(&json_input, &index) != '\v' || index != 8) {
+        return 18;
+    }
+    index = json_input.length;
+    if (foundation_runtime_string_next_json_byte(&json_input, &index) != 256 ||
+        index != json_input.length) {
+        return 19;
+    }
     const fdn_string empty_hash_input = fdn_string_static("", 0);
+    const fdn_string zero_input = fdn_string_static("\0", 1);
+    index = 0;
+    if (foundation_runtime_string_next_json_byte(&zero_input, &index) != 0 || index != 0 ||
+        !foundation_runtime_string_matches_at(&zero_input, 1, &empty_hash_input)) {
+        return 20;
+    }
+    char json_string_data[35];
+    memset(json_string_data, 'a', sizeof(json_string_data));
+    json_string_data[12] = (char)0xc3;
+    json_string_data[13] = (char)0xa9;
+    json_string_data[16] = '\\';
+    json_string_data[32] = '"';
+    json_string_data[33] = '\0';
+    const fdn_string json_string = fdn_string_static(json_string_data, sizeof(json_string_data));
+    index = 0;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != '\\' ||
+        index != 16) {
+        return 28;
+    }
+    index = 17;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != '"' ||
+        index != 32) {
+        return 28;
+    }
+    index = 33;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != 0 ||
+        index != 33) {
+        return 28;
+    }
+    index = 34;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != 0 ||
+        index != json_string.length) {
+        return 29;
+    }
+    fdn_string plain_result = fdn_string_static("", 0);
+    index = 17;
+    if (foundation_runtime_json_read_plain_string(&json_string, &index, &plain_result) != '"' ||
+        index != 33 || plain_result.length != 15 ||
+        memcmp(plain_result.data, json_string_data + 17, 15) != 0) {
+        fdn_string_drop(&plain_result);
+        return 30;
+    }
+    const char *plain_data = plain_result.data;
+    const bool preserves_plain =
+        foundation_runtime_json_read_plain_string(&json_string, &index, &plain_result) == 0 &&
+        index == 33 && plain_result.data == plain_data;
+    index = json_string.length;
+    const bool at_end =
+        foundation_runtime_json_read_plain_string(&json_string, &index, &plain_result) == 256 &&
+        index == json_string.length && plain_result.data == plain_data;
+    fdn_string_drop(&plain_result);
+    if (!preserves_plain || !at_end) {
+        return 31;
+    }
+    const fdn_string digits = fdn_string_static("x0123456789\xc2\xb2", 13);
+    const fdn_string digits_only = fdn_string_static("01234567890123456789", 20);
+    if (foundation_runtime_string_skip_ascii_digits(&digits, 0) != 0 ||
+        foundation_runtime_string_skip_ascii_digits(&digits, 1) != 11 ||
+        foundation_runtime_string_skip_ascii_digits(&digits_only, 0) != digits_only.length ||
+        foundation_runtime_string_skip_ascii_digits(&digits, UINT64_MAX) != UINT64_MAX) {
+        return 21;
+    }
+    static const char literal_data[] = "null, true,false,\r\nnull,false,true,null,false \t]";
+    const fdn_string literal_run = fdn_string_static(literal_data, sizeof(literal_data) - 1);
+    uint16_t literal_tags = 0;
+    uint64_t literal_end = 0;
+    if (!foundation_runtime_json_literal_block(&literal_run, &literal_end, &literal_tags) ||
+        literal_tags != UINT16_C(0x9e6d) || literal_end != literal_run.length - 1) {
+        return 22;
+    }
+    const fdn_string literal_prefix = fdn_string_static(literal_data, literal_run.length - 1);
+    literal_end = 0;
+    if (foundation_runtime_json_literal_block(&literal_prefix, &literal_end, &literal_tags) ||
+        literal_tags != UINT16_C(0x9e6d) || literal_end != 0) {
+        return 23;
+    }
+    literal_end = UINT64_MAX;
+    if (foundation_runtime_json_literal_block(&literal_run, &literal_end, &literal_tags) ||
+        literal_tags != UINT16_C(0x9e6d) || literal_end != UINT64_MAX) {
+        return 24;
+    }
     if (foundation_runtime_string_hash_fnv1a(&empty_hash_input) !=
         UINT64_C(0xcbf29ce484222325)) {
         return 15;
@@ -116,6 +215,24 @@ int main(void) {
             fdn_total_deallocations() - deallocations_before ||
         fdn_live_allocations() != 0) {
         return 13;
+    }
+    char text[261];
+    memset(text, 'a', sizeof(text));
+    if (!fdn_utf8_valid(text, sizeof(text))) {
+        return 25;
+    }
+    text[127] = (char)0xe2;
+    text[128] = (char)0x82;
+    text[129] = (char)0xac;
+    if (!fdn_utf8_valid(text, sizeof(text)) || fdn_utf8_valid(text, 129)) {
+        return 26;
+    }
+    text[127] = 'a';
+    text[128] = 'a';
+    text[129] = 'a';
+    text[256] = (char)0x80;
+    if (fdn_utf8_valid(text, sizeof(text))) {
+        return 27;
     }
     return 0;
 }

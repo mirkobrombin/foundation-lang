@@ -1,0 +1,29 @@
+name: Prepare Intel macOS LLVM
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - .github/actions/intel-llvm/action.yml
+      - .github/workflows/intel-llvm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-llvm-main
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare LLVM 21
+        uses: ./.github/actions/intel-llvm

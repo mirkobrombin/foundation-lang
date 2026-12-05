@@ -1,0 +1,58 @@
+name: Prepare LLVM 21 for Intel macOS
+description: Restore or build the pinned LLVM toolchain for the macOS SDK.
+runs:
+  using: composite
+  steps:
+    - name: Restore LLVM 21 build
+      id: llvm-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/llvm-21.1.8
+        key: llvm-21.1.8-static-${{ runner.os }}-${{ runner.arch }}-v2
+
+    - name: Build LLVM 21 from source
+      if: steps.llvm-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        archive="$RUNNER_TEMP/llvm-project-21.1.8.src.tar.xz"
+        source="$RUNNER_TEMP/llvm-source"
+        curl -fsSL -o "$archive" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/${archive##*/}"
+        if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142" ]; then
+          echo "LLVM source checksum mismatch" >&2
+          exit 1
+        fi
+        mkdir -p "$source"
+        tar -xJf "$archive" -C "$source" --strip-components=1
+        rm "$archive"
+        cmake -S "$source/llvm" -B "$RUNNER_TEMP/llvm-build" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/llvm-21.1.8" \
+          "-DLLVM_ENABLE_PROJECTS=clang;lld" \
+          -DLLVM_ENABLE_ZLIB=OFF \
+          -DLLVM_ENABLE_ZSTD=OFF \
+          -DLLVM_ENABLE_LIBXML2=OFF \
+          -DLLVM_ENABLE_LIBEDIT=OFF \
+          -DLLVM_ENABLE_LIBPFM=OFF \
+          -DLLVM_ENABLE_BINDINGS=OFF \
+          -DLLVM_INCLUDE_TESTS=OFF \
+          -DLLVM_INCLUDE_BENCHMARKS=OFF \
+          -DLLVM_INCLUDE_EXAMPLES=OFF \
+          -DLLVM_INCLUDE_DOCS=OFF
+        cmake --build "$RUNNER_TEMP/llvm-build" --target install
+        rm -rf "$source" "$RUNNER_TEMP/llvm-build"
+
+    - name: Check LLVM 21 toolchain
+      shell: bash
+      run: |
+        root="$RUNNER_TEMP/llvm-21.1.8"
+        test "$("$root/bin/llvm-config" --version)" = 21.1.8
+        "$root/bin/clang" --version
+        test -x "$root/bin/ld64.lld"
+        test -f "$root/lib/cmake/llvm/LLVMConfig.cmake"
+
+    - name: Save LLVM 21 build
+      if: steps.llvm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/llvm-21.1.8
+        key: llvm-21.1.8-static-${{ runner.os }}-${{ runner.arch }}-v2

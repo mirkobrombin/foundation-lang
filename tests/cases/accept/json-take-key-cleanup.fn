@@ -12,3 +12,159 @@ test "taking a JSON value drops its key" {
         _: { fail("expected object") }
     }
 }
+
+fn expectEntry($entry Option<json.ObjectEntry>, expected String, flag bool) void {
+    match entry {
+        None: { fail("missing object entry") }
+        Some(selected): {
+            const json.ObjectEntry { Key as key Value as value } = selected
+            expect(key == expected)
+            match value {
+                Bool(parsed): expect(parsed == flag)
+                _: { fail("expected boolean") }
+            }
+        }
+    }
+}
+
+test "popping a JSON field transfers its key and value in order" {
+    const parsed = json.Parse("{\"first\":true,\"second\":false}") else { fail("expected JSON") }
+    match parsed {
+        Object(object): {
+            var fields = object
+            expectEntry(fields.PopFront(), "first", true)
+            expect(fields.Len() == 1)
+            expectEntry(fields.PopFront(), "second", false)
+            expect(fields.Len() == 0)
+            match fields.PopFront() {
+                Some(entry): {
+                    discard entry
+                    fail("expected empty object")
+                }
+                None: {}
+            }
+        }
+        _: { fail("expected object") }
+    }
+}
+
+test "wide JSON objects retain field order" {
+    const source = "{\"a\":true,\"b\":true,\"c\":true,\"d\":true,\"e\":true," +
+        "\"f\":true,\"g\":true,\"h\":true,\"i\":true,\"j\":true}"
+    const parsed = json.Parse(source) else { fail("expected JSON") }
+    match parsed {
+        Object(object): {
+            var fields = object
+            const order [10]String = ["i", "g", "e", "c", "a", "b", "d", "f", "h", "j"]
+            var index usize = 0
+            while index < len(order) {
+                expectEntry(fields.PopFront(), order[index], true)
+                index += 1
+            }
+            expect(fields.Len() == 0)
+        }
+        _: { fail("expected object") }
+    }
+}
+
+test "wide JSON objects reject escaped duplicates" {
+    const source = "{\"a\":true,\"b\":true,\"c\":true,\"d\":true,\"e\":true," +
+        "\"f\":true,\"g\":true,\"h\":true,\"i\":true,\"\\u0061\":false}"
+    match json.Parse(source) {
+        Ok(value): { fail("expected duplicate key") }
+        Err(error): match error.Kind {
+            DuplicateKey: {}
+            _: { fail("expected duplicate key") }
+        }
+    }
+}
+
+test "array additions follow values already waiting to be read" {
+    var items = json.NewArray()
+    items.Add(.Bool(true))
+    items.Add(.Bool(false))
+    match items.PopFront() {
+        Some(value): match value {
+            Bool(flag): expect(flag)
+            _: { fail("expected boolean") }
+        }
+        None: { fail("missing array item") }
+    }
+    items.Add(.Null)
+    match items.PopFront() {
+        Some(value): match value {
+            Bool(flag): expect(!flag)
+            _: { fail("expected boolean") }
+        }
+        None: { fail("missing array item") }
+    }
+    match items.PopFront() {
+        Some(value): match value {
+            Null: {}
+            _: { fail("expected null") }
+        }
+        None: { fail("missing array item") }
+    }
+    expect(items.Len() == 0)
+}
+
+test "array blocks keep values in order across partial reads" {
+    var items = json.NewArray()
+    var index u64 = 0
+    while index < 17 {
+        items.Add(.Bool((index & 1) == 0))
+        index += 1
+    }
+    index = 0
+    while index < 9 {
+        expectArrayFlag(items.PopFront(), (index & 1) == 0)
+        index += 1
+    }
+    var added u64 = 17
+    while added < 26 {
+        items.Add(.Bool((added & 1) == 0))
+        added += 1
+    }
+    while index < 26 {
+        expectArrayFlag(items.PopFront(), (index & 1) == 0)
+        index += 1
+    }
+    expect(items.Len() == 0)
+    items.Add(.Bool(true))
+    expectArrayFlag(items.PopFront(), true)
+}
+
+test "parsed literal arrays accept additions after partial reads" {
+    const source = "[true,false,true,false,true,false,true,false," +
+        "true,false,true,false,true,false,true,false," +
+        "true,false,true,false,true,false,true,false]"
+    const parsed = json.Parse(source) else { fail("expected JSON") }
+    match parsed {
+        Array(array): {
+            var items = array
+            expect(items.Len() == 24)
+            var index u64 = 0
+            while index < 19 {
+                expectArrayFlag(items.PopFront(), (index & 1) == 0)
+                index += 1
+            }
+            items.Add(.Bool(true))
+            while index < 25 {
+                expectArrayFlag(items.PopFront(), (index & 1) == 0)
+                index += 1
+            }
+            expect(items.Len() == 0)
+        }
+        _: { fail("expected array") }
+    }
+}
+
+fn expectArrayFlag($selected Option<json.Value>, expected bool) void {
+    match selected {
+        Some(value): match value {
+            Bool(flag): expect(flag == expected)
+            _: { fail("expected boolean") }
+        }
+        None: { fail("missing array item") }
+    }
+}

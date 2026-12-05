@@ -659,9 +659,20 @@ fn cEmitCallExpression(
             return cEmitExpression(
                 &builder, &program, &function, &state, argument, depth)
         }
-        const emitted = cEmitExpression(
+        var emitted = cEmitExpression(
             &builder, &program, &function, &state, argument, depth)
         if emitted.diverges return emitted
+        if index == 0 && cCallKindContract(call.kind) &&
+            !cContractCallConsumesReceiver(&program, &call) &&
+            !cIsPlaceExpression(&function, argument) {
+            var receiverType = cExpressionTypeAt(&function, argument)
+            if receiverType.kind.Matches("Own") {
+                discard emitted.cleanups.add(cEmittedCleanup {
+                    type = $receiverType
+                    value = "" + emitted.value
+                })
+            }
+        }
         discard arguments.add("" + emitted.value)
         discard emittedArguments.add($emitted)
         index += 1
@@ -856,7 +867,9 @@ fn cEmitCallExpression(
         return cEmitted($temporary, false)
     }
 
-    cEmitLocation(&builder, span, depth)
+    if !state.frameless {
+        cEmitLocation(&builder, span, depth)
+    }
     const invocation = cCallInvocation(&program, &function, &call, &arguments)
     var targetDiverges = false
     if cCallKindFunction(call.kind) && call.function < program.functions.len() {
@@ -867,21 +880,20 @@ fn cEmitCallExpression(
         cWrite(&builder, cIndent(depth) + invocation + ";\n")
         return cEmitted("", true)
     }
-    if valueType.kind.Matches("Void") {
-        cWrite(&builder, cIndent(depth) + invocation + ";\n")
-        cEmitArgumentCleanups(&builder, &program, &emittedArguments, depth)
-        cEmitArgumentDrops(
-            &builder, &program, &function, &call, &arguments, depth)
-        return cEmitted("", false)
+    const returnsVoid = valueType.kind.Matches("Void")
+    const temporary = if returnsVoid { "" } else { cNextTemporary(&state) }
+    const assignment = if returnsVoid { "" } else {
+        cTypeName(&valueType) + " " + temporary + " = "
     }
-    const temporary = cNextTemporary(&state)
-    cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
-        temporary + " = " + invocation + ";\n")
+    cWrite(&builder, cIndent(depth) + assignment + invocation + ";\n")
     if cContractCallConsumesReceiver(&program, &call) && arguments.len() != 0 {
         const receiver = cStringAt(&arguments, 0)
         cWrite(&builder, cIndent(depth) + "fdn_dealloc(" + receiver + ");\n")
         cWrite(&builder, cIndent(depth) + receiver + " = NULL;\n")
     }
     cEmitArgumentCleanups(&builder, &program, &emittedArguments, depth)
+    if returnsVoid {
+        cEmitArgumentDrops(&builder, &program, &function, &call, &arguments, depth)
+    }
     cEmitted($temporary, false)
 }

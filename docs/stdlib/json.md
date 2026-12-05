@@ -15,7 +15,8 @@ fn DefaultStringifyOptions() StringifyOptions
 
 `Value` has `Null`, `Bool`, `Number`, `Text`, `Array`, and `Object` variants. Numbers retain their
 validated source spelling so parsing does not lose precision. `Array.PopFront` and `Object.Take`
-transfer owned values without copying the remaining tree.
+transfer owned values without copying the remaining tree. `Object.PopFront` removes the first
+remaining field and returns both its owned `Key` and `Value` as an `ObjectEntry`.
 
 The parser validates escapes, UTF-16 surrogate pairs, number grammar, trailing input, duplicate
 object keys, and nesting depth. `Error` reports an `ErrorKind` and byte offset. Input is borrowed

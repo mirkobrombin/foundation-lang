@@ -83,8 +83,6 @@ jobs:
             platform: macos
             cc: clang
             cxx: clang++
-            llvm-source: llvm-project-21.1.8.src.tar.xz
-            llvm-sha256: 4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
             seed-archive: foundation-1.1.0-macos-x86_64.tar.gz
             seed-sha256: b75e327a160ccad1eafd16d1dd5f17c98ae20df2ca4b1d3fa4c0e4fef109ac41
           - name: Windows x86_64
@@ -197,58 +195,13 @@ jobs:
             echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
           fi
 
-      # LLVM publishes no static archive for macOS x86_64, so that job builds one without optional
-      # compression or XML dependencies and caches it.
-      - name: Restore LLVM 21 build
-        id: llvm-cache
-        if: matrix.llvm-source != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm-21.1.8
-          key: llvm-21.1.8-static-${{ runner.os }}-${{ runner.arch }}-v2
-
-      - name: Build LLVM 21 from source
-        if: matrix.llvm-source != '' && steps.llvm-cache.outputs.cache-hit != 'true'
-        env:
-          LLVM_SOURCE: ${{ matrix.llvm-source }}
-          LLVM_SHA256: ${{ matrix.llvm-sha256 }}
-        run: |
-          archive="$RUNNER_TEMP/$LLVM_SOURCE"
-          source="$RUNNER_TEMP/llvm-source"
-          curl -fsSL -o "$archive" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM_SOURCE"
-          if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$LLVM_SHA256" ]; then
-            echo "LLVM source checksum mismatch" >&2
-            exit 1
-          fi
-          mkdir -p "$source"
-          tar -xJf "$archive" -C "$source" --strip-components=1
-          rm "$archive"
-          cmake -S "$source/llvm" -B "$RUNNER_TEMP/llvm-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/llvm-21.1.8" \
-            "-DLLVM_ENABLE_PROJECTS=clang;lld" \
-            -DLLVM_ENABLE_ZLIB=OFF \
-            -DLLVM_ENABLE_ZSTD=OFF \
-            -DLLVM_ENABLE_LIBXML2=OFF \
-            -DLLVM_ENABLE_LIBEDIT=OFF \
-            -DLLVM_ENABLE_LIBPFM=OFF \
-            -DLLVM_ENABLE_BINDINGS=OFF \
-            -DLLVM_INCLUDE_TESTS=OFF \
-            -DLLVM_INCLUDE_BENCHMARKS=OFF \
-            -DLLVM_INCLUDE_EXAMPLES=OFF \
-            -DLLVM_INCLUDE_DOCS=OFF
-          cmake --build "$RUNNER_TEMP/llvm-build" --target install
-          rm -rf "$source" "$RUNNER_TEMP/llvm-build"
-
-      - name: Save LLVM 21 build
-        if: matrix.llvm-source != '' && steps.llvm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm-21.1.8
-          key: llvm-21.1.8-static-${{ runner.os }}-${{ runner.arch }}-v2
+      # The default branch prepares the cache so later release tags can reuse it.
+      - name: Prepare LLVM 21 on Intel macOS
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        uses: ./.github/actions/intel-llvm
 
       - name: Use LLVM 21 built from source
-        if: matrix.llvm-source != ''
+        if: runner.os == 'macOS' && runner.arch == 'X64'
         run: |
           echo "LLVM_DIR=$RUNNER_TEMP/llvm-21.1.8/lib/cmake/llvm" >> "$GITHUB_ENV"
           echo "LLVM_ROOT=$RUNNER_TEMP/llvm-21.1.8" >> "$GITHUB_ENV"

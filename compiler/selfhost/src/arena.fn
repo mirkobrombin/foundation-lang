@@ -5,7 +5,7 @@ fn arenaFailure(message String) never {
 }
 
 struct arenaNode<T> {
-    value Option<T>
+    values [8]Option<T>
     left Option<own arenaNode<T>>
     right Option<own arenaNode<T>>
 }
@@ -34,11 +34,12 @@ struct arena<T> {
                 self.root = .Some(newArenaNode($value))
             }
             Some(node): {
-                const key = id + 1
+                const key = id / 8 + 1
                 self.root = .Some(insertArenaNode(
                         $node,
                         key,
                         highestArenaBit(key) / 2,
+                        usize.From(id % 8),
                         $value
                     ))
             }
@@ -53,11 +54,11 @@ struct arena<T> {
         match root {
             None: arenaFailure("arena root invariant failed")
             Some(node): {
-                const key = id + 1
+                const key = id / 8 + 1
                 const arenaVisit {
                     node as restored
                     value
-                } = takeArenaNode($node, key, highestArenaBit(key) / 2)
+                } = takeArenaNode($node, key, highestArenaBit(key) / 2, usize.From(id % 8))
                 self.root = .Some(restored)
                 value
             }
@@ -75,11 +76,12 @@ struct arena<T> {
             }
             Some(node): node
         }
-        const key = id + 1
+        const key = id / 8 + 1
         self.root = .Some(restoreArenaNode(
                 $node,
                 key,
                 highestArenaBit(key) / 2,
+                usize.From(id % 8),
                 $value
             ))
     }
@@ -87,19 +89,23 @@ struct arena<T> {
     fn truncate(&self, length u64) void {
         while self.length > length {
             const id = self.length - 1
-            const root = replace self.root with .None
-            match root {
-                None: arenaFailure("arena root invariant failed")
-                Some(node): {
-                    if id == 0 {
-                        discard node
-                    } else {
-                        const key = id + 1
-                        self.root = .Some(removeArenaNode(
-                                $node,
-                                key,
-                                highestArenaBit(key) / 2
-                            ))
+            if id % 8 != 0 {
+                discard self.take(id)
+            } else {
+                const root = replace self.root with .None
+                match root {
+                    None: arenaFailure("arena root invariant failed")
+                    Some(node): {
+                        if id == 0 {
+                            discard node
+                        } else {
+                            const key = id / 8 + 1
+                            self.root = .Some(removeArenaNode(
+                                    $node,
+                                    key,
+                                    highestArenaBit(key) / 2
+                                ))
+                        }
                     }
                 }
             }
@@ -133,36 +139,39 @@ fn setArenaValue<T>(&values arena<T>, id u64, $value T) void {
 
 fn newArenaNode<T>($value T) own arenaNode<T> {
     own arenaNode<T> {
-        value = .Some(value)
+        values = [.Some(value), .None, .None, .None, .None, .None, .None, .None]
         left = .None
         right = .None
     }
 }
 
 fn highestArenaBit(value u64) u64 {
-    var bit u64 = 1
-    while bit <= value / 2 {
-        bit *= 2
-    }
-    bit
+    var bits = value | (value >> 1)
+    bits = bits | (bits >> 2)
+    bits = bits | (bits >> 4)
+    bits = bits | (bits >> 8)
+    bits = bits | (bits >> 16)
+    bits = bits | (bits >> 32)
+    bits ^ (bits >> 1)
 }
 
 fn insertArenaNode<T>(
     $node own arenaNode<T>,
     key u64,
     mask u64,
+    slot usize,
     $value T
 ) own arenaNode<T> {
     var current = node
     if mask == 0 {
-        const previous = replace current.value with .None
+        const previous = replace current.values[slot] with .None
         match previous {
             None: {
-                current.value = .Some(value)
+                current.values[slot] = .Some(value)
                 return current
             }
             Some(existing): {
-                current.value = .Some(existing)
+                current.values[slot] = .Some(existing)
                 arenaFailure("arena slot is occupied")
             }
         }
@@ -172,7 +181,7 @@ fn insertArenaNode<T>(
         const selected = replace current.left with .None
         match selected {
             None: {
-                if mask != 1 {
+                if mask != 1 || slot != 0 {
                     arenaFailure("arena left branch invariant failed")
                 }
                 current.left = .Some(newArenaNode($value))
@@ -182,6 +191,7 @@ fn insertArenaNode<T>(
                         $child,
                         key,
                         mask / 2,
+                        slot,
                         $value
                     ))
             }
@@ -190,7 +200,7 @@ fn insertArenaNode<T>(
         const selected = replace current.right with .None
         match selected {
             None: {
-                if mask != 1 {
+                if mask != 1 || slot != 0 {
                     arenaFailure("arena right branch invariant failed")
                 }
                 current.right = .Some(newArenaNode($value))
@@ -200,6 +210,7 @@ fn insertArenaNode<T>(
                         $child,
                         key,
                         mask / 2,
+                        slot,
                         $value
                     ))
             }
@@ -211,11 +222,12 @@ fn insertArenaNode<T>(
 fn takeArenaNode<T>(
     $node own arenaNode<T>,
     key u64,
-    mask u64
+    mask u64,
+    slot usize
 ) arenaVisit<T> {
     var current = node
     if mask == 0 {
-        const value = replace current.value with .None
+        const value = replace current.values[slot] with .None
         return arenaVisit<T> { node = current value = value }
     }
 
@@ -228,7 +240,7 @@ fn takeArenaNode<T>(
         const arenaVisit {
             node as restored
             value
-        } = takeArenaNode($child, key, mask / 2)
+        } = takeArenaNode($child, key, mask / 2, slot)
         current.left = .Some(restored)
         return arenaVisit<T> { node = current value = value }
     }
@@ -241,7 +253,7 @@ fn takeArenaNode<T>(
     const arenaVisit {
         node as restored
         value
-    } = takeArenaNode($child, key, mask / 2)
+    } = takeArenaNode($child, key, mask / 2, slot)
     current.right = .Some(restored)
     arenaVisit<T> { node = current value = value }
 }
@@ -250,18 +262,19 @@ fn restoreArenaNode<T>(
     $node own arenaNode<T>,
     key u64,
     mask u64,
+    slot usize,
     $value T
 ) own arenaNode<T> {
     var current = node
     if mask == 0 {
-        const previous = replace current.value with .None
+        const previous = replace current.values[slot] with .None
         match previous {
             None: {
-                current.value = .Some(value)
+                current.values[slot] = .Some(value)
                 return current
             }
             Some(existing): {
-                current.value = .Some(existing)
+                current.values[slot] = .Some(existing)
                 arenaFailure("arena slot is occupied")
             }
         }
@@ -277,6 +290,7 @@ fn restoreArenaNode<T>(
                 $child,
                 key,
                 mask / 2,
+                slot,
                 $value
             ))
     } else {
@@ -289,6 +303,7 @@ fn restoreArenaNode<T>(
                 $child,
                 key,
                 mask / 2,
+                slot,
                 $value
             ))
     }

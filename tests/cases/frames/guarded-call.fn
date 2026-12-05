@@ -1,0 +1,55 @@
+fn finish(value u64) void {
+    if value == 4 {
+        panic("guarded call failed")
+    }
+}
+
+fn guarded(value u64, flush bool) u64 {
+    var count = value
+    count += 1
+    if flush {
+        finish(count)
+    }
+    count
+}
+
+fn unconditional(value u64) void {
+    finish(value)
+}
+
+fn copyRaw(input *u64, output *u64) void {
+    // SAFETY: both pointers are live and the output is writable.
+    unsafe { *output = *input }
+}
+
+fn guardedRaw(left *u64, right *u64, extra *u64, flush bool) void {
+    if flush {
+        finish(4)
+    }
+    copyRaw(left, right)
+    copyRaw(right, extra)
+}
+
+fn main(args [String]) i32 {
+    var count u64 = 3
+    var first u64 = 7
+    var second u64 = 0
+    var third u64 = 0
+    const rawFailure = len(args) == 1 && args[0] == "raw"
+    // SAFETY: all three slots remain live during the call.
+    unsafe { guardedRaw(addressOf(first), addressOf(second), addressOf(third), rawFailure) }
+    if second != 7 || third != 7 return 4
+    if len(args) == 1 {
+        if args[0] == "call" {
+            discard guarded(count, true)
+            return 2
+        }
+        count = 18446744073709551615
+        discard guarded(count, false)
+        return 3
+    }
+    count = guarded(count, false)
+    unconditional(count - 1)
+    if count != 4 return 1
+    0
+}

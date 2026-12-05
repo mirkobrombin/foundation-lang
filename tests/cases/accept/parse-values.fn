@@ -135,7 +135,70 @@ fn durationMatchesWithMicrosecond(codePoint u64) bool {
     matches
 }
 
+fn integerFailsAs(value Result<u64, parse.IntegerError>, expected i32) bool {
+    match value {
+        Ok(number): false
+        Err(error): match error {
+            Empty: expected == 1
+            Invalid: expected == 2
+            Overflow: expected == 3
+        }
+    }
+}
+
+fn recordBatchesMatch() bool {
+    const input = "10,20,30,40,50,60,70,80,900,18446744073709551615"
+    var offset u64 = 0
+    var records = parse.U64RecordBatch {}
+    const first = parse.U64Records(input, 44, &offset, &records) else { return false }
+    if first != 8 || records.Values[0] != 10 || records.Values[7] != 80 || offset != 24 return false
+    const expected = parse.U64RecordBatch { Values = [900, 18446744073709551615, 0, 0, 0, 0, 0, 0] }
+    var seen usize = 0
+    while offset < text.ByteLen(input) {
+        const count = parse.U64Records(input, 44, &offset, &records) else { return false }
+        if count == 0 || count > 2 - seen return false
+        var slot usize = 0
+        while slot < count {
+            if records.Values[slot] != expected.Values[seen] return false
+            slot += 1
+            seen += 1
+        }
+    }
+    const end = parse.U64Records(input, 44, &offset, &records) else { return false }
+    if end != 0 || seen != 2 return false
+    const invalid = "1,22,18446744073709551616"
+    offset = 0
+    seen = 0
+    while offset < 5 {
+        const prefix = parse.U64Records(invalid, 44, &offset, &records) else { return false }
+        if prefix == 0 || prefix > 2 - seen return false
+        var slot usize = 0
+        while slot < prefix {
+            const expected u64 = if seen == 0 { 1 } else { 22 }
+            if records.Values[slot] != expected return false
+            slot += 1
+            seen += 1
+        }
+    }
+    if offset != 5 || seen != 2 return false
+    const error = parse.U64Records(invalid, 44, &offset, &records)
+    match error {
+        Err(code): match code {
+            Overflow: {}
+            _: { return false }
+        }
+        Ok(count): { discard count return false }
+    }
+    offset == 5
+}
+
 fn main() i32 {
+    if !integerFailsAs(parse.U64(""), 1) ||
+        !integerFailsAs(parse.U64("0000000x0"), 2) ||
+        !integerFailsAs(parse.U64("18446744073709551616x"), 3) ||
+        valueOr(parse.U64("00000000000000000018446744073709551615")) != 18446744073709551615 {
+        return 61
+    }
     const maximum = "18446744073709551615"
     const overflow = "18446744073709551616"
     const invalid = "12x"
@@ -268,6 +331,7 @@ fn main() i32 {
         !durationFailsAs(time.Duration.Parse("9223372036854775808ns"), 3) {
         return 24
     }
+    if !recordBatchesMatch() return 62
     print("parse ok")
     0
 }

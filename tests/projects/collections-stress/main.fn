@@ -2,6 +2,41 @@ package example.collections_stress
 
 import std.collections
 
+struct entry {
+    key i32
+    position i32
+}
+
+fn compare(left entry, right entry) i32 {
+    left.key - right.key
+}
+
+fn stableSort() bool {
+    var values = collections.NewList<entry>()
+    var index i32 = 131
+    while index > 0 {
+        index -= 1
+        values.PushFront(entry { key = index % 4 position = index })
+    }
+    const comparator fn(entry, entry) i32 = compare
+    var sorted = collections.Sort($values, comparator)
+    if sorted.Len() != 131 return false
+    var key i32 = 0
+    while key < 4 {
+        var position = key
+        while position < 131 {
+            const item = match sorted.PopFront() {
+                None: { return false }
+                Some(value): value
+            }
+            if item.key != key || item.position != position return false
+            position += 4
+        }
+        key += 1
+    }
+    sorted.IsEmpty()
+}
+
 fn main() i32 {
     var values = collections.NewList<i32>()
     var value = 0
@@ -9,6 +44,7 @@ fn main() i32 {
         values.PushFront(value)
         value = value + 1
     }
+    if !stableSort() return 1
     print("list stress ok")
     0
 }

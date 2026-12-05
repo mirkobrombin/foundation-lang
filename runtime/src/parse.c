@@ -15,6 +15,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#define FDN_PARSE_X86 1
+#include <cpuid.h>
+#include <stdatomic.h>
+#include <tmmintrin.h>
+#endif
+
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #if defined(__APPLE__)
 #include <xlocale.h>
 #endif
@@ -30,6 +41,220 @@ enum {
 extern float __cdecl fdn_mingw_strtof_l(const char *value, char **end, _locale_t locale)
     __asm__("_strtof_l");
 #endif
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static bool fdn_decimal_eight(const char *data, uint32_t *result) {
+    uint64_t word;
+    memcpy(&word, data, sizeof(word));
+    if ((word & UINT64_C(0xf0f0f0f0f0f0f0f0)) != UINT64_C(0x3030303030303030)) {
+        return false;
+    }
+    const uint64_t digits = word & UINT64_C(0x0f0f0f0f0f0f0f0f);
+    if (((digits + UINT64_C(0x0606060606060606)) & UINT64_C(0x1010101010101010)) != 0) {
+        return false;
+    }
+#if defined(__x86_64__) && defined(__SSE2__)
+    const __m128i bytes = _mm_cvtsi64_si128((long long)digits);
+    const __m128i lanes = _mm_unpacklo_epi8(bytes, _mm_setzero_si128());
+    const __m128i pairs = _mm_madd_epi16(lanes, _mm_setr_epi16(10, 1, 10, 1, 10, 1, 10, 1));
+    const __m128i packed = _mm_packs_epi32(pairs, _mm_setzero_si128());
+    const __m128i groups = _mm_madd_epi16(packed, _mm_setr_epi16(100, 1, 100, 1, 0, 0, 0, 0));
+    *result = (uint32_t)_mm_cvtsi128_si32(groups) * 10000 +
+        (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(groups, 4));
+#else
+    // Reduce byte lanes to decimal pairs, then groups of four digits.
+    const uint64_t pair_mask = UINT64_C(0x00ff00ff00ff00ff);
+    const uint64_t pairs = (digits & pair_mask) * 10 + ((digits >> 8) & pair_mask);
+    const uint64_t group_mask = UINT64_C(0x0000ffff0000ffff);
+    const uint64_t groups = (pairs & group_mask) * 100 + ((pairs >> 16) & group_mask);
+    *result = (uint32_t)groups * 10000 + (uint32_t)(groups >> 32);
+#endif
+    return true;
+}
+#endif
+
+static int32_t fdn_parse_decimal(const fdn_string *value, size_t start, uint64_t cutoff,
+                                 unsigned last, uint64_t *result) {
+    size_t index = start;
+    uint64_t number = 0;
+    const size_t available = value->length - start;
+    // Eighteen decimal digits fit in every supported 64-bit magnitude.
+    const size_t fast_end = start + (available < 18 ? available : 18);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (fast_end - index >= 8) {
+        uint32_t group;
+        if (!fdn_decimal_eight(value->data + index, &group)) {
+            return FDN_PARSE_INVALID;
+        }
+        number = number * UINT64_C(100000000) + group;
+        index += 8;
+    }
+#endif
+    while (index < fast_end) {
+        const unsigned digit = (unsigned)((unsigned char)value->data[index++] - '0');
+        if (digit > 9) {
+            return FDN_PARSE_INVALID;
+        }
+        number = number * 10 + digit;
+    }
+    while (index < value->length) {
+        const unsigned digit = (unsigned)((unsigned char)value->data[index++] - '0');
+        if (digit > 9) {
+            return FDN_PARSE_INVALID;
+        }
+        if (number > cutoff || (number == cutoff && digit > last)) {
+            return FDN_PARSE_OUT_OF_RANGE;
+        }
+        number = number * 10 + digit;
+    }
+    if (index == start) {
+        return FDN_PARSE_INVALID;
+    }
+    *result = number;
+    return FDN_PARSE_OK;
+}
+
+int32_t foundation_runtime_parse_u64(const fdn_string *value, uint64_t *result) {
+    if (value == NULL || result == NULL || (value->data == NULL && value->length != 0)) {
+        return FDN_PARSE_INVALID;
+    }
+    if (value->length == 0) {
+        return FDN_PARSE_EMPTY;
+    }
+    return fdn_parse_decimal(value, 0, UINT64_MAX / 10, UINT64_MAX % 10, result);
+}
+
+#if defined(FDN_PARSE_X86)
+static bool fdn_decimal_records_has_x86(void) {
+    static atomic_uint capability;
+    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
+    if (selected == 0) {
+        unsigned eax, ebx, ecx, edx;
+        const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+                               (ecx & bit_SSSE3) != 0;
+        selected = available ? 2 : 1;
+        atomic_store_explicit(&capability, selected, memory_order_relaxed);
+    }
+    return selected == 2;
+}
+
+__attribute__((target("ssse3")))
+static size_t fdn_decimal_records_x86(const char *data, size_t length, uint8_t separator,
+                                      uint64_t results[8], size_t *consumed) {
+    size_t digits = 0;
+    while (digits < 8 && (unsigned char)data[digits] != separator) {
+        ++digits;
+    }
+    if (digits == 0 || digits == 8) {
+        return 0;
+    }
+    const size_t width = digits + 1;
+    const unsigned lane = (1u << digits) - 1;
+    const unsigned mask = lane | (lane << 8);
+    const __m128i shift = _mm_cvtsi32_si128((int)((8 - digits) * 8));
+    size_t offset = 0;
+    size_t count = 0;
+    while (count < 8 && length - offset >= width + 8) {
+        const char *pair = data + offset;
+        if ((unsigned char)pair[digits] != separator ||
+            (unsigned char)pair[width + digits] != separator) {
+            break;
+        }
+        uint64_t left, right;
+        memcpy(&left, pair, sizeof(left));
+        memcpy(&right, pair + width, sizeof(right));
+        const __m128i bytes = _mm_unpacklo_epi64(_mm_cvtsi64_si128((long long)left),
+                                                  _mm_cvtsi64_si128((long long)right));
+        const __m128i decimal = _mm_sub_epi8(bytes, _mm_set1_epi8('0'));
+        const __m128i valid = _mm_cmpeq_epi8(decimal,
+            _mm_min_epu8(decimal, _mm_set1_epi8(9)));
+        if (((unsigned)_mm_movemask_epi8(valid) & mask) != mask) {
+            break;
+        }
+        const __m128i aligned = _mm_sll_epi64(decimal, shift);
+        const __m128i pairs = _mm_maddubs_epi16(aligned, _mm_set1_epi16(0x010a));
+        const __m128i groups = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00010064));
+        uint32_t values[4];
+        memcpy(values, &groups, sizeof(values));
+        results[count++] = values[0] * 10000u + values[1];
+        results[count++] = values[2] * 10000u + values[3];
+        offset += width * 2;
+    }
+    *consumed = offset;
+    return count;
+}
+#endif
+
+int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t separator,
+                                             uint64_t *offset, uint64_t results[8],
+                                             size_t *count) {
+    if (value == NULL || offset == NULL || results == NULL || count == NULL ||
+        *offset > (uint64_t)value->length || (value->data == NULL && value->length != 0) ||
+        separator >= 0x80 || (separator >= '0' && separator <= '9')) {
+        return FDN_PARSE_INVALID;
+    }
+    size_t limit = 8;
+    size_t index = (size_t)*offset;
+    *count = 0;
+    if (index == value->length) {
+        return FDN_PARSE_OK;
+    }
+#if defined(FDN_PARSE_X86)
+    if (value->length - index >= 10 && fdn_decimal_records_has_x86()) {
+        // On a width change, consume one scalar record before trying the next pair.
+        limit = 1;
+        size_t consumed = 0;
+        const size_t parsed = fdn_decimal_records_x86(value->data + index,
+            value->length - index, separator, results, &consumed);
+        if (parsed != 0) {
+            *count = parsed;
+            *offset = index + consumed;
+            return FDN_PARSE_OK;
+        }
+    }
+#endif
+    size_t parsed = 0;
+    int32_t status = FDN_PARSE_OK;
+    while (parsed < limit && index < value->length) {
+        const char *start = value->data + index;
+        const size_t length = value->length - index;
+        const char *delimiter = memchr(start, separator, length);
+        const size_t width = delimiter == NULL ? length : (size_t)(delimiter - start);
+        const fdn_string record = fdn_string_static(start, width);
+        status = fdn_parse_decimal(&record, 0, UINT64_MAX / 10, UINT64_MAX % 10, results + parsed);
+        if (status != FDN_PARSE_OK) {
+            break;
+        }
+        index += width + (delimiter != NULL);
+        ++parsed;
+    }
+    *count = parsed;
+    *offset = index;
+    return parsed == 0 ? status : FDN_PARSE_OK;
+}
+
+int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result) {
+    uint64_t magnitude;
+    if (value == NULL || result == NULL || (value->data == NULL && value->length != 0)) {
+        return FDN_PARSE_INVALID;
+    }
+    if (value->length == 0) {
+        return FDN_PARSE_EMPTY;
+    }
+    const bool negative = value->data[0] == '-';
+    const uint64_t maximum = (uint64_t)INT64_MAX;
+    const int32_t status = fdn_parse_decimal(value, negative ? 1 : 0, maximum / 10,
+                                             (unsigned)(maximum % 10) + negative, &magnitude);
+    if (status != FDN_PARSE_OK) {
+        return status;
+    }
+    if (negative && magnitude == maximum + 1) {
+        *result = INT64_MIN;
+    } else {
+        *result = negative ? -(int64_t)magnitude : (int64_t)magnitude;
+    }
+    return FDN_PARSE_OK;
+}
 
 static unsigned char fdn_ascii_lower(unsigned char value) {
     return value >= 'A' && value <= 'Z' ? (unsigned char)(value + ('a' - 'A')) : value;

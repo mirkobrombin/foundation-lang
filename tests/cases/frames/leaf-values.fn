@@ -1,0 +1,55 @@
+import std.text
+
+enum Sample {
+    Present(u64)
+    Missing
+}
+
+fn sample(index u64) Sample {
+    if index == 0 { return .Missing }
+    .Present(index)
+}
+
+fn orderRaw(left *u64, right *u64) void {
+    // SAFETY: the caller passes two distinct writable counters.
+    unsafe {
+        const a = *left
+        const b = *right
+        if a > b {
+            *left = b
+            *right = a
+        }
+    }
+}
+
+fn divideRaw(value *u64, divisor u64) u64 {
+    // SAFETY: the caller passes a live readable counter.
+    unsafe {
+        return *value / divisor
+    }
+}
+
+fn main(args [String]) i32 {
+    var left u64 = 9
+    var right u64 = 4
+    // SAFETY: the counters remain live for both calls.
+    unsafe {
+        orderRaw(addressOf(left), addressOf(right))
+        const divisor u64 = 0 if len(args) != 0 else 2
+        if divideRaw(addressOf(left), divisor) != 2 || right != 9 return 6
+    }
+    const value = "abc"
+    const byte = text.ByteAt(value, 1) else error {
+        discard error
+        return 1
+    }
+    if byte != 98 return 2
+    match text.ByteAt(value, 3) {
+        Ok(found): { discard found return 3 }
+        Err(error): { discard error }
+    }
+    match sample(9) {
+        Present(found): if found == 9 { 0 } else { 4 }
+        Missing: 5
+    }
+}

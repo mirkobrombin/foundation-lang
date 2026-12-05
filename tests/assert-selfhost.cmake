@@ -256,6 +256,8 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/channel-select-match.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/channel-select-match.out"
         "-DBACKEND=${backend}")
+    run_checked("${backend} read owned generic argument" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/read-owned-generic.fn" --backend "${backend}")
     run_checked("${backend} test" "${COMPILER}" test "${tests}" --backend "${backend}")
     if(NOT command_output MATCHES "ok addition returns the sum" OR
        NOT command_output MATCHES "ok explicit pass" OR
@@ -547,6 +549,14 @@ require_same_file("emit-app-plan fixture"
 require_emit_parity("emit-app-plan web" "web-plan.json" emit-app-plan "${web_application}")
 require_rejected_parity("emit-app-plan arguments" 2 "emit-app-plan <source-or-project>"
     emit-app-plan "${application_plan}" -o "${PARITY_DIRECTORY}/invalid.json" --target linux)
+
+run_checked("selfhost state machine LLVM" "${COMPILER}" run "${state_machine}" --backend llvm)
+file(READ "${state_machine}/expected.out" state_machine_output)
+string(REPLACE "\r\n" "\n" state_machine_run "${command_output}")
+string(REPLACE "\r\n" "\n" state_machine_output "${state_machine_output}")
+if(NOT state_machine_run STREQUAL state_machine_output)
+    message(FATAL_ERROR "selfhost state machine LLVM output differs:\n${state_machine_run}")
+endif()
 
 require_emit_parity("emit-fsm Mermaid" "machine.mmd" emit-fsm "${state_machine}"
     --format mermaid --machine Order)

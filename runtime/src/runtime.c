@@ -426,6 +426,7 @@ int32_t fdn_bytes_adopt(uint8_t *data, size_t length, size_t capacity,
     value->data = data;
     value->length = length;
     value->capacity = capacity;
+    value->inline_data = false;
     *result = (uint64_t)(uintptr_t)value;
     return 0;
 }
@@ -4557,12 +4558,27 @@ int32_t foundation_runtime_fs_modified(const fdn_string *path, uint64_t *unix_se
     return 0;
 }
 
+static size_t fdn_text_read_capacity(FILE *file, size_t limit) {
+#if defined(_WIN32)
+    struct _stat64 info;
+    const bool regular = _fstat64(_fileno(file), &info) == 0 &&
+                         (info.st_mode & _S_IFMT) == _S_IFREG;
+#else
+    struct stat info;
+    const bool regular = fstat(fileno(file), &info) == 0 && S_ISREG(info.st_mode);
+#endif
+    // Treat file size as a bounded hint: a stream or a changing file may need more reads.
+    if (regular && info.st_size > 0 && (uint64_t)info.st_size <= limit) {
+        const uint64_t max_hint = UINT64_C(16777216);
+        return (size_t)((uint64_t)info.st_size < max_hint ? (uint64_t)info.st_size : max_hint);
+    }
+    return 0;
+}
+
 int32_t foundation_runtime_fs_read_text_limited(const fdn_string *path, uint64_t max_length,
                                                 fdn_string *result) {
-    char chunk[4096];
     char *data = NULL;
     size_t length = 0;
-    size_t capacity = 0;
     const size_t limit = max_length > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)max_length;
     int32_t status;
     FILE *file;
@@ -4575,50 +4591,43 @@ int32_t foundation_runtime_fs_read_text_limited(const fdn_string *path, uint64_t
     if (file == NULL) {
         return status;
     }
+    size_t capacity = fdn_text_read_capacity(file, limit);
+    if (capacity != 0) {
+        data = fdn_alloc(capacity);
+    }
     for (;;) {
-        const size_t count = fread(chunk, 1, sizeof(chunk), file);
-        if (count != 0) {
-            size_t required;
-            if (count > limit - length) {
+        if (length == capacity) {
+            const int next = fgetc(file);
+            if (next == EOF) {
+                break;
+            }
+            if (length == limit) {
                 fdn_dealloc(data);
                 (void)fclose(file);
                 return 5;
             }
-            required = length + count;
-            if (required > capacity) {
-                size_t next_capacity = capacity == 0 ? sizeof(chunk) : capacity;
-                char *grown;
-                if (next_capacity > limit) {
-                    next_capacity = limit;
-                }
-                while (next_capacity < required) {
-                    if (next_capacity > limit / 2) {
-                        next_capacity = limit;
-                    } else {
-                        next_capacity *= 2;
-                    }
-                }
-                grown = fdn_alloc(next_capacity);
-                if (length != 0) {
-                    (void)memcpy(grown, data, length);
-                }
-                fdn_dealloc(data);
-                data = grown;
-                capacity = next_capacity;
+            size_t grown_capacity = capacity > limit / 2 ? limit : capacity * 2;
+            if (capacity == 0) {
+                grown_capacity = limit < 4096 ? limit : 4096;
             }
-            (void)memcpy(data + length, chunk, count);
-            length = required;
+            char *grown = fdn_alloc(grown_capacity);
+            if (length != 0) {
+                (void)memcpy(grown, data, length);
+            }
+            fdn_dealloc(data);
+            data = grown;
+            capacity = grown_capacity;
+            data[length++] = (char)next;
         }
-        if (count != sizeof(chunk)) {
-            if (ferror(file) != 0) {
-                fdn_dealloc(data);
-                (void)fclose(file);
-                return 4;
-            }
+        const size_t requested = capacity - length;
+        const size_t count = fread(data + length, 1, requested, file);
+        length += count;
+        if (count != requested) {
             break;
         }
     }
-    if (fclose(file) != 0) {
+    const bool read_failed = ferror(file) != 0;
+    if (fclose(file) != 0 || read_failed) {
         fdn_dealloc(data);
         return 4;
     }

@@ -127,6 +127,26 @@ if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: i32 overflow" OR
     message(FATAL_ERROR "checked leaf overflow lost its traceback (${status}):\n${output}${error}")
 endif()
 
+function_body("${module}" "define [^\n]*@fdn_fn_fraction_[0-9]+\\(" remainder)
+string(FIND "${remainder}" "\ncheck.failed." remainder_failure_start)
+if(remainder_failure_start LESS 0)
+    message(FATAL_ERROR "generated LLVM has no remainder failure block:\n${remainder}")
+endif()
+string(SUBSTRING "${remainder}" 0 ${remainder_failure_start} remainder_entry)
+if(remainder_entry MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the remainder frame on entry:\n${remainder}")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" run "${SOURCE}" --backend llvm -- remainder
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: remainder by zero" OR
+   NOT error MATCHES "at main.fraction" OR NOT error MATCHES "at main.main")
+    message(FATAL_ERROR "remainder by zero lost its traceback (${status}):\n${output}${error}")
+endif()
+
 get_filename_component(source_directory "${SOURCE}" DIRECTORY)
 set(loop_source "${source_directory}/loop-bounds.fn")
 run_compiler("counted loop run" run "${loop_source}" --backend llvm)
@@ -139,7 +159,27 @@ endif()
 if(NOT bounded MATCHES "!llvm.loop" OR NOT module MATCHES "llvm.loop.unroll.count")
     message(FATAL_ERROR "generated LLVM gives no unroll hint for the masked counter:\n${bounded}")
 endif()
-foreach(name IN ITEMS borrowed variableStride)
+function_body("${module}" "define [^\n]*@fdn_fn_countZeroes_[0-9]+\\(" counted)
+if(NOT counted MATCHES "call void @llvm.assume")
+    message(FATAL_ERROR "generated LLVM gives no range information for a bounded count:\n${counted}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_boundedDot_[0-9]+\\(" dot)
+if(NOT dot MATCHES "call void @llvm.assume")
+    message(FATAL_ERROR "generated LLVM gives no range information for a bounded dot product:\n${dot}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_fixedDot_[0-9]+\\(" narrow_dot)
+if(NOT narrow_dot MATCHES "add nuw nsw i32" OR narrow_dot MATCHES "call void @llvm.assume")
+    message(FATAL_ERROR "generated LLVM does not narrow the fixed dot product:\n${narrow_dot}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_wideDot_[0-9]+\\(" wide_dot)
+if(wide_dot MATCHES "add nuw nsw i32")
+    message(FATAL_ERROR "generated LLVM narrowed a dot product outside the proven range:\n${wide_dot}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_shortCircuitGuards_[0-9]+\\(" while_guard)
+if(NOT while_guard MATCHES "while.right")
+    message(FATAL_ERROR "generated LLVM does not branch directly on a loop guard:\n${while_guard}")
+endif()
+foreach(name IN ITEMS borrowed variableStride guardedOverflow aliasingGuard)
     function_body("${module}" "define [^\n]*@fdn_fn_${name}_[0-9]+\\(" unbounded)
     if(unbounded MATCHES "call void @llvm.assume|!llvm.loop")
         message(FATAL_ERROR "generated LLVM assumes a bound on ${name}:\n${unbounded}")
@@ -154,3 +194,143 @@ execute_process(
 if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow")
     message(FATAL_ERROR "counted loop lost an overflow check (${status}):\n${output}${error}")
 endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- guarded
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
+   NOT error MATCHES "at main.guardedOverflow")
+    message(FATAL_ERROR "guarded count lost an overflow check (${status}):\n${output}${error}")
+endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- alias
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
+   NOT error MATCHES "at main.aliasingGuard")
+    message(FATAL_ERROR "aliasing guard lost an overflow check (${status}):\n${output}${error}")
+endif()
+
+execute_process(
+    COMMAND "${COMPILER}" run "${loop_source}" --backend llvm -- dot
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "arithmetic error: u64 overflow" OR
+   NOT error MATCHES "at main.overflowingDot")
+    message(FATAL_ERROR "dot product lost an overflow check (${status}):\n${output}${error}")
+endif()
+
+set(leaf_source "${source_directory}/leaf-values.fn")
+run_compiler("scalar leaf C run" run "${leaf_source}" --backend c)
+run_compiler("scalar leaf run" run "${leaf_source}" --backend llvm)
+run_compiler("scalar leaf emission" emit-llvm "${leaf_source}" -o "${WORK}/leaf-values.ll")
+file(READ "${WORK}/leaf-values.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_orderRaw_[0-9]+\\(" raw_leaf)
+if(raw_leaf MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM gives the scalar raw leaf a frame:\n${raw_leaf}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_divideRaw_[0-9]+\\(" raw_checked)
+string(FIND "${raw_checked}" "\ncheck.failed." raw_failure)
+if(raw_failure LESS 0)
+    message(FATAL_ERROR "generated LLVM omits division checks in the raw leaf")
+endif()
+string(SUBSTRING "${raw_checked}" 0 ${raw_failure} raw_entry)
+if(raw_entry MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the checked raw leaf frame eagerly")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" run "${leaf_source}" --backend llvm -- panic
+    RESULT_VARIABLE status
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "division by zero" OR
+   NOT error MATCHES "at main.divideRaw")
+    message(FATAL_ERROR "checked raw leaf lost its panic frame (${status}):\n${error}")
+endif()
+foreach(symbol IN ITEMS std_text_ByteAt sample)
+    function_body("${module}" "define [^\n]*@fdn_fn_${symbol}_[0-9]+\\(" leaf)
+    if(leaf MATCHES "fdn_frame_current_slot")
+        message(FATAL_ERROR "generated LLVM gives ${symbol} a frame:\n${leaf}")
+    endif()
+endforeach()
+
+set(owner_source "${source_directory}/moved-owners.fn")
+foreach(backend IN ITEMS c llvm)
+    execute_process(
+        COMMAND "${COMPILER}" run "${owner_source}" --backend ${backend}
+        RESULT_VARIABLE status
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE error
+    )
+    string(REPLACE "\r\n" "\n" output "${output}")
+    if(NOT status EQUAL 0 OR NOT output STREQUAL "token\ntoken\n")
+        message(FATAL_ERROR "${backend} moved owner cleanup failed (${status}):\n${output}${error}")
+    endif()
+endforeach()
+run_compiler("moved owners emission" emit-llvm "${owner_source}" -o "${WORK}/moved-owners.ll")
+file(READ "${WORK}/moved-owners.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_unbox_[0-9]+\\(" moved)
+if(NOT moved MATCHES "call void @fdn_dealloc" OR moved MATCHES "call void @fdn_drop_(enum|struct)")
+    message(FATAL_ERROR "generated LLVM retains redundant cleanup for a moved owner:\n${moved}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_unwrap_[0-9]+\\(" matched)
+if(matched MATCHES "call void @fdn_drop_enum")
+    message(FATAL_ERROR "generated LLVM retains redundant cleanup for a moved enum payload:\n${matched}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_discardToken_[0-9]+\\(" retained)
+if(NOT retained MATCHES "call void @fdn_drop_enum")
+    message(FATAL_ERROR "generated LLVM omits the drop of an unbound payload:\n${retained}")
+endif()
+
+set(guarded_source "${source_directory}/guarded-call.fn")
+run_compiler("guarded call run" run "${guarded_source}" --backend llvm)
+run_compiler("guarded call emission" emit-llvm "${guarded_source}" -o "${WORK}/guarded-call.ll")
+file(READ "${WORK}/guarded-call.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_guarded_[0-9]+\\(" guarded)
+string(FIND "${guarded}" "\ncheck.failed" guarded_failure)
+if(guarded_failure LESS 0)
+    message(FATAL_ERROR "generated LLVM omits the guarded overflow path:\n${guarded}")
+endif()
+string(SUBSTRING "${guarded}" 0 ${guarded_failure} guarded_entry)
+if(guarded_entry MATCHES "fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the guarded frame on entry:\n${guarded}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_guardedRaw_[0-9]+\\(" guarded_raw)
+string(REGEX MATCHALL "store ptr [^\n]*@fdn_frame_current_slot" raw_frame_stores "${guarded_raw}")
+list(LENGTH raw_frame_stores raw_frames)
+if(NOT raw_frames EQUAL 2)
+    message(FATAL_ERROR "only the guarded fallback may link a frame:\n${guarded_raw}")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" run "${guarded_source}" --backend llvm -- raw
+    RESULT_VARIABLE status
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "guarded call failed" OR
+   NOT error MATCHES "at main.guardedRaw")
+    message(FATAL_ERROR "guarded raw fallback lost its panic frame (${status}):\n${error}")
+endif()
+foreach(mode IN ITEMS call overflow)
+    if(mode STREQUAL "call")
+        set(expected "guarded call failed")
+    else()
+        set(expected "arithmetic error: u64 overflow")
+    endif()
+    execute_process(
+        COMMAND "${COMPILER}" run "${guarded_source}" --backend llvm -- "${mode}"
+        RESULT_VARIABLE status
+        ERROR_VARIABLE error
+    )
+    if(status STREQUAL "0" OR NOT error MATCHES "${expected}" OR
+       NOT error MATCHES "at main.guarded")
+        message(FATAL_ERROR "guarded frame missing on ${mode} (${status}):\n${error}")
+    endif()
+endforeach()

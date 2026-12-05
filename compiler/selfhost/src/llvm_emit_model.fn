@@ -38,6 +38,7 @@ struct llvmModuleEmission {
     globals own text.Builder
     functions own text.Builder
     nextString u64
+    ownerSlotFunctions own arena<u64> = newArena<u64>()
     frameSlot bool = false
     library bool = false
     debugNodes own text.Builder = text.NewBuilder()
@@ -54,6 +55,9 @@ struct llvmFunctionEmission {
     block u64
     taskState u64
     taskPoll bool
+    ownerSlotReturn bool = false
+    ownerSlotInitializer Option<u64> = .None
+    ownerReplacement llvmOwnerReplacement = llvmOwnerReplacement {}
     locals own arena<String>
     activeLocals own arena<Option<String>>
     loops own arena<llvmLoopTarget>
@@ -65,6 +69,7 @@ struct llvmFunctionEmission {
     stackSlots own arena<String> = newArena<String>()
     deferredFrame llvmDeferredFrame = llvmDeferredFrame {}
     frameLocation String = ""
+    narrowAccumulation Option<u64> = .None
     locationLine u64 = 0
     locationColumn u64 = 0
     storedLine u64 = 0
@@ -79,6 +84,7 @@ struct llvmDeferredFrame {
     packageName String = ""
     functionName String = ""
     sourceName String = ""
+    guardedCallee Option<u64> = .None
 }
 
 fn newLlvmModuleEmission() own llvmModuleEmission {

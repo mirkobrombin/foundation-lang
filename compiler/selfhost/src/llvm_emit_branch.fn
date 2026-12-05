@@ -3,6 +3,52 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn llvmEmitWhileCondition(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    condition u64,
+    bodyBlock String,
+    endBlock String
+) bool {
+    const firExpression { value type span } = cExpressionAt(&function, condition)
+    discard type
+    discard span
+    match value {
+        Binary(binary): {
+            const conjunction = match binary.operation { And: true _: false }
+            if conjunction || match binary.operation { Or: true _: false } {
+                var left = llvmEmitExpression(
+                    &builder, &module, &program, &function, &state, binary.left)
+                if left.diverges return true
+                const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
+                const rightBlock = llvmNextBlock(&state, "while.right")
+                if conjunction {
+                    llvmConditionalBranch(&builder, &state, leftValue, rightBlock, endBlock)
+                } else {
+                    llvmConditionalBranch(&builder, &state, leftValue, bodyBlock, rightBlock)
+                }
+                llvmBlock(&builder, &state, rightBlock)
+                var right = llvmEmitExpression(
+                    &builder, &module, &program, &function, &state, binary.right)
+                if !right.diverges {
+                    const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
+                    llvmConditionalBranch(&builder, &state, rightValue, bodyBlock, endBlock)
+                }
+                return false
+            }
+        }
+        _: {}
+    }
+    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, condition)
+    if emitted.diverges return true
+    const conditionValue = llvmEnsureValue(&program, &builder, &state, &emitted)
+    llvmConditionalBranch(&builder, &state, conditionValue, bodyBlock, endBlock)
+    false
+}
+
 fn llvmEmitConditionalBranchValue(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -19,7 +65,7 @@ fn llvmEmitConditionalBranchValue(
     var statement u64 = 0
     while statement < selected.statements.len() {
         if llvmEmitStatement(&builder, &module, &program, &function,
-            &state, cU64At(&selected.statements, statement)) {
+            &state, cU64At(&selected.statements, statement), block, statement) {
             return true
         }
         statement += 1
@@ -101,7 +147,7 @@ fn llvmEmitMatchBinding(
     local u64,
     payload String,
     &payloadType semanticType
-) void {
+) bool {
     var localType = llvmLocalTypeAt(&function, local)
     if localType.kind.Matches("View") &&
         !payloadType.kind.Matches("Own") &&
@@ -122,6 +168,7 @@ fn llvmEmitMatchBinding(
         }
     }
     llvmActivateLocal(&builder, &program, &function, &state, local)
+    localType.kind.Matches("Own")
 }
 
 fn llvmEmitMatchExpression(
@@ -205,7 +252,7 @@ fn llvmEmitMatchExpression(
         match arm.guardBinding {
             None: {}
             Some(local): {
-                llvmEmitMatchBinding(&builder, &program, &function,
+                discard llvmEmitMatchBinding(&builder, &program, &function,
                     &state, local, payload, &payloadType)
             }
         }
@@ -222,19 +269,17 @@ fn llvmEmitMatchExpression(
                 llvmBlock(&builder, &state, guardedBlock)
             }
         }
-        match arm.binding {
-            None: {}
-            Some(local): {
-                llvmEmitMatchBinding(&builder, &program, &function,
-                    &state, local, payload, &payloadType)
-            }
+        const movedOwner = match arm.binding {
+            None: false
+            Some(local): llvmEmitMatchBinding(&builder, &program, &function,
+                &state, local, payload, &payloadType)
         }
         var armExits = false
         var block = cBlockAt(&function, arm.block)
         var statement u64 = 0
         while statement < block.statements.len() && !armExits {
             armExits = llvmEmitStatement(&builder, &module, &program,
-                &function, &state, cU64At(&block.statements, statement))
+                &function, &state, cU64At(&block.statements, statement), arm.block, statement)
             statement += 1
         }
         if !armExits {
@@ -262,8 +307,10 @@ fn llvmEmitMatchExpression(
         if !armExits {
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &arm.drops)
-            llvmEmitDropAddress(&builder, &module, &program,
-                &state, &sourceType, sourceAddress)
+            if arm.wildcard || (!movedOwner && llvmTypeRequiresDrop(&program, &payloadType)) {
+                llvmEmitDropAddress(&builder, &module, &program,
+                    &state, &sourceType, sourceAddress)
+            }
             llvmBranch(&builder, &state, doneBlock)
         }
         nextBlock = following

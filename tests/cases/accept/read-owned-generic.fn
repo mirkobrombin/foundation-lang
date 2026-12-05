@@ -1,0 +1,23 @@
+struct item {
+    value u8
+}
+
+fn read<T>(value T, callback fn(T) u8) u8 {
+    callback(value)
+}
+
+fn makeItem() own item {
+    own item { value = 17 }
+}
+
+fn main() i32 {
+    const callback fn(own item) u8 = fn(value) {
+        value.value
+    }
+    const owned = own item { value = 42 }
+    if callback(owned) != 42 return 1
+    if read<own item>(owned, callback) != 42 return 2
+    if owned.value != 42 return 3
+    if callback(makeItem()) != 17 return 4
+    0
+}

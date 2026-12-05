@@ -15,6 +15,46 @@ static void assert_text(fdn_string value, const char *expected) {
     assert(memcmp(value.data, expected, value.length) == 0);
 }
 
+static void assert_sha256_split_blocks(void) {
+    static const uint8_t expected[32] = {
+        0x61, 0xa5, 0x31, 0xd1, 0xa4, 0x45, 0x0d, 0x7c,
+        0x76, 0xd0, 0x10, 0x39, 0xe9, 0x2e, 0x58, 0xc3,
+        0x4a, 0x19, 0xc9, 0xc8, 0x8e, 0x98, 0x4c, 0x28,
+        0x35, 0x57, 0xa6, 0x8e, 0x36, 0x98, 0x84, 0x61,
+    };
+    static const size_t chunks[] = {7, 128, 58};
+    uint8_t input[193];
+    uint8_t actual[32];
+    uint64_t hash = foundation_runtime_sha256_open();
+    uint64_t result = 0;
+    for (size_t index = 0; index < sizeof(input); ++index) {
+        input[index] = (uint8_t)(index * 73 + 11);
+    }
+    size_t offset = 0;
+    for (size_t index = 0; index < sizeof(chunks) / sizeof(*chunks); ++index) {
+        uint64_t part = 0;
+        assert(foundation_runtime_bytes_copy_from_raw(input + offset, chunks[index], &part) == 0);
+        assert(foundation_runtime_sha256_update_bytes(hash, part) == 0);
+        foundation_runtime_bytes_close(&part);
+        offset += chunks[index];
+    }
+    assert(foundation_runtime_sha256_finish(&hash, &result) == 0);
+    assert(hash == 0);
+    assert(foundation_runtime_bytes_copy_to_raw(result, actual, sizeof(actual)) == 0);
+    assert(memcmp(expected, actual, sizeof(expected)) == 0);
+    foundation_runtime_bytes_close(&result);
+
+    uint64_t full = 0;
+    assert(foundation_runtime_bytes_copy_from_raw(input, sizeof(input), &full) == 0);
+    const size_t before_sum = fdn_total_allocations();
+    memset(actual, 0, sizeof(actual));
+    assert(foundation_runtime_sha256_sum(full, actual) == 0);
+    assert(memcmp(expected, actual, sizeof(expected)) == 0);
+    assert(fdn_total_allocations() == before_sum);
+    assert(foundation_runtime_sha256_sum(0, actual) == 1);
+    foundation_runtime_bytes_close(&full);
+}
+
 int main(void) {
     static const char hmac_key[20] = {
         '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b',
@@ -169,7 +209,9 @@ int main(void) {
 
     assert(foundation_runtime_base64_encode(abc, &encoded_standard) == 0);
     assert_text(encoded_standard, "YWJj");
+    const size_t before_decode = fdn_total_allocations();
     assert(foundation_runtime_base64_decode(&encoded_standard, &decoded_standard) == 0);
+    assert(fdn_total_allocations() - before_decode == 1);
     assert(foundation_runtime_bytes_constant_time_equal(abc, decoded_standard));
     fdn_string_drop(&encoded_standard);
     encoded_standard = fdn_string_static("YWJjZA==", 8);
@@ -179,6 +221,47 @@ int main(void) {
     foundation_runtime_bytes_close(&stored);
     encoded_standard = fdn_string_static("YWJjZA=", 7);
     assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+    encoded_standard = fdn_string_static("YWI=", 4);
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 0);
+    assert(foundation_runtime_bytes_to_text(stored, &text) == 0);
+    assert_text(text, "ab");
+    foundation_runtime_bytes_close(&stored);
+    static const char *invalid_standard[] = {"ZA==YWJj", "YQ=A", "YR==", "YWJ="};
+    for (size_t index = 0; index < sizeof(invalid_standard) / sizeof(*invalid_standard); ++index) {
+        const char *input = invalid_standard[index];
+        encoded_standard = fdn_string_static(input, strlen(input));
+        assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+        assert(stored == 0);
+    }
+
+    char vector_encoded[] = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMA==";
+    encoded_standard = fdn_string_static(vector_encoded, sizeof(vector_encoded) - 1);
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 0);
+    assert(foundation_runtime_bytes_length(stored, &length) == 0);
+    assert(length == 49);
+    for (uint64_t index = 0; index < length; ++index) {
+        assert(foundation_runtime_bytes_at(stored, index, &byte) == 0);
+        assert(byte == index);
+    }
+    fdn_string encoded_vector = fdn_string_static("", 0);
+    assert(foundation_runtime_base64_encode(stored, &encoded_vector) == 0);
+    assert_text(encoded_vector, vector_encoded);
+    assert(foundation_runtime_base64url_encode(stored, &encoded_vector) == 0);
+    assert_text(encoded_vector, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMA");
+    uint64_t decoded_vector = 0;
+    assert(foundation_runtime_base64url_decode(&encoded_vector, &decoded_vector) == 0);
+    assert(foundation_runtime_bytes_constant_time_equal(stored, decoded_vector));
+    foundation_runtime_bytes_close(&decoded_vector);
+    fdn_string_drop(&encoded_vector);
+    foundation_runtime_bytes_close(&stored);
+    const char saved = vector_encoded[17];
+    vector_encoded[17] = '=';
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+    assert(stored == 0);
+    vector_encoded[17] = saved;
+    vector_encoded[sizeof(vector_encoded) - 4] = 'B';
+    assert(foundation_runtime_base64_decode(&encoded_standard, &stored) == 2);
+    assert(stored == 0);
 
     assert(foundation_runtime_hmac_sha256(key, message, &digest) == 0);
     assert(foundation_runtime_bytes_constant_time_equal(digest, expected_digest));
@@ -193,6 +276,7 @@ int main(void) {
     assert(foundation_runtime_pbkdf2_sha256(key, message, 0, &stored) == 2);
     assert(stored == 0);
 
+    assert_sha256_split_blocks();
     sha256 = foundation_runtime_sha256_open();
     assert(sha256 != 0);
     assert(foundation_runtime_sha256_update_text(sha256, &sha256_prefix) == 0);

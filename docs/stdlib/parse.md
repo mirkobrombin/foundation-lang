@@ -15,12 +15,27 @@ fn U8(value String) Result<u8, IntegerError>
 fn U16(value String) Result<u16, IntegerError>
 fn U32(value String) Result<u32, IntegerError>
 fn U64(value String) Result<u64, IntegerError>
+fn U64Records(
+    value String,
+    separator u8,
+    &offset u64,
+    &records U64RecordBatch
+) Result<usize, IntegerError>
 fn Usize(value String) Result<usize, IntegerError>
 ```
 
 The parsers distinguish empty input, non-decimal bytes, and overflow. They accept each complete
 integer range and do not ignore whitespace. Signed parsers accept one leading `-`; unsigned parsers
 reject signs. A leading `+` is not accepted.
+
+`U64Records` fills up to eight slots with decimal integers starting at the byte `offset`.
+The separator must be an ASCII byte outside `0` through `9`. A final separator is optional.
+The returned count can be less than eight. Only the slots before that count in
+`U64RecordBatch.Values` are written.
+Each successful call advances `offset` past the last value and separator consumed and returns
+zero at end of input. If an empty, malformed, or overflowing record follows valid records,
+the call returns the valid prefix and leaves the offset at the failed record. Calling again
+returns its `IntegerError` without advancing the offset.
 
 `Bool` trims Unicode White Space code points and compares ASCII letters without case. It accepts
 `1`, `t`, `true`, `yes`, `y`, and `on` as true. It accepts `0`, `f`, `false`, `no`, `n`, and `off`

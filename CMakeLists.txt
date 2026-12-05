@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.2.1 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.3.0 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -1845,6 +1845,23 @@ if(BUILD_TESTING)
     target_link_libraries(foundation_runtime_channel_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_blocking_test runtime/tests/blocking_test.c)
     target_link_libraries(foundation_runtime_blocking_test PRIVATE foundation_runtime)
+
+    # These tests use assert for both checks and calls that exercise the runtime.
+    if(MSVC)
+        set(foundation_assert_option /UNDEBUG)
+    else()
+        set(foundation_assert_option -UNDEBUG)
+    endif()
+    foreach(runtime_assert_test IN ITEMS
+        foundation_runtime_crypto_test
+        foundation_runtime_desktop_test
+        foundation_runtime_task_test
+        foundation_runtime_cancellation_test
+        foundation_runtime_channel_test
+        foundation_runtime_blocking_test
+    )
+        target_compile_options(${runtime_assert_test} PRIVATE ${foundation_assert_option})
+    endforeach()
     add_executable(foundation_runtime_pool_test runtime/tests/pool_test.c)
     target_link_libraries(foundation_runtime_pool_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_reactor_test runtime/tests/reactor_test.c)

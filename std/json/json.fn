@@ -2,6 +2,41 @@ package std.json
 
 import std.text
 
+extern c fn keyHash(value String) u64 as foundation_runtime_string_hash_fnv1a
+
+extern c fn matchesAt(
+    value String,
+    offset u64,
+    part String
+) bool as foundation_runtime_string_matches_at
+
+extern c fn nextJsonByte(
+    value String,
+    &offset u64
+) u64 as foundation_runtime_string_next_json_byte
+
+extern c fn nextStringByte(
+    value String,
+    &offset u64
+) u64 as foundation_runtime_string_next_json_string_byte
+
+extern c fn readPlainString(
+    value String,
+    &offset u64,
+    &result String
+) u64 as foundation_runtime_json_read_plain_string
+
+extern c fn scanNumber(
+    value String,
+    &offset u64
+) bool as foundation_runtime_json_scan_number
+
+extern c fn scanLiteralBlock(
+    value String,
+    &offset u64,
+    &tags u16
+) bool as foundation_runtime_json_literal_block
+
 enum ErrorKind {
     UnexpectedEnd
     UnexpectedToken
@@ -51,11 +86,11 @@ fn DefaultStringifyOptions() StringifyOptions {
 enum container {
     Items(own Array)
     Fields(own Object)
+    ParsedFields(own parsedObject)
 }
 
 struct frame {
-    container container
-    key String
+    value Option<openFrame>
     below Option<own frame>
 }
 
@@ -66,11 +101,17 @@ struct openFrame {
 
 struct frameStack {
     top Option<own frame>
+    spare Option<own frame>
     depth u64
 
     fn push(&self, $container container, $key String) void {
+        const value = openFrame { container = container key = key }
         const below = replace self.top with .None
-        self.top = .Some(own frame { container = container key = key below = below })
+        const available = replace self.spare with .None
+        self.top = match available {
+            None: .Some(own frame { value = .Some(value) below = below })
+            Some(node): fillFrame($node, $value, $below)
+        }
         self.depth = self.depth + 1
     }
 
@@ -83,10 +124,12 @@ struct frameStack {
     }
 
     fn detach(&self, $node own frame) Option<openFrame> {
-        const frame { container key below } = node
-        self.top = below
+        var detached = node
+        const value = replace detached.value with .None
+        self.top = replace detached.below with .None
+        self.spare = .Some(detached)
         self.depth = self.depth - 1
-        .Some(openFrame { container = container key = key })
+        value
     }
 
     fn drop(&self) void {
@@ -96,6 +139,13 @@ struct frameStack {
             running = discardFrame($selected)
         }
     }
+}
+
+fn fillFrame($node own frame, $value openFrame, $below Option<own frame>) Option<own frame> {
+    var current = node
+    current.value = .Some(value)
+    current.below = below
+    .Some(current)
 }
 
 fn discardFrame($selected Option<openFrame>) bool {
@@ -110,7 +160,8 @@ fn discardFrame($selected Option<openFrame>) bool {
 
 struct valueRelease {
     pending Option<own item>
-    items Option<own item>
+    items Option<own itemBlock>
+    back Option<own itemBlock> = .None
     fields Option<own field>
 
     fn run(&self) void {
@@ -125,14 +176,20 @@ struct valueRelease {
     fn releaseItem(&self) bool {
         const selected = replace self.items with .None
         match selected {
-            None: false
+            None: {
+                const remaining = replace self.back with .None
+                match remaining {
+                    None: false
+                    Some(node): self.acceptItem($node)
+                }
+            }
             Some(node): self.acceptItem($node)
         }
     }
 
-    fn acceptItem(&self, $node own item) bool {
-        const item { value next } = node
-        self.items = next
+    fn acceptItem(&self, $node own itemBlock) bool {
+        const poppedBlock { value remainder } = popBlock($node)
+        self.items = remainder
         self.keep($value)
         true
     }
@@ -187,9 +244,7 @@ struct valueRelease {
         const item { value next } = node
         self.pending = next
         match value {
-            Array(array): {
-                self.items = takeItems($array)
-            }
+            Array(array): self.takeArray($array)
             Object(object): {
                 self.fields = takeFields($object)
             }
@@ -206,12 +261,30 @@ struct valueRelease {
         }
         true
     }
-}
 
-fn takeItems($array own Array) Option<own item> {
-    var drained = array
-    drained.length = 0
-    replace drained.head with .None
+    fn takeArray(&self, $array own Array) void {
+        var drained = array
+        drained.length = 0
+        self.items = replace drained.head with .None
+        self.back = replace drained.back with .None
+        const first = replace drained.small with .None
+        self.keepSmall($first)
+    }
+
+    fn keepSmall(&self, $first Option<own item>) void {
+        var current = first
+        while true {
+            const selected = replace current with .None
+            match selected {
+                None: { return }
+                Some(node): {
+                    const item { value next } = node
+                    current = next
+                    self.keep($value)
+                }
+            }
+        }
+    }
 }
 
 fn takeFields($object own Object) Option<own field> {
@@ -231,22 +304,74 @@ struct field {
     next Option<own field>
 }
 
-struct itemReverse {
-    current Option<own item>
-    result Option<own item>
+struct itemBlock {
+    values [8]Value
+    literals u16 = 0
+    first u8 = 0
+    used u8 = 1
+    next Option<own itemBlock>
+}
 
-    fn step(&self, $selected Option<own item>) bool {
+struct poppedBlock {
+    value Value
+    remainder Option<own itemBlock>
+}
+
+fn popBlock($node own itemBlock) poppedBlock {
+    var block = node
+    const value Value = if block.literals == 0 {
+        replace block.values[usize.From(block.first)] with .Null
+    } else {
+        const tag = (block.literals >> (u16.From(block.first) * 2)) & 3
+        if tag == 1 { .Null } else { .Bool(tag == 3) }
+    }
+    block.first += 1
+    if block.first == block.used {
+        const remainder = replace block.next with .None
+        return poppedBlock { value = value remainder = remainder }
+    }
+    poppedBlock { value = value remainder = .Some($block) }
+}
+
+fn newBlock($value Value, $next Option<own itemBlock>) own itemBlock {
+    own itemBlock {
+        values = [value, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
+        next = next
+    }
+}
+
+fn appendBlock($previous Option<own itemBlock>, $value Value) own itemBlock {
+    match previous {
+        None: newBlock($value, .None)
+        Some(node): {
+            var block = node
+            if usize.From(block.used) == len(block.values) {
+                return newBlock($value, .Some($block))
+            }
+            const empty = replace block.values[usize.From(block.used)] with value
+            discard empty
+            block.used += 1
+            block
+        }
+    }
+}
+
+struct itemReverse {
+    current Option<own itemBlock>
+    result Option<own itemBlock>
+
+    fn step(&self, $selected Option<own itemBlock>) bool {
         match selected {
             None: false
             Some(node): self.accept($node)
         }
     }
 
-    fn accept(&self, $node own item) bool {
-        const item { value next } = node
+    fn accept(&self, $node own itemBlock) bool {
+        var current = node
         const previous = replace self.result with .None
-        self.result = .Some(own item { value = value next = previous })
-        self.current = next
+        self.current = replace current.next with previous
+        self.result = .Some($current)
         true
     }
 }
@@ -263,12 +388,24 @@ struct fieldReverse {
     }
 
     fn accept(&self, $node own field) bool {
-        const field { key value next } = node
+        var current = node
         const previous = replace self.result with .None
-        self.result = .Some(own field { key = key value = value next = previous })
-        self.current = next
+        self.current = replace current.next with previous
+        self.result = .Some($current)
         true
     }
+}
+
+fn reverseFields($head Option<own field>, $tail Option<own field>) Option<own field> {
+    var state = fieldReverse { current = head result = tail }
+    var running = true
+    while running {
+        const selected = replace state.current with .None
+        running = state.step($selected)
+    }
+    const fieldReverse { current result } = state
+    discard current
+    result
 }
 
 struct fieldSearch {
@@ -284,13 +421,13 @@ struct fieldSearch {
     }
 
     fn accept(&self, expected String, $node own field) bool {
-        const field { key value next } = node
-        if text.Equal(key, expected) {
+        var current = node
+        if text.Equal(current.key, expected) {
             self.found = true
         }
         const previous = replace self.result with .None
-        self.result = .Some(own field { key = key value = value next = previous })
-        self.current = next
+        self.current = replace current.next with previous
+        self.result = .Some($current)
         true
     }
 }
@@ -309,34 +446,37 @@ struct fieldTake {
     }
 
     fn accept(&self, expected String, $node own field) bool {
-        const field { key value next } = node
-        if !self.found && text.Equal(key, expected) {
+        if !self.found && text.Equal(node.key, expected) {
+            const field { key value next } = node
             discard key
             self.value = .Some(value)
             self.found = true
+            self.current = next
         } else {
+            var current = node
             const previous = replace self.remaining with .None
-            self.remaining = .Some(own field {
-                key = key
-                value = value
-                next = previous
-            })
+            self.current = replace current.next with previous
+            self.remaining = .Some($current)
         }
-        self.current = next
         true
     }
 }
 
 struct Array {
-    head Option<own item>
+    small Option<own item> = .None
+    head Option<own itemBlock>
+    back Option<own itemBlock> = .None
     length u64
 
     fn drop(&self) void {
         var release = valueRelease {
             pending = .None
             items = replace self.head with .None
+            back = replace self.back with .None
             fields = .None
         }
+        const first = replace self.small with .None
+        release.keepSmall($first)
         release.run()
     }
 
@@ -344,15 +484,9 @@ struct Array {
         self.length
     }
 
-    fn pushFront(&self, $value Value) void {
-        const previous = replace self.head with .None
-        self.head = .Some(own item { value = value next = previous })
-        self.length = self.length + 1
-    }
-
-    fn reverse(&self) void {
+    fn refill(&self) void {
         var state = itemReverse {
-            current = replace self.head with .None
+            current = replace self.back with .None
             result = .None
         }
         var running = true
@@ -365,18 +499,92 @@ struct Array {
         self.head = result
     }
 
-    fn PopFront(&self) Option<Value> {
+    fn takeFirst(&self) Option<own itemBlock> {
         const current = replace self.head with .None
         match current {
-            None: .None
-            Some(node): popItem(&self, $node)
+            None: {
+                if self.length == 0 return .None
+                self.refill()
+                replace self.head with .None
+            }
+            Some(node): .Some(node)
         }
     }
 
+    fn PopFront(&self) Option<Value> {
+        if self.length <= 2 {
+            const first = replace self.small with .None
+            match first {
+                None: {}
+                Some(node): {
+                    const item { value next } = node
+                    self.small = next
+                    self.length -= 1
+                    return .Some(value)
+                }
+            }
+        }
+        const current = self.takeFirst()
+        match current {
+            None: .None
+            Some(node): {
+                const poppedBlock { value remainder } = popBlock($node)
+                self.head = remainder
+                self.length -= 1
+                .Some(value)
+            }
+        }
+    }
+
+    fn addLiteralBlock(&self, tags u16) void {
+        const previous = replace self.back with .None
+        self.back = .Some(own itemBlock {
+            values = [.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
+            literals = tags
+            used = 8
+            next = previous
+        })
+        self.length += 8
+    }
+
     fn Add(&self, $value Value) void {
-        self.reverse()
-        self.pushFront($value)
-        self.reverse()
+        if self.length == 0 {
+            self.small = .Some(own item { value = value next = .None })
+            self.length = 1
+            return
+        }
+        if self.length <= 2 {
+            const first = replace self.small with .None
+            match first {
+                None: {}
+                Some(node): {
+                    if self.length == 1 {
+                        var head = node
+                        head.next = .Some(own item { value = value next = .None })
+                        self.small = .Some($head)
+                        self.length = 2
+                        return
+                    }
+                    const item { value as firstValue next } = node
+                    const second = match next {
+                        None: panic("JSON array prefix is incomplete")
+                        Some(found): found
+                    }
+                    const item { value as secondValue next as tail } = second
+                    discard tail
+                    self.back = .Some(own itemBlock {
+                        values = [firstValue, secondValue, value, .Null, .Null, .Null, .Null, .Null]
+                        used = 3
+                        next = .None
+                    })
+                    self.length = 3
+                    return
+                }
+            }
+        }
+        const previous = replace self.back with .None
+        self.back = .Some(appendBlock($previous, $value))
+        self.length += 1
     }
 }
 
@@ -413,18 +621,8 @@ struct Object {
     }
 
     fn reverse(&self) void {
-        var state = fieldReverse {
-            current = replace self.fields with .None
-            result = .None
-        }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step($selected)
-        }
-        const fieldReverse { current result } = state
-        discard current
-        self.fields = result
+        const selected = replace self.fields with .None
+        self.fields = reverseFields($selected, .None)
     }
 
     fn hasKey(&self, expected String) bool {
@@ -476,18 +674,12 @@ struct Object {
     }
 
     fn sort(&self) void {
-        var state = fieldSort {
-            pending = replace self.fields with .None
-            sorted = .None
-        }
-        while state.step() {}
-        state.reverse()
-        const fieldSort { pending sorted } = state
-        discard pending
-        self.fields = sorted
+        const fields = replace self.fields with .None
+        self.fields = sortFields($fields, self.length)
     }
 
-    fn popFront(&self) Option<entry> {
+    // Removes the first remaining key and value in object order.
+    fn PopFront(&self) Option<ObjectEntry> {
         const selected = replace self.fields with .None
         match selected {
             None: .None
@@ -496,100 +688,88 @@ struct Object {
     }
 }
 
-struct entry {
-    key String
-    value Value
+struct ObjectEntry {
+    Key String
+    Value Value
 }
 
-struct fieldSort {
-    pending Option<own field>
-    sorted Option<own field>
+fn sortFields($fields Option<own field>, length u64) Option<own field> {
+    if length <= 1 return fields
+    const leftLength = length / 2
+    var split = fieldReverse { current = fields result = .None }
+    var remaining = leftLength
+    while remaining > 0 {
+        const selected = replace split.current with .None
+        if !split.step($selected) {
+            panic("JSON object length invariant failed")
+        }
+        remaining -= 1
+    }
+    const fieldReverse { current as right result as left } = split
+    mergeFields(sortFields($left, leftLength), sortFields($right, length - leftLength))
+}
+
+struct fieldMerge {
+    left Option<own field>
+    right Option<own field>
+    reversed Option<own field>
 
     fn step(&self) bool {
-        const selected = replace self.pending with .None
-        match selected {
+        const left = replace self.left with .None
+        match left {
             None: false
             Some(node): self.choose($node)
         }
     }
 
-    fn choose(&self, $node own field) bool {
-        const field { key value next } = node
-        var choice = fieldChoice {
-            bestKey = key
-            bestValue = value
-            candidates = next
-            remaining = .None
+    fn choose(&self, $left own field) bool {
+        const right = replace self.right with .None
+        match right {
+            None: {
+                self.left = .Some($left)
+                false
+            }
+            Some(node): {
+                self.mergePair($left, $node)
+                true
+            }
         }
-        while choice.step() {}
-        const fieldChoice { bestKey bestValue candidates remaining } = choice
-        discard candidates
-        const previous = replace self.sorted with .None
-        self.sorted = .Some(own field {
-            key = bestKey
-            value = bestValue
-            next = previous
-        })
-        self.pending = remaining
-        true
     }
 
-    fn reverse(&self) void {
-        var state = fieldReverse {
-            current = replace self.sorted with .None
-            result = .None
+    fn mergePair(&self, $left own field, $right own field) void {
+        if text.Compare(left.key, right.key) <= 0 {
+            var selected = left
+            const previous = replace self.reversed with .None
+            self.left = replace selected.next with previous
+            self.right = .Some($right)
+            self.reversed = .Some($selected)
+        } else {
+            var selected = right
+            const previous = replace self.reversed with .None
+            self.right = replace selected.next with previous
+            self.left = .Some($left)
+            self.reversed = .Some($selected)
         }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step($selected)
-        }
-        const fieldReverse { current result } = state
-        discard current
-        self.sorted = result
     }
+
 }
 
-struct fieldChoice {
-    bestKey String
-    bestValue Value
-    candidates Option<own field>
-    remaining Option<own field>
-
-    fn step(&self) bool {
-        const selected = replace self.candidates with .None
-        match selected {
-            None: false
-            Some(node): self.accept($node)
+fn mergeFields($left Option<own field>, $right Option<own field>) Option<own field> {
+    var merge = fieldMerge { left = left right = right reversed = .None }
+    while merge.step() {}
+    const fieldMerge { left as restLeft right as restRight reversed } = merge
+    match restLeft {
+        None: reverseFields($reversed, $restRight)
+        Some(node): {
+            discard restRight
+            reverseFields($reversed, .Some($node))
         }
-    }
-
-    fn accept(&self, $node own field) bool {
-        const field { key value next } = node
-        self.candidates = next
-        if text.Compare(key, self.bestKey) < 0 {
-            const previous = replace self.remaining with .None
-            self.remaining = .Some(own field {
-                key = replace self.bestKey with key
-                value = replace self.bestValue with value
-                next = previous
-            })
-        } else {
-            const previous = replace self.remaining with .None
-            self.remaining = .Some(own field {
-                key = key
-                value = value
-                next = previous
-            })
-        }
-        true
     }
 }
 
 fn restoreFirstField(&object Object, $node own field) Option<String> {
-    const field { key value next } = node
-    const result = text.Copy(key)
-    object.fields = .Some(own field { key = key value = value next = next })
+    const result = text.Copy(node.key)
+    object.fields = .Some($node)
     .Some(result)
 }
 
@@ -602,6 +782,125 @@ enum Value {
     Object(own Object)
 }
 
+struct parsedHash {
+    values [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    count usize = 0
+    zero hashBranch = hashBranch {}
+    one hashBranch = hashBranch {}
+
+    fn insert(&self, hash u64, bits u64) bool {
+        var index usize = 0
+        while index < self.count {
+            if self.values[index] == hash return false
+            index += 1
+        }
+        if self.count < len(self.values) {
+            self.values[self.count] = hash
+            self.count += 1
+            return true
+        }
+        if (bits & 1) == 0 {
+            return self.zero.insert(hash, bits >> 1)
+        }
+        self.one.insert(hash, bits >> 1)
+    }
+}
+
+struct hashBranch {
+    node Option<own parsedHash> = .None
+
+    fn insert(&self, hash u64, bits u64) bool {
+        const current = replace self.node with .None
+        match current {
+            None: {
+                self.node = .Some(own parsedHash { values = [hash, 0, 0, 0, 0, 0, 0, 0] count = 1 })
+                true
+            }
+            Some(node): {
+                var entry = node
+                const inserted = entry.insert(hash, bits)
+                self.node = .Some($entry)
+                inserted
+            }
+        }
+    }
+}
+
+struct parsedObject {
+    hashes hashBranch
+    odd Object
+    even Object
+    count u64
+
+    fn insertKey(&self, key String) bool {
+        const hash = keyHash(key)
+        if self.hashes.insert(hash, hash) return true
+        // Check the owned keys on a hash hit, then restore both chains.
+        const oddMatch = self.odd.hasKey(key)
+        self.odd.reverse()
+        if oddMatch return false
+        const evenMatch = self.even.hasKey(key)
+        self.even.reverse()
+        !evenMatch
+    }
+
+    fn append(&self, $key String, $value Value) void {
+        if (self.count & 1) == 0 {
+            self.odd.pushFront($key, $value)
+        } else {
+            self.even.pushFront($key, $value)
+        }
+        self.count += 1
+    }
+
+    fn finish(&self) own Object {
+        var result = newObject()
+        // Previous decoders reversed the prefix for each duplicate check.
+        const tail = if (self.count & 1) == 0 {
+            replace self.even.fields with .None
+        } else { replace self.odd.fields with .None }
+        const head = if (self.count & 1) == 0 {
+            replace self.odd.fields with .None
+        } else { replace self.even.fields with .None }
+        const prefix = reverseFields($head, .None)
+        const suffix = reverseFields($tail, .None)
+        result.fields = reverseFields($prefix, $suffix)
+        result.length = self.count
+        result
+    }
+}
+
+// The eight-field prefix contains descending evens followed by ascending odds.
+fn indexObject($source own Object) own parsedObject {
+    var fields = source
+    var indexed = own parsedObject {
+        hashes = hashBranch {}
+        odd = Object { fields = .None length = 0 }
+        even = Object { fields = .None length = 0 }
+        count = fields.length
+    }
+    var remaining = fields.length
+    while remaining != 0 {
+        const extracted = replace fields.fields with .None
+        var node = match extracted {
+            None: panic("JSON field count is incorrect")
+            Some(field): field
+        }
+        const hash = keyHash(node.key)
+        discard indexed.hashes.insert(hash, hash)
+        if remaining > indexed.count / 2 {
+            fields.fields = replace node.next with replace indexed.even.fields with .None
+            indexed.even.fields = .Some($node)
+        } else {
+            fields.fields = replace node.next with replace indexed.odd.fields with .None
+            indexed.odd.fields = .Some($node)
+        }
+        remaining -= 1
+    }
+    indexed.even.reverse()
+    indexed
+}
+
 struct parser {
     offset u64
     length u64
@@ -611,28 +910,7 @@ struct parser {
     result Option<Value>
 
     fn skipWhitespace(&self, source String) void {
-        var running = true
-        while running && self.offset < self.length {
-            const byte = readByte(source, self.offset)
-            if byte == 32 || byte == 9 || byte == 10 || byte == 13 {
-                self.offset = self.offset + 1
-            } else {
-                running = false
-            }
-        }
-    }
-
-    fn consume(&self, source String, expected String) bool {
-        const end = self.offset + text.ByteLen(expected)
-        if end > self.length {
-            return false
-        }
-        const selected = readSlice(source, self.offset, end)
-        if !text.Equal(selected, expected) {
-            return false
-        }
-        self.offset = end
-        true
+        discard nextJsonByte(source, &self.offset)
     }
 
     fn parseHex(&self, source String) Result<u64, Error> {
@@ -653,81 +931,96 @@ struct parser {
         .Ok(result)
     }
 
+    fn scanString(&self, source String) u64 {
+        nextStringByte(source, &self.offset)
+    }
+
     fn parseString(&self, source String) Result<String, Error> {
-        self.offset = self.offset + 1
+        self.offset += 1
+        const start = self.offset
+        var value = ""
+        const byte = readPlainString(source, &self.offset, &value)
+        if byte == 256 return .Err(parseError(.UnexpectedEnd, self.offset))
+        if byte == 34 return .Ok(value)
+        if byte == 92 {
+            return self.parseEscapedString(source, start)
+        }
+        .Err(parseError(.InvalidString, self.offset))
+    }
+
+    fn parseEscapedString(&self, source String, start u64) Result<String, Error> {
         var builder = text.NewBuilder()
-        var segment = self.offset
+        var segment = start
         while self.offset < self.length {
-            const byte = readByte(source, self.offset)
+            const appended = appendRange(&builder, source, segment, self.offset) else error {
+                discard error
+                return .Err(parseError(.InvalidString, self.offset))
+            }
+            discard appended
+            self.offset = self.offset + 1
+            if self.offset >= self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
+            const escaped = readByte(source, self.offset)
+            self.offset = self.offset + 1
+            var codePoint u64 = 0
+            const simple = simpleEscape(escaped)
+            if simple != 0 {
+                codePoint = simple
+            } else {
+                if escaped != 117 {
+                    return .Err(parseError(.InvalidEscape, self.offset - 1))
+                }
+                const first = self.parseHex(source) else error {
+                    return .Err(error)
+                }
+                if first >= 55296 && first <= 56319 {
+                    if self.offset + 2 > self.length ||
+                        readByte(source, self.offset) != 92 ||
+                        readByte(source, self.offset + 1) != 117 {
+                        return .Err(parseError(.InvalidEscape, self.offset))
+                    }
+                    self.offset = self.offset + 2
+                    const second = self.parseHex(source) else error {
+                        return .Err(error)
+                    }
+                    if second < 56320 || second > 57343 {
+                        return .Err(parseError(.InvalidEscape, self.offset - 4))
+                    }
+                    codePoint = 65536 + (first - 55296) * 1024 + (second - 56320)
+                } else {
+                    if first >= 56320 && first <= 57343 {
+                        return .Err(parseError(.InvalidEscape, self.offset - 4))
+                    } else {
+                        codePoint = first
+                    }
+                }
+            }
+            const wrote = builder.WriteCodePoint(codePoint) else error {
+                discard error
+                return .Err(parseError(.InvalidEscape, self.offset))
+            }
+            discard wrote
+            segment = self.offset
+            const byte = self.scanString(source)
+            if self.offset == self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
             if byte == 34 {
                 const appended = appendRange(&builder, source, segment, self.offset) else error {
                     discard error
                     return .Err(parseError(.InvalidString, self.offset))
                 }
                 discard appended
-                self.offset = self.offset + 1
+                self.offset += 1
                 const value = builder.Finish() else error {
                     discard error
                     return .Err(parseError(.InvalidString, self.offset))
                 }
                 return .Ok(value)
             }
-            if byte < 32 {
-                return .Err(parseError(.InvalidString, self.offset))
-            }
             if byte != 92 {
-                self.offset = self.offset + 1
-            } else {
-                const appended = appendRange(&builder, source, segment, self.offset) else error {
-                    discard error
-                    return .Err(parseError(.InvalidString, self.offset))
-                }
-                discard appended
-                self.offset = self.offset + 1
-                if self.offset >= self.length {
-                    return .Err(parseError(.UnexpectedEnd, self.offset))
-                }
-                const escaped = readByte(source, self.offset)
-                self.offset = self.offset + 1
-                var codePoint u64 = 0
-                const simple = simpleEscape(escaped)
-                if simple != 0 {
-                    codePoint = simple
-                } else {
-                    if escaped != 117 {
-                        return .Err(parseError(.InvalidEscape, self.offset - 1))
-                    }
-                    const first = self.parseHex(source) else error {
-                        return .Err(error)
-                    }
-                    if first >= 55296 && first <= 56319 {
-                        if self.offset + 2 > self.length ||
-                            readByte(source, self.offset) != 92 ||
-                            readByte(source, self.offset + 1) != 117 {
-                            return .Err(parseError(.InvalidEscape, self.offset))
-                        }
-                        self.offset = self.offset + 2
-                        const second = self.parseHex(source) else error {
-                            return .Err(error)
-                        }
-                        if second < 56320 || second > 57343 {
-                            return .Err(parseError(.InvalidEscape, self.offset - 4))
-                        }
-                        codePoint = 65536 + (first - 55296) * 1024 + (second - 56320)
-                    } else {
-                        if first >= 56320 && first <= 57343 {
-                            return .Err(parseError(.InvalidEscape, self.offset - 4))
-                        } else {
-                            codePoint = first
-                        }
-                    }
-                }
-                const wrote = builder.WriteCodePoint(codePoint) else error {
-                    discard error
-                    return .Err(parseError(.InvalidEscape, self.offset))
-                }
-                discard wrote
-                segment = self.offset
+                return .Err(parseError(.InvalidString, self.offset))
             }
         }
         .Err(parseError(.UnexpectedEnd, self.offset))
@@ -735,52 +1028,10 @@ struct parser {
 
     fn parseNumber(&self, source String) Result<Value, Error> {
         const start = self.offset
-        if readByte(source, self.offset) == 45 {
-            self.offset = self.offset + 1
-            if self.offset >= self.length {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-        }
-        const first = readByte(source, self.offset)
-        if first == 48 {
-            self.offset = self.offset + 1
-            if self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-        } else {
-            if first >= 49 && first <= 57 {
-                self.offset = self.offset + 1
-                while self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                    self.offset = self.offset + 1
-                }
-            } else {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-        }
-        if self.offset < self.length && readByte(source, self.offset) == 46 {
-            self.offset = self.offset + 1
-            if self.offset >= self.length || !isDigit(readByte(source, self.offset)) {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-            while self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                self.offset = self.offset + 1
-            }
-        }
-        if self.offset < self.length &&
-            (readByte(source, self.offset) == 101 || readByte(source, self.offset) == 69) {
-            self.offset = self.offset + 1
-            if self.offset < self.length &&
-                (readByte(source, self.offset) == 43 || readByte(source, self.offset) == 45) {
-                self.offset = self.offset + 1
-            }
-            if self.offset >= self.length || !isDigit(readByte(source, self.offset)) {
-                return .Err(parseError(.InvalidNumber, self.offset))
-            }
-            while self.offset < self.length && isDigit(readByte(source, self.offset)) {
-                self.offset = self.offset + 1
-            }
-        }
-        .Ok(.Number(readSlice(source, start, self.offset)))
+        var end = start
+        if !scanNumber(source, &end) return .Err(parseError(.InvalidNumber, end))
+        self.offset = end
+        .Ok(.Number(readSlice(source, start, end)))
     }
 
     fn parseDocument(&self, source String) Result<Value, Error> {
@@ -810,11 +1061,10 @@ struct parser {
         if self.stack.depth > self.maxDepth {
             return .Err(parseError(.DepthLimit, self.offset))
         }
-        self.skipWhitespace(source)
-        if self.offset >= self.length {
+        const byte = nextJsonByte(source, &self.offset)
+        if byte == 256 {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
-        const byte = readByte(source, self.offset)
         if byte == 91 {
             return self.openArray(source)
         }
@@ -824,58 +1074,62 @@ struct parser {
         const value = self.parseScalar(source, byte) else error {
             return .Err(error)
         }
-        self.pending = .Some(value)
-        .Ok(true)
+        self.attachValue(source, $value)
     }
 
     fn openArray(&self, source String) Result<bool, Error> {
         self.offset = self.offset + 1
-        self.skipWhitespace(source)
-        if self.offset < self.length && readByte(source, self.offset) == 93 {
+        if nextJsonByte(source, &self.offset) == 93 {
             self.offset = self.offset + 1
-            self.pending = .Some(.Array(newArray()))
-            return .Ok(true)
+            return self.attachValue(source, .Array(newArray()))
         }
-        self.stack.push(.Items(newArray()), "")
-        .Ok(true)
+        self.resumeArray(source, newArray())
     }
 
     fn openObject(&self, source String) Result<bool, Error> {
         self.offset = self.offset + 1
-        self.skipWhitespace(source)
-        if self.offset < self.length && readByte(source, self.offset) == 125 {
+        if nextJsonByte(source, &self.offset) == 125 {
             self.offset = self.offset + 1
-            self.pending = .Some(.Object(newObject()))
-            return .Ok(true)
+            return self.attachValue(source, .Object(newObject()))
         }
-        var object = newObject()
-        const key = self.parseKey(source, &object) else error {
-            return .Err(error)
-        }
-        self.stack.push(.Fields(object), $key)
-        .Ok(true)
+        self.resumeObject(source, newObject())
     }
 
     fn parseKey(&self, source String, &object Object) Result<String, Error> {
+        const key = self.readKey(source) else error { return .Err(error) }
+        if object.hasKey(key) {
+            return .Err(parseError(.DuplicateKey, self.offset))
+        }
+        self.keySeparator(source) else error { return .Err(error) }
+        .Ok(key)
+    }
+
+    fn parseIndexedKey(&self, source String, &object parsedObject) Result<String, Error> {
+        const key = self.readKey(source) else error { return .Err(error) }
+        if !object.insertKey(key) {
+            return .Err(parseError(.DuplicateKey, self.offset))
+        }
+        self.keySeparator(source) else error { return .Err(error) }
+        .Ok(key)
+    }
+
+    fn readKey(&self, source String) Result<String, Error> {
         if self.offset >= self.length {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
         if readByte(source, self.offset) != 34 {
             return .Err(parseError(.UnexpectedToken, self.offset))
         }
-        const key = self.parseString(source) else error {
-            return .Err(error)
-        }
-        if object.hasKey(key) {
-            return .Err(parseError(.DuplicateKey, self.offset))
-        }
-        self.skipWhitespace(source)
-        if self.offset >= self.length || readByte(source, self.offset) != 58 {
+        self.parseString(source)
+    }
+
+    fn keySeparator(&self, source String) Result<void, Error> {
+        if nextJsonByte(source, &self.offset) != 58 {
             return .Err(parseError(.UnexpectedToken, self.offset))
         }
         self.offset = self.offset + 1
         self.skipWhitespace(source)
-        .Ok(key)
+        .Ok
     }
 
     fn attachValue(&self, source String, $value Value) Result<bool, Error> {
@@ -896,6 +1150,7 @@ struct parser {
         match container {
             Items(array): self.attachItem(source, $array, $key, $value)
             Fields(object): self.attachField(source, $object, $key, $value)
+            ParsedFields(object): self.attachIndexedField(source, $object, $key, $value)
         }
     }
 
@@ -908,24 +1163,46 @@ struct parser {
     ) Result<bool, Error> {
         discard key
         var items = array
-        items.pushFront($value)
-        self.skipWhitespace(source)
-        if self.offset >= self.length {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        const delimiter = readByte(source, self.offset)
-        self.offset = self.offset + 1
-        if delimiter == 93 {
-            items.reverse()
+        items.Add($value)
+        const closed = self.delimiter(source, 93) else error { return .Err(error) }
+        if closed {
             self.pending = .Some(.Array(items))
             return .Ok(true)
         }
-        if delimiter != 44 {
-            return .Err(parseError(.UnexpectedToken, self.offset - 1))
+        self.resumeArray(source, $items)
+    }
+
+    fn resumeArray(&self, source String, $array own Array) Result<bool, Error> {
+        var items = array
+        while true {
+            // The local array contributes one level before its next child is read.
+            if self.stack.depth >= self.maxDepth {
+                return .Err(parseError(.DepthLimit, self.offset))
+            }
+            if self.offset >= self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
+            const byte = readByte(source, self.offset)
+            if byte == 91 || byte == 123 {
+                self.stack.push(.Items(items), "")
+                return .Ok(true)
+            }
+            var tags u16 = 0
+            if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
+                self.length - self.offset >= 40 &&
+                scanLiteralBlock(source, &self.offset, &tags) {
+                items.addLiteralBlock(tags)
+            } else {
+                const value = self.parseScalar(source, byte) else error { return .Err(error) }
+                items.Add($value)
+            }
+            const closed = self.delimiter(source, 93) else error { return .Err(error) }
+            if closed {
+                self.pending = .Some(.Array(items))
+                return .Ok(true)
+            }
         }
-        self.skipWhitespace(source)
-        self.stack.push(.Items(items), "")
-        .Ok(true)
+        .Ok(false)
     }
 
     fn attachField(
@@ -937,26 +1214,99 @@ struct parser {
     ) Result<bool, Error> {
         var fields = object
         fields.pushFront($key, $value)
-        self.skipWhitespace(source)
-        if self.offset >= self.length {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        const delimiter = readByte(source, self.offset)
-        self.offset = self.offset + 1
-        if delimiter == 125 {
+        const closed = self.delimiter(source, 125) else error { return .Err(error) }
+        if closed {
             fields.reverse()
             self.pending = .Some(.Object(fields))
             return .Ok(true)
         }
-        if delimiter != 44 {
-            return .Err(parseError(.UnexpectedToken, self.offset - 1))
+        if fields.length == 8 {
+            return self.resumeIndexedObject(source, indexObject($fields))
         }
+        self.resumeObject(source, $fields)
+    }
+
+    fn resumeObject(&self, source String, $object own Object) Result<bool, Error> {
+        var fields = object
+        while true {
+            const key = self.parseKey(source, &fields) else error { return .Err(error) }
+            const byte = self.memberByte(source) else error { return .Err(error) }
+            if byte == 91 || byte == 123 {
+                self.stack.push(.Fields(fields), $key)
+                return .Ok(true)
+            }
+            const value = self.parseScalar(source, byte) else error { return .Err(error) }
+            fields.pushFront($key, $value)
+            const closed = self.delimiter(source, 125) else error { return .Err(error) }
+            if closed {
+                fields.reverse()
+                self.pending = .Some(.Object(fields))
+                return .Ok(true)
+            }
+            if fields.length == 8 {
+                return self.resumeIndexedObject(source, indexObject($fields))
+            }
+        }
+        .Ok(false)
+    }
+
+    fn attachIndexedField(
+        &self,
+        source String,
+        $object own parsedObject,
+        $key String,
+        $value Value
+    ) Result<bool, Error> {
+        var fields = object
+        fields.append($key, $value)
+        const closed = self.delimiter(source, 125) else error { return .Err(error) }
+        if closed {
+            self.pending = .Some(.Object(fields.finish()))
+            return .Ok(true)
+        }
+        self.resumeIndexedObject(source, $fields)
+    }
+
+    fn resumeIndexedObject(&self, source String, $object own parsedObject) Result<bool, Error> {
+        var fields = object
+        while true {
+            const key = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
+            const byte = self.memberByte(source) else error { return .Err(error) }
+            if byte == 91 || byte == 123 {
+                self.stack.push(.ParsedFields(fields), $key)
+                return .Ok(true)
+            }
+            const value = self.parseScalar(source, byte) else error { return .Err(error) }
+            fields.append($key, $value)
+            const closed = self.delimiter(source, 125) else error { return .Err(error) }
+            if closed {
+                self.pending = .Some(.Object(fields.finish()))
+                return .Ok(true)
+            }
+        }
+        .Ok(false)
+    }
+
+    fn memberByte(&self, source String) Result<u64, Error> {
+        if self.stack.depth >= self.maxDepth {
+            return .Err(parseError(.DepthLimit, self.offset))
+        }
+        if self.offset >= self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        .Ok(readByte(source, self.offset))
+    }
+
+    fn delimiter(&self, source String, closing u64) Result<bool, Error> {
+        const delimiter = nextJsonByte(source, &self.offset)
+        if delimiter == 256 {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        self.offset += 1
+        if delimiter == closing return .Ok(true)
+        if delimiter != 44 return .Err(parseError(.UnexpectedToken, self.offset - 1))
         self.skipWhitespace(source)
-        const next = self.parseKey(source, &fields) else error {
-            return .Err(error)
-        }
-        self.stack.push(.Fields(fields), $next)
-        .Ok(true)
+        .Ok(false)
     }
 
     fn parseScalar(&self, source String, byte u64) Result<Value, Error> {
@@ -966,17 +1316,22 @@ struct parser {
             }
             return .Ok(.Text(value))
         }
-        const nullValue = "null"
-        if byte == 110 && self.consume(source, nullValue) {
-            return .Ok(.Null)
-        }
-        const trueValue = "true"
-        if byte == 116 && self.consume(source, trueValue) {
-            return .Ok(.Bool(true))
-        }
-        const falseValue = "false"
-        if byte == 102 && self.consume(source, falseValue) {
-            return .Ok(.Bool(false))
+        const start = self.offset
+        const remaining = self.length - start
+        if remaining >= 4 {
+            // The caller already read the first byte of each possible literal.
+            if byte == 110 && matchesAt(source, start + 1, "ull") {
+                self.offset = start + 4
+                return .Ok(.Null)
+            }
+            if byte == 116 && matchesAt(source, start + 1, "rue") {
+                self.offset = start + 4
+                return .Ok(.Bool(true))
+            }
+            if byte == 102 && remaining >= 5 && matchesAt(source, start + 1, "alse") {
+                self.offset = start + 5
+                return .Ok(.Bool(false))
+            }
         }
         if byte == 45 || isDigit(byte) {
             return self.parseNumber(source)
@@ -985,18 +1340,11 @@ struct parser {
     }
 }
 
-fn popItem(&array Array, $node own item) Option<Value> {
-    const item { value next } = node
-    array.head = next
-    array.length = array.length - 1
-    .Some(value)
-}
-
-fn popField(&object Object, $node own field) Option<entry> {
+fn popField(&object Object, $node own field) Option<ObjectEntry> {
     const field { key value next } = node
     object.fields = next
     object.length = object.length - 1
-    .Some(entry { key = key value = value })
+    .Some(ObjectEntry { Key = key Value = value })
 }
 
 fn newArray() own Array {
@@ -1088,7 +1436,7 @@ fn ParseWithOptions(source String, options ParseOptions) Result<Value, Error> {
         offset = 0
         length = text.ByteLen(source)
         maxDepth = options.MaxDepth
-        stack = frameStack { top = .None depth = 0 }
+        stack = frameStack { top = .None spare = .None depth = 0 }
         pending = .None
         result = .None
     }
@@ -1117,7 +1465,7 @@ fn Stringify($value Value) Result<String, WriteError> {
 fn StringifyWithOptions($value Value, options StringifyOptions) Result<String, WriteError> {
     var builder = text.NewBuilder()
     var state = writer {
-        stack = frameStack { top = .None depth = 0 }
+        stack = frameStack { top = .None spare = .None depth = 0 }
         next = .Some(value)
         maxDepth = options.MaxDepth
     }
@@ -1220,6 +1568,7 @@ struct writer {
         match container {
             Items(array): self.nextItem(&builder, $array, opened)
             Fields(object): self.nextField(&builder, $object, opened)
+            ParsedFields(object): panic("JSON writer found a parser frame")
         }
     }
 
@@ -1264,12 +1613,12 @@ struct writer {
                 return .Err(error)
             }
         }
-        const selected = fields.popFront()
+        const selected = fields.PopFront()
         const current = match selected {
             None: missingEntry()
             Some(found): found
         }
-        const entry { key value } = current
+        const ObjectEntry { Key as key Value as value } = current
         writeString(&builder, key) else error {
             discard value
             return .Err(error)
@@ -1288,19 +1637,9 @@ fn writeNumber(
     &builder text.Builder,
     value String
 ) Result<void, WriteError> {
-    const parsed = Parse(value) else error {
-        discard error
-        return .Err(WriteError { Kind = .InvalidNumber })
-    }
-    const valid = match parsed {
-        Number(canonical): text.Equal(canonical, value)
-        Null: false
-        Bool(state): state && false
-        Text(textValue): !textValue && false
-        Array(array): array.Len() == 0 && false
-        Object(object): object.Len() == 0 && false
-    }
-    if !valid {
+    const length = text.ByteLen(value)
+    var end u64 = 0
+    if !scanNumber(value, &end) || end != length {
         return .Err(WriteError { Kind = .InvalidNumber })
     }
     writeRaw(&builder, value)
@@ -1329,10 +1668,15 @@ fn writeString(
         }
         offset = offset + 1
     }
-    writeRange(&builder, value, segment, length) else error {
-        return .Err(error)
+    const tail = if segment == 0 && length != 0 {
+        writeRaw(&builder, value)
+    } else {
+        writeRange(&builder, value, segment, length)
     }
-    writeRaw(&builder, "\"")
+    match tail {
+        Ok: writeRaw(&builder, "\"")
+        Err(error): .Err(error)
+    }
 }
 
 fn writeEscapedByte(
@@ -1399,6 +1743,6 @@ fn missingValue() Value {
     panic("JSON writer value invariant failed")
 }
 
-fn missingEntry() entry {
+fn missingEntry() ObjectEntry {
     panic("JSON writer object invariant failed")
 }

@@ -16,6 +16,10 @@ fn Clear(&self) void
 owns every node and moves elements into and out of nodes, so it supports both copy and move-only
 element types. `PopFront` returns `.None` for an empty list.
 
+`Sort($list, compare)` consumes a list and returns it in ascending comparator order. Entries that
+compare equal stay in their original order. Sorting takes O(n log n) comparisons in the worst
+case and reuses the list's existing nodes.
+
 Dropping a list clears its nodes iteratively before generated field cleanup. This prevents cleanup
 of a long list from following a recursive C call chain. The allocation verification fixture creates
 and drops 100,000 elements and requires zero live runtime allocations at process exit.

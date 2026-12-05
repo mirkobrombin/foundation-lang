@@ -523,7 +523,8 @@ fn llvmEmitDirectCall(
     &call firCallExpression,
     &types arena<semanticType>,
     &values arena<String>,
-    &valueType semanticType
+    &valueType semanticType,
+    ownerSlot String
 ) llvmEmittedValue {
     if call.function >= program.functions.len() {
         panic("LLVM function call target is invalid")
@@ -532,7 +533,8 @@ fn llvmEmitDirectCall(
     const structResult = llvmCImportResult(&program, &target, true)
     const indirect = llvmUsesExternalResultPointer(&target) || structResult.indirect
     const diverges = target.diverges
-    const symbol = llvmCallTargetSymbol(&program, call.function)
+    const name = llvmCallTargetSymbol(&program, call.function)
+    const symbol = if ownerSlot == "" { text.Copy(name) } else { name + ".owner_slot" }
     var invocation = text.NewBuilder()
     var resultAddress = ""
     if indirect {
@@ -558,6 +560,12 @@ fn llvmEmitDirectCall(
         } else {
             returned
         } + " @" + symbol + "(")
+    }
+    if ownerSlot != "" {
+        llvmWrite(&invocation, "ptr " + ownerSlot)
+        if values.len() != 0 {
+            llvmWrite(&invocation, ", ")
+        }
     }
     if target.variadic {
         llvmAppendVariadicArguments(&program, &builder, &invocation, &state, &call, &types, &values,
@@ -764,7 +772,8 @@ fn llvmEmitCallExpression(
     &function firFunction,
     &state llvmFunctionEmission,
     &call firCallExpression,
-    &valueType semanticType
+    &valueType semanticType,
+    ownerSlot String
 ) llvmEmittedValue {
     if cCallKindCString(call.kind) {
         const expression = llvmExpressionAt(
@@ -852,11 +861,35 @@ fn llvmEmitCallExpression(
         None: {}
     }
     if cCallKindFunction(call.kind) {
+        const parent = match state.deferredFrame.guardedCallee {
+            Some(id): {
+                if id == call.function {
+                    llvmEmitDeferredFrame(&builder, &module, &state)
+                } else {
+                    ""
+                }
+            }
+            None: ""
+        }
+        if ownerSlot != "" {
+            var index u64 = 0
+            while index < module.ownerSlotFunctions.len() &&
+                cU64At(&module.ownerSlotFunctions, index) != call.function {
+                index += 1
+            }
+            if index == module.ownerSlotFunctions.len() {
+                discard module.ownerSlotFunctions.add(call.function)
+            }
+        }
         var result = llvmEmitDirectCall(&builder, &program, &state, &call,
-            &types, &values, &valueType)
+            &types, &values, &valueType, ownerSlot)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
                 &function, &state, &call, &emittedArguments)
+            if parent != "" {
+                const frame = "" + state.deferredFrame.address
+                llvmEmitFramePop(&builder, &module, &state, frame, parent)
+            }
         }
         return result
     }

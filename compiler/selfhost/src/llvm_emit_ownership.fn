@@ -3,6 +3,231 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn llvmStackOwnerPayload(&program firProgram, &valueType semanticType) bool {
+    if !valueType.kind.Matches("StructValue") return false
+    var structure = cStructAt(&program, valueType.declaration)
+    if structure.cLayout || structure.serviceType ||
+        structure.alignment != 0 || structure.fields.len() != 1 {
+        return false
+    }
+    var field = match structure.fields.take(0) {
+        None: panic("FIR struct field slot is empty")
+        Some(found): found
+    }
+    field.alignment == 0 && (isSemanticNumeric(&field.type) || field.type.kind.Matches("Bool"))
+}
+
+fn llvmFreshOwnerOperand(&function firFunction, id u64) Option<u64> {
+    match llvmCountExpression(&function, id) {
+        Ownership(ownership): {
+            if cOwnershipOwn(ownership.operation) return .Some(ownership.operand)
+        }
+        _: {}
+    }
+    .None
+}
+
+fn llvmIsOwnerResult(&program firProgram, &type semanticType) bool {
+    if !type.kind.Matches("EnumValue") || type.declaration >= program.enums.len() {
+        return false
+    }
+    var declaration = cEnumAt(&program, type.declaration)
+    if !declaration.builtin || declaration.variants.len() != 2 return false
+    const success = match declaration.variants.take(0) {
+        None: panic("FIR enum variant slot is empty")
+        Some(found): found
+    }
+    if success.name != "Ok" return false
+    const failure = match declaration.variants.take(1) {
+        None: panic("FIR enum variant slot is empty")
+        Some(found): found
+    }
+    if failure.name != "Err" return false
+    var owned = cEnumPayloadType(&program, type.declaration, 0)
+    if !owned.kind.Matches("Own") || owned.arguments.len() != 1 return false
+    var payload = semanticTypeArgument(&owned, 0)
+    llvmStackOwnerPayload(&program, &payload)
+}
+
+fn llvmBuildsOwnerReturn(&function firFunction, id u64, result bool) bool {
+    if result {
+        match llvmCountExpression(&function, id) {
+            EnumValue(value): {
+                if value.variant == 1 return true
+                match value.payload {
+                    None: { return false }
+                    Some(payload): { return llvmBuildsOwnerReturn(&function, payload, false) }
+                }
+            }
+            _: { return false }
+        }
+    }
+    match llvmFreshOwnerOperand(&function, id) {
+        None: false
+        Some(operand): {
+            discard operand
+            true
+        }
+    }
+}
+
+fn llvmCanReturnOwnerInSlot(&program firProgram, id u64) bool {
+    if id >= program.functions.len() return false
+    var function = cFunctionAt(&program, id)
+    if !function.hasBody || function.taskFunction || function.callback ||
+        function.closure || function.variadic || function.blocking ||
+        function.diverges || function.actionFunction {
+        return false
+    }
+    const result = llvmIsOwnerResult(&program, &function.returnType)
+    if !result {
+        if !function.returnType.kind.Matches("Own") ||
+            function.returnType.arguments.len() != 1 {
+            return false
+        }
+        var payload = semanticTypeArgument(&function.returnType, 0)
+        if !llvmStackOwnerPayload(&program, &payload) return false
+        match llvmForwardedOwnerInitializer(&program, &function) {
+            None: {}
+            Some(initializer): {
+                discard initializer
+                return true
+            }
+        }
+    }
+    var returns u64 = 0
+    var statement u64 = 0
+    while statement < function.statements.len() {
+        match llvmCountStatement(&function, statement) {
+            ReturnValue(returned): {
+                match returned.value {
+                    None: { return false }
+                    Some(expression): {
+                        if !llvmBuildsOwnerReturn(&function, expression, result) return false
+                    }
+                }
+                returns += 1
+            }
+            _: {}
+        }
+        statement += 1
+    }
+    returns != 0
+}
+
+fn llvmForwardedOwnerInitializer(&program firProgram, &function firFunction) Option<u64> {
+    const root = function.body
+    var body = cBlockAt(&function, root)
+    if body.statements.len() != 2 return .None
+    const caught = match llvmCountStatement(&function, cU64At(&body.statements, 0)) {
+        LetElse(binding): binding
+        _: { return .None }
+    }
+    const returned = match llvmCountStatement(&function, cU64At(&body.statements, 1)) {
+        ReturnValue(value): value
+        _: { return .None }
+    }
+    var returnedType = llvmLocalTypeAt(&function, caught.local)
+    if !sameSemanticType(&function.returnType, &returnedType) return .None
+    const terminal = cU64At(&body.statements, 1)
+    var statement u64 = 0
+    while statement < function.statements.len() {
+        if statement != terminal {
+            match llvmCountStatement(&function, statement) {
+                ReturnValue(value): {
+                    discard value
+                    return .None
+                }
+                _: {}
+            }
+        }
+        statement += 1
+    }
+    const expression = match returned.value {
+        None: { return .None }
+        Some(value): value
+    }
+    match llvmCountExpression(&function, expression) {
+        Move(moved): {
+            if moved.local != caught.local return .None
+        }
+        _: { return .None }
+    }
+    const callTarget = match llvmCountExpression(&function, caught.initializer) {
+        Call(call): {
+            if !cCallKindFunction(call.kind) return .None
+            call.function
+        }
+        _: { return .None }
+    }
+    var resultType = llvmExpressionTypeAt(&function, caught.initializer)
+    // Only the Result-producing callee can claim this slot. Its successful
+    // returns must construct the payload directly.
+    if !llvmIsOwnerResult(&program, &resultType) ||
+        !llvmCanReturnOwnerInSlot(&program, callTarget) {
+        return .None
+    }
+    .Some(caught.initializer)
+}
+
+fn llvmEmitOwnerSlotReturnValue(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64
+) llvmEmittedValue {
+    if state.ownerSlotReturn {
+        match state.ownerSlotInitializer {
+            None: {
+                match llvmCountExpression(&function, id) {
+                    Ownership(ownership): {
+                        return llvmEmitOwnerToSlot(&builder, &module, &program,
+                            &function, &state, ownership.operand, "%fdn_owner_slot")
+                    }
+                    EnumValue(value): {
+                        var selected = value
+                        const slot = if selected.variant == 0 { "%fdn_owner_slot" } else { "" }
+                        return llvmEmitEnumExpression(&builder, &module, &program,
+                            &function, &state, &selected, slot)
+                    }
+                    _: { panic("stack owner return must construct an owner") }
+                }
+            }
+            Some(initializer): { discard initializer }
+        }
+    }
+    llvmEmitExpression(&builder, &module, &program, &function, &state, id)
+}
+
+fn llvmEmitOwnerToSlot(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    operand u64,
+    address String
+) llvmEmittedValue {
+    var value = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, operand)
+    if value.diverges return value
+    const stored = llvmEnsureValue(&program, &builder, &state, &value)
+    llvmStore(&program, &builder, &state, &value.type, stored, address)
+    llvmEmitted(address, unarySemanticType(.Own, copySemanticType(&value.type)), false, false)
+}
+
+fn llvmEmitDeallocate(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    address String
+) void {
+    llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
+    llvmInstruction(&builder, &state, "call void @fdn_dealloc(ptr " + address + ")")
+}
+
 fn llvmEmitDropAddress(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -55,9 +280,7 @@ fn llvmEmitDropAddress(
             llvmEmitDropAddress(
                 &builder, &module, &program, &state, &target, owned)
         }
-        llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
-        llvmInstruction(&builder, &state,
-            "call void @fdn_dealloc(ptr " + owned + ")")
+        llvmEmitDeallocate(&builder, &module, &state, owned)
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
         llvmStore(&program, &builder, &state, &valueType, "null", address)
@@ -425,8 +648,16 @@ fn llvmEmitLocalDrop(
                 &builder, &state, enabled, dropBlock, endBlock)
             llvmBlock(&builder, &state, dropBlock)
             const address = llvmLocal(&state, local)
-            llvmEmitDropAddress(&builder, &module, &program, &state,
-                &valueType, address)
+            if state.ownerReplacement.enabled &&
+                (local == state.ownerReplacement.local || local == state.ownerReplacement.previous) {
+                var payload = semanticTypeArgument(&valueType, 0)
+                const slot = llvmLoad(&program, &builder, &state, &valueType, address)
+                llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+                llvmStore(&program, &builder, &state, &valueType, "null", address)
+            } else {
+                llvmEmitDropAddress(&builder, &module, &program, &state,
+                    &valueType, address)
+            }
             llvmStore(&program, &builder, &state, &boolean, "0", active)
             llvmBranch(&builder, &state, endBlock)
             llvmBlock(&builder, &state, endBlock)

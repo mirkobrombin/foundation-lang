@@ -176,7 +176,8 @@ static int run_test(int argc, char **argv) {
         return 19;
     }
     writer = open_file(argv[3], "wb");
-    if (writer == NULL || fputc(0xff, writer) == EOF || fclose(writer) != 0) {
+    if (writer == NULL || fputs("ascii prefix data", writer) < 0 ||
+        fputc(0xff, writer) == EOF || fclose(writer) != 0) {
         return 22;
     }
     if (foundation_runtime_fs_read_text_limited(&path, UINT64_C(32), &text) != 6 ||
