@@ -61,14 +61,24 @@ foreach(expected IN ITEMS
 endforeach()
 
 if(DEFINED READELF AND NOT READELF STREQUAL "")
+    get_filename_component(readelf_name "${READELF}" NAME)
+    if(readelf_name MATCHES "^llvm-readelf(-[0-9]+)?$")
+        get_filename_component(llvm_tool_directory "${READELF}" DIRECTORY)
+        find_program(dwarf_reader NAMES "llvm-dwarfdump${CMAKE_MATCH_1}" llvm-dwarfdump
+            HINTS "${llvm_tool_directory}" REQUIRED)
+        set(dwarf_option --debug-info)
+    else()
+        set(dwarf_reader "${READELF}")
+        set(dwarf_option --debug-dump=info)
+    endif()
     execute_process(
-        COMMAND "${READELF}" --debug-dump=info "${executable}"
-        RESULT_VARIABLE readelf_result
+        COMMAND "${dwarf_reader}" "${dwarf_option}" "${executable}"
+        RESULT_VARIABLE dwarf_result
         OUTPUT_VARIABLE dwarf
-        ERROR_VARIABLE readelf_error
+        ERROR_VARIABLE dwarf_error
     )
-    if(NOT readelf_result EQUAL 0)
-        message(FATAL_ERROR "cannot read the debug info:\n${readelf_error}")
+    if(NOT dwarf_result EQUAL 0)
+        message(FATAL_ERROR "cannot read the debug info:\n${dwarf_error}")
     endif()
     if(NOT dwarf MATCHES "DW_TAG_inlined_subroutine")
         message(FATAL_ERROR "the debug info does not describe inlined calls")
