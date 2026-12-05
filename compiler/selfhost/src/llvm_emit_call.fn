@@ -861,10 +861,15 @@ fn llvmEmitCallExpression(
         None: {}
     }
     if cCallKindFunction(call.kind) {
-        const parent = if state.deferredFrame.guardedCall {
-            llvmEmitDeferredFrame(&builder, &module, &state)
-        } else {
-            ""
+        const parent = match state.deferredFrame.guardedCallee {
+            Some(id): {
+                if id == call.function {
+                    llvmEmitDeferredFrame(&builder, &module, &state)
+                } else {
+                    ""
+                }
+            }
+            None: ""
         }
         if ownerSlot != "" {
             var index u64 = 0

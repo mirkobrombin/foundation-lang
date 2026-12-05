@@ -233,6 +233,28 @@ run_compiler("scalar leaf C run" run "${leaf_source}" --backend c)
 run_compiler("scalar leaf run" run "${leaf_source}" --backend llvm)
 run_compiler("scalar leaf emission" emit-llvm "${leaf_source}" -o "${WORK}/leaf-values.ll")
 file(READ "${WORK}/leaf-values.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_orderRaw_[0-9]+\\(" raw_leaf)
+if(raw_leaf MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM gives the scalar raw leaf a frame:\n${raw_leaf}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_divideRaw_[0-9]+\\(" raw_checked)
+string(FIND "${raw_checked}" "\ncheck.failed." raw_failure)
+if(raw_failure LESS 0)
+    message(FATAL_ERROR "generated LLVM omits division checks in the raw leaf")
+endif()
+string(SUBSTRING "${raw_checked}" 0 ${raw_failure} raw_entry)
+if(raw_entry MATCHES "@fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the checked raw leaf frame eagerly")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" run "${leaf_source}" --backend llvm -- panic
+    RESULT_VARIABLE status
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "division by zero" OR
+   NOT error MATCHES "at main.divideRaw")
+    message(FATAL_ERROR "checked raw leaf lost its panic frame (${status}):\n${error}")
+endif()
 foreach(symbol IN ITEMS std_text_ByteAt sample)
     function_body("${module}" "define [^\n]*@fdn_fn_${symbol}_[0-9]+\\(" leaf)
     if(leaf MATCHES "fdn_frame_current_slot")
@@ -280,6 +302,21 @@ endif()
 string(SUBSTRING "${guarded}" 0 ${guarded_failure} guarded_entry)
 if(guarded_entry MATCHES "fdn_frame_current_slot")
     message(FATAL_ERROR "generated LLVM links the guarded frame on entry:\n${guarded}")
+endif()
+function_body("${module}" "define [^\n]*@fdn_fn_guardedRaw_[0-9]+\\(" guarded_raw)
+string(REGEX MATCHALL "store ptr [^\n]*@fdn_frame_current_slot" raw_frame_stores "${guarded_raw}")
+list(LENGTH raw_frame_stores raw_frames)
+if(NOT raw_frames EQUAL 2)
+    message(FATAL_ERROR "only the guarded fallback may link a frame:\n${guarded_raw}")
+endif()
+execute_process(
+    COMMAND "${COMPILER}" run "${guarded_source}" --backend llvm -- raw
+    RESULT_VARIABLE status
+    ERROR_VARIABLE error
+)
+if(status STREQUAL "0" OR NOT error MATCHES "guarded call failed" OR
+   NOT error MATCHES "at main.guardedRaw")
+    message(FATAL_ERROR "guarded raw fallback lost its panic frame (${status}):\n${error}")
 endif()
 foreach(mode IN ITEMS call overflow)
     if(mode STREQUAL "call")

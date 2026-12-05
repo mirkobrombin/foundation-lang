@@ -80,7 +80,7 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    const policy = firFunctionFramePolicy(&program, state.function, true)
+    const policy = firFunctionFramePolicy(&program, state.function, true, true)
     if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
@@ -97,14 +97,14 @@ fn llvmEmitFrameEnter(
     } else {
         "" + function.sourcePath
     })
-    const guarded = match policy { OnGuardedCall: true _: false }
-    if guarded || match policy { OnCheckFailure: true _: false } {
+    const guarded Option<u64> = match policy { OnGuardedCall(id): .Some(id) _: .None }
+    if match policy { OnGuardedCall(id): { discard id true } OnCheckFailure: true _: false } {
         state.deferredFrame = llvmDeferredFrame {
             address = frame
             packageName = packageName
             functionName = functionName
             sourceName = sourceName
-            guardedCall = guarded
+            guardedCallee = guarded
         }
         return
     }

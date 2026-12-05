@@ -3,7 +3,7 @@ package foundation.compiler
 enum firFramePolicy {
     Omitted
     OnCheckFailure
-    OnGuardedCall
+    OnGuardedCall(u64)
     Eager
 }
 
@@ -93,7 +93,8 @@ fn firFrameFreeExpression(
     id u64,
     &checked bool,
     &direct Option<u64>,
-    allowGuarded bool
+    allowGuarded bool,
+    inspectCallees bool
 ) bool {
     const expression = cExpressionAt(&function, id)
     const firExpression { value type span } = expression
@@ -151,11 +152,10 @@ fn firFrameFreeExpression(
             Function: {
                 const packageName = "" + function.packageName
                 if firFrameStringRead(&program, payload.function, packageName) return true
-                if !allowGuarded || !valueType.kind.Matches("Void") ||
+                if !allowGuarded || !inspectCallees || !valueType.kind.Matches("Void") ||
                     payload.function >= program.functions.len() {
                     return false
                 }
-                if match direct { Some(previous): true None: false } return false
                 const target = payload.function
                 const callee = match program.functions.take(target) {
                     None: { return false }
@@ -163,6 +163,8 @@ fn firFrameFreeExpression(
                 }
                 const eligible = callee.hasBody && !callee.diverges && !callee.taskFunction &&
                     !callee.callback && !callee.blocking && !callee.variadic
+                const scalarLeaf = eligible && !callee.actionFunction &&
+                    callee.statements.len() <= 16 && callee.expressions.len() <= 64
                 program.functions.restore(target, $callee)
                 if !eligible return false
                 var invocation = payload
@@ -171,6 +173,13 @@ fn firFrameFreeExpression(
                     if firBoolAt(&invocation.argumentDrops, argument) return false
                     argument += 1
                 }
+                if scalarLeaf {
+                    match firFunctionFramePolicy(&program, target, true, false) {
+                        Omitted: { return true }
+                        _: {}
+                    }
+                }
+                if match direct { Some(previous): true None: false } return false
                 direct = .Some(id)
                 true
             }
@@ -180,7 +189,12 @@ fn firFrameFreeExpression(
     }
 }
 
-fn firFrameFreeStatement(&function firFunction, id u64, &guardedOnly bool) bool {
+fn firFrameFreeStatement(
+    &function firFunction,
+    id u64,
+    &guardedOnly bool,
+    allowGuarded bool
+) bool {
     const statement = cStatementAt(&function, id)
     const firStatement { value span } = statement
     discard span
@@ -191,7 +205,7 @@ fn firFrameFreeStatement(&function firFunction, id u64, &guardedOnly bool) bool 
         WhileValue(payload): { discard payload true }
         UnsafeValue(payload): {
             discard payload
-            guardedOnly = true
+            if !allowGuarded { guardedOnly = true }
             true
         }
         Assignment(payload): {
@@ -249,7 +263,12 @@ fn firFrameGuardedCall(&function firFunction, call u64) bool {
 }
 
 // Leaf functions can defer frames until a checked failure or a guarded call.
-fn firFunctionFramePolicy(&program firProgram, id u64, allowGuarded bool) firFramePolicy {
+fn firFunctionFramePolicy(
+    &program firProgram,
+    id u64,
+    allowGuarded bool,
+    inspectCallees bool
+) firFramePolicy {
     if id >= program.functions.len() || id == program.main return .Eager
     var function = cFunctionAt(&program, id)
     if !function.hasBody || function.generic || function.taskFunction ||
@@ -302,7 +321,7 @@ fn firFunctionFramePolicy(&program firProgram, id u64, allowGuarded bool) firFra
     var guardedOnly = false
     var statement u64 = 0
     while statement < function.statements.len() {
-        if !firFrameFreeStatement(&function, statement, &guardedOnly) return .Eager
+        if !firFrameFreeStatement(&function, statement, &guardedOnly, allowGuarded) return .Eager
         statement += 1
     }
     var checked = false
@@ -310,20 +329,29 @@ fn firFunctionFramePolicy(&program firProgram, id u64, allowGuarded bool) firFra
     var expression u64 = 0
     while expression < function.expressions.len() {
         if !firFrameFreeExpression(
-            &program, &function, expression, &checked, &direct, allowGuarded
+            &program, &function, expression, &checked, &direct, allowGuarded, inspectCallees
         ) {
             return .Eager
         }
         expression += 1
     }
     match direct {
-        Some(call): if firFrameGuardedCall(&function, call) { .OnGuardedCall } else { .Eager }
+        Some(call): {
+            if !firFrameGuardedCall(&function, call) return .Eager
+            const firExpression { value type span } = cExpressionAt(&function, call)
+            discard type
+            discard span
+            match value {
+                Call(found): .OnGuardedCall(found.function)
+                _: .Eager
+            }
+        }
         None: if guardedOnly { .Eager } else { if checked { .OnCheckFailure } else { .Omitted } }
     }
 }
 
 fn firFunctionOmitsFrame(&program firProgram, id u64) bool {
-    match firFunctionFramePolicy(&program, id, false) {
+    match firFunctionFramePolicy(&program, id, false, false) {
         Omitted: true
         _: false
     }
