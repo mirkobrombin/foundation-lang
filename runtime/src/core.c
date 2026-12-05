@@ -780,6 +780,63 @@ uint64_t foundation_runtime_string_skip_ascii_digits(const fdn_string *value, ui
     return offset;
 }
 
+static unsigned char fdn_json_number_byte(const fdn_string *value, uint64_t offset) {
+    return offset < value->length ? (unsigned char)value->data[(size_t)offset] : 0;
+}
+
+static bool fdn_json_number_digit(unsigned char byte) {
+    return (unsigned)(byte - '0') <= 9;
+}
+
+bool foundation_runtime_json_scan_number(const fdn_string *value, uint64_t *offset) {
+    if (value == NULL || offset == NULL) {
+        fdn_panic_cstr("invalid JSON number argument");
+    }
+
+    uint64_t index = *offset;
+    unsigned char byte = fdn_json_number_byte(value, index);
+    if (byte == '-') {
+        byte = fdn_json_number_byte(value, ++index);
+    }
+    if (!fdn_json_number_digit(byte)) {
+        *offset = index;
+        return false;
+    }
+    ++index;
+    if (byte == '0') {
+        if (fdn_json_number_digit(fdn_json_number_byte(value, index))) {
+            *offset = index;
+            return false;
+        }
+    } else {
+        index = foundation_runtime_string_skip_ascii_digits(value, index);
+    }
+    byte = fdn_json_number_byte(value, index);
+    if (byte == '.') {
+        uint64_t start = ++index;
+        index = foundation_runtime_string_skip_ascii_digits(value, start);
+        if (index == start) {
+            *offset = index;
+            return false;
+        }
+        byte = fdn_json_number_byte(value, index);
+    }
+    if (byte == 'e' || byte == 'E') {
+        byte = fdn_json_number_byte(value, ++index);
+        if (byte == '+' || byte == '-') {
+            ++index;
+        }
+        uint64_t start = index;
+        index = foundation_runtime_string_skip_ascii_digits(value, start);
+        if (index == start) {
+            *offset = index;
+            return false;
+        }
+    }
+    *offset = index;
+    return true;
+}
+
 static bool fdn_string_boundary(const fdn_string *value, size_t index) {
     return index == value->length || ((unsigned char)value->data[index] & 0xc0) != 0x80;
 }

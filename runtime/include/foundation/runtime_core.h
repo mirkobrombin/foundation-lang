@@ -254,6 +254,8 @@ uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint6
 // Advance to the delimiter only after reading eight consecutive JSON literals.
 bool foundation_runtime_json_literal_block(const fdn_string *value, uint64_t *offset,
                                           uint16_t *tags);
+// Advance to the end of the number or the first invalid byte.
+bool foundation_runtime_json_scan_number(const fdn_string *value, uint64_t *offset);
 uint64_t foundation_runtime_string_skip_ascii_digits(const fdn_string *value, uint64_t offset);
 int32_t foundation_runtime_string_slice(const fdn_string *value, uint64_t start, uint64_t end,
                                         fdn_string *result);

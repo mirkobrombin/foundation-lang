@@ -20,10 +20,10 @@ extern c fn nextStringByte(
     &offset u64
 ) u64 as foundation_runtime_string_next_json_string_byte
 
-extern c fn skipAsciiDigits(
+extern c fn scanNumber(
     value String,
-    offset u64
-) u64 as foundation_runtime_string_skip_ascii_digits
+    &offset u64
+) bool as foundation_runtime_json_scan_number
 
 extern c fn scanLiteralBlock(
     value String,
@@ -1020,11 +1020,10 @@ struct parser {
         .Err(parseError(.UnexpectedEnd, self.offset))
     }
 
-    fn parseNumber(&self, source String, first u64) Result<Value, Error> {
+    fn parseNumber(&self, source String) Result<Value, Error> {
         const start = self.offset
-        const end = scanNumber(source, self.length, start, first) else error {
-            return .Err(error)
-        }
+        var end = start
+        if !scanNumber(source, &end) return .Err(parseError(.InvalidNumber, end))
         self.offset = end
         .Ok(.Number(readSlice(source, start, end)))
     }
@@ -1329,7 +1328,7 @@ struct parser {
             }
         }
         if byte == 45 || isDigit(byte) {
-            return self.parseNumber(source, byte)
+            return self.parseNumber(source)
         }
         .Err(parseError(.UnexpectedToken, self.offset))
     }
@@ -1385,50 +1384,6 @@ fn appendRange(
 
 fn isDigit(value u64) bool {
     value >= 48 && value <= 57
-}
-
-fn numberByte(source String, length u64, offset u64) u64 {
-    if offset >= length return 0
-    readByte(source, offset)
-}
-
-fn scanNumber(source String, length u64, start u64, initial u64) Result<u64, Error> {
-    var offset = start
-    var first = initial
-    if first == 45 {
-        offset += 1
-        first = numberByte(source, length, offset)
-    }
-    if !isDigit(first) return .Err(parseError(.InvalidNumber, offset))
-
-    offset += 1
-    if first == 48 {
-        if isDigit(numberByte(source, length, offset)) {
-            return .Err(parseError(.InvalidNumber, offset))
-        }
-    } else {
-        offset = skipAsciiDigits(source, offset)
-    }
-
-    var next = numberByte(source, length, offset)
-    if next == 46 {
-        offset += 1
-        const end = skipAsciiDigits(source, offset)
-        if end == offset return .Err(parseError(.InvalidNumber, offset))
-        offset = end
-        next = numberByte(source, length, offset)
-    }
-    if next == 101 || next == 69 {
-        offset += 1
-        const sign = numberByte(source, length, offset)
-        if sign == 43 || sign == 45 {
-            offset += 1
-        }
-        const end = skipAsciiDigits(source, offset)
-        if end == offset return .Err(parseError(.InvalidNumber, offset))
-        offset = end
-    }
-    .Ok(offset)
 }
 
 fn simpleEscape(value u64) u64 {
@@ -1677,12 +1632,8 @@ fn writeNumber(
     value String
 ) Result<void, WriteError> {
     const length = text.ByteLen(value)
-    const first = numberByte(value, length, 0)
-    const end = scanNumber(value, length, 0, first) else error {
-        discard error
-        return .Err(WriteError { Kind = .InvalidNumber })
-    }
-    if end != length {
+    var end u64 = 0
+    if !scanNumber(value, &end) || end != length {
         return .Err(WriteError { Kind = .InvalidNumber })
     }
     writeRaw(&builder, value)
