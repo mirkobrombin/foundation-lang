@@ -550,6 +550,14 @@ require_emit_parity("emit-app-plan web" "web-plan.json" emit-app-plan "${web_app
 require_rejected_parity("emit-app-plan arguments" 2 "emit-app-plan <source-or-project>"
     emit-app-plan "${application_plan}" -o "${PARITY_DIRECTORY}/invalid.json" --target linux)
 
+run_checked("selfhost state machine LLVM" "${COMPILER}" run "${state_machine}" --backend llvm)
+file(READ "${state_machine}/expected.out" state_machine_output)
+string(REPLACE "\r\n" "\n" state_machine_run "${command_output}")
+string(REPLACE "\r\n" "\n" state_machine_output "${state_machine_output}")
+if(NOT state_machine_run STREQUAL state_machine_output)
+    message(FATAL_ERROR "selfhost state machine LLVM output differs:\n${state_machine_run}")
+endif()
+
 require_emit_parity("emit-fsm Mermaid" "machine.mmd" emit-fsm "${state_machine}"
     --format mermaid --machine Order)
 require_emit_parity("emit-fsm default machine" "default.mmd" emit-fsm "${state_machine}"

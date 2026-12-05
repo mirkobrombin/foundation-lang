@@ -268,7 +268,6 @@ fn llvmEmitFunctionBody(
     llvmBlock(&builder, &state, "entry")
     llvmPrepareLocals(&builder, &program, &function, &state)
     llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
-    llvmPrepareOwnerReplacement(&program, &function, &state)
     llvmEmitFrameEnter(
         &builder, &module, &program, &function, &state, sourcePath)
     var synthetic = false
@@ -304,6 +303,7 @@ fn llvmEmitFunctionBody(
         }
     }
     if !synthetic {
+        llvmPrepareOwnerReplacement(&program, &function, &state)
         const body = function.body
         const exits = llvmEmitBlock(&builder, &module, &program,
             &function, &state, body)
