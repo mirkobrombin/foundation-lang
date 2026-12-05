@@ -245,6 +245,10 @@ uint64_t foundation_runtime_string_byte_length(const fdn_string *value);
 bool foundation_runtime_string_contains(const fdn_string *value, const fdn_string *part);
 bool foundation_runtime_string_starts_with(const fdn_string *value, const fdn_string *prefix);
 bool foundation_runtime_string_ends_with(const fdn_string *value, const fdn_string *suffix);
+bool foundation_runtime_string_matches_at(const fdn_string *value, uint64_t offset,
+                                          const fdn_string *part);
+// Skip JSON whitespace and return the byte at the new offset, or 256 at end.
+uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint64_t *offset);
 int32_t foundation_runtime_string_slice(const fdn_string *value, uint64_t start, uint64_t end,
                                         fdn_string *result);
 int32_t foundation_runtime_string_byte_at(const fdn_string *value, uint64_t index,

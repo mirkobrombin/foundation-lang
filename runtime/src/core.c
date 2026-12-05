@@ -589,6 +589,34 @@ bool foundation_runtime_string_ends_with(const fdn_string *value, const fdn_stri
                    suffix->length) == 0);
 }
 
+bool foundation_runtime_string_matches_at(const fdn_string *value, uint64_t offset,
+                                          const fdn_string *part) {
+    if (value == NULL || part == NULL) {
+        fdn_panic_cstr("invalid String value");
+    }
+    if (offset > value->length || part->length > value->length - (size_t)offset) {
+        return false;
+    }
+    return part->length == 0 || memcmp(value->data + (size_t)offset, part->data, part->length) == 0;
+}
+
+uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint64_t *offset) {
+    if (value == NULL || offset == NULL) {
+        fdn_panic_cstr("invalid String byte argument");
+    }
+    uint64_t index = *offset;
+    while (index < value->length) {
+        const unsigned char byte = (unsigned char)value->data[(size_t)index];
+        if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+            *offset = index;
+            return byte;
+        }
+        ++index;
+    }
+    *offset = index;
+    return UINT64_C(256);
+}
+
 static bool fdn_string_boundary(const fdn_string *value, size_t index) {
     return index == value->length || ((unsigned char)value->data[index] & 0xc0) != 0x80;
 }

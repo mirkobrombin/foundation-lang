@@ -59,7 +59,31 @@ int main(void) {
         UINT64_C(0xa430d84680aabd0b)) {
         return 14;
     }
+    const fdn_string json_input = fdn_string_static(" \t\n\rtrue\v", 9);
+    const fdn_string json_true = fdn_string_static("true", 4);
+    index = 0;
+    if (foundation_runtime_string_next_json_byte(&json_input, &index) != 't' || index != 4 ||
+        !foundation_runtime_string_matches_at(&json_input, index, &json_true) ||
+        foundation_runtime_string_matches_at(&json_input, 6, &json_true) ||
+        foundation_runtime_string_matches_at(&json_input, UINT64_MAX, &json_true)) {
+        return 17;
+    }
+    index = 8;
+    if (foundation_runtime_string_next_json_byte(&json_input, &index) != '\v' || index != 8) {
+        return 18;
+    }
+    index = json_input.length;
+    if (foundation_runtime_string_next_json_byte(&json_input, &index) != 256 ||
+        index != json_input.length) {
+        return 19;
+    }
     const fdn_string empty_hash_input = fdn_string_static("", 0);
+    const fdn_string zero_input = fdn_string_static("\0", 1);
+    index = 0;
+    if (foundation_runtime_string_next_json_byte(&zero_input, &index) != 0 || index != 0 ||
+        !foundation_runtime_string_matches_at(&zero_input, 1, &empty_hash_input)) {
+        return 20;
+    }
     if (foundation_runtime_string_hash_fnv1a(&empty_hash_input) !=
         UINT64_C(0xcbf29ce484222325)) {
         return 15;
