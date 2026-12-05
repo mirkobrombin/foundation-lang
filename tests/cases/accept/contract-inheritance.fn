@@ -65,6 +65,7 @@ contract Consumable {
     fn value(self) i32
     fn add(&self, amount i32) void
     fn take($self) i32
+    fn finish($self) void
 }
 
 contract OwnedValue<T> {
@@ -162,6 +163,10 @@ struct Resource implements Consumable {
 
     fn take($self) i32 { self.stored }
 
+    fn finish($self) void {
+        if self.stored != 42 { panic("incorrect resource") }
+    }
+
     fn drop(&self) void {
         print("resource dropped")
     }
@@ -240,6 +245,8 @@ fn main() i32 {
     resource.add(1)
     editResource(&resource, 1)
     const resourceValue = resource.take()
+    const consumed = makeResource(42)
+    consumed.finish()
     discard makeResource(1)
     const ownedValue = consumeValue(own OwnedNumber { stored = 42 }, 0)
     const holder = own ResourceHolder { resource = makeResource(1) }
