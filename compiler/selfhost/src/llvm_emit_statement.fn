@@ -43,6 +43,51 @@ fn llvmEmitBlock(
     false
 }
 
+fn llvmEmitDiscard(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64
+) bool {
+    const firExpression { value type span } = llvmExpressionAt(&function, id)
+    discard type
+    match value {
+        Ownership(ownership): {
+            if cOwnershipOwn(ownership.operation) {
+                var operandType = llvmExpressionTypeAt(&function, ownership.operand)
+                if llvmStackOwnerPayload(&program, &operandType) {
+                    var value = llvmEmitExpression(&builder, &module, &program,
+                        &function, &state, ownership.operand)
+                    if value.diverges return true
+                    const address = llvmNextTemporary(&state)
+                    const stored = llvmEnsureValue(&program, &builder, &state, &value)
+                    llvmStackSlot(&state, address, llvmTypeName(&program, &operandType))
+                    const outerLine = state.locationLine
+                    const outerColumn = state.locationColumn
+                    llvmSetLocation(&state, span)
+                    llvmStore(&program, &builder, &state, &operandType, stored, address)
+                    state.locationLine = outerLine
+                    state.locationColumn = outerColumn
+                    llvmEmitDropAddress(&builder, &module, &program,
+                        &state, &operandType, address)
+                    return false
+                }
+            }
+        }
+        _: {}
+    }
+    var emitted = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, id)
+    if emitted.diverges return true
+    if llvmTypeRequiresDrop(&program, &emitted.type) {
+        const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
+        llvmEmitDropAddress(&builder, &module, &program, &state, &emitted.type, address)
+    }
+    false
+}
+
 fn llvmEmitVariableStatement(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -674,17 +719,8 @@ fn llvmEmitStatementValue(
                 &function, &state, expression.expression)
             emitted.diverges
         }
-        Discard(discarded): {
-            var emitted = llvmEmitExpression(&builder, &module, &program,
-                &function, &state, discarded.expression)
-            if emitted.diverges return true
-            if llvmTypeRequiresDrop(&program, &emitted.type) {
-                const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
-                llvmEmitDropAddress(&builder, &module, &program,
-                    &state, &emitted.type, address)
-            }
-            false
-        }
+        Discard(discarded): llvmEmitDiscard(&builder, &module,
+            &program, &function, &state, discarded.expression)
         ReturnValue(returned): llvmEmitReturn(&builder, &module,
             &program, &function, &state, $returned)
         IfValue(branch): llvmEmitIf(&builder, &module, &program,

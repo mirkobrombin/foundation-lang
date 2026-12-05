@@ -3,6 +3,20 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn llvmStackOwnerPayload(&program firProgram, &valueType semanticType) bool {
+    if !valueType.kind.Matches("StructValue") return false
+    var structure = cStructAt(&program, valueType.declaration)
+    if structure.cLayout || structure.serviceType ||
+        structure.alignment != 0 || structure.fields.len() != 1 {
+        return false
+    }
+    var field = match structure.fields.take(0) {
+        None: panic("FIR struct field slot is empty")
+        Some(found): found
+    }
+    field.alignment == 0 && (isSemanticNumeric(&field.type) || field.type.kind.Matches("Bool"))
+}
+
 fn llvmEmitDeallocate(
     &builder text.Builder,
     &module llvmModuleEmission,
