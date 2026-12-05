@@ -380,7 +380,8 @@ endif()
 run_selfhost_script("LLVM ownership attributes" assert-llvm-ownership-attributes.cmake
     "-DSOURCE=${ROOT}/tests/cases/accept/ownership-attributes.fn"
     "-DEXPECTED=${ROOT}/tests/cases/accept/ownership-attributes.out"
-    "-DWORK=${OUTPUT_DIRECTORY}/ownership-attributes")
+    "-DWORK=${OUTPUT_DIRECTORY}/ownership-attributes"
+    "-DCHECK_SELFHOST_OPTIMIZATIONS=ON")
 
 if(GDB AND SYSTEM_NAME STREQUAL "Linux")
     run_selfhost_script("debug info" assert-debug-info.cmake
