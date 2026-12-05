@@ -287,6 +287,10 @@ jobs:
           -P tests/prepare-host-locks.cmake
 
       - name: Verify self-hosted compiler
+        env:
+          FOUNDATION_C_RUNTIME_ARCHIVE: >-
+            ${{ runner.os == 'Linux' && format('{0}/build/release/libfoundation_runtime.a',
+            github.workspace) || '' }}
         run: >-
           cmake --build build/release --config Release
           --target foundation_selfhost_verify

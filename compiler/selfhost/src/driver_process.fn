@@ -338,15 +338,30 @@ fn compileGeneratedProgram(
         return 1
     }
     if !compilerAddArgument(&command, generated) return 1
-    const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
-    for source in compilerRuntimeSources() {
-        if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
+    const runtimeArchive = if target.toolchain {
+        ""
+    } else {
+        compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
+    }
+    if text.IsEmpty(runtimeArchive) {
+        const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
+        for source in compilerRuntimeSources() {
+            if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
+        }
+    } else {
+        if !path.IsAbsolute(runtimeArchive) || !isRegularFile(runtimeArchive) {
+            compilerProcessFailure(
+                "C runtime archive must be an absolute file path: " + runtimeArchive)
+            return 1
+        }
     }
     if !compilerAddArgument(&command, "-I") ||
         !compilerAddArgument(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
     ) || !compilerAddArenaArguments(&command, &options.inputs) ||
+        (!text.IsEmpty(runtimeArchive) &&
+            !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
         return 1
     }
