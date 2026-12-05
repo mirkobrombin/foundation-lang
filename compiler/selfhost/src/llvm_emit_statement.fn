@@ -385,8 +385,15 @@ fn llvmEmitAssignment(
         &function, &state, assignment.target)
     if target.diverges return true
     const address = llvmEnsureAddress(&program, &builder, &state, &target)
-    var value = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, assignment.value)
+    const reuse = state.ownerReplacement.enabled && state.ownerReplacement.second == "" &&
+        state.ownerReplacement.replacement == assignment.value
+    var value = if reuse {
+        const slot = "" + state.ownerReplacement.first
+        llvmEmitOwnerCallInSlot(&builder, &module, &program, &function, &state,
+            assignment.value, slot)
+    } else {
+        llvmEmitExpression(&builder, &module, &program, &function, &state, assignment.value)
+    }
     if value.diverges return true
     const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     var targetType = llvmExpressionTypeAt(&function, assignment.target)

@@ -8,6 +8,7 @@ struct llvmOwnerReplacement {
     previous u64 = 0
     initializer u64 = 0
     replacement u64 = 0
+    reinitialization Option<u64> = .None
     discardValue u64 = 0
     first String = ""
     second String = ""
@@ -33,8 +34,10 @@ fn llvmOwnerProducer(&program firProgram, &function firFunction, expression u64)
 fn llvmOwnerReplacementUsesStayLocal(
     &function firFunction,
     &plan llvmOwnerReplacement,
-    replacementExpression u64
+    replacementExpression Option<u64>
 ) bool {
+    const reinitialize = match plan.reinitialization { Some(id): id _: function.statements.len() }
+    const reuse = reinitialize < function.statements.len()
     var statement u64 = 0
     while statement < function.statements.len() {
         match llvmCountStatement(&function, statement) {
@@ -43,8 +46,9 @@ fn llvmOwnerReplacementUsesStayLocal(
                 return false
             }
             Assignment(value): {
-                if llvmOwnerRefersToLocal(&function, value.target, plan.local) ||
-                    llvmOwnerRefersToLocal(&function, value.target, plan.previous) {
+                if statement != reinitialize &&
+                    (llvmOwnerRefersToLocal(&function, value.target, plan.local) ||
+                        (!reuse && llvmOwnerRefersToLocal(&function, value.target, plan.previous))) {
                     return false
                 }
             }
@@ -56,20 +60,20 @@ fn llvmOwnerReplacementUsesStayLocal(
     while expression < function.expressions.len() {
         match llvmCountExpression(&function, expression) {
             Move(value): {
-                if value.local == plan.local ||
-                    (value.local == plan.previous && expression != plan.discardValue) {
+                if expression != plan.discardValue &&
+                    (value.local == plan.local || (!reuse && value.local == plan.previous)) {
                     return false
                 }
             }
             Local(value): {
-                if value.local == plan.previous return false
+                if !reuse && value.local == plan.previous return false
             }
             Read(value): {
-                if value.local == plan.previous return false
+                if !reuse && value.local == plan.previous return false
             }
             ReplaceValue(value): {
-                if expression != replacementExpression &&
-                    llvmOwnerRefersToLocal(&function, value.target, plan.local) {
+                const selected = match replacementExpression { Some(id): expression == id _: false }
+                if !selected && llvmOwnerRefersToLocal(&function, value.target, plan.local) {
                     return false
                 }
             }
@@ -106,6 +110,10 @@ fn llvmOwnerReplacementInBlock(
 ) llvmOwnerReplacement {
     const previous = match llvmCountStatement(&function, cU64At(&block.statements, position)) {
         Variable(value): value
+        Discard(value): {
+            return llvmOwnerReinitializationInBlock(
+                &program, &function, &root, &block, position, value.expression)
+        }
         _: { return llvmOwnerReplacement {} }
     }
     const replacement = match llvmCountExpression(&function, previous.initializer) {
@@ -126,9 +134,59 @@ fn llvmOwnerReplacementInBlock(
         Local(value): value.local
         _: { return llvmOwnerReplacement {} }
     }
+    var plan = llvmOwnerReplacement {
+        local = local
+        previous = previous.local
+        replacement = replacement.value
+        discardValue = discarded
+    }
+    llvmCompleteOwnerReplacement(&program, &function, &root, &plan, .Some(previous.initializer))
+}
+
+fn llvmOwnerReinitializationInBlock(
+    &program firProgram,
+    &function firFunction,
+    &root firBlock,
+    &block firBlock,
+    position u64,
+    discarded u64
+) llvmOwnerReplacement {
+    const local = match llvmCountExpression(&function, discarded) {
+        Move(value): value.local
+        _: { return llvmOwnerReplacement {} }
+    }
+    const statement = cU64At(&block.statements, position + 1)
+    const assignment = match llvmCountStatement(&function, statement) {
+        Assignment(value): value
+        _: { return llvmOwnerReplacement {} }
+    }
+    if !cAssignmentIsAssign(assignment.operation) return llvmOwnerReplacement {}
+    const target = match llvmCountExpression(&function, assignment.target) {
+        Local(value): value.local
+        _: { return llvmOwnerReplacement {} }
+    }
+    if target != local return llvmOwnerReplacement {}
+    var plan = llvmOwnerReplacement {
+        local = local
+        previous = local
+        replacement = assignment.value
+        reinitialization = .Some(statement)
+        discardValue = discarded
+    }
+    llvmCompleteOwnerReplacement(&program, &function, &root, &plan, .None)
+}
+
+fn llvmCompleteOwnerReplacement(
+    &program firProgram,
+    &function firFunction,
+    &root firBlock,
+    &plan llvmOwnerReplacement,
+    replacementExpression Option<u64>
+) llvmOwnerReplacement {
+    const local = plan.local
     const declaration = cLocalAt(&function, local)
     if declaration.captured || !declaration.mutableBinding ||
-        !llvmOwnerProducer(&program, &function, replacement.value) {
+        !llvmOwnerProducer(&program, &function, plan.replacement) {
         return llvmOwnerReplacement {}
     }
     var type = llvmLocalTypeAt(&function, local)
@@ -140,17 +198,18 @@ fn llvmOwnerReplacementInBlock(
         match llvmCountStatement(&function, cU64At(&root.statements, initial)) {
             Variable(value): {
                 if value.local == local {
-                    var plan = llvmOwnerReplacement {
-                        enabled = true
-                        local = local
-                        previous = previous.local
-                        initializer = value.initializer
-                        replacement = replacement.value
-                        discardValue = discarded
-                    }
                     if llvmOwnerProducer(&program, &function, value.initializer) &&
-                        llvmOwnerReplacementUsesStayLocal(&function, &plan, previous.initializer) {
-                        return plan
+                        llvmOwnerReplacementUsesStayLocal(
+                            &function, &plan, replacementExpression) {
+                        return llvmOwnerReplacement {
+                            enabled = true
+                            local = local
+                            previous = plan.previous
+                            initializer = value.initializer
+                            replacement = plan.replacement
+                            reinitialization = plan.reinitialization
+                            discardValue = plan.discardValue
+                        }
                     }
                     return llvmOwnerReplacement {}
                 }
@@ -202,11 +261,16 @@ fn llvmPrepareOwnerReplacement(
                 var type = llvmLocalTypeAt(&function, plan.local)
                 var payload = semanticTypeArgument(&type, 0)
                 const first = llvmNextTemporary(&state)
-                const second = llvmNextTemporary(&state)
                 llvmStackSlot(&state, first, llvmTypeName(&program, &payload))
-                llvmStackSlot(&state, second, llvmTypeName(&program, &payload))
                 plan.first = text.Copy(first)
-                plan.second = text.Copy(second)
+                match plan.reinitialization {
+                    None: {
+                        const second = llvmNextTemporary(&state)
+                        llvmStackSlot(&state, second, llvmTypeName(&program, &payload))
+                        plan.second = text.Copy(second)
+                    }
+                    Some(id): { discard id }
+                }
                 state.ownerReplacement = $plan
                 return
             }
