@@ -1194,24 +1194,29 @@ int32_t foundation_runtime_base64_encode(uint64_t handle, fdn_string *result) {
     return 0;
 }
 
-static const int8_t fdn_base64_digits[256] = {
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
-    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
-    -1,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
-    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
-    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+#define FDN_BASE64_DIGITS(plus, slash, dash, underscore) \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, plus, -1, dash, -1, slash, \
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1, \
+    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, \
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, underscore, \
+    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, \
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, \
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+
+static const int8_t fdn_base64_digits[2][256] = {
+    {FDN_BASE64_DIGITS(62, 63, -1, -1)},
+    {FDN_BASE64_DIGITS(-1, -1, 62, 63)},
 };
+#undef FDN_BASE64_DIGITS
 
 #if defined(FDN_CRYPTO_X86)
 __attribute__((target("ssse3")))
@@ -1257,15 +1262,9 @@ static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *out
 }
 #endif
 
-static int32_t fdn_base64_digit(uint8_t value, bool url) {
-    if (url && value == '-') return 62;
-    if (url && value == '_') return 63;
-    if (url && (value == '+' || value == '/')) return -1;
-    return fdn_base64_digits[value];
-}
-
 static int32_t fdn_base64_decode_value(const fdn_string *value, size_t full_length,
                                        size_t tail, bool url, uint64_t *result) {
+    const int8_t *digits = fdn_base64_digits[url];
     const size_t output_length = full_length / 4 * 3 + (tail == 0 ? 0 : tail - 1);
     fdn_bytes *decoded = fdn_bytes_allocate(output_length);
     uint8_t *output = decoded->data;
@@ -1281,10 +1280,10 @@ static int32_t fdn_base64_decode_value(const fdn_string *value, size_t full_leng
     }
 #endif
     for (; source < full_length; source += 4) {
-        const int32_t a = fdn_base64_digit((uint8_t)value->data[source], url);
-        const int32_t b = fdn_base64_digit((uint8_t)value->data[source + 1], url);
-        const int32_t c = fdn_base64_digit((uint8_t)value->data[source + 2], url);
-        const int32_t d = fdn_base64_digit((uint8_t)value->data[source + 3], url);
+        const int32_t a = digits[(uint8_t)value->data[source]];
+        const int32_t b = digits[(uint8_t)value->data[source + 1]];
+        const int32_t c = digits[(uint8_t)value->data[source + 2]];
+        const int32_t d = digits[(uint8_t)value->data[source + 3]];
         if ((a | b | c | d) < 0) {
             goto invalid;
         }
@@ -1296,9 +1295,9 @@ static int32_t fdn_base64_decode_value(const fdn_string *value, size_t full_leng
         target += 3;
     }
     if (tail != 0) {
-        const int32_t a = fdn_base64_digit((uint8_t)value->data[source], url);
-        const int32_t b = fdn_base64_digit((uint8_t)value->data[source + 1], url);
-        const int32_t c = tail == 2 ? 0 : fdn_base64_digit((uint8_t)value->data[source + 2], url);
+        const int32_t a = digits[(uint8_t)value->data[source]];
+        const int32_t b = digits[(uint8_t)value->data[source + 1]];
+        const int32_t c = tail == 2 ? 0 : digits[(uint8_t)value->data[source + 2]];
         if ((a | b | c) < 0 || (tail == 2 && (b & 15) != 0) || (tail == 3 && (c & 3) != 0)) {
             goto invalid;
         }
