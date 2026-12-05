@@ -20,6 +20,12 @@ extern c fn skipAsciiDigits(
     offset u64
 ) u64 as foundation_runtime_string_skip_ascii_digits
 
+extern c fn scanLiteralBlock(
+    value String,
+    &offset u64,
+    &tags u16
+) bool as foundation_runtime_json_literal_block
+
 enum ErrorKind {
     UnexpectedEnd
     UnexpectedToken
@@ -289,8 +295,9 @@ struct field {
 
 struct itemBlock {
     values [8]Value
-    first usize = 0
-    used usize = 1
+    literals u16 = 0
+    first u8 = 0
+    used u8 = 1
     next Option<own itemBlock>
 }
 
@@ -301,7 +308,12 @@ struct poppedBlock {
 
 fn popBlock($node own itemBlock) poppedBlock {
     var block = node
-    const value = replace block.values[block.first] with .Null
+    const value Value = if block.literals == 0 {
+        replace block.values[usize.From(block.first)] with .Null
+    } else {
+        const tag = (block.literals >> (u16.From(block.first) * 2)) & 3
+        if tag == 1 { .Null } else { .Bool(tag == 3) }
+    }
     block.first += 1
     if block.first == block.used {
         const remainder = replace block.next with .None
@@ -322,10 +334,10 @@ fn appendBlock($previous Option<own itemBlock>, $value Value) own itemBlock {
         None: newBlock($value, .None)
         Some(node): {
             var block = node
-            if block.used == len(block.values) {
+            if usize.From(block.used) == len(block.values) {
                 return newBlock($value, .Some($block))
             }
-            const empty = replace block.values[block.used] with value
+            const empty = replace block.values[usize.From(block.used)] with value
             discard empty
             block.used += 1
             block
@@ -511,6 +523,17 @@ struct Array {
                 .Some(value)
             }
         }
+    }
+
+    fn addLiteralBlock(&self, tags u16) void {
+        const previous = replace self.back with .None
+        self.back = .Some(own itemBlock {
+            values = [.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
+            literals = tags
+            used = 8
+            next = previous
+        })
+        self.length += 8
     }
 
     fn Add(&self, $value Value) void {
@@ -1168,8 +1191,15 @@ struct parser {
                 self.stack.push(.Items(items), "")
                 return .Ok(true)
             }
-            const value = self.parseScalar(source, byte) else error { return .Err(error) }
-            items.Add($value)
+            var tags u16 = 0
+            if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
+                self.length - self.offset >= 40 &&
+                scanLiteralBlock(source, &self.offset, &tags) {
+                items.addLiteralBlock(tags)
+            } else {
+                const value = self.parseScalar(source, byte) else error { return .Err(error) }
+                items.Add($value)
+            }
             const closed = self.delimiter(source, 93) else error { return .Err(error) }
             if closed {
                 self.pending = .Some(.Array(items))

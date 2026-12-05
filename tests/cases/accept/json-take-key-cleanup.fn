@@ -134,6 +134,31 @@ test "array blocks keep values in order across partial reads" {
     expectArrayFlag(items.PopFront(), true)
 }
 
+test "parsed literal arrays accept additions after partial reads" {
+    const source = "[true,false,true,false,true,false,true,false," +
+        "true,false,true,false,true,false,true,false," +
+        "true,false,true,false,true,false,true,false]"
+    const parsed = json.Parse(source) else { fail("expected JSON") }
+    match parsed {
+        Array(array): {
+            var items = array
+            expect(items.Len() == 24)
+            var index u64 = 0
+            while index < 19 {
+                expectArrayFlag(items.PopFront(), (index & 1) == 0)
+                index += 1
+            }
+            items.Add(.Bool(true))
+            while index < 25 {
+                expectArrayFlag(items.PopFront(), (index & 1) == 0)
+                index += 1
+            }
+            expect(items.Len() == 0)
+        }
+        _: { fail("expected array") }
+    }
+}
+
 fn expectArrayFlag($selected Option<json.Value>, expected bool) void {
     match selected {
         Some(value): match value {

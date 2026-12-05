@@ -92,6 +92,25 @@ int main(void) {
         foundation_runtime_string_skip_ascii_digits(&digits, UINT64_MAX) != UINT64_MAX) {
         return 21;
     }
+    static const char literal_data[] = "null, true,false,\r\nnull,false,true,null,false \t]";
+    const fdn_string literal_run = fdn_string_static(literal_data, sizeof(literal_data) - 1);
+    uint16_t literal_tags = 0;
+    uint64_t literal_end = 0;
+    if (!foundation_runtime_json_literal_block(&literal_run, &literal_end, &literal_tags) ||
+        literal_tags != UINT16_C(0x9e6d) || literal_end != literal_run.length - 1) {
+        return 22;
+    }
+    const fdn_string literal_prefix = fdn_string_static(literal_data, literal_run.length - 1);
+    literal_end = 0;
+    if (foundation_runtime_json_literal_block(&literal_prefix, &literal_end, &literal_tags) ||
+        literal_tags != UINT16_C(0x9e6d) || literal_end != 0) {
+        return 23;
+    }
+    literal_end = UINT64_MAX;
+    if (foundation_runtime_json_literal_block(&literal_run, &literal_end, &literal_tags) ||
+        literal_tags != UINT16_C(0x9e6d) || literal_end != UINT64_MAX) {
+        return 24;
+    }
     if (foundation_runtime_string_hash_fnv1a(&empty_hash_input) !=
         UINT64_C(0xcbf29ce484222325)) {
         return 15;

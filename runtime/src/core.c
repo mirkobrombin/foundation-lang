@@ -617,6 +617,50 @@ uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint6
     return UINT64_C(256);
 }
 
+bool foundation_runtime_json_literal_block(const fdn_string *value, uint64_t *offset,
+                                          uint16_t *tags) {
+    if (value == NULL || offset == NULL || tags == NULL) {
+        fdn_panic_cstr("invalid JSON scan argument");
+    }
+    uint64_t index = *offset;
+    unsigned packed = 0;
+    for (unsigned slot = 0; slot < 8; ++slot) {
+        if (index >= value->length || value->length - (size_t)index < 4) {
+            return false;
+        }
+        const char *literal = value->data + (size_t)index;
+        unsigned tag;
+        if (memcmp(literal, "null", 4) == 0) {
+            tag = 1;
+            index += 4;
+        } else if (memcmp(literal, "true", 4) == 0) {
+            tag = 3;
+            index += 4;
+        } else if (value->length - (size_t)index >= 5 && memcmp(literal, "false", 5) == 0) {
+            tag = 2;
+            index += 5;
+        } else {
+            return false;
+        }
+        packed |= tag << (slot * 2);
+        const uint64_t delimiter = foundation_runtime_string_next_json_byte(value, &index);
+        if (slot == 7) {
+            if (delimiter != ',' && delimiter != ']') {
+                return false;
+            }
+        } else {
+            if (delimiter != ',') {
+                return false;
+            }
+            ++index;
+            (void)foundation_runtime_string_next_json_byte(value, &index);
+        }
+    }
+    *tags = (uint16_t)packed;
+    *offset = index;
+    return true;
+}
+
 uint64_t foundation_runtime_string_skip_ascii_digits(const fdn_string *value, uint64_t offset) {
     if (value == NULL) {
         fdn_panic_cstr("invalid String value");
