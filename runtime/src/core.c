@@ -681,6 +681,47 @@ uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint6
     return UINT64_C(256);
 }
 
+uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value,
+                                                          uint64_t *offset) {
+    if (value == NULL || offset == NULL) {
+        fdn_panic_cstr("invalid JSON scan argument");
+    }
+    if (*offset >= (uint64_t)value->length) {
+        return 0;
+    }
+    size_t index = (size_t)*offset;
+#if !defined(FOUNDATION_FREESTANDING) && defined(__SSE2__) && \
+    (defined(__GNUC__) || defined(__clang__))
+    const __m128i quote = _mm_set1_epi8('"');
+    const __m128i slash = _mm_set1_epi8('\\');
+    const __m128i last_control = _mm_set1_epi8(31);
+    while (value->length - index >= 16) {
+        __m128i bytes;
+        memcpy(&bytes, value->data + index, sizeof(bytes));
+        const __m128i controls = _mm_cmpeq_epi8(_mm_min_epu8(bytes, last_control), bytes);
+        const __m128i delimiters = _mm_or_si128(_mm_cmpeq_epi8(bytes, quote),
+                                                 _mm_cmpeq_epi8(bytes, slash));
+        const unsigned mask = (unsigned)_mm_movemask_epi8(_mm_or_si128(controls, delimiters));
+        if (mask != 0) {
+            index += (unsigned)__builtin_ctz(mask);
+            *offset = (uint64_t)index;
+            return (unsigned char)value->data[index];
+        }
+        index += 16;
+    }
+#endif
+    while (index < value->length) {
+        const unsigned char byte = (unsigned char)value->data[index];
+        if (byte == '"' || byte == '\\' || byte < 32) {
+            *offset = (uint64_t)index;
+            return byte;
+        }
+        ++index;
+    }
+    *offset = (uint64_t)index;
+    return 0;
+}
+
 bool foundation_runtime_json_literal_block(const fdn_string *value, uint64_t *offset,
                                           uint16_t *tags) {
     if (value == NULL || offset == NULL || tags == NULL) {

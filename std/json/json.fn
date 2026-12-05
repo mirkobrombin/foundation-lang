@@ -15,6 +15,11 @@ extern c fn nextJsonByte(
     &offset u64
 ) u64 as foundation_runtime_string_next_json_byte
 
+extern c fn nextStringByte(
+    value String,
+    &offset u64
+) u64 as foundation_runtime_string_next_json_string_byte
+
 extern c fn skipAsciiDigits(
     value String,
     offset u64
@@ -916,17 +921,7 @@ struct parser {
     }
 
     fn scanString(&self, source String) u64 {
-        var offset = self.offset
-        while offset < self.length {
-            const byte = readByte(source, offset)
-            if byte == 34 || byte == 92 || byte < 32 {
-                self.offset = offset
-                return byte
-            }
-            offset += 1
-        }
-        self.offset = offset
-        0
+        nextStringByte(source, &self.offset)
     }
 
     fn parseString(&self, source String) Result<String, Error> {
@@ -1061,11 +1056,10 @@ struct parser {
         if self.stack.depth > self.maxDepth {
             return .Err(parseError(.DepthLimit, self.offset))
         }
-        self.skipWhitespace(source)
-        if self.offset >= self.length {
+        const byte = nextJsonByte(source, &self.offset)
+        if byte == 256 {
             return .Err(parseError(.UnexpectedEnd, self.offset))
         }
-        const byte = readByte(source, self.offset)
         if byte == 91 {
             return self.openArray(source)
         }
@@ -1080,8 +1074,7 @@ struct parser {
 
     fn openArray(&self, source String) Result<bool, Error> {
         self.offset = self.offset + 1
-        self.skipWhitespace(source)
-        if self.offset < self.length && readByte(source, self.offset) == 93 {
+        if nextJsonByte(source, &self.offset) == 93 {
             self.offset = self.offset + 1
             return self.attachValue(source, .Array(newArray()))
         }
@@ -1090,8 +1083,7 @@ struct parser {
 
     fn openObject(&self, source String) Result<bool, Error> {
         self.offset = self.offset + 1
-        self.skipWhitespace(source)
-        if self.offset < self.length && readByte(source, self.offset) == 125 {
+        if nextJsonByte(source, &self.offset) == 125 {
             self.offset = self.offset + 1
             return self.attachValue(source, .Object(newObject()))
         }
@@ -1127,8 +1119,7 @@ struct parser {
     }
 
     fn keySeparator(&self, source String) Result<void, Error> {
-        self.skipWhitespace(source)
-        if self.offset >= self.length || readByte(source, self.offset) != 58 {
+        if nextJsonByte(source, &self.offset) != 58 {
             return .Err(parseError(.UnexpectedToken, self.offset))
         }
         self.offset = self.offset + 1

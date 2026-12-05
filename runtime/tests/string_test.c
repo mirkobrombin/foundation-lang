@@ -84,6 +84,34 @@ int main(void) {
         !foundation_runtime_string_matches_at(&zero_input, 1, &empty_hash_input)) {
         return 20;
     }
+    char json_string_data[35];
+    memset(json_string_data, 'a', sizeof(json_string_data));
+    json_string_data[12] = (char)0xc3;
+    json_string_data[13] = (char)0xa9;
+    json_string_data[16] = '\\';
+    json_string_data[32] = '"';
+    json_string_data[33] = '\0';
+    const fdn_string json_string = fdn_string_static(json_string_data, sizeof(json_string_data));
+    index = 0;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != '\\' ||
+        index != 16) {
+        return 28;
+    }
+    index = 17;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != '"' ||
+        index != 32) {
+        return 28;
+    }
+    index = 33;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != 0 ||
+        index != 33) {
+        return 28;
+    }
+    index = 34;
+    if (foundation_runtime_string_next_json_string_byte(&json_string, &index) != 0 ||
+        index != json_string.length) {
+        return 29;
+    }
     const fdn_string digits = fdn_string_static("x0123456789\xc2\xb2", 13);
     const fdn_string digits_only = fdn_string_static("01234567890123456789", 20);
     if (foundation_runtime_string_skip_ascii_digits(&digits, 0) != 0 ||

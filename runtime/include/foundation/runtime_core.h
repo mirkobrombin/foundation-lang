@@ -248,6 +248,8 @@ bool foundation_runtime_string_ends_with(const fdn_string *value, const fdn_stri
 bool foundation_runtime_string_matches_at(const fdn_string *value, uint64_t offset,
                                           const fdn_string *part);
 // Skip JSON whitespace and return the byte at the new offset, or 256 at end.
+uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value,
+                                                          uint64_t *offset);
 uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint64_t *offset);
 // Advance to the delimiter only after reading eight consecutive JSON literals.
 bool foundation_runtime_json_literal_block(const fdn_string *value, uint64_t *offset,
