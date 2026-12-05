@@ -131,6 +131,9 @@ fdn_string foundation_runtime_format_usize(size_t value);
 fdn_string foundation_runtime_format_f32(float value);
 fdn_string foundation_runtime_format_f64(double value);
 int32_t foundation_runtime_parse_u64(const fdn_string *value, uint64_t *result);
+int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t separator,
+                                             uint64_t *offset, uint64_t results[8],
+                                             size_t *count);
 int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result);
 int32_t foundation_runtime_parse_f32(const fdn_string *value, float *result);
 int32_t foundation_runtime_parse_f64(const fdn_string *value, double *result);

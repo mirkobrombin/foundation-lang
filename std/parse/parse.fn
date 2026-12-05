@@ -3,6 +3,13 @@ package std.parse
 import std.text
 
 extern c fn parseU64Native(value String, &result u64) i32 as foundation_runtime_parse_u64
+extern c fn parseU64RecordsNative(
+    value String,
+    separator u8,
+    &offset u64,
+    &first u64,
+    &count usize
+) i32 as foundation_runtime_parse_u64_records
 extern c fn parseI64Native(value String, &result i64) i32 as foundation_runtime_parse_i64
 extern c fn parseF32Native(value String, &result f32) i32 as foundation_runtime_parse_f32
 extern c fn parseF64Native(value String, &result f64) i32 as foundation_runtime_parse_f64
@@ -11,6 +18,11 @@ enum IntegerError {
     Empty
     Invalid
     Overflow
+}
+
+// Caller-owned storage for unsigned decimal record parsing.
+struct U64RecordBatch {
+    Values [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
 }
 
 enum BooleanError {
@@ -74,6 +86,21 @@ fn U64(value String) Result<u64, IntegerError> {
     var result u64 = 0
     const status = parseU64Native(value, &result)
     if status == 0 return .Ok(result)
+    .Err(integerError(status))
+}
+
+// Parses up to eight unsigned decimal records separated by an ASCII non-digit byte.
+// Advances offset past the last parsed record and its separator, when present.
+// Returns zero at end of input. An invalid or overflowing record is left unconsumed.
+fn U64Records(
+    value String,
+    separator u8,
+    &offset u64,
+    &records U64RecordBatch
+) Result<usize, IntegerError> {
+    var count usize = 0
+    const status = parseU64RecordsNative(value, separator, &offset, &records.Values[0], &count)
+    if status == 0 return .Ok(count)
     .Err(integerError(status))
 }
 
