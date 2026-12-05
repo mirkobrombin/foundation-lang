@@ -1,0 +1,35 @@
+fn finish(value u64) void {
+    if value == 4 {
+        panic("guarded call failed")
+    }
+}
+
+fn guarded(value u64, flush bool) u64 {
+    var count = value
+    count += 1
+    if flush {
+        finish(count)
+    }
+    count
+}
+
+fn unconditional(value u64) void {
+    finish(value)
+}
+
+fn main(args [String]) i32 {
+    var count u64 = 3
+    if len(args) == 1 {
+        if args[0] == "call" {
+            discard guarded(count, true)
+            return 2
+        }
+        count = 18446744073709551615
+        discard guarded(count, false)
+        return 3
+    }
+    count = guarded(count, false)
+    unconditional(count - 1)
+    if count != 4 return 1
+    0
+}

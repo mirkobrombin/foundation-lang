@@ -267,3 +267,33 @@ function_body("${module}" "define [^\n]*@fdn_fn_discardToken_[0-9]+\\(" retained
 if(NOT retained MATCHES "call void @fdn_drop_enum")
     message(FATAL_ERROR "generated LLVM omits the drop of an unbound payload:\n${retained}")
 endif()
+
+set(guarded_source "${source_directory}/guarded-call.fn")
+run_compiler("guarded call run" run "${guarded_source}" --backend llvm)
+run_compiler("guarded call emission" emit-llvm "${guarded_source}" -o "${WORK}/guarded-call.ll")
+file(READ "${WORK}/guarded-call.ll" module)
+function_body("${module}" "define [^\n]*@fdn_fn_guarded_[0-9]+\\(" guarded)
+string(FIND "${guarded}" "\ncheck.failed" guarded_failure)
+if(guarded_failure LESS 0)
+    message(FATAL_ERROR "generated LLVM omits the guarded overflow path:\n${guarded}")
+endif()
+string(SUBSTRING "${guarded}" 0 ${guarded_failure} guarded_entry)
+if(guarded_entry MATCHES "fdn_frame_current_slot")
+    message(FATAL_ERROR "generated LLVM links the guarded frame on entry:\n${guarded}")
+endif()
+foreach(mode IN ITEMS call overflow)
+    if(mode STREQUAL "call")
+        set(expected "guarded call failed")
+    else()
+        set(expected "arithmetic error: u64 overflow")
+    endif()
+    execute_process(
+        COMMAND "${COMPILER}" run "${guarded_source}" --backend llvm -- "${mode}"
+        RESULT_VARIABLE status
+        ERROR_VARIABLE error
+    )
+    if(status STREQUAL "0" OR NOT error MATCHES "${expected}" OR
+       NOT error MATCHES "at main.guarded")
+        message(FATAL_ERROR "guarded frame missing on ${mode} (${status}):\n${error}")
+    endif()
+endforeach()

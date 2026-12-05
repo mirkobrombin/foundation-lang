@@ -19,7 +19,7 @@ fn llvmEmitFramePush(
     sourceName String,
     span sourceSpan,
     native bool
-) void {
+) String {
     module.frameSlot = true
     const previous = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -31,6 +31,7 @@ fn llvmEmitFramePush(
         if native { "1" } else { "0" } + " }, ptr " + previous + ", 0")
     llvmInstruction(&builder, &state, "store %fdn.frame " + filled + ", ptr " + frame)
     llvmInstruction(&builder, &state, "store ptr " + frame + ", ptr @fdn_frame_current_slot")
+    previous
 }
 
 // Unlinks a frame. A chain that does not end at this frame reaches a cold panic.
@@ -38,7 +39,8 @@ fn llvmEmitFramePop(
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission,
-    frame String
+    frame String,
+    savedParent String
 ) void {
     module.frameSlot = true
     const current = llvmNextTemporary(&state)
@@ -60,8 +62,13 @@ fn llvmEmitFramePop(
     llvmInstruction(&builder, &state, "unreachable")
     state.terminated = true
     llvmBlock(&builder, &state, validBlock)
-    const previous = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, previous + " = load ptr, ptr " + frame)
+    const previous = if savedParent != "" {
+        "" + savedParent
+    } else {
+        const parent = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, parent + " = load ptr, ptr " + frame)
+        parent
+    }
     llvmInstruction(&builder, &state, "store ptr " + previous + ", ptr @fdn_frame_current_slot")
 }
 
@@ -73,7 +80,7 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    const policy = firFunctionFramePolicy(&program, state.function)
+    const policy = firFunctionFramePolicy(&program, state.function, true)
     if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
@@ -90,17 +97,19 @@ fn llvmEmitFrameEnter(
     } else {
         "" + function.sourcePath
     })
-    if match policy { OnCheckFailure: true _: false } {
+    const guarded = match policy { OnGuardedCall: true _: false }
+    if guarded || match policy { OnCheckFailure: true _: false } {
         state.deferredFrame = llvmDeferredFrame {
             address = frame
             packageName = packageName
             functionName = functionName
             sourceName = sourceName
+            guardedCall = guarded
         }
         return
     }
     state.frame = "" + frame
-    llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
+    discard llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
         sourceName, function.sourceSpan, false)
     const location = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, location +
@@ -115,8 +124,8 @@ fn llvmEmitDeferredFrame(
     &builder text.Builder,
     &module llvmModuleEmission,
     &state llvmFunctionEmission
-) void {
-    if state.deferredFrame.address == "" return
+) String {
+    if state.deferredFrame.address == "" return ""
     const frame = "" + state.deferredFrame.address
     const packageName = "" + state.deferredFrame.packageName
     const functionName = "" + state.deferredFrame.functionName
@@ -139,7 +148,7 @@ fn llvmEmitFrameLeave(
 ) void {
     if state.frame == "" return
     const frame = "" + state.frame
-    llvmEmitFramePop(&builder, &module, &state, frame)
+    llvmEmitFramePop(&builder, &module, &state, frame, "")
 }
 
 fn llvmEmitFunctionDefinitionSignature(
@@ -356,7 +365,7 @@ fn llvmEmitExportedWrapper(
         "" + function.sourcePath
     }
     const sourceName = llvmStringConstantName(&module, traceSource)
-    llvmEmitFramePush(&builder, &module, &state, frame, "null", symbolName, sourceName,
+    discard llvmEmitFramePush(&builder, &module, &state, frame, "null", symbolName, sourceName,
         function.sourceSpan, true)
     const target = "@" + llvmFunctionName(&program, id) + "(" + arguments + ")"
     if function.diverges {
@@ -365,13 +374,13 @@ fn llvmEmitExportedWrapper(
     } else {
         if function.returnType.kind.Matches("Void") {
             llvmInstruction(&builder, &state, "call void " + target)
-            llvmEmitFramePop(&builder, &module, &state, frame)
+            llvmEmitFramePop(&builder, &module, &state, frame, "")
             llvmInstruction(&builder, &state, "ret void")
         } else {
             const value = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state,
                 value + " = call " + text.Copy(internal) + " " + target)
-            llvmEmitFramePop(&builder, &module, &state, frame)
+            llvmEmitFramePop(&builder, &module, &state, frame, "")
             if structResult.indirect {
                 llvmInstruction(&builder, &state, "store " + text.Copy(internal) + " " + value +
                     ", ptr %fdn_result")

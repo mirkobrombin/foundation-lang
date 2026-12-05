@@ -852,11 +852,20 @@ fn llvmEmitCallExpression(
         None: {}
     }
     if cCallKindFunction(call.kind) {
+        const parent = if state.deferredFrame.guardedCall {
+            llvmEmitDeferredFrame(&builder, &module, &state)
+        } else {
+            ""
+        }
         var result = llvmEmitDirectCall(&builder, &program, &state, &call,
             &types, &values, &valueType)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
                 &function, &state, &call, &emittedArguments)
+            if parent != "" {
+                const frame = "" + state.deferredFrame.address
+                llvmEmitFramePop(&builder, &module, &state, frame, parent)
+            }
         }
         return result
     }
