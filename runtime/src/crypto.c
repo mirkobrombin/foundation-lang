@@ -431,6 +431,26 @@ static void fdn_bytes_release(fdn_bytes *value) {
     if (value == NULL) {
         return;
     }
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && \
+    !defined(FOUNDATION_FREESTANDING) && !defined(__wasm__)
+    if (value->inline_data && value->capacity < 128 - sizeof(*value)) {
+        const size_t length = sizeof(*value) + value->capacity;
+        uint8_t *bytes = (uint8_t *)value;
+        if (length >= 64) {
+            memset(bytes, 0, 64);
+            memset(bytes + length - 64, 0, 64);
+        } else if (length >= 32) {
+            memset(bytes, 0, 32);
+            memset(bytes + length - 32, 0, 32);
+        } else {
+            fdn_secure_zero(bytes, length);
+        }
+        // Keep the writes even when the caller releases the storage immediately.
+        __asm__ __volatile__("" : : "r"(bytes) : "memory");
+        fdn_dealloc(value);
+        return;
+    }
+#endif
     if (value->data != NULL) {
         fdn_secure_zero(value->data, value->capacity);
         if (!value->inline_data) {
