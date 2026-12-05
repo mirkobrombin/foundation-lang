@@ -6570,6 +6570,10 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         }
     }
     std::ostringstream out;
+    // Set GCC 15 CRC options before headers so fortified declarations share them.
+    out << "#if defined(__GNUC__) && __GNUC__ == 15 && !defined(__clang__)\n"
+           "#pragma GCC optimize (\"no-optimize-crc\")\n"
+           "#endif\n\n";
     if (freestanding) {
         out << "#include <stdbool.h>\n";
         out << "#include <stddef.h>\n";
@@ -6586,10 +6590,6 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         }
         out << "#include \"foundation/runtime.h\"\n\n";
     }
-    // GCC 15 can miscompile CRC loops at -O2.
-    out << "#if defined(__GNUC__) && __GNUC__ == 15 && !defined(__clang__)\n"
-           "#pragma GCC optimize (\"no-optimize-crc\")\n"
-           "#endif\n\n";
     out << "#if defined(__GNUC__) || defined(__clang__)\n";
     out << "#define FDN_MAYBE_UNUSED __attribute__((unused))\n";
     out << "#else\n";

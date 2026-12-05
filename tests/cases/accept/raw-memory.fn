@@ -6,6 +6,12 @@ struct Pair {
     Right i32
 }
 
+extern c fn copyNative(
+    destination *void,
+    source *const void,
+    length usize
+) *void as memcpy
+
 extern c fn memcmp(left *const void, right *const void, length usize) i32 as memcmp
 
 fn bump(&counter u32) void {
@@ -16,15 +22,19 @@ fn bump(&counter u32) void {
     }
 }
 
-fn main() i32 {
+fn main(args [String]) i32 {
+    discard args
     const sent = Pair { Left = 7 Right = -3 }
     var copied = Pair { Left = 0 Right = 0 }
+    var nativeCopy = Pair { Left = 0 Right = 0 }
     var register u32 = 0
     var bytes [6]u8 = [1, 2, 3, 4, 5, 6]
     // SAFETY: every pointer refers to a live local of the stated size.
     unsafe {
         copyMemory(addressOf(copied), addressOf(sent), sizeOf<Pair>())
-        if memcmp(addressOf(copied), addressOf(sent), sizeOf<Pair>()) != 0 {
+        discard copyNative(addressOf(nativeCopy), addressOf(sent), sizeOf<Pair>())
+        if memcmp(addressOf(copied), addressOf(sent), sizeOf<Pair>()) != 0 ||
+            memcmp(addressOf(nativeCopy), addressOf(sent), sizeOf<Pair>()) != 0 {
             return 1
         }
         setMemory(addressOf(bytes[1]), 255, 3)
