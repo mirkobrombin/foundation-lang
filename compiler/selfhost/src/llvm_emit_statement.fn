@@ -315,6 +315,16 @@ fn llvmEmitAssignment(
         llvmEmitDropAddress(&builder, &module, &program,
             &state, &targetType, address)
         llvmStore(&program, &builder, &state, &targetType, emitted, address)
+        if llvmTypeRequiresDrop(&program, &targetType) {
+            const destination = cExpressionAt(&function, assignment.target)
+            const firExpression { value type span } = destination
+            discard type
+            discard span
+            match value {
+                Local(local): llvmActivateLocal(&builder, &program, &function, &state, local.local)
+                _: {}
+            }
+        }
         return false
     }
     const current = llvmLoad(&program, &builder, &state, &targetType, address)
