@@ -4290,7 +4290,7 @@ if(BUILD_TESTING)
             -DCOMMAND_NAME=emit-c
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/raw-memory.fn
             -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/raw-memory.c
-            "-DPATTERNS=\\*\\(volatile uint32_t \\*\\);fdn_memory_copy;fdn_memory_set"
+            "-DPATTERNS=\\*\\(volatile uint32_t \\*\\);fdn_memory_copy;fdn_memory_set;[(]memcpy[)]"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-contains.cmake
     )
     foreach(next_line_backend IN ITEMS llvm c)

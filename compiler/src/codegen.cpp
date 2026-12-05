@@ -6034,7 +6034,13 @@ void emitCAbiParameters(std::ostringstream &out, const FirFunction &function,
 
 void emitCAbiSignature(std::ostringstream &out, const FirFunction &function,
                        bool includeNames) {
-    out << cType(function.returnType) << ' ' << *function.cSymbol << '(';
+    out << cType(function.returnType) << ' ';
+    if (includeNames) {
+        out << *function.cSymbol << '(';
+    } else {
+        // Keep function-like header macros out of the declaration.
+        out << '(' << *function.cSymbol << ")(";
+    }
     emitCAbiParameters(out, function, includeNames);
     out << ')';
 }
