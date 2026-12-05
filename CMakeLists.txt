@@ -90,7 +90,7 @@ set(FOUNDATION_BOOTSTRAP_COMPILER "" CACHE FILEPATH
     "foundationc of the previous minor SDK release, which compiles the first self-hosted stage")
 option(FOUNDATION_COLD_BOOTSTRAP
     "Compile the first self-hosted stage with the in-tree stage0 instead of the previous SDK" OFF)
-set(FOUNDATION_BOOTSTRAP_VERSION "1.1.0")
+set(FOUNDATION_BOOTSTRAP_VERSION "1.2.0")
 set(FOUNDATION_BOOTSTRAP_RELEASES
     "https://github.com/mirkobrombin/foundation-lang/releases/download")
 
@@ -552,12 +552,12 @@ function(foundation_download_bootstrap_compiler output)
         set(host_system "${CMAKE_HOST_SYSTEM_NAME}")
     endif()
     set(digests
-        "linux-x86_64=b67ad8ac953f03d82c153775d0529714c9bae5ccf067824316e058c8b794b588"
-        "linux-aarch64=3f4b21226cbde9aa3cca51ab697aa2c138791283bc3d29e8a18f400daf5a62b6"
-        "macos-aarch64=be4207d768ee121221baba182d826d4c4138ad39a50690b5fccc36fe965eb83d"
-        "macos-x86_64=b75e327a160ccad1eafd16d1dd5f17c98ae20df2ca4b1d3fa4c0e4fef109ac41"
-        "windows-x86_64=79d6503cd5ddf7b6abd68e58bc50c7578768222608f995c8b625d9667e884232"
-        "windows-aarch64=3ec26bd51268602c6182f139eb4d9e6da4407c4e9dd5794728d93060e5847c40")
+        "linux-x86_64=fe0574873ec5bdb0bb353bf86580696413a6c7428cddec0b008d187b8c452f52"
+        "linux-aarch64=32a4521c453ae0f7e42e7e543518a48ffeeef63c1a35e0cfcaa62ed11b0dc8f5"
+        "macos-aarch64=a69623347d34f3394f4b72b98f0772906cc90e7c8f7da4c0231640412019fdcb"
+        "macos-x86_64=fa680a72c01f0bcbb4b4b2cada88a69c448803048d84dc5c4f217b82ec19e749"
+        "windows-x86_64=2c48d49c641cbd9acabce7e1d25ccdb3d2d307093006c323c1772a67b15e22e9"
+        "windows-aarch64=d0beac1a17b08b605d986da57477ba25eed0c04699af8550eec0203673460e1b")
     set(host "${host_system}-${host_architecture}")
     set(digest "")
     foreach(entry IN LISTS digests)

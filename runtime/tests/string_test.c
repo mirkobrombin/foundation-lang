@@ -86,8 +86,7 @@ int main(void) {
     }
     char json_string_data[35];
     memset(json_string_data, 'a', sizeof(json_string_data));
-    json_string_data[12] = (char)0xc3;
-    json_string_data[13] = (char)0xa9;
+    memcpy(json_string_data + 12, "\xc3\xa9", 2);
     json_string_data[16] = '\\';
     json_string_data[32] = '"';
     json_string_data[33] = '\0';
@@ -221,16 +220,14 @@ int main(void) {
     if (!fdn_utf8_valid(text, sizeof(text))) {
         return 25;
     }
-    text[127] = (char)0xe2;
-    text[128] = (char)0x82;
-    text[129] = (char)0xac;
+    memcpy(text + 127, "\xe2\x82\xac", 3);
     if (!fdn_utf8_valid(text, sizeof(text)) || fdn_utf8_valid(text, 129)) {
         return 26;
     }
     text[127] = 'a';
     text[128] = 'a';
     text[129] = 'a';
-    text[256] = (char)0x80;
+    memcpy(text + 256, "\x80", 1);
     if (fdn_utf8_valid(text, sizeof(text))) {
         return 27;
     }
