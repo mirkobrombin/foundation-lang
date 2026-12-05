@@ -1009,6 +1009,67 @@ void foundation_runtime_bytes_builder_close(uint64_t *handle) {
     fdn_bytes_builder_release(builder);
 }
 
+#if defined(FDN_CRYPTO_X86)
+static bool fdn_base64_has_x86(void) {
+    static atomic_uint capability;
+    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
+    if (selected == 0) {
+        unsigned eax, ebx, ecx, edx;
+        const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+                               (ecx & bit_SSSE3) != 0;
+        selected = available ? 2 : 1;
+        atomic_store_explicit(&capability, selected, memory_order_relaxed);
+    }
+    return selected == 2;
+}
+
+__attribute__((target("ssse3")))
+static void fdn_base64_encode_x86(const uint8_t *input, size_t length, char *output,
+                                  bool url) {
+    const __m128i triplets = _mm_setr_epi8(1, 0, 2, 1, 4, 3, 5, 4,
+                                           7, 6, 8, 7, 10, 9, 11, 10);
+    const __m128i offsets = _mm_setr_epi8('a' - 26,
+        '0' - 52, '0' - 52, '0' - 52, '0' - 52, '0' - 52,
+        '0' - 52, '0' - 52, '0' - 52, '0' - 52, '0' - 52,
+        (url ? '-' : '+') - 62, (url ? '_' : '/') - 63, 'A', 0, 0);
+    for (size_t offset = 0; offset < length; offset += 12) {
+        const __m128i bytes = _mm_loadu_si128((const __m128i_u *)(input + offset));
+        const __m128i arranged = _mm_shuffle_epi8(bytes, triplets);
+        // Place the alternating sextets with high and low 16-bit products.
+        const __m128i even = _mm_mulhi_epu16(
+            _mm_and_si128(arranged, _mm_set1_epi32(0x0fc0fc00)),
+            _mm_set1_epi32(0x04000040));
+        const __m128i odd = _mm_mullo_epi16(
+            _mm_and_si128(arranged, _mm_set1_epi32(0x003f03f0)),
+            _mm_set1_epi32(0x01000010));
+        const __m128i sextets = _mm_or_si128(even, odd);
+        const __m128i upper = _mm_cmpgt_epi8(_mm_set1_epi8(26), sextets);
+        const __m128i classes = _mm_or_si128(
+            _mm_subs_epu8(sextets, _mm_set1_epi8(51)),
+            _mm_and_si128(upper, _mm_set1_epi8(13)));
+        const __m128i encoded = _mm_add_epi8(sextets, _mm_shuffle_epi8(offsets, classes));
+        _mm_storeu_si128((__m128i_u *)output, encoded);
+        output += 16;
+    }
+}
+#endif
+
+static size_t fdn_base64_encode_blocks(const fdn_bytes *value, char *output, bool url) {
+#if defined(FDN_CRYPTO_X86)
+    if (value->length >= 28 && fdn_base64_has_x86()) {
+        // Each 16-byte load consumes 12 bytes and leaves at least four readable bytes.
+        const size_t consumed = (value->length - 4) / 12 * 12;
+        fdn_base64_encode_x86(value->data, consumed, output, url);
+        return consumed;
+    }
+#else
+    (void)value;
+    (void)output;
+    (void)url;
+#endif
+    return 0;
+}
+
 int32_t foundation_runtime_base64url_encode(uint64_t handle, fdn_string *result) {
     static const char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1035,6 +1096,8 @@ int32_t foundation_runtime_base64url_encode(uint64_t handle, fdn_string *result)
         return 0;
     }
     output = fdn_alloc(output_length);
+    source = fdn_base64_encode_blocks(value, output, true);
+    target = source / 3 * 4;
     while (source + 3 <= value->length) {
         const uint32_t group = ((uint32_t)value->data[source] << 16U) |
                                ((uint32_t)value->data[source + 1] << 8U) |
@@ -1182,6 +1245,8 @@ int32_t foundation_runtime_base64_encode(uint64_t handle, fdn_string *result) {
         return 0;
     }
     output = fdn_alloc(output_length);
+    source = fdn_base64_encode_blocks(value, output, false);
+    target = source / 3 * 4;
     while (value->length - source >= 3) {
         const uint32_t group = ((uint32_t)value->data[source] << 16U) |
                                ((uint32_t)value->data[source + 1] << 8U) |
@@ -1228,19 +1293,6 @@ static const int8_t fdn_base64_digits[256] = {
 };
 
 #if defined(FDN_CRYPTO_X86)
-static bool fdn_base64_has_x86(void) {
-    static atomic_uint capability;
-    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
-    if (selected == 0) {
-        unsigned eax, ebx, ecx, edx;
-        const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
-                               (ecx & bit_SSSE3) != 0;
-        selected = available ? 2 : 1;
-        atomic_store_explicit(&capability, selected, memory_order_relaxed);
-    }
-    return selected == 2;
-}
-
 __attribute__((target("ssse3")))
 static bool fdn_base64_decode_x86(const char *input, size_t length, uint8_t *output) {
     const __m128i shuffle = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12,

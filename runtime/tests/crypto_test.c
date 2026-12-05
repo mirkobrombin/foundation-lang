@@ -243,6 +243,12 @@ int main(void) {
         assert(foundation_runtime_bytes_at(stored, index, &byte) == 0);
         assert(byte == index);
     }
+    fdn_string encoded_vector = fdn_string_static("", 0);
+    assert(foundation_runtime_base64_encode(stored, &encoded_vector) == 0);
+    assert_text(encoded_vector, vector_encoded);
+    assert(foundation_runtime_base64url_encode(stored, &encoded_vector) == 0);
+    assert_text(encoded_vector, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMA");
+    fdn_string_drop(&encoded_vector);
     foundation_runtime_bytes_close(&stored);
     const char saved = vector_encoded[17];
     vector_encoded[17] = '=';
