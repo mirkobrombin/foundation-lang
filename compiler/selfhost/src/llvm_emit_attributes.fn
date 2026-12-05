@@ -9,12 +9,12 @@ fn llvmDereferenceableBytes(&program firProgram, &type semanticType) u64 {
     if kind.Matches("Bool") || kind.Matches("I8") || kind.Matches("U8") return 1
     if kind.Matches("I16") || kind.Matches("U16") return 2
     if kind.Matches("I32") || kind.Matches("U32") || kind.Matches("F32") return 4
-    if kind.Matches("I64") || kind.Matches("U64") || kind.Matches("Isize") ||
-        kind.Matches("Usize") || kind.Matches("F64") || kind.Matches("Own") ||
+    if kind.Matches("I64") || kind.Matches("U64") || kind.Matches("F64") return 8
+    if kind.Matches("Isize") || kind.Matches("Usize") || kind.Matches("Own") ||
         kind.Matches("Raw") || kind.Matches("RawConst") {
-        return 8
+        return llvmPointerBytes(&program)
     }
-    if kind.Matches("StringValue") return 24
+    if kind.Matches("StringValue") return 3 * llvmPointerBytes(&program)
     if kind.Matches("Array") {
         if type.arguments.len() != 1 return 0
         var element = semanticTypeArgument(&type, 0)
