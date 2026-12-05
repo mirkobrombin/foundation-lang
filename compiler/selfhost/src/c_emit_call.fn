@@ -659,9 +659,20 @@ fn cEmitCallExpression(
             return cEmitExpression(
                 &builder, &program, &function, &state, argument, depth)
         }
-        const emitted = cEmitExpression(
+        var emitted = cEmitExpression(
             &builder, &program, &function, &state, argument, depth)
         if emitted.diverges return emitted
+        if index == 0 && cCallKindContract(call.kind) &&
+            !cContractCallConsumesReceiver(&program, &call) &&
+            !cIsPlaceExpression(&function, argument) {
+            var receiverType = cExpressionTypeAt(&function, argument)
+            if receiverType.kind.Matches("Own") {
+                discard emitted.cleanups.add(cEmittedCleanup {
+                    type = $receiverType
+                    value = "" + emitted.value
+                })
+            }
+        }
         discard arguments.add("" + emitted.value)
         discard emittedArguments.add($emitted)
         index += 1
