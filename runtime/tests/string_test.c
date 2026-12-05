@@ -84,6 +84,14 @@ int main(void) {
         !foundation_runtime_string_matches_at(&zero_input, 1, &empty_hash_input)) {
         return 20;
     }
+    const fdn_string digits = fdn_string_static("x0123456789\xc2\xb2", 13);
+    const fdn_string digits_only = fdn_string_static("01234567890123456789", 20);
+    if (foundation_runtime_string_skip_ascii_digits(&digits, 0) != 0 ||
+        foundation_runtime_string_skip_ascii_digits(&digits, 1) != 11 ||
+        foundation_runtime_string_skip_ascii_digits(&digits_only, 0) != digits_only.length ||
+        foundation_runtime_string_skip_ascii_digits(&digits, UINT64_MAX) != UINT64_MAX) {
+        return 21;
+    }
     if (foundation_runtime_string_hash_fnv1a(&empty_hash_input) !=
         UINT64_C(0xcbf29ce484222325)) {
         return 15;

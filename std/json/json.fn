@@ -15,6 +15,11 @@ extern c fn nextJsonByte(
     &offset u64
 ) u64 as foundation_runtime_string_next_json_byte
 
+extern c fn skipAsciiDigits(
+    value String,
+    offset u64
+) u64 as foundation_runtime_string_skip_ascii_digits
+
 enum ErrorKind {
     UnexpectedEnd
     UnexpectedToken
@@ -1366,14 +1371,6 @@ fn numberByte(source String, length u64, offset u64) u64 {
     readByte(source, offset)
 }
 
-fn scanDigits(source String, length u64, start u64) u64 {
-    var offset = start
-    while offset < length && isDigit(readByte(source, offset)) {
-        offset += 1
-    }
-    offset
-}
-
 fn scanNumber(source String, length u64, start u64, initial u64) Result<u64, Error> {
     var offset = start
     var first = initial
@@ -1389,13 +1386,13 @@ fn scanNumber(source String, length u64, start u64, initial u64) Result<u64, Err
             return .Err(parseError(.InvalidNumber, offset))
         }
     } else {
-        offset = scanDigits(source, length, offset)
+        offset = skipAsciiDigits(source, offset)
     }
 
     var next = numberByte(source, length, offset)
     if next == 46 {
         offset += 1
-        const end = scanDigits(source, length, offset)
+        const end = skipAsciiDigits(source, offset)
         if end == offset return .Err(parseError(.InvalidNumber, offset))
         offset = end
         next = numberByte(source, length, offset)
@@ -1406,7 +1403,7 @@ fn scanNumber(source String, length u64, start u64, initial u64) Result<u64, Err
         if sign == 43 || sign == 45 {
             offset += 1
         }
-        const end = scanDigits(source, length, offset)
+        const end = skipAsciiDigits(source, offset)
         if end == offset return .Err(parseError(.InvalidNumber, offset))
         offset = end
     }

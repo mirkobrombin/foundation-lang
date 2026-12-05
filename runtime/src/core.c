@@ -617,6 +617,20 @@ uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint6
     return UINT64_C(256);
 }
 
+uint64_t foundation_runtime_string_skip_ascii_digits(const fdn_string *value, uint64_t offset) {
+    if (value == NULL) {
+        fdn_panic_cstr("invalid String value");
+    }
+    while (offset < value->length) {
+        const unsigned char byte = (unsigned char)value->data[(size_t)offset];
+        if ((unsigned)(byte - '0') > 9) {
+            break;
+        }
+        ++offset;
+    }
+    return offset;
+}
+
 static bool fdn_string_boundary(const fdn_string *value, size_t index) {
     return index == value->length || ((unsigned char)value->data[index] & 0xc0) != 0x80;
 }
