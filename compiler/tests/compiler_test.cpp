@@ -1130,7 +1130,7 @@ fn main() i32 {
            "maximum u64 literal is emitted without truncation");
     expect(generated.find("fdn_u64_add") != std::string::npos,
            "u64 addition uses the checked runtime operation");
-    expect(generated.find("foundation_native_size(uint64_t);") != std::string::npos,
+    expect(generated.find("(foundation_native_size)(uint64_t);") != std::string::npos,
            "u64 maps to uint64_t at the C ABI boundary");
 
     const auto negative = check("fn main() i32 { const value u64 = -1 discard value 0 }");
@@ -2215,11 +2215,11 @@ fn main() i32 {
     expect(firstHeader == secondHeader, "C ABI header emission is deterministic");
     expect(firstC.find("fdn_frame_push_native") != std::string::npos,
            "C ABI wrappers add native trace frames");
-    expect(firstC.find("foundation_native_add(int32_t, int32_t);") != std::string::npos,
+    expect(firstC.find("(foundation_native_add)(int32_t, int32_t);") != std::string::npos,
            "C import receives a public C prototype");
-    expect(firstC.find("fdn_string foundation_native_text(void);") != std::string::npos,
+    expect(firstC.find("fdn_string (foundation_native_text)(void);") != std::string::npos,
            "C import can transfer an owned String result");
-    expect(firstC.find("foundation_native_edit(fdn_string *);") != std::string::npos,
+    expect(firstC.find("(foundation_native_edit)(fdn_string *);") != std::string::npos,
            "C import can mutate a String through an exclusive borrow");
     expect(firstHeader.find("foundation_double(int32_t fdn_arg_0);") != std::string::npos,
            "C export appears in the public header");
@@ -2498,7 +2498,7 @@ fn main() i32 {
 
     const auto generated = foundation::emitC(*result.fir, "raw.fn");
     const auto header = foundation::emitCHeader(*result.fir);
-    expect(generated.find("foundation_raw_values(void);") != std::string::npos,
+    expect(generated.find("(foundation_raw_values)(void);") != std::string::npos,
            "raw pointer import receives a C prototype");
     expect(generated.find(" = NULL;") != std::string::npos,
            "typed raw null construction lowers to C NULL");
@@ -2549,8 +2549,8 @@ fn main() i32 {
     }
 
     const auto generated = foundation::emitC(*result.fir, "native-systems.fn");
-    expect(generated.find("foundation_native_fill(fdn_struct_0 *") != std::string::npos &&
-               generated.find("foundation_native_read_pair(const fdn_struct_0 *") !=
+    expect(generated.find("(foundation_native_fill)(fdn_struct_0 *") != std::string::npos &&
+               generated.find("(foundation_native_read_pair)(const fdn_struct_0 *") !=
                    std::string::npos,
            "borrowed C-layout structs lower to typed pointers");
     expect(generated.find("sizeof(fdn_struct_0)") != std::string::npos,
