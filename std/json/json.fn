@@ -566,8 +566,13 @@ struct Array {
                     }
                     const item { value as secondValue next as tail } = second
                     discard tail
-                    const block = newBlock($firstValue, .None)
-                    self.back = .Some(appendBlock(.Some($block), $secondValue))
+                    self.back = .Some(own itemBlock {
+                        values = [firstValue, secondValue, value, .Null, .Null, .Null, .Null, .Null]
+                        used = 3
+                        next = .None
+                    })
+                    self.length = 3
+                    return
                 }
             }
         }
