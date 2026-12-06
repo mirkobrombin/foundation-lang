@@ -669,6 +669,11 @@ if(DEFINED ENV{FOUNDATION_CLANG} AND NOT "$ENV{FOUNDATION_CLANG}" STREQUAL "")
         run_checked("freestanding wasm32 LLVM emission" "${COMPILER}" emit-llvm
             "${ROOT}/tests/projects/freestanding-silent" -o "${freestanding_wasm_ir}"
             --target freestanding --triple wasm32-unknown-unknown --cc "$ENV{FOUNDATION_CLANG}")
+        file(READ "${freestanding_wasm_ir}" freestanding_ir)
+        if(freestanding_ir MATCHES "@fdn_frame_current_slot" OR
+           NOT freestanding_ir MATCHES "call void @fdn_frame_enter_native")
+            message(FATAL_ERROR "freestanding LLVM frames must use the runtime hooks")
+        endif()
         run_checked("freestanding wasm32 LLVM compilation" "$ENV{FOUNDATION_CLANG}"
             --target=wasm32-unknown-unknown -c "${freestanding_wasm_ir}"
             -o "${OUTPUT_DIRECTORY}/freestanding-wasm32.o")

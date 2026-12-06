@@ -20,6 +20,22 @@ fn llvmEmitFramePush(
     span sourceSpan,
     native bool
 ) String {
+    if module.freestanding {
+        const location = ", ptr " + functionName + ", ptr " + sourceName +
+            ", i32 " + format.U64(span.line) + ", i32 " + format.U64(span.column)
+        if native {
+            llvmRequireExternal(&module, "fdn_frame_enter_native",
+                "void @fdn_frame_enter_native(ptr, ptr, ptr, i32, i32)")
+            llvmInstruction(&builder, &state, "call void @fdn_frame_enter_native(ptr " +
+                frame + location + ")")
+        } else {
+            llvmRequireExternal(&module, "fdn_frame_enter",
+                "void @fdn_frame_enter(ptr, ptr, ptr, ptr, i32, i32)")
+            llvmInstruction(&builder, &state, "call void @fdn_frame_enter(ptr " +
+                frame + ", ptr " + packageName + location + ")")
+        }
+        return ""
+    }
     module.frameSlot = true
     const previous = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -42,6 +58,11 @@ fn llvmEmitFramePop(
     frame String,
     savedParent String
 ) void {
+    if module.freestanding {
+        llvmRequireExternal(&module, "fdn_frame_leave", "void @fdn_frame_leave(ptr)")
+        llvmInstruction(&builder, &state, "call void @fdn_frame_leave(ptr " + frame + ")")
+        return
+    }
     module.frameSlot = true
     const current = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
@@ -80,7 +101,7 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    const policy = firFunctionFramePolicy(&program, state.function, true, true)
+    const policy = firFunctionFramePolicy(&program, state.function, !module.freestanding, true)
     if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")

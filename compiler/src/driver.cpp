@@ -677,7 +677,8 @@ std::vector<std::string> freestandingCompilerArguments(
     const auto runtimeInclude = runtimeIncludeDirectory();
     std::vector<std::string> arguments{compiler};
     appendTargetCompilerOptions(arguments, target, false);
-    arguments.insert(arguments.end(), {"-std=c11", "-ffreestanding", "-nostdlibinc", "-O2",
+    arguments.insert(arguments.end(), {"-std=c11", "-ffreestanding", "-nostdlibinc",
+                                       "-fno-stack-protector", "-O2",
                                        "-Wall", "-Wextra", "-Wpedantic", "-Werror",
                                        "-ffunction-sections", "-fdata-sections",
                                        "-DFOUNDATION_FREESTANDING=1",

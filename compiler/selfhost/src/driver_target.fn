@@ -263,6 +263,7 @@ fn compilerEmissionTarget(&target compilerBuildTarget) llvmEmissionTarget {
         architecture = tripleArchitecture(target.selection.triple)
         windows = sameTarget(target.platform, .Windows)
         pointerBits = target.selection.pointerBits
+        freestanding = sameTarget(target.platform, .Freestanding)
         shortByteOperations = sameTarget(target.platform, .Linux) &&
             text.Contains(target.selection.triple, "-gnu")
     }
@@ -409,7 +410,8 @@ fn compilerAddTargetObjectOptions(
     var ready = compilerAddArgument(&command, "-std=c11")
     if freestanding {
         ready = ready && compilerAddArgument(&command, "-ffreestanding") &&
-            compilerAddArgument(&command, "-nostdlibinc")
+            compilerAddArgument(&command, "-nostdlibinc") &&
+            compilerAddArgument(&command, "-fno-stack-protector")
     }
     ready = ready && compilerAddArgument(&command, "-O2") &&
         compilerAddArgument(&command, "-Wall") && compilerAddArgument(&command, "-Wextra") &&

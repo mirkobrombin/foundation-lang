@@ -203,6 +203,7 @@ struct llvmEmissionTarget {
     architecture String
     windows bool
     pointerBits u64
+    freestanding bool = false
     shortByteOperations bool
 }
 
@@ -230,6 +231,7 @@ fn emitSelfHostedLlvmImpl(
     var collected = cCollectTypes(&program)
     var contractUses = cCollectContractUses(&program)
     var module = newLlvmModuleEmission()
+    module.freestanding = target.freestanding
     module.shortByteOperations = target.shortByteOperations && !libraryBuild
     llvmEmitFunctionDeclarations(&module, &program)
     llvmEmitDataSymbols(&module, &program)
