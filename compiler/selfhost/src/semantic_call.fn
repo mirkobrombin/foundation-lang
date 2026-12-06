@@ -552,6 +552,15 @@ fn analyzeSemanticCallInner(
             )
         }
     }
+    if call.callee == "cCallback" {
+        match semanticCallFunction(&analyzer, &source, call.callee) {
+            None: {
+                return analyzeSemanticCCallbackCall(&analyzer, &source, expression, &arguments,
+                    &argumentNames, &explicitTypes, span)
+            }
+            Some(declared): { discard declared }
+        }
+    }
     var declaredHere = false
     if call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" ||
         isSemanticRawMemoryBuiltin(call.callee) {

@@ -156,6 +156,7 @@ enum class FirCallKind {
     CopyMemory,
     SetMemory,
     DataAddress,
+    CCallback,
     NumericConversion,
 };
 

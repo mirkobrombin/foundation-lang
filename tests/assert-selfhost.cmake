@@ -343,7 +343,33 @@ foreach(backend IN ITEMS llvm c)
         "-DEXPECTED=${ROOT}/tests/cases/accept/integer-literal-floating.out"
         "-DBACKEND=${backend}")
 endforeach()
+foreach(callback_case IN ITEMS
+        "ambiguous;FDN2512" "edit-capture;FDN2513" "readonly;FDN2077")
+    list(GET callback_case 0 callback_name)
+    list(GET callback_case 1 callback_code)
+    require_rejected_parity("c-callback-${callback_name}" 1 "${callback_code}"
+        check "${ROOT}/tests/cases/reject/c-callback-${callback_name}.fn")
+endforeach()
+set(callback_gio_result 1)
+if(SYSTEM_NAME STREQUAL "Linux" AND C_COMPILER)
+    find_program(CALLBACK_PKG_CONFIG pkg-config)
+    if(CALLBACK_PKG_CONFIG)
+        execute_process(COMMAND "${CALLBACK_PKG_CONFIG}" --exists gio-2.0
+            RESULT_VARIABLE callback_gio_result)
+    endif()
+endif()
 foreach(backend IN ITEMS llvm c)
+    if(callback_gio_result EQUAL 0)
+        run_selfhost_script("${backend} GLib C callback run" assert-c-callback-glib.cmake
+            "-DCC=${C_COMPILER}"
+            "-DWORK=${PARITY_DIRECTORY}/c-callback-glib-${backend}"
+            "-DBACKEND=${backend}")
+    endif()
+    run_selfhost_script("${backend} C callback run" assert-run-native-single.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/c-callback.fn"
+        "-DNATIVE=${ROOT}/tests/fixtures/c_callback.c"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/c-callback.out"
+        "-DBACKEND=${backend}")
     run_selfhost_script("${backend} C struct result run" assert-run-native-single.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/c-struct-result.fn"
         "-DNATIVE=${ROOT}/tests/fixtures/c_struct_result.c"

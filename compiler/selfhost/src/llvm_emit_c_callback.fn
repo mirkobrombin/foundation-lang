@@ -1,0 +1,127 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn llvmEmitCallbackThunk(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &nativeType semanticType,
+    dataParameter u64,
+    once bool
+) void {
+    var builder = text.NewBuilder()
+    var state = newLlvmFunctionEmission(0, 0)
+    var result = semanticTypeArgument(&nativeType, 0)
+    const resultName = llvmTypeName(&program, &result)
+    const name = cCallbackThunkName(&nativeType, dataParameter, once)
+    llvmWrite(&builder, "define internal " + resultName + " @" + name + "(")
+    var arguments = ""
+    var index u64 = 1
+    while index < nativeType.arguments.len() {
+        if index != 1 { llvmWrite(&builder, ", ") }
+        var parameter = semanticTypeArgument(&nativeType, index)
+        const argument = llvmTypeName(&program, &parameter) + " %fdn_arg_" + format.U64(index)
+        llvmWrite(&builder, argument)
+        if index != dataParameter + 1 { arguments += ", " + argument }
+        index += 1
+    }
+    const data = "%fdn_arg_" + format.U64(dataParameter + 1)
+    llvmWrite(&builder, ") {\n")
+    llvmBlock(&builder, &state, "entry")
+    const frame = llvmNextTemporary(&state)
+    llvmStackSlot(&state, frame, "%fdn.frame")
+    const symbol = llvmStringConstantName(&module, "cCallback")
+    const source = llvmStringConstantName(&module, "<native>")
+    discard llvmEmitFramePush(&builder, &module, &state, frame, "null", symbol, source,
+        sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }, true)
+    const environment = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, environment + " = load ptr, ptr " + data)
+    const invokeAddress = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        invokeAddress + " = getelementptr { ptr, ptr, ptr }, ptr " + data + ", i32 0, i32 1")
+    const invoke = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, invoke + " = load ptr, ptr " + invokeAddress)
+    const call = "call " + resultName + " " + invoke + "(ptr " + environment + arguments + ")"
+    const returnsVoid = result.kind.Matches("Void")
+    var value = ""
+    if returnsVoid {
+        llvmInstruction(&builder, &state, call)
+    } else {
+        value = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, value + " = " + call)
+    }
+    if once {
+        llvmRequireExternal(&module, "foundation_runtime_callback_box_destroy",
+            "void @foundation_runtime_callback_box_destroy(ptr)")
+        llvmInstruction(&builder, &state, "call void @foundation_runtime_callback_box_destroy(ptr " + data + ")")
+    }
+    llvmEmitFramePop(&builder, &module, &state, frame, "")
+    if returnsVoid {
+        llvmInstruction(&builder, &state, "ret void")
+    } else {
+        llvmInstruction(&builder, &state, "ret " + resultName + " " + value)
+    }
+    llvmWrite(&builder, "}\n\n")
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+fn llvmEmitCallbackValue(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &valueType semanticType,
+    closure String
+) llvmEmittedValue {
+    var native = semanticTypeArenaAt(&call.typeArguments, 0)
+    var owner = semanticTypeArgument(&valueType, 0)
+    var boxType = llvmStructFieldType(&program, &owner, 3)
+    const ownerName = llvmTypeName(&program, &owner)
+    const sizeType = llvmSizeType(&program)
+    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + sizeType + ")")
+    llvmRequireExternal(&module, "fdn_callback_box_new", "ptr @fdn_callback_box_new(ptr, ptr, ptr)")
+    llvmRequireExternal(&module, "foundation_runtime_callback_box_destroy",
+        "void @foundation_runtime_callback_box_destroy(ptr)")
+    var fields = newArena<String>()
+    var index u64 = 0
+    while index < 3 {
+        const field = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, field + " = extractvalue %fdn.function " + closure +
+            ", " + format.U64(index))
+        discard fields.add($field)
+        index += 1
+    }
+    const data = llvmNextTemporary(&state)
+    const inputs = "ptr " + cStringAt(&fields, 0) + ", ptr " + cStringAt(&fields, 1) +
+        ", ptr " + cStringAt(&fields, 2)
+    llvmInstruction(&builder, &state, data + " = call ptr @fdn_callback_box_new(" + inputs + ")")
+    const address = llvmNextTemporary(&state)
+    const size = "ptrtoint (ptr getelementptr (" + ownerName + ", ptr null, i32 1) to " + sizeType + ")"
+    llvmInstruction(&builder, &state, address + " = call ptr @fdn_alloc(" + sizeType + " " + size + ")")
+    llvmStore(&program, &builder, &state, &owner, "zeroinitializer", address)
+    const function = llvmStructFieldAddress(&builder, &program, &state, address, &owner, 0)
+    const context = llvmStructFieldAddress(&builder, &program, &state, address, &owner, 1)
+    const destroy = llvmStructFieldAddress(&builder, &program, &state, address, &owner, 2)
+    const thunk = cCallbackThunkName(&native, call.local, false)
+    const destroyFunction = "@foundation_runtime_callback_box_destroy"
+    llvmInstruction(&builder, &state, "store ptr @" + thunk + ", ptr " + function)
+    llvmInstruction(&builder, &state, "store ptr " + data + ", ptr " + context)
+    llvmInstruction(&builder, &state, "store ptr " + destroyFunction + ", ptr " + destroy)
+    const box = llvmStructFieldAddress(&builder, &program, &state, address, &owner, 3)
+    const active = llvmNextTemporary(&state)
+    const boxName = llvmTypeName(&program, &boxType)
+    llvmInstruction(&builder, &state, active + " = getelementptr inbounds " + boxName +
+        ", ptr " + box + ", i32 0, i32 0")
+    var boolean = boolSemanticType()
+    llvmStore(&program, &builder, &state, &boolean, "1", active)
+    const boxDestroy = llvmStructFieldAddress(&builder, &program, &state, box, &boxType, 0)
+    const boxData = llvmStructFieldAddress(&builder, &program, &state, box, &boxType, 1)
+    llvmInstruction(&builder, &state, "store ptr " + destroyFunction + ", ptr " + boxDestroy)
+    llvmInstruction(&builder, &state, "store ptr " + data + ", ptr " + boxData)
+    const once = llvmStructFieldAddress(&builder, &program, &state, address, &owner, 4)
+    llvmInstruction(&builder, &state, "store ptr @" + cCallbackThunkName(&native, call.local, true) +
+        ", ptr " + once)
+    llvmEmitted(address, copySemanticType(&valueType), false, false)
+}

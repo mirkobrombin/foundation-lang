@@ -1,0 +1,135 @@
+package foundation.compiler
+
+struct semanticCCallbackSignature {
+    dataParameter u64
+    closureType semanticType
+}
+
+fn semanticCCallbackDataParameter(&type semanticType) bool {
+    if !type.kind.Matches("Raw") || type.arguments.len() != 1 return false
+    const pointee = semanticTypeArgument(&type, 0)
+    pointee.kind.Matches("Void")
+}
+
+fn resolveSemanticCCallbackSignature(
+    &nativeType semanticType,
+    selected Option<u64>
+) Option<semanticCCallbackSignature> {
+    if !isCSemanticFunction(&nativeType) || isVariadicCSemanticFunction(&nativeType) ||
+        nativeType.arguments.len() < 2 {
+        return .None
+    }
+    var candidate Option<u64> = .None
+    var index u64 = 1
+    while index < nativeType.arguments.len() {
+        var parameter = semanticTypeArgument(&nativeType, index)
+        if semanticCCallbackDataParameter(&parameter) {
+            match selected {
+                None: {
+                    match candidate {
+                        None: { candidate = .Some(index) }
+                        Some(previous): {
+                            discard previous
+                            return .None
+                        }
+                    }
+                }
+                Some(explicit): {
+                    if explicit == index { candidate = .Some(index) }
+                }
+            }
+        }
+        index += 1
+    }
+    const data = match candidate {
+        None: { return .None }
+        Some(found): found
+    }
+    var closure = newSemanticType(.Function)
+    index = 0
+    while index < nativeType.arguments.len() {
+        if index != data {
+            discard closure.arguments.add(semanticTypeArgument(&nativeType, index))
+        }
+        index += 1
+    }
+    .Some(semanticCCallbackSignature { dataParameter = data - 1 closureType = closure })
+}
+
+fn analyzeSemanticCCallbackCall(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &arguments arena<u64>,
+    &names arena<Option<String>>,
+    &explicitTypes arena<semanticType>,
+    span sourceSpan
+) semanticType {
+    if sameTarget(analyzer.options.target, .Freestanding) {
+        analyzer.diagnostics.reportError("FDN2512", "cCallback requires a hosted target", span)
+        return invalidSemanticType()
+    }
+    if explicitTypes.len() != 1 || arguments.len() < 1 || arguments.len() > 2 ||
+        semanticNamedArgumentAt(&names, 0).present {
+        analyzer.diagnostics.reportError("FDN2512", "expected cCallback<F>(closure)", span)
+        return invalidSemanticType()
+    }
+    var selected Option<u64> = .None
+    if arguments.len() == 2 {
+        const name = semanticNamedArgumentAt(&names, 1)
+        const number = semanticIntegerAt(&source, semanticArgumentID(&arguments, 1))
+        if !name.present || name.name != "userData" || !number.matched ||
+            number.negative || number.magnitude == 0 {
+            analyzer.diagnostics.reportError("FDN2512", "userData must name a parameter index", span)
+            return invalidSemanticType()
+        }
+        selected = .Some(number.magnitude)
+    }
+    var native = semanticTypeArenaAt(&explicitTypes, 0)
+    var signature = match resolveSemanticCCallbackSignature(&native, selected) {
+        None: {
+            analyzer.diagnostics.reportError("FDN2512",
+                "cCallback requires a fixed C function type with a selected *void parameter", span)
+            return invalidSemanticType()
+        }
+        Some(signature): signature
+    }
+    const closure = semanticArgumentID(&arguments, 0)
+    const expected = expectedSemanticType(&signature.closureType)
+    var actual = analyzeSemanticExpression(&analyzer, &source, closure, $expected, .Consume)
+    if semanticBoolAt(&analyzer.model.expressionBorrowedClosures, closure) {
+        analyzer.diagnostics.reportError("FDN2513", "cCallback cannot retain a borrowed capture", span)
+        return invalidSemanticType()
+    }
+    if !sameSemanticType(&actual, &signature.closureType) {
+        analyzer.diagnostics.reportError("FDN2512", "callback closure has the wrong signature", span)
+        return invalidSemanticType()
+    }
+    const declaration = match findSemanticTableSymbol(&analyzer.state.structs, "std.prelude.CCallback") {
+        None: panic("cCallback prelude type is missing")
+        Some(declaration): declaration
+    }
+    var callback = declaredSemanticType(.StructValue, declaration)
+    discard callback.arguments.add(copySemanticType(&native))
+    var target = newCallTarget(.CCallback)
+    target.local = signature.dataParameter
+    discard target.typeArguments.add($native)
+    setSemanticCallTarget(&analyzer, expression, $target)
+    unarySemanticType(.Own, $callback)
+}
+
+fn semanticReadOnlyCallbackField(
+    &analyzer semanticAnalyzer,
+    &source program,
+    base u64,
+    name String
+) bool {
+    if name != "Function" && name != "Data" && name != "Destroy" return false
+    var type = semanticExpressionType(&analyzer, base)
+    while (type.kind.Matches("Own") || type.kind.Matches("View") ||
+        type.kind.Matches("Edit")) && type.arguments.len() == 1 {
+        type = semanticTypeArgument(&type, 0)
+    }
+    type.kind.Matches("StructValue") &&
+        semanticStructName(&source, type.declaration) == "std.prelude.CCallback"
+}

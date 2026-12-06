@@ -1,0 +1,167 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn cCallbackThunkName(&nativeType semanticType, dataParameter u64, once bool) String {
+    const policy = if once { "_once_" } else { "_" }
+    "fdn_callback_" + cTypeTag(&nativeType) + policy + format.U64(dataParameter)
+}
+
+fn cEmitCallbackThunk(
+    &builder text.Builder,
+    &nativeType semanticType,
+    dataParameter u64,
+    once bool
+) void {
+    var result = semanticTypeArgument(&nativeType, 0)
+    const returnsVoid = result.kind.Matches("Void")
+    const resultName = cTypeName(&result)
+    const name = cCallbackThunkName(&nativeType, dataParameter, once)
+    cWrite(&builder, "static " + resultName + " " + name + "(")
+    var parameters = "void *"
+    var arguments = "fdn_box->environment"
+    var index u64 = 1
+    while index < nativeType.arguments.len() {
+        if index != 1 { cWrite(&builder, ", ") }
+        var parameter = semanticTypeArgument(&nativeType, index)
+        const typeName = cTypeName(&parameter)
+        const argument = "fdn_arg_" + format.U64(index)
+        cWrite(&builder, typeName + " " + argument)
+        if index != dataParameter + 1 {
+            parameters += ", " + typeName
+            arguments += ", " + argument
+        }
+        index += 1
+    }
+    const data = "fdn_arg_" + format.U64(dataParameter + 1)
+    cWrite(&builder, ") {\n    fdn_callback_box *fdn_box = " + data + ";\n")
+    cWrite(&builder, "    fdn_frame fdn_boundary;\n")
+    cWrite(&builder,
+        "    fdn_frame_push_native(&fdn_boundary, \"cCallback\", \"<native>\", 0, 0);\n")
+    const call = "((" + resultName + " (*)(" + parameters + "))fdn_box->invoke)(" + arguments + ")"
+    if returnsVoid {
+        cWrite(&builder, "    " + call + ";\n")
+    } else {
+        cWrite(&builder, "    " + resultName + " fdn_result = " + call + ";\n")
+    }
+    if once {
+        cWrite(&builder, "    foundation_runtime_callback_box_destroy(fdn_box);\n")
+    }
+    cWrite(&builder, "    fdn_frame_pop(&fdn_boundary);\n")
+    if !returnsVoid { cWrite(&builder, "    return fdn_result;\n") }
+    cWrite(&builder, "}\n\n")
+}
+
+struct cCallbackThunk {
+    native semanticType
+    dataParameter u64
+}
+
+fn collectCCallbackThunks(&program firProgram) own arena<cCallbackThunk> {
+    var result = newArena<cCallbackThunk>()
+    if !program.hasCCallbacks return result
+    var names = newArena<semanticSymbol>()
+    var functionID u64 = 0
+    while functionID < program.functions.len() {
+        var function = match program.functions.take(functionID) {
+            None: panic("FIR function slot is empty")
+            Some(function): function
+        }
+        var expressionID u64 = 0
+        while expressionID < function.expressions.len() {
+            var expression = match function.expressions.take(expressionID) {
+                None: panic("FIR expression slot is empty")
+                Some(expression): expression
+            }
+            const previous = replace expression.value with firExpressionValue.Boolean(
+                firBooleanExpression { value = false })
+            const restored = match previous {
+                Call(value): {
+                    var call = value
+                    if cCallKindCCallback(call.kind) {
+                        var native = semanticTypeArenaAt(&call.typeArguments, 0)
+                        const name = cCallbackThunkName(&native, call.local, false)
+                        if addSemanticSymbol(&names, name, result.len()) {
+                            discard result.add(cCallbackThunk {
+                                native = $native dataParameter = call.local
+                            })
+                        }
+                    }
+                    firExpressionValue.Call(call)
+                }
+                Integer(value): firExpressionValue.Integer(value)
+                Floating(value): firExpressionValue.Floating(value)
+                Boolean(value): firExpressionValue.Boolean(value)
+                StringValue(value): firExpressionValue.StringValue(value)
+                Array(value): firExpressionValue.Array(value)
+                Local(value): firExpressionValue.Local(value)
+                Read(value): firExpressionValue.Read(value)
+                Move(value): firExpressionValue.Move(value)
+                FunctionValue(value): firExpressionValue.FunctionValue(value)
+                Closure(value): firExpressionValue.Closure(value)
+                Unary(value): firExpressionValue.Unary(value)
+                Ownership(value): firExpressionValue.Ownership(value)
+                Binary(value): firExpressionValue.Binary(value)
+                ContractValue(value): firExpressionValue.ContractValue(value)
+                StructValue(value): firExpressionValue.StructValue(value)
+                Field(value): firExpressionValue.Field(value)
+                Index(value): firExpressionValue.Index(value)
+                RawPointer(value): firExpressionValue.RawPointer(value)
+                ReplaceValue(value): firExpressionValue.ReplaceValue(value)
+                Spawn(value): firExpressionValue.Spawn(value)
+                TaskWait(value): firExpressionValue.TaskWait(value)
+                BlockingCall(value): firExpressionValue.BlockingCall(value)
+                CallbackCall(value): firExpressionValue.CallbackCall(value)
+                ChannelValue(value): firExpressionValue.ChannelValue(value)
+                ChannelSenderClone(value): firExpressionValue.ChannelSenderClone(value)
+                ChannelSend(value): firExpressionValue.ChannelSend(value)
+                ChannelReceive(value): firExpressionValue.ChannelReceive(value)
+                EnumValue(value): firExpressionValue.EnumValue(value)
+                MatchValue(value): firExpressionValue.MatchValue(value)
+                Conditional(value): firExpressionValue.Conditional(value)
+            }
+            expression.value = $restored
+            function.expressions.restore(expressionID, $expression)
+            expressionID += 1
+        }
+        program.functions.restore(functionID, $function)
+        functionID += 1
+    }
+    result
+}
+
+fn cEmitCallbackValue(
+    &builder text.Builder,
+    &program firProgram,
+    &state cFunctionEmissionState,
+    &call firCallExpression,
+    &valueType semanticType,
+    closure String,
+    span sourceSpan,
+    depth u64
+) cEmittedExpression {
+    var native = semanticTypeArenaAt(&call.typeArguments, 0)
+    var owner = semanticTypeArgument(&valueType, 0)
+    const indent = cIndent(depth)
+    const value = cNextTemporary(&state)
+    cEmitLocation(&builder, span, depth)
+    cWrite(&builder, indent + cTypeName(&valueType) + " " + value +
+        " = fdn_alloc(sizeof(*" + value + "));\n")
+    cWrite(&builder, indent + "*" + value + " = (" + cTypeName(&owner) + "){0};\n")
+    const descriptor = value + "->"
+    const data = descriptor + cFieldName(1)
+    const destroy = descriptor + cFieldName(2)
+    cWrite(&builder, indent + descriptor + cFieldName(0) + " = " +
+        cCallbackThunkName(&native, call.local, false) + ";\n")
+    cWrite(&builder, indent + data + " = fdn_callback_box_new(" +
+        closure + ".fdn_env, (void (*)(void))" + closure + ".fdn_call, " + closure + ".fdn_drop);\n")
+    cWrite(&builder, indent + destroy + " = foundation_runtime_callback_box_destroy;\n")
+    const box = descriptor + cFieldName(3) + "."
+    cWrite(&builder, indent + box + "fdn_drop_active = true;\n")
+    cWrite(&builder, indent + box + cFieldName(0) + " = " + destroy + ";\n")
+    cWrite(&builder, indent + box + cFieldName(1) + " = " + data + ";\n")
+    cWrite(&builder, indent + descriptor + cFieldName(4) + " = " +
+        cCallbackThunkName(&native, call.local, true) + ";\n")
+    cEmitted($value, false)
+}

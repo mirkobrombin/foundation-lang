@@ -1784,6 +1784,21 @@ extern c fn FoundationApply(point *const NativePoint, value i32) i32 as sample_a
 }
 ```
 
+`cCallback<F>(closure)` creates an `own CCallback<F>` for a fixed C function pointer type `F`.
+Its `*void` user-data parameter is removed from the expected Foundation closure signature. If
+several parameters are `*void`, pass `userData = n` to select the one-based parameter position.
+Copy and own captures are supported. Read and edit captures cannot outlive their binding and
+are rejected.
+
+The callback exposes read-only `Function`, `Data`, and `Destroy` fields. `Function` and `Data` may
+be borrowed while the owner is alive. `$callback.IntoNative()` transfers the environment to C.
+The consumer must stop all invocations and call `Destroy(Data)` exactly once. Native registrations
+whose lifetime is the entire process may retain the transferred state until process teardown. A
+signal API whose destroy callback takes extra arguments needs a wrapper with that exact signature.
+`$callback.IntoNativeOnce()` transfers only `Function` and `Data`. Its trampoline releases the
+environment after the call. Use it when the native API guarantees one invocation, including on
+failure. Each trampoline enters a native frame. A panic stays fatal at that boundary.
+
 C data symbols are declared at package level. `extern c var name T as symbol` imports a C global,
 `export c const name T as symbol = value` exports read-only data, and
 `export c var name T as symbol = value` exports a mutable global. `T` must have a C representation

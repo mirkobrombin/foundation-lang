@@ -818,6 +818,10 @@ fn llvmEmitCallExpression(
         discard emittedArguments.add($emitted)
         index += 1
     }
+    if cCallKindCCallback(call.kind) {
+        return llvmEmitCallbackValue(&builder, &module, &program, &state, &call, &valueType,
+            cStringAt(&values, 0))
+    }
     if cCallKindContract(call.kind) &&
         !cContractCallConsumesReceiver(&program, &call) &&
         call.arguments.len() != 0 &&

@@ -237,6 +237,19 @@ fn emitSelfHostedLlvmImpl(
     llvmEmitDataSymbols(&module, &program)
     llvmEmitOwnershipFunctions(&module, &program, &collected)
     llvmEmitContractSupports(&module, &program, &contractUses)
+    var callbacks = collectCCallbackThunks(&program)
+    var callbackID u64 = 0
+    while callbackID < callbacks.len() {
+        var callback = match callbacks.take(callbackID) {
+            None: panic("callback thunk slot is empty")
+            Some(callback): callback
+        }
+        const dataParameter = callback.dataParameter
+        llvmEmitCallbackThunk(&module, &program, &callback.native, dataParameter, false)
+        llvmEmitCallbackThunk(&module, &program, &callback.native, dataParameter, true)
+        callbacks.restore(callbackID, $callback)
+        callbackID += 1
+    }
     llvmEmitFunctions(&module, &program, sourcePath)
     var function u64 = 0
     while function < program.functions.len() {

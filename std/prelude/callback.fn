@@ -1,0 +1,63 @@
+package std.prelude
+
+struct callbackBox {
+    destroy extern c fn(*void) void
+    data *void
+
+    fn detach(&self) void {
+        // SAFETY: null disarms the destructor without touching the transferred box.
+        unsafe {
+            self.data = null<*void>()
+        }
+    }
+
+    fn drop(&self) void {
+        if isNull(self.data) return
+        const destroy = self.destroy
+        // SAFETY: the owner still holds the live environment.
+        unsafe {
+            destroy(self.data)
+        }
+    }
+}
+
+// A transferred callback. The native consumer must invoke Destroy exactly once when done.
+struct NativeCallback<F> {
+    Function F
+    Data *void
+    Destroy extern c fn(*void) void
+}
+
+// Transfers the environment to an operation that invokes the callback exactly once.
+struct OnceCallback<F> {
+    Function F
+    Data *void
+}
+
+// Owns the environment of a C-callable Foundation closure.
+struct CCallback<F> {
+    Function F
+    Data *void
+    Destroy extern c fn(*void) void
+    box callbackBox
+    once F
+
+    // Gives the native consumer responsibility for releasing the callback.
+    fn IntoNative($self) NativeCallback<F> {
+        const CCallback { Function, Data, Destroy, box, once } = self
+        discard once
+        var owner = $box
+        owner.detach()
+        NativeCallback<F> { Function = $Function Data = Data Destroy = Destroy }
+    }
+
+    // Releases the environment after its single native invocation.
+    fn IntoNativeOnce($self) OnceCallback<F> {
+        const CCallback { Function, Data, Destroy, box, once } = self
+        discard Function
+        discard Destroy
+        var owner = $box
+        owner.detach()
+        OnceCallback<F> { Function = $once Data = Data }
+    }
+}

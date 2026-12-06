@@ -4212,6 +4212,38 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
     endforeach()
+    foreach(c_callback_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.c-callback.${c_callback_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-callback.fn
+                -DNATIVE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_callback.c
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-callback.out
+                -DBACKEND=${c_callback_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
+    endforeach()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_program(FOUNDATION_CALLBACK_PKG_CONFIG pkg-config)
+        if(FOUNDATION_CALLBACK_PKG_CONFIG)
+            execute_process(COMMAND "${FOUNDATION_CALLBACK_PKG_CONFIG}" --exists gio-2.0
+                RESULT_VARIABLE foundation_callback_gio_result)
+            if(foundation_callback_gio_result EQUAL 0)
+                foreach(c_callback_backend IN ITEMS llvm c)
+                    add_test(
+                        NAME compiler.run.c-callback-glib.${c_callback_backend}
+                        COMMAND ${CMAKE_COMMAND}
+                            -DCOMPILER=$<TARGET_FILE:foundationc>
+                            -DCC=${CMAKE_C_COMPILER}
+                            -DBACKEND=${c_callback_backend}
+                            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/c-callback-glib-${c_callback_backend}
+                            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-callback-glib.cmake
+                    )
+                endforeach()
+            endif()
+        endif()
+    endif()
     foreach(c_struct_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.c-struct-result.${c_struct_backend}
@@ -8703,6 +8735,9 @@ if(BUILD_TESTING)
             "c-abi-method;FDN2117"
             "c-abi-main;FDN2116"
             "c-abi-unknown-abi;FDN1113"
+            "c-callback-ambiguous;FDN2512"
+            "c-callback-edit-capture;FDN2513"
+            "c-callback-readonly;FDN2077"
             "c-variadic-string;FDN2510"
             "c-variadic-unsafe;FDN2213"
             "c-variadic-body;FDN2511"

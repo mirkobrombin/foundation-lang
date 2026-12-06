@@ -5609,7 +5609,87 @@ class Analyzer {
         return result;
     }
 
+    Type analyzeCCallback(AstExpressionId id, const CallExpression &call, SourceSpan span) {
+        if (options_.target == TargetPlatform::Freestanding) {
+            diagnostics_.error("FDN2512", "cCallback requires a hosted target", span);
+            return invalidType;
+        }
+        if (call.typeArguments.size() != 1 || call.arguments.empty() ||
+            call.arguments.size() > 2 ||
+            (!call.argumentNames.empty() && call.argumentNames.front().has_value())) {
+            diagnostics_.error("FDN2512", "expected cCallback<F>(closure)", span);
+            return invalidType;
+        }
+        auto native = resolveType(call.typeArguments.front());
+        std::optional<std::size_t> explicitData;
+        if (call.arguments.size() == 2) {
+            const auto *number = std::get_if<IntegerExpression>(
+                &program_.expressions[call.arguments[1]].value);
+            if (call.argumentNames.size() != 2 || call.argumentNames[1] != "userData" ||
+                number == nullptr || number->negative || number->magnitude == 0 ||
+                number->magnitude >= native.arguments.size()) {
+                diagnostics_.error("FDN2512", "userData must name a parameter index", span);
+                return invalidType;
+            }
+            explicitData = static_cast<std::size_t>(number->magnitude);
+        }
+        const auto invalidSignature = [&] {
+            diagnostics_.error("FDN2512",
+                               "cCallback requires a fixed C function type with a selected *void parameter",
+                               span);
+            return invalidType;
+        };
+        if (!isCFunction(native) || isVariadicCFunction(native) || native.arguments.size() < 2) {
+            return invalidSignature();
+        }
+        std::optional<std::size_t> data;
+        for (std::size_t index = 1; index < native.arguments.size(); ++index) {
+            const auto &parameter = native.arguments[index];
+            if (parameter.kind != TypeKind::Raw || parameter.arguments.size() != 1 ||
+                parameter.arguments.front() != voidType ||
+                (explicitData.has_value() && index != *explicitData)) {
+                continue;
+            }
+            if (data.has_value()) {
+                return invalidSignature();
+            }
+            data = index;
+        }
+        if (!data.has_value()) {
+            return invalidSignature();
+        }
+        auto closureType = Type{TypeKind::Function, 0, native.arguments};
+        closureType.arguments.erase(closureType.arguments.begin() + static_cast<std::ptrdiff_t>(*data));
+        const auto closure = call.arguments.front();
+        const auto actual = analyzeExpression(closure, closureType);
+        if (model_.expressionBorrowedClosures[closure]) {
+            diagnostics_.error("FDN2513", "cCallback cannot retain a borrowed capture", span);
+            return invalidType;
+        }
+        if (actual != closureType) {
+            diagnostics_.error("FDN2512", "callback closure has the wrong signature", span);
+            return invalidType;
+        }
+        const auto owner = structs_.find("std.prelude.CCallback");
+        if (owner == structs_.end()) {
+            diagnostics_.error("FDN2512", "cCallback prelude type is missing", span);
+            return invalidType;
+        }
+        auto callback = Type{TypeKind::Struct, owner->second, {native}};
+        auto target = CallTarget{};
+        target.kind = CallTargetKind::CCallback;
+        target.local = *data - 1;
+        target.typeArguments.push_back(std::move(native));
+        model_.callTargets[id] = std::move(target);
+        return Type{TypeKind::Own, 0, {std::move(callback)}};
+    }
+
     Type analyzeCall(AstExpressionId id, const CallExpression &call, SourceSpan span) {
+        if (call.callee == "cCallback" && !lookupLocal(call.callee).has_value() &&
+            !functions_.contains(call.callee) &&
+            !functions_.contains(std::string(currentPackage()) + '.' + call.callee)) {
+            return analyzeCCallback(id, call, span);
+        }
         const auto loansBefore = loanStates_;
         const auto borrowsAllowedBefore = transientBorrowsAllowed_;
         transientBorrowsAllowed_ = true;
@@ -7354,6 +7434,18 @@ class Analyzer {
         }
         if (const auto *member = std::get_if<MemberExpression>(&expression.value);
             member != nullptr && member->base.has_value()) {
+            if (member->member == "Function" || member->member == "Data" ||
+                member->member == "Destroy") {
+                const Type *type = &model_.expressionTypes[*member->base];
+                while ((type->kind == TypeKind::Own || type->kind == TypeKind::View ||
+                        type->kind == TypeKind::Edit) && type->arguments.size() == 1) {
+                    type = &type->arguments.front();
+                }
+                if (type->kind == TypeKind::Struct && type->declaration < program_.structs.size() &&
+                    program_.structs[type->declaration].name == "std.prelude.CCallback") {
+                    return false;
+                }
+            }
             return editablePlace(*member->base);
         }
         if (const auto *index = std::get_if<IndexExpression>(&expression.value)) {

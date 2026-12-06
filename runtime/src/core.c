@@ -650,6 +650,20 @@ void fdn_dealloc(void *value) {
 #endif
 }
 
+fdn_callback_box *fdn_callback_box_new(void *environment, void (*invoke)(void),
+                                        void (*drop)(void *)) {
+    fdn_callback_box *box = fdn_alloc(sizeof(*box));
+    *box = (fdn_callback_box){environment, invoke, drop};
+    return box;
+}
+
+void foundation_runtime_callback_box_destroy(void *data) {
+    fdn_callback_box *box = data;
+    if (box == NULL) return;
+    if (box->drop != NULL) box->drop(box->environment);
+    fdn_dealloc(box);
+}
+
 #if defined(FDN_BYTE_THREAD_CACHE)
 typedef struct fdn_byte_cache {
     void *slots[FDN_BYTE_CACHE_COUNT];

@@ -1977,6 +1977,63 @@ void emitMoveAssignment(std::ostringstream &out, const FirProgram &program, cons
 std::size_t taskSuspensionCount(const FirFunction &function);
 std::string flexibleOffset(const FirProgram &program, FirStructId id);
 
+std::string cCallbackThunkName(const Type &type, std::size_t data, bool once = false) {
+    return "fdn_callback_" + cTypeTag(type) + (once ? "_once_" : "_") + std::to_string(data);
+}
+
+void emitCCallbackThunks(std::ostringstream &out, const FirProgram &program) {
+    std::unordered_set<std::string> emitted;
+    for (const auto &function : program.functions) {
+        for (const auto &expression : function.expressions) {
+            const auto *call = std::get_if<FirCallExpression>(&expression.value);
+            if (call == nullptr || call->kind != FirCallKind::CCallback) {
+                continue;
+            }
+            const auto &native = call->typeArguments.front();
+            for (const bool once : {false, true}) {
+                const auto name = cCallbackThunkName(native, call->local, once);
+                if (!emitted.insert(name).second) {
+                    continue;
+                }
+                const auto result = cType(native.arguments.front());
+                const auto returnsVoid = native.arguments.front() == voidType;
+                const auto dataIndex = call->local + 1U;
+                std::string closureParameters = "void *";
+                std::string closureArguments = "fdn_box->environment";
+                out << "static " << result << ' ' << name << '(';
+                for (std::size_t index = 1; index < native.arguments.size(); ++index) {
+                    const auto type = cType(native.arguments[index]);
+                    const auto argument = "fdn_arg_" + std::to_string(index);
+                    if (index != 1) {
+                        out << ", ";
+                    }
+                    out << type << ' ' << argument;
+                    if (index != dataIndex) {
+                        closureParameters += ", " + type;
+                        closureArguments += ", " + argument;
+                    }
+                }
+                out << ") {\n    fdn_callback_box *fdn_box = fdn_arg_" << dataIndex
+                    << ";\n    fdn_frame fdn_boundary;\n"
+                       "    fdn_frame_push_native(&fdn_boundary, \"cCallback\", \"<native>\", 0, 0);\n    ";
+                if (!returnsVoid) {
+                    out << result << " fdn_result = ";
+                }
+                out << "((" << result << " (*)(" << closureParameters << "))fdn_box->invoke)("
+                    << closureArguments << ");\n";
+                if (once) {
+                    out << "    foundation_runtime_callback_box_destroy(fdn_box);\n";
+                }
+                out << "    fdn_frame_pop(&fdn_boundary);\n";
+                if (!returnsVoid) {
+                    out << "    return fdn_result;\n";
+                }
+                out << "}\n\n";
+            }
+        }
+    }
+}
+
 class FunctionEmitter {
   public:
     FunctionEmitter(std::ostringstream &out, const FirProgram &program, FirFunctionId functionId,
@@ -2862,6 +2919,31 @@ class FunctionEmitter {
             }
         }
 
+        if (call.kind == FirCallKind::CCallback) {
+            const auto &closure = arguments.front();
+            const auto temporary = nextTemporary();
+            const auto indent = indentation(depth);
+            const auto field = temporary + "->";
+            const auto data = field + fieldName(1);
+            const auto destroy = field + fieldName(2);
+            const auto box = field + fieldName(3) + '.';
+            out_ << indent << cType(type) << ' ' << temporary << " = fdn_alloc(sizeof(*"
+                 << temporary << "));\n"
+                 << indent << '*' << temporary << " = (" << cType(type.arguments.front())
+                 << "){0};\n"
+                 << indent << field << fieldName(0) << " = "
+                 << cCallbackThunkName(call.typeArguments.front(), call.local) << ";\n"
+                 << indent << data << " = fdn_callback_box_new(" << closure
+                 << ".fdn_env, (void (*)(void))" << closure << ".fdn_call, " << closure
+                 << ".fdn_drop);\n"
+                 << indent << destroy << " = foundation_runtime_callback_box_destroy;\n"
+                 << indent << box << "fdn_drop_active = true;\n"
+                 << indent << box << fieldName(0) << " = " << destroy << ";\n"
+                 << indent << box << fieldName(1) << " = " << data << ";\n"
+                 << indent << field << fieldName(4) << " = "
+                 << cCallbackThunkName(call.typeArguments.front(), call.local, true) << ";\n";
+            return {temporary, false};
+        }
         if (call.kind == FirCallKind::Constrained) {
             internalError("C backend received an unresolved constrained call");
         }
@@ -6732,6 +6814,7 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
         out << '\n';
     }
 
+    emitCCallbackThunks(out, program);
     emitOwnershipPrototypes(out, program, arrays);
     emitOwnershipDefinitions(out, program, arrays);
     emitChannelPayloadDrops(out, program, channelPayloads);

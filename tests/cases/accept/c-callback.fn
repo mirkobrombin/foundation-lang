@@ -1,0 +1,36 @@
+extern c fn invokeAndDestroy(
+    callback extern c fn(i32, *void) i32,
+    data *void,
+    destroy extern c fn(*void) void
+) i32 as callback_invoke_and_destroy
+
+extern c fn readDrops() i32 as callback_read_drops
+extern c fn recordDrop() void as callback_record_drop
+
+struct DropProbe {
+    fn Offset(self) i32 {
+        discard self
+        18
+    }
+
+    fn drop(&self) void {
+        discard self
+        recordDrop()
+    }
+}
+
+fn main() i32 {
+    const probe = own DropProbe {}
+    const callback = cCallback<extern c fn(i32, *void) i32>(fn(value) capture($probe) {
+        value + probe.Offset()
+    })
+    const native = $callback.IntoNative()
+    var result i32 = 0
+    // SAFETY: the C fixture owns the transferred data and destroys it after the call.
+    unsafe {
+        result = invokeAndDestroy(native.Function, native.Data, native.Destroy)
+    }
+    if result != 42 || readDrops() != 1 return 1
+    print("callback transferred")
+    0
+}

@@ -6182,6 +6182,80 @@ class LlvmEmitter {
         return {};
     }
 
+    llvm::Function *emitCCallbackThunk(const Type &type, std::size_t data, SourceSpan span,
+                                      bool once) {
+        std::vector<llvm::Type *> parameters;
+        for (std::size_t index = 1; index < type.arguments.size(); ++index) {
+            parameters.push_back(typeOf(type.arguments[index]));
+        }
+        auto *result = typeOf(type.arguments.front());
+        auto *signature = llvm::FunctionType::get(result, parameters, false);
+        auto *thunk = llvm::Function::Create(signature, llvm::GlobalValue::InternalLinkage,
+                                             "fdn.c_callback", module_);
+        llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context_, "entry", thunk));
+        auto *frame = builder.CreateAlloca(frameType_);
+        pushFrame(builder, frame, llvm::ConstantPointerNull::get(pointerType()),
+                  builder.CreateGlobalString("cCallback"), builder.CreateGlobalString("<native>"),
+                  span, true);
+        auto *box = llvm::StructType::get(context_, {pointerType(), pointerType(), pointerType()});
+        auto *context = thunk->getArg(static_cast<unsigned>(data));
+        auto *environment = builder.CreateLoad(pointerType(), builder.CreateStructGEP(box, context, 0));
+        auto *target = builder.CreateLoad(pointerType(), builder.CreateStructGEP(box, context, 1));
+        parameters.erase(parameters.begin() + static_cast<std::ptrdiff_t>(data));
+        parameters.insert(parameters.begin(), pointerType());
+        std::vector<llvm::Value *> arguments{environment};
+        for (auto &argument : thunk->args()) {
+            if (argument.getArgNo() != data) {
+                arguments.push_back(&argument);
+            }
+        }
+        auto *value = builder.CreateCall(llvm::FunctionType::get(result, parameters, false),
+                                         target, arguments);
+        if (once) {
+            builder.CreateCall(runtimeFunction("foundation_runtime_callback_box_destroy",
+                                               llvm::Type::getVoidTy(context_), {pointerType()}),
+                               {context});
+        }
+        popFrame(builder, frame);
+        if (result->isVoidTy()) {
+            builder.CreateRetVoid();
+        } else {
+            builder.CreateRet(value);
+        }
+        return thunk;
+    }
+
+    llvm::Value *emitCCallbackValue(const FirCallExpression &call, const Type &type,
+                                  llvm::Value *closure, SourceSpan span) {
+        const auto &native = call.typeArguments.front();
+        const auto &owner = type.arguments.front();
+        auto *ownerType = typeOf(owner);
+        auto *thunk = emitCCallbackThunk(native, call.local, span, false);
+        auto *once = emitCCallbackThunk(native, call.local, span, true);
+        auto *context = builder_.CreateCall(
+            runtimeFunction("fdn_callback_box_new", pointerType(),
+                            {pointerType(), pointerType(), pointerType()}),
+            {builder_.CreateExtractValue(closure, 0), builder_.CreateExtractValue(closure, 1),
+             builder_.CreateExtractValue(closure, 2)});
+        const auto size = module_.getDataLayout().getTypeAllocSize(ownerType).getFixedValue();
+        auto *address = builder_.CreateCall(runtimeFunction("fdn_alloc", pointerType(), {sizeType()}),
+                                           {llvm::ConstantInt::get(sizeType(), size)});
+        builder_.CreateStore(llvm::Constant::getNullValue(ownerType), address);
+        auto *destroy = runtimeFunction("foundation_runtime_callback_box_destroy",
+                                       llvm::Type::getVoidTy(context_), {pointerType()}).getCallee();
+        builder_.CreateStore(thunk, structFieldAddress(address, owner, 0, span));
+        builder_.CreateStore(context, structFieldAddress(address, owner, 1, span));
+        builder_.CreateStore(destroy, structFieldAddress(address, owner, 2, span));
+        const auto &box = program_.structs[owner.declaration].fields[3].type;
+        auto *boxAddress = structFieldAddress(address, owner, 3, span);
+        builder_.CreateStore(llvm::ConstantInt::getTrue(context_),
+                             builder_.CreateStructGEP(typeOf(box), boxAddress, 0));
+        builder_.CreateStore(destroy, structFieldAddress(boxAddress, box, 0, span));
+        builder_.CreateStore(context, structFieldAddress(boxAddress, box, 1, span));
+        builder_.CreateStore(once, structFieldAddress(address, owner, 4, span));
+        return address;
+    }
+
     EmittedValue emitCall(const FirCallExpression &call, const Type &type, SourceSpan span) {
         if (call.kind == FirCallKind::CString) {
             if (call.arguments.size() != 1 || !call.typeArguments.empty()) {
@@ -6435,6 +6509,8 @@ class LlvmEmitter {
         case FirCallKind::AddressOf:
             fail(span, "LLVM addressOf call was not lowered as a place");
             return {};
+        case FirCallKind::CCallback:
+            return {emitCCallbackValue(call, type, values.front(), span), false};
         case FirCallKind::DataAddress:
             if (call.function >= dataGlobals_.size() || dataGlobals_[call.function] == nullptr) {
                 fail(span, "LLVM backend received an unknown data symbol");

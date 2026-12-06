@@ -1,0 +1,116 @@
+package sample.callback
+
+extern c fn addIdle(
+    priority i32,
+    callback extern c fn(*void) i32,
+    data *void,
+    destroy extern c fn(*void) void
+) u32 as g_idle_add_full
+extern c fn addTimeout(
+    priority i32,
+    milliseconds u32,
+    callback extern c fn(*void) i32,
+    data *void,
+    destroy extern c fn(*void) void
+) u32 as g_timeout_add_full
+extern c fn iterate(context *void, mayBlock i32) i32 as g_main_context_iteration
+extern c fn checkSignal(
+    callback extern c fn(*void, *void, *void) void,
+    data *void,
+    destroy extern c fn(*void) void
+) i32 as callback_check_signal
+extern c fn beginAsync(
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as callback_begin_async
+extern c fn recordCall() void as callback_glib_record_call
+extern c fn recordDrop() void as callback_glib_record_drop
+extern c fn readCalls() i32 as callback_glib_read_calls
+extern c fn readDrops() i32 as callback_glib_read_drops
+extern c fn invokeBorrowed(callback extern c fn(*void) i32, data *void) i32 as callback_use_borrowed
+
+struct Probe {
+    fn Mark(self) void {
+        discard self
+        recordCall()
+    }
+
+    fn drop(&self) void {
+        discard self
+        recordDrop()
+    }
+}
+
+fn borrowed() void {
+    const probe = own Probe {}
+    const callback = cCallback<extern c fn(*void) i32>(fn() capture($probe) {
+        probe.Mark()
+        0
+    })
+    // SAFETY: the C fixture calls synchronously and never stores the borrowed data.
+    unsafe {
+        discard invokeBorrowed(callback.Function, callback.Data)
+    }
+}
+
+fn rejectedBeforeRegistration() void {
+    const probe = own Probe {}
+    discard cCallback<extern c fn(*void) i32>(fn() capture($probe) {
+        probe.Mark()
+        0
+    })
+}
+
+fn main() i32 {
+    borrowed()
+    rejectedBeforeRegistration()
+    if readCalls() != 1 || readDrops() != 2 return 1
+    const idle = own Probe {}
+    const timer = own Probe {}
+    const signal = own Probe {}
+    const idleCallback = cCallback<extern c fn(*void) i32>(fn() capture($idle) {
+        idle.Mark()
+        0
+    })
+    const timeoutCallback = cCallback<extern c fn(*void) i32>(fn() capture($timer) {
+        timer.Mark()
+        0
+    })
+    const signalCallback = cCallback<extern c fn(*void, *void, *void) void>(
+        fn(object, spec) capture($signal) {
+            discard object
+            discard spec
+            signal.Mark()
+        },
+        userData = 3
+    )
+    const asyncProbe = own Probe {}
+    const asyncCallback = cCallback<extern c fn(*void, *void, *void) void>(
+        fn(object, result) capture($asyncProbe) {
+            discard object
+            discard result
+            asyncProbe.Mark()
+        },
+        userData = 3
+    )
+    const asyncTarget = $asyncCallback.IntoNativeOnce()
+    const idleTarget = $idleCallback.IntoNative()
+    const timeoutTarget = $timeoutCallback.IntoNative()
+    const signalTarget = $signalCallback.IntoNative()
+    // The signal fixture owns its callback until it disconnects the handler.
+    // SAFETY: GLib owns each source and GTask invokes its callback once.
+    unsafe {
+        if addIdle(200, idleTarget.Function, idleTarget.Data, idleTarget.Destroy) == 0 return 2
+        if addTimeout(0, 1, timeoutTarget.Function, timeoutTarget.Data, timeoutTarget.Destroy) == 0 {
+            return 3
+        }
+        if checkSignal(signalTarget.Function, signalTarget.Data, signalTarget.Destroy) == 0 return 4
+        beginAsync(asyncTarget.Function, asyncTarget.Data)
+        while readDrops() != 6 {
+            discard iterate(null<*void>(), 1)
+        }
+    }
+    if readCalls() != 5 return 5
+    print("callback lifetimes verified by GLib")
+    0
+}

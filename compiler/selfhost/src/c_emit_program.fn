@@ -63,6 +63,19 @@ fn emitSelfHostedCImpl(
             &builder, &program, functionIndex)
         functionIndex += 1
     }
+    var callbacks = collectCCallbackThunks(&program)
+    var callbackID u64 = 0
+    while callbackID < callbacks.len() {
+        var callback = match callbacks.take(callbackID) {
+            None: panic("callback thunk slot is empty")
+            Some(callback): callback
+        }
+        const dataParameter = callback.dataParameter
+        cEmitCallbackThunk(&builder, &callback.native, dataParameter, false)
+        cEmitCallbackThunk(&builder, &callback.native, dataParameter, true)
+        callbacks.restore(callbackID, $callback)
+        callbackID += 1
+    }
     cEmitAllFunctionPrototypes(&builder, &program)
     cEmitDataSymbols(&builder, &program)
     cEmitAllTaskDeclarations(&builder, &program)

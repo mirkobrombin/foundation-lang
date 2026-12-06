@@ -701,6 +701,9 @@ class Lowerer {
             for (std::size_t index = firstArgument;
                  target.kind != CallTargetKind::OffsetOf && index < call->arguments.size();
                  ++index) {
+                if (target.kind == CallTargetKind::CCallback && index == 1) {
+                    break;
+                }
                 arguments.push_back(lowerCallArgument(call->arguments[index], index, target,
                                                       source.span));
             }
@@ -789,6 +792,9 @@ class Lowerer {
                     break;
                 case CallTargetKind::DataAddress:
                     kind = FirCallKind::DataAddress;
+                    break;
+                case CallTargetKind::CCallback:
+                    kind = FirCallKind::CCallback;
                     break;
                 case CallTargetKind::NumericConversion:
                     kind = FirCallKind::NumericConversion;

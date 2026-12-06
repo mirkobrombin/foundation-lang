@@ -617,6 +617,10 @@ fn cCallInvocation(
     cFinish(&builder)
 }
 
+fn cCallKindCCallback(kind firCallKind) bool {
+    match kind { CCallback: true _: false }
+}
+
 fn cEmitCallExpression(
     &builder text.Builder,
     &program firProgram,
@@ -678,6 +682,11 @@ fn cEmitCallExpression(
         index += 1
     }
 
+    if cCallKindCCallback(call.kind) {
+        const closure = cOrderedArgument(&call, &arguments, 0)
+        return cEmitCallbackValue(&builder, &program, &state, &call, &valueType,
+            closure, span, depth)
+    }
     if cCallKindConstrained(call.kind) {
         panic("C backend received an unresolved constrained call")
     }

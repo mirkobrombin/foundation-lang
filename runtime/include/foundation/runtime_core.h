@@ -148,6 +148,19 @@ void fdn_dealloc(void *value);
 size_t fdn_total_allocations(void);
 size_t fdn_total_deallocations(void);
 size_t fdn_live_allocations(void);
+
+/* Generated callback trampolines borrow the box during each invocation. Once C takes
+   ownership, it must stop all invocations before destroying the box exactly once. */
+typedef struct fdn_callback_box {
+    void *environment;
+    void (*invoke)(void);
+    void (*drop)(void *);
+} fdn_callback_box;
+
+fdn_callback_box *fdn_callback_box_new(void *environment, void (*invoke)(void),
+                                        void (*drop)(void *));
+void foundation_runtime_callback_box_destroy(void *data);
+
 bool fdn_utf8_valid(const char *value, size_t length);
 #ifdef __cplusplus
 [[noreturn]] void fdn_panic(fdn_string message);

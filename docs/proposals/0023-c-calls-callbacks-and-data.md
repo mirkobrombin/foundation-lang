@@ -63,13 +63,14 @@ types provide `Next<T>()`, valid only in `unsafe`, for the promoted types listed
 
 `cCallback<F>(closure)` builds a C callback from a Foundation closure. `F` is a direct C
 function-pointer type with exactly one `*void` parameter, which carries the user data. When `F` has
-several `*void` parameters, the call names the right one: `cCallback<F>(closure, userData = 2)`.
+several `*void` parameters, the call names the right one by position, starting at one:
+`cCallback<F>(closure, userData = 2)`.
 The closure takes the other parameters, in order, and returns the same result type.
 
 ```foundation
-const tick = cCallback<extern c fn(*void) i32>(fn() i32 {
-    count += 1
-    1
+const value i32 = 41
+const tick = cCallback<extern c fn(*void) i32>(fn() i32 capture(value) {
+    value + 1
 })
 ```
 
@@ -79,13 +80,15 @@ The result is `own CCallback<F>`. It owns the boxed closure and exposes, as safe
 - `Data *void`: the boxed environment;
 - `Destroy extern c fn(*void) void`: frees the box, for `GDestroyNotify`-style parameters.
 
-Two ways to hand it to C:
+An owner can hand it to C in three ways:
 
 - Borrowed: pass `Function` and `Data` while the `CCallback` value is alive. Dropping it frees the
   box, so the C side must not call it afterwards.
-- Transferred: `tick.IntoNative()` consumes the owner and returns the three values. C becomes
-  responsible for calling `Destroy` exactly once. This is the form for `g_idle_add_full`,
-  `g_signal_connect_data`, and `gst_pad_set_chain_function_full`.
+- Transferred: `$tick.IntoNative()` consumes the owner and returns the three values. C becomes
+  responsible for calling `Destroy` exactly once. APIs such as `g_signal_connect_data` use a
+  separately typed wrapper when the native destroy callback takes additional arguments.
+- Single invocation: `$tick.IntoNativeOnce()` transfers `Function` and `Data` to a native API that
+  guarantees one invocation. The trampoline releases the environment after it returns.
 
 The trampoline enters a native boundary frame, runs the closure, and returns its value. A panic in
 the closure stays fatal, as for every native callback today. Captures follow the closure rules: an

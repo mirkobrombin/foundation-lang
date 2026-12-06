@@ -39,6 +39,7 @@ enum class CallTargetKind {
     CopyMemory,
     SetMemory,
     DataAddress,
+    CCallback,
     Channel,
     NumericConversion,
 };

@@ -594,6 +594,7 @@ fn lowerCallKind(kind callTargetKind) firCallKind {
         CopyMemory: .CopyMemory
         SetMemory: .SetMemory
         DataAddress: .DataAddress
+        CCallback: .CCallback
         Channel: .Function
         NumericConversion: .NumericConversion
     }
@@ -726,7 +727,7 @@ fn lowerSemanticCallExpression(
             None: panic("call argument list invariant failed")
             Some(argument): argument
         }
-        if skipsName && index == 0 {
+        if (skipsName && index == 0) || (target.kind.Matches("CCallback") && index == 1) {
             pending.PushFront(argument)
             index += 1
             continue
