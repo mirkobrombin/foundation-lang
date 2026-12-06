@@ -229,6 +229,16 @@ fn llvmEmitMatchExpression(
                     &state, local, payload, &payloadType)
             }
         }
+        match arm.valueStorage {
+            None: {}
+            Some(storage): {
+                const value = llvmLoad(
+                    &program, &builder, &state, &sourceType, sourceAddress)
+                const address = llvmLocal(&state, storage)
+                llvmStore(&program, &builder, &state, &sourceType, value, address)
+                llvmActivateLocal(&builder, &program, &function, &state, storage)
+            }
+        }
         var armExits = false
         var block = cBlockAt(&function, arm.block)
         var statement u64 = 0
@@ -262,8 +272,11 @@ fn llvmEmitMatchExpression(
         if !armExits {
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &arm.drops)
-            llvmEmitDropAddress(&builder, &module, &program,
-                &state, &sourceType, sourceAddress)
+            match arm.valueStorage {
+                None: llvmEmitDropAddress(&builder, &module, &program,
+                    &state, &sourceType, sourceAddress)
+                Some(storage): { discard storage }
+            }
             llvmBranch(&builder, &state, doneBlock)
         }
         nextBlock = following

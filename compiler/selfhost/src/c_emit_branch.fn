@@ -142,8 +142,9 @@ fn cMatchArmsDiverge(
         const arm = cMatchArmAt(&matchValue.arms, index)
         const firMatchArm {
             wildcard variant binding guardBinding pattern guard
-            block expression drops
+            block expression drops valueStorage
         } = arm
+        discard valueStorage
         discard wildcard
         discard variant
         discard binding
@@ -209,7 +210,7 @@ fn cEmitMatchExpression(
         const arm = cMatchArmAt(&matchValue.arms, armIndex)
         const firMatchArm {
             wildcard variant binding guardBinding pattern guard
-            block expression drops
+            block expression drops valueStorage
         } = arm
         const payload = if wildcard {
             ""
@@ -317,6 +318,20 @@ fn cEmitMatchExpression(
                     ";\n")
             }
         }
+        match valueStorage {
+            None: {}
+            Some(storage): {
+                cWrite(&builder, cIndent(armDepth))
+                if !state.taskPoll {
+                    cWrite(&builder, cTypeName(&sourceType) + " ")
+                }
+                const localValue = cLocalValue(&function, storage, state.taskPoll)
+                cWrite(&builder, localValue + " = " + emittedValue.value + ";\n")
+                cActivateLocal(
+                    &builder, &program, &function, &state, storage, armDepth)
+                cWrite(&builder, cIndent(armDepth) + "(void)" + localValue + ";\n")
+            }
+        }
         const armExits = cEmitBlockStatements(
             &builder, &program, &function, &state, block, armDepth)
         var armValue = cEmitted("", armExits)
@@ -338,8 +353,11 @@ fn cEmitMatchExpression(
             var dropValues = drops
             cEmitDrops(&builder, &program, &function,
                 &state, &dropValues, armDepth)
-            cEmitDropValue(&builder, &program, &sourceType,
-                emittedValue.value, armDepth)
+            match valueStorage {
+                None: cEmitDropValue(&builder, &program, &sourceType,
+                    emittedValue.value, armDepth)
+                Some(storage): { discard storage }
+            }
             if hasGuard {
                 cEmitCleanups(&builder, &program, &guardValue, armDepth)
             }
