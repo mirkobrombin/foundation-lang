@@ -156,15 +156,15 @@ fn llvmEmitFunctionDefinitionSignature(
     &program firProgram,
     &function firFunction,
     id u64,
-    attachment String,
-    ownerSlot bool
+    suffix String,
+    ownerSlot bool,
+    nameSuffix String
 ) void {
     llvmWrite(&builder, if ownerSlot { "define internal " } else { "define " })
     llvmWrite(&builder,
         if function.diverges { "void" } else {
         llvmTypeName(&program, &function.returnType)
-    } + " @" + llvmFunctionName(&program, id) +
-        if ownerSlot { ".owner_slot(" } else { "(" })
+    } + " @" + llvmFunctionName(&program, id) + nameSuffix + "(")
     var wrote = ownerSlot
     if ownerSlot {
         llvmWrite(&builder, "ptr nonnull %fdn_owner_slot")
@@ -188,7 +188,7 @@ fn llvmEmitFunctionDefinitionSignature(
         wrote = true
         parameter += 1
     }
-    llvmWrite(&builder, ")" + attachment + " {\n")
+    llvmWrite(&builder, ")" + suffix + " {\n")
 }
 
 fn llvmPrepareLocals(
@@ -246,6 +246,136 @@ fn llvmPrepareLocals(
     }
 }
 
+fn llvmEmitShortDecodeWrapper(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    operation llvmShortBytesCall,
+    sourcePath String
+) void {
+    var builder = text.NewBuilder()
+    var state = newLlvmFunctionEmission(id, 0)
+    llvmEmitFunctionDefinitionSignature(&builder, &program, &function, id, " alwaysinline", true, ".owner_slot")
+    llvmBlock(&builder, &state, "entry")
+    llvmEmitShortBytesOperation(&builder, &module, &program, &function, &state,
+        operation, sourcePath)
+    const result = llvmNextTemporary(&state)
+    const normal = llvmFunctionName(&program, id) + ".owner_slot.normal"
+    llvmInstruction(&builder, &state, result + " = tail call ptr @" + normal +
+        "(ptr %fdn_owner_slot, ptr %fdn_arg_0)")
+    llvmInstruction(&builder, &state, "ret ptr " + result)
+    llvmWrite(&builder, "}\n\n")
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+// Only a wrapper that returns the successful digest unchanged can use the native fast path.
+fn llvmSha256Forwarder(&program firProgram, &function firFunction) bool {
+    if function.closure || function.taskFunction return false
+    if function.parameters.len() != 1 || !function.returnType.kind.Matches("Array") ||
+        function.returnType.declaration != 32 || function.returnType.arguments.len() != 1 {
+        return false
+    }
+    const element = semanticTypeArgument(&function.returnType, 0)
+    if !element.kind.Matches("U8") return false
+    const root = function.body
+    var body = cBlockAt(&function, root)
+    if body.statements.len() != 2 return false
+    const caught = match llvmCountStatement(&function, cU64At(&body.statements, 0)) {
+        LetElse(binding): binding
+        _: { return false }
+    }
+    const returned = match llvmCountStatement(&function, cU64At(&body.statements, 1)) {
+        ReturnValue(value): match value.value {
+            None: { return false }
+            Some(id): id
+        }
+        _: { return false }
+    }
+    match llvmCountExpression(&function, returned) {
+        Move(value): { if value.local != caught.local return false }
+        _: { if !llvmViewsLocal(&function, returned, caught.local) return false }
+    }
+    var call = match llvmCountExpression(&function, caught.initializer) {
+        Call(value): value
+        _: { return false }
+    }
+    if !cCallKindFunction(call.kind) || call.arguments.len() != 1 ||
+        call.function >= program.functions.len() {
+        return false
+    }
+    const parameter = cU64At(&function.parameters, 0)
+    if !llvmViewsLocal(&function, cU64At(&call.arguments, 0), parameter) return false
+    var input = llvmLocalTypeAt(&function, parameter)
+    if !input.kind.Matches("View") || input.arguments.len() != 1 return false
+    var bytesType = semanticTypeArgument(&input, 0)
+    if !bytesType.kind.Matches("StructValue") || !llvmStackOwnerPayload(&program, &bytesType) {
+        return false
+    }
+    var target = cFunctionAt(&program, call.function)
+    if target.packageName != "std.bytes" || target.name != "std.bytes.SumSha256" return false
+    var expression u64 = 0
+    var nativeCalls u64 = 0
+    while expression < target.expressions.len() {
+        match llvmCountExpression(&target, expression) {
+            Call(inner): {
+                if cCallKindFunction(inner.kind) {
+                    if inner.function >= program.functions.len() return false
+                    var native = cFunctionAt(&program, inner.function)
+                    if native.hasBody || native.packageName != "std.bytes" return false
+                    match copyFirStringOption(native.cSymbol) {
+                        None: { return false }
+                        Some(symbol): {
+                            if symbol != "foundation_runtime_sha256_sum_sdk" return false
+                        }
+                    }
+                    nativeCalls += 1
+                }
+            }
+            _: {}
+        }
+        expression += 1
+    }
+    nativeCalls == 1
+}
+
+fn llvmEmitSha256Wrapper(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) void {
+    var builder = text.NewBuilder()
+    var state = newLlvmFunctionEmission(id, 0)
+    llvmEmitFunctionDefinitionSignature(&builder, &program, &function, id,
+        " alwaysinline", false, "")
+    llvmBlock(&builder, &state, "entry")
+    const parameter = cU64At(&function.parameters, 0)
+    var inputType = llvmLocalTypeAt(&function, parameter)
+    var bytesType = semanticTypeArgument(&inputType, 0)
+    const bytesName = llvmTypeName(&program, &bytesType)
+    llvmInstruction(&builder, &state, "%input.field = getelementptr inbounds " + bytesName +
+        ", ptr %fdn_arg_0, i32 0, i32 1")
+    llvmInstruction(&builder, &state, "%input = load i64, ptr %input.field")
+    llvmInstruction(&builder, &state, "%digest = alloca [32 x i8], align 16")
+    llvmRequireExternal(&module, "foundation_runtime_sha256_sum",
+        "i32 @foundation_runtime_sha256_sum(i64, ptr)")
+    llvmInstruction(&builder, &state, "%status = call i32 @foundation_runtime_sha256_sum(i64 %input, ptr %digest)")
+    llvmInstruction(&builder, &state, "%ok = icmp eq i32 %status, 0")
+    llvmInstruction(&builder, &state,
+        "br i1 %ok, label %success, label %fallback, !prof !{!\"branch_weights\", i32 1048575, i32 1}")
+    llvmBlock(&builder, &state, "success")
+    llvmInstruction(&builder, &state, "%value = load [32 x i8], ptr %digest")
+    llvmInstruction(&builder, &state, "ret [32 x i8] %value")
+    llvmBlock(&builder, &state, "fallback")
+    const normal = llvmFunctionName(&program, id) + ".normal"
+    llvmInstruction(&builder, &state,
+        "%original = tail call [32 x i8] @" + normal + "(ptr %fdn_arg_0)")
+    llvmInstruction(&builder, &state, "ret [32 x i8] %original")
+    llvmWrite(&builder, "}\n\n")
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
 fn llvmEmitFunctionBody(
     &module llvmModuleEmission,
     &program firProgram,
@@ -262,10 +392,37 @@ fn llvmEmitFunctionBody(
     if ownerSlot && function.returnType.kind.Matches("Own") {
         state.ownerSlotInitializer = llvmForwardedOwnerInitializer(&program, &function)
     }
+    const shortBytes = llvmShortBytesForwarder(&program, &function, &state, module.shortByteOperations)
+    const shortDecodeFallback = match shortBytes {
+        Some(operation): {
+            if operation.decode {
+                llvmEmitShortDecodeWrapper(&module, &program, &function, id, operation, sourcePath)
+            }
+            operation.decode
+        }
+        None: false
+    }
+    const fastSha = module.shortByteOperations && !ownerSlot && llvmSha256Forwarder(&program, &function)
+    if fastSha {
+        llvmEmitSha256Wrapper(&module, &program, &function, id)
+    }
     const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
+    const attributes = if shortDecodeFallback || fastSha { " noinline" } else { "" }
+    const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
+        if ownerSlot { ".owner_slot" } else { if fastSha { ".normal" } else { "" } }
+    }
     llvmEmitFunctionDefinitionSignature(
-        &builder, &program, &function, id, attachment, ownerSlot)
+        &builder, &program, &function, id, attributes + attachment, ownerSlot, nameSuffix)
     llvmBlock(&builder, &state, "entry")
+    match shortBytes {
+        Some(operation): {
+            if !operation.decode {
+                llvmEmitShortBytesOperation(&builder, &module, &program, &function, &state,
+                    operation, sourcePath)
+            }
+        }
+        None: {}
+    }
     llvmPrepareLocals(&builder, &program, &function, &state)
     llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
     llvmEmitFrameEnter(

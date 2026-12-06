@@ -1,0 +1,57 @@
+package std.json
+
+extern c fn openDocument(source String) u64 as foundation_runtime_json_document_open
+extern c fn documentEntry(handle u64, index u64) u64 as foundation_runtime_json_document_entry
+extern c fn documentText(handle u64, index u64, &result String) bool as foundation_runtime_json_document_text
+extern c fn closeDocument(handle u64) void as foundation_runtime_json_document_close
+
+enum TokenKind {
+    Null
+    False
+    True
+    Number
+    Text
+    Key
+    Array
+    Object
+}
+
+struct Token {
+    Kind TokenKind
+    ByteLen u64
+    Next u64
+}
+
+// Owns a read-only JSON document. Token indexes start at the root and follow source order.
+struct Document {
+    handle u64
+
+    fn drop(&self) void {
+        closeDocument(self.handle)
+    }
+
+    fn TokenAt(self, index u64) Option<Token> {
+        const entry = documentEntry(self.handle, index)
+        const kind = entry >> 32
+        if kind >= 8 return .None
+        const data = entry & 4294967295
+        const kinds [8]TokenKind = [.Null, .False, .True, .Number, .Text, .Key, .Array, .Object]
+        const offset = u8.From(kind) else { return .None }
+        const tokenKind = kinds[usize.From(offset)]
+        if kind >= 6 return .Some(Token { Kind = tokenKind ByteLen = 0 Next = data })
+        .Some(Token { Kind = tokenKind ByteLen = data Next = index + 1 })
+    }
+
+    // Copies the number's source spelling or the decoded string or key.
+    fn CopyText(self, index u64) Option<String> {
+        var result String = ""
+        if !documentText(self.handle, index, &result) return .None
+        .Some(result)
+    }
+}
+
+fn ParseDocument(source String) Option<own Document> {
+    const handle = openDocument(source)
+    if handle == 0 return .None
+    .Some(own Document { handle = handle })
+}

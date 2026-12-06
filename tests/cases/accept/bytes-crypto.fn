@@ -109,6 +109,41 @@ fn main() i32 {
     }
     if !text.Equal(derivedText, "Eg+2z/z4syxD5yJSVsT4N6hlSMkszDVICAWYfLcL4Xs=") return 29
 
+    const replacement = bytes.FromText(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    )
+    var destination = bytes.FromText("previous")
+    var index u64 = 0
+    while index < 4 {
+        destination.ReplaceWithCopy(replacement) else error {
+            discard error
+            return 30
+        }
+        if !bytes.ConstantTimeEqual(destination, replacement) return 31
+        index += 1
+    }
+    var closed = bytes.FromText("closed")
+    if !closed.Close() return 32
+    match destination.ReplaceWithCopy(closed) {
+        Ok: { return 33 }
+        Err(error): match error {
+            Closed: {}
+            _: { return 34 }
+        }
+    }
+    if !bytes.ConstantTimeEqual(destination, replacement) return 35
+
+    const small = bytes.FromText("01234567")
+    index = 0
+    while index < 4 {
+        destination.ReplaceWithCopy(small) else error {
+            discard error
+            return 36
+        }
+        if !bytes.ConstantTimeEqual(destination, small) return 37
+        index += 1
+    }
+
     print("bytes crypto ok")
     0
 }

@@ -1,3 +1,5 @@
+import std.text
+
 enum OwnedChoice {
     Empty
     Value(value String)
@@ -12,7 +14,7 @@ fn rejectsValue($choice OwnedChoice) bool {
 
 fn breaksFromMatch() bool {
     while true {
-        const choice = OwnedChoice.Value(value = "owned")
+        const choice = OwnedChoice.Value(value = text.Copy("owned"))
         match choice {
             Empty: {}
             _: { break }
@@ -25,7 +27,7 @@ fn continuesFromMatch() bool {
     var round = 0
     while round < 2 {
         round = round + 1
-        const choice = OwnedChoice.Value(value = "owned")
+        const choice = OwnedChoice.Value(value = text.Copy("owned"))
         match choice {
             Empty: {}
             _: {
@@ -38,7 +40,7 @@ fn continuesFromMatch() bool {
 }
 
 test "match return drops its inspected value" {
-    expect(rejectsValue(OwnedChoice.Value(value = "owned")))
+    expect(rejectsValue(OwnedChoice.Value(value = text.Copy("owned"))))
 }
 
 test "match break drops its inspected value" {

@@ -1,8 +1,17 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #define FDN_RUNTIME_EXPORTS_ARITHMETIC
 #include "foundation/runtime_core.h"
 #include "core_internal.h"
 
 #include <limits.h>
+
+#if defined(FDN_BYTE_THREAD_CACHE)
+#include <dlfcn.h>
+#include <link.h>
+#include <pthread.h>
+#endif
 
 /* Panic paths stay out of line and out of the hot layout of their callers, also after the runtime
    and the program are optimized as one module. */
@@ -273,11 +282,80 @@ bool fdn_utf8_valid(const char *value, size_t length) {
 }
 
 #if defined(FDN_UTF8_AVX2)
+__attribute__((target("avx2"), always_inline))
+static inline __m256i fdn_utf8_three_byte_mismatch(__m256i bytes, __m256i mask, __m256i tags) {
+    const __m256i e0 = _mm256_set1_epi8((char)0xe0);
+    const __m256i ed = _mm256_set1_epi8((char)0xed);
+    const __m256i restricted = _mm256_or_si256(_mm256_cmpeq_epi8(bytes, e0),
+                                               _mm256_cmpeq_epi8(bytes, ed));
+    return _mm256_or_si256(_mm256_and_si256(_mm256_xor_si256(bytes, tags), mask), restricted);
+}
+
+__attribute__((target("avx2")))
+static size_t fdn_utf8_three_byte_prefix(const char *value, size_t length) {
+    /* The lead-byte lane moves twice before the pattern repeats after 96 bytes. */
+    const __m256i masks[3] = {
+        _mm256_setr_epi8(
+            (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0,
+            (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0,
+            (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0,
+            (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0),
+        _mm256_setr_epi8(
+            (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0,
+            (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0,
+            (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0,
+            (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0),
+        _mm256_setr_epi8(
+            (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0,
+            (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0,
+            (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0,
+            (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0, (char)0xf0, (char)0xc0, (char)0xc0)
+    };
+    const __m256i tags[3] = {
+        _mm256_setr_epi8(
+            (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80,
+            (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0,
+            (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80,
+            (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80),
+        _mm256_setr_epi8(
+            (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0,
+            (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80,
+            (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80,
+            (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0),
+        _mm256_setr_epi8(
+            (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80,
+            (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80,
+            (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0,
+            (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80, (char)0xe0, (char)0x80, (char)0x80)
+    };
+
+    size_t offset = 0;
+    while (length - offset >= 96) {
+        const __m256i first = _mm256_loadu_si256((const __m256i_u *)(value + offset));
+        const __m256i middle = _mm256_loadu_si256((const __m256i_u *)(value + offset + 32));
+        const __m256i last = _mm256_loadu_si256((const __m256i_u *)(value + offset + 64));
+        const __m256i a = fdn_utf8_three_byte_mismatch(first, masks[0], tags[0]);
+        const __m256i b = fdn_utf8_three_byte_mismatch(middle, masks[1], tags[1]);
+        const __m256i c = fdn_utf8_three_byte_mismatch(last, masks[2], tags[2]);
+        const __m256i any = _mm256_or_si256(_mm256_or_si256(a, b), c);
+        if (!_mm256_testz_si256(any, any)) break;
+        offset += 96;
+    }
+    return offset;
+}
+
 bool fdn_utf8_valid(const char *value, size_t length) {
-    if (length >= 128 && (unsigned char)value[0] < 0x80 && fdn_utf8_has_avx2()) {
-        const size_t prefix = fdn_ascii_prefix_avx2(value, length);
-        value += prefix;
-        length -= prefix;
+    if (length >= 128 && fdn_utf8_has_avx2()) {
+        if ((unsigned char)value[0] < 0x80) {
+            const size_t prefix = fdn_ascii_prefix_avx2(value, length);
+            value += prefix;
+            length -= prefix;
+        }
+        if (length >= 96 && ((unsigned char)value[0] & 0xf0) == 0xe0) {
+            const size_t prefix = fdn_utf8_three_byte_prefix(value, length);
+            value += prefix;
+            length -= prefix;
+        }
     }
     return fdn_utf8_valid_tail(value, length);
 }
@@ -509,43 +587,60 @@ static inline size_t fdn_increment_allocation_counter(atomic_size_t *counter, me
 }
 #endif
 
-void *fdn_alloc(size_t size) {
+static bool fdn_record_allocation(void) {
+#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+    return (uint64_t)InterlockedIncrement64(&fdn_allocation_count) <= (uint64_t)SIZE_MAX &&
+           (uint64_t)InterlockedIncrement64(&fdn_live_allocation_count) <= (uint64_t)SIZE_MAX;
+#else
+    return fdn_increment_allocation_counter(&fdn_allocation_count, memory_order_relaxed) != SIZE_MAX;
+#endif
+}
+
+static bool fdn_record_deallocation(void) {
+#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+    return (uint64_t)InterlockedIncrement64(&fdn_deallocation_count) <= (uint64_t)SIZE_MAX &&
+           InterlockedDecrement64(&fdn_live_allocation_count) >= 0;
+#else
+    /* Each release publishes its allocation to subsequent deallocations. */
+    const size_t released =
+        fdn_increment_allocation_counter(&fdn_deallocation_count, memory_order_acq_rel);
+    return released < atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed);
+#endif
+}
+
+int32_t fdn_try_alloc(size_t size, void **result) {
 #if defined(FOUNDATION_FREESTANDING)
     void *value = fdn_hook_alloc(size == 0 ? 1 : size);
 #else
     void *value = malloc(size == 0 ? 1 : size);
 #endif
-    if (value == NULL) {
+    if (value == NULL) return FDN_ALLOCATION_FAILED;
+    if (!fdn_record_allocation()) return FDN_ALLOCATION_OVERFLOW;
+    *result = value;
+    return FDN_ALLOCATION_OK;
+}
+
+FDN_PANIC_PATH _Noreturn void fdn_panic_allocation(int32_t status) {
+    if (status == FDN_ALLOCATION_FAILED) {
         fdn_panic_cstr("allocation failed");
     }
-#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
-    if ((uint64_t)InterlockedIncrement64(&fdn_allocation_count) > (uint64_t)SIZE_MAX ||
-        (uint64_t)InterlockedIncrement64(&fdn_live_allocation_count) > (uint64_t)SIZE_MAX) {
-        fdn_panic_cstr("allocation counter overflow");
+    fdn_panic_cstr("allocation counter overflow");
+}
+
+void *fdn_alloc(size_t size) {
+    void *value;
+    const int32_t status = fdn_try_alloc(size, &value);
+    if (status != FDN_ALLOCATION_OK) {
+        fdn_panic_allocation(status);
     }
-#else
-    if (fdn_increment_allocation_counter(&fdn_allocation_count, memory_order_relaxed) == SIZE_MAX) {
-        fdn_panic_cstr("allocation counter overflow");
-    }
-#endif
     return value;
 }
 
 void fdn_dealloc(void *value) {
     if (value != NULL) {
-#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
-        if ((uint64_t)InterlockedIncrement64(&fdn_deallocation_count) > (uint64_t)SIZE_MAX ||
-            InterlockedDecrement64(&fdn_live_allocation_count) < 0) {
+        if (!fdn_record_deallocation()) {
             fdn_panic_cstr("allocation counter underflow");
         }
-#else
-        /* Each release publishes its allocation to subsequent deallocations. */
-        const size_t released =
-            fdn_increment_allocation_counter(&fdn_deallocation_count, memory_order_acq_rel);
-        if (released >= atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed)) {
-            fdn_panic_cstr("allocation counter underflow");
-        }
-#endif
 #if defined(FOUNDATION_FREESTANDING)
         fdn_hook_free(value);
 #endif
@@ -554,6 +649,107 @@ void fdn_dealloc(void *value) {
     free(value);
 #endif
 }
+
+#if defined(FDN_BYTE_THREAD_CACHE)
+typedef struct fdn_byte_cache {
+    void *slots[FDN_BYTE_CACHE_COUNT];
+    bool registered;
+} fdn_byte_cache;
+
+static _Thread_local fdn_byte_cache fdn_cached_bytes;
+static pthread_once_t fdn_byte_cache_once = PTHREAD_ONCE_INIT;
+static pthread_key_t fdn_byte_cache_key;
+static bool fdn_byte_cache_available;
+
+static void fdn_byte_cache_destroy(void *context) {
+    fdn_byte_cache *cache = context;
+    void *pending[FDN_BYTE_CACHE_COUNT];
+    memcpy(pending, cache->slots, sizeof(pending));
+    *cache = (fdn_byte_cache){0};
+    for (unsigned index = 0; index < FDN_BYTE_CACHE_COUNT; ++index) free(pending[index]);
+}
+
+static void fdn_byte_cache_init(void) {
+    // A destructor registered by an unloadable shared object could outlive its code.
+    void *process = dlopen(NULL, RTLD_LAZY);
+    if (process == NULL) return;
+    struct link_map *process_map = NULL;
+    void *runtime_map = NULL;
+    Dl_info info;
+    const bool executable = dlinfo(process, RTLD_DI_LINKMAP, &process_map) == 0 &&
+        dladdr1(&fdn_byte_cache_key, &info, &runtime_map, RTLD_DL_LINKMAP) != 0 &&
+        process_map == runtime_map;
+    dlclose(process);
+    fdn_byte_cache_available =
+        executable && pthread_key_create(&fdn_byte_cache_key, fdn_byte_cache_destroy) == 0;
+}
+
+#if defined(__clang__)
+__attribute__((cold, noinline))
+#endif
+static bool fdn_byte_cache_register(void) {
+    if (fdn_cached_bytes.registered) return true;
+    if (pthread_once(&fdn_byte_cache_once, fdn_byte_cache_init) != 0 ||
+        !fdn_byte_cache_available ||
+        pthread_setspecific(fdn_byte_cache_key, &fdn_cached_bytes) != 0) {
+        return false;
+    }
+    fdn_cached_bytes.registered = true;
+    return true;
+}
+
+static inline bool fdn_try_exchange_cached_bytes(void *previous, const uint8_t *source,
+                                                 size_t header_size, void **result,
+                                                 fdn_byte_cache_class bin, size_t length) {
+    void **slot = &fdn_cached_bytes.slots[bin];
+    void *replacement = *slot;
+    if (replacement == NULL) return false;
+    if (!fdn_record_allocation()) fdn_panic_allocation(FDN_ALLOCATION_OVERFLOW);
+
+    memcpy((uint8_t *)replacement + header_size, source, length);
+    memset(previous, 0, header_size + length);
+    __asm__ __volatile__("" : : "r"(previous) : "memory");
+    if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
+    *slot = previous;
+    *result = replacement;
+    return true;
+}
+
+bool fdn_try_exchange_cached_bytes_8(void *previous, const uint8_t *source,
+                                     size_t header_size, void **result) {
+    return fdn_try_exchange_cached_bytes(previous, source, header_size, result, FDN_BYTE_CACHE_8, 8);
+}
+
+bool fdn_try_exchange_cached_bytes_64(void *previous, const uint8_t *source,
+                                      size_t header_size, void **result) {
+    return fdn_try_exchange_cached_bytes(previous, source, header_size, result, FDN_BYTE_CACHE_64, 64);
+}
+
+int32_t fdn_try_alloc_cached_bytes(size_t size, fdn_byte_cache_class bin, void **result) {
+    void **slot = &fdn_cached_bytes.slots[bin];
+    void *value = *slot;
+    if (value == NULL) return fdn_try_alloc(size, result);
+    *slot = NULL;
+    if (!fdn_record_allocation()) return FDN_ALLOCATION_OVERFLOW;
+    *result = value;
+    return FDN_ALLOCATION_OK;
+}
+
+#if defined(__clang__)
+__attribute__((always_inline))
+#endif
+void fdn_dealloc_cached_bytes(void *value, fdn_byte_cache_class bin) {
+    void **slot = &fdn_cached_bytes.slots[bin];
+    if (*slot != NULL || (!fdn_cached_bytes.registered && !fdn_byte_cache_register())) {
+        fdn_dealloc(value);
+        return;
+    }
+    if (!fdn_record_deallocation()) {
+        fdn_panic_cstr("allocation counter underflow");
+    }
+    *slot = value;
+}
+#endif
 
 size_t fdn_total_allocations(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
@@ -770,6 +966,20 @@ uint64_t foundation_runtime_string_skip_ascii_digits(const fdn_string *value, ui
     if (value == NULL) {
         fdn_panic_cstr("invalid String value");
     }
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (offset <= value->length) {
+        while (value->length - (size_t)offset >= sizeof(uint64_t)) {
+            uint64_t word;
+            memcpy(&word, value->data + (size_t)offset, sizeof(word));
+            const uint64_t invalid = ((word + UINT64_C(0x4646464646464646)) |
+                                      (word - UINT64_C(0x3030303030303030))) &
+                                     UINT64_C(0x8080808080808080);
+            if (invalid != 0) return offset + (unsigned)__builtin_ctzll(invalid) / 8;
+            offset += sizeof(word);
+        }
+    }
+#endif
     while (offset < value->length) {
         const unsigned char byte = (unsigned char)value->data[(size_t)offset];
         if ((unsigned)(byte - '0') > 9) {
@@ -865,6 +1075,158 @@ int32_t foundation_runtime_string_slice(const fdn_string *value, uint64_t start,
         &(fdn_string){value->data + native_start, native_end - native_start, 0});
     return 0;
 }
+
+static bool fdn_json_scan_short_integer(const fdn_string *value, uint64_t *offset) {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint64_t first = *offset;
+    if (fdn_json_number_byte(value, first) == '-') {
+        ++first;
+    }
+    if (first > value->length || value->length - first < sizeof(uint64_t)) {
+        return false;
+    }
+    uint64_t word;
+    (void)memcpy(&word, value->data + (size_t)first, sizeof(word));
+    const uint64_t stop = ((word + UINT64_C(0x4646464646464646)) |
+                           (word - UINT64_C(0x3030303030303030))) &
+                          UINT64_C(0x8080808080808080);
+    const unsigned digits = stop == 0 ? 8U : (unsigned)__builtin_ctzll(stop) / 8U;
+    if (digits == 0 || (digits > 1 && (unsigned char)word == '0')) {
+        return false;
+    }
+    const uint64_t end = first + digits;
+    const unsigned char next = fdn_json_number_byte(value, end);
+    if (end != value->length && next != ',' && next != ']' &&
+        next != ' ' && next != '\t' && next != '\r' && next != '\n') {
+        return false;
+    }
+    *offset = end;
+    return true;
+#else
+    (void)value;
+    (void)offset;
+    return false;
+#endif
+}
+
+bool foundation_runtime_json_read_number_block(const fdn_string *value, uint64_t *offset,
+                                               fdn_string *first, fdn_string *second,
+                                               fdn_string *third, fdn_string *fourth,
+                                               fdn_string *fifth, fdn_string *sixth,
+                                               fdn_string *seventh, fdn_string *eighth) {
+    fdn_string *const output[8] = {first, second, third, fourth, fifth, sixth, seventh, eighth};
+    uint64_t start[8];
+    uint64_t end[8];
+    if (value == NULL || offset == NULL) {
+        fdn_panic_cstr("invalid JSON number block argument");
+    }
+    uint64_t index = *offset;
+    for (size_t slot = 0; slot < 8; ++slot) {
+        start[slot] = index;
+        if (!fdn_json_scan_short_integer(value, &index) &&
+            !foundation_runtime_json_scan_number(value, &index)) {
+            return false;
+        }
+        end[slot] = index;
+        if (slot != 7) {
+            if (fdn_json_number_byte(value, index) != ',' &&
+                foundation_runtime_string_next_json_byte(value, &index) != ',') {
+                return false;
+            }
+            ++index;
+            const unsigned char next = fdn_json_number_byte(value, index);
+            if (next != '-' && !fdn_json_number_digit(next)) {
+                (void)foundation_runtime_string_next_json_byte(value, &index);
+            }
+        }
+    }
+    /* Leave the cursor and outputs unchanged if the batch does not match. */
+    for (size_t slot = 0; slot < 8; ++slot) {
+        if (foundation_runtime_string_slice(value, start[slot], end[slot], output[slot]) != 0) {
+            fdn_panic_cstr("JSON parser slice invariant failed");
+        }
+    }
+    *offset = index;
+    return true;
+}
+
+static bool fdn_json_string_view(const fdn_string *value, uint64_t *offset,
+                                 char *decoded, size_t capacity, fdn_string *view) {
+    if (*offset >= value->length || value->data[*offset] != '"') return false;
+    const uint64_t start = ++*offset;
+    if (!fdn_string_boundary(value, (size_t)start)) return false;
+    uint64_t stop = foundation_runtime_string_next_json_string_byte(value, offset);
+    if (stop == '"') {
+        *view = (fdn_string){value->data + start, (size_t)(*offset - start), 0};
+        ++*offset;
+        return true;
+    }
+    static const char escapes[256] = {
+        ['"'] = '"', ['\\'] = '\\', ['/'] = '/', ['b'] = '\b',
+        ['f'] = '\f', ['n'] = '\n', ['r'] = '\r', ['t'] = '\t'
+    };
+    uint64_t segment = start;
+    size_t written = 0;
+    while (stop == '\\') {
+        const size_t count = (size_t)(*offset - segment);
+        if (count >= capacity - written || *offset + 1 >= value->length) return false;
+        const char escaped = escapes[(unsigned char)value->data[*offset + 1]];
+        if (escaped == 0) return false;
+        memcpy(decoded + written, value->data + segment, count);
+        written += count;
+        decoded[written++] = escaped;
+        *offset += 2;
+        segment = *offset;
+        stop = foundation_runtime_string_next_json_string_byte(value, offset);
+    }
+    if (stop != '"') return false;
+    const size_t tail = (size_t)(*offset - segment);
+    if (tail > capacity - written) return false;
+    memcpy(decoded + written, value->data + segment, tail);
+    *view = (fdn_string){decoded, written + tail, 0};
+    ++*offset;
+    return true;
+}
+
+bool foundation_runtime_json_read_string_block(const fdn_string *value, uint64_t *offset,
+                                               fdn_string *first, fdn_string *second,
+                                               fdn_string *third, fdn_string *fourth,
+                                               fdn_string *fifth, fdn_string *sixth,
+                                               fdn_string *seventh, fdn_string *eighth) {
+    if (value == NULL || offset == NULL || (value->data == NULL && value->length != 0)) {
+        fdn_panic_cstr("invalid JSON string block argument");
+    }
+    fdn_string *const outputs[8] = {first, second, third, fourth, fifth, sixth, seventh, eighth};
+    fdn_string views[8];
+    char decoded[8][64];
+    uint64_t index = *offset;
+    for (size_t slot = 0; slot < 8; ++slot) {
+        if (outputs[slot] == NULL || outputs[slot] == value) {
+            fdn_panic_cstr("invalid JSON string block output");
+        }
+        if (!fdn_json_string_view(value, &index, decoded[slot], sizeof(decoded[slot]),
+                                  &views[slot])) return false;
+        if (slot != 7) {
+            if (index >= value->length || value->data[index] != ',') {
+                if (foundation_runtime_string_next_json_byte(value, &index) != ',') return false;
+            }
+            ++index;
+            if (index < value->length && value->data[index] != '"') {
+                (void)foundation_runtime_string_next_json_byte(value, &index);
+            }
+        }
+    }
+    for (size_t slot = 0; slot < 8; ++slot) {
+        const fdn_string copy = foundation_runtime_string_copy(&views[slot]);
+        fdn_string_drop(outputs[slot]);
+        *outputs[slot] = copy;
+    }
+    *offset = index;
+    return true;
+}
+
+#include "json_document_internal.h"
 
 int32_t foundation_runtime_string_byte_at(const fdn_string *value, uint64_t index,
                                           uint64_t *result) {

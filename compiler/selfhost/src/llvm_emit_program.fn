@@ -203,6 +203,7 @@ struct llvmEmissionTarget {
     architecture String
     windows bool
     pointerBits u64
+    shortByteOperations bool
 }
 
 fn hostLlvmEmissionTarget() llvmEmissionTarget {
@@ -210,6 +211,7 @@ fn hostLlvmEmissionTarget() llvmEmissionTarget {
         architecture = ""
         windows = sameTarget(hostTargetPlatform(), .Windows)
         pointerBits = 64
+        shortByteOperations = sameTarget(hostTargetPlatform(), .Linux)
     }
 }
 
@@ -228,6 +230,7 @@ fn emitSelfHostedLlvmImpl(
     var collected = cCollectTypes(&program)
     var contractUses = cCollectContractUses(&program)
     var module = newLlvmModuleEmission()
+    module.shortByteOperations = target.shortByteOperations && !libraryBuild
     llvmEmitFunctionDeclarations(&module, &program)
     llvmEmitDataSymbols(&module, &program)
     llvmEmitOwnershipFunctions(&module, &program, &collected)

@@ -5,6 +5,8 @@ Construction copies text bytes, `Copy` creates independent storage, and `Text` v
 before returning a String. `Len`, `At`, and `Slice` inspect or copy bounded ranges without exposing
 native storage. `Close` is idempotent, and automatic destruction clears the complete backing
 allocation before release.
+`ReplaceWithCopy` copies a source into an existing owner and clears its previous storage.
+A closed source returns `Closed` and leaves the destination intact.
 
 `Random(length)` returns up to 16 MiB from the operating system cryptographic random source. It
 returns `TooLarge` before allocation when the requested length exceeds that bound and

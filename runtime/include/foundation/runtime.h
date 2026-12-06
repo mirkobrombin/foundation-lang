@@ -141,6 +141,10 @@ int32_t foundation_runtime_parse_f64(const fdn_string *value, double *result);
 uint64_t foundation_runtime_bytes_from_text(const fdn_string *value);
 int32_t foundation_runtime_bytes_random(uint64_t length, uint64_t *result);
 int32_t foundation_runtime_bytes_copy(uint64_t handle, uint64_t *result);
+int32_t foundation_runtime_bytes_copy_sdk(uint64_t handle, uint64_t *result);
+int32_t foundation_runtime_bytes_replace_copy(uint64_t *handle, uint64_t source_handle);
+/* A result of 1 requests the regular copy path. Allocation failures use fdn_panic_allocation. */
+int32_t foundation_runtime_bytes_try_copy_small(uint64_t handle, uint64_t *result);
 int32_t foundation_runtime_bytes_copy_from_raw(const uint8_t *source,
                                                uint64_t length,
                                                uint64_t *result);
@@ -165,11 +169,14 @@ int32_t foundation_runtime_base64url_encode(uint64_t handle, fdn_string *result)
 int32_t foundation_runtime_base64url_decode(const fdn_string *value, uint64_t *result);
 int32_t foundation_runtime_base64_encode(uint64_t handle, fdn_string *result);
 int32_t foundation_runtime_base64_decode(const fdn_string *value, uint64_t *result);
+int32_t foundation_runtime_base64_decode_sdk(const fdn_string *value, uint64_t *result);
+int32_t foundation_runtime_base64_try_decode_small(const fdn_string *value, uint64_t *result);
 int32_t foundation_runtime_hmac_sha256(uint64_t key_handle, uint64_t value_handle,
                                        uint64_t *result);
 int32_t foundation_runtime_pbkdf2_sha256(uint64_t password_handle, uint64_t salt_handle,
                                         uint64_t iterations, uint64_t *result);
 int32_t foundation_runtime_sha256_sum(uint64_t handle, uint8_t *result);
+int32_t foundation_runtime_sha256_sum_sdk(uint64_t handle, uint8_t *result);
 uint64_t foundation_runtime_sha256_open(void);
 int32_t foundation_runtime_sha256_update_text(uint64_t handle,
                                               const fdn_string *value);

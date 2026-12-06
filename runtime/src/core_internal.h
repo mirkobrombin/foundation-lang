@@ -1,7 +1,29 @@
 #ifndef FOUNDATION_CORE_INTERNAL_H
 #define FOUNDATION_CORE_INTERNAL_H
 
+#include <stddef.h>
 #include <stdint.h>
+
+#if defined(__linux__) && defined(__GLIBC__) && !defined(FOUNDATION_FREESTANDING)
+#if __GLIBC_PREREQ(2, 34)
+#include <stdbool.h>
+#define FDN_BYTE_THREAD_CACHE 1
+typedef enum fdn_byte_cache_class {
+    FDN_BYTE_CACHE_8,
+    FDN_BYTE_CACHE_64,
+    FDN_BYTE_CACHE_256,
+    FDN_BYTE_CACHE_1024,
+    FDN_BYTE_CACHE_COUNT,
+} fdn_byte_cache_class;
+
+bool fdn_try_exchange_cached_bytes_8(void *previous, const uint8_t *source,
+                                     size_t header_size, void **result);
+bool fdn_try_exchange_cached_bytes_64(void *previous, const uint8_t *source,
+                                      size_t header_size, void **result);
+int32_t fdn_try_alloc_cached_bytes(size_t size, fdn_byte_cache_class bin, void **result);
+void fdn_dealloc_cached_bytes(void *value, fdn_byte_cache_class bin);
+#endif
+#endif
 
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,6 +41,15 @@ typedef atomic_size_t fdn_handle_count;
 typedef atomic_uint_fast64_t fdn_handle_count;
 #define FDN_HANDLE_COUNT_MAX UINT64_MAX
 #endif
+
+enum {
+    FDN_ALLOCATION_OK = 0,
+    FDN_ALLOCATION_FAILED = 3,
+    FDN_ALLOCATION_OVERFLOW = 4,
+};
+
+int32_t fdn_try_alloc(size_t size, void **result);
+_Noreturn void fdn_panic_allocation(int32_t status);
 
 /* Counts live runtime handles across every thread or context. Adding past the maximum and
    removing from zero panic. */

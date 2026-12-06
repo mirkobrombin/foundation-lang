@@ -31,6 +31,32 @@ extern c fn scanNumber(
     &offset u64
 ) bool as foundation_runtime_json_scan_number
 
+extern c fn readNumberBlock(
+    value String,
+    &offset u64,
+    &first String,
+    &second String,
+    &third String,
+    &fourth String,
+    &fifth String,
+    &sixth String,
+    &seventh String,
+    &eighth String
+) bool as foundation_runtime_json_read_number_block
+
+extern c fn readStringBlock(
+    value String,
+    &offset u64,
+    &first String,
+    &second String,
+    &third String,
+    &fourth String,
+    &fifth String,
+    &sixth String,
+    &seventh String,
+    &eighth String
+) bool as foundation_runtime_json_read_string_block
+
 extern c fn scanLiteralBlock(
     value String,
     &offset u64,
@@ -188,8 +214,7 @@ struct valueRelease {
     }
 
     fn acceptItem(&self, $node own itemBlock) bool {
-        const poppedBlock { value remainder } = popBlock($node)
-        self.items = remainder
+        const value = popBlock(&self.items, $node)
         self.keep($value)
         true
     }
@@ -312,12 +337,7 @@ struct itemBlock {
     next Option<own itemBlock>
 }
 
-struct poppedBlock {
-    value Value
-    remainder Option<own itemBlock>
-}
-
-fn popBlock($node own itemBlock) poppedBlock {
+fn popBlock(&head Option<own itemBlock>, $node own itemBlock) Value {
     var block = node
     const value Value = if block.literals == 0 {
         replace block.values[usize.From(block.first)] with .Null
@@ -331,10 +351,11 @@ fn popBlock($node own itemBlock) poppedBlock {
     }
     block.first += 1
     if block.first == block.used {
-        const remainder = replace block.next with .None
-        return poppedBlock { value = value remainder = remainder }
+        head = replace block.next with .None
+        return value
     }
-    poppedBlock { value = value remainder = .Some($block) }
+    head = .Some($block)
+    value
 }
 
 fn newBlock($value Value, $next Option<own itemBlock>) own itemBlock {
@@ -532,8 +553,7 @@ struct Array {
         match current {
             None: .None
             Some(node): {
-                const poppedBlock { value remainder } = popBlock($node)
-                self.head = remainder
+                const value = popBlock(&self.head, $node)
                 self.length -= 1
                 .Some(value)
             }
@@ -545,6 +565,16 @@ struct Array {
         self.back = .Some(own itemBlock {
             values = [.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
             literals = tags
+            used = 8
+            next = previous
+        })
+        self.length += 8
+    }
+
+    fn addValueBlock(&self, $values [8]Value) void {
+        const previous = replace self.back with .None
+        self.back = .Some(own itemBlock {
+            values = values
             used = 8
             next = previous
         })
@@ -1181,6 +1211,8 @@ struct parser {
 
     fn resumeArray(&self, source String, $array own Array) Result<bool, Error> {
         var items = array
+        var previousWasNumber = false
+        var previousWasString = false
         while true {
             // The local array contributes one level before its next child is read.
             if self.stack.depth >= self.maxDepth {
@@ -1194,15 +1226,24 @@ struct parser {
                 self.stack.push(.Items(items), "")
                 return .Ok(true)
             }
+            const number = byte == 45 || isDigit(byte)
+            const string = byte == 34
             var tags u16 = 0
             if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
                 self.length - self.offset >= 40 &&
                 scanLiteralBlock(source, &self.offset, &tags) {
                 items.addLiteralBlock(tags)
             } else {
-                const value = self.parseScalar(source, byte) else error { return .Err(error) }
-                items.Add($value)
+                const packed = (number && previousWasNumber &&
+                    self.tryNumberBlock(source, &items)) ||
+                    (string && previousWasString && self.tryStringBlock(source, &items))
+                if !packed {
+                    const value = self.parseScalar(source, byte) else error { return .Err(error) }
+                    items.Add($value)
+                }
             }
+            previousWasNumber = number
+            previousWasString = string
             const closed = self.delimiter(source, 93) else error { return .Err(error) }
             if closed {
                 self.pending = .Some(.Array(items))
@@ -1210,6 +1251,54 @@ struct parser {
             }
         }
         .Ok(false)
+    }
+
+    fn tryNumberBlock(&self, source String, &items Array) bool {
+        if items.length < 8 || self.length - self.offset < 15 {
+            return false
+        }
+        var first String = ""
+        var second String = ""
+        var third String = ""
+        var fourth String = ""
+        var fifth String = ""
+        var sixth String = ""
+        var seventh String = ""
+        var eighth String = ""
+        if !readNumberBlock(source, &self.offset, &first, &second, &third, &fourth,
+            &fifth, &sixth, &seventh, &eighth) {
+            return false
+        }
+        const values [8]Value = [
+            .Number(first), .Number(second), .Number(third), .Number(fourth),
+            .Number(fifth), .Number(sixth), .Number(seventh), .Number(eighth)
+        ]
+        items.addValueBlock($values)
+        true
+    }
+
+    fn tryStringBlock(&self, source String, &items Array) bool {
+        if items.length < 8 || self.length - self.offset < 23 {
+            return false
+        }
+        var first String = ""
+        var second String = ""
+        var third String = ""
+        var fourth String = ""
+        var fifth String = ""
+        var sixth String = ""
+        var seventh String = ""
+        var eighth String = ""
+        if !readStringBlock(source, &self.offset, &first, &second, &third, &fourth,
+            &fifth, &sixth, &seventh, &eighth) {
+            return false
+        }
+        const values [8]Value = [
+            .Text(first), .Text(second), .Text(third), .Text(fourth),
+            .Text(fifth), .Text(sixth), .Text(seventh), .Text(eighth)
+        ]
+        items.addValueBlock($values)
+        true
     }
 
     fn attachField(

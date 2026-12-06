@@ -680,3 +680,269 @@ fn llvmEmitDrops(
         index += 1
     }
 }
+
+fn llvmReadsLocal(&function firFunction, id u64, local u64) bool {
+    match llvmCountExpression(&function, id) {
+        Local(value): value.local == local
+        Read(value): value.local == local
+        _: false
+    }
+}
+
+fn llvmViewsLocal(&function firFunction, id u64, local u64) bool {
+    match llvmCountExpression(&function, id) {
+        Ownership(value): {
+            if match value.operation { View: false _: true } return false
+            llvmReadsLocal(&function, value.operand, local)
+        }
+        Local(value): value.local == local
+        Read(value): value.local == local
+        _: false
+    }
+}
+
+fn llvmZeroInteger(&function firFunction, id u64) bool {
+    match llvmCountExpression(&function, id) {
+        Integer(value): value.magnitude == 0 && !value.negative
+        _: false
+    }
+}
+
+fn llvmBytesNativeCall(
+    &program firProgram,
+    &method firFunction,
+    decode bool
+) Option<sourceSpan> {
+    if method.packageName != "std.bytes" || method.parameters.len() != 1 return .None
+    const receiver = cU64At(&method.parameters, 0)
+    const root = method.body
+    var body = cBlockAt(&method, root)
+    if body.statements.len() != 3 return .None
+    const handle = match llvmCountStatement(&method, cU64At(&body.statements, 0)) {
+        Variable(value): {
+            if !llvmZeroInteger(&method, value.initializer) return .None
+            value.local
+        }
+        _: { return .None }
+    }
+    const check = match llvmCountStatement(&method, cU64At(&body.statements, 1)) {
+        IfValue(value): value
+        _: { return .None }
+    }
+    if match check.elseBlock { None: false Some(block): { discard block true } } return .None
+    const nativeCall = match llvmCountExpression(&method, check.condition) {
+        Binary(condition): {
+            if match condition.operation { NotEqual: false _: true } ||
+                !llvmZeroInteger(&method, condition.right) {
+                return .None
+            }
+            condition.left
+        }
+        _: { return .None }
+    }
+    const firExpression { value type span } = cExpressionAt(&method, nativeCall)
+    discard type
+    var call = match value {
+        Call(value): value
+        _: { return .None }
+    }
+    if !cCallKindFunction(call.kind) || call.arguments.len() != 2 ||
+        call.function >= program.functions.len() {
+        return .None
+    }
+    var callee = cFunctionAt(&program, call.function)
+    if callee.packageName != "std.bytes" || callee.hasBody return .None
+    match copyFirStringOption(callee.cSymbol) {
+        None: { return .None }
+        Some(symbol): {
+            const expected = if decode { "foundation_runtime_base64_decode_sdk" } else {
+                "foundation_runtime_bytes_copy_sdk"
+            }
+            if symbol != expected return .None
+        }
+    }
+    const input = cU64At(&call.arguments, 0)
+    if decode {
+        if !llvmViewsLocal(&method, input, receiver) return .None
+    } else {
+        match llvmCountExpression(&method, input) {
+            Field(field): {
+                if field.field != 0 || !llvmReadsLocal(&method, field.base, receiver) return .None
+            }
+            _: { return .None }
+        }
+    }
+    match llvmCountExpression(&method, cU64At(&call.arguments, 1)) {
+        Ownership(value): {
+            if match value.operation { Edit: false _: true } ||
+                !llvmReadsLocal(&method, value.operand, handle) {
+                return .None
+            }
+        }
+        _: { return .None }
+    }
+    const successful = match llvmCountStatement(&method, cU64At(&body.statements, 2)) {
+        ReturnValue(value): match value.value {
+            None: { return .None }
+            Some(id): id
+        }
+        _: { return .None }
+    }
+    const owner = match llvmCountExpression(&method, successful) {
+        EnumValue(value): {
+            if value.variant != 0 return .None
+            match value.payload {
+                None: { return .None }
+                Some(id): id
+            }
+        }
+        _: { return .None }
+    }
+    const payload = match llvmFreshOwnerOperand(&method, owner) {
+        None: { return .None }
+        Some(id): id
+    }
+    var literal = match llvmCountExpression(&method, payload) {
+        StructValue(value): value
+        _: { return .None }
+    }
+    if literal.fields.len() != 1 return .None
+    const initialized = match literal.fields.take(0) {
+        None: { return .None }
+        Some(value): value
+    }
+    if initialized.field != 0 || !llvmReadsLocal(&method, initialized.value, handle) return .None
+    .Some(span)
+}
+
+struct llvmShortBytesCall {
+    decode bool
+    callee u64
+    callerSpan sourceSpan
+    nativeSpan sourceSpan
+}
+
+fn llvmShortBytesForwarder(
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    shortByteOperations bool
+) Option<llvmShortBytesCall> {
+    if function.parameters.len() != 1 || !state.ownerSlotReturn return .None
+    const initializer = match state.ownerSlotInitializer {
+        None: { return .None }
+        Some(id): id
+    }
+    const firExpression { value type span } = cExpressionAt(&function, initializer)
+    discard type
+    var call = match value {
+        Call(value): value
+        _: { return .None }
+    }
+    const parameter = cU64At(&function.parameters, 0)
+    if call.arguments.len() != 1 return .None
+    const argument = cU64At(&call.arguments, 0)
+    if !llvmViewsLocal(&function, argument, parameter) return .None
+    var callee = cFunctionAt(&program, call.function)
+    const decode = callee.name == "std.bytes.DecodeBase64"
+    if decode && !shortByteOperations return .None
+    if !decode && callee.name != "std.bytes.Bytes.Copy" return .None
+    const nativeSpan = match llvmBytesNativeCall(&program, &callee, decode) {
+        None: { return .None }
+        Some(span): span
+    }
+    .Some(llvmShortBytesCall {
+        decode = decode
+        callee = call.function
+        callerSpan = span
+        nativeSpan = nativeSpan
+    })
+}
+
+fn llvmEmitShortBytesOperation(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    plan llvmShortBytesCall,
+    sourcePath String
+) void {
+    var ownerType = semanticTypeArgument(&function.returnType, 0)
+    const typeName = llvmTypeName(&program, &ownerType)
+    const native = if plan.decode { "foundation_runtime_base64_try_decode_small" } else {
+        "foundation_runtime_bytes_try_copy_small"
+    }
+    const argumentType = if plan.decode { "ptr" } else { "i64" }
+    const input = if plan.decode {
+        "%fdn_arg_0"
+    } else {
+        const source = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, source + " = getelementptr inbounds " + typeName +
+            ", ptr %fdn_arg_0, i32 0, i32 1")
+        const handle = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, handle + " = load i64, ptr " + source)
+        handle
+    }
+    const destination = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, destination + " = getelementptr inbounds " + typeName +
+        ", ptr %fdn_owner_slot, i32 0, i32 1")
+    llvmRequireExternal(&module, native, "i32 @" + native + "(" + argumentType + ", ptr)")
+    const status = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, status + " = call i32 @" + native +
+        "(" + argumentType + " " + input + ", ptr " + destination + ")")
+    const copied = llvmNextBlock(&state, "bytes.copied")
+    const fallback = llvmNextBlock(&state, "bytes.copy.normal")
+    const failed = llvmNextBlock(&state, "bytes.copy.failed")
+    if plan.decode {
+        const check = llvmNextBlock(&state, "bytes.decode.check")
+        const success = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, success + " = icmp eq i32 " + status + ", 0")
+        llvmInstruction(&builder, &state, "br i1 " + success + ", label %" + copied +
+            ", label %" + check + ", !prof !{!\"branch_weights\", i32 512, i32 32}")
+        llvmBlock(&builder, &state, check)
+        const needsFallback = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, needsFallback + " = icmp eq i32 " + status + ", 1")
+        llvmInstruction(&builder, &state, "br i1 " + needsFallback + ", label %" + fallback +
+            ", label %" + failed + ", !prof !{!\"branch_weights\", i32 1048575, i32 1}")
+    } else {
+        llvmInstruction(&builder, &state, "switch i32 " + status + ", label %" + failed +
+            " [i32 0, label %" + copied + " i32 1, label %" + fallback + "]")
+    }
+    llvmBlock(&builder, &state, copied)
+    const initialized = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, initialized + " = getelementptr inbounds " + typeName +
+        ", ptr %fdn_owner_slot, i32 0, i32 0")
+    llvmInstruction(&builder, &state, "store i1 true, ptr " + initialized)
+    llvmInstruction(&builder, &state, "ret ptr %fdn_owner_slot")
+
+    llvmBlock(&builder, &state, failed)
+    const outer = llvmNextTemporary(&state)
+    const inner = llvmNextTemporary(&state)
+    if plan.decode {
+        llvmInstruction(&builder, &state, outer + " = alloca %fdn.frame")
+        llvmInstruction(&builder, &state, inner + " = alloca %fdn.frame")
+    } else {
+        llvmStackSlot(&state, outer, "%fdn.frame")
+        llvmStackSlot(&state, inner, "%fdn.frame")
+    }
+    var callee = cFunctionAt(&program, plan.callee)
+    const packageName = if function.packageName == "" { "main" } else { "" + function.packageName }
+    const outerPackage = llvmStringConstantName(&module, packageName)
+    const outerName = llvmStringConstantName(&module, function.name)
+    const outerSource = llvmStringConstantName(&module,
+        if function.sourcePath == "" { "" + sourcePath } else { "" + function.sourcePath })
+    const innerPackage = llvmStringConstantName(&module, callee.packageName)
+    const innerName = llvmStringConstantName(&module, callee.name)
+    const innerSource = llvmStringConstantName(&module,
+        if callee.sourcePath == "" { "" + sourcePath } else { "" + callee.sourcePath })
+    discard llvmEmitFramePush(&builder, &module, &state, outer, outerPackage, outerName,
+        outerSource, plan.callerSpan, false)
+    discard llvmEmitFramePush(&builder, &module, &state, inner, innerPackage, innerName,
+        innerSource, plan.nativeSpan, false)
+    llvmRequireExternal(&module, "fdn_panic_allocation", "void @fdn_panic_allocation(i32)")
+    llvmInstruction(&builder, &state,
+        "call void @fdn_panic_allocation(i32 " + status + ") cold noreturn")
+    llvmInstruction(&builder, &state, "unreachable")
+    llvmBlock(&builder, &state, fallback)
+}

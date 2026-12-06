@@ -1,4 +1,5 @@
 import std.json
+import std.text
 
 test "taking a JSON value drops its key" {
     const parsed = json.Parse("{\"keep\":true,\"selected\":[]}") else { fail("expected JSON") }
@@ -166,5 +167,84 @@ fn expectArrayFlag($selected Option<json.Value>, expected bool) void {
             _: { fail("expected boolean") }
         }
         None: { fail("missing array item") }
+    }
+}
+
+test "parsed string batches preserve decoded strings and order" {
+    const source = "[\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\"," +
+        "\"plain\",\"line\\n\",\"\\t\",\"\",\"quote\\\"\",\"\\/\",\"\\\\\",\"tail\",\"\\u2603\"]"
+    const expected [17]String = [
+        "0", "1", "2", "3", "4", "5", "6", "7",
+        "plain", "line\n", "\t", "", "quote\"", "/", "\\", "tail", "☃"
+    ]
+    const parsed = json.Parse(source) else { fail("expected JSON") }
+    match parsed {
+        Array(array): {
+            var items = array
+            var index usize = 0
+            while index < len(expected) {
+                match items.PopFront() {
+                    Some(value): match value {
+                        Text(actual): expect(actual == expected[index])
+                        _: { fail("expected text") }
+                    }
+                    None: { fail("missing array item") }
+                }
+                index += 1
+            }
+            expect(items.Len() == 0)
+        }
+        _: { fail("expected array") }
+    }
+}
+
+fn copyTextFromDocument() String {
+    const source = text.Copy("{\"key\":[42,\"\\u00e9\\ud83d\\ude00\",false]}")
+    const document = match json.ParseDocument(source) {
+        Some(value): value
+        None: panic("expected document")
+    }
+    const root = match document.TokenAt(0) {
+        Some(value): value
+        None: panic("expected root")
+    }
+    const key = match document.TokenAt(1) {
+        Some(value): value
+        None: panic("expected key")
+    }
+    const first = match document.TokenAt(2) {
+        Some(value): value
+        None: panic("expected array")
+    }
+    if root.Next != 6 || first.Next != 6 || key.ByteLen != 3 {
+        panic("unexpected token boundaries")
+    }
+    const number = match document.CopyText(3) {
+        Some(value): value
+        None: panic("expected number text")
+    }
+    if number != "42" { panic("unexpected number spelling") }
+    match document.TokenAt(6) {
+        Some(_): panic("unexpected token past end")
+        None: {}
+    }
+    match document.CopyText(4) {
+        Some(value): value
+        None: panic("expected decoded string")
+    }
+}
+
+test "document text copies outlive their source and document" {
+    expect(copyTextFromDocument() == "é😀")
+}
+
+test "document views reject malformed input and decoded duplicate keys" {
+    match json.ParseDocument("{\"é\":1,\"\\u00e9\":2}") {
+        Some(_): { fail("unexpected duplicate key") }
+        None: {}
+    }
+    match json.ParseDocument("[0,]") {
+        Some(_): { fail("unexpected invalid array") }
+        None: {}
     }
 }

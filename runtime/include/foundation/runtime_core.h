@@ -261,6 +261,21 @@ bool foundation_runtime_json_literal_block(const fdn_string *value, uint64_t *of
                                           uint16_t *tags);
 // Advance to the end of the number or the first invalid byte.
 bool foundation_runtime_json_scan_number(const fdn_string *value, uint64_t *offset);
+// Copy eight consecutive numbers and advance to the following delimiter.
+bool foundation_runtime_json_read_number_block(const fdn_string *value, uint64_t *offset,
+                                               fdn_string *first, fdn_string *second,
+                                               fdn_string *third, fdn_string *fourth,
+                                               fdn_string *fifth, fdn_string *sixth,
+                                               fdn_string *seventh, fdn_string *eighth);
+bool foundation_runtime_json_read_string_block(const fdn_string *value, uint64_t *offset,
+                                               fdn_string *first, fdn_string *second,
+                                               fdn_string *third, fdn_string *fourth,
+                                               fdn_string *fifth, fdn_string *sixth,
+                                               fdn_string *seventh, fdn_string *eighth);
+uint64_t foundation_runtime_json_document_open(const fdn_string *input);
+uint64_t foundation_runtime_json_document_entry(uint64_t handle, uint64_t index);
+bool foundation_runtime_json_document_text(uint64_t handle, uint64_t index, fdn_string *output);
+void foundation_runtime_json_document_close(uint64_t handle);
 uint64_t foundation_runtime_string_skip_ascii_digits(const fdn_string *value, uint64_t offset);
 int32_t foundation_runtime_string_slice(const fdn_string *value, uint64_t start, uint64_t end,
                                         fdn_string *result);

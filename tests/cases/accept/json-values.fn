@@ -150,6 +150,21 @@ fn deeplyNested() String {
     value
 }
 
+fn inspectNumberBlock() bool {
+    const expected = "[1,2,3,4,5,6,7,8,9,10,-0,12.25,13,14e+01,15,16,17]"
+    const values = json.Parse("[1,2,3,4,5,6,7,8, 9,10,-0,12.25,13,14e+01,15,16,17]") else {
+        return false
+    }
+    const encoded = json.Stringify($values) else { return false }
+    if !text.Equal(encoded, expected) return false
+
+    const malformed = json.Parse("[1,2,3,4,5,6,7,8,9,10,11,012,13,14,15,16,17]")
+    match malformed {
+        Ok(value): false
+        Err(error): errorCode(error.Kind) == 5 && error.Offset == 26
+    }
+}
+
 fn main() i32 {
     const source = "{\"name\":\"Foundation \\uD83D\\uDE42\",\"count\":12.5e2,\"items\":[true,null,\"x\"],\"escaped\":\"a\\nb\"}"
     const parsed = json.Parse(source) else error {
@@ -187,6 +202,9 @@ fn main() i32 {
     }
     if !failedAs(json.Parse("\"a\\nb"), 1) {
         return 10
+    }
+    if !inspectNumberBlock() {
+        return 11
     }
     print("json ok")
     0

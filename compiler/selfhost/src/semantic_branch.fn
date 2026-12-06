@@ -502,6 +502,7 @@ fn analyzeSemanticMatch(
     var variants = newArena<u64>()
     var bindings = newArena<Option<u64>>()
     var guardBindings = newArena<Option<u64>>()
+    var valueStorage = newArena<Option<u64>>()
     var drops = newArena<own arena<u64>>()
     var pending = collections.NewList<matchArm>()
     var result = invalidSemanticType()
@@ -766,6 +767,16 @@ fn analyzeSemanticMatch(
                 )
             }
         }
+        var storage Option<u64> = .None
+        if !borrowed && (arm.wildcard || patternPresent) &&
+            requiresSemanticDrop(&analyzer, &source, &matchedType) {
+            const local = addSemanticLocalToFunction(
+                &analyzer, &source, "$matchValue", copySemanticType(&matchedType),
+                false, arm.span)
+            setSemanticBool(&analyzer.state.resultOutstanding, local, false)
+            storage = .Some(local)
+        }
+        discard valueStorage.add($storage)
         var blockTerminates = analyzeSemanticBlock(
             &analyzer, &source, arm.block, false)
         var armType = voidSemanticType()
@@ -890,6 +901,7 @@ fn analyzeSemanticMatch(
         variants = variants
         bindings = bindings
         guardBindings = guardBindings
+        valueStorage = valueStorage
         drops = drops
     }
     )

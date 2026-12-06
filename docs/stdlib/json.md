@@ -1,6 +1,6 @@
 # `std.json`
 
-`std.json` parses RFC 8259 values in Foundation source. It does not call a host JSON library.
+`std.json` parses RFC 8259 values into mutable trees or read-only documents. It uses no host JSON library.
 
 `std.json` is available on every target, including `freestanding`.
 
@@ -32,3 +32,24 @@ recursion, so the stack does not grow with nesting depth or container length and
 only costs heap.
 `Array.Add`, `Object.Set`, `NewArray`, and `NewObject` build owned trees without a host JSON library.
 `Object.Set` rejects duplicate keys.
+
+## Read-only documents
+
+```foundation
+fn ParseDocument(source String) Option<own Document>
+fn TokenAt(self, index u64) Option<Token>
+fn CopyText(self, index u64) Option<String>
+```
+
+`ParseDocument` copies the input and validates the whole document, including duplicate object keys.
+It returns `.None` on invalid input. It accepts up to 128 open containers and up to 536,870,911
+input bytes and tokens. Use `Parse` for a mutable tree or a parse error with a byte offset.
+
+Token indexes follow source order, starting at zero. Arrays and objects appear before their
+contents, and object keys appear before their values. `Token.Next` points past the token and its
+descendants. The next sibling can be read with `TokenAt(token.Next)`. `ByteLen` reports the
+decoded UTF-8 length of strings and keys and the original byte length of numbers. It is zero for
+other tokens.
+
+`CopyText` returns the decoded text of a string or key, or the original spelling of a number.
+The returned string owns its storage and can outlive the document.
