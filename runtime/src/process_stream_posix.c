@@ -2,7 +2,9 @@
 #if defined(__linux__)
 #define _GNU_SOURCE
 #endif
+#if !defined(__FreeBSD__)
 #define _POSIX_C_SOURCE 200809L
+#endif
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #endif

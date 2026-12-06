@@ -342,8 +342,8 @@ fn selectCompilerLlvmTarget(
 }
 
 // Maps the operating system of a normalized LLVM triple to the platform its sources and lock use:
-// `linux` to Linux, `darwin` and `macos` to MacOS, `windows` to Windows, and `none`, `unknown`,
-// and `elf` to Freestanding. Any other operating system has no platform.
+// `linux` to Linux, `darwin` and `macos` to MacOS, `windows` to Windows, `freebsd` to FreeBSD,
+// and `none`, `unknown`, and `elf` to Freestanding. Other operating systems have no platform.
 fn tripleTargetPlatform(triple String) Option<targetPlatform> {
     const system = tripleSystem(triple)
     if text.StartsWith(system, "linux") return .Some(.Linux)
@@ -351,6 +351,7 @@ fn tripleTargetPlatform(triple String) Option<targetPlatform> {
     if text.StartsWith(system, "windows") || text.StartsWith(system, "win32") {
         return .Some(.Windows)
     }
+    if text.StartsWith(system, "freebsd") return .Some(.FreeBSD)
     if system == "none" || system == "unknown" || system == "elf" return .Some(.Freestanding)
     .None
 }

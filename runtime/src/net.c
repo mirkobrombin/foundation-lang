@@ -1,4 +1,4 @@
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__FreeBSD__)
 #define _POSIX_C_SOURCE 200809L
 #if defined(__linux__)
 #define _DEFAULT_SOURCE

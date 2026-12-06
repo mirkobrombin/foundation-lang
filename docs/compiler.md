@@ -42,9 +42,9 @@ cmake --build --preset dev --target foundation_selfhost_bootstrap
 By default, configuration downloads the previous release's SDK archive for the host into
 `<build>/bootstrap-sdk`, verifies its SHA-256 digest, and uses its `bin/foundationc` as the seed.
 `-DFOUNDATION_BOOTSTRAP_COMPILER=<path>` selects an installed seed instead and needs no network
-access. The compiler source of release N compiles with the SDK of release N-1. CI and the release
-workflow build every change from the previous release's SDK and fail when the source uses
-something that release cannot compile.
+access. Stage1 uses the libraries shipped with the seed SDK. Stage2 and stage3 use the libraries
+from the source tree. CI and the release workflow build every change from the previous release's
+SDK and fail when the compiler source uses something that release cannot compile.
 
 `-DFOUNDATION_COLD_BOOTSTRAP=ON` makes the C++ stage0 compiler in `compiler/src` the seed. This
 cold bootstrap needs only a C++ compiler and LLVM, and stays in the repository for the whole of

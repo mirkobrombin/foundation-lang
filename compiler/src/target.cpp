@@ -9,6 +9,8 @@ TargetPlatform hostTargetPlatform() {
     return TargetPlatform::MacOS;
 #elif defined(__linux__)
     return TargetPlatform::Linux;
+#elif defined(__FreeBSD__)
+    return TargetPlatform::FreeBSD;
 #else
     return TargetPlatform::Unknown;
 #endif
@@ -24,6 +26,9 @@ std::optional<TargetPlatform> parseTargetPlatform(std::string_view value) {
     if (value == "windows") {
         return TargetPlatform::Windows;
     }
+    if (value == "freebsd") {
+        return TargetPlatform::FreeBSD;
+    }
     if (value == "freestanding") {
         return TargetPlatform::Freestanding;
     }
@@ -38,6 +43,8 @@ std::string_view targetPlatformName(TargetPlatform target) {
         return "macos";
     case TargetPlatform::Windows:
         return "windows";
+    case TargetPlatform::FreeBSD:
+        return "freebsd";
     case TargetPlatform::Freestanding:
         return "freestanding";
     case TargetPlatform::Unknown:
@@ -48,7 +55,7 @@ std::string_view targetPlatformName(TargetPlatform target) {
 
 bool hostedTargetPlatform(TargetPlatform target) {
     return target == TargetPlatform::Linux || target == TargetPlatform::MacOS ||
-           target == TargetPlatform::Windows;
+           target == TargetPlatform::Windows || target == TargetPlatform::FreeBSD;
 }
 
 std::optional<TargetPlatform> tripleTargetPlatform(std::string_view triple) {
@@ -74,6 +81,9 @@ std::optional<TargetPlatform> tripleTargetPlatform(std::string_view triple) {
     if (named("windows") || named("win32")) {
         return TargetPlatform::Windows;
     }
+    if (named("freebsd")) {
+        return TargetPlatform::FreeBSD;
+    }
     if (system == "none" || system == "unknown" || system == "elf") {
         return TargetPlatform::Freestanding;
     }
@@ -95,6 +105,8 @@ std::optional<TargetSelector> parseTargetSelector(std::string_view value) {
         return TargetSelector::MacOS;
     case TargetPlatform::Windows:
         return TargetSelector::Windows;
+    case TargetPlatform::FreeBSD:
+        return TargetSelector::FreeBSD;
     case TargetPlatform::Freestanding:
         return TargetSelector::Freestanding;
     case TargetPlatform::Unknown:
@@ -111,6 +123,8 @@ std::string_view targetSelectorName(TargetSelector selector) {
         return "macos";
     case TargetSelector::Windows:
         return "windows";
+    case TargetSelector::FreeBSD:
+        return "freebsd";
     case TargetSelector::Freestanding:
         return "freestanding";
     case TargetSelector::Hosted:
@@ -127,6 +141,8 @@ bool targetSelected(TargetSelector selector, TargetPlatform target) {
         return target == TargetPlatform::MacOS;
     case TargetSelector::Windows:
         return target == TargetPlatform::Windows;
+    case TargetSelector::FreeBSD:
+        return target == TargetPlatform::FreeBSD;
     case TargetSelector::Freestanding:
         return target == TargetPlatform::Freestanding;
     case TargetSelector::Hosted:
@@ -137,7 +153,8 @@ bool targetSelected(TargetSelector selector, TargetPlatform target) {
 
 bool targetSelectorsOverlap(TargetSelector left, TargetSelector right) {
     for (const auto target : {TargetPlatform::Linux, TargetPlatform::MacOS,
-                              TargetPlatform::Windows, TargetPlatform::Freestanding}) {
+                              TargetPlatform::Windows, TargetPlatform::FreeBSD,
+                              TargetPlatform::Freestanding}) {
         if (targetSelected(left, target) && targetSelected(right, target)) {
             return true;
         }

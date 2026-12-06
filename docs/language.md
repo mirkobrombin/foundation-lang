@@ -27,7 +27,7 @@ qualified-name   = identifier ("." identifier)* ;
 attributed-declaration = declaration-attribute* declaration ;
 declaration-attribute = target-attribute | attribute-application ;
 target-attribute = "@" "target" "(" target-name ")" ;
-target-name      = "linux" | "macos" | "windows" ;
+target-name      = "linux" | "macos" | "windows" | "freebsd" | "freestanding" | "hosted" ;
 attribute-application = "@" qualified-name "(" attribute-arguments? ")" ;
 attribute-arguments = attribute-argument ("," attribute-argument)* ;
 attribute-argument = (identifier "=")? expression ;
@@ -214,11 +214,11 @@ The retired `let` spelling is also rejected; immutable bindings use `const`.
 
 ## Target selection
 
-`@target(linux)`, `@target(macos)`, `@target(windows)`, and `@target(freestanding)` select
-package-scope declarations for one compilation target. `@target(hosted)` selects a declaration for
-`linux`, `macos`, and `windows`; `hosted` is a selector, not a target. A declaration has at most one
-`@target`. A `methods` block accepts `@target` and no other attribute, and an inactive block is
-removed with its members. Unknown targets are errors.
+`@target(linux)`, `@target(macos)`, `@target(windows)`, `@target(freebsd)`, and
+`@target(freestanding)` select package-scope declarations for one compilation target.
+`@target(hosted)` selects a declaration on Linux, macOS, Windows, and FreeBSD. A declaration has
+at most one `@target`. A `methods` block accepts `@target` and no other attribute, and an inactive
+block is removed with its members. Unknown targets are errors.
 Other `@Name(...)` forms resolve through the typed package attribute system. The parser checks
 every branch for lexical and syntax errors, but removes inactive declarations and the syntax owned
 by their bodies before package linking. They
@@ -226,10 +226,10 @@ therefore cannot introduce duplicate names, imports, types, or C symbols on anot
 
 The compiler uses its host platform by default. `check`, `documentation`, `emit-c`,
 `emit-c-header`, and `emit-metadata` accept `--target linux`, `--target macos`,
-`--target windows`, or `--target freestanding`. The target is deterministic compiler input and must
-match a package lock. The [freestanding target](#freestanding-target) never requires `main` and
-builds static libraries. Programs use portable packages such as `std.platform` and do not use C
-preprocessor conditions.
+`--target windows`, `--target freebsd`, or `--target freestanding`. The target is deterministic
+compiler input and must match a package lock. The [freestanding target](#freestanding-target)
+never requires `main` and builds static libraries. Programs use portable packages such as
+`std.platform` and do not use C preprocessor conditions.
 
 `build`, `build-library`, `run`, `test`, and `emit-llvm` also accept the target options:
 
@@ -240,7 +240,8 @@ preprocessor conditions.
 
 Without them, every command uses the host triple, the host CPU, and the configured C compiler. LLVM
 normalizes `--triple`, and the platform follows its operating system: `linux` is Linux, `darwin`
-and `macos` are macOS, `windows` is Windows, and `none`, `unknown`, and `elf` are freestanding.
+and `macos` are macOS, `windows` is Windows, and `freebsd` is FreeBSD. Systems `none`, `unknown`,
+and `elf` are freestanding.
 `--target freestanding` accepts any triple. Another operating system, a `--target` that differs
 from the triple's platform, or a package lock for another platform reports `FDN8009`. `--cpu` and
 `--features` follow the rules of the [freestanding target](#freestanding-target) and report
@@ -249,16 +250,25 @@ from the triple's platform, or a package lock for another platform reports `FDN8
 A triple other than the host triple is a cross build. The LLVM backend emits the object for that
 triple in process, and Clang links it with the runtime for the target through `lld`. The C backend
 compiles the emitted C11 with Clang for the same triple. `--sysroot` names the target C library
-and is required for a hosted cross build; it must hold `crt1.o` and `crti.o` for Linux, `crt2.o`
-for `windows-gnu`, and `libSystem.tbd` for macOS (`FDN8010`). `--cc` selects the Clang, which the
-compiler identifies with `--version` and a probe compilation (`FDN8008`). Otherwise the compiler
-uses `FOUNDATION_CLANG`, the Clang of the SDK, or `clang` on the search path. A host build with
+and is required for a hosted cross build. It must hold `crt1.o` and `crti.o` for Linux, `crt2.o`
+for `windows-gnu`, `libSystem.tbd` for macOS, or `crt1.o` for FreeBSD (`FDN8010`). `--cc`
+selects the Clang, which the compiler identifies with `--version` and a probe compilation
+(`FDN8008`). Otherwise the compiler uses `FOUNDATION_CLANG`, the Clang of the SDK, or `clang` on
+the search path. A host build with
 `--triple` set to the host triple produces the same output as a build without it.
 
 `run`, and `test` without `--no-run`, report `FDN8011` for a cross build because the host cannot
 execute the result. `test --no-run -o <directory>` builds one executable per test as
 `<directory>/test-<index>`, prints `built <name> <path>` for each, and ends with `<count> built`.
 `emit-llvm` writes the module with the triple and data layout of the selected target.
+
+FreeBSD cross builds use the base-system sysroot for the target architecture. For FreeBSD 15.1,
+select `x86_64-unknown-freebsd15.1` for amd64 or `aarch64-unknown-freebsd15.1` for arm64.
+Resolve a project with `package resolve --target freebsd` before building it.
+
+`--target six` selects the SIX native ABI for `emit-llvm` and static `build-library`. It
+requires one of the two FreeBSD 15.1 triples above and uses a `freestanding` package lock.
+The SIX native SDK supplies the ELF entry point, ABI note, and `libsix.a` for the final link.
 
 ## Entry point and functions
 
@@ -477,8 +487,8 @@ override it for one invocation with `--profile`. Style findings are warnings and
 program meaning.
 
 The repeatable `target <selector>` manifest directive declares the targets a package supports. A
-selector is `linux`, `macos`, `windows`, `freestanding`, or `hosted`; each directive names one
-selector, and two directives cannot cover the same target (`FDN4016`). A manifest without `target`
+selector is `linux`, `macos`, `windows`, `freebsd`, `freestanding`, or `hosted`. Each directive
+names one selector, and two directives cannot cover the same target (`FDN4016`). A manifest without `target`
 directives supports every target. Resolution skips releases that do not support the selected
 target and selects the newest release that does. Resolving, fetching, checking, or building for an
 unsupported target fails with `FDN4056`, which names the package, its declared targets, and, for a

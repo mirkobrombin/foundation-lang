@@ -542,6 +542,14 @@ std::optional<BuildTarget> resolveBuildTarget(const TargetOptions &options,
     if (!selection.has_value()) {
         return std::nullopt;
     }
+    if (options.sixNative && selection->triple != "x86_64-unknown-freebsd15.1" &&
+        selection->triple != "aarch64-unknown-freebsd15.1") {
+        diagnostics.error(
+            "FDN8009",
+            "SIX requires x86_64-unknown-freebsd15.1 or aarch64-unknown-freebsd15.1",
+            {});
+        return std::nullopt;
+    }
     const auto platform = options.platform == TargetPlatform::Freestanding
                               ? std::optional<TargetPlatform>{TargetPlatform::Freestanding}
                               : tripleTargetPlatform(selection->triple);
@@ -729,6 +737,9 @@ std::vector<std::string> sysrootRuntimeObjects(const BuildTarget &target) {
     if (target.platform == TargetPlatform::Linux) {
         return {"crt1.o", "crti.o"};
     }
+    if (target.platform == TargetPlatform::FreeBSD) {
+        return {"crt1.o"};
+    }
     if (target.platform == TargetPlatform::Windows && triple.isWindowsGNUEnvironment()) {
         return {"crt2.o"};
     }
@@ -832,8 +843,10 @@ void appendPlatformLinkArguments(std::vector<std::string> &arguments, TargetPlat
                                            "-framework", "ApplicationServices"});
         return;
     }
-    arguments.push_back("-ldl");
-    if (platform == TargetPlatform::Linux) {
+    if (platform != TargetPlatform::FreeBSD) {
+        arguments.push_back("-ldl");
+    }
+    if (platform == TargetPlatform::Linux || platform == TargetPlatform::FreeBSD) {
         arguments.push_back("-lutil");
     }
 }

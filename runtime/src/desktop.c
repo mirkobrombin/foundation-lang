@@ -22,6 +22,7 @@ enum {
     FDN_DESKTOP_CLOSED = 5,
 };
 
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
 static int fdn_desktop_frame_size(uint64_t width, uint64_t height, size_t* result) {
     if (width == 0 || height == 0 || width > SIZE_MAX / 4 ||
         height > SIZE_MAX / ((size_t)width * 4)) {
@@ -30,6 +31,7 @@ static int fdn_desktop_frame_size(uint64_t width, uint64_t height, size_t* resul
     *result = (size_t)width * (size_t)height * 4;
     return 1;
 }
+#endif
 
 #if defined(_WIN32)
 

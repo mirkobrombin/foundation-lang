@@ -12,6 +12,7 @@ enum class TargetPlatform {
     MacOS,
     Windows,
     Freestanding,
+    FreeBSD,
 };
 
 // Names the platforms that one `@target` attribute or manifest qualifier activates. `Hosted`
@@ -23,6 +24,7 @@ enum class TargetSelector {
     Windows,
     Freestanding,
     Hosted,
+    FreeBSD,
 };
 
 [[nodiscard]] TargetPlatform hostTargetPlatform();
@@ -30,8 +32,8 @@ enum class TargetSelector {
 [[nodiscard]] std::string_view targetPlatformName(TargetPlatform target);
 [[nodiscard]] bool hostedTargetPlatform(TargetPlatform target);
 // Maps the operating system of a normalized LLVM triple to the platform its sources and lock use:
-// `linux` to Linux, `darwin` and `macos` to MacOS, `windows` to Windows, and `none`, `unknown`,
-// and `elf` to Freestanding. Any other operating system has no platform.
+// `linux` to Linux, `darwin` and `macos` to MacOS, `windows` to Windows, `freebsd` to FreeBSD,
+// and `none`, `unknown`, and `elf` to Freestanding. Other operating systems have no platform.
 [[nodiscard]] std::optional<TargetPlatform> tripleTargetPlatform(std::string_view triple);
 [[nodiscard]] std::optional<TargetSelector> parseTargetSelector(std::string_view value);
 [[nodiscard]] std::string_view targetSelectorName(TargetSelector selector);

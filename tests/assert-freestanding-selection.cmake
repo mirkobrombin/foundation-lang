@@ -28,6 +28,27 @@ if(NOT freestanding_lock MATCHES "\ntarget freestanding\n")
 endif()
 run_compiler("freestanding check" check "${project}" --target freestanding)
 
+foreach(architecture IN ITEMS x86_64 aarch64)
+    set(triple "${architecture}-unknown-freebsd15.1")
+    set(output "${WORK}/six-${architecture}.ll")
+    run_compiler("SIX ${architecture} LLVM emission" emit-llvm "${project}"
+        -o "${output}" --target six --triple "${triple}")
+    file(READ "${output}" six_module)
+    if(NOT six_module MATCHES "target triple = \"${triple}\"")
+        message(FATAL_ERROR "SIX LLVM emission did not record ${triple}")
+    endif()
+endforeach()
+
+execute_process(
+    COMMAND "${COMPILER}" emit-llvm "${project}" -o "${WORK}/six-invalid.ll"
+        --target six --triple x86_64-unknown-linux-gnu
+    RESULT_VARIABLE six_result
+    ERROR_VARIABLE six_error
+)
+if(six_result EQUAL 0 OR NOT six_error MATCHES "FDN8009")
+    message(FATAL_ERROR "SIX accepted an unsupported triple: ${six_error}")
+endif()
+
 execute_process(
     COMMAND "${COMPILER}" check "${project}"
     RESULT_VARIABLE mismatch_result
@@ -56,6 +77,26 @@ file(READ "${WORK}/host.c" host_c)
 if(NOT host_c MATCHES "hosted-only" OR NOT host_c MATCHES "hosted-methods" OR
    host_c MATCHES "freestanding-only" OR host_c MATCHES "freestanding-methods")
     message(FATAL_ERROR "host C emission did not select only the hosted declarations")
+endif()
+
+run_compiler("FreeBSD resolution" package resolve "${project}" --target freebsd)
+run_compiler("FreeBSD check" check "${project}" --target freebsd)
+foreach(architecture IN ITEMS x86_64 aarch64)
+    set(triple "${architecture}-unknown-freebsd15.1")
+    set(output "${WORK}/freebsd-${architecture}.ll")
+    run_compiler("FreeBSD ${architecture} LLVM emission" emit-llvm "${project}"
+        -o "${output}" --target freebsd --triple "${triple}")
+    file(READ "${output}" freebsd_module)
+    if(NOT freebsd_module MATCHES "target triple = \"${triple}\"")
+        message(FATAL_ERROR "FreeBSD LLVM emission did not record ${triple}")
+    endif()
+endforeach()
+
+file(APPEND "${project}/foundation.package" "target freebsd\ntarget freestanding\n")
+run_compiler("mixed-platform snapshot" package snapshot "${project}" -o "${WORK}/snapshot")
+file(READ "${WORK}/snapshot/foundation.package" snapshot)
+if(NOT snapshot MATCHES "\ntarget freestanding\ntarget freebsd\n")
+    message(FATAL_ERROR "snapshot changed the canonical target order:\n${snapshot}")
 endif()
 
 message(STATUS "freestanding and hosted selectors activated the expected declarations")

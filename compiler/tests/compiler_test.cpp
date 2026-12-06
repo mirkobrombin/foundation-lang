@@ -81,6 +81,12 @@ fn selected() i32 {
     33
 }
 
+@target(freebsd)
+@Marker(44)
+fn selected() i32 {
+    44
+}
+
 fn main() i32 {
     selected()
 }
@@ -88,17 +94,20 @@ fn main() i32 {
     const auto linux = check(source, foundation::TargetPlatform::Linux);
     const auto macos = check(source, foundation::TargetPlatform::MacOS);
     const auto windows = check(source, foundation::TargetPlatform::Windows);
+    const auto freebsd = check(source, foundation::TargetPlatform::FreeBSD);
     expect(!linux.diagnostics.hasErrors(), "linux target declaration is selected");
     expect(!macos.diagnostics.hasErrors(), "macos target declaration is selected");
     expect(!windows.diagnostics.hasErrors(), "windows target declaration is selected");
+    expect(!freebsd.diagnostics.hasErrors(), "freebsd target declaration is selected");
     expect(linux.program.functions.size() == 2 && macos.program.functions.size() == 2 &&
-               windows.program.functions.size() == 2,
+               windows.program.functions.size() == 2 && freebsd.program.functions.size() == 2,
            "inactive target declarations and their bodies leave no AST entries");
     expect(linux.program.expressions.size() == macos.program.expressions.size() &&
-               macos.program.expressions.size() == windows.program.expressions.size(),
+               macos.program.expressions.size() == windows.program.expressions.size() &&
+               windows.program.expressions.size() == freebsd.program.expressions.size(),
            "inactive target attributes leave no AST expressions");
     if (linux.program.functions.size() == 2 && macos.program.functions.size() == 2 &&
-        windows.program.functions.size() == 2) {
+        windows.program.functions.size() == 2 && freebsd.program.functions.size() == 2) {
         const auto selectedValue = [](const CheckedProgram &program) {
             const auto block = program.program.functions.front().body;
             const auto statement = program.program.blocks[block].statements.front();
@@ -111,10 +120,11 @@ fn main() i32 {
         expect(selectedValue(linux) == 11, "linux target keeps the linux body");
         expect(selectedValue(macos) == 22, "macos target keeps the macos body");
         expect(selectedValue(windows) == 33, "windows target keeps the windows body");
+        expect(selectedValue(freebsd) == 44, "freebsd target keeps the freebsd body");
     }
 
     constexpr std::string_view unknown = R"(
-@target(freebsd)
+@target(plan9)
 fn selected() i32 { 1 }
 fn main() i32 { 0 }
 )";

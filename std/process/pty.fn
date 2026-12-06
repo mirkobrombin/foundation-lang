@@ -197,6 +197,21 @@ fn defaultPTYProgram() String {
     "/bin/sh"
 }
 
+@target(freebsd)
+fn defaultPTYProgram() String {
+    const shell = env.Get("SHELL") else error {
+        discard error
+        return "/bin/sh"
+    }
+    match shell {
+        Some(program): {
+            if !text.IsEmpty(program) return program
+        }
+        None: {}
+    }
+    "/bin/sh"
+}
+
 @target(windows)
 fn defaultPTYProgram() String {
     const shell = env.Get("COMSPEC") else error {

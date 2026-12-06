@@ -59,6 +59,7 @@ struct TargetOptions {
     std::optional<std::string> features;
     std::optional<std::filesystem::path> sysroot;
     std::optional<std::filesystem::path> cCompiler;
+    bool sixNative{};
 
     [[nodiscard]] bool empty() const {
         return !platform.has_value() && !triple.has_value() && !cpu.has_value() &&

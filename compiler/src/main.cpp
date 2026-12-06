@@ -70,6 +70,14 @@ enum class TargetOptionStatus {
 TargetOptionStatus parseTargetOption(std::string_view option, std::string_view value,
                                      foundation::TargetOptions& target) {
     if (option == "--target") {
+        if (value == "six") {
+            if (target.platform.has_value()) {
+                return TargetOptionStatus::Rejected;
+            }
+            target.platform = foundation::TargetPlatform::Freestanding;
+            target.sixNative = true;
+            return TargetOptionStatus::Accepted;
+        }
         if (const auto platform = foundation::parseTargetPlatform(value); platform.has_value()) {
             if (target.platform.has_value()) {
                 return TargetOptionStatus::Rejected;

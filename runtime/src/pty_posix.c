@@ -1,5 +1,7 @@
 #if !defined(_WIN32)
+#if !defined(__FreeBSD__)
 #define _POSIX_C_SOURCE 200809L
+#endif
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #endif
@@ -21,8 +23,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) ||               \
-    defined(__OpenBSD__)
+#if defined(__FreeBSD__)
+#include <libutil.h>
+#elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
 #include <util.h>
 #else
 #include <pty.h>

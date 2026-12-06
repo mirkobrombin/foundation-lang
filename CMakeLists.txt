@@ -121,7 +121,7 @@ add_library(foundation_runtime STATIC
 )
 target_include_directories(foundation_runtime PUBLIC runtime/include)
 target_link_libraries(foundation_runtime PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     target_link_libraries(foundation_runtime PUBLIC util)
 endif()
 if(WIN32)
@@ -426,6 +426,8 @@ if(WIN32)
     set(FOUNDATION_SELFHOST_TARGET windows)
 elseif(APPLE)
     set(FOUNDATION_SELFHOST_TARGET macos)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    set(FOUNDATION_SELFHOST_TARGET freebsd)
 else()
     set(FOUNDATION_SELFHOST_TARGET linux)
 endif()
@@ -601,6 +603,7 @@ function(foundation_download_bootstrap_compiler output)
     set(${output} "${compilers}" PARENT_SCOPE)
 endfunction()
 
+set(FOUNDATION_SELFHOST_SEED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 if(FOUNDATION_BOOTSTRAP_COMPILER)
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_COMPILER}")
         message(FATAL_ERROR
@@ -618,6 +621,14 @@ else()
     set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_SELFHOST_SEED}")
     message(STATUS "Self-hosted compiler seed: ${FOUNDATION_SELFHOST_SEED}")
 endif()
+if(FOUNDATION_BOOTSTRAP_COMPILER OR NOT FOUNDATION_COLD_BOOTSTRAP)
+    file(REAL_PATH "${FOUNDATION_SELFHOST_SEED}" seed_executable)
+    get_filename_component(seed_bin "${seed_executable}" DIRECTORY)
+    get_filename_component(seed_root "${seed_bin}" DIRECTORY)
+    if(EXISTS "${seed_root}/std/platform/platform.fn")
+        set(FOUNDATION_SELFHOST_SEED_ROOT "${seed_root}")
+    endif()
+endif()
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOUNDATION_SELFHOST_PROJECT}"
@@ -632,12 +643,12 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/tests"
         "${FOUNDATION_SELFHOST_PROJECT}/tests"
     COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "FOUNDATION_SDK_ROOT=${FOUNDATION_SELFHOST_SEED_ROOT}"
         ${FOUNDATION_SELFHOST_SEED} package resolve
         "${FOUNDATION_SELFHOST_PROJECT}"
         --target "${FOUNDATION_SELFHOST_TARGET}"
     COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "FOUNDATION_SDK_ROOT=${FOUNDATION_SELFHOST_SEED_ROOT}"
         ${FOUNDATION_SELFHOST_SEED} emit-c
         "${FOUNDATION_SELFHOST_PROJECT}"
         -o "${FOUNDATION_SELFHOST_STAGE1}"

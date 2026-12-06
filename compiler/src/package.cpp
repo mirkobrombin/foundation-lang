@@ -1171,7 +1171,7 @@ parsePackageLock(const std::filesystem::path &path, std::string_view source) {
                                                    : std::nullopt;
             if (!parsed.has_value() || targetSeen) {
                 addError(result.errors, path, line, 1, "FDN4022",
-                         "expected one target linux, macos, windows, or freestanding");
+                         "expected one target linux, macos, windows, freebsd, or freestanding");
             } else {
                 lock.target = *parsed;
             }

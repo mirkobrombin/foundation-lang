@@ -8,6 +8,7 @@ enum targetPlatform {
     MacOS
     Windows
     Freestanding
+    FreeBSD
 }
 
 // Names the platforms one `@target` attribute or manifest qualifier activates. `Hosted` matches
@@ -18,13 +19,13 @@ enum targetSelector {
     Windows
     Freestanding
     Hosted
+    FreeBSD
 }
 
 fn hostTargetPlatform() targetPlatform {
-    match platform.Current() {
-        Linux: .Linux
-        MacOS: .MacOS
-        Windows: .Windows
+    match parseTargetPlatformText(platform.Name(platform.Current())) {
+        None: .Unknown
+        Some(value): value
     }
 }
 
@@ -35,6 +36,7 @@ fn targetPlatformName(target targetPlatform) String {
         MacOS: "macos"
         Windows: "windows"
         Freestanding: "freestanding"
+        FreeBSD: "freebsd"
     }
 }
 
@@ -49,6 +51,7 @@ fn targetPlatformCode(target targetPlatform) i32 {
         MacOS: 2
         Windows: 3
         Freestanding: 4
+        FreeBSD: 5
     }
 }
 
@@ -57,6 +60,7 @@ fn hostedTargetPlatform(target targetPlatform) bool {
         Linux: true
         MacOS: true
         Windows: true
+        FreeBSD: true
         _: false
     }
 }
@@ -65,6 +69,7 @@ fn parseTargetSelectorText(value String) Option<targetSelector> {
     if value == "linux" return .Some(.Linux)
     if value == "macos" return .Some(.MacOS)
     if value == "windows" return .Some(.Windows)
+    if value == "freebsd" return .Some(.FreeBSD)
     if value == "freestanding" return .Some(.Freestanding)
     if value == "hosted" return .Some(.Hosted)
     .None
@@ -77,6 +82,7 @@ fn targetSelectorName(selector targetSelector) String {
         Windows: "windows"
         Freestanding: "freestanding"
         Hosted: "hosted"
+        FreeBSD: "freebsd"
     }
 }
 
@@ -87,6 +93,7 @@ fn targetSelectorCode(selector targetSelector) i32 {
         Windows: 3
         Freestanding: 4
         Hosted: 5
+        FreeBSD: 6
     }
 }
 
@@ -97,6 +104,7 @@ fn targetSelected(selector targetSelector, target targetPlatform) bool {
         Windows: sameTarget(target, .Windows)
         Freestanding: sameTarget(target, .Freestanding)
         Hosted: hostedTargetPlatform(target)
+        FreeBSD: sameTarget(target, .FreeBSD)
     }
 }
 
@@ -104,6 +112,7 @@ fn targetSelectorsOverlap(left targetSelector, right targetSelector) bool {
     (targetSelected(left, .Linux) && targetSelected(right, .Linux)) ||
         (targetSelected(left, .MacOS) && targetSelected(right, .MacOS)) ||
         (targetSelected(left, .Windows) && targetSelected(right, .Windows)) ||
+        (targetSelected(left, .FreeBSD) && targetSelected(right, .FreeBSD)) ||
         (targetSelected(left, .Freestanding) && targetSelected(right, .Freestanding))
 }
 

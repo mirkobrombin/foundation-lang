@@ -127,7 +127,7 @@ expect_diagnostic("lock of another platform" FDN8009 build "${project}" -o "${WO
 expect_diagnostic("platform of another triple" FDN8009 build "${project}" -o "${WORK}/rejected"
                   ${backend_option} --target freestanding --triple "${CROSS_TRIPLE}")
 expect_diagnostic("operating system without a target" FDN8009 build "${project}"
-                  -o "${WORK}/rejected" ${backend_option} --triple x86_64-unknown-freebsd)
+                  -o "${WORK}/rejected" ${backend_option} --triple x86_64-unknown-plan9)
 expect_diagnostic("unknown host CPU" FDN8006 build "${project}" -o "${WORK}/rejected"
                   ${backend_option} --cpu no-such-cpu)
 expect_diagnostic("unknown host feature" FDN8007 build "${project}" -o "${WORK}/rejected"
