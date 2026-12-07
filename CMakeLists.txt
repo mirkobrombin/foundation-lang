@@ -454,55 +454,76 @@ execute_process(
 )
 if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
    FOUNDATION_RUNTIME_BITCODE_TRIPLE)
-    set(FOUNDATION_RUNTIME_BITCODE_DIRECTORY
-        "${CMAKE_CURRENT_BINARY_DIR}/runtime/bitcode/${FOUNDATION_RUNTIME_BITCODE_TRIPLE}")
-    set(FOUNDATION_RUNTIME_BITCODE "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}/foundation-runtime.bc")
     get_target_property(FOUNDATION_RUNTIME_BITCODE_SOURCES foundation_runtime SOURCES)
     file(GLOB FOUNDATION_RUNTIME_BITCODE_HEADERS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include/foundation/*.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/*.h"
     )
-    set(FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime-bitcode-objects")
-    set(FOUNDATION_RUNTIME_BITCODE_OBJECTS)
     set(FOUNDATION_RUNTIME_BITCODE_PIC)
     if(NOT WIN32)
         set(FOUNDATION_RUNTIME_BITCODE_PIC -fPIC)
     endif()
-    set(FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS)
-    if(APPLE)
-        # Match the compiler's LLVM triple instead of Clang's rewritten macOS triple.
-        set(FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS
-            -Xclang -triple -Xclang "${FOUNDATION_RUNTIME_BITCODE_TRIPLE}")
+
+    set(FOUNDATION_RUNTIME_BITCODE_TRIPLES "${FOUNDATION_RUNTIME_BITCODE_TRIPLE}")
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       FOUNDATION_RUNTIME_BITCODE_TRIPLE MATCHES "^(x86_64|aarch64)-(pc|unknown)-linux-gnu$")
+        set(runtime_arch "${CMAKE_MATCH_1}")
+        if(CMAKE_MATCH_2 STREQUAL "pc")
+            list(APPEND FOUNDATION_RUNTIME_BITCODE_TRIPLES "${runtime_arch}-unknown-linux-gnu")
+        else()
+            list(APPEND FOUNDATION_RUNTIME_BITCODE_TRIPLES "${runtime_arch}-pc-linux-gnu")
+        endif()
     endif()
-    foreach(source IN LISTS FOUNDATION_RUNTIME_BITCODE_SOURCES)
-        get_filename_component(name "${source}" NAME_WE)
-        set(object "${FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY}/${name}.bc")
+
+    set(FOUNDATION_RUNTIME_BITCODE_OUTPUTS)
+    foreach(runtime_triple IN LISTS FOUNDATION_RUNTIME_BITCODE_TRIPLES)
+        set(FOUNDATION_RUNTIME_BITCODE_DIRECTORY
+            "${CMAKE_CURRENT_BINARY_DIR}/runtime/bitcode/${runtime_triple}")
+        set(FOUNDATION_RUNTIME_BITCODE "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}/foundation-runtime.bc")
+        set(FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY
+            "${CMAKE_CURRENT_BINARY_DIR}/runtime-bitcode-objects")
+        set(FOUNDATION_RUNTIME_BITCODE_OBJECTS)
+        set(FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS)
+        if(APPLE)
+            # Match the compiler's LLVM triple instead of Clang's rewritten macOS triple.
+            set(FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS
+                -Xclang -triple -Xclang "${runtime_triple}")
+        endif()
+        if(NOT runtime_triple STREQUAL FOUNDATION_RUNTIME_BITCODE_TRIPLE)
+            string(APPEND FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY "/${runtime_triple}")
+            set(FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS "--target=${runtime_triple}")
+        endif()
+        foreach(source IN LISTS FOUNDATION_RUNTIME_BITCODE_SOURCES)
+            get_filename_component(name "${source}" NAME_WE)
+            set(object "${FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY}/${name}.bc")
+            add_custom_command(
+                OUTPUT "${object}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY}"
+                COMMAND "${FOUNDATION_SELFHOST_CLANG}" -std=c11 -O2 ${FOUNDATION_RUNTIME_BITCODE_PIC}
+                    ${FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS}
+                    -Wall -Wextra -Wpedantic -Werror -emit-llvm -c "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
+                    -I "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+                    "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=foundation-sdk"
+                    -o "${object}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}" ${FOUNDATION_RUNTIME_BITCODE_HEADERS}
+                VERBATIM
+            )
+            list(APPEND FOUNDATION_RUNTIME_BITCODE_OBJECTS "${object}")
+        endforeach()
         add_custom_command(
-            OUTPUT "${object}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_RUNTIME_BITCODE_OBJECT_DIRECTORY}"
-            COMMAND "${FOUNDATION_SELFHOST_CLANG}" -std=c11 -O2 ${FOUNDATION_RUNTIME_BITCODE_PIC}
-                ${FOUNDATION_RUNTIME_BITCODE_TARGET_OPTIONS}
-                -Wall -Wextra -Wpedantic -Werror -emit-llvm -c "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
-                -I "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
-                "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=foundation-sdk"
-                -o "${object}"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}" ${FOUNDATION_RUNTIME_BITCODE_HEADERS}
+            OUTPUT "${FOUNDATION_RUNTIME_BITCODE}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}"
+            COMMAND "${FOUNDATION_LLVM_LINK}" ${FOUNDATION_RUNTIME_BITCODE_OBJECTS}
+                -o "${FOUNDATION_RUNTIME_BITCODE}"
+            DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OBJECTS}
             VERBATIM
         )
-        list(APPEND FOUNDATION_RUNTIME_BITCODE_OBJECTS "${object}")
+        list(APPEND FOUNDATION_RUNTIME_BITCODE_OUTPUTS "${FOUNDATION_RUNTIME_BITCODE}")
+        install(FILES "${FOUNDATION_RUNTIME_BITCODE}" DESTINATION "runtime/bitcode/${runtime_triple}")
     endforeach()
-    add_custom_command(
-        OUTPUT "${FOUNDATION_RUNTIME_BITCODE}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}"
-        COMMAND "${FOUNDATION_LLVM_LINK}" ${FOUNDATION_RUNTIME_BITCODE_OBJECTS}
-            -o "${FOUNDATION_RUNTIME_BITCODE}"
-        DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OBJECTS}
-        VERBATIM
-    )
-    add_custom_target(foundation_runtime_bitcode ALL DEPENDS "${FOUNDATION_RUNTIME_BITCODE}")
+    add_custom_target(foundation_runtime_bitcode ALL DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OUTPUTS})
     add_dependencies(foundationc foundation_runtime_bitcode)
-    install(FILES "${FOUNDATION_RUNTIME_BITCODE}"
-            DESTINATION "runtime/bitcode/${FOUNDATION_RUNTIME_BITCODE_TRIPLE}")
 endif()
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")
