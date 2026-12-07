@@ -307,6 +307,26 @@ fn llvmIntegerConstant(
     magnitude
 }
 
+fn llvmFloatingConstant(value String) String {
+    if text.Contains(value, ".") return text.Copy(value)
+    const exponent = match text.Find(value, "e") {
+        Some(index): index
+        None: {
+            match text.Find(value, "E") {
+                None: { return text.Copy(value) }
+                Some(index): index
+            }
+        }
+    }
+    const mantissa = text.Slice(value, 0, exponent) else {
+        panic("invalid floating mantissa boundary")
+    }
+    const suffix = text.Slice(value, exponent, text.ByteLen(value)) else {
+        panic("invalid floating exponent boundary")
+    }
+    mantissa + ".0" + suffix
+}
+
 fn llvmStringValue(
     &program firProgram,
     &builder text.Builder,

@@ -709,6 +709,11 @@ fn analyzeSemanticCallInner(
             signature.parameters.restore(parameter, $storedPattern)
             if explicitTypes.len() == typeParameterCount {
                 pattern = substituteCheckedSemanticType(&analyzer, &source, &pattern, &explicitTypes)
+            } else {
+                if index != 0 && containsSemanticTypeParameter(&pattern) {
+                    var contextual = semanticInferredArguments(&inferred)
+                    pattern = substituteCheckedSemanticType(&analyzer, &source, &pattern, &contextual)
+                }
             }
             const info = semanticFunctionParameterInfoAt(
                 &source, function, parameter)

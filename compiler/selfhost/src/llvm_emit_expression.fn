@@ -254,6 +254,12 @@ fn llvmEmitOwnershipExpression(
             operand.address = false
             return operand
         }
+        if target.kind.Matches("ContractValue") &&
+            operandType.kind.Matches("ContractValue") {
+            discard llvmEnsureValue(&program, &builder, &state, &operand)
+            operand.type = copySemanticType(&valueType)
+            return operand
+        }
         if target.kind.Matches("Slice") {
             var borrowedSlice = false
             if (operandType.kind.Matches("View") ||
@@ -532,7 +538,8 @@ fn llvmEmitExpressionValue(
             llvmIntegerConstant(integer), copySemanticType(&valueType), false,
             false)
         Floating(floating): llvmEmitted(
-            floating.text, copySemanticType(&valueType), false, false)
+            llvmFloatingConstant(floating.text), copySemanticType(&valueType),
+            false, false)
         Boolean(boolean): llvmEmitted(
             if boolean.value { "1" } else { "0" },
             copySemanticType(&valueType), false, false)

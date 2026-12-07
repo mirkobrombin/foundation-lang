@@ -637,6 +637,32 @@ fn inferSemanticFunctionValueType(
     }
 }
 
+fn semanticInferredArguments(
+    &inferred arena<Option<semanticType>>
+) own arena<semanticType> {
+    var arguments = newArena<semanticType>()
+    var index u64 = 0
+    while index < inferred.len() {
+        var selected = match inferred.take(index) {
+            None: panic("semantic inference slot is empty")
+            Some(value): value
+        }
+        var argument = declaredSemanticType(.Parameter, index)
+        match replace selected with .None {
+            None: {}
+            Some(value): {
+                var current = value
+                argument = copySemanticType(&current)
+                selected = .Some(current)
+            }
+        }
+        inferred.restore(index, $selected)
+        discard arguments.add($argument)
+        index += 1
+    }
+    arguments
+}
+
 fn completeSemanticInference(
     &analyzer semanticAnalyzer,
     &inferred arena<Option<semanticType>>,

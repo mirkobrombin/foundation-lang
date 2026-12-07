@@ -135,6 +135,14 @@ fn monomorphReplaceReadWithLocal(
         Read(payload): payload.local
         _: { return }
     }
+    const binding = match function.locals.take(local) {
+        None: panic("read local slot is empty")
+        Some(found): found
+    }
+    const borrowed = binding.type.kind.Matches("View") || binding.type.kind.Matches("Edit")
+    function.locals.restore(local, $binding)
+    if borrowed return
+
     var selected = match function.expressions.take(expression) {
         None: panic("FIR expression slot is empty")
         Some(found): found
