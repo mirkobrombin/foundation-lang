@@ -1,0 +1,398 @@
+import std.format
+import std.time
+
+extern c fn allocate(count usize, size usize) *void as calloc
+extern c fn release(memory *void) void as free
+extern c fn openFile(path *const u8, mode *const u8) *void as fopen
+extern c fn closeFile(file *void) i32 as fclose
+extern c fn readFile(output *void, size usize, count usize, file *void) usize as fread
+extern c fn compareBytes(left *const void, right *const void, size usize) i32 as memcmp
+
+fn readFixture(path *const u8, output *void, count usize) bool {
+    // SAFETY: path is a C literal and output has count writable u64 slots.
+    unsafe {
+        const file = openFile(path, cString("rb"))
+        if isNull(file) return false
+        const length = readFile(output, sizeOf<u64>(), count, file)
+        const closed = closeFile(file)
+        return length == count && closed == 0
+    }
+}
+
+fn insertion(values *u64, count usize) void {
+    // SAFETY: every position refers to one of count live slots.
+    unsafe {
+        var index usize = 1
+        while index < count {
+            const item = *(values + index)
+            var cursor = index
+            while cursor > 0 && *(values + (cursor - 1)) > item {
+                *(values + cursor) = *(values + (cursor - 1))
+                cursor -= 1
+            }
+            *(values + cursor) = item
+            index += 1
+        }
+    }
+}
+
+fn putInOrder(left *u64, right *u64) void {
+    // SAFETY: both pointers are distinct live slots within the current bucket.
+    unsafe {
+        const a = *left
+        const b = *right
+        const ordered = a <= b
+        *left = if ordered { a } else { b }
+        *right = if ordered { b } else { a }
+    }
+}
+
+fn sortSmall(values *u64, count usize) void {
+    if count < 2 return
+    if count > 4 {
+        insertion(values, count)
+        return
+    }
+    // SAFETY: the network only accesses positions smaller than count.
+    unsafe {
+        if count == 2 {
+            putInOrder(values, values + 1)
+            return
+        }
+        if count == 3 {
+            putInOrder(values, values + 1)
+            putInOrder(values + 1, values + 2)
+            putInOrder(values, values + 1)
+            return
+        }
+        putInOrder(values, values + 1)
+        putInOrder(values + 2, values + 3)
+        putInOrder(values, values + 2)
+        putInOrder(values + 1, values + 3)
+        putInOrder(values + 1, values + 2)
+    }
+}
+
+fn addCount(left u32, right u32) u32 {
+    // Radix counts and positions sum to at most the guarded element count.
+    const sum = (u64.From(left) + u64.From(right)) & 4294967295
+    const count = u32.From(sum) else error {
+        discard error
+        panic("masked radix counter does not fit u32")
+    }
+    count
+}
+
+fn refine(values *u64, scratch *u64, buckets *u32, count usize, shift u64) void {
+    if count <= 32 {
+        insertion(values, count)
+        return
+    }
+    // SAFETY: each cursor stays in its bucket interval within count elements.
+    unsafe {
+        setMemory(buckets, 0, 256 * sizeOf<u32>())
+        var index usize = 0
+        while index < count {
+            const digit = usize.From((*(values + index) >> shift) & 255)
+            *(buckets + digit) = addCount(*(buckets + digit), 1)
+            index += 1
+        }
+        var bucket usize = 0
+        var position u32 = 0
+        while bucket < 256 {
+            const width = *(buckets + bucket)
+            *(buckets + bucket) = position
+            position = addCount(position, width)
+            bucket += 1
+        }
+        index = 0
+        while index < count {
+            const item = *(values + index)
+            const digit = usize.From((item >> shift) & 255)
+            const destination = *(buckets + digit)
+            *(scratch + usize.From(destination)) = item
+            *(buckets + digit) = addCount(destination, 1)
+            index += 1
+        }
+        copyMemory(values, scratch, count * sizeOf<u64>())
+        if shift == 0 return
+        bucket = 0
+        var start usize = 0
+        while bucket < 256 {
+            const end = usize.From(*(buckets + bucket))
+            if end - start > 32 {
+                refine(values + start, scratch + start, buckets + 256, end - start, shift - 8)
+            } else {
+                sortSmall(values + start, end - start)
+            }
+            start = end
+            bucket += 1
+        }
+    }
+}
+
+fn writeCounts(values *u64, counts *u8, count usize, limit usize, minimum u64) void {
+    // SAFETY: counts sum to count, and speculative stores stay within values.
+    unsafe {
+        var bucket usize = 0
+        var index usize = 0
+        const blockLimit = if count >= 4 { count - 3 } else { 0 }
+        while bucket < limit && index < blockLimit {
+            const entries = usize.From(*(counts + bucket))
+            const item = minimum + u64.From(bucket)
+            *(values + index + 0) = item
+            *(values + index + 1) = item
+            *(values + index + 2) = item
+            *(values + index + 3) = item
+            if entries > 4 {
+                var duplicate usize = 4
+                while duplicate < entries {
+                    *(values + index + duplicate) = item
+                    duplicate += 1
+                }
+            }
+            index += entries
+            bucket += 1
+        }
+        while bucket < limit && index < count {
+            const item = minimum + u64.From(bucket)
+            var entries = *(counts + bucket)
+            while entries > 0 {
+                *(values + index) = item
+                index += 1
+                entries -= 1
+            }
+            bucket += 1
+        }
+    }
+}
+
+fn radix(values *u64, scratch *u64, buckets *u32, count usize) void {
+    if count < 2 return
+    if count > 4294967295 {
+        panic("too many elements for radix counters")
+    }
+    // SAFETY: both arrays have count slots, and each radix depth has 256 counters.
+    unsafe {
+        var cursor = values
+        const limit = values + (if count > 16 { count - 16 } else { 0 })
+        const last = values + (count - 1)
+        while pointerAddress(cursor) < pointerAddress(limit) {
+            const value0 = *(cursor + 0)
+            const value1 = *(cursor + 1)
+            const value2 = *(cursor + 2)
+            const value3 = *(cursor + 3)
+            const value4 = *(cursor + 4)
+            const value5 = *(cursor + 5)
+            const value6 = *(cursor + 6)
+            const value7 = *(cursor + 7)
+            const value8 = *(cursor + 8)
+            const value9 = *(cursor + 9)
+            const value10 = *(cursor + 10)
+            const value11 = *(cursor + 11)
+            const value12 = *(cursor + 12)
+            const value13 = *(cursor + 13)
+            const value14 = *(cursor + 14)
+            const value15 = *(cursor + 15)
+            const value16 = *(cursor + 16)
+            const unordered0 u32 = if value0 > value1 { 1 } else { 0 }
+            const unordered1 u32 = if value1 > value2 { 1 } else { 0 }
+            const unordered2 u32 = if value2 > value3 { 1 } else { 0 }
+            const unordered3 u32 = if value3 > value4 { 1 } else { 0 }
+            const unordered4 u32 = if value4 > value5 { 1 } else { 0 }
+            const unordered5 u32 = if value5 > value6 { 1 } else { 0 }
+            const unordered6 u32 = if value6 > value7 { 1 } else { 0 }
+            const unordered7 u32 = if value7 > value8 { 1 } else { 0 }
+            const unordered8 u32 = if value8 > value9 { 1 } else { 0 }
+            const unordered9 u32 = if value9 > value10 { 1 } else { 0 }
+            const unordered10 u32 = if value10 > value11 { 1 } else { 0 }
+            const unordered11 u32 = if value11 > value12 { 1 } else { 0 }
+            const unordered12 u32 = if value12 > value13 { 1 } else { 0 }
+            const unordered13 u32 = if value13 > value14 { 1 } else { 0 }
+            const unordered14 u32 = if value14 > value15 { 1 } else { 0 }
+            const unordered15 u32 = if value15 > value16 { 1 } else { 0 }
+            if (unordered0 |
+                unordered1 |
+                unordered2 |
+                unordered3 |
+                unordered4 |
+                unordered5 |
+                unordered6 |
+                unordered7 |
+                unordered8 |
+                unordered9 |
+                unordered10 |
+                unordered11 |
+                unordered12 |
+                unordered13 |
+                unordered14 |
+                unordered15) != 0 { break }
+            cursor += 16
+        }
+        while pointerAddress(cursor) < pointerAddress(last) && *cursor <= *(cursor + 1) {
+            cursor += 1
+        }
+        if pointerAddress(cursor) == pointerAddress(last) return
+        if ((*values ^ *(values + 1)) >> 56) != 0 {
+            refine(values, scratch, buckets, count, 56)
+            return
+        }
+        if *values < u64.From(count) {
+            const counts = pointerCast<*u8>(scratch)
+            setMemory(counts, 0, count * sizeOf<u8>())
+            var counted usize = 0
+            while counted < count {
+                const item = *(values + counted)
+                if item >= u64.From(count) break
+                const bucket = counts + usize.From(item)
+                if *bucket == 255 break
+                *bucket += 1
+                counted += 1
+            }
+            if counted == count {
+                writeCounts(values, counts, count, count, 0)
+                return
+            }
+        }
+        var index usize = 1
+        var common = *values
+        var combined = common
+        index = 1
+        while index < count {
+            const item = *(values + index)
+            common = common & item
+            combined = combined | item
+            index += 1
+        }
+
+        if combined < 262144 {
+            var source = values
+            var target = scratch
+            var shift u64 = 0
+            const digitBits u64 = 9
+            const bucketCount usize = 512
+            const mask u64 = 511
+            const twoPasses = combined > mask
+            var histogram = buckets
+            setMemory(buckets, 0, (if twoPasses { bucketCount * 2 } else { bucketCount }) * sizeOf<u32>())
+            index = 0
+            if twoPasses {
+                while index < count {
+                    const item = *(values + index)
+                    const low = usize.From(item & mask)
+                    const high = usize.From(item >> digitBits)
+                    *(buckets + low) = addCount(*(buckets + low), 1)
+                    const highBucket = buckets + bucketCount + high
+                    *highBucket = addCount(*highBucket, 1)
+                    index += 1
+                }
+            } else {
+                while index < count {
+                    const item = *(values + index)
+                    const digit = usize.From(item & mask)
+                    *(buckets + digit) = addCount(*(buckets + digit), 1)
+                    index += 1
+                }
+            }
+            var remaining = combined
+            while remaining != 0 {
+                var next u32 = 0
+                var bucket usize = 0
+                while bucket < bucketCount {
+                    const amount = *(histogram + bucket)
+                    *(histogram + bucket) = next
+                    next = addCount(next, amount)
+                    bucket += 1
+                }
+                index = 0
+                while index < count {
+                    const item = *(source + index)
+                    const digit = usize.From((item >> shift) & mask)
+                    const destination = *(histogram + digit)
+                    *(target + usize.From(destination)) = item
+                    *(histogram + digit) = addCount(destination, 1)
+                    index += 1
+                }
+                const previousSource = source
+                source = target
+                target = previousSource
+                histogram += bucketCount
+                shift += digitBits
+                remaining = remaining >> digitBits
+            }
+            if pointerAddress(source) != pointerAddress(values) {
+                copyMemory(values, source, count * sizeOf<u64>())
+            }
+            return
+        }
+
+        var shift u64 = 0
+        var upper = common ^ combined
+        while upper > 255 {
+            upper = upper >> 8
+            shift += 8
+        }
+        refine(values, scratch, buckets, count, shift)
+    }
+}
+
+fn run(profile String, inputPath *const u8, expectedPath *const u8) i32 {
+    const count usize = 100000
+    // SAFETY: each allocation stays live throughout sorting and verification.
+    unsafe {
+        const width = sizeOf<u64>()
+        const original = allocate(count, width)
+        const expected = allocate(count, width)
+        const values = allocate(count, width)
+        const scratch = allocate(count, width)
+        const buckets = allocate(8 * 256, sizeOf<u32>())
+        if isNull(original) || isNull(expected) || isNull(values) ||
+            isNull(scratch) || isNull(buckets) {
+            panic("cannot allocate sorting buffers")
+        }
+        if !readFixture(inputPath, original, count) ||
+            !readFixture(expectedPath, expected, count) {
+            panic("cannot read sorting fixture")
+        }
+        var round u64 = 0
+        while round < 13 {
+            copyMemory(values, original, count * width)
+            const start = time.MonotonicNow()
+            radix(pointerCast<*u64>(values), pointerCast<*u64>(scratch),
+                pointerCast<*u32>(buckets), count)
+            const elapsed = time.MonotonicNow().Since(start) else error {
+                discard error
+                panic("sorting timer failed")
+            }
+            if compareBytes(values, expected, count * width) != 0 {
+                panic("incorrectly sorted output")
+            }
+            print(profile + " " + format.I64(elapsed.Nanoseconds()))
+            round += 1
+        }
+        release(buckets)
+        release(scratch)
+        release(values)
+        release(expected)
+        release(original)
+    }
+    0
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const name = "" + args[0]
+    // SAFETY: the paths are process-lifetime C literals.
+    unsafe {
+        if name == "random" {
+            return run(name, cString("fixtures/random.in"), cString("fixtures/random.out"))
+        }
+        if name == "sorted" {
+            return run(name, cString("fixtures/sorted.in"), cString("fixtures/sorted.out"))
+        }
+        if name == "wide" {
+            return run(name, cString("fixtures/wide.in"), cString("fixtures/wide.out"))
+        }
+    }
+    2
+}

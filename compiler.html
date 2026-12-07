@@ -19,12 +19,12 @@
                 <details>
                     <summary>Documentation <span aria-hidden="true">▾</span></summary>
                     <ul class="nav-menu">
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.1/docs/language.md">Language reference</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.1/docs/stdlib">Standard library</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.1/docs/framework">Application framework</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.1/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/examples">Examples</a></li>
                         <li><a href="compiler.html" aria-current="page">Compiler and backends</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.1/docs/compatibility.md">Compatibility</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/compatibility.md">Compatibility</a></li>
                     </ul>
                 </details>
             </li>
@@ -64,9 +64,18 @@ foundationc build main.fn --backend c -o main</code></pre></div>
     <div class="snippet"><pre><code>foundationc emit-llvm main.fn -o main.ll
 foundationc emit-c main.fn -o main.c</code></pre></div>
 
+    <h2 id="cross-targets">Cross-compile for FreeBSD and SIX</h2>
+    <p>For a hosted FreeBSD application, pass the target architecture and a matching base-system sysroot. The SDK links against the target C library.</p>
+    <div class="snippet"><pre><code>foundationc build main.fn --target freebsd \
+  --triple aarch64-unknown-freebsd15.1 --sysroot "$FREEBSD_SYSROOT" -o main</code></pre></div>
+    <p>For the native SIX ABI, build a freestanding static library and link it with the SIX native SDK. Its linker inputs supply the entry point, ABI note, and <code>libsix.a</code>.</p>
+    <div class="snippet"><pre><code>foundationc build-library native --kind static --target six \
+  --triple aarch64-unknown-freebsd15.1 -o six-library</code></pre></div>
+    <p>For amd64, use <code>x86_64-unknown-freebsd15.1</code> in either command. <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/language.md#target-selection">Read the target options</a>.</p>
+
     <h2 id="bootstrap">How the SDK compiler builds itself</h2>
     <p>The SDK ships a compiler written in Foundation. To build a new release, a previous SDK compiles the new compiler through the C backend. The resulting compiler repeats the process, and the bootstrap verifies that the last two stages emit identical C source.</p>
-    <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.1/docs/compiler.md">Read the implementation guide</a></p>
+    <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/compiler.md">Read the implementation guide</a></p>
 </main>
 </body>
 </html>

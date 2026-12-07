@@ -1,0 +1,51 @@
+import std.bytes
+import std.format
+import std.fs
+import std.parse
+import std.text
+import std.time
+
+fn encode(input bytes.Bytes) String {
+    const result = bytes.EncodeBase64(input) else { panic("base64 encode failed") }
+    result
+}
+
+fn decode(input String) own bytes.Bytes {
+    const result = bytes.DecodeBase64(input) else { panic("base64 decode failed") }
+    result
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 3 return 2
+    const base = "fixtures/" + args[1]
+    const raw = fs.ReadBytesSync(base + ".bin", 8192) else { panic("cannot read input") }
+    const encoded = fs.ReadTextSync(base + ".b64", 11000) else { panic("cannot read reference") }
+    const rounds = parse.U64(args[2]) else { return 2 }
+    var round u64 = 0
+    var started = time.MonotonicNow()
+    if args[0] == "encode" {
+        var result = encode(raw)
+        if !text.Equal(result, encoded) return 3
+        started = time.MonotonicNow()
+        while round < rounds {
+            result = encode(raw)
+            round += 1
+        }
+        const elapsed = time.MonotonicNow().Since(started) else { return 4 }
+        if !text.Equal(result, encoded) return 5
+        print(format.I64(elapsed.Nanoseconds()))
+        return 0
+    }
+    var result = decode(encoded)
+    if !bytes.ConstantTimeEqual(result, raw) return 3
+    started = time.MonotonicNow()
+    while round < rounds {
+        const previous = replace result with decode(encoded)
+        discard previous
+        round += 1
+    }
+    const elapsed = time.MonotonicNow().Since(started) else { return 4 }
+    if !bytes.ConstantTimeEqual(result, raw) return 5
+    print(format.I64(elapsed.Nanoseconds()))
+    0
+}

@@ -1,0 +1,76 @@
+import std.format
+import std.parse
+
+fn reverseByteOrder(nibbles u64) u64 {
+    const byte0 = (nibbles & 255) << 56
+    const byte1 = (nibbles & 65280) << 40
+    const byte2 = (nibbles & 16711680) << 24
+    const byte3 = (nibbles & 4278190080) << 8
+    const byte4 = (nibbles >> 8) & 4278190080
+    const byte5 = (nibbles >> 24) & 16711680
+    const byte6 = (nibbles >> 40) & 65280
+    const byte7 = (nibbles >> 56) & 255
+    byte0 | byte1 | byte2 | byte3 | byte4 | byte5 | byte6 | byte7
+}
+
+fn reverseDigits(digits u64) u64 {
+    const nibbles = ((digits & 1085102592571150095) << 4) | ((digits >> 4) & 1085102592571150095)
+    reverseByteOrder(nibbles)
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const size = parse.U64(args[0]) else { return 2 }
+    if size < 2 || size > 12 return 2
+    const n = usize.From(size)
+    const one u64 = 1
+    var order u64 = 205163983024656
+    var rotations [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var rank = n
+    var maximum i64 = 0
+    var checksum i64 = 0
+    var sign i64 = 1
+    while true {
+        while rank > 1 {
+            const count = u8.From(rank) else { return 2 }
+            rotations[rank - 1] = count
+            rank -= 1
+        }
+        var flips i64 = 0
+        const first = order & 15
+        if first != 0 {
+            if ((order >> (first << 2)) & 15) == 0 {
+                flips = 1
+            } else {
+                var work = order
+                var head = first
+                while head != 0 {
+                    const bits = (head + 1) << 2
+                    const mask = (one << (bits & 63)) - 1
+                    const next = (work >> (head << 2)) & 15
+                    const reversed = reverseDigits(work) >> ((64 - bits) & 63)
+                    work = (work & (mask ^ 18446744073709551615)) | reversed
+                    head = next
+                    flips += 1
+                }
+            }
+        }
+        if flips > maximum { maximum = flips }
+        checksum += sign * flips
+        sign = -sign
+        while rank < n {
+            const shift = (u64.From(rank) << 2) & 63
+            const bits = (shift + 4) & 63
+            const mask = (one << bits) - 1
+            const rotated = ((order & mask) >> 4) | ((order & 15) << shift)
+            order = (order & (mask ^ 18446744073709551615)) | rotated
+            rotations[rank] -= 1
+            if rotations[rank] != 0 break
+            rank += 1
+        }
+        if rank == n break
+    }
+    print(format.I64(checksum))
+    print("Pfannkuchen(" + format.U64(size) + ") = " + format.I64(maximum))
+    0
+}

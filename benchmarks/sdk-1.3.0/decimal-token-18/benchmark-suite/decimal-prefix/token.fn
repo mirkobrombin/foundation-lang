@@ -1,0 +1,25 @@
+import std.format
+import std.parse
+import std.time
+
+fn main(args [String]) i32 {
+    if len(args) < 3 return 2
+    const rounds = parse.U64(args[0]) else { return 2 }
+    const expected = parse.U64(args[1]) else { return 2 }
+    var pass u64 = 0
+    var checksum u64 = 0
+    const start = time.MonotonicNow()
+    while pass < rounds {
+        var index usize = 2
+        while index < len(args) {
+            const value = parse.U64(args[index]) else { return 3 }
+            checksum = checksum ^ value
+            index += 1
+        }
+        pass += 1
+    }
+    const elapsed = time.MonotonicNow().Since(start) else { return 4 }
+    if checksum != expected return 5
+    print(format.I64(elapsed.Nanoseconds()))
+    0
+}

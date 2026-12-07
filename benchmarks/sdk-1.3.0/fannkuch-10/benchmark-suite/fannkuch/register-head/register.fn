@@ -1,0 +1,70 @@
+import std.format
+import std.parse
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const size = parse.U64(args[0]) else { return 2 }
+    if size < 2 || size > 12 return 2
+    const n = usize.From(size)
+    var order [12]u8 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    var rotations [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var rank = n
+    var maximum i64 = 0
+    var checksum i64 = 0
+    var sign i64 = 1
+    while true {
+        while rank > 1 {
+            const count = u8.From(rank) else { return 2 }
+            rotations[rank - 1] = count
+            rank -= 1
+        }
+        var flips i64 = 0
+        const first = usize.From(order[0])
+        if first != 0 {
+            if order[first] == 0 {
+                flips = 1
+            } else {
+                var work = order
+                var head = order[0]
+                while head != 0 {
+                    var right = usize.From(head)
+                    const next = work[right]
+                    work[right] = head
+                    head = next
+                    right -= 1
+                    var left usize = 1
+                    while left < right {
+                        const value = work[left]
+                        work[left] = work[right]
+                        work[right] = value
+                        left += 1
+                        right -= 1
+                    }
+                    flips += 1
+                }
+            }
+        }
+        if flips > maximum {
+            maximum = flips
+        }
+        checksum += sign * flips
+        sign = -sign
+
+        while rank < n {
+            const head = order[0]
+            var index usize = 0
+            while index < rank {
+                order[index] = order[index + 1]
+                index += 1
+            }
+            order[rank] = head
+            rotations[rank] -= 1
+            if rotations[rank] != 0 break
+            rank += 1
+        }
+        if rank == n break
+    }
+    print(format.I64(checksum))
+    print("Pfannkuchen(" + format.U64(size) + ") = " + format.I64(maximum))
+    0
+}

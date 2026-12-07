@@ -1,0 +1,163 @@
+import std.format
+import std.parse
+
+extern c fn root(value f64) f64 as sqrt
+
+struct Body {
+    x f64
+    y f64
+    z f64
+    vx f64
+    vy f64
+    vz f64
+    mass f64
+}
+
+struct System {
+    bodies [5]Body
+}
+
+fn offset(&system System) void {
+    var x f64 = 0.0
+    var y f64 = 0.0
+    var z f64 = 0.0
+    var i usize = 0
+    while i < 5 {
+        x += system.bodies[i].vx * system.bodies[i].mass
+        y += system.bodies[i].vy * system.bodies[i].mass
+        z += system.bodies[i].vz * system.bodies[i].mass
+        i += 1
+    }
+    system.bodies[0].vx = -x / system.bodies[0].mass
+    system.bodies[0].vy = -y / system.bodies[0].mass
+    system.bodies[0].vz = -z / system.bodies[0].mass
+}
+
+struct Separation {
+    x f64
+    y f64
+    z f64
+    factor f64
+}
+
+fn separation(left Body, right Body) Separation {
+    const x = left.x - right.x
+    const y = left.y - right.y
+    const z = left.z - right.z
+    const squared = x * x + y * y + z * z
+    const factor = 0.01 / (squared * root(squared))
+    Separation { x = x y = y z = z factor = factor }
+}
+
+fn interact(&left Body, &right Body, force Separation) void {
+    const Separation { x y z factor } = force
+    const leftFactor = right.mass * factor
+    const rightFactor = left.mass * factor
+    left.vx -= x * leftFactor
+    left.vy -= y * leftFactor
+    left.vz -= z * leftFactor
+    right.vx += x * rightFactor
+    right.vy += y * rightFactor
+    right.vz += z * rightFactor
+}
+
+fn moveBody(&body Body) void {
+    const dx = 0.01 * body.vx
+    const dy = 0.01 * body.vy
+    const dz = 0.01 * body.vz
+    body.x += dx
+    body.y += dy
+    body.z += dz
+}
+
+fn advance(&system System) void {
+    var body0 = system.bodies[0]
+    var body1 = system.bodies[1]
+    var body2 = system.bodies[2]
+    var body3 = system.bodies[3]
+    var body4 = system.bodies[4]
+    const force01 = separation(body0, body1)
+    const force02 = separation(body0, body2)
+    const force03 = separation(body0, body3)
+    const force04 = separation(body0, body4)
+    const force12 = separation(body1, body2)
+    const force13 = separation(body1, body3)
+    const force14 = separation(body1, body4)
+    const force23 = separation(body2, body3)
+    const force24 = separation(body2, body4)
+    const force34 = separation(body3, body4)
+    interact(&body0, &body1, force01)
+    interact(&body0, &body2, force02)
+    interact(&body0, &body3, force03)
+    interact(&body0, &body4, force04)
+    moveBody(&body0)
+    interact(&body1, &body2, force12)
+    interact(&body1, &body3, force13)
+    interact(&body1, &body4, force14)
+    moveBody(&body1)
+    interact(&body2, &body3, force23)
+    interact(&body2, &body4, force24)
+    moveBody(&body2)
+    interact(&body3, &body4, force34)
+    moveBody(&body3)
+    moveBody(&body4)
+    system.bodies[0] = body0
+    system.bodies[1] = body1
+    system.bodies[2] = body2
+    system.bodies[3] = body3
+    system.bodies[4] = body4
+}
+
+fn energy(system System) f64 {
+    var result f64 = 0.0
+    var i usize = 0
+    while i < 5 {
+        const item = system.bodies[i]
+        result += 0.5 * item.mass * (item.vx * item.vx + item.vy * item.vy + item.vz * item.vz)
+        var j = i + 1
+        while j < 5 {
+            const x = item.x - system.bodies[j].x
+            const y = item.y - system.bodies[j].y
+            const z = item.z - system.bodies[j].z
+            result -= item.mass * system.bodies[j].mass / root(x * x + y * y + z * z)
+            j += 1
+        }
+        i += 1
+    }
+    result
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const count = parse.U64(args[0]) else { return 2 }
+    if count == 0 || count > 50000000 return 2
+    var system = initial()
+    offset(&system)
+    print(format.F64(energy(system)))
+    var step u64 = 0
+    while step < count {
+        advance(&system)
+        step += 1
+    }
+    print(format.F64(energy(system)))
+    0
+}
+fn initial() System {
+    System { bodies = [
+        Body { x = 0.0 y = 0.0 z = 0.0
+            vx = 0.0 vy = 0.0
+            vz = 0.0 mass = 39.47841760435743 },
+        Body { x = 4.841431442464721 y = -1.1603200440274284 z = -0.10362204447112311
+            vx = 0.606326392995832 vy = 2.81198684491626
+            vz = -0.02521836165988763 mass = 0.03769367487038949 },
+        Body { x = 8.34336671824458 y = 4.124798564124305 z = -0.4035234171143214
+            vx = -1.0107743461787924 vy = 1.8256623712304119
+            vz = 0.008415761376584157 mass = 0.011286326131968767 },
+        Body { x = 12.894369562139131 y = -15.111151401698631 z = -0.22330757889265573
+            vx = 1.0827910064415354 vy = 0.8687130181696082
+            vz = -0.010832637401363653 mass = 0.0017237240570597112 },
+        Body { x = 15.379697114850917 y = -25.919314609987964 z = 0.17925877295037118
+            vx = 0.979090732243898 vy = 0.5946989986476762
+            vz = -0.03475595550407811 mass = 0.0020336868699246304 }
+    ] }
+}

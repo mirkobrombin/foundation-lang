@@ -1,0 +1,81 @@
+#define _POSIX_C_SOURCE 200809L
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum { count = 100000 };
+
+static void read_fixture(const char *profile, const char *suffix, uint64_t *values) {
+    char path[80];
+    if (snprintf(path, sizeof(path), "fixtures/%s.%s", profile, suffix) >= (int)sizeof(path))
+        abort();
+    FILE *file = fopen(path, "rb");
+    if (!file || fread(values, sizeof(*values), count, file) != count || fclose(file))
+        abort();
+}
+
+static void radix(uint64_t *values, uint64_t *scratch) {
+    uint64_t maximum = 0, previous = 0;
+    bool ordered = true;
+    for (size_t i = 0; i < count; i++) {
+        const uint64_t item = values[i];
+        if (item < previous) ordered = false;
+        if (item > maximum) maximum = item;
+        previous = item;
+    }
+    if (ordered) return;
+
+    uint64_t *source = values, *target = scratch;
+    for (unsigned shift = 0; maximum; maximum >>= 8, shift += 8) {
+        size_t buckets[256] = {0};
+        for (size_t i = 0; i < count; i++)
+            buckets[(source[i] >> shift) & 255]++;
+        size_t next = 0;
+        for (size_t b = 0; b < 256; b++) {
+            const size_t amount = buckets[b];
+            buckets[b] = next;
+            next += amount;
+        }
+        for (size_t i = 0; i < count; i++) {
+            const uint64_t item = source[i];
+            target[buckets[(item >> shift) & 255]++] = item;
+        }
+        uint64_t *previous_source = source;
+        source = target;
+        target = previous_source;
+    }
+    if (source != values)
+        memcpy(values, source, count * sizeof(*values));
+}
+
+static int64_t nanoseconds(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) abort();
+    return (int64_t)value.tv_sec * INT64_C(1000000000) + value.tv_nsec;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const size_t size = count * sizeof(uint64_t);
+    uint64_t *input = malloc(size), *expected = malloc(size);
+    uint64_t *values = malloc(size), *scratch = malloc(size);
+    if (!input || !expected || !values || !scratch) abort();
+    read_fixture(argv[1], "in", input);
+    read_fixture(argv[1], "out", expected);
+    for (unsigned round = 0; round < 13; round++) {
+        memcpy(values, input, size);
+        const int64_t start = nanoseconds();
+        radix(values, scratch);
+        const int64_t elapsed = nanoseconds() - start;
+        if (memcmp(values, expected, size) != 0) abort();
+        printf("%s %" PRId64 "\n", argv[1], elapsed);
+    }
+    free(scratch);
+    free(values);
+    free(expected);
+    free(input);
+    return 0;
+}

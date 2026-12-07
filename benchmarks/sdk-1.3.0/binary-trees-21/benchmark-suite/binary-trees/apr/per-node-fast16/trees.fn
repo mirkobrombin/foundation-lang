@@ -1,0 +1,448 @@
+import std.format
+import std.parse
+
+extern c fn allocateBlock(size usize) *void as malloc
+extern c fn releaseBlock(block *void) void as free
+extern c fn exitProcess(status i32) void as _Exit
+
+struct Block {
+    Next *Block
+}
+
+struct Arena {
+    Head *Block
+    Active *Block
+    Next *u8
+    End *u8
+}
+
+fn activate(pool *Arena, block *Block) void {
+    // SAFETY: block heads a live chunk with 32768 bytes of node storage.
+    unsafe {
+        (*pool).Active = block
+        const first = pointerCast<*u8>(block + 1)
+        (*pool).Next = first
+        (*pool).End = first + 32768
+    }
+}
+
+fn newBlock(size usize) *Block {
+    // SAFETY: malloc provides aligned space for the chunk header and nodes.
+    unsafe {
+        if size > 9223372036854775807 { exitProcess(3) }
+        const storage = pointerCast<*Block>(allocateBlock(size))
+        if isNull(storage) { exitProcess(3) }
+        *storage = Block { Next = null<*Block>() }
+        return storage
+    }
+}
+
+fn growArena(pool *Arena) void {
+    // SAFETY: a linked chunk is kept by the arena until destruction.
+    unsafe {
+        const active = (*pool).Active
+        if isNull(active) {
+            const block = newBlock(sizeOf<Block>() + 32768)
+            (*pool).Head = block
+            activate(pool, block)
+            return
+        }
+        var block = (*active).Next
+        if isNull(block) {
+            block = newBlock(sizeOf<Block>() + 32768)
+            (*active).Next = block
+        }
+        activate(pool, block)
+    }
+}
+
+fn allocateNode(pool *Arena) *void {
+    // SAFETY: each pending slot fits one node and shares the header's pointer alignment.
+    unsafe {
+        if pointerAddress((*pool).Next) == pointerAddress((*pool).End) { growArena(pool) }
+        const node = (*pool).Next
+        (*pool).Next = node + sizeOf<Node>()
+        return pointerCast<*void>(node)
+    }
+}
+
+fn takeNode(cursor **u8) *void {
+    // SAFETY: the caller checked that the current chunk holds one node at the cursor.
+    unsafe {
+        const node = *cursor
+        *cursor = node + sizeOf<Node>()
+        return pointerCast<*void>(node)
+    }
+}
+
+fn clearPool(pool *Arena) void {
+    // SAFETY: all nodes in the current tree have been visited.
+    unsafe {
+        const first = (*pool).Head
+        if !isNull(first) { activate(pool, first) }
+    }
+}
+
+fn destroyPool(pool *Arena) void {
+    // SAFETY: each saved chunk belongs to the arena and is released once.
+    unsafe {
+        var block = (*pool).Head
+        while !isNull(block) {
+            const next = (*block).Next
+            releaseBlock(pointerCast<*void>(block))
+            block = next
+        }
+    }
+}
+
+@layout(c)
+struct Node {
+    Left *void
+    Right *void
+}
+
+fn treePairs(pool *Arena, depth u64, start **void) *void {
+    // SAFETY: depth is at most 22 and every merged node is from this live pool.
+    unsafe {
+        if depth == 0 {
+            const storage = allocateNode(pool)
+            *pointerCast<*Node>(storage) = Node { Left = null<*void>() Right = null<*void>() }
+            return storage
+        }
+        const one u64 = 1
+        const pairs = one << (depth - 1)
+        var position u64 = 0
+        while position < pairs {
+            const left = allocateNode(pool)
+            *pointerCast<*Node>(left) = Node { Left = null<*void>() Right = null<*void>() }
+            const right = allocateNode(pool)
+            *pointerCast<*Node>(right) = Node { Left = null<*void>() Right = null<*void>() }
+            var current = allocateNode(pool)
+            *pointerCast<*Node>(current) = Node { Left = left Right = right }
+            var slot = start + 1
+            var tail = position
+            while (tail & 1) != 0 {
+                const parent = allocateNode(pool)
+                *pointerCast<*Node>(parent) = Node { Left = *slot Right = current }
+                current = parent
+                slot += 1
+                tail = tail >> 1
+            }
+            *slot = current
+            position += 1
+        }
+        return *(start + usize.From(depth))
+    }
+}
+
+fn treeFour(pool *Arena, depth u64, start **void) *void {
+    // SAFETY: depth is at most 22 and every merged node is from this live pool.
+    unsafe {
+        if depth < 2 return treePairs(pool, depth, start)
+        const one u64 = 1
+        const groups = one << (depth - 2)
+        var position u64 = 0
+        while position < groups {
+            var current = null<*void>()
+            var cursor = (*pool).Next
+            if pointerAddress((*pool).End) - pointerAddress(cursor) >= 7 * sizeOf<Node>() {
+                const leftA = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(leftA) = Node { Left = null<*void>() Right = null<*void>() }
+                const rightA = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(rightA) = Node { Left = null<*void>() Right = null<*void>() }
+                const pairA = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(pairA) = Node { Left = leftA Right = rightA }
+                const leftB = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(leftB) = Node { Left = null<*void>() Right = null<*void>() }
+                const rightB = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(rightB) = Node { Left = null<*void>() Right = null<*void>() }
+                const pairB = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(pairB) = Node { Left = leftB Right = rightB }
+                const result = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(result) = Node { Left = pairA Right = pairB }
+                (*pool).Next = cursor
+                current = result
+            } else {
+                const leftA = allocateNode(pool)
+                *pointerCast<*Node>(leftA) = Node { Left = null<*void>() Right = null<*void>() }
+                const rightA = allocateNode(pool)
+                *pointerCast<*Node>(rightA) = Node { Left = null<*void>() Right = null<*void>() }
+                const pairA = allocateNode(pool)
+                *pointerCast<*Node>(pairA) = Node { Left = leftA Right = rightA }
+                const leftB = allocateNode(pool)
+                *pointerCast<*Node>(leftB) = Node { Left = null<*void>() Right = null<*void>() }
+                const rightB = allocateNode(pool)
+                *pointerCast<*Node>(rightB) = Node { Left = null<*void>() Right = null<*void>() }
+                const pairB = allocateNode(pool)
+                *pointerCast<*Node>(pairB) = Node { Left = leftB Right = rightB }
+                const result = allocateNode(pool)
+                *pointerCast<*Node>(result) = Node { Left = pairA Right = pairB }
+                current = result
+            }
+            var slot = start + 2
+            var tail = position
+            while (tail & 1) != 0 {
+                const parent = allocateNode(pool)
+                *pointerCast<*Node>(parent) = Node { Left = *slot Right = current }
+                current = parent
+                slot += 1
+                tail = tail >> 1
+            }
+            *slot = current
+            position += 1
+        }
+        return *(start + usize.From(depth))
+    }
+}
+
+fn tree(pool *Arena, depth u64, start **void) *void {
+    // SAFETY: depth is at most 22 and every merged node is from this live pool.
+    unsafe {
+        if depth < 4 return treeFour(pool, depth, start)
+        const one u64 = 1
+        const groups = one << (depth - 4)
+        var position u64 = 0
+        while position < groups {
+            var current = null<*void>()
+            var cursor = (*pool).Next
+            if pointerAddress((*pool).End) - pointerAddress(cursor) >= 31 * sizeOf<Node>() {
+                const node0 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node0) = Node { Left = null<*void>() Right = null<*void>() }
+                const node1 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node1) = Node { Left = null<*void>() Right = null<*void>() }
+                const node2 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node2) = Node { Left = node0 Right = node1 }
+                const node3 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node3) = Node { Left = null<*void>() Right = null<*void>() }
+                const node4 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node4) = Node { Left = null<*void>() Right = null<*void>() }
+                const node5 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node5) = Node { Left = node3 Right = node4 }
+                const node6 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node6) = Node { Left = node2 Right = node5 }
+                const node7 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node7) = Node { Left = null<*void>() Right = null<*void>() }
+                const node8 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node8) = Node { Left = null<*void>() Right = null<*void>() }
+                const node9 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node9) = Node { Left = node7 Right = node8 }
+                const node10 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node10) = Node { Left = null<*void>() Right = null<*void>() }
+                const node11 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node11) = Node { Left = null<*void>() Right = null<*void>() }
+                const node12 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node12) = Node { Left = node10 Right = node11 }
+                const node13 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node13) = Node { Left = node9 Right = node12 }
+                const node14 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node14) = Node { Left = node6 Right = node13 }
+                const node15 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node15) = Node { Left = null<*void>() Right = null<*void>() }
+                const node16 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node16) = Node { Left = null<*void>() Right = null<*void>() }
+                const node17 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node17) = Node { Left = node15 Right = node16 }
+                const node18 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node18) = Node { Left = null<*void>() Right = null<*void>() }
+                const node19 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node19) = Node { Left = null<*void>() Right = null<*void>() }
+                const node20 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node20) = Node { Left = node18 Right = node19 }
+                const node21 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node21) = Node { Left = node17 Right = node20 }
+                const node22 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node22) = Node { Left = null<*void>() Right = null<*void>() }
+                const node23 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node23) = Node { Left = null<*void>() Right = null<*void>() }
+                const node24 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node24) = Node { Left = node22 Right = node23 }
+                const node25 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node25) = Node { Left = null<*void>() Right = null<*void>() }
+                const node26 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node26) = Node { Left = null<*void>() Right = null<*void>() }
+                const node27 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node27) = Node { Left = node25 Right = node26 }
+                const node28 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node28) = Node { Left = node24 Right = node27 }
+                const node29 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node29) = Node { Left = node21 Right = node28 }
+                const node30 = takeNode(addressOf(cursor))
+                *pointerCast<*Node>(node30) = Node { Left = node14 Right = node29 }
+                (*pool).Next = cursor
+                current = node30
+            } else {
+                const node0 = allocateNode(pool)
+                *pointerCast<*Node>(node0) = Node { Left = null<*void>() Right = null<*void>() }
+                const node1 = allocateNode(pool)
+                *pointerCast<*Node>(node1) = Node { Left = null<*void>() Right = null<*void>() }
+                const node2 = allocateNode(pool)
+                *pointerCast<*Node>(node2) = Node { Left = node0 Right = node1 }
+                const node3 = allocateNode(pool)
+                *pointerCast<*Node>(node3) = Node { Left = null<*void>() Right = null<*void>() }
+                const node4 = allocateNode(pool)
+                *pointerCast<*Node>(node4) = Node { Left = null<*void>() Right = null<*void>() }
+                const node5 = allocateNode(pool)
+                *pointerCast<*Node>(node5) = Node { Left = node3 Right = node4 }
+                const node6 = allocateNode(pool)
+                *pointerCast<*Node>(node6) = Node { Left = node2 Right = node5 }
+                const node7 = allocateNode(pool)
+                *pointerCast<*Node>(node7) = Node { Left = null<*void>() Right = null<*void>() }
+                const node8 = allocateNode(pool)
+                *pointerCast<*Node>(node8) = Node { Left = null<*void>() Right = null<*void>() }
+                const node9 = allocateNode(pool)
+                *pointerCast<*Node>(node9) = Node { Left = node7 Right = node8 }
+                const node10 = allocateNode(pool)
+                *pointerCast<*Node>(node10) = Node { Left = null<*void>() Right = null<*void>() }
+                const node11 = allocateNode(pool)
+                *pointerCast<*Node>(node11) = Node { Left = null<*void>() Right = null<*void>() }
+                const node12 = allocateNode(pool)
+                *pointerCast<*Node>(node12) = Node { Left = node10 Right = node11 }
+                const node13 = allocateNode(pool)
+                *pointerCast<*Node>(node13) = Node { Left = node9 Right = node12 }
+                const node14 = allocateNode(pool)
+                *pointerCast<*Node>(node14) = Node { Left = node6 Right = node13 }
+                const node15 = allocateNode(pool)
+                *pointerCast<*Node>(node15) = Node { Left = null<*void>() Right = null<*void>() }
+                const node16 = allocateNode(pool)
+                *pointerCast<*Node>(node16) = Node { Left = null<*void>() Right = null<*void>() }
+                const node17 = allocateNode(pool)
+                *pointerCast<*Node>(node17) = Node { Left = node15 Right = node16 }
+                const node18 = allocateNode(pool)
+                *pointerCast<*Node>(node18) = Node { Left = null<*void>() Right = null<*void>() }
+                const node19 = allocateNode(pool)
+                *pointerCast<*Node>(node19) = Node { Left = null<*void>() Right = null<*void>() }
+                const node20 = allocateNode(pool)
+                *pointerCast<*Node>(node20) = Node { Left = node18 Right = node19 }
+                const node21 = allocateNode(pool)
+                *pointerCast<*Node>(node21) = Node { Left = node17 Right = node20 }
+                const node22 = allocateNode(pool)
+                *pointerCast<*Node>(node22) = Node { Left = null<*void>() Right = null<*void>() }
+                const node23 = allocateNode(pool)
+                *pointerCast<*Node>(node23) = Node { Left = null<*void>() Right = null<*void>() }
+                const node24 = allocateNode(pool)
+                *pointerCast<*Node>(node24) = Node { Left = node22 Right = node23 }
+                const node25 = allocateNode(pool)
+                *pointerCast<*Node>(node25) = Node { Left = null<*void>() Right = null<*void>() }
+                const node26 = allocateNode(pool)
+                *pointerCast<*Node>(node26) = Node { Left = null<*void>() Right = null<*void>() }
+                const node27 = allocateNode(pool)
+                *pointerCast<*Node>(node27) = Node { Left = node25 Right = node26 }
+                const node28 = allocateNode(pool)
+                *pointerCast<*Node>(node28) = Node { Left = node24 Right = node27 }
+                const node29 = allocateNode(pool)
+                *pointerCast<*Node>(node29) = Node { Left = node21 Right = node28 }
+                const node30 = allocateNode(pool)
+                *pointerCast<*Node>(node30) = Node { Left = node14 Right = node29 }
+                current = node30
+            }
+            var slot = start + 4
+            var tail = position
+            while (tail & 1) != 0 {
+                const parent = allocateNode(pool)
+                *pointerCast<*Node>(parent) = Node { Left = *slot Right = current }
+                current = parent
+                slot += 1
+                tail = tail >> 1
+            }
+            *slot = current
+            position += 1
+        }
+        return *(start + usize.From(depth))
+    }
+}
+
+fn countTree(root *void, start **void) u64 {
+    // Every internal node has both children, as established by tree().
+    if isNull(root) return 0
+    // SAFETY: depth is at most 22. Each live node belongs to the pool holding root.
+    unsafe {
+        var top = start
+        var current = root
+        var count u64 = 0
+        while true {
+            // At depth 22 the complete tree has fewer than 2^24 nodes.
+            count = (count & 16777215) + 1
+            const item = pointerCast<*Node>(current)
+            const left = (*item).Left
+            if !isNull(left) {
+                const right = (*item).Right
+                const leftBranch = pointerAddress((*pointerCast<*Node>(left)).Left)
+                const rightBranch = pointerAddress((*pointerCast<*Node>(right)).Left)
+                if (leftBranch | rightBranch) == 0 {
+                    count = (count & 16777215) + 2
+                } else {
+                    *top = right
+                    top += 1
+                    current = left
+                    continue
+                }
+            }
+            if pointerAddress(top) == pointerAddress(start) return count
+            top -= 1
+            current = *top
+        }
+        return count
+    }
+}
+
+fn depthLine(depth u64, result u64) String {
+    format.U64(depth) + "\t check: " + format.U64(result)
+}
+
+fn benchmark(args [String], start **void) i32 {
+    if len(args) != 1 return 2
+    if args[0] == "allocation-error" {
+        discard newBlock(18446744073709551615)
+        return 4
+    }
+    const input = parse.U64(args[0]) else { return 2 }
+    if input > 21 return 2
+    const minimum u64 = 4
+    const maximum = if input < minimum + 2 { minimum + 2 } else { input }
+    // SAFETY: both pools own their chunks and stay live through every visit.
+    unsafe {
+        var durable = Arena { Head = null<*Block>() Active = null<*Block>()
+                              Next = null<*u8>() End = null<*u8>() }
+        var temporary = Arena { Head = null<*Block>() Active = null<*Block>()
+                                 Next = null<*u8>() End = null<*u8>() }
+        const persistent = addressOf(durable)
+        const transient = addressOf(temporary)
+        const stretch = maximum + 1
+        print("stretch tree of depth " + depthLine(stretch, countTree(tree(persistent, stretch, start), start)))
+        clearPool(persistent)
+        const longLived = tree(persistent, maximum, start)
+        var depth = minimum
+        while depth <= maximum {
+            const one u64 = 1
+            const iterations = one << (maximum - depth + minimum)
+            var iteration u64 = 0
+            var check u64 = 0
+            while iteration < iterations {
+                check += countTree(tree(transient, depth, start), start)
+                clearPool(transient)
+                iteration += 1
+            }
+            print(format.U64(iterations) + "\t trees of depth " + depthLine(depth, check))
+            depth += 2
+        }
+        print("long lived tree of depth " + depthLine(maximum, countTree(longLived, start)))
+        destroyPool(transient)
+        destroyPool(persistent)
+        return 0
+    }
+}
+
+fn main(args [String]) i32 {
+    // SAFETY: the tree and traversal use the stack only for the duration of benchmark.
+    unsafe {
+        var pending [23]*void = [
+            null<*void>(), null<*void>(), null<*void>(), null<*void>(),
+            null<*void>(), null<*void>(), null<*void>(), null<*void>(),
+            null<*void>(), null<*void>(), null<*void>(), null<*void>(),
+            null<*void>(), null<*void>(), null<*void>(), null<*void>(),
+            null<*void>(), null<*void>(), null<*void>(), null<*void>(),
+            null<*void>(), null<*void>(), null<*void>()
+        ]
+        return benchmark(args, addressOf(pending[0]))
+    }
+}

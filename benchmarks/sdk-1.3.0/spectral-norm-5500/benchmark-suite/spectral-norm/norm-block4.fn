@@ -1,0 +1,121 @@
+import std.format
+import std.parse
+
+extern c fn allocate(count usize, size usize) *void as calloc
+extern c fn release(value *void) void as free
+extern c fn root(value f64) f64 as sqrt
+
+fn product(destination *f64, source *const f64, size usize, transpose bool) void {
+    // SAFETY: the two disjoint buffers each contain size doubles.
+    unsafe {
+        var row usize = 0
+        const limit = size - size % 4
+        while row < limit {
+            const base = f64.From(row) else { panic("spectral norm row out of range") }
+            const r0 = base
+            var denominator0 = r0 * (r0 + 1.0) * 0.5 + (if transpose { 0.0 } else { r0 }) + 1.0
+            var delta0 = r0 + (if transpose { 2.0 } else { 1.0 })
+            var sum0 f64 = 0.0
+            const r1 = base + 1.0
+            var denominator1 = r1 * (r1 + 1.0) * 0.5 + (if transpose { 0.0 } else { r1 }) + 1.0
+            var delta1 = r1 + (if transpose { 2.0 } else { 1.0 })
+            var sum1 f64 = 0.0
+            const r2 = base + 2.0
+            var denominator2 = r2 * (r2 + 1.0) * 0.5 + (if transpose { 0.0 } else { r2 }) + 1.0
+            var delta2 = r2 + (if transpose { 2.0 } else { 1.0 })
+            var sum2 f64 = 0.0
+            const r3 = base + 3.0
+            var denominator3 = r3 * (r3 + 1.0) * 0.5 + (if transpose { 0.0 } else { r3 }) + 1.0
+            var delta3 = r3 + (if transpose { 2.0 } else { 1.0 })
+            var sum3 f64 = 0.0
+            var column usize = 0
+            while column < size {
+                const item = *(source + column)
+                sum0 += item / denominator0
+                denominator0 += delta0
+                delta0 += 1.0
+                sum1 += item / denominator1
+                denominator1 += delta1
+                delta1 += 1.0
+                sum2 += item / denominator2
+                denominator2 += delta2
+                delta2 += 1.0
+                sum3 += item / denominator3
+                denominator3 += delta3
+                delta3 += 1.0
+                column += 1
+            }
+            *(destination + row + 0) = sum0
+            *(destination + row + 1) = sum1
+            *(destination + row + 2) = sum2
+            *(destination + row + 3) = sum3
+            row += 4
+        }
+        while row < size {
+            const r = f64.From(row) else { panic("spectral norm row out of range") }
+            const shift = if transpose { 0.0 } else { r }
+            var denominator = r * (r + 1.0) * 0.5 + shift + 1.0
+            var delta = r + (if transpose { 2.0 } else { 1.0 })
+            var sum f64 = 0.0
+            var column usize = 0
+            while column < size {
+                sum += *(source + column) / denominator
+                denominator += delta
+                delta += 1.0
+                column += 1
+            }
+            *(destination + row) = sum
+            row += 1
+        }
+    }
+}
+
+fn gram(destination *f64, source *const f64, scratch *f64, size usize) void {
+    product(scratch, source, size, false)
+    product(destination, scratch, size, true)
+}
+
+fn spectralNorm(size usize) f64 {
+    // SAFETY: each allocation has space for size doubles and remains live through the last access.
+    unsafe {
+        const first = allocate(size, sizeOf<f64>())
+        const second = allocate(size, sizeOf<f64>())
+        const third = allocate(size, sizeOf<f64>())
+        if isNull(first) || isNull(second) || isNull(third) { panic("spectral norm allocation failed") }
+        const u = pointerCast<*f64>(first)
+        const v = pointerCast<*f64>(second)
+        const scratch = pointerCast<*f64>(third)
+        var index usize = 0
+        while index < size {
+            *(u + index) = 1.0
+            index += 1
+        }
+        var iteration u64 = 0
+        while iteration < 10 {
+            gram(v, u, scratch, size)
+            gram(u, v, scratch, size)
+            iteration += 1
+        }
+        var uv f64 = 0.0
+        var vv f64 = 0.0
+        index = 0
+        while index < size {
+            const value = *(v + index)
+            uv += *(u + index) * value
+            vv += value * value
+            index += 1
+        }
+        release(third)
+        release(second)
+        release(first)
+        return root(uv / vv)
+    }
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const size = parse.U64(args[0]) else { return 2 }
+    if size == 0 || size > 8192 return 2
+    print(format.F64(spectralNorm(usize.From(size))))
+    0
+}

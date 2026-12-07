@@ -1,0 +1,29 @@
+import std.bytes
+import std.format
+import std.fs
+import std.parse
+import std.time
+
+fn copy(input bytes.Bytes) own bytes.Bytes {
+    const result = input.Copy() else { panic("byte copy failed") }
+    result
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 2 return 2
+    const input = fs.ReadBytesSync("fixtures/" + args[0] + ".bin", 4096) else { return 3 }
+    const rounds = parse.U64(args[1]) else { return 4 }
+    var result = copy(input)
+    if !bytes.ConstantTimeEqual(result, input) return 5
+    var round u64 = 0
+    const start = time.MonotonicNow()
+    while round < rounds {
+        const previous = replace result with copy(input)
+        discard previous
+        round += 1
+    }
+    const elapsed = time.MonotonicNow().Since(start) else { return 6 }
+    if !bytes.ConstantTimeEqual(result, input) return 7
+    print(format.I64(elapsed.Nanoseconds()))
+    0
+}

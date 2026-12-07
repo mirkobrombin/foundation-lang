@@ -1,0 +1,54 @@
+import std.bytes
+import std.format
+import std.fs
+import std.parse
+import std.time
+
+fn load(path String, limit u64) own bytes.Bytes {
+    const data = fs.ReadBytesSync("" + path, limit) else error {
+        discard error
+        panic("cannot read hash fixture")
+    }
+    data
+}
+
+fn hash(data bytes.Bytes) [32]u8 {
+    const result = bytes.SumSha256(data) else { panic("SHA-256 sum failed") }
+    result
+}
+
+fn matches(value [32]u8, expected bytes.Bytes) bool {
+    var index usize = 0
+    while index < 32 {
+        const byte = expected.At(u64.From(index)) else { return false }
+        if u64.From(value[index]) != byte return false
+        index += 1
+    }
+    true
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 2 return 2
+    const name = "" + args[0]
+    const rounds = parse.U64(args[1]) else error {
+        discard error
+        return 2
+    }
+    const input = load("fixtures/" + name + ".bin", 1048576)
+    const expected = load("fixtures/" + name + ".sha", 32)
+    var digest = hash(input)
+    if !matches(digest, expected) return 3
+    var round u64 = 0
+    const start = time.MonotonicNow()
+    while round < rounds {
+        digest = hash(input)
+        round += 1
+    }
+    const elapsed = time.MonotonicNow().Since(start) else error {
+        discard error
+        return 4
+    }
+    if !matches(digest, expected) return 5
+    print(format.I64(elapsed.Nanoseconds()))
+    0
+}

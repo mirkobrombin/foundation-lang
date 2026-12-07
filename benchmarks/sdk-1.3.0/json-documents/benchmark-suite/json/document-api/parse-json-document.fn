@@ -1,0 +1,68 @@
+import std.format
+import std.fs
+import std.json
+import std.parse
+import std.time
+
+fn load(path String) String {
+    const data = fs.ReadTextSync("" + path, 1048576) else error {
+        discard error
+        panic("cannot read JSON fixture")
+    }
+    data
+}
+
+fn collect(input String) u64 {
+    const document = match json.ParseDocument(input) {
+        Some(value): value
+        None: panic("invalid JSON fixture")
+    }
+    var index u64 = 0
+    var total u64 = 0
+    while true {
+        match document.TokenAt(index) {
+            None: { break }
+            Some(token): {
+                match token.Kind {
+                    Null: { total += 1 }
+                    False: { total += 7 }
+                    True: { total += 13 }
+                    Number: { total += token.ByteLen }
+                    Text: { total += token.ByteLen }
+                    Key: { total += token.ByteLen }
+                    Array: {}
+                    Object: {}
+                }
+            }
+        }
+        index += 1
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 2 return 2
+    const base = "fixtures/" + args[0]
+    const input = load(base + ".json")
+    const expected = parse.U64(load(base + ".sum")) else error {
+        discard error
+        return 3
+    }
+    const rounds = parse.U64(args[1]) else error {
+        discard error
+        return 4
+    }
+    if collect(input) != expected return 5
+    var round u64 = 0
+    const start = time.MonotonicNow()
+    while round < rounds {
+        if collect(input) != expected return 6
+        round += 1
+    }
+    const elapsed = time.MonotonicNow().Since(start) else error {
+        discard error
+        return 7
+    }
+    print(format.I64(elapsed.Nanoseconds()))
+    0
+}

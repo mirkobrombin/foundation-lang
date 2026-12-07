@@ -1,0 +1,145 @@
+import std.format
+import std.fs
+import std.text
+
+extern c fn allocate(count usize, size usize) *void as calloc
+extern c fn release(memory *void) void as free
+
+fn sieve() u64 {
+    const limit usize = 8000000
+    // SAFETY: the live buffer contains limit initialized bytes, and all offsets are below limit.
+    unsafe {
+        const memory = allocate(limit, 1)
+        if isNull(memory) { panic("sieve allocation failed") }
+        const composite = pointerCast<*u8>(memory)
+        var prime usize = 2
+        while prime * prime < limit {
+            if *(composite + prime) == 0 {
+                var multiple = prime * prime
+                while multiple < limit {
+                    *(composite + multiple) = 1
+                    multiple += prime
+                }
+            }
+            prime += 1
+        }
+        var index usize = 2
+        var count u64 = 0
+        while index < limit {
+            if *(composite + index) == 0 { count += 1 }
+            index += 1
+        }
+        release(memory)
+        return count
+    }
+}
+
+fn matrix() u64 {
+    const size usize = 448
+    const length = size * size
+    // SAFETY: both arrays hold length u64 values, and all subscripts are less than size squared.
+    unsafe {
+        const leftMemory = allocate(length, sizeOf<u64>())
+        const rightMemory = allocate(length, sizeOf<u64>())
+        if isNull(leftMemory) || isNull(rightMemory) { panic("matrix allocation failed") }
+        const left = pointerCast<*u64>(leftMemory)
+        const right = pointerCast<*u64>(rightMemory)
+        var index usize = 0
+        while index < length {
+            *(left + index) = u64.From(index % 29)
+            *(right + index) = u64.From((index * 3 + 7) % 31)
+            index += 1
+        }
+        var row usize = 0
+        var total u64 = 0
+        while row < size {
+            var column usize = 0
+            while column < size {
+                var k usize = 0
+                var dot u64 = 0
+                while k < size {
+                    dot += *(left + row * size + k) * *(right + column * size + k)
+                    k += 1
+                }
+                total += dot
+                column += 1
+            }
+            row += 1
+        }
+        release(rightMemory)
+        release(leftMemory)
+        return total
+    }
+}
+
+fn mandelbrot() u64 {
+    var y i32 = 0
+    var total u64 = 0
+    while y < 900 {
+        const ci = f64.From(y - 450) / 512.0
+        var x i32 = 0
+        while x < 1200 {
+            const cr = f64.From(x - 770) / 512.0
+            var zr f64 = 0.0
+            var zi f64 = 0.0
+            var count u64 = 0
+            while count < 60 && zr * zr + zi * zi <= 4.0 {
+                const next = zr * zr - zi * zi + cr
+                zi = 2.0 * zr * zi + ci
+                zr = next
+                count += 1
+            }
+            total += count
+            x += 1
+        }
+        y += 1
+    }
+    total
+}
+
+fn decimal(path String) u64 {
+    const input = fs.ReadTextSync("" + path, 67108864) else failure {
+        discard failure
+        panic("cannot read decimal input")
+    }
+    var index u64 = 0
+    var total u64 = 0
+    var value u64 = 0
+    const length = text.ByteLen(input)
+    while index < length {
+        const byte = text.ByteAt(input, index) else failure {
+            discard failure
+            panic("decimal offset out of bounds")
+        }
+        if byte == 10 {
+            total += value
+            value = 0
+        } else {
+            value = value * 10 + u64.From(byte - 48)
+        }
+        index += 1
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    if len(args) == 0 return 2
+    const name = "" + args[0]
+    var result u64 = 0
+    if name == "sieve" {
+        result = sieve()
+    } else {
+        if name == "matrix" {
+            result = matrix()
+        } else {
+            if name == "mandelbrot" {
+                result = mandelbrot()
+            } else {
+                if name != "decimal" || len(args) != 2 return 2
+                result = decimal(args[1])
+            }
+        }
+    }
+    print(name + " " + format.U64(result))
+    0
+}

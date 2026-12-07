@@ -1,0 +1,285 @@
+import std.io
+import std.parse
+
+extern c fn allocate(length usize) *u8 as malloc
+extern c fn release(data *u8) void as free
+extern c var stdout *void as stdout
+extern c fn writeFile(data *const u8, size usize, count usize, file *void) usize as fwrite
+extern c fn flushFile(file *void) i32 as fflush
+
+struct Writer {
+    data *u8
+    used usize = 0
+
+    fn reserveLine(&self, length usize) *u8 {
+        if self.used > 65536 - length { self.flush() }
+        // SAFETY: the requested line fits in the remaining buffer.
+        unsafe {
+            const line = self.data + self.used
+            self.used += length
+            return line
+        }
+    }
+
+    fn flush(&self) void {
+        if self.used == 0 return
+        // SAFETY: stdout is open and used counts the initialized prefix of this buffer.
+        unsafe {
+            if writeFile(self.data, 1, self.used, stdout) != self.used || flushFile(stdout) != 0 {
+                panic("cannot write FASTA output")
+            }
+        }
+        self.used = 0
+    }
+
+    fn header(&self, value String) void {
+        self.flush()
+        io.WriteStdoutText(value) else { panic("cannot write FASTA header") }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: this writer releases its allocation exactly once.
+        unsafe { release(self.data) }
+    }
+}
+
+fn newWriter() Writer {
+    // SAFETY: Writer takes sole ownership of the allocation.
+    unsafe {
+        const data = allocate(65536)
+        if data == null<*u8>() { panic("cannot allocate FASTA writer") }
+        return Writer { data = data }
+    }
+}
+
+fn copySequence(&output Writer, length u64, template [287]u8) void {
+    var position usize = 0
+    var remaining = length
+    const periodLines = len(template)
+    const periodBases = u64.From(periodLines * 60)
+    if remaining >= periodBases {
+        const periodBytes = periodLines * 61
+        // SAFETY: the period buffer holds periodLines complete lines.
+        unsafe {
+            const period = allocate(periodBytes)
+            if isNull(period) { panic("cannot allocate FASTA repeat block") }
+            var line usize = 0
+            while line < periodLines {
+                const outputLine = period + line * 61
+                var column usize = 0
+                while column < 60 {
+                    *(outputLine + column) = template[position]
+                    position += 1
+                    if position == periodLines { position = 0 }
+                    column += 1
+                }
+                *(outputLine + 60) = 10
+                line += 1
+            }
+            while remaining >= periodBases {
+                copyMemory(output.reserveLine(periodBytes), period, periodBytes)
+                remaining -= periodBases
+            }
+            release(period)
+        }
+    }
+    while remaining != 0 {
+        const width = if remaining < 60 { usize.From(remaining) } else { 60 }
+        const line = output.reserveLine(width + 1)
+        var column usize = 0
+        // SAFETY: reserveLine provides width + 1 writable bytes.
+        unsafe {
+            while column < width {
+                *(line + column) = template[position]
+                position += 1
+                if position == len(template) { position = 0 }
+                column += 1
+            }
+            *(line + width) = 10
+        }
+        remaining -= u64.From(width)
+    }
+}
+
+fn weightedSequence(
+    &output Writer,
+    length u64,
+    symbols [15]u8,
+    weights [15]f64,
+    &state Random
+) void {
+    var limits [15]f64 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    var total f64 = 0.0
+    var index usize = 0
+    while index < len(weights) {
+        total += weights[index]
+        limits[index] = total
+        index += 1
+    }
+    var seed = state.seed
+    var remaining = length
+    while remaining != 0 {
+        const width = if remaining < 60 { usize.From(remaining) } else { 60 }
+        const line = output.reserveLine(width + 1)
+        var column usize = 0
+        // SAFETY: reserveLine provides width + 1 writable bytes.
+        unsafe {
+            while column < width {
+                seed = (seed * 3877 + 29573) % 139968
+                const sample = f64.From(seed) / 139968.0
+                var selected usize = 4
+                if sample >= limits[3] {
+                    selected = if sample < limits[9] {
+                        if sample < limits[6] {
+                            if sample < limits[5] {
+                                if sample < limits[4] {
+                                    4
+                                } else {
+                                    5
+                                }
+                            } else {
+                                6
+                            }
+                        } else {
+                            if sample < limits[8] {
+                                if sample < limits[7] {
+                                    7
+                                } else {
+                                    8
+                                }
+                            } else {
+                                9
+                            }
+                        }
+                    } else {
+                        if sample < limits[12] {
+                            if sample < limits[11] {
+                                if sample < limits[10] {
+                                    10
+                                } else {
+                                    11
+                                }
+                            } else {
+                                12
+                            }
+                        } else {
+                            if sample < limits[13] {
+                                13
+                            } else {
+                                14
+                            }
+                        }
+                    }
+                } else {
+                    const first usize = if sample >= limits[0] { 1 } else { 0 }
+                    const second usize = if sample >= limits[1] { 1 } else { 0 }
+                    const third usize = if sample >= limits[2] { 1 } else { 0 }
+                    selected = first + second + third
+                }
+                *(line + column) = symbols[selected]
+                column += 1
+            }
+            *(line + width) = 10
+        }
+        remaining -= u64.From(width)
+    }
+    state.seed = seed
+}
+
+fn weightedSequenceFour(
+    &output Writer,
+    length u64,
+    symbols [4]u8,
+    weights [4]f64,
+    &state Random
+) void {
+    var limits [15]f64 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    var total f64 = 0.0
+    var index usize = 0
+    while index < len(weights) {
+        total += weights[index]
+        limits[index] = total
+        index += 1
+    }
+    var seed = state.seed
+    var remaining = length
+    while remaining != 0 {
+        const width = if remaining < 60 { usize.From(remaining) } else { 60 }
+        const line = output.reserveLine(width + 1)
+        var column usize = 0
+        // SAFETY: reserveLine provides width + 1 writable bytes.
+        unsafe {
+            while column < width {
+                seed = (seed * 3877 + 29573) % 139968
+                const sample = f64.From(seed) / 139968.0
+                var selected usize = 0
+                const first usize = if sample >= limits[0] { 1 } else { 0 }
+                const second usize = if sample >= limits[1] { 1 } else { 0 }
+                const third usize = if sample >= limits[2] { 1 } else { 0 }
+                selected = first + second + third
+                *(line + column) = symbols[selected]
+                column += 1
+            }
+            *(line + width) = 10
+        }
+        remaining -= u64.From(width)
+    }
+    state.seed = seed
+}
+
+struct Random {
+    seed u32 = 42
+
+    fn next(&self) f64 {
+        self.seed = (self.seed * 3877 + 29573) % 139968
+        f64.From(self.seed) / 139968.0
+    }
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const n = parse.U64(args[0]) else { return 2 }
+    if n > 25000000 return 2
+    var output = newWriter()
+    var state = Random {}
+    output.header(">ONE Homo sapiens alu\n")
+    copySequence(&output, n * 2, alu())
+    output.header(">TWO IUB ambiguity codes\n")
+    const iub [15]u8 = [97, 99, 103, 116, 66, 68, 72, 75, 77, 78, 82, 83, 86, 87, 89]
+    const iubWeights [15]f64 = [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02,
+        0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02]
+    weightedSequence(&output, n * 3, iub, iubWeights, &state)
+    output.header(">THREE Homo sapiens frequency\n")
+    const bases [4]u8 = [97, 99, 103, 116]
+    const weights [4]f64 = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]
+    weightedSequenceFour(&output, n * 5, bases, weights, &state)
+    output.flush()
+    0
+}
+
+fn alu() [287]u8 {
+    [
+        71, 71, 67, 67, 71, 71, 71, 67, 71, 67, 71, 71, 84, 71, 71,
+        67, 84, 67, 65, 67, 71, 67, 67, 84, 71, 84, 65, 65, 84, 67,
+        67, 67, 65, 71, 67, 65, 67, 84, 84, 84, 71, 71, 71, 65, 71,
+        71, 67, 67, 71, 65, 71, 71, 67, 71, 71, 71, 67, 71, 71, 65,
+        84, 67, 65, 67, 67, 84, 71, 65, 71, 71, 84, 67, 65, 71, 71,
+        65, 71, 84, 84, 67, 71, 65, 71, 65, 67, 67, 65, 71, 67, 67,
+        84, 71, 71, 67, 67, 65, 65, 67, 65, 84, 71, 71, 84, 71, 65,
+        65, 65, 67, 67, 67, 67, 71, 84, 67, 84, 67, 84, 65, 67, 84,
+        65, 65, 65, 65, 65, 84, 65, 67, 65, 65, 65, 65, 65, 84, 84,
+        65, 71, 67, 67, 71, 71, 71, 67, 71, 84, 71, 71, 84, 71, 71,
+        67, 71, 67, 71, 67, 71, 67, 67, 84, 71, 84, 65, 65, 84, 67,
+        67, 67, 65, 71, 67, 84, 65, 67, 84, 67, 71, 71, 71, 65, 71,
+        71, 67, 84, 71, 65, 71, 71, 67, 65, 71, 71, 65, 71, 65, 65,
+        84, 67, 71, 67, 84, 84, 71, 65, 65, 67, 67, 67, 71, 71, 71,
+        65, 71, 71, 67, 71, 71, 65, 71, 71, 84, 84, 71, 67, 65, 71,
+        84, 71, 65, 71, 67, 67, 71, 65, 71, 65, 84, 67, 71, 67, 71,
+        67, 67, 65, 67, 84, 71, 67, 65, 67, 84, 67, 67, 65, 71, 67,
+        67, 84, 71, 71, 71, 67, 71, 65, 67, 65, 71, 65, 71, 67, 71,
+        65, 71, 65, 67, 84, 67, 67, 71, 84, 67, 84, 67, 65, 65, 65,
+        65, 65
+    ]
+}

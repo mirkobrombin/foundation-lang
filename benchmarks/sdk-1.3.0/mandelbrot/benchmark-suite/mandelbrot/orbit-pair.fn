@@ -1,0 +1,214 @@
+import std.format
+import std.fs
+import std.text
+
+extern c fn allocate(count usize, size usize) *void as calloc
+extern c fn release(memory *void) void as free
+
+fn sieve() u64 {
+    const limit usize = 8000000
+    // SAFETY: the live buffer contains limit initialized bytes, and all offsets are below limit.
+    unsafe {
+        const memory = allocate(limit, 1)
+        if isNull(memory) { panic("sieve allocation failed") }
+        const composite = pointerCast<*u8>(memory)
+        var prime usize = 2
+        while prime * prime < limit {
+            if *(composite + prime) == 0 {
+                var multiple = prime * prime
+                while multiple < limit {
+                    *(composite + multiple) = 1
+                    multiple += prime
+                }
+            }
+            prime += 1
+        }
+        var index usize = 2
+        var count u64 = 0
+        while index < limit {
+            if *(composite + index) == 0 { count += 1 }
+            index += 1
+        }
+        release(memory)
+        return count
+    }
+}
+
+fn matrix() u64 {
+    const size usize = 448
+    const length = size * size
+    // SAFETY: both arrays hold length u64 values, and all subscripts are less than size squared.
+    unsafe {
+        const leftMemory = allocate(length, sizeOf<u8>())
+        const rightMemory = allocate(length, sizeOf<u8>())
+        if isNull(leftMemory) || isNull(rightMemory) { panic("matrix allocation failed") }
+        const left = pointerCast<*u8>(leftMemory)
+        const right = pointerCast<*u8>(rightMemory)
+        var index usize = 0
+        while index < length {
+            const leftValue = u8.From(index % 29) else { panic("left byte out of range") }
+            const rightValue = u8.From((index * 3 + 7) % 31) else { panic("right byte out of range") }
+            *(left + index) = leftValue
+            *(right + index) = rightValue
+            index += 1
+        }
+        var row usize = 0
+        var total u64 = 0
+        while row < size {
+            var column usize = 0
+            while column < size {
+                var k usize = 0
+                var dot u64 = 0
+                while k < size {
+                    dot += u64.From(*(left + row * size + k)) * u64.From(*(right + column * size + k))
+                    k += 1
+                }
+                total += dot
+                column += 1
+            }
+            row += 1
+        }
+        release(rightMemory)
+        release(leftMemory)
+        return total
+    }
+}
+
+// The grid has |c| < 2, so the first two iterations always execute.
+fn mandelbrotOrbit(cr f64, ci f64) u64 {
+    var zr = cr * cr - ci * ci + cr
+    var zi = 2.0 * cr * ci + ci
+    var count u64 = 2
+    while count < 60 && zr * zr + zi * zi <= 4.0 {
+        const next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        count += 1
+    }
+    count
+}
+
+fn mandelbrotInterior(cr f64, ci f64) bool {
+    const x = cr - 0.25
+    const yy = ci * ci
+    const q = x * x + yy
+    const bulb = cr + 1.0
+    q * (q + x) < yy * 0.25 - 0.000000000001 ||
+        bulb * bulb + yy < 0.0625 - 0.000000000001
+}
+
+struct OrbitPair {
+    left u64
+    right u64
+}
+
+fn orbitPair(a f64, b f64, ci f64) OrbitPair {
+    var ar = a * a - ci * ci + a
+    var ai = 2.0 * a * ci + ci
+    var br = b * b - ci * ci + b
+    var bi = 2.0 * b * ci + ci
+    var count u64 = 2
+    while count < 60 && ar * ar + ai * ai <= 4.0 && br * br + bi * bi <= 4.0 {
+        const nextA = ar * ar - ai * ai + a
+        const nextB = br * br - bi * bi + b
+        ai = 2.0 * ar * ai + ci
+        bi = 2.0 * br * bi + ci
+        ar = nextA
+        br = nextB
+        count += 1
+    }
+    var left = count
+    while left < 60 && ar * ar + ai * ai <= 4.0 {
+        const next = ar * ar - ai * ai + a
+        ai = 2.0 * ar * ai + ci
+        ar = next
+        left += 1
+    }
+    var right = count
+    while right < 60 && br * br + bi * bi <= 4.0 {
+        const next = br * br - bi * bi + b
+        bi = 2.0 * br * bi + ci
+        br = next
+        right += 1
+    }
+    OrbitPair { left = left right = right }
+}
+
+fn mandelbrot() u64 {
+    var y i32 = 0
+    var total u64 = 0
+    while y <= 450 {
+        var rowTotal u64 = 0
+        const ci = f64.From(y - 450) / 512.0
+        var x i32 = 0
+        while x < 1200 {
+            const left = f64.From(x - 770) / 512.0
+            const right = f64.From(x - 769) / 512.0
+            const insideLeft = mandelbrotInterior(left, ci)
+            const insideRight = mandelbrotInterior(right, ci)
+            if insideLeft || insideRight {
+                rowTotal += if insideLeft { 60 } else { mandelbrotOrbit(left, ci) }
+                rowTotal += if insideRight { 60 } else { mandelbrotOrbit(right, ci) }
+            } else {
+                const pair = orbitPair(left, right, ci)
+                rowTotal += pair.left + pair.right
+            }
+            x += 2
+        }
+        if y == 0 || y == 450 {
+            total += rowTotal
+        } else {
+            total += rowTotal * 2
+        }
+        y += 1
+    }
+    total
+}
+
+fn decimal(path String) u64 {
+    const reading = spawn fs.ReadText("" + path)
+    const input = $reading.wait() else failure {
+        discard failure
+        panic("cannot read decimal input")
+    }
+    var index u64 = 0
+    var total u64 = 0
+    var value u64 = 0
+    const length = text.ByteLen(input)
+    while index < length {
+        const byte = text.ByteAt(input, index) else failure {
+            discard failure
+            panic("decimal offset out of bounds")
+        }
+        if byte == 10 {
+            total += value
+            value = 0
+        } else {
+            value = value * 10 + u64.From(byte - 48)
+        }
+        index += 1
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    if len(args) == 0 return 2
+    const name = "" + args[0]
+    var result u64 = 0
+    if name == "sieve" {
+        result = sieve()
+    } else {
+        if name == "matrix" {
+            result = matrix()
+        } else {
+            if name == "mandelbrot" {
+                result = mandelbrot()
+            } else {
+                if name != "decimal" || len(args) != 2 return 2
+                result = decimal(args[1])
+            }
+        }
+    }
+    print(name + " " + format.U64(result))
+    0
+}
