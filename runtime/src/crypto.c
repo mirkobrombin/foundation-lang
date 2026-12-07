@@ -86,6 +86,38 @@ static const uint32_t fdn_sha256_constants[64] = {
     UINT32_C(0x90befffa), UINT32_C(0xa4506ceb), UINT32_C(0xbef9a3f7), UINT32_C(0xc67178f2),
 };
 
+#if defined(FDN_CRYPTO_X86)
+#if defined(__APPLE__)
+static unsigned fdn_crypto_avx_level(void) {
+    static atomic_uint capability;
+    unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
+    if (selected == 0) {
+        unsigned eax, ebx, ecx, edx;
+        selected = 1;
+        if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+            (ecx & (bit_AVX | bit_OSXSAVE)) == (bit_AVX | bit_OSXSAVE)) {
+            __asm__ __volatile__("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
+            if ((eax & 6U) == 6U) {
+                selected = 2;
+                if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
+                    (ebx & bit_AVX2) != 0) {
+                    selected = 3;
+                }
+            }
+        }
+        atomic_store_explicit(&capability, selected, memory_order_relaxed);
+    }
+    return selected;
+}
+
+#define FDN_CRYPTO_HAS_AVX() (fdn_crypto_avx_level() >= 2)
+#define FDN_CRYPTO_HAS_AVX2() (fdn_crypto_avx_level() == 3)
+#else
+#define FDN_CRYPTO_HAS_AVX() __builtin_cpu_supports("avx")
+#define FDN_CRYPTO_HAS_AVX2() __builtin_cpu_supports("avx2")
+#endif
+#endif
+
 static uint32_t fdn_rotate_right(uint32_t value, uint32_t count) {
     return (value >> count) | (value << (32U - count));
 }
@@ -1061,7 +1093,7 @@ int32_t foundation_runtime_bytes_copy(uint64_t handle, uint64_t *result) {
     }
 #if defined(FDN_CRYPTO_X86)
     if (value->length >= 3072 && value->length <= 16384 &&
-        __builtin_cpu_supports("avx2")) {
+        FDN_CRYPTO_HAS_AVX2()) {
         *result = fdn_bytes_copy_aligned(value);
         return 0;
     }
@@ -1117,7 +1149,7 @@ static inline int32_t fdn_try_copy_bytes(const fdn_bytes *value, size_t length, 
     copy->capacity = capacity;
     copy->inline_data = true;
 #if defined(FDN_BYTE_THREAD_CACHE) && defined(FDN_CRYPTO_X86)
-    if (length == 1024 && __builtin_cpu_supports("avx2")) {
+    if (length == 1024 && FDN_CRYPTO_HAS_AVX2()) {
         fdn_bytes_copy_medium_avx2(copy->data, value->data);
     } else
 #endif
@@ -1878,7 +1910,7 @@ int32_t foundation_runtime_sha256_sum(uint64_t handle, uint8_t *result) {
     }
     if (value->length > UINT64_MAX / 8U) return 2;
 #if defined(FDN_SHA256_X86)
-    if (fdn_sha256_has_x86() && __builtin_cpu_supports("avx")) {
+    if (fdn_sha256_has_x86() && FDN_CRYPTO_HAS_AVX()) {
         fdn_sha256_digest_x86(value->data, value->length, result);
         return 0;
     }
