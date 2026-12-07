@@ -102,6 +102,11 @@ if(NOT CHECK_SELFHOST_OPTIMIZATIONS)
     return()
 endif()
 
+function_body("${module}" "define [^\n]*@fdn_fn_rawFrameAddress_[0-9]+\\(" raw_leaf)
+if(raw_leaf MATCHES "fdn_frame")
+    message(FATAL_ERROR "generated LLVM gives the raw pointer leaf a frame:\n${raw_leaf}")
+endif()
+
 function_body("${module}" "define [^\n]*@fdn_fn_increment_[0-9]+\\(" checked_leaf)
 string(FIND "${checked_leaf}" "\ncheck.failed." failure_start)
 if(failure_start LESS 0)

@@ -1,3 +1,16 @@
+struct FrameProbe {
+    Value *u8
+}
+
+fn rawFrameAddress(probe *FrameProbe) usize {
+    // SAFETY: probe points to a live FrameProbe.
+    unsafe {
+        const value = pointerCast<*void>((*probe).Value)
+        if isNull(value) return 0
+        return pointerAddress(value)
+    }
+}
+
 fn smaller(left f64, right f64) bool {
     left < right
 }
@@ -30,6 +43,15 @@ fn main(args [String]) i32 {
         return increment(2147483647)
     }
     if increment(41) != 42 || fraction(13, 4) != 0.125 return 2
+    // SAFETY: the probe and its referent live through both calls.
+    unsafe {
+        var byte u8 = 0
+        var probe = FrameProbe { Value = null<*u8>() }
+        const address = addressOf(probe)
+        if rawFrameAddress(address) != 0 return 5
+        probe.Value = addressOf(byte)
+        if rawFrameAddress(address) != pointerAddress(addressOf(byte)) return 6
+    }
     if smaller(1.0, 2.0) {
         return total(len(args) + 8) - 108
     }

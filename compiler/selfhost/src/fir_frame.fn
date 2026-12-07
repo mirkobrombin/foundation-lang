@@ -87,6 +87,11 @@ fn firFramePlaceLoan(&function firFunction, loan firOwnershipExpression) bool {
     }
 }
 
+fn firFrameRawRead(&function firFunction, operandId u64) bool {
+    const operand = cExpressionTypeAt(&function, operandId)
+    operand.kind.Matches("Raw") || operand.kind.Matches("RawConst")
+}
+
 fn firFrameFreeExpression(
     &program firProgram,
     &function firFunction,
@@ -108,7 +113,17 @@ fn firFrameFreeExpression(
             _: false
         }
     }
-    if !firFrameTrivialValue(&program, &valueType) return false
+    if !firFrameTrivialValue(&program, &valueType) {
+        if !valueType.kind.Matches("StructValue") return false
+        return match value {
+            Unary(payload): match payload.operation {
+                Dereference: firFrameRawRead(&function, payload.operand) &&
+                    !cTypeRequiresDrop(&program, &valueType)
+                _: false
+            }
+            _: false
+        }
+    }
     match value {
         Integer(payload): { discard payload true }
         Floating(payload): { discard payload true }
@@ -123,10 +138,7 @@ fn firFrameFreeExpression(
             Not: true
             BitwiseNot: true
             Negate: firFrameFreeFloating(&valueType)
-            Dereference: {
-                const operand = cExpressionTypeAt(&function, payload.operand)
-                operand.kind.Matches("Raw") || operand.kind.Matches("RawConst")
-            }
+            Dereference: firFrameRawRead(&function, payload.operand)
             _: false
         }
         Binary(payload): {
@@ -149,6 +161,9 @@ fn firFrameFreeExpression(
             AlignOf: true
             OffsetOf: true
             NumericConversion: true
+            PointerAddress: true
+            PointerCast: true
+            IsNull: true
             Function: {
                 const packageName = "" + function.packageName
                 if firFrameStringRead(&program, payload.function, packageName) return true
