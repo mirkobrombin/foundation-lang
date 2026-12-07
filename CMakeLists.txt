@@ -4390,6 +4390,17 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
         )
     endforeach()
+    foreach(borrowed_values_backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.borrowed-values.${borrowed_values_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/borrowed-values.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/borrowed-values.out
+                -DBACKEND=${borrowed_values_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
     foreach(raw_record_backend IN ITEMS llvm c)
         add_test(
             NAME compiler.run.raw-pointer-c-record.${raw_record_backend}

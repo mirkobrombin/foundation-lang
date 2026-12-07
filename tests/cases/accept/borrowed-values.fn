@@ -1,0 +1,45 @@
+contract Shape {
+    fn Area(self) f64
+}
+
+struct Square implements Shape {
+    side f64
+
+    fn Area(self) f64 {
+        self.side * self.side
+    }
+}
+
+fn area(shape Shape, scale f64) f64 {
+    shape.Area() * scale
+}
+
+fn doubleArea(shape Shape) f64 {
+    area(shape, 2.0)
+}
+
+fn visit<T>(value Option<T>, callback fn(T) void) void {
+    match value {
+        Some(found): callback(found)
+        None: {}
+    }
+}
+
+fn small() f64 {
+    1e-12
+}
+
+fn main() i32 {
+    if small() <= 0.0 return 1
+    const square = Square { side = 3.0 }
+    if doubleArea(square) != 18.0 return 2
+
+    var received = 0
+    const value Option<i32> = .Some(42)
+    visit(value, fn(found i32) void capture(&received) {
+        received = found
+    })
+    if received != 42 return 3
+    print("borrowed values work")
+    0
+}
