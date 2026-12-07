@@ -5705,6 +5705,8 @@ class Analyzer {
         std::vector<std::optional<Type>> argumentExpectations(call.arguments.size());
         std::vector<ParameterMode> parameterModes(call.arguments.size(),
                                                   ParameterMode::TypeEncoded);
+        std::optional<AstFunctionId> directFunction;
+        std::vector<std::optional<Type>> inferred;
         auto preserveReadBorrows = false;
         if (const auto local = lookupLocal(call.callee); local.has_value()) {
             rejectNamedArguments(call.argumentNames, "function value call", span);
@@ -5746,7 +5748,13 @@ class Analyzer {
                 found = functions_.find("std.prelude." + call.callee);
             }
             if (found != functions_.end()) {
+                directFunction = found->second;
                 const auto &declaration = program_.functions[found->second];
+                inferred.resize(declaration.typeParameters.size());
+                for (std::size_t index = 0;
+                     index < explicitTypes.size() && index < inferred.size(); ++index) {
+                    inferred[index] = explicitTypes[index];
+                }
                 preserveReadBorrows = declaration.cSymbol.has_value();
                 const auto &signature = signatures_[found->second];
                 std::vector<std::string> parameterNames;
@@ -5819,8 +5827,39 @@ class Analyzer {
                                        call.callee == "cString" || call.callee == "pointerCast" ||
                                        (layoutOrKernelBuiltin && call.callee != "alignOf") ||
                                        memoryBuiltin;
+        const auto inferDuringCall = directFunction.has_value() &&
+                                     explicitTypes.size() != inferred.size();
+        const auto inferArgument = [&](AstFunctionId function, std::size_t index) {
+            const auto &signature = signatures_[function];
+            const auto parameter = argumentParameters[index];
+            if (parameter >= signature.parameters.size()) {
+                return;
+            }
+            auto pattern = signature.parameters[parameter];
+            const auto &actual = arguments[index];
+            if (!preserveReadBorrows && parameterModes[index] == ParameterMode::Read &&
+                pattern.kind == TypeKind::View && pattern.arguments.size() == 1 &&
+                isCopyParameterType(actual)) {
+                pattern = pattern.arguments.front();
+            }
+            inferType(pattern, actual, inferred, span, "function argument");
+        };
         for (std::size_t index = 0; index < call.arguments.size(); ++index) {
             const auto argument = call.arguments[index];
+            if (index != 0 && inferDuringCall &&
+                argumentExpectations[index].has_value() &&
+                containsTypeParameter(*argumentExpectations[index])) {
+                std::vector<Type> contextual;
+                contextual.reserve(inferred.size());
+                for (std::size_t parameter = 0; parameter < inferred.size(); ++parameter) {
+                    contextual.push_back(inferred[parameter].value_or(
+                        Type{TypeKind::Parameter, parameter, {}}));
+                }
+                auto expected = substitute(*argumentExpectations[index], contextual);
+                argumentExpectations[index] = preserveReadBorrows
+                    ? expected
+                    : specializeReadParameter(expected, parameterModes[index]);
+            }
             if (memoryBuiltin && call.callee == "volatileWrite" && index == 1 &&
                 !arguments.empty() &&
                 (arguments.front().kind == TypeKind::Raw ||
@@ -5835,6 +5874,9 @@ class Analyzer {
                     : analyzeCallArgument(argument, argumentExpectations[index],
                                           parameterModes[index], span,
                                           implicitBorrows[index]));
+            if (inferDuringCall && index < signatures_[*directFunction].parameters.size()) {
+                inferArgument(*directFunction, index);
+            }
         }
         restoreLoans(loansBefore);
         transientBorrowsAllowed_ = borrowsAllowedBefore;
@@ -6232,32 +6274,16 @@ class Analyzer {
                 rejectVariadicExtra(arguments[index], span);
             }
         }
-        std::vector<std::optional<Type>> inferred(
-            program_.functions[function].typeParameters.size());
-        if (!explicitTypes.empty()) {
-            if (explicitTypes.size() != inferred.size()) {
-                diagnostics_.error("FDN2043",
-                                   "wrong type argument count for function " + call.callee, span);
-            }
-            for (std::size_t index = 0;
-                 index < explicitTypes.size() && index < inferred.size(); ++index) {
-                inferred[index] = explicitTypes[index];
-            }
+        if (!explicitTypes.empty() && explicitTypes.size() != inferred.size()) {
+            diagnostics_.error("FDN2043",
+                               "wrong type argument count for function " + call.callee, span);
         }
         const auto count = std::min(arguments.size(), signature.parameters.size());
         const auto cBoundary = program_.functions[function].cSymbol.has_value();
-        for (std::size_t source = 0; source < count; ++source) {
-            const auto parameter = argumentParameters[source];
-            if (parameter >= signature.parameters.size()) {
-                continue;
+        if (!inferDuringCall) {
+            for (std::size_t source = 0; source < count; ++source) {
+                inferArgument(function, source);
             }
-            auto pattern = signature.parameters[parameter];
-            if (!cBoundary && parameterModes[source] == ParameterMode::Read &&
-                pattern.kind == TypeKind::View && pattern.arguments.size() == 1 &&
-                isCopyParameterType(arguments[source])) {
-                pattern = pattern.arguments.front();
-            }
-            inferType(pattern, arguments[source], inferred, span, "function argument");
         }
         const auto typeArguments = completeInference(
             inferred, program_.functions[function].typeParameters, span, call.callee);

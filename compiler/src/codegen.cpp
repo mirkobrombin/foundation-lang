@@ -1335,7 +1335,10 @@ class Monomorphizer {
                 expression.type = instantiateType(substitutedType.arguments.front());
                 if (ownership->operand < function.expressions.size()) {
                     auto &operand = function.expressions[ownership->operand].value;
-                    if (const auto *read = std::get_if<FirReadExpression>(&operand)) {
+                    if (const auto *read = std::get_if<FirReadExpression>(&operand);
+                        read != nullptr &&
+                        function.locals[read->local].type.kind != TypeKind::View &&
+                        function.locals[read->local].type.kind != TypeKind::Edit) {
                         operand = FirLocalExpression{read->local};
                     }
                 }
