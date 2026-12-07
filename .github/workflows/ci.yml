@@ -14,13 +14,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Link and test the runtime
         run: |
           test "$(uname -m)" = x86_64
-          test "$(git rev-parse HEAD^)" = 18f32be4eedbef2b1e3569c78b5580c1311c39ca
-          git diff --exit-code HEAD^ HEAD -- runtime
+          git merge-base --is-ancestor 18f32be4eedbef2b1e3569c78b5580c1311c39ca HEAD
+          git diff --exit-code 18f32be4eedbef2b1e3569c78b5580c1311c39ca HEAD -- runtime
           args=(-std=c11 -O2 -Werror -I runtime/include)
           xcrun clang "${args[@]}" -S -emit-llvm runtime/src/crypto.c -o "$RUNNER_TEMP/crypto.ll"
           if grep -F __cpu_model "$RUNNER_TEMP/crypto.ll"; then
