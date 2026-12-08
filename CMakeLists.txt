@@ -897,6 +897,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         VERBATIM
     )
     add_executable(fnsh "${fnsh_c}")
+    add_dependencies(fnsh foundationc_selfhost)
     set_target_properties(fnsh PROPERTIES
         LINKER_LANGUAGE CXX
         RUNTIME_OUTPUT_DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}"
