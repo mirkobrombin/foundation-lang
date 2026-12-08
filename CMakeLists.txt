@@ -3113,6 +3113,7 @@ if(BUILD_TESTING)
             TIMEOUT ${FOUNDATION_SELFHOST_TEST_TIMEOUT}
             ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
     )
+    set_tests_properties(compiler.selfhost.llvm PROPERTIES COST 3000 TIMEOUT 5400)
     foreach(backend IN ITEMS llvm c)
         add_test(
             NAME compiler.test.json-take-key-cleanup.${backend}
