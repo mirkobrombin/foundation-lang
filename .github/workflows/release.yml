@@ -3,12 +3,21 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -20,14 +29,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
 
       - name: Validate tag
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "release tags must use vMAJOR.MINOR.PATCH" >&2
             exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            source=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+            git merge-base --is-ancestor "$source" HEAD
+            git diff --exit-code "$source" HEAD -- . \
+              ':(exclude)CMakeLists.txt' \
+              ':(exclude)compiler/tests/lsp_test.cpp' \
+              ':(exclude).github/workflows/ci.yml' \
+              ':(exclude).github/workflows/release.yml'
           fi
           version="${TAG#v}"
           grep -Fq "project(foundation_lang VERSION $version " CMakeLists.txt
@@ -37,11 +54,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
-              --generate-notes --title "Foundation ${GITHUB_REF_NAME#v}"
+            gh release create "$TAG" --verify-tag --draft \
+              --generate-notes --title "Foundation ${TAG#v}"
           fi
 
   build:
@@ -243,6 +260,8 @@ jobs:
           cmake -S . -B build/release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON \
+            -DFOUNDATION_LSP_TEST_SHARDS=8 \
+            -DFOUNDATION_SELFHOST_VERIFY_WITH_CTEST=ON \
             -DFOUNDATION_WARNINGS_AS_ERRORS=ON \
             "-DFOUNDATION_BUILD_FNSH_COMPACT=$compact" \
             -DLLVM_DIR="$LLVM_DIR" \
@@ -260,6 +279,8 @@ jobs:
         run: >-
           cmake -S . -B build/release -A ${{ matrix.msvc-architecture }}
           -DBUILD_TESTING=ON
+          -DFOUNDATION_LSP_TEST_SHARDS=8
+          -DFOUNDATION_SELFHOST_VERIFY_WITH_CTEST=ON
           -DFOUNDATION_WARNINGS_AS_ERRORS=ON
           "-DLLVM_DIR=$env:LLVM_DIR"
           "-DFOUNDATION_BOOTSTRAP_COMPILER=$env:FOUNDATION_BOOTSTRAP_COMPILER"
@@ -289,14 +310,10 @@ jobs:
           "-DROOT=${{ github.workspace }}"
           -P tests/prepare-host-locks.cmake
 
-      - name: Verify self-hosted compiler
-        env:
-          FOUNDATION_C_RUNTIME_ARCHIVE: >-
-            ${{ runner.os == 'Linux' && format('{0}/build/release/libfoundation_runtime.a',
-            github.workspace) || '' }}
+      - name: Verify self-hosted bootstrap
         run: >-
           cmake --build build/release --config Release
-          --target foundation_selfhost_verify
+          --target foundation_selfhost_bootstrap
 
       - name: Test
         if: runner.os != 'Windows'
@@ -314,7 +331,6 @@ jobs:
         if: runner.os != 'Windows'
         env:
           PLATFORM: ${{ matrix.platform }}
-          TAG: ${{ github.ref_name }}
         run: |
           case "$RUNNER_ARCH" in
             X64) architecture=x86_64 ;;
@@ -330,8 +346,6 @@ jobs:
 
       - name: Check Unix SDK outside the build machine
         if: runner.os != 'Windows'
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           mkdir -p "$RUNNER_TEMP/sdk"
           tar -xzf build/release-assets/foundation-*.tar.gz -C "$RUNNER_TEMP/sdk"
@@ -350,8 +364,6 @@ jobs:
       - name: Package Windows SDK
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           $architecture = switch ($env:RUNNER_ARCH) {
             "X64" { "x86_64" }
@@ -370,8 +382,6 @@ jobs:
       - name: Check extracted Windows SDK
         if: runner.os == 'Windows'
         shell: cmd
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=${{ matrix.msvc-architecture }} -host_arch=${{ matrix.msvc-architecture }} || exit /b 1
@@ -392,7 +402,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$GITHUB_REF_NAME" build/release-assets/* --clobber
+        run: gh release upload "$TAG" build/release-assets/* --clobber
 
       - name: Upload Windows assets
         if: runner.os == 'Windows'
@@ -402,7 +412,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           Get-ChildItem build/release-assets/* | ForEach-Object {
-            gh release upload $env:GITHUB_REF_NAME $_.FullName --clobber
+            gh release upload $env:TAG $_.FullName --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -416,5 +426,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test "$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets | length')" = 12
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          test "$(gh release view "$TAG" --json assets --jq '.assets | length')" = 12
+          gh release edit "$TAG" --draft=false

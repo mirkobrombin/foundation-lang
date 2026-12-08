@@ -91,6 +91,8 @@ set(FOUNDATION_BOOTSTRAP_COMPILER "" CACHE FILEPATH
     "foundationc of the previous minor SDK release, which compiles the first self-hosted stage")
 option(FOUNDATION_COLD_BOOTSTRAP
     "Compile the first self-hosted stage with the in-tree stage0 instead of the previous SDK" OFF)
+option(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST
+    "Schedule self-hosted parity checks with the CTest suite" OFF)
 set(FOUNDATION_BOOTSTRAP_VERSION "1.3.1")
 set(FOUNDATION_BOOTSTRAP_RELEASES
     "https://github.com/mirkobrombin/foundation-lang/releases/download")
@@ -757,8 +759,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FOUNDATION_CROSS_TEST_SYSROOT STRE
    NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     set(FOUNDATION_CROSS_TESTS ON)
 endif()
-add_custom_target(foundation_selfhost_verify
-    COMMAND ${CMAKE_COMMAND} -E env
+set(FOUNDATION_SELFHOST_PARITY_CHECK
+    ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
         "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
@@ -787,7 +789,9 @@ add_custom_target(foundation_selfhost_verify
         -DQEMU=${FOUNDATION_QEMU_AARCH64}
         -DQEMU_PREFIX=${FOUNDATION_QEMU_AARCH64_PREFIX}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-selfhost.cmake
-    COMMAND ${CMAKE_COMMAND} -E env
+)
+set(FOUNDATION_SELFHOST_FRAME_CHECK
+    ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
         "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
@@ -798,6 +802,10 @@ add_custom_target(foundation_selfhost_verify
         -DWORK=${FOUNDATION_SELFHOST_DIRECTORY}/frame-elision-test
         -DCHECK_SELFHOST_OPTIMIZATIONS=ON
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-frame-elision.cmake
+)
+add_custom_target(foundation_selfhost_verify
+    COMMAND ${FOUNDATION_SELFHOST_PARITY_CHECK}
+    COMMAND ${FOUNDATION_SELFHOST_FRAME_CHECK}
     VERBATIM
 )
 add_dependencies(foundation_selfhost_verify foundation_selfhost_bootstrap)
@@ -1271,6 +1279,17 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST)
+        add_test(NAME compiler.selfhost.verify.parity
+            COMMAND ${FOUNDATION_SELFHOST_PARITY_CHECK})
+        add_test(NAME compiler.selfhost.verify.frames
+            COMMAND ${FOUNDATION_SELFHOST_FRAME_CHECK})
+        set_tests_properties(compiler.selfhost.verify.parity compiler.selfhost.verify.frames
+            PROPERTIES
+                ENVIRONMENT
+                    "FOUNDATION_C_RUNTIME_ARCHIVE=$<$<PLATFORM_ID:Linux>:$<TARGET_FILE:foundation_runtime>>"
+                TIMEOUT 7200)
+    endif()
     if(TARGET fnsh AND TARGET foundationc_selfhost)
         add_test(
             NAME fnsh.stdio
@@ -2334,17 +2353,31 @@ if(BUILD_TESTING)
     endif()
 
     add_test(NAME compiler.unit COMMAND foundation_compiler_tests)
-    add_test(NAME tooling.lsp.unit COMMAND foundation_lsp_tests)
-    add_test(NAME tooling.lsp.selfhost COMMAND foundation_lsp_tests)
-    set_tests_properties(tooling.lsp.selfhost PROPERTIES
-        ENVIRONMENT
-            "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>;FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        TIMEOUT 7200
-    )
-    add_test(NAME tooling.formatter.unit COMMAND foundation_formatter_tests)
-    if(FOUNDATION_BUILD_FUZZERS)
-        set_tests_properties(tooling.lsp.unit PROPERTIES TIMEOUT 3600)
+    set(FOUNDATION_LSP_TEST_SHARDS "1" CACHE STRING "Number of CTest shards for the LSP suite")
+    if(NOT FOUNDATION_LSP_TEST_SHARDS MATCHES "^[1-9][0-9]*$" OR
+       FOUNDATION_LSP_TEST_SHARDS GREATER 16)
+        message(FATAL_ERROR "FOUNDATION_LSP_TEST_SHARDS must be between 1 and 16")
     endif()
+    math(EXPR last_lsp_shard "${FOUNDATION_LSP_TEST_SHARDS} - 1")
+    foreach(shard RANGE "${last_lsp_shard}")
+        set(suffix "")
+        if(last_lsp_shard GREATER 0)
+            set(suffix ".${shard}")
+        endif()
+        add_test(NAME tooling.lsp.unit${suffix}
+            COMMAND foundation_lsp_tests --shard "${shard}" "${FOUNDATION_LSP_TEST_SHARDS}")
+        add_test(NAME tooling.lsp.selfhost${suffix}
+            COMMAND foundation_lsp_tests --shard "${shard}" "${FOUNDATION_LSP_TEST_SHARDS}")
+        set_tests_properties(tooling.lsp.selfhost${suffix} PROPERTIES
+            ENVIRONMENT
+                "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>;FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            TIMEOUT 7200
+        )
+        if(FOUNDATION_BUILD_FUZZERS)
+            set_tests_properties(tooling.lsp.unit${suffix} PROPERTIES TIMEOUT 3600)
+        endif()
+    endforeach()
+    add_test(NAME tooling.formatter.unit COMMAND foundation_formatter_tests)
     add_test(
         NAME tooling.test.cli
         COMMAND ${CMAKE_COMMAND}

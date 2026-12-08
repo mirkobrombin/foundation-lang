@@ -1,6 +1,8 @@
 #include "foundation/lsp.hpp"
 #include "foundation/package.hpp"
 
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -17,6 +19,7 @@
 #include <windows.h>
 #else
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -73,8 +76,14 @@ std::string fileUri(const std::filesystem::path &path) {
 
 std::filesystem::path temporaryRoot() {
     const auto sequence = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+#ifdef _WIN32
+    const auto process = GetCurrentProcessId();
+#else
+    const auto process = getpid();
+#endif
     return std::filesystem::temp_directory_path() /
-           ("foundation-language-server-" + std::to_string(sequence));
+           ("foundation-language-server-" + std::to_string(process) + "-" +
+            std::to_string(sequence));
 }
 
 void writeFile(const std::filesystem::path &path, std::string_view contents) {
@@ -5335,69 +5344,89 @@ void hooksPackageExposesEditorDetails() {
     std::filesystem::remove_all(root, error);
 }
 
+bool parseShardIndex(std::string_view input, std::size_t &number) {
+    const auto end = input.data() + input.size();
+    const auto parsed = std::from_chars(input.data(), end, number);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
 } // namespace
 
-int main() {
-    diagnosticsUseUnsavedCompilerInput();
-    namedArgumentsSelectDeclaredSignatureParameter();
-    namedEnumPayloadsExposeEditorDetails();
-    testDeclarationsExposeEditorDetails();
-    malformedJsonGetsProtocolError();
-    lifecycleRejectsInvalidRequestOrder();
-    invalidJsonRpcEnvelopeIsRejected();
-    unopenedLibraryDoesNotRequireMain();
-    importedPackagesExposeHoverAndAllDefinitions();
-    completionsRespectScopesAndMemberAccess();
-    numericConversionsExposeEditorDetails();
-    fieldDefaultsExposeEditorDetails();
-    foldingAndSelectionRangesFollowCompilerTokens();
-    semanticNavigationSeparatesHomonyms();
-    formatsUnsavedDocumentsAndRanges();
-    offersCompilerBackedDiscardQuickFixes();
-    contractImplementationsIncludeInheritedAndDelegatedTypes();
-    callHierarchySeparatesHomonymousMethods();
-    lockedPackageWorkspaceLoadsCachedDependencies();
-    workspaceFoldersAreIndependentAndDynamic();
-    diagnosticsStayScopedToTheirWorkspace();
-    semanticIntelliSenseKeepsDocumentationTextual();
-    distributedMethodsExposeDocumentationAndParameters();
-    channelOperationsExposeEditorDetails();
-    selectExposesEditorDetails();
-    matchGuardsExposeEditorDetails();
-    forLoopsExposeEditorDetails();
-    compilerBuiltinsExposeEditorDetails();
-    parseBoolExposesEditorDetails();
-    preludeUUIDExposesEditorDetails();
-    emptyTestsExposeResolvedMeaning();
-    blockingImportsExposeEditorDetails();
-    callbackImportsExposeEditorDetails();
-    functionValuesExposeTargetOwnershipModes();
-    pluginPackageExposesEditorDetails();
-    supervisorPackageExposesEditorDetails();
-    parallelPoolExposesEditorDetails();
-    schedulerPackageExposesEditorDetails();
-    cachingPackageExposesEditorDetails();
-    adaptersPackageExposesEditorDetails();
-    fsmPackageExposesEditorDetails();
-    secretsPackageExposesEditorDetails();
-    rawPointersExposeEditorDetails();
-    servicesAndActionsExposeEditorDetails();
-    derivedValidationExposesEditorDetails();
-    derivedGuardExposesEditorDetails();
-    derivedSerializerExposesEditorDetails();
-    openAPIAttributesExposeEditorDetails();
-    authenticationPackagesExposeEditorDetails();
-    runtimePipelinePackageExposesEditorDetails();
-    ringPackageExposesEditorDetails();
-    alignPackageExposesEditorDetails();
-    resiliencyPackagesExposeEditorDetails();
-    webActivationExposesEditorDetails();
-    manualWebMiddlewareExposesEditorDetails();
-    stateMachinesExposeEditorDetails();
-    workflowsExposeEditorDetails();
-    cpioPackageExposesEditorDetails();
-    hooksPackageExposesEditorDetails();
-    codeStandardWarningsFollowTheManifestProfile();
+int main(int argc, char **argv) {
+    constexpr std::array cases{
+        diagnosticsUseUnsavedCompilerInput,
+        namedArgumentsSelectDeclaredSignatureParameter,
+        namedEnumPayloadsExposeEditorDetails,
+        testDeclarationsExposeEditorDetails,
+        malformedJsonGetsProtocolError,
+        lifecycleRejectsInvalidRequestOrder,
+        invalidJsonRpcEnvelopeIsRejected,
+        unopenedLibraryDoesNotRequireMain,
+        importedPackagesExposeHoverAndAllDefinitions,
+        completionsRespectScopesAndMemberAccess,
+        numericConversionsExposeEditorDetails,
+        fieldDefaultsExposeEditorDetails,
+        foldingAndSelectionRangesFollowCompilerTokens,
+        semanticNavigationSeparatesHomonyms,
+        formatsUnsavedDocumentsAndRanges,
+        offersCompilerBackedDiscardQuickFixes,
+        contractImplementationsIncludeInheritedAndDelegatedTypes,
+        callHierarchySeparatesHomonymousMethods,
+        lockedPackageWorkspaceLoadsCachedDependencies,
+        workspaceFoldersAreIndependentAndDynamic,
+        diagnosticsStayScopedToTheirWorkspace,
+        semanticIntelliSenseKeepsDocumentationTextual,
+        distributedMethodsExposeDocumentationAndParameters,
+        channelOperationsExposeEditorDetails,
+        selectExposesEditorDetails,
+        matchGuardsExposeEditorDetails,
+        forLoopsExposeEditorDetails,
+        compilerBuiltinsExposeEditorDetails,
+        parseBoolExposesEditorDetails,
+        preludeUUIDExposesEditorDetails,
+        emptyTestsExposeResolvedMeaning,
+        blockingImportsExposeEditorDetails,
+        callbackImportsExposeEditorDetails,
+        functionValuesExposeTargetOwnershipModes,
+        pluginPackageExposesEditorDetails,
+        supervisorPackageExposesEditorDetails,
+        parallelPoolExposesEditorDetails,
+        schedulerPackageExposesEditorDetails,
+        cachingPackageExposesEditorDetails,
+        adaptersPackageExposesEditorDetails,
+        fsmPackageExposesEditorDetails,
+        secretsPackageExposesEditorDetails,
+        rawPointersExposeEditorDetails,
+        servicesAndActionsExposeEditorDetails,
+        derivedValidationExposesEditorDetails,
+        derivedGuardExposesEditorDetails,
+        derivedSerializerExposesEditorDetails,
+        openAPIAttributesExposeEditorDetails,
+        authenticationPackagesExposeEditorDetails,
+        runtimePipelinePackageExposesEditorDetails,
+        ringPackageExposesEditorDetails,
+        alignPackageExposesEditorDetails,
+        resiliencyPackagesExposeEditorDetails,
+        webActivationExposesEditorDetails,
+        manualWebMiddlewareExposesEditorDetails,
+        stateMachinesExposeEditorDetails,
+        workflowsExposeEditorDetails,
+        cpioPackageExposesEditorDetails,
+        hooksPackageExposesEditorDetails,
+        codeStandardWarningsFollowTheManifestProfile,
+    };
+    std::size_t shard = 0;
+    std::size_t shards = 1;
+    if (argc != 1 &&
+        (argc != 4 || std::string_view(argv[1]) != "--shard" ||
+         !parseShardIndex(argv[2], shard) || !parseShardIndex(argv[3], shards) ||
+         shard >= shards || shards > cases.size())) {
+        std::cerr << "usage: foundation_lsp_tests [--shard <index> <count>]\n";
+        return 2;
+    }
+    for (auto index = shard; index < cases.size(); index += shards) {
+        cases[index]();
+    }
 
     if (failures != 0) {
         std::cerr << failures << " language server assertions failed\n";

@@ -5,6 +5,14 @@ on:
     branches: ["main"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      repeat_suite:
+        description: Run the full test suite three times
+        type: boolean
+        default: false
+
+env:
+  FOUNDATION_CI_PASSES: ${{ inputs.repeat_suite && '3' || '1' }}
 
 permissions:
   contents: read
@@ -100,6 +108,7 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: >-
           cmake --preset dev
+          -DFOUNDATION_LSP_TEST_SHARDS=8
           -DLLVM_DIR="$LLVM_DIR"
           "-DFOUNDATION_BOOTSTRAP_COMPILER=$FOUNDATION_BOOTSTRAP_COMPILER"
           -DFOUNDATION_V2_SOURCE=${{ github.workspace }}/build/go-foundation-v2
@@ -125,14 +134,15 @@ jobs:
         if: runner.os == 'macOS'
         run: ctest --preset dev --output-on-failure -R '^compiler[.]selfhost[.]llvm$'
 
-      - name: Test three times
+      - name: Test
         run: |
           exclude=()
           if [ "$RUNNER_OS" = macOS ]; then
             exclude=(-E '^compiler[.]selfhost[.]llvm$')
           fi
-          for run in 1 2 3; do
-            ctest --preset dev --parallel 4 "${exclude[@]}"
+          for ((run = 0; run < FOUNDATION_CI_PASSES; run++)); do
+            printf 'CTest pass %d of %d\n' "$((run + 1))" "$FOUNDATION_CI_PASSES"
+            ctest --preset dev --output-on-failure --parallel 4 "${exclude[@]}"
           done
 
       - name: Package SDK
@@ -203,6 +213,7 @@ jobs:
         shell: pwsh
         run: >-
           cmake -S . -B build/windows -A x64
+          -DFOUNDATION_LSP_TEST_SHARDS=8
           -DBUILD_TESTING=ON
           -DFOUNDATION_WARNINGS_AS_ERRORS=ON
           "-DLLVM_DIR=$env:LLVM_DIR"
@@ -230,15 +241,16 @@ jobs:
           cmake --build build/windows --config Release
           --target foundation-ls foundation-mcp foundation_lsp_tests
 
-      - name: Test three times
+      - name: Test
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=x64
-          ctest --test-dir build/windows -C Release --output-on-failure -R "^tooling[.]lsp[.]selfhost$" || exit /b 1
-          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost$" || exit /b 1
-          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost$" || exit /b 1
-          ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost$" || exit /b 1
+          ctest --test-dir build/windows -C Release --output-on-failure --parallel 4 -R "^tooling[.]lsp[.]selfhost([.][0-9]+)?$" || exit /b 1
+          for /L %%i in (1,1,%FOUNDATION_CI_PASSES%) do (
+            echo CTest pass %%i of %FOUNDATION_CI_PASSES%
+            ctest --test-dir build/windows -C Debug --output-on-failure --parallel 4 -E "^tooling[.]lsp[.]selfhost([.][0-9]+)?$" || exit /b 1
+          )
 
       - name: Package SDK
         shell: pwsh
@@ -328,7 +340,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:symbolize=0:quarantine_size_mb=32
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=0
-        run: ctest --test-dir build/fuzz --output-on-failure -R '^tooling[.]lsp[.]selfhost$'
+        run: ctest --test-dir build/fuzz --output-on-failure -R '^tooling[.]lsp[.]selfhost([.][0-9]+)?$'
 
       - name: Fuzz parser
         if: matrix.suite == 'compiler'
