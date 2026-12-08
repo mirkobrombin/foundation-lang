@@ -1,28 +1,24 @@
 # Gli anni di Go
 
-## 1. Prima che si chiamasse Foundation
+## 1. Prima di Foundation
 
-Avevo una libreria Go per collegare i pezzi di un'applicazione HTTP e un'altra per passare del lavoro a un worker in background. Ce n'era una per gli eventi interni al processo e una per la compensazione quando una serie di operazioni falliva a metà. Erano progetti separati. Ognuno nasceva da un lavoro che stavo già facendo e, se all'applicazione successiva serviva la stessa cosa, potevo portarmelo dietro. Per un po' è bastato.
+Foundation è nato da quattro librerie Go separate scritte per applicazioni reali: routing HTTP, dispatch di job in background, eventi in-process e compensazione in caso di fallimento parziale. Ogni libreria era riutilizzabile autonomamente tra progetti diversi.
 
-Si vede ancora come collegavo un handler in [go-module-router](https://github.com/mirkobrombin/go-module-router). Registri una struct, le dici da dove arrivano i dati e poi le dai il servizio che le serve. Sembra semplice, e lo è, finché non prendi un handler funzionante da un progetto e scopri quanto di ciò che lo fa funzionare stia in codice che l'handler non ha mai visto.
+[go-module-router](https://github.com/mirkobrombin/go-module-router) mostra il primo modello di cablaggio: gli handler venivano dichiarati come struct contenenti metadati della route, sorgenti di input e servizi richiesti. Spostando però un handler tra progetti emergeva quanto del suo funzionamento dipendesse da codice di registrazione esterno al file.
 
-La parte facile spesso era l'handler stesso. Prendi una route che cerca un utente. Le servono un ID, un servizio per cercarlo e un modo per restituire il risultato. In una funzione normale vedo le prime due cose nei parametri. In un'applicazione mi serve anche sapere da dove viene l'ID e chi fornisce il servizio. Metti queste decisioni vicino all'handler e il file comincia a rispondere a domande per le quali prima dovevo cercare in più posti.
+Un handler che cerca un utente richiede un ID, un servizio utenti e un percorso di risposta. Tenere i metadati di routing e injection direttamente sulla struct dell'handler rendeva quelle relazioni leggibili in un solo punto, anziché sparse tra file di bootstrap separati.
 
-Anche il router aveva le sue dipendenze. Nel suo file di modulo si vedono tre librerie con compiti che hanno senso da soli. Go Relay esegue lavori in background, Go Revert si occupa della compensazione e Go Signal pubblica eventi all'interno di un processo. Nessuno di quei compiti appartiene esclusivamente a un router HTTP. Quando volevo quei pezzi in un'applicazione, dovevo decidere come farli incontrare e poi fare il lavoro per collegarli. A ripensarci, è la parte su cui ho continuato a lavorare.
+Il `go.mod` del router dipendeva da tre librerie autonome: Go Relay (job in background), Go Revert (compensazione) e Go Signal (eventi in-process). Nessuna apparteneva esclusivamente al routing HTTP, e integrarle in ogni nuova applicazione richiedeva sempre lo stesso codice collante. Raggrupparle sotto un livello comune divenne il passo successivo.
 
-Tutto questo nasceva da lavoro che facevo già in Go. Le librerie sono venute prima, il raggruppamento dopo, e oggi alcuni pezzi sono più facili da rintracciare di altri. Il router è un buon punto di partenza perché il vecchio repository è ancora lì e la guida alla migrazione di Go Foundation ci mostra entrambe le versioni. Una mappa dei pacchetti è un modo sorprendentemente buono di leggere la storia di un progetto. Ogni riga dice che qualcosa era abbastanza utile da tenerlo, e ogni cambio di confine ti dice dove la vecchia organizzazione ti costringeva a fare del lavoro in più.
+[Sorgente go-module-router](https://github.com/mirkobrombin/go-module-router) · [Guida alla migrazione a Go Foundation](https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md)
 
-Terrei aperti i vecchi repository mentre andiamo avanti. Quando si racconta una storia così, viene voglia di far sembrare inevitabile il punto d'arrivo. La sensazione cambia quando apri i sorgenti e trovi un progetto che funzionava, aveva utenti e un modo del tutto ragionevole di fare le cose. Ogni passaggio risolveva un problema che avevo in quel momento. Alcuni problemi continuavano a tornare anche dopo che il codice attorno era cambiato.
+## 2. Raggruppamento dei pacchetti
 
-[Sorgenti di go-module-router](https://github.com/mirkobrombin/go-module-router) · [Guida alla migrazione a Go Foundation](https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md)
+Il commit iniziale di Go Foundation del 14 gennaio 2026 riuniva adapter, dependency injection, hook e struct tag. Un commit del giorno successivo aggiungeva collezioni, helper per errori, locking, opzioni, reflection utility, resiliency, result e mappe tipizzate.
 
-## 2. Mettere insieme i pezzi
+Nella migrazione dal router, la parte HTTP è passata ad `app/web`, il container DI ad `app/di`, mentre binding, OpenAPI e azioni hanno avuto pacchetti dedicati. Le applicazioni potevano comporli insieme oppure usarli singolarmente.
 
-La prima revisione nel repository di Go Foundation è del 14 gennaio 2026. Apri l'albero e guarda i nomi: adapter, DI, hook e tag. Una revisione del giorno dopo aggiunge collezioni, errori, locking, opzioni, funzioni di supporto per la reflection, resilienza, risultati e una mappa. L'albero cresce in fretta. Vale la pena guardarlo oggi per vedere che tipo di codice si stava accumulando. Sono cose che un'applicazione usa di continuo e che ha ben poco senso riscrivere ogni volta.
-
-Prendi la migrazione del router. Il codice HTTP passa a `app/web`. Il container trova posto in `app/di`. Binding e OpenAPI hanno pacchetti propri. C'è un pacchetto per le azioni che puoi usare da solo o attraverso l'applicazione. Un'applicazione può usare quei pacchetti insieme e chi legge il codice riesce ancora a riconoscere il compito di ciascun pezzo.
-
-Questo è un handler semplificato nella forma usata dalla guida alla migrazione.
+Un handler migrato ha questa forma:
 
 ```go
 type GetUser struct {
@@ -32,36 +28,32 @@ type GetUser struct {
 }
 ```
 
-Mi piace leggere una dichiarazione così perché le domande arrivano nell'ordine in cui me le faccio. Dove va la richiesta? Da dove viene l'ID? Chi sa come trovare un utente? Se avessi voluto soltanto raccogliere più pacchetti, nessuna di queste domande sarebbe diventata più facile.
+I struct tag mantengono metodo HTTP, percorso, binding e dipendenze vicino al tipo dell'handler. Dove il type system di Go riesce a esprimere direttamente il confine, Go Foundation offre anche chiavi DI tipizzate e dispatch tipizzato delle azioni.
 
-Qui c'è una scelta che conta ancora in Go Foundation. Una relazione può stare in un tag quando è il modo più naturale di descrivere il confine. Dentro il codice Go può stare anche in un'API tipizzata. Il pacchetto DI attuale ha chiavi tipizzate, e le azioni hanno un percorso di dispatch tipizzato. Compiti diversi richiedono strumenti diversi. Una libreria dovrebbe lasciarti usare il sistema dei tipi normale ovunque dica già quello che intendi.
+Resta però un limite strutturale dei tag: un identificatore dentro una stringa letterale non ha alcun collegamento verificato dal compilatore fuori dal campo in cui è scritto.
 
-C'è anche un costo. Un nome scritto dentro un tag può avere conseguenze oltre il campo in cui l'hai scritto. Dopo aver riunito le librerie, usare quelle dichiarazioni era diventato più facile. A quel punto era più importante controllarle.
+[Primo commit Go Foundation](https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd) · [Primi pacchetti core](https://github.com/mirkobrombin/go-foundation/commit/6b7344f904) · [API tipizzate](https://github.com/mirkobrombin/go-foundation#typed-apis)
 
-[Prima revisione di Go Foundation](https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd) · [Primi pacchetti core](https://github.com/mirkobrombin/go-foundation/commit/6b7344f904) · [API tipizzate](https://github.com/mirkobrombin/go-foundation#typed-apis)
+## 3. Nomi obsoleti nei struct tag
 
-## 3. La dipendenza che avevo già rinominato
+Rinominando un provider mentre una struct consumer conserva il vecchio tag `inject:"..."`, il tipo Go `Users *UserService` resta valido e `go build` compila senza errori. A seconda che il container risolva le dipendenze all'avvio o per singola richiesta, l'incongruenza emerge solo a runtime.
 
-Potevo rinominare una dipendenza, compilare il progetto e avere ancora il vecchio nome in un tag. Il tipo Go del campo restava valido. Da qualche altra parte nell'applicazione il nome del provider era cambiato. Il campo chiedeva ancora quello che avevo appena rimosso.
+È un problema ricorrente: un refactoring cambia la chiave del provider in registrazione o configurazione, i test parziali restano verdi e il tag obsoleto rimane sintassi Go valida.
 
-Puoi provare lo stesso tipo di modifica. Tieni il tipo Go di `Users` e cambia solo il nome nella registrazione del provider. Una chiamata a `go build` può accettare entrambe le stringhe senza difficoltà. Poi avvia l'app e passa per il punto che ha bisogno del servizio. Il momento in cui vedi il guasto dipende da quando l'app compone la dipendenza. Se la controlla all'avvio, puoi accorgertene lì. Se risolve la relazione quando arriva una certa richiesta, devi arrivare a quella richiesta.
+In Go Foundation v2 si può riprodurre direttamente nel [quickstart](https://github.com/mirkobrombin/go-foundation/tree/main/examples/quickstart):
 
-È un esempio piccolo e penso che sia proprio per questo che vale la pena tenerlo. Basta poco per renderlo irritante. Una migrazione, un nome che significa una cosa in un pacchetto e un'altra nella configurazione, e un test che si ferma appena prima di esercitare la registrazione. E la prossima volta che leggi l'handler il nome sembra ancora perfettamente ragionevole.
+1. Eseguire `foundation check ./examples/quickstart` sul repository non modificato.
+2. Rinominare la registrazione del provider da `users` a `customers` lasciando invariati i tag `inject`.
+3. `go build ./examples/quickstart` continua a passare, mentre `foundation check ./examples/quickstart` segnala `dependency "users" is not provided in this package` sia sull'handler HTTP che sull'azione.
 
-In Go c'erano diversi modi per migliorare la situazione. Potevo rendere il nome locale una chiave tipizzata, togliere la stringa dai punti in cui non serviva o aggiungere un controllo che capisse i pezzi assemblati dall'applicazione. Ogni opzione cambia il momento in cui scopri che qualcosa è andato storto. Ho cominciato a fare attenzione a quella domanda. Volevo aprire il file, fare la modifica che avevo in mente e sapere cosa avevo dimenticato mentre pensavo ancora a quella modifica.
+## 4. Limiti di una libreria Go
 
-Se lo provi con Go Foundation v2, usa il [quickstart](https://github.com/mirkobrombin/go-foundation/tree/main/examples/quickstart). Esegui prima i controlli sull'esempio intatto. Poi cambia il nome letterale dove viene fornito il provider e lascia il nome iniettato nella richiesta. Rilancia `foundation check ./examples/quickstart` dal checkout di Go Foundation. Con la revisione usata qui, cambiando il provider in `customers`, `go build ./examples/quickstart` passa ancora. L'analyzer indica i campi di injection sia nell'handler HTTP sia nell'azione e dà la stessa ragione, `dependency "users" is not provided in this package`.
+Go Foundation v2 ha introdotto un analyzer statico e un generatore di codice. L'analyzer segnala provider mancanti, contratti invalidi e campi route incoerenti durante lo sviluppo; il generatore emette asserzioni di tipo e registrazione statica in Go così che `go build` le verifichi anche senza l'analyzer installato. Ciò ha abilitato anche il jump-to-provider e la ricerca dei consumer nell'editor.
 
-## 4. Fin dove potevamo arrivare in Go
+L'attrito residuo era dover mantenere più parser indipendenti per la stessa semantica: runtime, analyzer, generatore ed editor dovevano interpretare gli stessi tag nello stesso modo.
 
-Go Foundation v2 ha dato a quelle dichiarazioni un analyzer e un generatore. L'analyzer può indicare dipendenze con nome mancanti, contratti non validi o campi di una route che non corrispondono. Il generatore può scrivere le asserzioni di tipo Go e il codice di registrazione statica. Una volta che l'asserzione è codice Go, il compilatore Go può farla rispettare in una build che non ha mai installato l'analyzer. Penso ancora che per un progetto Go sia una buona soluzione. Lo strumento che fa il controllo durante lo sviluppo può restare fuori dal modulo usato a runtime.
+Portare queste dichiarazioni nel linguaggio risolve il problema alla radice. In Foundation Lang, il compilatore analizza macchine a stati, servizi e route in un unico AST tipizzato, verifica staticamente ciò che è dimostrabile e fornisce lo stesso modello verificato al codegen e agli strumenti esterni (come la generazione dei diagrammi di stato). Il codice applicativo normale resta in normali funzioni; solo i contratti strutturali hanno sintassi dedicata.
 
-Per me la parte più utile era quello che permetteva di fare nell'editor. Se una dichiarazione nomina una dipendenza, voglio poter andare al suo provider. Dovrei poter fare anche la strada inversa e vedere chi la chiede. Una funzione così sembra poca cosa finché non passi la giornata su un'applicazione con più pacchetti e metà delle persone che la cambiano la stanno vedendo per la prima volta.
+Go Foundation v2 rimane mantenuto per i progetti Go; Foundation Lang porta quelle idee in un linguaggio compilato autonomo.
 
-Poi c'era il costo di estendere il sistema. Una convenzione doveva significare la stessa cosa per il runtime, l'analyzer, il generatore e l'editor. Dare alla relazione una forma che il linguaggio stesso capisce cambia chi deve capirla. In Foundation Lang il compilatore legge la dichiarazione, controlla le parti che può dimostrare e passa le informazioni controllate agli strumenti che ne hanno bisogno. Un diagramma di stato, per esempio, viene dallo stesso grafo che compili.
-
-In Foundation continuerai a scrivere funzioni normali. Una funzione che estrae la prima riga di un file non ha ragione di diventare una dichiarazione applicativa. Quando l'applicazione deve dire quali stati esistono o quali transizioni sono consentite, dare a quelle informazioni una forma dedicata offre un vantaggio concreto. Possiamo controllarle e ispezionarle finché sono ancora visibili come regole.
-
-Se il tuo progetto è in Go e il tuo problema è quello che abbiamo appena visto, prova Go Foundation. Se vuoi esplorare cosa succede quando le stesse idee diventano funzioni del linguaggio, apri un terminale. Il prossimo capitolo parte dal programma più ordinario che so scrivere.
-
-[Riscrittura di Go Foundation v2](https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa) · [Dichiarazioni applicative di Foundation](https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#application-declarations)
+[Riscrittura Go Foundation v2](https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa) · [Dichiarazioni applicative Foundation](https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#application-declarations)

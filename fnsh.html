@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="fnsh: interactive Foundation shell, cached shebang scripts, and standalone shell binaries.">
+<title>fnsh | Foundation Lang</title>
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=7">
+</head>
+<body class="compiler-page">
+<header>
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li><a href="fnsh.html" aria-current="page">fnsh</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/examples">Examples</a></li>
+                        <li><a href="compiler.html">Compiler and backends</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/compatibility.md">Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+
+<main>
+    <div class="intro">
+        <h1>fnsh</h1>
+        <p>Interactive Foundation shell and script runner for Linux x86_64 and ARM64, backed by the same compiler, type checker, and FIR used for <code>.fn</code> builds.</p>
+    </div>
+
+    <h2 id="prompt">Interactive session</h2>
+    <p><code>fnsh</code> evaluates expressions in memory and preserves typed bindings and functions across inputs. <code>Tab</code> inserts and completes functions, bindings, and filesystem paths while keeping <code>~</code> intact; <code>Ctrl+R</code> searches history, and <code>Ctrl+C</code> interrupts the foreground process.</p>
+    <div class="snippet"><pre><code><span class="keyword">const</span> projects = <span class="string">&quot;~/Projects&quot;</span>
+cd(projects)
+pwd()</code></pre></div>
+
+    <h2 id="processes">Process control</h2>
+    <p>External commands accept argument lists and expose exit status through <code>run</code>, <code>pipe</code>, <code>redirect</code>, and <code>exec</code>. Built-ins include <code>cd</code>, <code>pwd</code>, and <code>ls</code>; <code>discard run("cat", ["file.txt"])</code> runs a command while discarding its status return.</p>
+    <div class="snippet"><pre><code><span class="keyword">discard</span> pipe(<span class="string">&quot;git&quot;</span>, [<span class="string">&quot;ls-files&quot;</span>, <span class="string">&quot;*.fn&quot;</span>], <span class="string">&quot;wc&quot;</span>, [<span class="string">&quot;-l&quot;</span>])
+status()</code></pre></div>
+
+    <h2 id="scripts">Scripts and standalone binaries</h2>
+    <p>Files with a <code>#!/usr/bin/env fnsh</code> shebang compile on first run and reuse the cached binary for the current boot. Any change to source, dependencies, the SDK, or build flags invalidates the cache.</p>
+    <figure class="snippet">
+        <figcaption class="snippet-label">report.fn</figcaption>
+        <pre><code>#!/usr/bin/env fnsh
+<span class="keyword">fn</span> main() i32 {
+    <span class="keyword">const</span> code = run(<span class="string">&quot;git&quot;</span>, [<span class="string">&quot;status&quot;</span>, <span class="string">&quot;--short&quot;</span>]) <span class="keyword">else</span> { <span class="keyword">return</span> <span class="number">1</span> }
+    code
+}</code></pre>
+    </figure>
+    <div class="snippet"><pre><code>chmod +x report.fn
+./report.fn
+foundationc shell-build report.fn -o report</code></pre></div>
+    <p><code>foundationc shell-build</code> produces a standalone executable with no runtime dependency on <code>fnsh</code>. Shared definitions for interactive sessions and scripts can be placed in <code>~/.config/fnsh/config.fn</code>.</p>
+
+    <h2 id="mcp">MCP server</h2>
+    <p><code>fnsh --mcp</code> starts the SDK MCP stdio server with the shell reference loaded.</p>
+    <div class="snippet"><pre><code>{"command":"/path/to/sdk/bin/fnsh","args":["--mcp"]}</code></pre></div>
+    <p><a href="coding-agents.html">SDK MCP configuration and verification</a></p>
+
+    <p><a href="./#download">Foundation SDK 1.4.0 for Linux</a> · <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/fnsh.md">fnsh reference</a></p>
+</main>
+</body>
+</html>

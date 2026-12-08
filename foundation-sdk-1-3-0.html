@@ -39,7 +39,7 @@
             <a href="news.html"><span aria-hidden="true">&larr;</span> All news</a>
             <div class="news-meta"><time datetime="2026-12-07">7 December 2026</time><span>SDK</span></div>
             <h1>Foundation SDK 1.3.0</h1>
-            <p class="news-deck">Build for FreeBSD and SIX on amd64 and arm64. Read JSON without building a mutable tree and replace owned byte buffers in place.</p>
+            <p class="news-deck">FreeBSD 15.1 and SIX cross targets, streaming read-only JSON parsing, in-place owned byte replacement, and C callback wrappers.</p>
         </div>
         <div class="news-article-layout">
             <aside class="article-outline" aria-label="In this article">
@@ -53,25 +53,25 @@
             </aside>
             <div class="article-copy">
                 <h2 id="targets">FreeBSD and SIX</h2>
-                <p>Use a matching base-system sysroot to cross-compile FreeBSD applications for amd64 or arm64. For the native SIX ABI, Foundation emits LLVM IR or builds static libraries, and the SIX native SDK links the final executable.</p>
-                <p><a href="compiler.html#cross-targets">See cross-compilation commands</a></p>
+                <p>Hosted FreeBSD builds cross-compile for amd64 and arm64 against a matching base-system sysroot. For the native SIX ABI, Foundation emits LLVM IR or freestanding static libraries linked with the SIX native SDK.</p>
+                <p><a href="compiler.html#cross-targets">Cross-compilation commands</a></p>
 
                 <h2 id="json">Read-only JSON</h2>
-                <p><code>json.ParseDocument</code> validates the input and returns tokens in source order. Use <code>Token.Next</code> to skip over an object or array and <code>CopyText</code> to keep a string, key, or number after the document is released.</p>
-                <p><code>json.Parse</code> continues to return a mutable tree and provides a byte offset on invalid input.</p>
-                <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/stdlib/json.md">Read the JSON reference</a></p>
+                <p><code>json.ParseDocument</code> validates input and yields tokens in source order without allocating a mutable DOM. <code>Token.Next</code> skips an entire object or array, and <code>CopyText</code> copies strings, keys, or numbers out before the document is released.</p>
+                <p><code>json.Parse</code> continues to return a mutable tree and reports the failing byte offset on invalid input.</p>
+                <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/stdlib/json.md">JSON standard library reference</a></p>
 
-                <h2 id="bytes">Replace an owned byte buffer</h2>
-                <p><code>Bytes.ReplaceWithCopy</code> copies the source into an existing owner and wipes its old storage. If the source is closed, the destination keeps its contents.</p>
-                <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/stdlib/bytes.md">Read the bytes reference</a></p>
+                <h2 id="bytes">In-place byte replacement</h2>
+                <p><code>Bytes.ReplaceWithCopy</code> copies source bytes into an existing owner and zeros the previous buffer storage. If the source buffer is closed, the destination remains unchanged.</p>
+                <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/stdlib/bytes.md">Bytes standard library reference</a></p>
 
                 <h2 id="callbacks">C callbacks</h2>
-                <p>On hosted targets, <code>cCallback&lt;F&gt;</code> passes a Foundation closure to C. Keep the owner alive while C borrows the callback. Use <code>IntoNative()</code> when C will call a destroy function, or <code>IntoNativeOnce()</code> when C will invoke the callback exactly once.</p>
-                <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/proposals/0023-c-calls-callbacks-and-data.md">Read the callback specification</a></p>
+                <p>On hosted targets, <code>cCallback&lt;F&gt;</code> wraps a Foundation closure for C interop while the owner stays alive across the borrow. <code>IntoNative()</code> handles callbacks with an explicit C destroy function, and <code>IntoNativeOnce()</code> covers single-shot callbacks.</p>
+                <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/proposals/0023-c-calls-callbacks-and-data.md">Callback specification</a></p>
 
                 <h2 id="runtime">Runtime and compiler</h2>
-                <p>Base64, UTF-8 validation, and SHA-256 process data in blocks on CPUs with the relevant instructions. The LLVM backend reuses storage for eligible short-lived owners. Both code generators release owned match values when a branch exits early. Freestanding LLVM libraries use the target runtime's frame hooks.</p>
-                <p><a href="./#download">Download the SDK</a>, <a href="benchmark.html">see the benchmark results</a>, or <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.3.0">read the release notes</a>.</p>
+                <p>Base64, UTF-8 validation, and SHA-256 dispatch to SIMD block paths where supported by the CPU. The LLVM backend reuses stack storage for eligible short-lived owners, both backends release owned match values on early branch exits, and freestanding LLVM libraries invoke target runtime frame hooks.</p>
+                <p><a href="./#download">Download SDK</a> · <a href="benchmark.html">Benchmarks</a> · <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.3.0">Release notes</a></p>
             </div>
         </div>
     </article>

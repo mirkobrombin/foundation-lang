@@ -1,28 +1,28 @@
 # Appendices
 
-## A. Read the history in code
+## A. Repository history
 
-| Source | What you can trace there |
+| Source | Contents |
 | --- | --- |
-| [go-module-router](https://github.com/mirkobrombin/go-module-router) | The original router, its declarative handlers and the dependencies it used. |
-| [Router migration](https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md) | The old and new registration calls, package destinations, and the change to explicit relay registration. |
-| [First Go Foundation tree](https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd) | The DI, adapter, hook and tag packages in the January 14, 2026 revision. |
-| [Adding core packages](https://github.com/mirkobrombin/go-foundation/commit/6b7344f904) | Collections, resiliency, errors, locking, options and other shared code in the next revision. |
-| [Go Foundation v2 rewrite](https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa) | The development tools, package boundaries and static workflow introduced in the July 26, 2026 rewrite. |
+| [go-module-router](https://github.com/mirkobrombin/go-module-router) | Original router, declarative handler structs, and upstream dependencies. |
+| [Router migration](https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md) | Old/new registration mappings, package layout, and explicit relay registration. |
+| [First Go Foundation tree](https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd) | Initial DI, adapter, hook, and tag packages (January 14, 2026). |
+| [Core packages](https://github.com/mirkobrombin/go-foundation/commit/6b7344f904) | Collections, resiliency, errors, locking, and options (January 15, 2026). |
+| [Go Foundation v2 rewrite](https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa) | Package boundaries, static analyzer, and codegen workflow (July 26, 2026). |
 
-The old router's [module manifest](https://github.com/mirkobrombin/go-module-router/blob/main/go.mod) also records dependencies on [Go Relay](https://github.com/mirkobrombin/go-relay), [Go Revert](https://github.com/mirkobrombin/go-revert) and [Go Signal](https://github.com/mirkobrombin/go-signal). A dependency records collaboration between packages. The migration guide is the evidence for which functionality moved into Go Foundation.
+The router's [`go.mod`](https://github.com/mirkobrombin/go-module-router/blob/main/go.mod) also lists [Go Relay](https://github.com/mirkobrombin/go-relay), [Go Revert](https://github.com/mirkobrombin/go-revert), and [Go Signal](https://github.com/mirkobrombin/go-signal).
 
 ## B. Compiler releases
 
-| SDK | Published | What to read |
+| SDK | Published | Links |
 | --- | --- | --- |
-| 1.0.0 | November 27, 2026 | [First public SDK release](https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.0) |
-| 1.1.0 | December 3, 2026 | [Release notes and source](https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.1.0) |
-| 1.2.0 | December 4, 2026 | [Self-hosted SDK release](https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0) and its [release build](https://github.com/mirkobrombin/foundation-lang/actions/runs/47264785960) |
+| 1.0.0 | November 27, 2026 | [Release v1.0.0](https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.0) |
+| 1.1.0 | December 3, 2026 | [Release v1.1.0](https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.1.0) |
+| 1.2.0 | December 4, 2026 | [Release v1.2.0](https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0) · [Release build](https://github.com/mirkobrombin/foundation-lang/actions/runs/47264785960) |
 
-The SDK version is the version of the tools and shipped packages. The language version controls source semantics. The example manifests select `language 1`. See the [compatibility contract](https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md) when you need to see which guarantees apply at a package, source or ABI boundary.
+The SDK version tracks tools and bundled libraries; `language 1` in `foundation.package` selects language semantics and ABI compatibility guarantees documented in the [compatibility contract](https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md).
 
-## C. Keep reading
+## C. Documentation
 
 - [Language specification](https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md)
 - [Standard library](https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/stdlib)

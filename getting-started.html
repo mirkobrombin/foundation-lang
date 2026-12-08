@@ -19,12 +19,12 @@
                 <details>
                     <summary>Documentation <span aria-hidden="true">▾</span></summary>
                     <ul class="nav-menu">
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/language.md">Language reference</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/docs/stdlib">Standard library</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/docs/framework">Application framework</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/examples">Examples</a></li>
                         <li><a href="compiler.html">Compiler and backends</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/compatibility.md">Compatibility</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/compatibility.md">Compatibility</a></li>
                     </ul>
                 </details>
             </li>
@@ -39,27 +39,27 @@
 <main>
     <div class="intro">
         <h1>Getting started</h1>
-        <p>Run a Foundation server and send a request to <code>/hello</code>. The route receives a <code>Greeter</code> service whose dependency is checked at compile time.</p>
+        <p>Install the SDK, build a minimal HTTP route with compile-time dependency injection, and verify static service checking.</p>
     </div>
 
-    <p><a href="coding-agents.html">Getting started with a coding agent</a></p>
+    <p><a href="coding-agents.html">Coding agent integration</a></p>
 
-    <h2 id="install">Install the SDK</h2>
-    <p><a class="sdk-link" href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.3.0"><span aria-hidden="true">↓</span> Foundation SDK 1.3.0</a></p>
-    <p>Extract the archive for your OS and CPU, then add its <code>bin</code> directory to <code>PATH</code>. Install the platform development tools for your OS. See <a href="compiler.html">Compiler and backends</a> for build options.</p>
-    <p>Check that the SDK is on your path:</p>
+    <h2 id="install">Installation</h2>
+    <p><a class="sdk-link" href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.4.0"><span aria-hidden="true">↓</span> Foundation SDK 1.4.0</a></p>
+    <p>Unpack the archive for your OS and architecture and add its <code>bin</code> directory to <code>PATH</code>. Native builds require the host C toolchain and linker; see <a href="compiler.html">Compiler and backends</a> for backend and target options.</p>
+    <p>Verify the installation:</p>
     <div class="snippet"><pre><code>foundationc version</code></pre></div>
-    <p>The command should print <code>foundationc 1.3.0</code>.</p>
+    <p>Expected output: <code>foundationc 1.4.0</code>.</p>
 
-    <h2 id="run">Run your first HTTP server</h2>
-    <p>Download <a href="greeting.fn" download><code>greeting.fn</code></a>, open a terminal in the directory containing the file, and run:</p>
+    <h2 id="run">HTTP server example</h2>
+    <p>Download <a href="greeting.fn" download><code>greeting.fn</code></a> and run it:</p>
     <div class="snippet"><pre><code>foundationc run greeting.fn</code></pre></div>
-    <p>Keep the server running. In a second terminal, send a request. In Windows PowerShell, use <code>curl.exe</code>.</p>
+    <p>Query the endpoint from another terminal (use <code>curl.exe</code> in Windows PowerShell):</p>
     <div class="snippet"><pre><code>curl http://127.0.0.1:8080/hello</code></pre></div>
-    <p>The response body is <code>Hello, Foundation</code>. Change the string returned by <code>Greeter.Hello</code> and restart the server to see it change. Press <kbd>Ctrl+C</kbd> in the server terminal to stop it.</p>
+    <p>The endpoint returns <code>Hello, Foundation</code>.</p>
 
-    <h2>A service and an HTTP route</h2>
-    <p>This route uses the <code>Greeter</code> service. The compiler checks the injected dependency and the method call.</p>
+    <h2>Dependency injection and routing</h2>
+    <p>The route injects <code>Greeter</code>, and the compiler verifies service registration and method resolution at compile time:</p>
     <figure class="snippet">
         <figcaption>greeting.fn</figcaption>
         <pre><code><span class="attribute">@di.Scope</span>(.Singleton)
@@ -79,20 +79,20 @@
 }</code></pre>
     </figure>
 
-    <h2 id="check">See the compiler catch a missing service</h2>
-    <p>In the route handler, add a second injected parameter named <code>prefix</code>:</p>
+    <h2 id="check">Static service checking</h2>
+    <p>Adding an unregistered dependency such as <code>prefix String</code> to <code>Hello</code> fails type-checking:</p>
     <div class="snippet"><pre><code>fn Hello(
     @web.Inject() greeter Greeter,
     @web.Inject() prefix String
 ) web.Response {</code></pre></div>
-    <p>Leave the body as it is and check the file:</p>
+    <p>Check the file with:</p>
     <div class="snippet"><pre><code>foundationc check greeting.fn</code></pre></div>
-    <p>The compiler reports <code>FDN2357</code> because no service provides <code>String</code> for <code>prefix</code>. Remove that parameter to restore the working route.</p>
+    <p>The compiler emits <code>FDN2357</code> because no service provides <code>String</code> for <code>prefix</code>.</p>
 
     <h2>Next steps</h2>
     <ul>
-        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/framework/web.md">HTTP package guide</a></li>
-        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/examples/web-app">Web application example</a> with request binding and middleware</li>
+        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/framework/web.md">HTTP package guide</a></li>
+        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/examples/web-app">Web application example</a> with request binding and middleware</li>
     </ul>
 </main>
 </body>

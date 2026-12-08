@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Connect a coding agent to your Foundation SDK and verify your first change.">
-<title>Use Foundation with a coding agent | Foundation Lang</title>
+<meta name="description" content="Expose the Foundation SDK reference, Foundation Code Standard, templates, and compiler checks over local MCP.">
+<title>Coding agent integration | Foundation Lang</title>
 <link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
 <script src="coding-agents.js" defer></script>
@@ -20,12 +20,12 @@
                 <details>
                     <summary>Documentation <span aria-hidden="true">▾</span></summary>
                     <ul class="nav-menu">
-                        <li><a href="coding-agents.html" aria-current="page">Use with a coding agent</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/language.md">Language reference</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/docs/stdlib">Standard library</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/docs/framework">Application framework</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.3.0/examples">Examples</a></li>
-                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.3.0/docs/compatibility.md">Compatibility</a></li>
+                        <li><a href="coding-agents.html" aria-current="page">Coding agent integration</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.4.0/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.4.0/docs/compatibility.md">Compatibility</a></li>
                     </ul>
                 </details>
             </li>
@@ -39,40 +39,39 @@
 
 <main>
     <div class="intro">
-        <h1>Use Foundation with a coding agent</h1>
-        <p>Give your agent the reference and checks from the same Foundation SDK you use to build. Any MCP client that can launch a local stdio server can connect.</p>
+        <h1>Coding agent integration</h1>
+        <p><code>foundation-mcp</code> exposes the SDK's offline language reference, Foundation Code Standard (FCS), project templates, and compiler checks over stdio MCP.</p>
     </div>
 
-    <h2 id="connect">Connect your SDK</h2>
-    <p>Open a terminal with the SDK's <code>bin</code> directory on your <code>PATH</code>. Print the server command and arguments.</p>
+    <h2 id="connect">MCP server configuration</h2>
+    <p>With the SDK <code>bin</code> directory on <code>PATH</code>, print the stdio server command and arguments:</p>
     <div class="snippet"><pre><code>foundation-mcp config</code></pre></div>
-    <p>Add the returned command and arguments as a local MCP server in your client. Name the server <code>foundation</code>.</p>
-    <p>The SDK ships its own reference and Foundation Code Standard. The server uses those files offline.</p>
+    <p>Register the output as a local MCP server named <code>foundation</code> in your client. Reference and FCS lookups read the files bundled inside the installed SDK offline.</p>
 
-    <p>As of SDK 1.2.1, the server can tell your client about a newer stable SDK when it connects. Use <code>sdk_check_update</code> to read the release notes. Updates are manual. Set <code>FOUNDATION_MCP_OFFLINE=1</code> to disable update checks.</p>
+    <p>Since SDK 1.2.1, the server checks for newer stable releases on connect and exposes release notes through <code>sdk_check_update</code>. Updates remain manual; set <code>FOUNDATION_MCP_OFFLINE=1</code> to disable update checks.</p>
 
-    <h2 id="project">Create an order workflow</h2>
+    <h2 id="project">Project scaffolding</h2>
     <div class="snippet"><pre><code>foundation-mcp init ./order example.order application
 cd order
 foundation-mcp verify .
 foundationc test .</code></pre></div>
-    <p>See <a href="getting-started.html#install">the installation guide</a> for the native build tools used by <code>foundationc test</code>.</p>
-    <p>Use <code>library</code> to start a reusable package. Both templates include a manifest, lock, source and test directories, and CI with FCS Strict.</p>
+    <p>See <a href="getting-started.html#install">Installation</a> for host native toolchain requirements used by <code>foundationc test</code>.</p>
+    <p>Pass <code>library</code> instead of <code>application</code> for reusable packages. Both templates include a manifest, lockfile, source and test directories, and CI configured with FCS Strict.</p>
 
-    <h2 id="task">Give your agent its first task</h2>
-    <p>Open your agent in the <code>order</code> directory and paste this task.</p>
+    <h2 id="task">Sample agent prompt</h2>
+    <p>Run the agent in <code>order</code> with the prompt below:</p>
     <figure class="snippet">
         <figcaption class="agent-task-heading">Order workflow <button class="action-link" type="button" id="copy-task" hidden>Copy task</button></figcaption>
         <pre class="agent-task"><code id="task-text">Add a Cancelled state to Order and allow Cancel from Submitted. Add a test that submits a draft, cancels it, and verifies the final state. Consult the installed Foundation reference. Run foundation-mcp verify . and foundationc test . before reporting the change.</code></pre>
     </figure>
     <span id="copy-status" role="status"></span>
 
-    <h2 id="diagnostics">See what gets checked</h2>
-    <p>Temporarily use <code>Canceled</code> as the transition destination while the state is named <code>Cancelled</code>. Run <code>foundation-mcp verify .</code> to see the compiler reject the destination.</p>
+    <h2 id="diagnostics">Compiler and FCS verification</h2>
+    <p>Misspelling a target state (for example, <code>Canceled</code> when the state is <code>Cancelled</code>) causes <code>foundation-mcp verify .</code> to reject the transition at compile time:</p>
     <div class="snippet"><pre><code>src/main.fn:24:33: error[FDN1210]: unknown state Canceled</code></pre></div>
-    <p>Restore the destination, then remove the documentation above <code>Order</code>. Run the same command to see FCS Strict report the missing documentation. Restore the comment before running CI.</p>
+    <p>Omitting the doc comment above an exported symbol triggers an FCS Strict warning:</p>
     <div class="snippet"><pre><code>warning[FCS2001]: strict profile requires documentation for exported enum Order</code></pre></div>
-    <p><a href="getting-started.html">Continue with Getting started</a></p>
+    <p><a href="getting-started.html">Getting started</a></p>
 </main>
 </body>
 </html>

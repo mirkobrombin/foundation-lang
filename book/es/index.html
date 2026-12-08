@@ -19,8 +19,8 @@
     <article class="news-article">
         <div class="news-masthead">
             <h1>El libro de Foundation</h1>
-            <p class="news-deck">Las bibliotecas anteriores a Foundation, el lenguaje al que dieron lugar y una aplicación que construir durante el recorrido.</p>
-            <div class="book-links"><a class="action-link" href="short.html">Leer la versión breve <span aria-hidden="true">&rarr;</span></a><a href="#chapter-5">Empezar por el primer ejecutable</a><a href="../foundation-book-examples.zip" download>Descargar los ejemplos</a></div>
+            <p class="news-deck">De las bibliotecas Go Foundation a un lenguaje compilado con propiedad explícita y contratos comprobados estáticamente.</p>
+            <div class="book-links"><a class="action-link" href="short.html">Versión breve <span aria-hidden="true">&rarr;</span></a><a href="#chapter-5">Ir al capítulo 5</a><a href="../foundation-book-examples.zip" download>Archivo de ejemplos</a></div>
         </div>
         <div class="news-article-layout">
             <aside class="article-outline" aria-label="Índice"><ul>
@@ -32,78 +32,78 @@
 </ul></aside>
             <div class="article-copy">
                 <section><h2 id="01-before-foundation">Los años de Go</h2>
-<h3 id="chapter-1">1. Antes de que se llamara Foundation</h3>
-<p>Tenía una biblioteca de Go para conectar las piezas de una aplicación HTTP y otra para enviar trabajo a un worker en segundo plano. Había una para eventos dentro del proceso y otra para la compensación cuando una serie de operaciones fallaba a medias. Eran proyectos separados. Cada uno surgió de algo en lo que ya estaba trabajando, y si la siguiente aplicación necesitaba lo mismo, podía llevármelo conmigo. Durante un tiempo bastó con eso.</p>
-<p>Todavía puedes ver cómo conectaba un manejador en <a href="https://github.com/mirkobrombin/go-module-router">go-module-router</a>. Registras una estructura, le dices de dónde llegan los datos y luego le das el servicio que necesita. Parece sencillo, y lo es, hasta que sacas un manejador que funciona de un proyecto y descubres qué parte de lo que hace que funcione está en código que el manejador nunca ha visto.</p>
-<p>A menudo lo fácil era el propio manejador. Piensa en una ruta que busca un usuario. Necesita un ID, un servicio que pueda buscarlo y alguna forma de devolver el resultado. En una función normal veo las dos primeras cosas en los parámetros. En una aplicación también necesito saber de dónde viene el ID y quién proporciona el servicio. Pon esas decisiones cerca del manejador y el archivo empieza a responder preguntas que antes me obligaban a buscar en varios sitios.</p>
-<p>El router también tenía sus propias dependencias. Mira su archivo de módulo y verás tres bibliotecas con tareas que tienen sentido por sí solas. Go Relay ejecuta trabajos en segundo plano, Go Revert se ocupa de la compensación y Go Signal publica eventos dentro de un proceso. Ninguna de esas tareas pertenece exclusivamente a un router HTTP. Cuando quería esas piezas en una aplicación, tenía que decidir cómo encajaban y luego hacer el trabajo para conectarlas. Ahora que lo pienso, esa es la parte en la que seguí trabajando.</p>
-<p>Todo esto surgió del trabajo que ya hacía en Go. Primero llegaron las bibliotecas, luego las agrupé, y hoy algunas piezas son más fáciles de rastrear que otras. El router es un buen punto de partida porque su antiguo repositorio sigue ahí y la guía de migración de Go Foundation nos muestra las dos versiones. Un mapa de paquetes es una forma sorprendentemente buena de leer la historia de un proyecto. Cada fila dice que algo era lo bastante útil como para conservarlo, y cada cambio de límites te dice dónde la organización anterior te obligaba a hacer trabajo de más.</p>
-<p>Dejaría abiertos los repositorios antiguos mientras avanzamos. Cuando cuentas una historia así, es tentador hacer que el destino parezca inevitable. La sensación cambia cuando abres el código y encuentras un proyecto que funcionaba, tenía usuarios y hacía las cosas de una manera perfectamente razonable. Cada paso resolvía un problema que tenía en ese momento. Algunos problemas seguían volviendo incluso cuando el código que los rodeaba había cambiado.</p>
-<p><a href="https://github.com/mirkobrombin/go-module-router">Código de go-module-router</a> · <a href="https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md">Guía de migración a Go Foundation</a></p>
-<h3 id="chapter-2">2. Juntar las piezas</h3>
-<p>La primera revisión del repositorio de Go Foundation está fechada el 14 de enero de 2026. Abre el árbol y mira los nombres: adaptadores, DI, hooks y etiquetas. Una revisión del día siguiente amplía el conjunto con colecciones, errores, bloqueos, opciones, utilidades de reflexión, resiliencia, resultados y un mapa. El árbol crece rápido. Vale la pena mirarlo hoy para ver qué clase de código se iba acumulando. Son cosas que una aplicación usa una y otra vez y que tiene muy poco sentido reescribir cada vez.</p>
-<p>Piensa en la migración del router. El código HTTP pasa a <code>app/web</code>. El contenedor encuentra su sitio en <code>app/di</code>. El binding y OpenAPI tienen sus propios paquetes. Hay un paquete de acciones que puedes usar por sí solo o a través de la aplicación. Una aplicación puede usar esos paquetes juntos y quien lee el código aún puede reconocer la tarea de cada pieza.</p>
-<p>Este es un manejador simplificado con la forma que usa la guía de migración.</p>
+<h3 id="chapter-1">1. Antes de Foundation</h3>
+<p>Foundation surgió de cuatro bibliotecas Go independientes escritas para aplicaciones reales: enrutamiento HTTP, cola de trabajos en segundo plano, eventos en proceso y compensación ante fallos parciales. Cada biblioteca era reutilizable por separado entre proyectos.</p>
+<p><a href="https://github.com/mirkobrombin/go-module-router">go-module-router</a> muestra el primer modelo de cableado: los manejadores se declaraban como estructuras con metadatos de ruta, fuentes de entrada y servicios requeridos. Al mover un manejador entre proyectos, sin embargo, quedaba claro cuánto de su comportamiento dependía de código de registro externo al archivo.</p>
+<p>Un manejador que consulta un usuario necesita un ID, un servicio de usuarios y una ruta de respuesta. Mantener metadatos de ruta e inyección en la propia estructura del manejador hacía legibles esas relaciones en un solo sitio en lugar de repartirlas entre archivos de arranque.</p>
+<p>El <code>go.mod</code> del router dependía de tres bibliotecas autónomas: Go Relay (trabajos en segundo plano), Go Revert (compensación) y Go Signal (eventos en proceso). Ninguna pertenecía exclusivamente al enrutamiento HTTP, e integrarlas en cada aplicación nueva repetía el mismo código pegamento. Agruparlas bajo una capa común pasó a ser el siguiente objetivo.</p>
+<p><a href="https://github.com/mirkobrombin/go-module-router">Código fuente de go-module-router</a> · <a href="https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md">Guía de migración a Go Foundation</a></p>
+<h3 id="chapter-2">2. Agrupar los paquetes</h3>
+<p>La primera revisión de Go Foundation del 14 de enero de 2026 reunió adaptadores, inyección de dependencias, hooks y etiquetas de estructuras. Al día siguiente se añadieron colecciones, utilidades de error, bloqueos, opciones, reflexión, resiliencia, resultados y mapas tipados.</p>
+<p>En la migración del router, HTTP pasó a <code>app/web</code>, el contenedor DI a <code>app/di</code>, y binding, OpenAPI y acciones tuvieron paquetes propios. Las aplicaciones podían combinarlos o usarlos de forma aislada.</p>
+<p>Un manejador migrado tiene esta forma:</p>
 <div class="snippet"><pre><code class="language-go">type GetUser struct {
     _     struct{}     `method:&quot;GET&quot; path:&quot;/users/{id}&quot;`
     ID    string       `path:&quot;id&quot;`
     Users *UserService `inject:&quot;Users&quot;`
 }
 </code></pre></div>
-<p>Me gusta leer una declaración así porque las preguntas llegan en el orden en que me las hago. ¿Adónde va la petición? ¿De dónde viene el ID? ¿Quién sabe cómo encontrar a un usuario? Si solo hubiera querido reunir más paquetes, ninguna de esas preguntas sería más fácil de responder.</p>
-<p>Aquí hay una decisión que sigue importando en Go Foundation. Una relación puede estar en una etiqueta cuando esa es la forma más natural de describir el límite. Dentro del código Go también puede vivir en una API tipada. El paquete de DI actual tiene claves tipadas, y las acciones tienen una vía de despacho tipada. Tareas distintas necesitan herramientas distintas. Una biblioteca debería dejarte usar el sistema de tipos habitual siempre que ya diga lo que quieres expresar.</p>
-<p>También hay un coste. Un nombre dentro de una etiqueta puede tener consecuencias más allá del campo donde lo escribiste. Después de agrupar las bibliotecas, era más fácil usar esas declaraciones. Eso hizo más importante comprobarlas.</p>
-<p><a href="https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd">Primera revisión de Go Foundation</a> · <a href="https://github.com/mirkobrombin/go-foundation/commit/6b7344f904">Primeros paquetes del núcleo</a> · <a href="https://github.com/mirkobrombin/go-foundation#typed-apis">API tipadas</a></p>
-<h3 id="chapter-3">3. La dependencia que ya había renombrado</h3>
-<p>Podía renombrar una dependencia, compilar el proyecto y seguir teniendo el nombre anterior en una etiqueta. El tipo Go del campo seguía siendo válido. En otro sitio de la aplicación había cambiado el nombre del proveedor. El campo seguía pidiendo el nombre que acababa de quitar.</p>
-<p>Puedes probar el mismo tipo de cambio. Conserva el tipo Go de <code>Users</code> y cambia solo el nombre al registrar el proveedor. Una llamada a <code>go build</code> puede aceptar ambas cadenas sin dificultad. Luego inicia la aplicación y pasa por el punto que necesita el servicio. El momento en que ves el fallo depende de cuándo compone la dependencia esa aplicación. Si la comprueba al arrancar, puedes detectarlo ahí. Si la relación se resuelve en la petición correspondiente, tienes que llegar a esa petición.</p>
-<p>Es un ejemplo pequeño y creo que precisamente por eso vale la pena conservarlo. Hace falta poco para que resulte irritante. Una migración, un nombre que significa una cosa en un paquete y otra en la configuración, y una prueba que se queda justo antes de ejercitar el registro. Y la próxima vez que lees el manejador, el nombre sigue pareciendo perfectamente razonable.</p>
-<p>Había varias formas de mejorar eso en Go. Podía convertir el nombre local en una clave tipada, quitar la cadena de los sitios que no la necesitaban o añadir una comprobación que entendiera las piezas que ensamblaba la aplicación. Cada opción cambia cuándo te enteras de que algo ha salido mal. Esa se convirtió en la pregunta a la que prestaba atención. Quería abrir el archivo, hacer el cambio que tenía en mente y saber qué me había olvidado mientras todavía pensaba en ese cambio.</p>
-<p>Si lo pruebas con Go Foundation v2, usa el <a href="https://github.com/mirkobrombin/go-foundation/tree/main/examples/quickstart">quickstart</a>. Ejecuta primero las comprobaciones sobre el ejemplo intacto. Luego cambia el nombre literal donde se proporciona el proveedor y conserva el nombre inyectado en la petición. Vuelve a ejecutar <code>foundation check ./examples/quickstart</code> desde el checkout de Go Foundation. Con la revisión que usamos aquí, cambiar el proveedor a <code>customers</code> deja que <code>go build ./examples/quickstart</code> siga pasando. El analizador señala los campos de inyección tanto en el manejador HTTP como en la acción, y da el mismo motivo: <code>dependency "users" is not provided in this package</code>.</p>
-<h3 id="chapter-4">4. Hasta dónde podíamos llegar en Go</h3>
-<p>Go Foundation v2 dio a esas declaraciones un analizador y un generador. El analizador puede señalar dependencias con nombre que faltan, contratos no válidos o campos que no corresponden a su ruta. El generador puede escribir las aserciones de tipo de Go y el código de registro estático. Una vez que esa aserción es código Go, el compilador de Go puede hacerla cumplir en una compilación que nunca ha instalado el analizador. Sigo pensando que es un buen arreglo para un proyecto Go. La herramienta que lo comprueba durante el desarrollo puede quedarse fuera del módulo de ejecución.</p>
-<p>Para mí, lo más útil fue lo que permitió hacer en el editor. Si una declaración nombra una dependencia, quiero poder ir a su proveedor. Debería poder recorrer el camino inverso y ver quién la pide. Una función así parece poca cosa hasta que te pasas el día en una aplicación con varios paquetes y la mitad de las personas que la cambian la están viendo por primera vez.</p>
-<p>Luego estaba el coste de ampliar el sistema. Una convención tenía que significar lo mismo para el runtime, el analizador, el generador y el editor. Dar a la relación una forma que entiende el propio lenguaje cambia quién tiene que entenderla. En Foundation Lang, el compilador analiza la declaración, comprueba las partes que puede demostrar y facilita los datos comprobados a las herramientas que los necesitan. Un diagrama de estados, por ejemplo, sale del mismo grafo que compilas.</p>
-<p>En Foundation seguirás escribiendo funciones normales. Una función que extrae la primera línea de un archivo no tiene motivo para convertirse en una declaración de aplicación. Cuando la aplicación necesita decir qué estados existen o qué transiciones se permiten, hay una ventaja concreta en dar a esa información una forma propia. Podemos comprobarla e inspeccionarla mientras sigue siendo visible como regla.</p>
-<p>Si tu código está en Go y tienes el problema que acabamos de ver, prueba Go Foundation. Si quieres explorar qué pasa cuando las mismas ideas se convierten en funciones del lenguaje, abre una terminal. El próximo capítulo empieza con el programa más corriente que sé escribir.</p>
-<p><a href="https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa">Reescritura de Go Foundation v2</a> · <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#application-declarations">Declaraciones de aplicación de Foundation</a></p>
+<p>Las etiquetas mantienen método HTTP, ruta, binding y dependencias junto al tipo del manejador. Donde el sistema de tipos de Go basta para expresar el límite, Go Foundation también ofrece claves DI tipadas y despacho tipado de acciones.</p>
+<p>Persiste una limitación estructural de las etiquetas: un identificador dentro de una cadena literal carece de enlace verificado por el compilador fuera del campo donde aparece.</p>
+<p><a href="https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd">Primera revisión de Go Foundation</a> · <a href="https://github.com/mirkobrombin/go-foundation/commit/6b7344f904">Primeros paquetes core</a> · <a href="https://github.com/mirkobrombin/go-foundation#typed-apis">APIs tipadas</a></p>
+<h3 id="chapter-3">3. Nombres obsoletos en etiquetas</h3>
+<p>Si se renombra un proveedor mientras una estructura consumidora conserva la etiqueta <code>inject:"..."</code> anterior, el tipo <code>Users *UserService</code> sigue siendo válido y <code>go build</code> compila sin errores. Según el contenedor resuelva al arranque o por petición, el fallo aparece solo en tiempo de ejecución.</p>
+<p>Esto ocurre con frecuencia en refactorizaciones reales: cambia la clave de registro o configuración del proveedor, las pruebas parciales siguen pasando y la etiqueta antigua sigue siendo sintaxis Go válida.</p>
+<p>En Go Foundation v2 puede reproducirse directamente en el <a href="https://github.com/mirkobrombin/go-foundation/tree/main/examples/quickstart">quickstart</a>:</p>
+<ol>
+<li>Ejecutar <code>foundation check ./examples/quickstart</code> sobre el repositorio sin cambios.</li>
+<li>Renombrar el proveedor registrado de <code>users</code> a <code>customers</code> dejando intactas las etiquetas <code>inject</code>.</li>
+<li><code>go build ./examples/quickstart</code> sigue pasando, mientras <code>foundation check ./examples/quickstart</code> informa <code>dependency "users" is not provided in this package</code> tanto en el manejador HTTP como en la acción.</li>
+</ol>
+<h3 id="chapter-4">4. Límites de una biblioteca Go</h3>
+<p>Go Foundation v2 incorporó un analizador estático y un generador de código. El analizador detecta proveedores ausentes, contratos inválidos y campos de ruta incoherentes durante el desarrollo; el generador emite aserciones de tipo y registro estático en Go para que <code>go build</code> las exija sin depender del analizador. También habilitó navegación a proveedores y búsqueda de consumidores en el editor.</p>
+<p>La fricción restante era mantener varios analizadores independientes para la misma semántica: runtime, analizador, generador y editor debían interpretar las etiquetas de forma idéntica.</p>
+<p>Llevar estas declaraciones al lenguaje resuelve el problema de raíz. En Foundation Lang, el compilador analiza máquinas de estados, servicios y rutas en un único AST tipado, verifica estáticamente lo demostrable y entrega el mismo modelo comprobado a la generación de código y herramientas externas (como diagramas de estados). Las funciones ordinarias siguen siendo código normal; solo los contratos estructurales usan sintaxis dedicada.</p>
+<p>Go Foundation v2 sigue mantenido para proyectos Go; Foundation Lang lleva estas ideas a un lenguaje compilado propio.</p>
+<p><a href="https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa">Reescritura de Go Foundation v2</a> · <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md#application-declarations">Declaraciones de aplicación en Foundation</a></p>
 </section>
 <section><h2 id="02-writing-foundation">Escribir Foundation</h2>
 <h3 id="chapter-5">5. El primer ejecutable</h3>
-<p>Instala el <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0">Foundation SDK 1.2.0</a> para tu sistema y añade su directorio <code>bin</code> al PATH. Esta edición usa esa versión para los ejemplos. Las sesiones de terminal usan una shell POSIX y se ejecutan desde el directorio <code>examples</code> del libro, salvo que el capítulo indique otra ubicación. En Windows puedes usar el SDK desde PowerShell y adaptar los comandos de archivos y de la shell.</p>
+<p>Instalar <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0">Foundation SDK 1.2.0</a> y añadir su directorio <code>bin</code> a <code>PATH</code>. Los comandos siguientes se ejecutan en una shell POSIX desde el directorio <code>examples</code> del libro (en Windows adaptar sintaxis y rutas en PowerShell).</p>
 <div class="snippet"><pre><code class="language-sh">foundationc version
 foundationc run checkpoints/05-hello.fn
 </code></pre></div>
-<p>Abre <a href="../examples/checkpoints/05-hello.fn">el código</a>. El programa imprime una línea y termina con un cero. El cero vuelve a la shell como código de salida del proceso. <code>i32</code> es el tipo de retorno de <code>main</code> y la expresión final proporciona el valor automáticamente. Prueba a cambiar el cero por un uno en una copia y vuelve a ejecutarla. El texto sigue igual y la shell ve un código de salida distinto. Ese hecho está a punto de resultar más útil que el texto.</p>
-<p>La aplicación que vamos a construir crea vistas previas de documentos. En este libro una vista previa es la primera línea de un archivo de texto UTF-8. Elegí esa regla porque podemos mirar un archivo y saber si el resultado es correcto, incluso cuando contiene caracteres que ocupan más de un byte. También nos deja una aplicación que podemos cambiar. Con unos pocos archivos puede ser una CLI. Con una cola hay trabajos que pueden fallar o cancelarse. Luego podemos pararla a medias y ver qué parte de lo que creíamos que era estado era solo una variable local.</p>
-<p><a href="../examples/checkpoints/05-first-preview.fn">El siguiente programa</a> lee el nombre de un archivo de entrada, encuentra la primera línea y la imprime.</p>
+<p>En <a href="../examples/checkpoints/05-hello.fn">05-hello.fn</a>, <code>main</code> devuelve <code>i32</code> y su expresión final se convierte en el código de salida del proceso. Cambiar <code>0</code> por <code>1</code> mantiene stdout idéntico y devuelve un estado distinto de cero al shell.</p>
+<p>El ejemplo guía de los capítulos 5–14 es una CLI de vista previa que extrae la primera línea de un archivo UTF-8 acotado. Extraer la primera línea es comprobable a simple vista incluso con caracteres UTF-8 multibyte, y ampliar la CLI con una cola en disco y workers expone límites reales de fallo y cancelación.</p>
+<p><a href="../examples/checkpoints/05-first-preview.fn">05-first-preview.fn</a> lee un nombre de archivo desde los argumentos e imprime su primera línea:</p>
 <div class="snippet"><pre><code class="language-sh">printf 'Build notes\nThe full document starts here.\n' &gt; notes.txt
 foundationc run checkpoints/05-first-preview.fn -- notes.txt
 </code></pre></div>
-<p>El <code>--</code> separa las opciones de <code>foundationc</code> de los argumentos del programa en ejecución. Su slice de argumentos ve <code>notes.txt</code> como primera entrada. Comprobamos la cantidad antes de intentar leerla. Un argumento que falta es un error de uso, y un script que llama a nuestro comando puede usar el código de salida para responder.</p>
-<p>Si tienes el programa abierto en el editor, fíjate en los tres paquetes del SDK que importa. <code>std.fs</code> lee el archivo, <code>std.text</code> interpreta la cadena que devuelve y <code>std.io</code> escribe los diagnósticos. Prueba a quitar cualquiera de las importaciones y ejecuta <code>foundationc check checkpoints/05-first-preview.fn</code> en tu copia. Hay una diferencia satisfactoria entre que te digan qué nombre falta y tener que depurar la llamada una vez que ya se ha ejecutado.</p>
-<h3 id="chapter-6">6. Cuando el archivo no se abre</h3>
-<p>Prueba el programa con un nombre de archivo que no existe. Luego prueba a darle un archivo con bytes que no son UTF-8 válido y después uno que supera el límite. En la primera versión obtienes un mensaje de fallo genérico. Si acabara de instalar este comando, me daría otra tarea: averiguar cuál de las cosas que le di le hizo fallar.</p>
-<p>En <a href="../examples/checkpoints/06-errors.fn">este checkpoint</a>, el error se vuelve útil para quien llama. La función que lee el archivo puede devolver <code>Result&lt;String, fs.HostError&gt;</code>. Si tiene éxito obtengo una cadena. Si falla obtengo un motivo y puedo usarlo para escoger un mensaje mientras tengo a mano el nombre de la entrada.</p>
-<p>Hay dos decisiones en el ejemplo. Quien lee decide si pudo leer el archivo dentro del límite y descodificarlo como texto. El comando decide cómo presentar el error y qué código de salida devolver. Mantener separadas esas decisiones importa en cuanto la misma función tiene un llamante que prefiere reintentar en vez de imprimir.</p>
+<p><code>--</code> separa las opciones de <code>foundationc</code> de los argumentos del programa. El programa comprueba primero el número de argumentos y sale con estado distinto de cero si falta la ruta para que los scripts llamantes detecten errores de uso.</p>
+<p>El programa importa tres paquetes de la biblioteca estándar: <code>std.fs</code> para lectura de archivos, <code>std.text</code> para cortes de cadena y <code>std.io</code> para diagnósticos. Quitar cualquier import hace que <code>foundationc check checkpoints/05-first-preview.fn</code> rechace el símbolo faltante en compilación.</p>
+<h3 id="chapter-6">6. Manejo tipado de errores</h3>
+<p>Ejecutar la primera versión con una ruta inexistente, bytes UTF-8 inválidos o un archivo que supera el límite solo produce un fallo genérico.</p>
+<p>En <a href="../examples/checkpoints/06-errors.fn">06-errors.fn</a>, el lector devuelve <code>Result&lt;String, fs.HostError&gt;</code>. Separar la lectura del archivo de la presentación del error permite informar causas estructuradas mientras la CLI formatea el mensaje con el nombre del archivo y elige el código de salida.</p>
 <div class="snippet"><pre><code class="language-sh">foundationc run checkpoints/06-errors.fn -- missing.txt
 printf '\377\n' &gt; bad.txt
 foundationc run checkpoints/06-errors.fn -- bad.txt
 </code></pre></div>
-<p>Guarda el diagnóstico. Vamos a hacer lo mismo cuando falle el primer worker, y quiero ver el motivo sin tener que reconstruir qué archivo estaba leyendo.</p>
-<p>La cláusula <code>else error</code> maneja el payload de un resultado fallido y puede salir de la función antes de que el resto del código necesite el valor correcto. También ves un <code>match</code> sobre el error. Un match puede dar a cada variante su propia política. Aquí nombramos los motivos sobre los que el usuario puede actuar y usamos un caso de reserva para los demás errores del sistema de archivos. Más adelante, cuando otro componente necesite esa información, podemos devolver el enum antes de convertirlo en texto.</p>
-<p>Aquí importa un poco de aritmética. El límite se mide en bytes. Prueba una primera línea con un carácter acentuado. <code>text.Find</code> devuelve el desplazamiento en bytes del salto de línea y ese es el desplazamiento que espera <code>text.Slice</code>. Cortar en un número arbitrario de bytes haría que el comando fallase con texto perfectamente válido. Cuando el SDK señala un problema en el límite del corte, ha detectado una suposición que merece atención.</p>
-<h3 id="chapter-7">7. ¿De quién es el búfer?</h3>
-<p>Supongamos que pongo texto en una cola. El worker lo necesitará más adelante. Si dos nombres en el programa parecen igual de responsables del valor, tengo que seguir las llamadas para saber cuál lo puede seguir usando. Es tedioso en un ejemplo de seis líneas y mucho peor cuando los nombres están en paquetes distintos.</p>
-<p>Abre <a href="../examples/checkpoints/07-ownership.fn">el checkpoint sobre propiedad</a>. <code>inspect</code> lee su argumento. <code>finish</code> toma posesión de una cadena, y la llamada también muestra <code>$line</code>. Una variable local mutable se puede editar mediante un parámetro <code>&amp;</code> si la operación necesita actualizar el valor en el sitio. Estas formas te permiten leer la llamada y contestar tres preguntas distintas. ¿Quien recibe puede leer el valor, cambiarlo o quedárselo?</p>
+<p><code>else error</code> enlaza el payload de error para retorno temprano. Un <code>match</code> sobre las variantes maneja explícitamente los casos accionables (archivo ausente, UTF-8 inválido, límite superado) y asigna los errores de SO inesperados a una rama de respaldo.</p>
+<p>Los límites de tamaño y desplazamientos de <code>text.Find</code> operan en bytes en lugar de puntos de código. <code>text.Find</code> devuelve el desplazamiento exacto en bytes del salto de línea esperado por <code>text.Slice</code>, evitando cortes dentro de secuencias UTF-8 multibyte.</p>
+<h3 id="chapter-7">7. Propiedad explícita</h3>
+<p>Al pasar búferes entre funciones o colas de workers, la ambigüedad sobre quién puede leer, mutar o liberar un valor produce errores difíciles de depurar.</p>
+<p>En <a href="../examples/checkpoints/07-ownership.fn">07-ownership.fn</a>, los modos de parámetro hacen visible la propiedad tanto en la firma como en la llamada:</p>
+<ul>
+<li>parámetro simple: préstamo de solo lectura</li>
+<li>parámetro <code>&amp;</code>: préstamo mutable exclusivo</li>
+<li>parámetro <code>$</code> (<code>finish($line)</code>): transferencia de propiedad (move)</li>
+</ul>
 <div class="snippet"><pre><code class="language-sh">foundationc run checkpoints/07-ownership.fn
 foundationc check checkpoints/07-use-after-move.fn
 </code></pre></div>
-<p>El segundo comando debe fallar. <a href="../examples/checkpoints/07-use-after-move.fn">La versión rechazada</a> lee la misma variable después de transferirla. Compara el diagnóstico con el pequeño programa que se acepta. El valor no hizo nada raro durante la ejecución. Encontramos el problema al comprobar el código.</p>
-<p>¿Y si ambas partes del programa necesitan una cadena propia? Una copia como <code>text.Copy</code> hace visible esa decisión. La usaremos cuando la CLI entregue una ruta a un worker mientras los argumentos siguen siendo propiedad del punto de entrada. Copiar es trabajo, así que ayuda hacerlo donde realmente aparece la necesidad de dos propietarios.</p>
-<p>Por eso también una de las formas más fáciles de revisar un parche de Foundation es mirar las llamadas que ha cambiado. Un marcador de propiedad tiene consecuencias. Pregunta qué componente necesita el valor después de la llamada y sigue la pista hasta donde se libera el recurso. Es la misma pregunta que haría en otro lenguaje, y aquí la respuesta tiene un sitio en el código.</p>
-<h3 id="chapter-8">8. ¿Qué transiciones están permitidas?</h3>
-<p>Una petición en nuestra aplicación puede esperar, empezar, terminar, fallar o cancelarse mientras espera. En cuanto añadimos la cancelación, tengo una pregunta para quien la pidió. ¿Cancelar un trabajo que ya terminó debería borrar el resultado? En esta versión, no. Vamos a poner las transiciones permitidas donde quien cambie la aplicación pueda encontrarlas.</p>
+<p><a href="../examples/checkpoints/07-use-after-move.fn">07-use-after-move.fn</a> intenta leer una variable tras transferirla con <code>$</code>, y <code>foundationc check</code> lo rechaza estáticamente. Cuando dos propietarios necesitan cadenas independientes (como conservar argumentos CLI al enviar una ruta a un worker), <code>text.Copy</code> hace explícita la asignación.</p>
+<h3 id="chapter-8">8. Máquinas de estados</h3>
+<p>Un trabajo de vista previa pasa por cinco estados: <code>Queued</code>, <code>Running</code>, <code>Finished</code>, <code>Failed</code> y <code>Cancelled</code>. Cancelar un trabajo ya completado no debe descartar su resultado; declarar las transiciones permitidas en <code>state_machine</code> concentra esa regla en una sola declaración comprobada:</p>
 <div class="snippet"><pre><code class="language-foundation">state_machine Work {
     state Queued
     state Running
@@ -117,29 +117,30 @@ foundationc check checkpoints/07-use-after-move.fn
     on Cancel from Queued to Cancelled
 }
 </code></pre></div>
-<p>Ejecuta <a href="../examples/checkpoints/08-state.fn">el checkpoint de estados</a>. Intenta cancelar un trabajo después de que empiece. Luego pide al compilador el diagrama.</p>
+<p><a href="../examples/checkpoints/08-state.fn">08-state.fn</a> intenta cancelar un trabajo después de pasar a <code>Running</code>, y <code>emit-fsm</code> exporta el grafo comprobado:</p>
 <div class="snippet"><pre><code class="language-sh">foundationc run checkpoints/08-state.fn
 foundationc emit-fsm checkpoints/08-state.fn -o work.mmd --format mermaid --machine Work
 cat work.mmd
 </code></pre></div>
-<p>Mira las aristas que salen de <code>Running</code>. Hay una de fallo y otra de finalización. Cancelar es una operación que solo se puede aplicar a un trabajo en cola. El compilador comprueba que los nombres de la declaración hacen referencia a estados declarados. En ejecución, la operación generada comprueba la variante actual y devuelve un error tipado cuando la transición solicitada no está disponible. Esa distinción importa. La compilación puede decir si escribí bien el grafo. El programa puede decir en qué punto del grafo está un trabajo concreto.</p>
-<p>Prueba a quitar la declaración de <code>Finished</code> en una copia y deja la transición en su sitio. El compilador tiene un motivo para rechazar el archivo antes de que ejecutes nada. Restáurala y vuelve a ejecutar el ejemplo original. La cancelación no válida sigue siendo un caso de ejecución. Necesitarás las dos comprobaciones en una aplicación que acepta peticiones de un usuario.</p>
-<p>El diagrama sale de la declaración comprobada. Quien revisa puede ponerlo junto al diff en vez de pedirle a quien escribió el código que dibuje otra vez el flujo.</p>
-<h3 id="chapter-9">9. Extraer un paquete</h3>
-<p>La CLI conoce los códigos de salida y las rutas. El algoritmo de la vista previa necesita una cadena. Mientras esas tareas estén en el mismo archivo, es fácil dejar que el algoritmo dé por hecho que todo el que lo use tiene una terminal o un archivo en el disco. Un worker ya nos da un motivo para mantener el algoritmo independiente.</p>
-<p>Abre <a href="../examples/render/src/preview.fn">el generador de vistas previas</a>. La función exportada recibe texto y devuelve una vista previa o un error de rango. Importa las operaciones de texto que necesita. Podemos ejercitarla en una prueba con un valor en memoria. <a href="../examples/preview/foundation.package">El manifiesto de la aplicación</a> nombra ese paquete como dependencia local, y el generador tiene <a href="../examples/render/foundation.package">su propio manifiesto</a>.</p>
+<p>Las declaraciones de estado se comprueban en dos etapas:</p>
+<ul>
+<li><strong>Tiempo de compilación:</strong> referenciar un estado no declarado falla la compilación.</li>
+<li><strong>Tiempo de ejecución:</strong> disparar un evento incompatible con el estado actual (como <code>Cancel</code> sobre <code>Running</code>) devuelve un error tipado.</li>
+</ul>
+<p>Al generarse el diagrama Mermaid desde la declaración compilada, la documentación del flujo permanece sincronizada con el código.</p>
+<h3 id="chapter-9">9. Extraer un paquete biblioteca</h3>
+<p>Mantener la extracción dentro del binario CLI acopla la lógica de cadenas a E/S de archivos y códigos de salida. Extraer el generador a un paquete propio permite probarlo con cadenas en memoria y reutilizarlo desde workers concurrentes.</p>
+<p><a href="../examples/render/src/preview.fn">preview.fn</a> expone la función pura de generación devolviendo una cadena o un error de rango. Su <a href="../examples/render/foundation.package">manifiesto</a> define el paquete biblioteca y el <a href="../examples/preview/foundation.package">manifiesto de la CLI</a> lo declara como dependencia local.</p>
 <div class="snippet"><pre><code class="language-sh">foundationc package resolve preview
 foundationc package check render
 foundationc check preview
 </code></pre></div>
-<p>La resolución registra la dependencia elegida en el lock de la aplicación. La comprobación del paquete del generador funciona con un paquete sin <code>main</code>. Comprobar el ejecutable ejercita la importación que usa de verdad la aplicación. Si cambias el código del generador y el compilador dice que el lock no coincide, vuelve a resolver la aplicación antes de comprobarla. Es algo útil de observar mientras los dos paquetes aún te caben en la cabeza.</p>
-<p>Prueba a llamar al generador con una cadena que empieza por un salto de línea. Según la regla que escribimos para el libro, la primera línea está vacía. Ese es un resultado válido. Si tu aplicación debería saltarse las líneas vacías, tienes un cambio que discutir y un caso pequeño que probar. Cambiar el generador no obliga a quien lee esa prueba a saber cómo gestiona el comando un archivo que no se puede abrir.</p>
-<p>Existe la tendencia a extraer algo porque parece que podría resultar útil. Aquí esperé a que hubiera otro llamante. Eso me dio una respuesta mejor sobre qué poner en la interfaz y qué detalles debía conservar la aplicación. Es un pequeño eco de la forma que vimos en la primera parte del libro.</p>
+<p><code>package resolve</code> guarda la resolución en <code>foundation.lock</code>. <code>package check</code> valida un paquete biblioteca sin <code>main</code> y <code>check</code> valida la CLI dependiente. Al modificar la biblioteca conviene volver a ejecutar <code>package resolve</code> en el paquete consumidor cuando el lock queda desactualizado.</p>
+<p>Las pruebas unitarias exponen de inmediato un caso límite: una entrada que comienza por salto de línea produce una primera línea vacía bajo la regla actual. Omitir o no líneas en blanco iniciales es una decisión local dentro de <code>render</code>, independiente del manejo de archivos.</p>
 </section>
 <section><h2 id="03-finishing-the-app">Terminar la aplicación</h2>
-<h3 id="chapter-10">10. Dos workers, un trabajo para cada uno</h3>
-<p>Quiero procesar dos documentos en una sola ejecución. Antes de recurrir a un pool, quiero saber qué cruza el límite entre el comando y un worker. En esta aplicación es una ruta de salida. La ruta identifica la entrada en cola, y esa entrada está en el disco. Un worker puede tomar la ruta y leer su propio trabajo. A la CLI le queda recoger el código de salida cuando termina el trabajo.</p>
-<p>Abre <a href="../examples/preview/src/main.fn">el código de los workers</a>. Un canal tiene un emisor y un receptor. El emisor transfiere la ruta al canal, la tarea receptora la saca y el handle de la tarea permite al llamante obtener el código de salida. El canal de este capítulo tiene espacio para un valor porque cada worker recibe un trabajo. Hay dos workers independientes en el comando con dos salidas. El capítulo no promete en qué orden aparece cada resultado ni cuánto se solapan las dos tareas durante las llamadas al sistema de archivos.</p>
+<h3 id="chapter-10">10. Workers concurrentes</h3>
+<p>Para procesar varios documentos en una sola invocación, <a href="../examples/preview/src/main.fn">main.fn</a> lanza tareas worker independientes y envía a cada una una ruta de salida por valor mediante un canal tipado de capacidad 1. Cada worker lee su archivo <code>.pending</code> en disco, ejecuta el generador y termina con un estado recogido por el proceso padre mediante el manejador de la tarea.</p>
 <div class="snippet"><pre><code class="language-sh">foundationc package resolve preview
 foundationc build preview -o preview-cli
 printf 'One\nThe rest of the first file.\n' &gt; one.txt
@@ -150,156 +151,152 @@ printf 'Two\nThe rest of the second file.\n' &gt; two.txt
 cat one.preview; printf '\n'
 cat two.preview; printf '\n'
 </code></pre></div>
-<p>El programa conserva los handles de las tareas hasta que terminan las dos. Si una falla, recoge igualmente el resultado de la otra. El comando puede dar a la shell un código de error sin abandonar la segunda tarea. Cuando amplíes el ejemplo, intenta conservar esa propiedad. Volver de inmediato al primer fallo parece atractivo hasta que te deja preguntándote en qué resultados puedes confiar.</p>
-<p>Pasa el mismo trabajo pendiente a los dos workers escribiendo su ruta de dos formas distintas. El comando normaliza las rutas pendientes y rechaza el duplicado. Al leer el código puedes decir algo concreto sobre la responsabilidad. Dentro de esta ejecución, un trabajo pendiente solo se asigna a un worker. Un demonio con varios productores que comparten un directorio también necesitaría coordinación entre procesos. Esa infraestructura no nos hace falta para ejercitar la aplicación en el resto del libro.</p>
-<h3 id="chapter-11">11. De dónde sale un servicio</h3>
-<p>El comando funciona con una dependencia entre paquetes. Es una buena opción cuando el generador es solo una función y quien la llama puede nombrarla directamente. Supongamos que quiero que una aplicación componga un generador con su propio ciclo de vida. Quiero probar la ruta sin el generador que usará en producción y quiero enterarme de que falta una implementación mientras construyo la aplicación.</p>
-<p><a href="../examples/checkpoints/11-services.fn">El checkpoint de servicios</a> es un pequeño complemento a la CLI. Lee la firma de la ruta y fíjate en el parámetro inyectado. La aplicación tiene un servicio <code>Renderer</code> con un constructor. Su instancia proporciona el parámetro. El archivo declara el grafo de la aplicación y conserva un punto de entrada mínimo. Así podemos comprobar la dependencia y emitir el plan sin iniciar un servidor.</p>
+<p>El padre espera todos los manejadores aunque falle un worker, devolviendo un código de salida distinto de cero solo tras completar todas las tareas lanzadas para evitar inspeccionar resultados a medio escribir.</p>
+<p>Antes de lanzar workers, la CLI canonicaliza todas las rutas pendientes y rechaza referencias duplicadas al mismo trabajo en la misma ejecución. (La coordinación entre procesos distintos requeriría bloqueos externos de archivo o un coordinador único de cola.)</p>
+<h3 id="chapter-11">11. Servicios y grafos de dependencias</h3>
+<p>Usar el generador como simple función importada basta cuando es sin estado y fijo. Cuando necesita ciclo de vida propio o sustituciones en pruebas, Foundation lo modela como <code>service</code>.</p>
+<p><a href="../examples/checkpoints/11-services.fn">11-services.fn</a> define un servicio <code>Renderer</code> con constructor, lo inyecta en una ruta y emite el plan de aplicación resuelto sin arrancar un servidor HTTP:</p>
 <div class="snippet"><pre><code class="language-sh">foundationc check checkpoints/11-services.fn
 foundationc emit-app-plan checkpoints/11-services.fn -o services.json
 foundationc emit-app-plan checkpoints/11-missing-provider.fn -o missing.json
 </code></pre></div>
-<p>El segundo archivo conserva el manejador, el nombre del tipo y el método al que llama. Convierte el proveedor en una estructura normal. La firma sigue siendo comprensible como código, pero el grafo de la aplicación ha perdido lo que proporcionaba la dependencia. Mira dónde se señala el error. Después vuelve al proveedor que renombramos en el capítulo de Go. El fallo pertenece a la misma parte del desarrollo de una aplicación, cuando una declaración local se refiere a una relación que está en otro sitio.</p>
-<p>Para convertirlo en una técnica de prueba, da a una aplicación de prueba separada un generador que devuelva una cadena conocida y úsalo para ejercitar el código que consume el resultado. El proyecto de las vistas previas ejecuta primero la prueba más pequeña. Llama al paquete de generación con valores escogidos para ejercitar sus reglas, sin construir ningún servicio de aplicación. Las pruebas de composición empiezan a ser útiles cuando el comportamiento que se prueba depende de la composición.</p>
-<p>Yo dejaría la CLI como está. Lee un archivo y llama a una función. Cuando añadas un ciclo de vida, un proveedor o un punto de entrada que haya que ensamblar, ahora hay un sitio donde escribir esa decisión. Usaría ese mecanismo en el punto en que le ahorre un poco de lectura a la siguiente persona.</p>
-<h3 id="chapter-12">12. La aplicación se para a medias</h3>
-<p>Ejecuta <code>submit</code> y cierra la terminal. La ruta que acaba en <code>.pending</code> contiene una copia de tamaño limitado de la entrada. Seguirá ahí cuando inicies un proceso nuevo. Prueba a cambiar el archivo original antes de ejecutar el trabajo. La vista previa debe reflejar la copia en cola. Si reflejara el archivo editado, un trabajo que enviaste ayer podría convertirse sin avisar en un trabajo distinto hoy.</p>
-<p>Podemos crear una interrupción más interesante. El programa escribe la salida y luego elimina el archivo pendiente. Pregúntate qué pasa si termina entre las dos operaciones. La máquina de estados vive en el proceso. Un cambio en ese valor no puede convertir esas dos operaciones del sistema de archivos en una transacción.</p>
-<p>Podemos recrear el punto intermedio sin intentar matar el proceso justo en la instrucción exacta. Usa nombres de archivo que no aparecieron en la sesión anterior.</p>
+<p><code>11-missing-provider.fn</code> conserva intactos firma de ruta y estructura <code>Renderer</code> eliminando la anotación de proveedor del servicio. La comprobación de tipos de la estructura pasa, pero <code>emit-app-plan</code> rechaza la compilación porque falta un proveedor para el parámetro inyectado en el grafo de aplicación—detectando al compilar la misma clase de error del capítulo 3.</p>
+<h3 id="chapter-12">12. Recuperación ante fallos</h3>
+<p><code>submit</code> escribe una copia acotada de la entrada en un archivo <code>.pending</code> para que cambios posteriores en el archivo origen no alteren un trabajo ya encolado.</p>
+<p>Como escribir <code>.preview</code> y borrar <code>.pending</code> son dos operaciones separadas en el sistema de archivos, una caída entre ambas deja los dos archivos en disco. Este estado puede reproducirse directamente:</p>
 <div class="snippet"><pre><code class="language-sh">printf 'Original\nMore text\n' &gt; retry.txt
 ./preview-cli submit retry.txt retry.preview
 printf 'Original' &gt; retry.preview
 ./preview-cli run retry.preview
 test ! -e retry.preview.pending
 </code></pre></div>
-<p>El worker compara el resultado existente con lo que escribiría. Si coinciden, puede terminar de actualizar la cola. Ahora prueba la misma secuencia con un valor distinto en la salida. El comando debe fallar y dejar en su sitio la copia en cola y el archivo existente. Da a quien llama la oportunidad de resolver el conflicto. Un archivo inesperado no se convierte en prueba de que el trabajo haya salido bien.</p>
-<p>Por eso quería un programa con un archivo real en el disco para este capítulo. Lo interesante es decidir qué se puede repetir después de una interrupción. En este ejemplo la entrada en cola es estable y la vista previa es determinista, así que los bytes que ya existen pueden contestar esa pregunta. Un trabajo que cobra a una tarjeta, manda un correo electrónico o pide a otra máquina que haga algo necesita un protocolo con la otra parte. Puedes dibujar la misma máquina de estados para los dos trabajos y tener reglas de recuperación completamente distintas.</p>
-<p>Los ejemplos usan un directorio gestionado por una ejecución del comando a la vez. Un reemplazo atómico evita que los lectores vean un archivo escrito a medias. Una transacción entre varios archivos, un bloqueo compartido por todos los procesos o una garantía de durabilidad de todo el protocolo ante un corte eléctrico requieren otras medidas.</p>
-<h3 id="chapter-13">13. Cruzar el límite con C</h3>
-<p>El generador que escribimos funciona en Foundation. En algún momento sigo queriendo llamar a código nativo, normalmente porque estoy integrando una biblioteca que ya existe. Entonces importa leer ese límite con la misma atención que el código a los dos lados. ¿De quién es la memoria? ¿Cuántos bytes puede leer quien recibe la llamada? ¿Puede un puntero sobrevivir a la llamada?</p>
-<p>En <a href="../examples/checkpoints/13-native.fn">el checkpoint nativo</a> elegí un sustituto deliberadamente pequeño para una biblioteca. Una <a href="../examples/checkpoints/13-native.c">función C</a> recorre un array de bytes hasta el salto de línea y devuelve el desplazamiento. Recibe la dirección y la longitud. No guarda el puntero y el bucle nunca lee en el índice de la longitud. Es un contrato que puedo inspeccionar en una página, lo que nos permite concentrarnos en la llamada.</p>
+<p>Cuando <code>.preview</code> ya existe, el worker compara sus bytes con la salida determinista calculada a partir de <code>.pending</code>:</p>
+<ul>
+<li><strong>Bytes idénticos:</strong> completa la limpieza eliminando <code>.pending</code>.</li>
+<li><strong>Bytes distintos:</strong> falla dejando intactos ambos archivos para no sobrescribir datos no relacionados.</li>
+</ul>
+<p>Salidas puras y deterministas permiten comprobaciones de idempotencia byte a byte; las operaciones con efectos externos (pagos, correos, RPC) requieren un protocolo explícito con la contraparte aunque el diagrama de estados local sea idéntico. El reemplazo atómico protege archivos individuales frente a escrituras parciales bajo acceso único, no ofrece transacciones multiarchivo ni bloqueos entre procesos.</p>
+<h3 id="chapter-13">13. Frontera ABI C</h3>
+<p>Al integrar bibliotecas nativas existentes, propiedad y límites de búfer deben explicitarse en la frontera FFI.</p>
+<p><a href="../examples/checkpoints/13-native.fn">13-native.fn</a> llama a una <a href="../examples/checkpoints/13-native.c">función C mínima</a> que busca el salto de línea en un arreglo de bytes y devuelve el desplazamiento:</p>
 <div class="snippet"><pre><code class="language-sh">foundationc run checkpoints/13-native.fn --native checkpoints/13-native.c
 </code></pre></div>
-<p>La entrada contiene los bytes UTF-8 de <code>café</code>, un salto de línea y un byte más. Foundation presta el slice a C durante la llamada y recibe un número. La operación segura de texto sigue comprobando que ese número indique un límite válido en la cadena. La función C no necesita saber cómo representa o destruye Foundation una cadena.</p>
-<p>Mira el comentario <code>SAFETY</code>. Le da algo que comprobar a quien revisa. Comprueba que el bucle se detiene antes de que el índice llegue a la longitud. Una prueba que lo llama con una cadena no te puede decir si se mantendrá dentro de todos los búferes de entrada. Esa clase de revisión es el coste de hacer una llamada nativa. Prefiero asociarla al único punto que cruza el límite.</p>
-<p>Para la CLI que distribuimos, conservamos el generador en Foundation. El checkpoint nativo enseña a conectar con una biblioteca cuyo trabajo necesitamos mantener. En una integración real sustituiría esa pequeña función C por el wrapper de la biblioteca y mantendría las mismas preguntas sobre quién posee el resultado y de qué longitudes se fía.</p>
-<h3 id="chapter-14">14. Construir un ejecutable que otra persona pueda probar</h3>
-<p>Hemos ejecutado el código a medida que lo cambiábamos. Dale a la aplicación un nombre en el disco, cópiala fuera del directorio del código fuente y ejecútala allí. Debería necesitar los archivos que le pases, independientemente de dónde la construiste.</p>
+<p>Foundation pasa a C puntero y longitud durante la llamada sin transferir propiedad ni permitir retención del puntero. Al volver, las operaciones seguras de cadena validan el desplazamiento frente a los límites UTF-8 antes de cortar <code>café</code>.</p>
+<p>El comentario <code>SAFETY</code> documenta la invariante manual que el compilador no puede comprobar al otro lado de C: el bucle debe permanecer estrictamente en <code>[0, len)</code>. Probar entradas de ejemplo no sustituye auditar el código C.</p>
+<h3 id="chapter-14">14. Empaquetado y compatibilidad</h3>
+<p>Compilar fuera del árbol de fuentes verifica que el binario generado no depende de rutas del repositorio:</p>
 <div class="snippet"><pre><code class="language-sh">foundationc package resolve render
 foundationc package resolve preview
 foundationc test render
 foundationc build preview -o preview-cli
 foundationc build preview --backend c -o preview-cli-c
 </code></pre></div>
-<p>Usa rutas de entrada y salida nuevas para cada binario. Compara el resultado, el caso de error por una entrada que falta y el comportamiento de un trabajo cancelado. <a href="../examples/README.md">El README del ejemplo</a> tiene una secuencia completa de comandos. El código de salida del ejecutable forma parte de la interfaz. Un script debería poder distinguir entre una petición incorrecta y un trabajo que falló después de que el comando lo aceptara.</p>
-<p>Antes de cambiar cómo se escribe un resultado, deja un trabajo en cola con el programa antiguo. Aquí va un pequeño ejercicio de compatibilidad. Supongamos que la siguiente versión se salta una primera línea vacía. Puedes cambiar el generador y las pruebas en unos minutos. Ahora pasa el trabajo pendiente por el ejecutable nuevo. Si el worker anterior ya había escrito el resultado anterior, la comparación de recuperación puede encontrar un conflicto. Eso te da una decisión real de diseño. Pon una versión explícita del generador en el formato de los trabajos pendientes, vacía la cola anterior antes de actualizar o proporciona una migración que cambie juntas la copia guardada y la salida esperada.</p>
-<p>Es la clase de cambio con la que quiero terminar el libro por el lado de la aplicación. El programa es lo bastante pequeño como para acabarlo de una sentada. Mantener un trabajo antiguo por ahí te obliga a tomarte en serio algo que un usuario real puede hacer entre dos versiones.</p>
+<p>Ejecutar ambos binarios (backends LLVM y C11) desde otro directorio frente a casos de éxito, entrada ausente y trabajo cancelado (secuencia completa en <a href="../examples/README.md">examples/README.md</a>). Códigos de salida distintos permiten a los scripts llamantes diferenciar errores de invocación de fallos del trabajo.</p>
+<p>Actualizar el binario mientras quedan trabajos <code>.pending</code> en cola expone también la compatibilidad de formato: si la nueva versión cambia las reglas de salida (por ejemplo omitiendo primeras líneas vacías) cuando un worker anterior ya había escrito la salida antes de caer, la recuperación detecta un conflicto de bytes. Actualizar con seguridad exige versionar el formato pendiente, vaciar colas antes de actualizar o migrar snapshot y salida esperada conjuntamente.</p>
 </section>
 <section><h2 id="04-changing-the-program">Cambiar el programa</h2>
-<h3 id="chapter-15">15. Dale un ticket a un agente</h3>
-<p>A veces paso más tiempo intentando que un agente de programación vuelva a la forma en que quiero que funcione el proyecto que en el cambio original. El agente puede encontrar varias maneras de añadir la cancelación. La mayoría parecerán creíbles si el ticket solo dice «añade la cancelación». A estas alturas, la parte interesante de la petición es una decisión concreta sobre los trabajos que ya han empezado.</p>
-<p>Este es el ticket que le daría.</p>
+<h3 id="chapter-15">15. Cambios asistidos por agentes</h3>
+<p>Peticiones vagas como "añade cancelación" llevan a un agente a inventar transiciones arbitrarias y reglas de recuperación improvisadas. Los tickets acotados fijan invariantes exactos y exigen aprobación antes de alterar la persistencia:</p>
 <blockquote>
-<p>Permite cancelar un trabajo de vista previa en ejecución antes de confirmar la salida. Un trabajo completado conserva su salida. Dime qué transiciones de estado cambian, qué comportamiento necesita una prueba y qué sucede si la cancelación llega después de escribir la salida. Pregunta antes de cambiar las reglas de recuperación en disco.</p>
+<p>Allow a running preview job to be cancelled before the output is committed. A completed job keeps its output. Tell me which state transitions change, which behavior needs a test, and what happens if cancellation arrives after the output write. Ask before changing the on-disk recovery rules.</p>
 </blockquote>
-<p>Abre antes <a href="../examples/preview/src/jobs.fn">el código de los trabajos</a>. Le da al agente un sitio donde encontrar la regla. Una transición y una prueba nueva son fáciles de discutir en un diff. La parte difícil es qué debe pasar en el momento de la confirmación, y esa también es la parte que espero discutir con una persona. El compilador puede comprobar que la transición apunta a un estado real. Una prueba y una política precisa nos permiten decidir si el archivo aparece cuando la cancelación se cruza con la escritura.</p>
-<p>Para una primera pasada, haz que tu agente lea el código y prepare el diff propuesto y la prueba. Para una segunda, deja disponible el MCP del SDK y pídele que compruebe los cambios propuestos usando las referencias y los diagnósticos del SDK. <a href="https://lang.foundation/coding-agents.html">La guía para agentes</a> explica la integración con los clientes. El <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/foundation-code-standard.md">Foundation Code Standard</a> da a la herramienta reglas que puede consultar cuando las necesite. Mantén iguales el ticket y las versiones de partida si quieres comparar las dos pasadas.</p>
-<p>Lee tú el diff. Yo miro primero el alcance. ¿El parche ha introducido otra manera de decidir en qué estado se encuentra el trabajo? Después miro qué ponen realmente a prueba los tests. Una prueba que cancela un trabajo en cola puede pasar sin llegar nunca a un trabajo en ejecución. Pide el resultado y el orden exacto de los eventos que se puso a prueba.</p>
-<p>Escribí sobre querer que las herramientas me quiten el trabajo repetitivo y sobre limitarlas a SDK que conozco. Para eso sirve este ejercicio. Una parte mayor de las decisiones debería estar donde un agente pueda leerlas y usarlas. Las que aún faltan merecen una conversación antes de que cualquiera de los dos empiece a cambiar archivos.</p>
-<p><a href="https://bromb.in/blog/yes-i-use-artificial-intelligence/">Sí, uso la inteligencia artificial</a> · <a href="https://bromb.in/blog/more-hands-same-head/">Más manos, la misma cabeza</a></p>
-<h3 id="chapter-16">16. Seguir una función hasta el ejecutable</h3>
-<p>Cuando escribes un compilador, es tentador empezar a contarlo enumerando las herramientas que usa. Prefiero empezar con una línea cuyo comportamiento conocemos los dos. En <a href="../examples/checkpoints/16-checked-add.fn">este checkpoint</a>, <code>advanced</code> incrementa un <code>i32</code>. Si cambias la llamada para darle el <code>i32</code> máximo, el resultado no debe volver silenciosamente al otro extremo del rango.</p>
-<p>El front end resuelve los tipos y comprueba las reglas del código fuente. Baja el programa a Foundation IR, o FIR. FIR es la representación tipada del propio compilador. Los dos generadores de código la consumen. Lleva información suficiente para que implementen la misma operación comprobada y señalen el mismo fallo a nivel del lenguaje, aunque los archivos que generan tengan un aspecto distinto.</p>
+<p>Señalar directamente <a href="../examples/preview/src/jobs.fn">jobs.fn</a> ancla el cambio a la máquina de estados. Conectar el servidor MCP del SDK (<a href="https://lang.foundation/coding-agents.html">guía para agentes</a>) expone sin conexión la referencia del lenguaje, el <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/foundation-code-standard.md">Foundation Code Standard</a> y diagnósticos del compilador (<code>foundation-mcp verify .</code>).</p>
+<p>Al revisar el parche conviene comprobar dos puntos:</p>
+<ol>
+<li><strong>Alcance:</strong> que el diff no haya introducido indicadores de estado paralelos fuera de <code>state_machine</code>.</li>
+<li><strong>Pruebas:</strong> que las pruebas cubran la cancelación de un trabajo en estado <code>Running</code> y el límite posterior a la escritura, no solo un trabajo en <code>Queued</code>.</li>
+</ol>
+<p><a href="https://bromb.in/blog/yes-i-use-artificial-intelligence/">Sí, uso inteligencia artificial</a> · <a href="https://bromb.in/blog/more-hands-same-head/">More hands, same head</a></p>
+<h3 id="chapter-16">16. FIR, LLVM y C11</h3>
+<p>En <a href="../examples/checkpoints/16-checked-add.fn">16-checked-add.fn</a>, <code>advanced</code> incrementa un <code>i32</code>. Como el desbordamiento entero genera un trap en Foundation, pasar el máximo <code>i32</code> debe atrapar en lugar de desbordarse en silencio.</p>
+<p>Tras comprobar tipos y propiedad, el front end baja el programa a Foundation IR (FIR), representación intermedia tipada que codifica flujo de control, transferencias de propiedad, limpieza y semántica de desbordamiento. Ambos backends parten de FIR produciendo comportamiento equivalente en LLVM IR y C11:</p>
 <div class="snippet"><pre><code class="language-sh">foundationc emit-llvm checkpoints/16-checked-add.fn -o add.ll
 foundationc emit-c checkpoints/16-checked-add.fn -o add.c
 grep 'with.overflow' add.ll
 </code></pre></div>
-<p>Abre la función correspondiente en la salida C también. Lo que buscas es el resultado normal y la rama que trata el desbordamiento. La salida LLVM es LLVM IR. LLVM la convierte en código para el destino. Cuando eliges el backend C11, el compilador escribe código fuente C y el compilador C configurado lo construye. Las dos opciones nos permiten construir un ejecutable nativo. Puedes pasar <code>--backend c</code> a <code>build</code>, <code>run</code> y <code>test</code> cuando quieras ejercitar ese camino.</p>
-<p>Foundation IR es un límite interno, así que leería el código del compilador para ver cómo se representa una operación concreta. Los archivos emitidos <code>.ll</code> y <code>.c</code> ofrecen puntos que el lector puede inspeccionar con el SDK publicado. Los dos vienen después de FIR. Si miras solo la salida LLVM, es fácil perder de vista la parte del trabajo que es específica de Foundation.</p>
-<p>El segundo backend nos da otra forma de poner a prueba una suposición. Si la suma comprobada se interrumpe con un error en un ejecutable y devuelve un valor en el otro, merece la pena investigar. La pregunta interesante es en qué paso se perdió la información que se mantuvo en el otro.</p>
+<p><code>add.ll</code> muestra intrínsecos LLVM de desbordamiento (<code>with.overflow</code>), mientras <code>add.c</code> emite una rama explícita en C11. Pasar <code>--backend c</code> a <code>build</code>, <code>run</code> o <code>test</code> compila con la cadena C. Comparar ambos backends sirve como prueba diferencial: una divergencia entre binarios LLVM y C11 apunta a un error de lowering bajo FIR.</p>
 <p><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compiler.md">Implementación del compilador</a></p>
-<h3 id="chapter-17">17. Cuando Foundation se compiló a sí mismo</h3>
-<p>En algún momento el compilador se convirtió en un programa que podíamos construir con el SDK anterior de Foundation. Esa circularidad resulta satisfactoria cuando ya tienes el ejecutable en tu máquina, pero para construir el primer ejecutable aún necesitas un compilador de partida. En Foundation 1.2.0, el SDK distribuye el compilador escrito en Foundation. El repositorio conserva la implementación stage0 en C++ para un bootstrap en frío y para las comparaciones de la suite de pruebas.</p>
-<p>Esta es la ruta de compilación habitual desde <a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0">el código de 1.2.0</a>. Ejecútala en el checkout del compilador, con las dependencias de desarrollo indicadas en su README.</p>
+<h3 id="chapter-17">17. Self-hosting</h3>
+<p>El SDK 1.2.0 distribuye el compilador escrito en Foundation (<code>foundationc</code>). El repositorio conserva el compilador stage0 en C++ para bootstrap en frío y pruebas diferenciales.</p>
+<p>Desde una copia del <a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0">código fuente 1.2.0</a>:</p>
 <div class="snippet"><pre><code class="language-sh">cmake --preset dev
 cmake --build --preset dev --target foundation_selfhost_bootstrap
 ./build/dev/foundationc-selfhost version
 </code></pre></div>
-<p>La compilación puede usar como punto de partida el compilador de la versión menor anterior. Emite C para la primera generación de Foundation y ese compilador emite la siguiente. La segunda generación emite una tercera. La compilación compara byte a byte el C generado por las dos últimas generaciones. La comparación excluye el código emitido por el compilador inicial. La pregunta es si el compilador ha llegado al mismo resultado al volver a construirse usando el propio compilador.</p>
-<p>Si quieres examinar un arranque en frío, configura con <code>-DFOUNDATION_COLD_BOOTSTRAP=ON</code> en un directorio de compilación separado. Esa ruta empieza por la implementación en C++ del repositorio en lugar de por el SDK anterior instalado. Requiere la toolchain de desarrollo. Conviene conservar las dos rutas porque responden a preguntas distintas sobre qué puede construir qué.</p>
-<p>Un pequeño ejercicio para contribuir consiste en seguir un programa rechazado. Toma el checkpoint sobre uso después de la transferencia del capítulo 7, ejecuta <code>foundationc check</code> y después busca el caso de prueba correspondiente sobre propiedad en el repositorio. Localiza el diagnóstico en el código self-hosted y haz un pequeño cambio de redacción en local. Vuelve a compilar, prueba el mismo archivo con el compilador que acabas de construir y busca el mensaje nuevo y el mismo rechazo. Revierte el cambio al acabar. Cuando puedas repetir la observación, sabrás qué prueba tendrías que actualizar para un cambio real.</p>
-<p>Sigo volviendo a la declaración del antiguo manejador Go. Intentaba dejar la información que hacía funcionar la aplicación en un sitio donde pudiera volver a verla. El compilador se ha convertido en un trabajo mucho mayor que aquellas primeras bibliotecas y puedo hacerle preguntas que ellas nunca habrían podido contestar. La que más me importa sigue siendo la misma. He cambiado esto. ¿Qué significa el cambio para el resto de mi programa?</p>
+<p>Partiendo de la versión menor anterior como semilla, la compilación genera stage1 vía C, usa stage1 para emitir stage2 y stage2 para emitir stage3, verificando salida C idéntica byte a byte entre stage2 y stage3 (comprobación de punto fijo independiente de la semilla).</p>
+<p>Configurar con <code>-DFOUNDATION_COLD_BOOTSTRAP=ON</code> en un directorio limpio arranca desde el stage0 C++ del repositorio en lugar de un SDK precompilado.</p>
+<p>Para seguir un diagnóstico de principio a fin, ejecuta <code>foundationc check</code> sobre el ejemplo de uso tras movimiento del capítulo 7, localiza la cadena de error en las fuentes self-hosted, modifícala localmente, recompila <code>foundation_selfhost_bootstrap</code> y verifica el nuevo mensaje antes de revertir.</p>
 <p><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0">Versión Foundation 1.2.0</a> · <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compiler.md#bootstrap">Implementación del bootstrap</a></p>
 </section>
 <section><h2 id="05-appendices">Apéndices</h2>
-<h3 id="appendix-A">A. Leer la historia en el código</h3>
+<h3 id="appendix-A">A. Historia en los repositorios</h3>
 <table>
 <thead>
 <tr>
 <th>Fuente</th>
-<th>Qué puedes seguir</th>
+<th>Contenido</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><a href="https://github.com/mirkobrombin/go-module-router">go-module-router</a></td>
-<td>El router original, sus manejadores declarativos y las dependencias que usaba.</td>
+<td>Router original, manejadores declarativos y dependencias previas.</td>
 </tr>
 <tr>
 <td><a href="https://github.com/mirkobrombin/go-foundation/blob/main/docs/go-module-router-migration.md">Migración del router</a></td>
-<td>Las llamadas de registro anteriores y nuevas, los destinos de los paquetes y el paso al registro explícito del relay.</td>
+<td>Correspondencia de registros antiguos y nuevos, paquetes y registro explícito de relays.</td>
 </tr>
 <tr>
-<td><a href="https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd">Primer árbol de Go Foundation</a></td>
-<td>Los paquetes de DI, adaptadores, hooks y etiquetas en la revisión del 14 de enero de 2026.</td>
+<td><a href="https://github.com/mirkobrombin/go-foundation/commit/4f85be31fd">Primer árbol Go Foundation</a></td>
+<td>Paquetes iniciales de DI, adaptadores, hooks y etiquetas (14 de enero de 2026).</td>
 </tr>
 <tr>
-<td><a href="https://github.com/mirkobrombin/go-foundation/commit/6b7344f904">Incorporación de los paquetes del núcleo</a></td>
-<td>Colecciones, resiliencia, errores, bloqueos, opciones y otro código compartido en la revisión siguiente.</td>
+<td><a href="https://github.com/mirkobrombin/go-foundation/commit/6b7344f904">Paquetes core</a></td>
+<td>Colecciones, resiliencia, errores, bloqueos y opciones (15 de enero de 2026).</td>
 </tr>
 <tr>
-<td><a href="https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa">Reescritura de Go Foundation v2</a></td>
-<td>Las herramientas de desarrollo, los límites de los paquetes y el flujo estático introducidos en la reescritura del 26 de julio de 2026.</td>
+<td><a href="https://github.com/mirkobrombin/go-foundation/commit/97d57a0daa">Reescritura Go Foundation v2</a></td>
+<td>Límites de paquetes, analizador estático y codegen (26 de julio de 2026).</td>
 </tr>
 </tbody>
 </table>
-<p>El <a href="https://github.com/mirkobrombin/go-module-router/blob/main/go.mod">manifiesto del módulo</a> del router antiguo también registra dependencias de <a href="https://github.com/mirkobrombin/go-relay">Go Relay</a>, <a href="https://github.com/mirkobrombin/go-revert">Go Revert</a> y <a href="https://github.com/mirkobrombin/go-signal">Go Signal</a>. Una dependencia registra una colaboración entre paquetes. La guía de migración muestra qué funcionalidad pasó a Go Foundation.</p>
+<p>El <a href="https://github.com/mirkobrombin/go-module-router/blob/main/go.mod"><code>go.mod</code></a> del router registra también dependencias con <a href="https://github.com/mirkobrombin/go-relay">Go Relay</a>, <a href="https://github.com/mirkobrombin/go-revert">Go Revert</a> y <a href="https://github.com/mirkobrombin/go-signal">Go Signal</a>.</p>
 <h3 id="appendix-B">B. Versiones del compilador</h3>
 <table>
 <thead>
 <tr>
 <th>SDK</th>
-<th>Publicado</th>
-<th>Qué leer</th>
+<th>Fecha</th>
+<th>Enlaces</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>1.0.0</td>
 <td>27 de noviembre de 2026</td>
-<td><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.0">Primera versión pública del SDK</a></td>
+<td><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.0">Versión v1.0.0</a></td>
 </tr>
 <tr>
 <td>1.1.0</td>
 <td>3 de diciembre de 2026</td>
-<td><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.1.0">Notas de la versión y código</a></td>
+<td><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.1.0">Versión v1.1.0</a></td>
 </tr>
 <tr>
 <td>1.2.0</td>
 <td>4 de diciembre de 2026</td>
-<td><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0">Versión self-hosted del SDK</a> y su <a href="https://github.com/mirkobrombin/foundation-lang/actions/runs/47264785960">compilación de publicación</a></td>
+<td><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.0">Versión v1.2.0</a> · <a href="https://github.com/mirkobrombin/foundation-lang/actions/runs/47264785960">Compilación de lanzamiento</a></td>
 </tr>
 </tbody>
 </table>
-<p>La versión del SDK es la versión de las herramientas y los paquetes distribuidos. La versión del lenguaje gobierna la semántica del código fuente. Los manifiestos de los ejemplos eligen <code>language 1</code>. Consulta el <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md">contrato de compatibilidad</a> cuando necesites saber qué garantías se aplican a un paquete, al código fuente o al ABI.</p>
-<h3 id="appendix-C">C. Sigue leyendo</h3>
+<p>La versión del SDK identifica herramientas y bibliotecas incluidas; <code>language 1</code> en <code>foundation.package</code> fija la semántica del lenguaje y las garantías ABI del <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compatibility.md">contrato de compatibilidad</a>.</p>
+<h3 id="appendix-C">C. Documentación</h3>
 <ul>
 <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/language.md">Especificación del lenguaje</a></li>
 <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/stdlib">Biblioteca estándar</a></li>
-<li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/framework">Framework de aplicaciones</a></li>
+<li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.2.0/docs/framework">Framework de aplicación</a></li>
 <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/foundation-code-standard.md">Foundation Code Standard</a></li>
 <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.2.0/docs/compiler.md">Implementación del compilador</a></li>
-<li><a href="../examples/README.md">Checkpoints del código</a></li>
+<li><a href="../examples/README.md">Checkpoints de código fuente</a></li>
 </ul>
 </section>
             </div>

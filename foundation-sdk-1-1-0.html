@@ -39,23 +39,23 @@
             <a href="news.html"><span aria-hidden="true">&larr;</span> All news</a>
             <div class="news-meta"><time datetime="2026-12-03">3 December 2026</time><span>Mirko Brombin</span></div>
             <h1>Foundation SDK 1.1.0</h1>
-            <p class="news-deck">Structures laid out like C, system calls without libc, and JSON that no longer overflows the stack.</p>
+            <p class="news-deck">C-compatible struct layouts, inline Linux syscalls, iterative JSON parsing and cleanup, and loop stack fixes.</p>
         </div>
         <div class="news-article-layout">
             <aside class="article-outline" aria-label="In this article">
                 <ul>
                     <li><a href="#layouts">C layouts</a></li>
-                    <li><a href="#syscall">System calls</a></li>
-                    <li><a href="#json">JSON without recursion</a></li>
+                    <li><a href="#syscall">Linux syscalls</a></li>
+                    <li><a href="#json">Iterative JSON</a></li>
                     <li><a href="#fixes">Fixes</a></li>
-                    <li><a href="#next">What comes next</a></li>
+                    <li><a href="#next">Roadmap</a></li>
                 </ul>
             </aside>
             <div class="article-copy">
-                <p>Most of the C I still had in my system services was there for two reasons: the kernel wants structures laid out exactly like C, and the only way to reach it was through libc. 1.1.0 covers both.</p>
+                <p>SDK 1.1.0 removes two common reasons to drop down to C in Linux system services: kernel-compatible struct layouts and direct system calls without libc.</p>
 
-                <h2 id="layouts">Structures the kernel can read</h2>
-                <p><code>@layout(c)</code> makes a struct follow the C rules of the target. Fields can be fixed arrays, structs can be <code>@packed</code> or raised with <code>@align(N)</code>, and the last field can be a flexible array, as in <code>inotify_event</code> or a netlink payload.</p>
+                <h2 id="layouts">C-compatible struct layouts</h2>
+                <p><code>@layout(c)</code> lays out struct fields using the target C ABI. Fixed-size arrays, <code>@packed</code>, <code>@align(N)</code>, and trailing <code>@flexible</code> array fields cover kernel structures such as <code>inotify_event</code> and netlink payloads.</p>
                 <figure class="snippet">
                     <figcaption>An inotify event</figcaption>
                     <pre><code>@layout(c)
@@ -67,31 +67,31 @@
     @flexible Name [0]u8
 }</code></pre>
                 </figure>
-                <p><code>sizeOf</code>, <code>alignOf</code> and <code>offsetOf</code> answer layout questions at compile time. Reading a misaligned field of a packed struct is safe; borrowing one is rejected with <code>FDN2508</code>, so copy it out.</p>
+                <p><code>sizeOf</code>, <code>alignOf</code>, and <code>offsetOf</code> evaluate layout properties at compile time. Reading a misaligned packed field is allowed by value; taking a borrow to a misaligned field is rejected with <code>FDN2508</code>.</p>
 
-                <h2 id="syscall">System calls without libc</h2>
-                <p><code>syscall</code> performs a raw Linux system call on x86_64 and aarch64. It takes up to six integers or raw pointers, works only inside <code>unsafe</code> and only for the <code>linux</code> target, and returns the kernel's result: a value between -4095 and -1 is a negated errno.</p>
+                <h2 id="syscall">Linux syscalls without libc</h2>
+                <p><code>syscall</code> issues an inline Linux system call on x86_64 and aarch64. Restricted to <code>unsafe</code> blocks on the <code>linux</code> target, it accepts up to six integer or raw pointer arguments and returns the raw kernel result (<code>-4095..-1</code> for negated errno).</p>
                 <figure class="snippet">
                     <figcaption>Closing a descriptor on x86_64</figcaption>
                     <pre><code><span class="keyword">unsafe</span> {
     <span class="keyword">const</span> result = syscall(3, descriptor)
 }</code></pre>
                 </figure>
-                <p>Both backends emit the system call instruction inline, so the call also works in statically linked programs.</p>
+                <p>Both LLVM and C backends emit the syscall inline, enabling static binaries with no libc dependency.</p>
 
-                <h2 id="json">JSON without recursion</h2>
-                <p><code>std.json</code> parses, writes and releases values with explicit work lists. A document nested a million levels deep no longer overflows the stack, and neither does an array with hundreds of thousands of elements when it is released. <code>ParseWithOptions</code> and <code>StringifyWithOptions</code> take a <code>MaxDepth</code>, 128 by default.</p>
+                <h2 id="json">Iterative JSON parsing and cleanup</h2>
+                <p><code>std.json</code> parses, serializes, and frees values via explicit work lists instead of call-stack recursion, avoiding stack overflows on deeply nested documents or large arrays. <code>ParseWithOptions</code> and <code>StringifyWithOptions</code> accept <code>MaxDepth</code> (128 by default).</p>
 
                 <h2 id="fixes">Fixes</h2>
                 <ul>
-                    <li>The self-hosted LLVM backend places every stack slot in the entry block, so long loops with temporaries keep a constant stack.</li>
-                    <li><code>foundationc-selfhost package fetch .</code> accepts foreign path sources when the project is given as a relative path.</li>
-                    <li>A payload pattern binding named after a variant of the payload is rejected with <code>FDN2550</code>.</li>
+                    <li>The self-hosted LLVM backend hoists all stack allocations to the entry block so loops creating temporaries run in constant stack space.</li>
+                    <li><code>foundationc-selfhost package fetch .</code> resolves foreign path sources when passed a relative project path.</li>
+                    <li>Pattern bindings shadowing a payload variant name are rejected with <code>FDN2550</code>.</li>
                 </ul>
 
-                <h2 id="next">What comes next</h2>
-                <p>Callbacks and variadic calls, importing C headers, <code>std.os.linux</code>, atomics, and LLVM as the default backend are designed and accepted, and they come in the next releases. Language 1 and native ABI 1 stay the same.</p>
-                <p class="article-links"><a href="./#download">Download the SDK</a><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.1.0">Release notes and checksums <span aria-hidden="true">&nearr;</span></a><a href="https://github.com/mirkobrombin/foundation-lang/issues">Report an issue <span aria-hidden="true">&nearr;</span></a></p>
+                <h2 id="next">Roadmap</h2>
+                <p>C callbacks, variadic calls, C header import, <code>std.os.linux</code>, atomics, and making LLVM the default backend are accepted for upcoming 1.x releases while keeping Language 1 and native ABI 1 compatibility.</p>
+                <p class="article-links"><a href="./#download">Download SDK</a><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.1.0">Release notes and checksums <span aria-hidden="true">&nearr;</span></a><a href="https://github.com/mirkobrombin/foundation-lang/issues">Issue tracker <span aria-hidden="true">&nearr;</span></a></p>
                 <p class="article-signature">Mirko</p>
             </div>
         </div>

@@ -39,29 +39,29 @@
             <a href="news.html"><span aria-hidden="true">←</span> All news</a>
             <div class="news-meta"><time datetime="2026-12-01">1 December 2026</time><span>Mirko Brombin</span></div>
             <h1>Introducing Foundation</h1>
-            <p class="news-deck">What I learned from Go Foundation, and why I wanted a language where the rules of an application are visible in its source.</p>
+            <p class="news-deck">Moving from Go Foundation libraries to a compiled language with application contracts in source.</p>
         </div>
         <div class="news-article-layout">
             <aside class="article-outline" aria-label="In this article">
                 <ul>
-                    <li><a href="#go-foundation">The first Foundation</a></li>
-                    <li><a href="#rules">Rules in the source</a></li>
-                    <li><a href="#agents">When an agent writes code</a></li>
-                    <li><a href="#try-it">Try it</a></li>
+                    <li><a href="#go-foundation">Go Foundation</a></li>
+                    <li><a href="#rules">Contracts in source</a></li>
+                    <li><a href="#agents">Coding agents</a></li>
+                    <li><a href="#try-it">Trying the SDK</a></li>
                 </ul>
             </aside>
             <div class="article-copy">
-                <p>When I started working on Go Foundation, I wanted to stop rewriting the same parts of my applications. Every time I registered an action, connected a service to the code that used it or declared a route, I found myself putting the same pieces back together. Each piece made sense on its own. I was spending my time explaining to each one how the others worked.</p>
+                <p>When I started Go Foundation, the goal was to stop writing the same plumbing across applications: registering actions, wiring services into handlers, and declaring routes without repeating boilerplate in every package.</p>
 
-                <h2 id="go-foundation">The first Foundation was in Go</h2>
-                <p>I started with separate packages. Some of them ended up in <a href="https://github.com/mirkobrombin/go-foundation">Go Foundation</a>. A route could be a tag on a struct, a field could name the service that supplies it, and I could declare a contract next to the type that implements it. I liked being able to read those things where they mattered.</p>
-                <p>The first version resolved some of those relationships at runtime through reflection. In v2 I added an analyzer and a generator. I could catch more mistakes early, jump to a provider in the editor and let the Go compiler check the generated type assertions. I still maintain Go Foundation v2. If your project is in Go, that's the most direct way to use those ideas.</p>
-                <p>At some point I ran into a very specific problem. I could rename a dependency, compile everything and still have the old name sitting in a tag. To Go, that tag was text. To my application, it was a connection. Every time I added a new kind of connection I had to teach several tools to read it the same way. That's when I started writing Foundation as a language.</p>
+                <h2 id="go-foundation">Go Foundation</h2>
+                <p>It began as a set of Go packages, later collected in <a href="https://github.com/mirkobrombin/go-foundation">Go Foundation</a>. Routes lived in struct tags, fields named the services they required, and contracts sat next to the implementing types.</p>
+                <p>The first version resolved those bindings at runtime via reflection. In v2 I added a static analyzer and code generator so mistakes failed before startup, editor navigation jumped to providers, and the Go compiler checked the generated assertions. Go Foundation v2 is still maintained for Go projects.</p>
+                <p>The limit was the host language itself. Renaming a dependency across Go files compiled cleanly while leaving a stale name inside a struct tag, because Go treated the tag as an opaque string. Every new declaration kind meant updating multiple tools to parse the same convention. That led directly to designing Foundation as its own language.</p>
 
-                <h2 id="rules">I wanted to read the rules in the source</h2>
-                <p>Take an order. You can pay for it once it's been submitted, and a paid order has a receipt. It's easy to put the states in an enum, the checks in two handlers and the whole thing in a diagram somebody will have to update. In Foundation I can write the rules where I declare the states.</p>
+                <h2 id="rules">Contracts in source</h2>
+                <p>Consider an order workflow: payment is only valid after submission, and a paid order carries a receipt. Encoding that in plain enums splits the states, the transition checks, and any documentation diagram across separate files. In Foundation, the declaration holds the entire state machine:</p>
                 <figure class="snippet">
-                    <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.1.0/examples/state-machine">The order state machine</a></figcaption>
+                    <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.1.0/examples/state-machine">Order state machine</a></figcaption>
                     <pre><code><span class="keyword">state_machine</span> Order {
     <span class="keyword">state</span> Draft
     <span class="keyword">state</span> Submitted
@@ -71,18 +71,18 @@
     <span class="keyword">on</span> Pay(receipt i32) <span class="keyword">from</span> Submitted <span class="keyword">to</span> Paid(receipt)
 }</code></pre>
                 </figure>
-                <p>If a transition points to a state that doesn't exist, the compiler can tell me. The diagram comes from the same declaration. Services, their dependencies and routes also have forms the tools can read and check.</p>
-                <p>That's where I get to spend less time putting frameworks together. If I'm writing a command-line tool, I can start with ordinary functions and types. If I need to add an HTTP server, the SDK already has the packages for that. If there's a native library that does what I need, I can call it through the C ABI. I want to be able to change what kind of program I'm writing and still read the project the same way.</p>
+                <p>Transitions to non-existent states fail compilation, and state diagrams are derived from the same AST. Services, injected dependencies, and HTTP routes follow the same approach.</p>
+                <p>Outside application wiring, Foundation remains a regular compiled language: plain functions and structs for CLI tools, standard-library HTTP packages for services, and direct C ABI calls when linking existing native libraries.</p>
 
-                <h2 id="agents">When an agent writes code</h2>
-                <p>There's something I worry about when I put an agent to work on a project. I ask it to add a function. It adds it, decides how to register it, how to handle the error and where to put a helper. The tests might pass. Then I open the diff and find that the project now has two ways to do the same thing. In the next session the agent will see both and have to guess which one to follow.</p>
-                <p>I designed Foundation with that in mind too. Some of those decisions are already written into the language. When I pass <code>&amp;value</code>, you can see that I'm lending the value for exclusive access to modify it. With <code>$value</code> I'm transferring ownership. When a function returns a <code>Result</code>, the caller has to decide what to do with it. For style there's the <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.1.0/docs/foundation-code-standard.md">Foundation Code Standard</a>. The project chooses a profile in its manifest, and the formatter and linter apply the rules they can check.</p>
-                <p>There's still the question of what the program should do. That's where I want the agent to spend its time, working out, for example, whether an order can be cancelled after payment. Once we've made that decision, I want to close the chat, open the project again in six months and find the rule still there in the code.</p>
+                <h2 id="agents">Coding agents</h2>
+                <p>Automated coding agents tend to introduce drift: an agent implements a feature, invents a local registration helper or error convention, and passes tests while leaving two incompatible patterns in the repository for the next session to guess between.</p>
+                <p>Foundation narrows those choices in the language and toolchain. Exclusive mutable borrows use <code>&amp;value</code>, ownership transfers use <code>$value</code>, and functions returning <code>Result</code> require explicit handling. Formatting and lint rules live in the <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.1.0/docs/foundation-code-standard.md">Foundation Code Standard</a>, selected per project in the manifest.</p>
+                <p>Business semantics—such as whether a paid order can be cancelled—still belong to the developer, and once decided they stay explicit in the source rather than buried in ad-hoc handlers.</p>
 
-                <h2 id="try-it">Try it on something you know</h2>
-                <p>The SDK is available for Linux, macOS and Windows. Foundation 1 is the language compatibility line. You can update the SDK and keep the same language level in your project.</p>
-                <p>If you want to try it, pick something small you've already written. A CLI, a service with two dependencies or a workflow whose awkward cases you still remember. I'd like to know where Foundation saved you work and where you still had to write code you thought would already be there. If you get stuck, open an issue with the piece of code and the compiler message.</p>
-                <p class="article-links"><a href="./#download">Download the SDK</a><a href="getting-started.html">Getting started</a><a href="https://github.com/mirkobrombin/foundation-lang/issues">Report an issue <span aria-hidden="true">↗</span></a></p>
+                <h2 id="try-it">Trying the SDK</h2>
+                <p>Prebuilt SDKs are available for Linux, macOS, and Windows. Foundation 1 is the stable language and ABI line, so SDK updates preserve existing project compatibility.</p>
+                <p>The easiest way to evaluate it is to port a small existing tool or multi-route service and check where compiler diagnostics help or fall short. Bug reports with minimal reproducers and compiler output are welcome on GitHub.</p>
+                <p class="article-links"><a href="./#download">Download SDK</a><a href="getting-started.html">Getting started</a><a href="https://github.com/mirkobrombin/foundation-lang/issues">Issue tracker <span aria-hidden="true">↗</span></a></p>
                 <p class="article-signature">Mirko</p>
             </div>
         </div>

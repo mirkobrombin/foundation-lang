@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The short version | The Foundation Book</title>
+<title>Short version | The Foundation Book</title>
 <link rel="icon" href="foundation.svg" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
 <link rel="stylesheet" href="book.css">
@@ -18,44 +18,44 @@
 <main class="page-width">
     <article class="news-article">
         <div class="news-masthead">
-            <h1>The short version</h1>
+            <h1>Short version</h1>
 
-            <div class="book-links"><a class="action-link" href="./">Read the full book</a><a href="foundation-book-examples.zip" download>Download the examples</a></div>
+            <div class="book-links"><a class="action-link" href="./">Full book</a><a href="foundation-book-examples.zip" download>Examples archive</a></div>
         </div>
         <div class="book-short-layout">
 
             <div class="article-copy">
-                <h2>Where Foundation came from</h2>
+                <h2>Origins</h2>
 <ul>
-<li><strong><a href="index.html#chapter-1">1. The separate libraries</a></strong>. I built Go libraries for HTTP applications, background jobs, in-process events and compensation. They came out of applications I was already building. The old router's repository and module manifest record how some of those pieces worked together.</li>
-<li><strong><a href="index.html#chapter-2">2. Go Foundation</a></strong>. The router's HTTP, dependency injection, binding and other responsibilities moved into distinct Go Foundation packages. Struct tags kept binding, routing and service names near handlers. Typed APIs were also available where Go's types could express the connection.</li>
-<li><strong><a href="index.html#chapter-3">3. The old name in a tag</a></strong>. Rename the provider and leave the old injection name. The Go build still passes. The analyzer can point to the consumers before the application needs the missing dependency.</li>
-<li><strong><a href="index.html#chapter-4">4. Why a language</a></strong>. Go Foundation v2 added an analyzer, generated assertions and editor navigation. Foundation Lang gives selected application relationships a form the compiler understands directly. Tools can use the checked declarations, for example to render a state diagram. Go Foundation v2 remains an option for Go applications.</li>
+<li><strong><a href="index.html#chapter-1">1. Separate Go libraries</a></strong>. Independent Go packages for HTTP routing, background jobs, in-process events, and compensation. The old router repository and <code>go.mod</code> record how they were wired together.</li>
+<li><strong><a href="index.html#chapter-2">2. Go Foundation</a></strong>. HTTP, dependency injection, binding, and actions moved into Go Foundation packages. Struct tags kept route, binding, and service metadata near handlers, alongside typed APIs where Go's type system sufficed.</li>
+<li><strong><a href="index.html#chapter-3">3. Stale names in struct tags</a></strong>. Renaming a provider while leaving the old injection tag still passes <code>go build</code>. Go Foundation's static analyzer flags mismatched consumers at build time.</li>
+<li><strong><a href="index.html#chapter-4">4. Moving to a language</a></strong>. Go Foundation v2 added an analyzer, code generation, and editor navigation. Foundation Lang moves selected application contracts into the compiler itself so tools and codegen share one checked model. Go Foundation v2 remains maintained for Go.</li>
 </ul>
-<h2>The language in one project</h2>
+<h2>Core language</h2>
 <ul>
-<li><strong><a href="index.html#chapter-5">5. A program and its exit status</a></strong>. <code>main</code> returns an <code>i32</code>. The tail expression supplies the exit status. The book's CLI starts by printing the first line of a bounded UTF-8 input.</li>
-<li><strong><a href="index.html#chapter-6">6. An error the caller can use</a></strong>. <code>Result&lt;T, E&gt;</code> carries a value or a reason. Use <code>else error</code> to handle a failed result and <code>match</code> to decide what to do with its payload. The CLI distinguishes missing input, invalid UTF-8 and files above the limit.</li>
-<li><strong><a href="index.html#chapter-7">7. Ownership at the call site</a></strong>. A plain argument reads, <code>&amp;</code> permits an exclusive edit, and <code>$</code> transfers ownership. The compiler rejects using a moved binding. Copy explicitly when both parts of the program need their own value.</li>
-<li><strong><a href="index.html#chapter-8">8. States and transitions</a></strong>. <code>state_machine</code> declares the permitted graph and generates typed transition methods. A reference to an undeclared state fails at build time. An event applied to the wrong current state returns an error at runtime. <code>emit-fsm</code> draws the checked graph.</li>
-<li><strong><a href="index.html#chapter-9">9. Packages</a></strong>. The renderer takes text and returns a preview. The CLI handles files and exit codes. The manifest declares the dependency and the lock records its resolution. The renderer can be tested independently.</li>
+<li><strong><a href="index.html#chapter-5">5. Entry point and exit status</a></strong>. <code>main</code> returns <code>i32</code>, using the tail expression as the process exit code. The sample CLI reads and prints the first line of a bounded UTF-8 file.</li>
+<li><strong><a href="index.html#chapter-6">6. Typed errors</a></strong>. <code>Result&lt;T, E&gt;</code> carries a value or error. <code>else error</code> handles failures early and <code>match</code> branches on error variants to distinguish missing files, invalid UTF-8, and size limits.</li>
+<li><strong><a href="index.html#chapter-7">7. Explicit ownership</a></strong>. Plain arguments borrow read-only, <code>&amp;</code> borrows exclusively for mutation, and <code>$</code> moves ownership. Using a moved binding fails compilation; <code>text.Copy</code> duplicates strings explicitly.</li>
+<li><strong><a href="index.html#chapter-8">8. State machines</a></strong>. <code>state_machine</code> declares valid states and transitions. Unknown state names fail at compile time; invalid runtime transitions return a typed error; <code>emit-fsm</code> exports the checked graph.</li>
+<li><strong><a href="index.html#chapter-9">9. Packages</a></strong>. The preview renderer is split into its own library package, leaving filesystem and exit-code logic in the CLI. <code>foundation.package</code> declares dependencies and <code>foundation.lock</code> pins resolution.</li>
 </ul>
-<h2>Finish the application</h2>
+<h2>Application architecture</h2>
 <ul>
-<li><strong><a href="index.html#chapter-10">10. Workers</a></strong>. Each worker receives one owned path through a channel. The caller collects both exit statuses even when one worker fails. Canonicalizing pending paths lets this invocation reject two spellings of the same job.</li>
-<li><strong><a href="index.html#chapter-11">11. Services</a></strong>. A service constructor provides the renderer used by an injected route parameter. The application plan exposes the relationship. Emit the plan with the provider removed to see the compiler diagnose the missing dependency.</li>
-<li><strong><a href="index.html#chapter-12">12. Recovery</a></strong>. Queue a snapshot of the input. If the process stops after writing the output, the next run accepts an identical result and clears the pending file. A different result is a conflict. The example uses one command at a time in its working directory.</li>
-<li><strong><a href="index.html#chapter-13">13. The C boundary</a></strong>. The native example lends a byte slice for one call. C receives a pointer and a length, retains neither, and returns an offset. Foundation validates that offset when it slices the string.</li>
-<li><strong><a href="index.html#chapter-14">14. Delivery and compatibility</a></strong>. Build the executable outside the source tree, test success and failure, and keep a queued job around during an upgrade. If the rendering rule changes, decide how the new executable should handle work and outputs from the old version.</li>
+<li><strong><a href="index.html#chapter-10">10. Concurrent workers</a></strong>. Typed channels pass owned job paths to independent worker tasks. The CLI joins all worker handles before exiting and rejects duplicate canonicalized paths.</li>
+<li><strong><a href="index.html#chapter-11">11. Services</a></strong>. A <code>service</code> constructor supplies injected route dependencies. <code>emit-app-plan</code> dumps the resolved graph and rejects missing providers at compile time.</li>
+<li><strong><a href="index.html#chapter-12">12. Crash recovery</a></strong>. Queued inputs are snapshotted to <code>.pending</code> files. Re-running after an interruption accepts matching existing output and clears the queue, or aborts on conflicting output.</li>
+<li><strong><a href="index.html#chapter-13">13. C ABI boundary</a></strong>. Foundation lends a byte slice to a C function via pointer and length without transferring ownership, and bounds-checks the returned byte offset before slicing.</li>
+<li><strong><a href="index.html#chapter-14">14. Packaging and compatibility</a></strong>. Standalone binaries build outside the source tree, preserve distinct exit codes, and handle queued jobs across format changes.</li>
 </ul>
-<h2>Agents and the compiler</h2>
+<h2>Tooling and compiler</h2>
 <ul>
-<li><strong><a href="index.html#chapter-15">15. An agent changes a rule</a></strong>. Ask it to cancel a running job before the output is committed. Use the SDK reference and verifier through MCP, then read the diff and the tests. The state graph makes the intended change visible. The exact commit boundary remains an application decision.</li>
-<li><strong><a href="index.html#chapter-16">16. FIR, LLVM and C11</a></strong>. The front end checks the program and lowers it to typed Foundation IR. The default backend emits LLVM IR. The C11 backend emits C for a native C compiler. Inspect checked integer addition in both outputs.</li>
-<li><strong><a href="index.html#chapter-17">17. Self-hosting</a></strong>. SDK 1.2.0 ships the compiler written in Foundation. The previous SDK can seed the build, or the repository's C++ stage0 can cold-bootstrap it. The repeated build compares the generated C from stage2 and stage3 byte for byte.</li>
+<li><strong><a href="index.html#chapter-15">15. Agent-assisted changes</a></strong>. Scoped cancellation changes verified against <code>foundation-mcp</code> reference lookups, compiler checks, and race-boundary tests.</li>
+<li><strong><a href="index.html#chapter-16">16. FIR, LLVM, and C11</a></strong>. Checked source lowers to typed Foundation IR (FIR), then to LLVM IR by default or C11 via <code>--backend c</code>. Both backends emit identical overflow-trapping semantics.</li>
+<li><strong><a href="index.html#chapter-17">17. Self-hosting</a></strong>. SDK 1.2.0 ships the self-hosted compiler written in Foundation, bootstrapped either from a prior SDK or the C++ stage0 compiler and verified by byte-identical C output between stage2 and stage3.</li>
 </ul>
-<h2>Try it</h2>
-<p>Download the examples and run these commands from their <code>examples</code> directory with Foundation SDK 1.2.0.</p>
+<h2>Commands</h2>
+<p>Run from the <code>examples</code> directory with Foundation SDK 1.2.0:</p>
 <div class="snippet"><pre><code class="language-sh">foundationc run checkpoints/05-hello.fn
 foundationc emit-fsm checkpoints/08-state.fn -o work.mmd --format mermaid --machine Work
 foundationc package resolve render
