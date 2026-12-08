@@ -1,0 +1,42 @@
+import std.process
+
+fn expectedError(line String, expected String) bool {
+    match process.ParseCommandLine(line) {
+        Ok(arguments): { discard arguments false }
+        Err(error): {
+            const name = match error {
+                Empty: "Empty"
+                InvalidProgram: "InvalidProgram"
+                InvalidArgument: "InvalidArgument"
+                InvalidEscape: "InvalidEscape"
+                UnterminatedQuote: "UnterminatedQuote"
+            }
+            name == expected
+        }
+    }
+}
+
+fn main() i32 {
+    const input = "  \"/opt/my app\"   \"\" \"ciao sì\" \"\\$HOME\" \"a\\\"b\" %U %% \"~/*;|&\""
+    const parsed = process.ParseCommandLine(input) else { return 1 }
+    var arguments = parsed
+    for expected in ["/opt/my app", "", "ciao sì", "$HOME", "a\"b", "%U", "%%", "~/*;|&"] {
+        const actual = match arguments.Dequeue() {
+            None: { return 2 }
+            Some(value): value
+        }
+        if actual != expected return 3
+    }
+    if !arguments.IsEmpty() return 4
+    if !expectedError("  ", "Empty") return 5
+    if !expectedError("\"\" x", "InvalidProgram") return 6
+    if !expectedError("name=value", "InvalidProgram") return 7
+    if !expectedError("app ';'", "InvalidArgument") return 8
+    if !expectedError("app \"mixed\"plain", "InvalidArgument") return 9
+    if !expectedError("app \"unterminated", "UnterminatedQuote") return 10
+    if !expectedError("app \"\\q\"", "InvalidEscape") return 11
+    if !expectedError("app \"$HOME\"", "InvalidEscape") return 12
+    if !expectedError("app raw\0argument", "InvalidArgument") return 13
+    print("Desktop Entry argument quoting passed")
+    0
+}

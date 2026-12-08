@@ -44,13 +44,24 @@ fn llvmEmitFailureCheck(
     const passed = llvmNextBlock(&state, "check.passed")
     llvmConditionalBranch(&builder, &state, expected, failure, passed)
     llvmBlock(&builder, &state, failure)
-    discard llvmEmitDeferredFrame(&builder, &module, &state)
+    const deferred = llvmEmitDeferredFrame(&builder, &module, &state)
     const textValue = llvmStringConstantName(&module, message)
-    llvmRequireExternal(&module, "fdn_panic_cstr",
-        "void @fdn_panic_cstr(ptr)")
-    llvmInstruction(&builder, &state,
-        "call void @fdn_panic_cstr(ptr " + textValue + ")")
-    llvmInstruction(&builder, &state, "unreachable")
+    if state.checkedShellCell {
+        llvmRequireExternal(&module, "foundation_shell_invalid_arithmetic",
+            "void @foundation_shell_invalid_arithmetic(ptr)")
+        llvmInstruction(&builder, &state,
+            "call void @foundation_shell_invalid_arithmetic(ptr " + textValue + ")")
+        if !text.IsEmpty(state.deferredFrame.address) {
+            const frame = "" + state.deferredFrame.address
+            llvmEmitFramePop(&builder, &module, &state, frame, deferred)
+        }
+        llvmEmitFrameLeave(&builder, &module, &state)
+        llvmInstruction(&builder, &state, "ret i32 1")
+    } else {
+        llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
+        llvmInstruction(&builder, &state, "call void @fdn_panic_cstr(ptr " + textValue + ")")
+        llvmInstruction(&builder, &state, "unreachable")
+    }
     state.terminated = true
     llvmBlock(&builder, &state, passed)
 }

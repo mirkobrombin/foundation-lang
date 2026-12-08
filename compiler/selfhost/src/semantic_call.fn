@@ -404,6 +404,25 @@ fn semanticFunctionParameterNames(
     result
 }
 
+fn semanticEmptyArrayLiteral(&source program, expression u64) bool {
+    if semanticExpressionTag(&source, expression) != "Array" return false
+    const node = match source.expressions.take(expression) {
+        None: panic("call argument expression is missing")
+        Some(value): value
+    }
+    const expressionNode { value span } = node
+    const array = match value {
+        Array(payload): payload
+        _: panic("call argument should be an array literal")
+    }
+    const empty = array.elements.IsEmpty()
+    source.expressions.restore(expression, expressionNode {
+        value = expressionValue.Array(array)
+        span = span
+    })
+    empty
+}
+
 fn semanticAnalyzeCallArgument(
     &analyzer semanticAnalyzer,
     &source program,
@@ -452,6 +471,13 @@ fn semanticAnalyzeCallArgument(
     var contextual = absentSemanticType()
     if !target.kind.Matches("ContractValue") && !target.kind.Matches("Slice") {
         contextual = expectedSemanticType(&target)
+    }
+    if target.kind.Matches("Slice") && target.arguments.len() == 1 &&
+        semanticEmptyArrayLiteral(&source, expression) {
+        var element = semanticTypeArgument(&target, 0)
+        var empty = unarySemanticType(.Array, $element)
+        empty.declaration = 0
+        contextual = expectedSemanticType(&empty)
     }
     var actual = analyzeSemanticExpression(
         &analyzer, &source, expression, $contextual, .Inspect)
@@ -599,6 +625,13 @@ fn analyzeSemanticCallInner(
     const selected = semanticCallFunction(&analyzer, &source, call.callee)
     const function = match selected {
         None: {
+            if analyzer.state.shellCommands {
+                match analyzeShellCommand(&analyzer, &source, expression, call.callee,
+                    &arguments, &argumentNames, explicitTypes.len(), span) {
+                    None: {}
+                    Some(value): { return value }
+                }
+            }
             analyzer.diagnostics.reportError(
                 "FDN2009", "unknown function " + call.callee, span)
             var index u64 = 0

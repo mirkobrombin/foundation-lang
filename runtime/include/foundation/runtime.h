@@ -99,6 +99,7 @@ uint64_t fdn_monotonic_nanoseconds(void);
 void fdn_retry_wait(uint32_t retry_index);
 size_t fdn_channel_live_count(void);
 int32_t foundation_runtime_env_read(const fdn_string *name, fdn_string *value);
+int32_t foundation_runtime_env_set(const fdn_string *name, const fdn_string *value);
 int32_t foundation_runtime_system_info(fdn_string *hostname,
                                        fdn_string *architecture,
                                        uint64_t *logical_cpus);
@@ -334,6 +335,11 @@ int32_t foundation_runtime_fs_tree_open(const fdn_string *path,
                                         uint64_t max_entries,
                                         uint64_t max_path_length,
                                         uint64_t *handle);
+int32_t foundation_runtime_fs_tree_open_identities(const fdn_string *path,
+                                                   uint64_t max_entries,
+                                                   uint64_t max_path_length,
+                                                   uint64_t *handle);
+bool foundation_runtime_fs_tree_current_identity(uint64_t handle, fdn_string *output);
 int32_t foundation_runtime_fs_tree_next(uint64_t handle, fdn_string *path,
                                         uint32_t *kind, bool *executable,
                                         uint64_t *size);
@@ -403,8 +409,26 @@ int32_t foundation_runtime_process_add_argument(uint64_t handle,
                                                 const fdn_string *argument);
 int32_t foundation_runtime_process_set_working_directory(
     uint64_t handle, const fdn_string *working_directory);
+int32_t foundation_runtime_process_set_redirections(
+    uint64_t handle, const fdn_string *input, const fdn_string *output,
+    const fdn_string *error, bool append_output, bool append_error);
 int32_t foundation_runtime_process_add_environment(uint64_t handle,
                                                    const fdn_string *entry);
+void foundation_runtime_shell_record_status(int32_t status);
+int32_t foundation_runtime_shell_status(void);
+int32_t foundation_runtime_shell_take_status(void);
+int32_t foundation_runtime_process_replace(uint64_t handle);
+int32_t foundation_runtime_process_run_foreground(uint64_t handle, int32_t *exit_code);
+int32_t foundation_runtime_process_run_redirected(
+    uint64_t handle, const fdn_string *input, const fdn_string *output,
+    const fdn_string *error, bool append, int32_t *exit_code);
+uint64_t foundation_runtime_process_pipeline_open(uint64_t count);
+void foundation_runtime_process_pipeline_set(uint64_t handle, uint64_t index, uint64_t process);
+int32_t foundation_runtime_process_pipeline_run(uint64_t handle);
+int32_t foundation_runtime_process_pipeline_exit(uint64_t handle, uint64_t index);
+void foundation_runtime_process_pipeline_close(uint64_t handle);
+int32_t foundation_runtime_process_run_pipe(uint64_t producer, uint64_t consumer,
+                                            int32_t *producer_exit, int32_t *consumer_exit);
 int32_t foundation_runtime_process_run(uint64_t handle, int32_t *exit_code,
                                        uint64_t *stdout_handle,
                                        uint64_t *stderr_handle);
@@ -428,6 +452,8 @@ void foundation_runtime_process_stream_close(uint64_t handle);
 uint64_t foundation_runtime_process_stream_live_handles(void);
 uint64_t foundation_runtime_process_current_id(void);
 int32_t foundation_runtime_process_executable(fdn_string *result);
+int32_t foundation_runtime_process_working_directory(fdn_string *result);
+int32_t foundation_runtime_process_change_working_directory(const fdn_string *directory);
 void foundation_runtime_process_close(uint64_t *handle);
 uint64_t foundation_runtime_process_live_handles(void);
 int32_t foundation_runtime_process_pty_start(uint64_t process_handle, uint16_t columns,
@@ -453,6 +479,9 @@ int32_t foundation_runtime_terminal_open(uint64_t *reader, uint64_t *controller,
 int32_t foundation_runtime_terminal_read(uint64_t reader, uint64_t limit,
                                          uint32_t *kind, uint16_t *columns,
                                          uint16_t *rows, uint64_t *value);
+int32_t foundation_runtime_terminal_read_edit(uint64_t reader, uint64_t limit,
+                                              uint32_t *kind, uint16_t *columns,
+                                              uint16_t *rows, uint64_t *value);
 void foundation_runtime_terminal_abort(uint64_t controller);
 void foundation_runtime_terminal_reader_close(uint64_t reader);
 void foundation_runtime_terminal_controller_close(uint64_t controller);

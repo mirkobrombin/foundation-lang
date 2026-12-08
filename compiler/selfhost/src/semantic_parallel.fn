@@ -567,7 +567,15 @@ fn rejectSemanticPolymorphicRecursion(
     &analyzer semanticAnalyzer,
     &source program
 ) void {
-    var callIndex u64 = 0
+    rejectSemanticPolymorphicRecursionFrom(&analyzer, &source, 0)
+}
+
+fn rejectSemanticPolymorphicRecursionFrom(
+    &analyzer semanticAnalyzer,
+    &source program,
+    first u64
+) void {
+    var callIndex = first
     while callIndex < analyzer.state.genericCalls.len() {
         var call = match analyzer.state.genericCalls.take(callIndex) {
             None: panic("generic call slot is empty")

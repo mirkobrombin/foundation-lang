@@ -536,6 +536,60 @@ int32_t foundation_runtime_env_read(const fdn_string *name, fdn_string *value) {
 #endif
 }
 
+#if defined(_WIN32)
+static wchar_t *fdn_env_wide(const fdn_string *text) {
+    const int size = text->length == 0 ? 0 :
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text->data,
+                            (int)text->length, NULL, 0);
+    if (size == 0 && text->length != 0) {
+        return NULL;
+    }
+    wchar_t *wide = fdn_alloc(((size_t)size + 1) * sizeof(*wide));
+    if (size != 0 &&
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text->data,
+                            (int)text->length, wide, size) != size) {
+        fdn_dealloc(wide);
+        return NULL;
+    }
+    wide[size] = L'\0';
+    return wide;
+}
+#endif
+
+int32_t foundation_runtime_env_set(const fdn_string *name, const fdn_string *value) {
+    if (!fdn_valid_env_name(name) || name->length > (size_t)INT_MAX ||
+        !fdn_utf8_valid(name->data, name->length)) {
+        return 2;
+    }
+    if (value == NULL || value->length > (size_t)INT_MAX ||
+        (value->length != 0 && value->data == NULL) ||
+        (value->length != 0 && memchr(value->data, '\0', value->length) != NULL) ||
+        !fdn_utf8_valid(value->data, value->length)) {
+        return 3;
+    }
+#if defined(_WIN32)
+    wchar_t *native_name = fdn_env_wide(name);
+    wchar_t *native_value = fdn_env_wide(value);
+    const bool success = native_name != NULL && native_value != NULL &&
+        SetEnvironmentVariableW(native_name, native_value);
+    fdn_dealloc(native_name);
+    fdn_dealloc(native_value);
+#else
+    char *native_name = fdn_alloc(name->length + 1);
+    char *native_value = fdn_alloc(value->length + 1);
+    (void)memcpy(native_name, name->data, name->length);
+    if (value->length != 0) {
+        (void)memcpy(native_value, value->data, value->length);
+    }
+    native_name[name->length] = '\0';
+    native_value[value->length] = '\0';
+    const bool success = setenv(native_name, native_value, 1) == 0;
+    fdn_dealloc(native_name);
+    fdn_dealloc(native_value);
+#endif
+    return success ? 0 : 4;
+}
+
 static const char *fdn_system_architecture(void) {
 #if defined(_M_X64) || defined(__x86_64__)
     return "amd64";
@@ -1694,6 +1748,16 @@ int32_t foundation_runtime_fs_close_directory(uint64_t handle) {
     return status;
 }
 
+typedef struct fdn_fs_tree_identity {
+    uintmax_t device;
+    uintmax_t inode;
+    intmax_t size;
+    intmax_t modified_seconds;
+    intmax_t modified_nanoseconds;
+    intmax_t changed_seconds;
+    intmax_t changed_nanoseconds;
+} fdn_fs_tree_identity;
+
 typedef struct fdn_fs_tree_entry {
     char *path;
     size_t path_length;
@@ -1711,6 +1775,7 @@ typedef struct fdn_fs_tree {
     size_t cursor;
     size_t max_entries;
     size_t max_path_length;
+    bool identities;
 #if defined(_WIN32)
     wchar_t *root;
     HANDLE root_handle;
@@ -1784,11 +1849,13 @@ static int fdn_fs_tree_entry_compare(const void *left, const void *right) {
 static int32_t fdn_fs_tree_append(fdn_fs_tree *tree, const char *path,
                                   size_t path_length, uint32_t kind,
                                   bool executable, uint64_t size,
-                                  uint32_t permissions, uint64_t modified) {
+                                  uint32_t permissions, uint64_t modified,
+                                  const fdn_fs_tree_identity *identity) {
+    const size_t extra = identity == NULL ? 0 : sizeof(*identity);
     fdn_fs_tree_entry *grown;
     size_t next_capacity;
     if (path_length == 0 || path_length > tree->max_path_length ||
-        tree->count >= tree->max_entries) {
+        tree->count >= tree->max_entries || path_length > SIZE_MAX - 1 - extra) {
         return 5;
     }
     if (tree->count == tree->capacity) {
@@ -1809,9 +1876,13 @@ static int32_t fdn_fs_tree_append(fdn_fs_tree *tree, const char *path,
         tree->entries = grown;
         tree->capacity = next_capacity;
     }
-    tree->entries[tree->count].path = fdn_alloc(path_length + 1);
+    tree->entries[tree->count].path = fdn_alloc(path_length + 1 + extra);
     (void)memcpy(tree->entries[tree->count].path, path, path_length);
     tree->entries[tree->count].path[path_length] = '\0';
+    if (identity != NULL) {
+        /* Keep the optional identity with its entry when entries are sorted. */
+        (void)memcpy(tree->entries[tree->count].path + path_length + 1, identity, extra);
+    }
     tree->entries[tree->count].path_length = path_length;
     tree->entries[tree->count].size = size;
     tree->entries[tree->count].modified = modified;
@@ -2047,7 +2118,7 @@ static int32_t fdn_windows_tree_collect(fdn_fs_tree *tree,
             modified = fdn_windows_unix_seconds(native_entry.ftLastWriteTime);
             status = fdn_fs_tree_append(tree, path, path_length, kind,
                                         executable, size, permissions,
-                                        modified);
+                                        modified, NULL);
             if (status == 0 && kind == 2) {
                 wchar_t *child;
                 HANDLE guard;
@@ -2837,12 +2908,24 @@ static int32_t fdn_posix_tree_collect(fdn_fs_tree *tree, int directory,
         executable = (info.st_mode & S_IXUSR) != 0;
         permissions = (uint32_t)(info.st_mode & 0777);
         modified = info.st_mtime < 0 ? 0 : (uint64_t)info.st_mtime;
+        const fdn_fs_tree_identity *selected_identity = NULL;
+#if defined(__linux__)
+        fdn_fs_tree_identity identity;
+        if (tree->identities && kind == 1) {
+            identity = (fdn_fs_tree_identity){
+                (uintmax_t)info.st_dev, (uintmax_t)info.st_ino, (intmax_t)info.st_size,
+                (intmax_t)info.st_mtim.tv_sec, (intmax_t)info.st_mtim.tv_nsec,
+                (intmax_t)info.st_ctim.tv_sec, (intmax_t)info.st_ctim.tv_nsec
+            };
+            selected_identity = &identity;
+        }
+#endif
         status = fdn_fs_tree_append(tree, path, path_length, kind,
                                     executable,
                                     kind != 1 || info.st_size < 0
                                         ? 0
                                         : (uint64_t)info.st_size,
-                                    permissions, modified);
+                                    permissions, modified, selected_identity);
         if (status == 0 && kind == 2) {
             int flags = O_RDONLY | O_DIRECTORY;
             int child;
@@ -3561,7 +3644,7 @@ static int32_t fdn_posix_set_root_modified(
 }
 #endif
 
-int32_t foundation_runtime_fs_tree_open(const fdn_string *path,
+static int32_t fdn_fs_tree_open(const fdn_string *path, bool identities,
                                         uint64_t max_entries,
                                         uint64_t max_path_length,
                                         uint64_t *handle) {
@@ -3578,6 +3661,11 @@ int32_t foundation_runtime_fs_tree_open(const fdn_string *path,
     (void)memset(tree, 0, sizeof(*tree));
     tree->max_entries = (size_t)max_entries;
     tree->max_path_length = (size_t)max_path_length;
+#if defined(__linux__)
+    tree->identities = identities;
+#else
+    (void)identities;
+#endif
 #if defined(_WIN32)
     {
         int32_t status;
@@ -3641,6 +3729,40 @@ int32_t foundation_runtime_fs_tree_open(const fdn_string *path,
     *handle = (uint64_t)(uintptr_t)tree;
     fdn_handle_count_add(&fdn_live_directory_count);
     return 0;
+}
+
+int32_t foundation_runtime_fs_tree_open(const fdn_string *path,
+                                        uint64_t max_entries,
+                                        uint64_t max_path_length,
+                                        uint64_t *handle) {
+    return fdn_fs_tree_open(path, false, max_entries, max_path_length, handle);
+}
+
+int32_t foundation_runtime_fs_tree_open_identities(const fdn_string *path,
+                                                   uint64_t max_entries,
+                                                   uint64_t max_path_length,
+                                                   uint64_t *handle) {
+    return fdn_fs_tree_open(path, true, max_entries, max_path_length, handle);
+}
+
+bool foundation_runtime_fs_tree_current_identity(uint64_t handle, fdn_string *output) {
+    const fdn_fs_tree *tree = (const fdn_fs_tree *)(uintptr_t)handle;
+    if (tree == NULL || !tree->identities || tree->cursor == 0 || output == NULL) {
+        return false;
+    }
+    const fdn_fs_tree_entry *entry = &tree->entries[tree->cursor - 1];
+    if (entry->kind != 1) return false;
+    fdn_fs_tree_identity identity;
+    (void)memcpy(&identity, entry->path + entry->path_length + 1, sizeof(identity));
+    char stamp[192];
+    const int size = snprintf(stamp, sizeof(stamp), "%ju:%ju:%jd:%jd:%jd:%jd:%jd",
+                              identity.device, identity.inode, identity.size,
+                              identity.modified_seconds, identity.modified_nanoseconds,
+                              identity.changed_seconds, identity.changed_nanoseconds);
+    if (size <= 0 || (size_t)size >= sizeof(stamp)) return false;
+    fdn_string_drop(output);
+    *output = fdn_string_copy(stamp, (size_t)size);
+    return true;
 }
 
 int32_t foundation_runtime_fs_tree_next_metadata(

@@ -1,0 +1,249 @@
+package foundation.compiler
+
+import std.env
+import std.fs
+import std.path
+import std.text
+
+struct shellInput {
+    before String = ""
+    after String = ""
+}
+
+fn shellInputSlice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn shellCompletionDirectory(value String) Option<String> {
+    if text.IsEmpty(value) return .Some(".")
+    if !text.StartsWith(value, "~/") return .Some(text.Copy(value))
+    const configured = env.Home() else { return .None }
+    const root = match configured {
+        None: { return .None }
+        Some(value): value
+    }
+    if text.IsEmpty(root) return .None
+    .Some(path.Join(root, shellInputSlice(value, 2, text.ByteLen(value))))
+}
+
+fn shellCompletionPrefix(left String, right String) String {
+    const leftSize = text.ByteLen(left)
+    const rightSize = text.ByteLen(right)
+    const maximum = leftSize if leftSize < rightSize else rightSize
+    var length u64 = 0
+    var boundary u64 = 0
+    while length < maximum {
+        const a = text.ByteAt(left, length) else { break }
+        const b = text.ByteAt(right, length) else { break }
+        if a != b break
+        if a < 128 || a >= 192 {
+            boundary = length
+        }
+        length += 1
+    }
+    if length == leftSize || length == rightSize {
+        boundary = length
+    } else {
+        const next = text.ByteAt(left, length) else { return text.Copy(left) }
+        if next < 128 || next >= 192 {
+            boundary = length
+        }
+    }
+    shellInputSlice(left, 0, boundary)
+}
+
+fn shellCompletionNameSafe(value String) bool {
+    if text.Contains(value, "\"") || text.Contains(value, "\\") return false
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        const byte = text.ByteAt(value, index) else { return false }
+        if byte < 32 || byte == 127 return false
+        index += 1
+    }
+    true
+}
+
+fn completeShellDirectory(&input shellInput) String {
+    if !text.StartsWith(input.before, "cd(\"") return ""
+    const partial = shellInputSlice(input.before, 4, text.ByteLen(input.before))
+    if text.Contains(partial, "\"") || text.Contains(partial, "\\") return ""
+
+    var delimiter u64 = text.ByteLen(partial)
+    while delimiter > 0 {
+        const byte = text.ByteAt(partial, delimiter - 1) else { return "" }
+        if byte == 47 break
+        delimiter -= 1
+    }
+    const prefix = shellInputSlice(partial, 0, delimiter)
+    const name = shellInputSlice(partial, delimiter, text.ByteLen(partial))
+    const directory = match shellCompletionDirectory(prefix) {
+        None: { return "" }
+        Some(value): value
+    }
+    const opened = fs.OpenDir(directory) else { return "" }
+    var entries = opened
+    var matches u64 = 0
+    var completion = ""
+    var choices = text.NewBuilder()
+    while true {
+        const entry = entries.Next() else { return "" }
+        const candidate = match entry {
+            None: { break }
+            Some(value): value
+        }
+        if !text.StartsWith(candidate, name) || !shellCompletionNameSafe(candidate) {
+            continue
+        }
+        if text.StartsWith(candidate, ".") && !text.StartsWith(name, ".") continue
+        const full = path.Join(directory, candidate)
+        const isDirectory = fs.IsDirectory(full) else { continue }
+        if !isDirectory continue
+        completion = text.Copy(candidate) if matches == 0 else
+            shellCompletionPrefix(completion, candidate)
+        const appended = choices.Write(candidate + "/  ") else { return "" }
+        if !appended return ""
+        matches += 1
+    }
+    if matches == 0 return ""
+    if matches > 1 && completion == name {
+        const list = choices.Finish() else { return "" }
+        return list
+    }
+    if matches == 1 {
+        completion = completion + "/"
+    }
+    input.before = "cd(\"" + prefix + completion
+    if text.IsEmpty(input.after) {
+        input.after = "\")"
+    }
+    ""
+}
+
+fn registerShellCompletionFunctions(&names arena<String>, source String) void {
+    if text.IsEmpty(source) return
+    var parsed = parseSource(text.Copy(source), 0)
+    var index u64 = 0
+    while index < parsed.program.functions.len() {
+        const declaration = match parsed.program.functions.take(index) {
+            None: panic("fnsh completion function slot is empty")
+            Some(value): value
+        }
+        if !declaration.closure && text.IsEmpty(declaration.ownerType) &&
+            !optionStringPresent(declaration.testName) && declaration.name != "fnshConfigure" {
+            discard names.add(text.Copy(declaration.name))
+        }
+        parsed.program.functions.restore(index, $declaration)
+        index += 1
+    }
+}
+
+struct shellCompletionMatches {
+    count u64 = 0
+    common String = ""
+    isFunction bool = false
+    choices own text.Builder = text.NewBuilder()
+
+    fn Add(&self, prefix String, candidate String, isFunction bool) void {
+        if !text.StartsWith(candidate, prefix) return
+        self.common = if self.count == 0 {
+            text.Copy(candidate)
+        } else {
+            shellCompletionPrefix(self.common, candidate)
+        }
+        self.isFunction = isFunction
+        discard self.choices.Write(candidate + "  ")
+        self.count += 1
+    }
+}
+
+fn shellCompletionToken(before String) Option<u64> {
+    const scanResult { tokens diagnostics } = scan(text.Copy(before), 0)
+    discard diagnostics
+    var pending = tokens
+    while !pending.IsEmpty() {
+        const token = match pending.PopFront() {
+            None: { return .None }
+            Some(value): value
+        }
+        if tokenCode(token.kind) == tokenCode(.Identifier) &&
+            token.span.offset + token.span.length == text.ByteLen(before) {
+            return .Some(token.span.offset)
+        }
+    }
+    .None
+}
+
+fn completeShellName(
+    &input shellInput,
+    &functions arena<String>,
+    &bindings arena<shellBinding>
+) String {
+    match text.ByteAt(input.after, 0) {
+        Ok(next): { if isIdentifierPart(next) return "" }
+        Err(error): { discard error }
+    }
+    const start = match shellCompletionToken(input.before) {
+        None: { return "" }
+        Some(value): value
+    }
+    const prefix = shellInputSlice(input.before, start, text.ByteLen(input.before))
+    var matches = shellCompletionMatches {}
+    var index u64 = 0
+    while index < bindings.len() {
+        const binding = match bindings.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        matches.Add(prefix, binding.name, false)
+        bindings.restore(index, $binding)
+        index += 1
+    }
+    index = 0
+    while index < functions.len() {
+        const name = match functions.take(index) {
+            None: panic("fnsh completion name slot is empty")
+            Some(value): value
+        }
+        matches.Add(prefix, name, true)
+        functions.restore(index, $name)
+        index += 1
+    }
+    if matches.count == 0 return ""
+    if matches.count > 1 && matches.common == prefix {
+        const choices = matches.choices.Finish() else { return "" }
+        return choices
+    }
+    input.before = shellInputSlice(input.before, 0, start) + matches.common
+    if matches.count == 1 && matches.isFunction && !text.StartsWith(input.after, "(") {
+        input.before += "("
+        input.after = ")" + input.after
+    }
+    ""
+}
+
+fn completeShellInput(
+    &input shellInput,
+    &functions arena<String>,
+    &bindings arena<shellBinding>
+) String {
+    if text.StartsWith(input.before, "cd(\"") return completeShellDirectory(&input)
+    if !text.IsEmpty(input.after) return completeShellName(&input, &functions, &bindings)
+    if input.before == "cd" {
+        input.before = "cd(\""
+        input.after = "\")"
+        return ""
+    }
+    if input.before == "pwd" || input.before == "ls" {
+        input.before = input.before + "()"
+        return ""
+    }
+    if input.before == "run" || input.before == "exec" {
+        input.before = input.before + "(\""
+        input.after = "\", [\"\"])"
+        return ""
+    }
+    completeShellName(&input, &functions, &bindings)
+}

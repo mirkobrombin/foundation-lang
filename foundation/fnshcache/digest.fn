@@ -1,0 +1,79 @@
+package foundation.fnshcache
+
+import std.bytes
+import std.text
+
+fn WriteText(&hash bytes.Sha256, value String) bool {
+    const written = hash.WriteText(value)
+    match written {
+        Ok: true
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+fn WriteBytes(&hash bytes.Sha256, value bytes.Bytes) bool {
+    const written = hash.WriteBytes(value)
+    match written {
+        Ok: true
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+fn writeDigestSize(&hash bytes.Sha256, value u64) bool {
+    var encoded [8]u8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    var index usize = 0
+    var shift u64 = 56
+    while index < 8 {
+        const byte = u8.From((value >> shift) & 255) else { return false }
+        encoded[index] = byte
+        index += 1
+        if shift != 0 { shift -= 8 }
+    }
+    // SAFETY: encoded owns eight bytes, and CopyFromRaw copies them synchronously.
+    unsafe {
+        const data = bytes.CopyFromRaw(addressOf(encoded[0]), 8) else { return false }
+        return WriteBytes(&hash, data)
+    }
+}
+
+fn WriteEntryHeader(
+    &hash bytes.Sha256,
+    entryPath String,
+    size u64
+) bool {
+    writeDigestSize(&hash, text.ByteLen(entryPath)) &&
+        WriteText(&hash, entryPath) && writeDigestSize(&hash, size)
+}
+
+fn DigestHex(value bytes.Bytes) String {
+    const length = value.Len() else error {
+        discard error
+        panic("package digest is closed")
+    }
+    var builder = text.NewBuilder()
+    var index u64 = 0
+    while index < length {
+        const byte = value.At(index) else error {
+            discard error
+            panic("package digest byte is absent")
+        }
+        const high = builder.WriteCodePoint(HexDigit(byte >> 4)) else { panic("cannot write digest") }
+        const low = builder.WriteCodePoint(HexDigit(byte & 15)) else { panic("cannot write digest") }
+        discard high
+        discard low
+        index += 1
+    }
+    const result = builder.Finish() else { panic("cannot finish digest") }
+    result
+}
+
+fn HexDigit(value u64) u64 {
+    if value < 10 return 48 + value
+    87 + value
+}

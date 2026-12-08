@@ -9,6 +9,16 @@ extern c fn openTreeNative(
     maxPathLength u64,
     &handle u64
 ) i32 as foundation_runtime_fs_tree_open
+extern c fn openTreeIdentitiesNative(
+    path String,
+    maxEntries u64,
+    maxPathLength u64,
+    &handle u64
+) i32 as foundation_runtime_fs_tree_open_identities
+extern c fn currentTreeIdentityNative(
+    handle u64,
+    &identity String
+) bool as foundation_runtime_fs_tree_current_identity
 extern c fn nextTreeNative(
     handle u64,
     &path String,
@@ -135,6 +145,13 @@ struct SymbolicLinkInfo {
 // root.
 struct TreeReader {
     handle u64
+
+    // Returns the regular file identity from the most recent successful Next.
+    fn CurrentFileIdentity(self) Option<String> {
+        var identity = ""
+        if !currentTreeIdentityNative(self.handle, &identity) return .None
+        .Some(identity)
+    }
 
     // Returns the next entry in bytewise relative-path order.
     fn Next(&self) Result<Option<TreeEntry>, Error> {
@@ -373,6 +390,18 @@ fn OpenTree(
 ) Result<own TreeReader, Error> {
     var handle u64 = 0
     const status = openTreeNative(path, maxEntries, maxPathLength, &handle)
+    if status == 0 return .Ok(own TreeReader { handle = handle })
+    .Err(treeErrorFor(status))
+}
+
+// Opens a bounded tree and retains regular file identities when available.
+fn OpenTreeWithIdentities(
+    path String,
+    maxEntries u64,
+    maxPathLength u64
+) Result<own TreeReader, Error> {
+    var handle u64 = 0
+    const status = openTreeIdentitiesNative(path, maxEntries, maxPathLength, &handle)
     if status == 0 return .Ok(own TreeReader { handle = handle })
     .Err(treeErrorFor(status))
 }

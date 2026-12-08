@@ -14,6 +14,11 @@ fn llvmEmitFunctionDeclarations(
     var function u64 = 0
     while function < program.functions.len() {
         var selected = cFunctionAt(&program, function)
+        if selected.sessionImport {
+            const symbol = llvmFunctionName(&program, function)
+            llvmRequireExternal(&module, symbol,
+                llvmNamedFunctionSignature(&program, &selected, false, symbol))
+        }
         if !selected.hasBody {
             const symbol = match replace selected.cSymbol with .None {
                 None: llvmFunctionName(&program, function)
@@ -204,6 +209,11 @@ struct llvmEmissionTarget {
     windows bool
     pointerBits u64
     freestanding bool = false
+    externalFrameCalls bool = false
+    firstLibraryRoot u64 = 0
+    smallLibraryModule bool = false
+    checkedShellEntry String = ""
+    debugMetadata bool = true
     shortByteOperations bool
 }
 
@@ -224,7 +234,8 @@ fn emitSelfHostedLlvmImpl(
     target llvmEmissionTarget
 ) String {
     const libraryBuild = optionStringPresent(library)
-    var program = cBackendProgram(&source, testEntry, library)
+    var program = cBackendProgram(
+        &source, testEntry, library, target.firstLibraryRoot, target.smallLibraryModule)
     program.targetArchitecture = text.Copy(target.architecture)
     program.targetWindows = target.windows
     program.pointerBits = target.pointerBits
@@ -232,6 +243,9 @@ fn emitSelfHostedLlvmImpl(
     var contractUses = cCollectContractUses(&program)
     var module = newLlvmModuleEmission()
     module.freestanding = target.freestanding
+    module.externalFrameCalls = target.externalFrameCalls
+    module.checkedShellEntry = text.Copy(target.checkedShellEntry)
+    module.debugMetadata = target.debugMetadata
     module.shortByteOperations = target.shortByteOperations && !libraryBuild
     llvmEmitFunctionDeclarations(&module, &program)
     llvmEmitDataSymbols(&module, &program)
@@ -278,7 +292,9 @@ fn emitSelfHostedLlvmImpl(
     llvmWrite(&builder, llvmFinish(&module.globals))
     llvmWrite(&builder, llvmFinish(&module.functions))
     llvmEmitExternalDeclarations(&builder, &module)
-    llvmEmitDebugModule(&builder, &module, sourcePath, program.targetWindows)
+    if module.debugMetadata {
+        llvmEmitDebugModule(&builder, &module, sourcePath, program.targetWindows)
+    }
     llvmFinish(&builder)
 }
 

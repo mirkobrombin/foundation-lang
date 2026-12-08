@@ -83,6 +83,16 @@ extern c fn readNative(
     &value u64
 ) i32 as foundation_runtime_terminal_read
 
+@blocking
+extern c fn readEditNative(
+    reader u64,
+    limit u64,
+    &kind u32,
+    &columns u16,
+    &rows u16,
+    &value u64
+) i32 as foundation_runtime_terminal_read_edit
+
 extern c fn abortNative(
     controller u64
 ) void as foundation_runtime_terminal_abort
@@ -122,26 +132,29 @@ task Read($reader own Reader, limit u64) ReadOutcome {
         &rows,
         &value
     )
-    if status != 0 {
-        return ReadOutcome { Reader = reader Value = .Err(errorFor(status)) }
-    }
-    if kind == 2 {
-        return ReadOutcome {
-            Reader = reader
-            Value = .Ok(.Resize(value = Size {
-                Columns = columns
-                Rows = rows
-            }))
-        }
-    }
-    if kind == 3 {
-        return ReadOutcome { Reader = reader Value = .Ok(.EOF) }
-    }
+    ReadOutcome { Reader = reader Value = readEvent(status, kind, columns, rows, value) }
+}
+
+// Reads available editor input through the first Enter, Ctrl+C, or Ctrl+D.
+// Bytes after that boundary stay on the terminal for the foreground command.
+task ReadEdit($reader own Reader, limit u64) ReadOutcome {
+    var kind u32 = 0
+    var columns u16 = 0
+    var rows u16 = 0
+    var value u64 = 0
+    const status = readEditNative(reader.handle, limit, &kind, &columns, &rows, &value)
+    ReadOutcome { Reader = reader Value = readEvent(status, kind, columns, rows, value) }
+}
+
+fn readEvent(status i32, kind u32, columns u16, rows u16, value u64) Result<Event, Error> {
+    if status != 0 return .Err(errorFor(status))
+    if kind == 2 return .Ok(.Resize(value = Size { Columns = columns Rows = rows }))
+    if kind == 3 return .Ok(.EOF)
     const claimed = bytes.ClaimRuntimeHandle(value) else error {
         discard error
-        return ReadOutcome { Reader = reader Value = .Err(.Io) }
+        return .Err(.Io)
     }
-    ReadOutcome { Reader = reader Value = .Ok(.Data(value = claimed)) }
+    .Ok(.Data(value = claimed))
 }
 
 fn errorFor(status i32) Error {

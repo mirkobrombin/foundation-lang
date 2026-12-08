@@ -1,0 +1,43 @@
+package foundation.compiler
+
+fn shellCanRetire(&body shellBody) bool {
+    if body.declaration || body.incomplete || body.program.statements.len() != 1 return false
+    var statement = match body.program.statements.take(0) {
+        None: { return false }
+        Some(value): value
+    }
+    const expression = shellTailStatement(&statement.value)
+    body.program.statements.restore(0, $statement)
+    if !expression || body.program.expressions.len() == 0 return false
+
+    var index u64 = 0
+    while index < body.program.expressions.len() {
+        var node = match body.program.expressions.take(index) {
+            None: { return false }
+            Some(value): value
+        }
+        const scalar = shellScalarExpression(&node.value)
+        body.program.expressions.restore(index, $node)
+        if !scalar return false
+        index += 1
+    }
+    true
+}
+
+fn shellTailStatement(&value statementValue) bool {
+    match value {
+        ReturnValue(result): result.tail
+        _: false
+    }
+}
+
+fn shellScalarExpression(&value expressionValue) bool {
+    match value {
+        Integer(_): true
+        Floating(_): true
+        Boolean(_): true
+        Binary(_): true
+        Unary(operand): !operand.operation.Matches("Dereference")
+        _: false
+    }
+}

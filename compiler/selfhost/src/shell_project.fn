@@ -1,0 +1,261 @@
+package foundation.compiler
+
+import std.text
+
+struct shellProject {
+    loaded own loadedProject
+    analyzer own semanticAnalyzer
+    lowered own firProgram
+    existingSymbols own semanticExistingFunctionSymbols
+    expressionMap own lowerMap
+    statementMap own lowerMap
+    blockMap own lowerMap
+    header String
+}
+
+struct shellProjectCache {
+    project Option<own shellProject> = .None
+}
+
+struct shellProgramMark {
+    imports u64
+    expressions u64
+    statements u64
+    blocks u64
+    functions u64
+    dataSymbols u64
+}
+
+fn shellProgramPosition(&program program) shellProgramMark {
+    shellProgramMark {
+        imports = program.imports.len()
+        expressions = program.expressions.len()
+        statements = program.statements.len()
+        blocks = program.blocks.len()
+        functions = program.functions.len()
+        dataSymbols = program.dataSymbols.len()
+    }
+}
+
+fn restoreShellProgram(&program program, mark shellProgramMark) void {
+    program.imports.truncate(mark.imports)
+    program.expressions.truncate(mark.expressions)
+    program.statements.truncate(mark.statements)
+    program.blocks.truncate(mark.blocks)
+    program.functions.truncate(mark.functions)
+    program.dataSymbols.truncate(mark.dataSymbols)
+}
+
+fn shellProjectHeader(&imports arena<importDeclaration>) String {
+    var header = "package fnsh\n"
+    var index u64 = 0
+    while index < imports.len() {
+        const declaration = match imports.take(index) {
+            None: panic("project import slot is empty")
+            Some(value): value
+        }
+        if declaration.span.source == 0 {
+            header = header + "import " + declaration.packageName
+            if !text.IsEmpty(declaration.alias) {
+                header = header + " as " + declaration.alias
+            }
+            header = header + "\n"
+        }
+        imports.restore(index, $declaration)
+        index += 1
+    }
+    header
+}
+
+fn shellPreludeMayDeriveApplication(&source program) bool {
+    if source.functions.len() == 0 return true
+    var index u64 = 0
+    while index < source.functions.len() {
+        const function = match source.functions.take(index) {
+            None: panic("fnsh function slot is empty")
+            Some(value): value
+        }
+        const candidate = function.name == "main" ||
+            (index == 0 && function.packageName != "fnsh")
+        source.functions.restore(index, $function)
+        if candidate return true
+        index += 1
+    }
+    index = 0
+    while index < source.structs.len() {
+        const declaration = match source.structs.take(index) {
+            None: panic("fnsh struct slot is empty")
+            Some(value): value
+        }
+        const candidate = declaration.packageName == "fnsh"
+        source.structs.restore(index, $declaration)
+        if candidate return true
+        index += 1
+    }
+    false
+}
+
+fn openScalarShellProject() own shellProject {
+    var loaded = own loadedProject {
+        program = newProgram()
+        sources = newArena<projectSource>()
+        linkSymbols = .Some(newProjectSymbolTable())
+    }
+    loaded.program.packageName = "fnsh"
+    loaded.program.hasPackageDeclaration = true
+    var analyzer = prepareSemanticAnalyzer(&loaded.program, analyzeOptions {
+        requireMain = false
+        retainInvalidModel = false
+        target = hostTargetPlatform()
+    })
+    const existing = collectSemanticExistingFunctionSymbols(&analyzer, &loaded.program, 0)
+    const lowered = lowerProgram(&loaded.program, &analyzer.model)
+    own shellProject {
+        loaded = loaded analyzer = analyzer lowered = lowered
+        existingSymbols = existing
+        expressionMap = newLowerMap()
+        statementMap = newLowerMap()
+        blockMap = newLowerMap()
+        header = "package fnsh\n"
+    }
+}
+
+fn openShellProject(
+    preludePath String,
+    persisted String,
+    config shellConfig,
+    initializes bool
+) Option<own shellProject> {
+    var overlays = newArena<projectOverlay>()
+    discard overlays.add(newProjectOverlay(preludePath, persisted))
+    addShellConfig(&overlays, preludePath, "fnsh", config)
+    var loaded = match loadCompilerProjectLinked(
+        preludePath, .Production, hostTargetPlatform(), false, &overlays, true, true) {
+        None: { return .None }
+        Some(value): value
+    }
+    var prelude = parseSource(text.Copy(persisted), 0)
+    const header = shellProjectHeader(&prelude.program.imports)
+    var analyzer = prepareSemanticAnalyzer(&loaded.program, analyzeOptions {
+        requireMain = false
+        retainInvalidModel = false
+        target = hostTargetPlatform()
+    })
+    const failed = analyzer.diagnostics.hasErrors()
+    const diagnostics = replace analyzer.diagnostics with newDiagnostics()
+    if diagnostics.len() != 0 {
+        writeCompilerDiagnostics($diagnostics, &loaded.sources, preludePath)
+    }
+    if failed return .None
+    const functions = loaded.program.functions.len()
+    const existingSymbols = collectSemanticExistingFunctionSymbols(
+        &analyzer, &loaded.program, functions)
+    var lowered = lowerProgram(&loaded.program, &analyzer.model)
+    const end = text.ByteLen(persisted)
+    prepareShellFunctions(&lowered, 0 if initializes else end, end)
+    .Some(own shellProject {
+        loaded = loaded analyzer = analyzer lowered = lowered
+        existingSymbols = existingSymbols
+        expressionMap = newLowerMap()
+        statementMap = newLowerMap()
+        blockMap = newLowerMap()
+        header = header
+    })
+}
+
+fn appendShellCell(
+    &loaded loadedProject,
+    syntax String,
+    sdk String,
+    target targetPlatform
+) bool {
+    const sourceID = loaded.sources.len()
+    discard loaded.sources.add(projectSource {
+        path = "<fnsh>"
+        identity = "<fnsh>"
+        contents = text.Copy(syntax)
+        packageName = "fnsh"
+    })
+    const scanResult { tokens diagnostics } = scan(text.Copy(syntax), sourceID)
+    const parseResult { program diagnostics as found } = parse($tokens, $diagnostics, false, target)
+    var reported = found
+    var file = own parsedProjectFile { program = program sourcePath = "<fnsh>" }
+    if !reported.hasErrors() {
+        var symbols = match replace loaded.linkSymbols with .None {
+            None: panic("fnsh project lacks linker symbols")
+            Some(value): value
+        }
+        discard linkProjectFile(&file, &symbols, &reported, false, target, sdk)
+        loaded.linkSymbols = .Some(symbols)
+    }
+    const failed = reported.hasErrors()
+    if reported.len() != 0 {
+        writeCompilerDiagnostics($reported, &loaded.sources, "<fnsh>")
+    }
+    if failed return false
+    const parsedProjectFile { program as cell sourcePath } = file
+    discard sourcePath
+    appendProjectProgram(&loaded.program, $cell)
+    true
+}
+
+fn emitShellStatement(
+    preludePath String,
+    persisted String,
+    sdk String,
+    config shellConfig,
+    submission String,
+    cell shellCellName,
+    initializes bool,
+    &bindings arena<shellBinding>,
+    &cache shellProjectCache
+) Option<shellCell> {
+    const base = match replace cache.project with .None {
+        None: {
+            match openShellProject(preludePath, persisted, config, initializes) {
+                None: { return .None }
+                Some(value): value
+            }
+        }
+        Some(value): value
+    }
+    const shellProject {
+        loaded as savedProject analyzer as savedAnalyzer lowered as savedFir
+        existingSymbols as savedSymbols
+        expressionMap as savedExpressions statementMap as savedStatements
+        blockMap as savedBlocks header
+    } = base
+    var loaded = savedProject
+    var analyzer = savedAnalyzer
+    var lowered = savedFir
+    var existingSymbols = savedSymbols
+    var expressions = savedExpressions
+    var statements = savedStatements
+    var blocks = savedBlocks
+    const target = hostTargetPlatform()
+    const syntax = header + submission
+    const mark = shellProgramPosition(&loaded.program)
+    const sourceCount = loaded.sources.len()
+    var output Option<shellCell> = .None
+    if appendShellCell(&loaded, syntax, sdk, target) {
+        if checkShellStatement(
+            &loaded, &analyzer, &lowered, mark, cell.symbol, !initializes,
+            &bindings, &existingSymbols, &expressions, &statements, &blocks) {
+            output = .Some(emitShellCell(&lowered, cell, "", mark.functions, initializes, &bindings))
+            lowered.functions.truncate(mark.functions)
+            lowered.dataSymbols.truncate(mark.dataSymbols)
+        }
+        restoreShellProgram(&loaded.program, mark)
+    }
+    loaded.sources.truncate(sourceCount)
+    if initializes {
+        const end = text.ByteLen(persisted)
+        prepareShellFunctions(&lowered, end, end)
+    }
+    cache.project = .Some(own shellProject {
+        loaded = loaded analyzer = analyzer lowered = lowered
+        existingSymbols = existingSymbols
+        expressionMap = expressions statementMap = statements blockMap = blocks header = header
+    })
+    output
+}

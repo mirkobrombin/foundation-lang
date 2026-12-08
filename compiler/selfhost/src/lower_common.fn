@@ -82,12 +82,14 @@ struct lowerMap {
     generation u64
 }
 
-fn newLowerMap(length u64) own lowerMap {
-    var entries = newArena<lowerMapEntry>()
-    while entries.len() < length {
-        discard entries.add(lowerMapEntry { generation = 0 value = 0 })
+fn newLowerMap() own lowerMap {
+    own lowerMap { entries = newArena<lowerMapEntry>() generation = 0 }
+}
+
+fn extendLowerMap(&values lowerMap, length u64) void {
+    while values.entries.len() < length {
+        discard values.entries.add(lowerMapEntry { generation = 0 value = 0 })
     }
-    own lowerMap { entries = entries generation = 0 }
 }
 
 fn lowerMapValue(&values lowerMap, index u64) Option<u64> {

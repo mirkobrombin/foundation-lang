@@ -1,0 +1,55 @@
+package std.process
+
+import std.collections
+
+extern c fn pipelineOpen(count u64) u64 as foundation_runtime_process_pipeline_open
+extern c fn pipelineSet(handle u64, index u64, command u64) void as foundation_runtime_process_pipeline_set
+extern c fn pipelineRun(handle u64) i32 as foundation_runtime_process_pipeline_run
+extern c fn pipelineExit(handle u64, index u64) i32 as foundation_runtime_process_pipeline_exit
+extern c fn pipelineClose(handle u64) void as foundation_runtime_process_pipeline_close
+
+struct pipelineHandle {
+    value u64
+
+    fn drop(&self) void {
+        pipelineClose(self.value)
+    }
+}
+
+// Runs queued commands concurrently and returns their exit codes in stage order.
+fn Pipeline(
+    $commands own collections.Queue<own Command>
+) Result<own collections.List<i32>, Error> {
+    var pending = $commands
+    const count = u64.From(pending.Len()) else { return .Err(.ResourceLimit) }
+    if count == 0 return .Err(.InvalidArgument)
+    const handle = pipelineOpen(count)
+    if handle == 0 return .Err(.ResourceLimit)
+    const stages = own pipelineHandle { value = handle }
+    var retained = collections.NewQueue<own Command>()
+    var index u64 = 0
+    while index < count {
+        const command = match pending.Dequeue() {
+            None: panic("process pipeline command queue is empty")
+            Some(value): value
+        }
+        pipelineSet(stages.value, index, command.handle)
+        retained.Enqueue($command)
+        index += 1
+    }
+    const result = runPipeline(stages.value, count)
+    discard retained
+    result
+}
+
+fn runPipeline(handle u64, count u64) Result<own collections.List<i32>, Error> {
+    const status = pipelineRun(handle)
+    if status != 0 return .Err(errorFor(status))
+    var codes = collections.NewList<i32>()
+    var index = count
+    while index != 0 {
+        index -= 1
+        codes.PushFront(pipelineExit(handle, index))
+    }
+    .Ok(codes)
+}

@@ -1,0 +1,200 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.fs
+import std.process
+import std.path
+import std.text
+
+fn shellAfterFirstLine(value String) String {
+    const end = match text.Find(value, "\n") {
+        None: { return "" }
+        Some(index): index
+    }
+    const line = text.Slice(value, end + 1, text.ByteLen(value)) else { return "" }
+    line
+}
+
+fn shellPrelude(sdk String) Result<String, fs.HostError> {
+    fs.ReadTextSync(fnshcache.PreludePath(sdk), 16777216)
+}
+
+fn prepareShellSources(input String, sdk String) Option<own arena<projectOverlay>> {
+    const prelude = shellPrelude(sdk) else {
+        compilerProcessFailure("cannot read the SDK's fnsh prelude")
+        return .None
+    }
+    const source = fs.ReadTextSync(input, 67108864) else {
+        compilerProcessFailure("cannot read fnsh script " + input)
+        return .None
+    }
+    const config = match readShellConfig() {
+        None: { return .None }
+        Some(value): value
+    }
+
+    var overlays = newArena<projectOverlay>()
+    var parsed = parseSource(text.Copy(source), 0)
+    var scriptPackage = ""
+    var program = text.Copy(source)
+    const initialize = if config.initializes { "fnshConfigure()\n" } else { "" }
+    if parsed.diagnostics.hasErrors() {
+        var body = parseShellBody(text.Copy(source), 0)
+        if !body.diagnostics.hasErrors() {
+            if text.StartsWith(source, "#!") {
+                const end = match text.Find(source, "\n") {
+                    None: text.ByteLen(source)
+                    Some(index): index
+                }
+                const shebang = text.Slice(source, 0, end) else { return .None }
+                program = shebang + "\nfn main() i32 {\n" + initialize +
+                    shellAfterFirstLine(source) + "\n0\n}\n"
+            } else {
+                program = "fn main() i32 {\n" + initialize + source + "\n0\n}\n"
+            }
+        }
+    } else {
+        scriptPackage = text.Copy(parsed.program.packageName)
+        if config.initializes {
+            program = initializeShellScript(&parsed.program, source)
+        }
+    }
+    const prefix = if text.IsEmpty(scriptPackage) { "" } else { "package " + scriptPackage + "\n" }
+    discard overlays.add(newProjectOverlay(input, program))
+    discard overlays.add(newProjectOverlay(
+        input + ".fnsh-prelude.fn", prefix + shellAfterFirstLine(prelude)))
+    addShellConfig(&overlays, input, scriptPackage, config)
+
+    .Some(overlays)
+}
+
+fn buildShellScript(input String, output String) i32 {
+    const sourcePath = fs.Canonicalize(input) else {
+        compilerProcessFailure("cannot resolve fnsh script " + input)
+        return 1
+    }
+    const sdk = match compilerSDKRoot(sourcePath) {
+        None: { return 1 }
+        Some(value): value
+    }
+    var overlays = match prepareShellSources(sourcePath, sdk) {
+        None: { return 1 }
+        Some(value): value
+    }
+    var options = newCompilerNativeOptions()
+    runCompilerBuildWithOverlays(sourcePath, output, &options, &overlays)
+}
+
+fn callShellScript(executable String, arguments [String], cached bool) i32 {
+    const opened = process.Open(executable, process.DefaultOptions()) else {
+        compilerProcessFailure("cannot open compiled fnsh script")
+        return 1
+    }
+    var command = opened
+    var index usize = 2
+    while index < len(arguments) {
+        if !compilerAddArgument(&command, arguments[index]) return 1
+        index += 1
+    }
+    if cached {
+        command.Replace() else {
+            compilerProcessFailure("cannot start cached fnsh script")
+            return 1
+        }
+        return 0
+    }
+    const status = command.RunForeground() else {
+        compilerProcessFailure("cannot start compiled fnsh script")
+        return 1
+    }
+    status
+}
+
+fn runShellScript(input String, arguments [String]) i32 {
+    const sourcePath = fs.Canonicalize(input) else {
+        compilerProcessFailure("cannot resolve fnsh script " + input)
+        return 1
+    }
+    const sdk = match compilerSDKRoot(sourcePath) {
+        None: { return 1 }
+        Some(value): value
+    }
+    const standaloneKey = match shellStandaloneKey(sourcePath, sdk) {
+        None: ""
+        Some(key): key
+    }
+    const standalone = !text.IsEmpty(standaloneKey)
+    var cache = if standalone { fnshcache.Open(standaloneKey) } else { fnshcache.Empty() }
+    if cache.Ready {
+        const executable = text.Copy(cache.Executable)
+        discard cache
+        return callShellScript(executable, arguments, true)
+    }
+    var overlays = match prepareShellSources(sourcePath, sdk) {
+        None: { return 1 }
+        Some(value): value
+    }
+    var target = hostCompilerBuildTarget()
+    var options = newCompilerNativeOptions()
+    if !addCompilerPackageNativeOptions(sourcePath, .Production, target.platform, &options) {
+        return 1
+    }
+    var loaded = match loadCompilerProject(
+        sourcePath, .Production, target.platform, false, &overlays) {
+        None: { return 1 }
+        Some(value): value
+    }
+
+    if !standalone {
+        cache = match shellScriptKey(sdk, &loaded.sources, &options) {
+            None: fnshcache.Empty()
+            Some(key): fnshcache.Open(key)
+        }
+    }
+    if cache.Ready {
+        const executable = text.Copy(cache.Executable)
+        discard cache
+        return callShellScript(executable, arguments, true)
+    }
+
+    const checked = match checkCompilerProject(sourcePath, true, target.platform, $loaded) {
+        None: { return 1 }
+        Some(value): value
+    }
+    const checkedProgram { loaded as project model } = checked
+    var source = project
+    var semantic = model
+    var program = lowerProgram(&source.program, &semantic)
+    if cache.Handle != 0 {
+        const status = linkCompilerProgram(
+            sourcePath, cache.Temporary, sdk, &program, &target, &options)
+        if status != 0 return status
+        if standalone {
+            const unchanged = match shellStandaloneKey(sourcePath, sdk) {
+                None: false
+                Some(current): current == standaloneKey
+            }
+            if !unchanged return callShellScript(cache.Temporary, arguments, false)
+        }
+        if !fnshcache.Publish(cache.Handle) {
+            compilerProcessFailure("cannot publish compiled fnsh script")
+            return 1
+        }
+        const executable = text.Copy(cache.Executable)
+        discard cache
+        return callShellScript(executable, arguments, true)
+    }
+
+    const directory = match createCompilerTempDirectory() {
+        None: { return 1 }
+        Some(value): value
+    }
+    const executable = compilerExecutablePath(directory, "script")
+    var status = linkCompilerProgram(
+        sourcePath, executable, sdk, &program, &target, &options)
+    if status == 0 {
+        status = callShellScript(executable, arguments, false)
+    }
+    removeCompilerTempDirectory(directory)
+    status
+}

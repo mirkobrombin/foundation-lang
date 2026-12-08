@@ -258,6 +258,11 @@ Lexer::Lexer(std::string_view source, Diagnostics &diagnostics, std::size_t sour
     : source_(source), diagnostics_(diagnostics), sourceId_(sourceId) {}
 
 std::vector<Token> Lexer::scan() {
+    if (offset_ == 0 && source_.starts_with("#!")) {
+        while (!atEnd() && peek() != '\n') {
+            advance();
+        }
+    }
     std::vector<Token> tokens;
     while (true) {
         auto token = next();

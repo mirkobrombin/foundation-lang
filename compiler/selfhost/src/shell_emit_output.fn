@@ -1,0 +1,182 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn llvmShellOutputCall(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    kind String,
+    number String,
+    address String,
+    failed bool
+) void {
+    const symbol = "foundation_shell_show_value"
+    llvmRequireExternal(&module, symbol, "void @" + symbol + "(i32, i64, ptr, i32)")
+    const stream = if failed { "1" } else { "0" }
+    llvmInstruction(&builder, &state, "call void @" + symbol + "(i32 " + kind +
+        ", i64 " + number + ", ptr " + address + ", i32 " + stream + ")")
+}
+
+fn llvmShellOutputText(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    value String,
+    failed bool
+) void {
+    var displayed = llvmEmitted(value, stringSemanticType(), false, false)
+    const address = llvmEnsureAddress(&program, &builder, &state, &displayed)
+    llvmShellOutputCall(&builder, &module, &state, "0", "0", address, failed)
+}
+
+fn llvmShellOutputEnum(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    value String,
+    &type semanticType,
+    failed bool
+) void {
+    var declaration = cEnumAt(&program, type.declaration)
+    const tag = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, tag + " = extractvalue " +
+        llvmTypeName(&program, &type) + " " + value + ", 0")
+    const done = llvmNextBlock(&state, "fnsh.enum.end")
+    var index u64 = 0
+    while index < declaration.variants.len() {
+        const variant = match declaration.variants.take(index) {
+            None: panic("fnsh output enum variant is missing")
+            Some(found): found
+        }
+        const matches = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, matches + " = icmp eq i32 " + tag +
+            ", " + format.U64(index))
+        const item = llvmNextBlock(&state, "fnsh.enum.item")
+        const following = llvmNextBlock(&state, "fnsh.enum.next")
+        llvmConditionalBranch(&builder, &state, matches, item, following)
+        llvmBlock(&builder, &state, item)
+        const label = llvmStringValue(&program, &builder, &module, &state, "." + variant.name)
+        llvmShellOutputText(&builder, &module, &program, &state, label, failed)
+        llvmBranch(&builder, &state, done)
+        llvmBlock(&builder, &state, following)
+        declaration.variants.restore(index, $variant)
+        index += 1
+    }
+    llvmBranch(&builder, &state, done)
+    llvmBlock(&builder, &state, done)
+}
+
+fn llvmShellOutputScalar(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    value String,
+    &type semanticType,
+    failed bool
+) void {
+    if type.kind.Matches("Void") || type.kind.Matches("Never") return
+    if type.kind.Matches("StringValue") {
+        llvmShellOutputText(&builder, &module, &program, &state, value, failed)
+        return
+    }
+    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+        llvmShellOutputEnum(&builder, &module, &program, &state, value, &type, failed)
+        return
+    }
+    if isSemanticInteger(&type) || type.kind.Matches("Bool") {
+        const boolean = type.kind.Matches("Bool")
+        const width = if boolean { "1" } else { llvmIntegerWidth(&program, &type) }
+        const signed = isSignedSemanticInteger(&type)
+        var extended = text.Copy(value)
+        if width != "64" {
+            extended = llvmNextTemporary(&state)
+            const extension = if signed { "sext" } else { "zext" }
+            llvmInstruction(&builder, &state, extended + " = " + extension +
+                " i" + width + " " + value + " to i64")
+        }
+        const kind = if boolean { "3" } else { "1" if signed else "2" }
+        llvmShellOutputCall(&builder, &module, &state, kind, extended, "null", failed)
+        return
+    }
+    if isSemanticFloating(&type) {
+        var floating = text.Copy(value)
+        if llvmTypeName(&program, &type) == "float" {
+            floating = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, floating + " = fpext float " + value + " to double")
+        }
+        const bits = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, bits + " = bitcast double " + floating + " to i64")
+        llvmShellOutputCall(&builder, &module, &state, "4", bits, "null", failed)
+        return
+    }
+    const label = llvmStringValue(&program, &builder, &module, &state, "<value>")
+    llvmShellOutputText(&builder, &module, &program, &state, label, failed)
+}
+
+fn llvmShellOutputResult(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    value String,
+    &type semanticType
+) void {
+    const layout = llvmTypeName(&program, &type)
+    const tag = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, tag + " = extractvalue " + layout + " " + value + ", 0")
+    const failed = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, failed + " = icmp eq i32 " + tag + ", 1")
+    const error = llvmNextBlock(&state, "fnsh.error")
+    const success = llvmNextBlock(&state, "fnsh.success")
+    const done = llvmNextBlock(&state, "fnsh.output.end")
+    llvmConditionalBranch(&builder, &state, failed, error, success)
+    llvmBlock(&builder, &state, error)
+    var errorType = cEnumPayloadType(&program, type.declaration, 1)
+    if !errorType.kind.Matches("Void") {
+        const payload = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, payload + " = extractvalue " + layout + " " + value + ", 2")
+        llvmShellOutputScalar(&builder, &module, &program, &state, payload, &errorType, true)
+    }
+    llvmBranch(&builder, &state, done)
+    llvmBlock(&builder, &state, success)
+    var successType = cEnumPayloadType(&program, type.declaration, 0)
+    if !successType.kind.Matches("Void") {
+        const payload = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, payload + " = extractvalue " + layout + " " + value + ", 1")
+        llvmShellOutputScalar(&builder, &module, &program, &state, payload, &successType, false)
+    }
+    llvmBranch(&builder, &state, done)
+    llvmBlock(&builder, &state, done)
+}
+
+fn llvmEmitShellOutput(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64
+) bool {
+    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, id)
+    if emitted.diverges return true
+    var type = llvmExpressionTypeAt(&function, id)
+    if type.kind.Matches("Void") return false
+    const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+    var result = false
+    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+        const declaration = cEnumAt(&program, type.declaration)
+        result = declaration.builtin && declaration.name == "Result"
+    }
+    if result {
+        llvmShellOutputResult(&builder, &module, &program, &state, value, &type)
+    } else {
+        llvmShellOutputScalar(&builder, &module, &program, &state, value, &type, false)
+    }
+    llvmEmitDropInspectedTemporary(&builder, &module, &program, &function, &state, id, &emitted)
+    false
+}

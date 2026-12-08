@@ -212,10 +212,20 @@ fn analyzeSemanticDataSymbolName(
     semanticDataSymbolTypeAt(&analyzer, symbol)
 }
 
-fn semanticFunctionCSymbols(&source program) own arena<String> {
+fn semanticFunctionCSymbolsBefore(&source program, end u64) own arena<String> {
     var result = newArena<String>()
-    var index u64 = 0
-    while index < source.functions.len() {
+    appendSemanticFunctionCSymbols(&result, &source, 0, end)
+    result
+}
+
+fn appendSemanticFunctionCSymbols(
+    &result arena<String>,
+    &source program,
+    first u64,
+    end u64
+) void {
+    var index = first
+    while index < end {
         var function = match source.functions.take(index) {
             None: panic("function slot is empty")
             Some(value): value
@@ -230,13 +240,35 @@ fn semanticFunctionCSymbols(&source program) own arena<String> {
         source.functions.restore(index, $function)
         index += 1
     }
-    result
 }
 
 fn declareSemanticDataSymbols(&analyzer semanticAnalyzer, &source program) void {
-    var functionSymbols = semanticFunctionCSymbols(&source)
+    var existing = newArena<String>()
+    declareSemanticDataSymbolsFrom(&analyzer, &source, 0, 0, &existing)
+}
+
+fn declareSemanticDataSymbolsFrom(
+    &analyzer semanticAnalyzer,
+    &source program,
+    first u64,
+    firstFunction u64,
+    &existing arena<String>
+) void {
+    if first == source.dataSymbols.len() return
+    var functionSymbols = copyStringArena(&existing)
+    const end = source.functions.len()
+    appendSemanticFunctionCSymbols(&functionSymbols, &source, firstFunction, end)
     var dataNames = newArena<String>()
     var index u64 = 0
+    while index < first {
+        const declaration = match analyzer.model.dataSymbols.take(index) {
+            None: panic("semantic data symbol slot is empty")
+            Some(value): value
+        }
+        discard dataNames.add(text.Copy(declaration.cSymbol))
+        analyzer.model.dataSymbols.restore(index, $declaration)
+        index += 1
+    }
     while index < source.dataSymbols.len() {
         var declaration = match source.dataSymbols.take(index) {
             None: panic("data symbol slot is empty")

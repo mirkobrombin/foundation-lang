@@ -20,7 +20,7 @@ fn llvmEmitFramePush(
     span sourceSpan,
     native bool
 ) String {
-    if module.freestanding {
+    if module.freestanding || module.externalFrameCalls {
         const location = ", ptr " + functionName + ", ptr " + sourceName +
             ", i32 " + format.U64(span.line) + ", i32 " + format.U64(span.column)
         if native {
@@ -58,7 +58,7 @@ fn llvmEmitFramePop(
     frame String,
     savedParent String
 ) void {
-    if module.freestanding {
+    if module.freestanding || module.externalFrameCalls {
         llvmRequireExternal(&module, "fdn_frame_leave", "void @fdn_frame_leave(ptr)")
         llvmInstruction(&builder, &state, "call void @fdn_frame_leave(ptr " + frame + ")")
         return
@@ -214,6 +214,7 @@ fn llvmEmitFunctionDefinitionSignature(
 
 fn llvmPrepareLocals(
     &builder text.Builder,
+    &module llvmModuleEmission,
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission
@@ -223,6 +224,33 @@ fn llvmPrepareLocals(
     while local < function.locals.len() {
         var declaration = cLocalAt(&function, local)
         var valueType = copySemanticType(&declaration.type)
+        if !text.IsEmpty(declaration.sessionSlot) {
+            state.sessionEntry = true
+            const address = "@" + declaration.sessionSlot
+            const typeName = llvmTypeName(&program, &valueType)
+            const storage = if declaration.sessionImport {
+                "external global " + typeName
+            } else {
+                "global " + typeName + " zeroinitializer"
+            }
+            llvmWrite(&module.globals, address + " = " + storage + "\n")
+            llvmSetLocal(&state, local, address)
+            if llvmTypeRequiresDrop(&program, &valueType) {
+                const active = address + "_active"
+                const flag = if declaration.sessionImport {
+                    "external global i1"
+                } else {
+                    "global i1 false"
+                }
+                llvmWrite(&module.globals, active + " = " + flag + "\n")
+                llvmSetActiveLocal(&state, local, .Some(active))
+                if !declaration.sessionImport {
+                    state.sessionCleanup = true
+                }
+            }
+            local += 1
+            continue
+        }
         if declaration.captured {
             const field = llvmNextTemporary(&state)
             const functionID = state.function
@@ -265,6 +293,40 @@ fn llvmPrepareLocals(
             &builder, &program, &function, &state, parameterLocal)
         parameter += 1
     }
+}
+
+fn llvmEmitSessionCleanup(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) void {
+    const symbol = match replace function.cSymbol with .None {
+        None: panic("fnsh entry lacks a C symbol")
+        Some(value): {
+            const name = text.Copy(value)
+            function.cSymbol = .Some(value)
+            name
+        }
+    }
+    var builder = text.NewBuilder()
+    var state = newLlvmFunctionEmission(id, function.locals.len())
+    llvmWrite(&builder, "define void @" + symbol + "_drop() {\n")
+    llvmBlock(&builder, &state, "entry")
+    var local = function.locals.len()
+    while local != 0 {
+        local -= 1
+        var binding = cLocalAt(&function, local)
+        if binding.sessionImport || text.IsEmpty(binding.sessionSlot) continue
+        if !llvmTypeRequiresDrop(&program, &binding.type) continue
+        const address = "@" + binding.sessionSlot
+        llvmSetLocal(&state, local, text.Copy(address))
+        llvmSetActiveLocal(&state, local, .Some(address + "_active"))
+        llvmEmitLocalDrop(&builder, &module, &program, &function, &state, local)
+    }
+    llvmInstruction(&builder, &state, "ret void")
+    llvmWrite(&builder, "}\n\n")
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
 fn llvmEmitShortDecodeWrapper(
@@ -405,11 +467,17 @@ fn llvmEmitFunctionBody(
     ownerSlot bool
 ) void {
     var function = cFunctionAt(&program, id)
-    if function.callback || !function.hasBody return
+    if function.callback || !function.hasBody || function.sessionImport return
     if function.taskFunction && cTaskSuspensionCount(&function) != 0 return
     var builder = text.NewBuilder()
     var state = newLlvmFunctionEmission(id, function.locals.len())
     state.ownerSlotReturn = ownerSlot
+    if !ownerSlot && !text.IsEmpty(module.checkedShellEntry) {
+        state.checkedShellCell = match copyFirStringOption(function.cSymbol) {
+            None: false
+            Some(symbol): symbol == module.checkedShellEntry
+        }
+    }
     if ownerSlot && function.returnType.kind.Matches("Own") {
         state.ownerSlotInitializer = llvmForwardedOwnerInitializer(&program, &function)
     }
@@ -444,7 +512,7 @@ fn llvmEmitFunctionBody(
         }
         None: {}
     }
-    llvmPrepareLocals(&builder, &program, &function, &state)
+    llvmPrepareLocals(&builder, &module, &program, &function, &state)
     llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
     llvmEmitFrameEnter(
         &builder, &module, &program, &function, &state, sourcePath)
@@ -497,6 +565,9 @@ fn llvmEmitFunctionBody(
     }
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+    if state.sessionCleanup {
+        llvmEmitSessionCleanup(&module, &program, &function, id)
+    }
 }
 
 // Defines the C ABI entry point of an exported function: it enters a native
@@ -724,9 +795,15 @@ fn llvmEmitMainWrapper(
     } else {
         intType
     }
-    const attachment = llvmDebugBeginSubprogram(
-        &module, &function, &state, sourcePath, "main", types)
-    llvmDebugNode(&module, state.debugScope, state.debugSubprogram + ")")
+    const attachment = if module.debugMetadata {
+        const node = llvmDebugBeginSubprogram(
+            &module, &function, &state, sourcePath, "main", types)
+        llvmDebugNode(&module, state.debugScope, state.debugSubprogram + ")")
+        node
+    } else {
+        llvmSetLocation(&state, function.sourceSpan)
+        ""
+    }
     const parameters = if acceptsArguments { "i32 %argc, ptr %argv" } else { "" }
     llvmWrite(&builder, "define i32 @main(" + parameters + ")" + attachment + " {\n")
     llvmBlock(&builder, &state, "entry")

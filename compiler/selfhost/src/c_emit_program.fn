@@ -18,11 +18,14 @@ fn cExportedFunction(&program firProgram, id u64) bool {
 fn cBackendProgram(
     &source firProgram,
     testEntry Option<u64>,
-    library Option<String>
+    library Option<String>,
+    firstLibraryRoot u64,
+    smallLibraryModule bool
 ) own firProgram {
     match library {
         Some(packageName): {
-            return monomorphizeLibraryProgram(&source, packageName)
+            return monomorphizeLibraryProgram(
+                &source, packageName, firstLibraryRoot, smallLibraryModule)
         }
         None: {}
     }
@@ -40,7 +43,7 @@ fn emitSelfHostedCImpl(
     freestanding bool
 ) String {
     const libraryBuild = optionStringPresent(library)
-    var program = cBackendProgram(&source, testEntry, library)
+    var program = cBackendProgram(&source, testEntry, library, 0, false)
     var collected = cCollectTypes(&program)
     var contractUses = cCollectContractUses(&program)
     var builder = text.NewBuilder()

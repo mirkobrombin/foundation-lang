@@ -1,0 +1,60 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.process
+import std.text
+
+fn shellStandaloneKey(input String, sdk String) Option<String> {
+    const compiler = process.Executable() else { return .None }
+    const identity = match fnshcache.RunningCompilerIdentity() {
+        None: { return .None }
+        Some(value): value
+    }
+    fnshcache.StandaloneKey(input, sdk, compiler, identity)
+}
+
+fn shellScriptKey(
+    sdk String,
+    &sources arena<projectSource>,
+    &options compilerNativeOptions
+) Option<String> {
+    const compiler = process.Executable() else { return .None }
+    var hash = bytes.NewSha256()
+    if !fnshcache.WriteText(&hash, "fnsh-cache/v3\n") ||
+        !fnshcache.DigestCompiler(&hash, compiler) ||
+        !fnshcache.DigestRuntime(&hash, sdk, compiler, .Contents) ||
+        !fnshcache.DigestSettings(&hash) {
+        return .None
+    }
+
+    var index u64 = 0
+    while index < sources.len() {
+        const source = match sources.take(index) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        const written = fnshcache.WriteEntryHeader(&hash, source.identity, text.ByteLen(source.contents)) &&
+            fnshcache.WriteText(&hash, source.contents)
+        sources.restore(index, $source)
+        if !written return .None
+        index += 1
+    }
+    index = 0
+    while index < options.inputs.len() {
+        const file = cStringAt(&options.inputs, index)
+        if !fnshcache.DigestFile(&hash, file) return .None
+        index += 1
+    }
+    index = 0
+    while index < options.links.len() {
+        const link = cStringAt(&options.links, index)
+        if !fnshcache.WriteEntryHeader(&hash, "link", text.ByteLen(link)) ||
+            !fnshcache.WriteText(&hash, link) {
+            return .None
+        }
+        index += 1
+    }
+    const digest = hash.Finish() else { return .None }
+    .Some(fnshcache.DigestHex(digest))
+}

@@ -1,0 +1,145 @@
+package fnsh.sh.compact
+
+import std.text
+
+enum syntaxError {
+    Unsupported
+    MissingCommand
+    MissingPath
+    UnterminatedQuote
+    DuplicateRedirection
+}
+
+enum inputToken {
+    End
+    Word(value String)
+    Then
+    And
+    Or
+    Pipe
+    Stdin
+    Stdout
+    AppendStdout
+    Stderr
+    AppendStderr
+}
+
+struct inputCursor {
+    line String
+    offset u64 = 0
+
+    fn At(self, ahead u64) u64 {
+        const value = text.ByteAt(self.line, self.offset + ahead) else { return 0 }
+        value
+    }
+
+    fn CopyCharacter(&self, &out text.Builder) void {
+        const start = self.offset
+        self.offset += 1
+        while self.At(0) >= 128 && self.At(0) < 192 {
+            self.offset += 1
+        }
+        const value = text.Slice(self.line, start, self.offset) else {
+            panic("invalid compact shell character boundary")
+        }
+        discard out.Write(value)
+    }
+
+    fn Quoted(&self, &out text.Builder, quote u64) Result<void, syntaxError> {
+        self.offset += 1
+        while self.At(0) != quote {
+            const byte = self.At(0)
+            if byte == 0 return .Err(.UnterminatedQuote)
+            if quote == 34 {
+                if byte == 36 || byte == 96 return .Err(.Unsupported)
+                if byte == 92 {
+                    const escaped = self.At(1)
+                    if escaped == 34 || escaped == 36 || escaped == 92 || escaped == 96 {
+                        self.offset += 1
+                    }
+                }
+            }
+            self.CopyCharacter(&out)
+        }
+        self.offset += 1
+        .Ok
+    }
+
+    fn Word(&self) Result<inputToken, syntaxError> {
+        const start = self.offset
+        var digits = true
+        var out = text.NewBuilder()
+        while true {
+            const byte = self.At(0)
+            if byte == 0 || byte == 9 || byte == 32 || byte == 38 || byte == 59 ||
+                byte == 60 || byte == 62 || byte == 124 {
+                if digits && (byte == 60 || byte == 62) return .Err(.Unsupported)
+                break
+            }
+            if byte < 48 || byte > 57 { digits = false }
+            if byte == 91 || byte == 93 {
+                const following = self.At(1)
+                if self.offset != start || (following != 0 && following != 9 && following != 32 &&
+                    following != 38 && following != 59 && following != 60 && following != 62 &&
+                    following != 124) {
+                    return .Err(.Unsupported)
+                }
+            }
+            if byte == 34 || byte == 39 {
+                self.Quoted(&out, byte) else error { return .Err(error) }
+                continue
+            }
+            if byte == 92 {
+                self.offset += 1
+                if self.At(0) == 0 return .Err(.Unsupported)
+                self.CopyCharacter(&out)
+                continue
+            }
+            if byte == 35 || byte == 36 || byte == 40 || byte == 41 || byte == 42 ||
+                byte == 63 || byte == 96 || byte == 123 || byte == 125 || byte == 126 {
+                return .Err(.Unsupported)
+            }
+            self.CopyCharacter(&out)
+        }
+        const value = out.Finish() else { panic("compact shell word is closed") }
+        .Ok(.Word(value))
+    }
+
+    fn Next(&self) Result<inputToken, syntaxError> {
+        while self.At(0) == 9 || self.At(0) == 32 {
+            self.offset += 1
+        }
+        const byte = self.At(0)
+        const next = self.At(1)
+        if byte == 0 return .Ok(.End)
+        if byte == 59 {
+            self.offset += 1
+            return .Ok(.Then)
+        }
+        if byte == 38 || byte == 124 {
+            if byte == 124 && next != 124 {
+                self.offset += 1
+                return .Ok(.Pipe)
+            }
+            if next != byte return .Err(.Unsupported)
+            self.offset += 2
+            if byte == 38 return .Ok(.And)
+            return .Ok(.Or)
+        }
+        if byte == 60 || (byte == 48 && next == 60) {
+            self.offset += 1 if byte == 60 else 2
+            return .Ok(.Stdin)
+        }
+        if byte == 62 || ((byte == 49 || byte == 50) && next == 62) {
+            self.offset += 1 if byte == 62 else 2
+            if self.At(0) == 62 {
+                self.offset += 1
+                if byte == 50 return .Ok(.AppendStderr)
+                return .Ok(.AppendStdout)
+            }
+            if byte == 50 return .Ok(.Stderr)
+            return .Ok(.Stdout)
+        }
+        self.Word()
+    }
+}

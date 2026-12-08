@@ -1,0 +1,135 @@
+package fnsh.sh.compact
+
+import std.collections
+import std.io
+import std.process
+import std.text
+
+fn launchError(program String, error process.Error) i32 {
+    discard io.WriteStderrText("fnsh-sh-compact: cannot run " + program + "\n")
+    match error {
+        NotFound: 127
+        _: 126
+    }
+}
+
+fn reportSyntax(line String, error syntaxError) i32 {
+    const reason = match error {
+        Unsupported: "unsupported shell syntax"
+        MissingCommand: "expected a command"
+        MissingPath: "expected a redirection path"
+        UnterminatedQuote: "unterminated quote"
+        DuplicateRedirection: "duplicate redirection"
+    }
+    var escaped = text.NewBuilder()
+    var cursor = inputCursor { line = text.Copy(line) }
+    while cursor.offset < text.ByteLen(line) {
+        if cursor.At(0) < 32 || cursor.At(0) == 127 {
+            discard escaped.Write("?")
+            cursor.offset += 1
+        } else {
+            cursor.CopyCharacter(&escaped)
+        }
+    }
+    const logged = escaped.Finish() else { panic("compact shell log is closed") }
+    discard io.WriteStderrText("fnsh-sh-compact: " + reason + ": " + logged + "\n")
+    2
+}
+
+fn openCompactCommand(&entry invocation) Result<own process.Command, process.Error> {
+    const program = if entry.program == ":" { "true" } else { text.Copy(entry.program) }
+    const opened = process.Open(program, process.DefaultOptions()) else error { return .Err(error) }
+    var command = opened
+    while !entry.arguments.IsEmpty() {
+        const argument = match entry.arguments.Dequeue() {
+            None: panic("compact shell argument queue is empty")
+            Some(value): value
+        }
+        command.AddArgument(argument) else error { return .Err(error) }
+    }
+    if entry.HasRedirections() {
+        command.SetRedirections(entry.streams) else error { return .Err(error) }
+    }
+    .Ok($command)
+}
+
+fn executeCompact(&entry invocation, last bool) i32 {
+    const opened = openCompactCommand(&entry) else error {
+        return launchError(entry.program, error)
+    }
+    var command = opened
+    if last {
+        command.Replace() else error { return launchError(entry.program, error) }
+        return 0
+    }
+    const status = command.RunForeground() else error { return launchError(entry.program, error) }
+    status
+}
+
+fn executePipeline(&group commandGroup) i32 {
+    var stages = collections.NewQueue<own process.Command>()
+    while !group.stages.IsEmpty() {
+        var stage = match group.stages.Dequeue() {
+            None: panic("compact shell pipeline is empty")
+            Some(value): value
+        }
+        const command = openCompactCommand(&stage) else error {
+            return launchError(stage.program, error)
+        }
+        stages.Enqueue($command)
+    }
+    const completed = process.Pipeline($stages) else error {
+        return launchError("pipeline", error)
+    }
+    var codes = completed
+    var status i32 = 0
+    while !codes.IsEmpty() {
+        status = match codes.PopFront() {
+            None: panic("compact shell pipeline status is empty")
+            Some(code): code
+        }
+    }
+    status
+}
+
+fn main(arguments [String]) i32 {
+    const count = len(arguments)
+    const hasMarker = count >= 2 && arguments[1] == "--"
+    const lineIndex usize = if hasMarker { 2 } else { 1 }
+    if count != lineIndex + 1 || arguments[0] != "-c" {
+        discard io.WriteStderrText("usage: fnsh-sh-compact -c [--] <line>\n")
+        return 2
+    }
+    const line = text.Copy(arguments[lineIndex])
+    const parsed = parseCompact(line) else error { return reportSyntax(line, error) }
+    var commands = parsed
+    var status i32 = 0
+    while !commands.IsEmpty() {
+        var group = match commands.Dequeue() {
+            None: panic("compact shell command queue is empty")
+            Some(value): value
+        }
+        const selected = match group.gate {
+            Always: true
+            OnSuccess: status == 0
+            OnFailure: status != 0
+        }
+        if !selected continue
+        if group.stages.Len() > 1 {
+            status = executePipeline(&group)
+            continue
+        }
+        var entry = match group.stages.Dequeue() {
+            None: panic("compact shell command group is empty")
+            Some(value): value
+        }
+        if entry.program == "exit" {
+            return match entry.exitStatus {
+                None: status
+                Some(code): code
+            }
+        }
+        status = executeCompact(&entry, commands.IsEmpty())
+    }
+    status
+}

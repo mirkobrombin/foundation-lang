@@ -1,0 +1,177 @@
+package fnsh
+
+import std.collections
+import std.env
+import std.io
+import std.path
+import std.process
+import std.text
+
+extern c fn recordStatus(code i32) void as foundation_runtime_shell_record_status
+extern c fn currentStatus() i32 as foundation_runtime_shell_status
+extern c fn exitProcess(code i32) void as exit
+
+fn exit(code i32) void {
+    exitProcess(code)
+}
+
+fn status() i32 {
+    currentStatus()
+}
+
+fn commandErrorStatus(error process.Error) i32 {
+    match error {
+        NotFound: 127
+        _: 126
+    }
+}
+
+fn failedCommand<T>(error process.Error) Result<T, process.Error> {
+    recordStatus(commandErrorStatus(error))
+    .Err(error)
+}
+
+fn expandHome(directory String) Result<String, process.Error> {
+    if directory != "~" && !text.StartsWith(directory, "~/") {
+        return .Ok(text.Copy(directory))
+    }
+    const home = env.Home() else { return .Err(.Io) }
+    const root = match home {
+        None: { return .Err(.NotFound) }
+        Some(value): value
+    }
+    if text.IsEmpty(root) return .Err(.NotFound)
+    if directory == "~" return .Ok(root)
+    const suffix = text.Slice(directory, 2, text.ByteLen(directory)) else {
+        return .Err(.InvalidWorkingDirectory)
+    }
+    .Ok(path.Join(root, suffix))
+}
+
+fn cd(directory String) bool {
+    const expanded = expandHome(directory) else {
+        discard io.WriteStderrText("cd: cannot expand " + directory + "\n")
+        return false
+    }
+    process.ChangeWorkingDirectory(expanded) else {
+        discard io.WriteStderrText("cd: cannot change directory to " + directory + "\n")
+        return false
+    }
+    true
+}
+
+fn pwd() String {
+    const directory = process.WorkingDirectory() else {
+        discard io.WriteStderrText("pwd: cannot determine the working directory\n")
+        return ""
+    }
+    directory
+}
+
+fn openCommand(program String, arguments [String]) Result<own process.Command, process.Error> {
+    const opened = process.Open(program, process.DefaultOptions()) else error {
+        return .Err(error)
+    }
+    var command = opened
+    for argument in arguments {
+        command.AddArgument(argument) else error { return .Err(error) }
+    }
+    .Ok(command)
+}
+
+fn flushCommandOutput() void {
+    discard io.WriteStdoutText("")
+}
+
+fn run(program String, arguments [String]) Result<i32, process.Error> {
+    const opened = openCommand(program, arguments) else error { return failedCommand<i32>(error) }
+    var command = opened
+    flushCommandOutput()
+    const code = command.RunForeground() else error { return failedCommand<i32>(error) }
+    recordStatus(code)
+    .Ok(code)
+}
+
+fn fnshExternal(program String, arguments [String]) i32 {
+    const status = run(program, arguments) else error {
+        discard io.WriteStderrText(program + ": cannot start command\n")
+        return commandErrorStatus(error)
+    }
+    status
+}
+
+fn fnshExternalEmpty(program String) i32 {
+    const arguments [0]String = []
+    fnshExternal(program, arguments)
+}
+
+fn exec(program String, arguments [String]) Result<void, process.Error> {
+    const opened = openCommand(program, arguments) else error { return failedCommand<void>(error) }
+    var command = opened
+    flushCommandOutput()
+    command.Replace() else error { return failedCommand<void>(error) }
+    .Ok
+}
+
+fn ls() i32 {
+    fnshExternalEmpty("ls")
+}
+
+fn pipe(
+    producer String,
+    producerArguments [String],
+    consumer String,
+    consumerArguments [String]
+) Result<process.PipeStatus, process.Error> {
+    const source = openCommand(producer, producerArguments) else error {
+        return failedCommand<process.PipeStatus>(error)
+    }
+    const destination = openCommand(consumer, consumerArguments) else error {
+        return failedCommand<process.PipeStatus>(error)
+    }
+    var first = source
+    var second = destination
+    flushCommandOutput()
+    const codes = first.PipeTo(&second) else error { return failedCommand<process.PipeStatus>(error) }
+    recordStatus(codes.Consumer)
+    .Ok(codes)
+}
+
+fn pipeAll($commands own collections.Queue<own process.Command>) Result<i32, process.Error> {
+    flushCommandOutput()
+    const started = process.Pipeline($commands) else error { return failedCommand<i32>(error) }
+    var codes = started
+    var last i32 = 0
+    while !codes.IsEmpty() {
+        last = match codes.PopFront() {
+            None: panic("process pipeline exit list is empty")
+            Some(code): code
+        }
+    }
+    recordStatus(last)
+    .Ok(last)
+}
+
+fn redirect(
+    program String,
+    arguments [String],
+    input String,
+    output String,
+    error String,
+    append bool
+) Result<i32, process.Error> {
+    const from = expandHome(input) else error { return failedCommand<i32>(error) }
+    const to = expandHome(output) else error { return failedCommand<i32>(error) }
+    const diagnostics = expandHome(error) else error { return failedCommand<i32>(error) }
+    const opened = openCommand(program, arguments) else error { return failedCommand<i32>(error) }
+    var command = opened
+    command.SetRedirections(process.Redirections {
+        Stdin = from
+        Stdout = process.FileRedirection { Path = to Append = append }
+        Stderr = process.FileRedirection { Path = diagnostics Append = append }
+    }) else error { return failedCommand<i32>(error) }
+    flushCommandOutput()
+    const code = command.RunForeground() else error { return failedCommand<i32>(error) }
+    recordStatus(code)
+    .Ok(code)
+}

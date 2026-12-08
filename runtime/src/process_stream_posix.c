@@ -261,6 +261,9 @@ int32_t foundation_runtime_process_stream_start(uint64_t process_handle, uint64_
     if (configuration == NULL) {
         return FDN_STREAM_CLOSED;
     }
+    if (fdn_process_has_redirections(configuration)) {
+        return FDN_STREAM_INVALID_ARGUMENT;
+    }
     arguments = fdn_process_posix_argv(configuration);
     environment = fdn_process_posix_environment(configuration);
     status = fdn_process_posix_cwd(configuration, &working_directory);

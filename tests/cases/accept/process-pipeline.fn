@@ -1,0 +1,63 @@
+import std.collections
+import std.process
+
+fn command(name String, arguments [String]) own process.Command {
+    const opened = process.Open(name, process.DefaultOptions()) else { panic("cannot open command") }
+    var value = opened
+    for argument in arguments {
+        value.AddArgument(argument) else { panic("cannot add argument") }
+    }
+    value
+}
+
+fn main() i32 {
+    const empty [0]String = []
+    const producer = command("/usr/bin/head", ["-c", "262144", "/dev/zero"])
+    const middle = command("/usr/bin/wc", ["-c"])
+    const consumer = command("/usr/bin/cat", empty)
+    var stages = collections.NewQueue<own process.Command>()
+    stages.Enqueue($producer)
+    stages.Enqueue($middle)
+    stages.Enqueue($consumer)
+    const result = process.Pipeline($stages) else { return 1 }
+    var exits = result
+    if exits.Len() != 3 return 2
+    for position in [0, 1, 2] {
+        discard position
+        match exits.PopFront() {
+            None: { return 3 }
+            Some(code): { if code != 0 return 4 }
+        }
+    }
+    const falseCommand = command("/usr/bin/false", empty)
+    const trueCommand = command("/usr/bin/true", empty)
+    var statusCommands = collections.NewQueue<own process.Command>()
+    statusCommands.Enqueue($falseCommand)
+    statusCommands.Enqueue($trueCommand)
+    const statuses = process.Pipeline($statusCommands) else { return 5 }
+    var status = statuses
+    match status.PopFront() {
+        None: { return 6 }
+        Some(first): { if first != 1 return 7 }
+    }
+    match status.PopFront() {
+        None: { return 8 }
+        Some(second): { if second != 0 return 9 }
+    }
+    const long = command("/usr/bin/sleep", ["30"])
+    const missing = command("/__foundation_test_missing_binary__", empty)
+    var failingCommands = collections.NewQueue<own process.Command>()
+    failingCommands.Enqueue($long)
+    failingCommands.Enqueue($missing)
+    const failed = process.Pipeline($failingCommands)
+    match failed {
+        Ok(values): { discard values return 10 }
+        Err(error): {
+            match error {
+                NotFound: {}
+                _: { return 11 }
+            }
+        }
+    }
+    0
+}

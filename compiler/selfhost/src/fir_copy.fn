@@ -603,6 +603,7 @@ fn copyFirStatementValue(
             original = .Expression(value)
             value = .Expression(firExpressionStatement {
                 expression = value.expression
+                display = value.display
             })
         }
         Discard(value): firStatementValueCopy {
@@ -750,6 +751,8 @@ fn copyFirLocalArena(
             captured = value.captured
             captureMode = value.captureMode
             borrowedClosure = value.borrowedClosure
+            sessionSlot = text.Copy(value.sessionSlot)
+            sessionImport = value.sessionImport
         })
         source.restore(index, $value)
         index += 1
@@ -933,6 +936,8 @@ fn copyFirFunction($source firFunction) firFunctionCopy {
         cSymbol = copyFirStringOption(original.cSymbol)
         hasBody = original.hasBody
         variadic = original.variadic
+        sessionDefinition = original.sessionDefinition
+        sessionImport = original.sessionImport
         closure = original.closure
         method = original.method
         receiver = copyFirReceiverOption(original.receiver)

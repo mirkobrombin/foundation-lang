@@ -453,6 +453,15 @@ fn runCompilerCommand(args [String]) Option<i32> {
             }
         }
     }
+    if command == "shell-session" && len(args) == 1 {
+        return .Some(runShellSession())
+    }
+    if command == "shell-run" && len(args) >= 2 {
+        return .Some(runShellScript(compilerArgument(args, 1), args))
+    }
+    if command == "shell-build" && len(args) == 4 && compilerArgument(args, 2) == "-o" {
+        return .Some(buildShellScript(compilerArgument(args, 1), compilerArgument(args, 3)))
+    }
     if command == "build" && len(args) >= 4 {
         var options = newCompilerNativeOptions()
         var output Option<String> = .None

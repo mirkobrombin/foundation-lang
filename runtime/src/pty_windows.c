@@ -203,6 +203,9 @@ int32_t foundation_runtime_process_pty_start(uint64_t process_handle, uint16_t c
     if (process == NULL) {
         return FDN_PTY_CLOSED;
     }
+    if (fdn_process_has_redirections(process)) {
+        return FDN_PTY_INVALID_ARGUMENT;
+    }
     if (columns == 0 || rows == 0 || columns > INT16_MAX || rows > INT16_MAX) {
         return FDN_PTY_INVALID_ARGUMENT;
     }

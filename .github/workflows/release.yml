@@ -235,13 +235,16 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             linker="-B$LLVM_ROOT/bin -fuse-ld=lld"
+            compact=ON
           else
             linker="--ld-path=$LLVM_ROOT/bin/ld64.lld"
+            compact=OFF
           fi
           cmake -S . -B build/release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON \
             -DFOUNDATION_WARNINGS_AS_ERRORS=ON \
+            "-DFOUNDATION_BUILD_FNSH_COMPACT=$compact" \
             -DLLVM_DIR="$LLVM_DIR" \
             "-DFOUNDATION_BOOTSTRAP_COMPILER=$FOUNDATION_BOOTSTRAP_COMPILER" \
             "-DCMAKE_EXE_LINKER_FLAGS=$linker" \

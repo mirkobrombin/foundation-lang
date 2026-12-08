@@ -1,0 +1,304 @@
+package foundation.compiler
+
+import std.collections
+import std.env
+import std.fs
+import std.path
+import std.text
+
+fn shellDisplaysExpression(&model semanticModel, expression u64) bool {
+    match model.shellOutput {
+        None: false
+        Some(value): value == expression
+    }
+}
+
+fn shellDisplaysLoweredExpression(&source program, &model semanticModel, expression u64) bool {
+    if !shellDisplaysExpression(&model, expression) return false
+    const optional = match model.callTargets.take(expression) {
+        None: { return true }
+        Some(value): value
+    }
+    match optional {
+        None: {
+            var restored Option<callTarget> = .None
+            model.callTargets.restore(expression, $restored)
+            true
+        }
+        Some(target): {
+            const name = if target.kind.Matches("Function") {
+                semanticFunctionName(&source, target.function)
+            } else {
+                ""
+            }
+            const display = text.IsEmpty(target.shellCommand) &&
+                name != "fnsh.cd" && name != "fnsh.ls"
+            var restored Option<callTarget> = .Some(target)
+            model.callTargets.restore(expression, $restored)
+            display
+        }
+    }
+}
+
+fn shellOutputValue(&value statementValue) Option<u64> {
+    match value {
+        Expression(output): .Some(output.expression)
+        _: .None
+    }
+}
+
+fn shellOutputExpression(&source program, first u64, entry String) Option<u64> {
+    var index = first
+    while index < source.functions.len() {
+        const function = match source.functions.take(index) {
+            None: panic("fnsh function slot is empty")
+            Some(value): value
+        }
+        const selected = match semanticOptionalStringCopy(function.cSymbol) {
+            None: false
+            Some(value): value == entry
+        }
+        const nextBlock = function.body
+        source.functions.restore(index, $function)
+        if selected {
+            var body = match source.blocks.take(nextBlock) {
+                None: panic("fnsh body slot is empty")
+                Some(value): value
+            }
+            var preceding = collections.NewList<u64>()
+            var found Option<u64> = .None
+            while body.statements.Len() > 2 {
+                const id = match body.statements.PopFront() {
+                    None: panic("fnsh statement list is empty")
+                    Some(value): value
+                }
+                preceding.PushFront(id)
+                if body.statements.Len() == 2 {
+                    var statement = match source.statements.take(id) {
+                        None: panic("fnsh statement slot is empty")
+                        Some(value): value
+                    }
+                    found = shellOutputValue(&statement.value)
+                    source.statements.restore(id, $statement)
+                }
+            }
+            while !preceding.IsEmpty() {
+                const id = match preceding.PopFront() {
+                    None: panic("fnsh statement restore list is empty")
+                    Some(value): value
+                }
+                body.statements.PushFront(id)
+            }
+            source.blocks.restore(nextBlock, $body)
+            return found
+        }
+        index += 1
+    }
+    .None
+}
+
+fn shellPathCommandExists(name String) bool {
+    if text.Contains(name, ".") return false
+    const configured = env.Get("PATH") else { return false }
+    var remaining = match configured {
+        None: { return false }
+        Some(value): value
+    }
+    const separator = if sameTarget(hostTargetPlatform(), .Windows) { ";" } else { ":" }
+    while true {
+        const next = text.Find(remaining, separator)
+        const end = match next {
+            None: text.ByteLen(remaining)
+            Some(index): index
+        }
+        const directory = shellInputSlice(remaining, 0, end)
+        const candidate = path.Join(directory if !text.IsEmpty(directory) else ".", name)
+        match fs.IsExecutable(candidate) {
+            Ok(executable): { if executable return true }
+            Err(error): {
+                discard error
+                match fs.Kind(candidate) {
+                    Ok(kind): {
+                        match kind {
+                            SymbolicLink: { return true }
+                            _: {}
+                        }
+                    }
+                    Err(kindError): { discard kindError }
+                }
+            }
+        }
+        match next {
+            None: { return false }
+            Some(index): {
+                remaining = shellInputSlice(remaining, index + 1, text.ByteLen(remaining))
+            }
+        }
+    }
+    false
+}
+
+fn analyzeShellCommand(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    name String,
+    &arguments arena<u64>,
+    &argumentNames arena<Option<String>>,
+    explicitTypes u64,
+    span sourceSpan
+) Option<semanticType> {
+    if !shellPathCommandExists(name) return .None
+    const count = arguments.len()
+    if count > 1 || explicitTypes != 0 {
+        analyzer.diagnostics.reportError("FDN2010",
+            name + " expects zero arguments or one array of strings", span)
+        return .Some(invalidSemanticType())
+    }
+    rejectSemanticNamedArguments(&analyzer, &argumentNames, name, span)
+    const helper = if count == 0 { "fnshExternalEmpty" } else { "fnshExternal" }
+    const function = match semanticCallFunction(&analyzer, &source, helper) {
+        None: { return .None }
+        Some(value): value
+    }
+    var target = newCallTarget(.Function)
+    target.function = function
+    target.shellCommand = text.Copy(name)
+    discard target.argumentParameters.add(0)
+    if count != 0 {
+        var signature = semanticFunctionSignatureAt(&analyzer, function)
+        var parameter = semanticTypeArenaAt(&signature.parameters, 1)
+        const info = semanticFunctionParameterInfoAt(&source, function, 1)
+        parameter = specializeSemanticReadParameter(&analyzer, &source, $parameter, info.mode)
+        var expected = semanticExpected { present = true type = copySemanticType(&parameter) }
+        var checked = semanticAnalyzeCallArgument(&analyzer, &source,
+            semanticArgumentID(&arguments, 0), &expected, info.mode, span)
+        requireSameSemanticType(&analyzer, &source, &parameter, &checked.type, span, "command argument")
+        var borrow = replace checked.implicitBorrow with .None
+        discard target.argumentBorrows.add($borrow)
+        discard target.argumentParameters.add(1)
+    }
+    setSemanticCallTarget(&analyzer, expression, $target)
+    .Some(i32SemanticType())
+}
+
+fn annotateShellDiagnostics(&reported diagnostics) void {
+    var pending = collections.NewList<diagnostic>()
+    while !reported.values.IsEmpty() {
+        var item = match reported.values.PopFront() {
+            None: panic("fnsh diagnostic list is empty")
+            Some(value): value
+        }
+        if item.code == "FDN2051" {
+            item.message += ". Use `discard` to ignore the result or `const value = ... else { ... }` to handle it."
+        }
+        if item.code == "FDN2076" {
+            item.message += ". Bind the value with `const value = ...` or release it with `discard`."
+        }
+        pending.PushFront($item)
+    }
+    while !pending.IsEmpty() {
+        const item = match pending.PopFront() {
+            None: panic("fnsh diagnostic restore list is empty")
+            Some(value): value
+        }
+        reported.values.PushFront($item)
+    }
+}
+
+fn restoreShellSemanticModel(&model semanticModel, mark shellProgramMark) void {
+    const expressions = mark.expressions
+    model.expressionTypes.truncate(expressions)
+    model.expressionReads.truncate(expressions)
+    model.expressionContractConversions.truncate(expressions)
+    model.expressionLocals.truncate(expressions)
+    model.callTargets.truncate(expressions)
+    model.emptyTests.truncate(expressions)
+    model.structTargets.truncate(expressions)
+    model.expressionFields.truncate(expressions)
+    model.enumTargets.truncate(expressions)
+    model.matchTargets.truncate(expressions)
+    model.ownershipTargets.truncate(expressions)
+    model.functionValueTargets.truncate(expressions)
+    model.closureTargets.truncate(expressions)
+    model.taskWaitTargets.truncate(expressions)
+    model.blockingCallTargets.truncate(expressions)
+    model.callbackCallTargets.truncate(expressions)
+    model.channelOperationTargets.truncate(expressions)
+    model.channelSenderClones.truncate(expressions)
+    model.expressionBorrowedClosures.truncate(expressions)
+    model.expressionMoves.truncate(expressions)
+    model.expressionDataSymbols.truncate(expressions)
+
+    const statements = mark.statements
+    model.selectTargets.truncate(statements)
+    model.forTargets.truncate(statements)
+    model.statementLocals.truncate(statements)
+    model.statementElseLocals.truncate(statements)
+    model.statementStructTargets.truncate(statements)
+    model.statementDrops.truncate(statements)
+    model.blockDrops.truncate(mark.blocks)
+    model.functions.truncate(mark.functions)
+    model.dataSymbols.truncate(mark.dataSymbols)
+}
+
+fn checkShellStatement(
+    &loaded loadedProject,
+    &analyzer semanticAnalyzer,
+    &lowered firProgram,
+    mark shellProgramMark,
+    entry String,
+    displayOutput bool,
+    &bindings arena<shellBinding>,
+    &existingSymbols semanticExistingFunctionSymbols,
+    &expressions lowerMap,
+    &statements lowerMap,
+    &blocks lowerMap
+) bool {
+    const symbols = analyzer.state.functions.len()
+    const calls = analyzer.state.genericCalls.len()
+    extendSemanticModel(&analyzer.model, &loaded.program)
+    if displayOutput {
+        analyzer.model.shellOutput = shellOutputExpression(&loaded.program, mark.functions, entry)
+    }
+
+    resetSemanticFunctionState(&analyzer, 0)
+    declareSemanticFunctionsFrom(&analyzer, &loaded.program, mark.functions, &existingSymbols)
+    declareSemanticDataSymbolsFrom(
+        &analyzer, &loaded.program, mark.dataSymbols, mark.functions, &existingSymbols.cSymbols)
+    const functionCount = loaded.program.functions.len()
+    analyzer.state.currentFunction = functionCount
+    resolveSemanticFunctionAttributesFrom(
+        &analyzer, &loaded.program, mark.functions)
+    analyzer.state.shellCommands = true
+    analyzeSemanticFunctionsFrom(
+        &analyzer, &loaded.program, mark.functions, entry, &bindings)
+    analyzer.state.shellCommands = false
+    rejectSemanticPolymorphicRecursionFrom(&analyzer, &loaded.program, calls)
+
+    const failed = analyzer.diagnostics.hasErrors()
+    var diagnostics = replace analyzer.diagnostics with newDiagnostics()
+    if diagnostics.len() != 0 {
+        if failed {
+            annotateShellDiagnostics(&diagnostics)
+        }
+        writeCompilerDiagnostics($diagnostics, &loaded.sources, "<fnsh>")
+    }
+    if !failed {
+        var index = mark.dataSymbols
+        while index < analyzer.model.dataSymbols.len() {
+            discard lowered.dataSymbols.add(firDataSymbolAt(&analyzer.model.dataSymbols, index))
+            index += 1
+        }
+        lowerFirFunctionsWithMaps(
+            &loaded.program, &analyzer.model, &lowered.functions,
+            &expressions, &statements, &blocks)
+    }
+
+    truncateSemanticTable(&analyzer.state.functions, symbols)
+    analyzer.state.signatures.truncate(mark.functions)
+    analyzer.state.genericCalls.truncate(calls)
+    analyzer.model.shellOutput = .None
+    restoreShellSemanticModel(&analyzer.model, mark)
+    !failed
+}

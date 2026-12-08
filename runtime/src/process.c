@@ -28,6 +28,7 @@
 #else
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
 #include <sys/types.h>
@@ -39,6 +40,30 @@ extern char **environ;
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
+
+#if defined(_MSC_VER)
+#define FDN_PROCESS_THREAD_LOCAL __declspec(thread)
+#else
+#define FDN_PROCESS_THREAD_LOCAL _Thread_local
+#endif
+
+static FDN_PROCESS_THREAD_LOCAL int32_t fdn_shell_status;
+static FDN_PROCESS_THREAD_LOCAL int32_t fdn_shell_pending_status;
+
+void foundation_runtime_shell_record_status(int32_t status) {
+    fdn_shell_status = status;
+    fdn_shell_pending_status = status;
+}
+
+int32_t foundation_runtime_shell_status(void) {
+    return fdn_shell_status;
+}
+
+int32_t foundation_runtime_shell_take_status(void) {
+    int32_t status = fdn_shell_pending_status;
+    fdn_shell_pending_status = 0;
+    return status;
+}
 
 enum {
     FDN_PROCESS_NOT_FOUND = 1,
@@ -53,7 +78,13 @@ enum {
     FDN_PROCESS_UNAVAILABLE = 10,
 };
 
+typedef struct fdn_process_redirections {
+    fdn_string paths[3];
+    bool append[3];
+} fdn_process_redirections;
+
 struct fdn_process {
+    fdn_process_redirections redirections;
     fdn_string program;
     fdn_string working_directory;
     fdn_string *arguments;
@@ -124,6 +155,78 @@ uint64_t foundation_runtime_process_current_id(void) {
 #endif
 }
 
+#if defined(_WIN32)
+static int32_t fdn_process_wide_path(const wchar_t *wide, int length, fdn_string *result) {
+    int utf8_length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide,
+                                         length, NULL, 0, NULL, NULL);
+    char *utf8;
+    if (utf8_length <= 0) {
+        return FDN_PROCESS_IO;
+    }
+    utf8 = fdn_alloc((size_t)utf8_length);
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, length,
+                            utf8, utf8_length, NULL, NULL) != utf8_length) {
+        fdn_dealloc(utf8);
+        return FDN_PROCESS_IO;
+    }
+    result->data = utf8;
+    result->length = (size_t)utf8_length;
+    result->owned = 1;
+    return 0;
+}
+#endif
+
+int32_t foundation_runtime_process_working_directory(fdn_string *result) {
+    if (result == NULL) {
+        fdn_panic_cstr("process working directory output is null");
+    }
+    fdn_string_drop(result);
+    *result = fdn_string_static("", 0);
+#if defined(_WIN32)
+    {
+        DWORD capacity = 256;
+        while (capacity <= 32768) {
+            wchar_t *wide = fdn_alloc((size_t)capacity * sizeof(*wide));
+            DWORD length = GetCurrentDirectoryW(capacity, wide);
+            if (length != 0 && length < capacity) {
+                int32_t status = fdn_process_wide_path(wide, (int)length, result);
+                fdn_dealloc(wide);
+                return status;
+            }
+            fdn_dealloc(wide);
+            if (length == 0) {
+                return FDN_PROCESS_IO;
+            }
+            capacity = length;
+        }
+    }
+#else
+    {
+        size_t capacity;
+        for (capacity = 256; capacity <= 1048576; capacity *= 2) {
+            char *path = fdn_alloc(capacity);
+            if (getcwd(path, capacity) != NULL) {
+                size_t length = strlen(path);
+                if (!fdn_utf8_valid(path, length)) {
+                    fdn_dealloc(path);
+                    return FDN_PROCESS_IO;
+                }
+                result->data = path;
+                result->length = length;
+                result->owned = 1;
+                return 0;
+            }
+            int error = errno;
+            fdn_dealloc(path);
+            if (error != ERANGE) {
+                return fdn_process_posix_status(error);
+            }
+        }
+    }
+#endif
+    return FDN_PROCESS_RESOURCE_LIMIT;
+}
+
 int32_t foundation_runtime_process_executable(fdn_string *result) {
     if (result == NULL) {
         fdn_panic_cstr("process executable output is null");
@@ -135,8 +238,7 @@ int32_t foundation_runtime_process_executable(fdn_string *result) {
         DWORD capacity = 256;
         wchar_t *wide = NULL;
         DWORD length = 0;
-        int utf8_length;
-        char *utf8;
+        int32_t status;
         while (capacity <= 32768) {
             fdn_dealloc(wide);
             wide = fdn_alloc((size_t)capacity * sizeof(*wide));
@@ -155,24 +257,9 @@ int32_t foundation_runtime_process_executable(fdn_string *result) {
             }
             capacity *= 2;
         }
-        utf8_length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide,
-                                          (int)length, NULL, 0, NULL, NULL);
-        if (utf8_length <= 0) {
-            fdn_dealloc(wide);
-            return FDN_PROCESS_IO;
-        }
-        utf8 = fdn_alloc((size_t)utf8_length);
-        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)length,
-                                utf8, utf8_length, NULL, NULL) != utf8_length) {
-            fdn_dealloc(wide);
-            fdn_dealloc(utf8);
-            return FDN_PROCESS_IO;
-        }
+        status = fdn_process_wide_path(wide, (int)length, result);
         fdn_dealloc(wide);
-        result->data = utf8;
-        result->length = (size_t)utf8_length;
-        result->owned = 1;
-        return 0;
+        return status;
     }
 #elif defined(__APPLE__)
     {
@@ -348,6 +435,7 @@ int32_t foundation_runtime_process_open(const fdn_string *program,
         return FDN_PROCESS_OUTPUT_LIMIT;
     }
     process = fdn_alloc(sizeof(*process));
+    process->redirections = (fdn_process_redirections){0};
     process->program = foundation_runtime_string_copy(program);
     process->working_directory = fdn_string_static("", 0);
     process->arguments = NULL;
@@ -398,6 +486,35 @@ int32_t foundation_runtime_process_set_working_directory(
     return 0;
 }
 
+int32_t foundation_runtime_process_set_redirections(
+    uint64_t handle, const fdn_string *input, const fdn_string *output,
+    const fdn_string *error, bool append_output, bool append_error) {
+    fdn_process *process = (fdn_process *)(uintptr_t)handle;
+    if (process == NULL) {
+        return FDN_PROCESS_CLOSED;
+    }
+    if (!fdn_process_text_valid(input, true) || !fdn_process_text_valid(output, true) ||
+        !fdn_process_text_valid(error, true)) {
+        return FDN_PROCESS_INVALID_ARGUMENT;
+    }
+    fdn_process_redirections previous = process->redirections;
+    process->redirections = (fdn_process_redirections){
+        .paths = {foundation_runtime_string_copy(input), foundation_runtime_string_copy(output),
+                  foundation_runtime_string_copy(error)},
+        .append = {false, append_output, append_error},
+    };
+    for (size_t index = 0; index < 3; ++index) {
+        fdn_string_drop(&previous.paths[index]);
+    }
+    return 0;
+}
+
+bool fdn_process_has_redirections(const fdn_process *process) {
+    return process->redirections.paths[0].length != 0 ||
+           process->redirections.paths[1].length != 0 ||
+           process->redirections.paths[2].length != 0;
+}
+
 int32_t foundation_runtime_process_add_environment(uint64_t handle,
                                                    const fdn_string *entry) {
     fdn_process *process = (fdn_process *)(uintptr_t)handle;
@@ -431,6 +548,9 @@ void foundation_runtime_process_close(uint64_t *handle) {
     }
     process = (fdn_process *)(uintptr_t)*handle;
     *handle = 0;
+    for (index = 0; index < 3; ++index) {
+        fdn_string_drop(&process->redirections.paths[index]);
+    }
     fdn_string_drop(&process->program);
     fdn_string_drop(&process->working_directory);
     for (index = 0; index < process->argument_count; ++index) {
@@ -1414,6 +1534,504 @@ cleanup:
 }
 #endif
 
+#if !defined(_WIN32)
+static int fdn_process_spawn_inherited(pid_t *child, char **args, char **environment,
+                                       const char *working_directory, int input, int output, int error) {
+    posix_spawnattr_t attributes;
+    posix_spawn_file_actions_t actions;
+    sigset_t signals;
+    int status = posix_spawnattr_init(&attributes);
+    if (status != 0) {
+        return status;
+    }
+    status = posix_spawn_file_actions_init(&actions);
+    if (status != 0) {
+        (void)posix_spawnattr_destroy(&attributes);
+        return status;
+    }
+    (void)sigemptyset(&signals);
+    (void)sigaddset(&signals, SIGINT);
+    (void)sigaddset(&signals, SIGQUIT);
+    status = posix_spawnattr_setsigdefault(&attributes, &signals);
+    if (status == 0) {
+        status = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+    }
+    if (status == 0 && working_directory != NULL) {
+        status = posix_spawn_file_actions_addchdir_np(&actions, working_directory);
+    }
+    if (status == 0 && input >= 0) {
+        status = posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO);
+    }
+    if (status == 0 && output >= 0) {
+        status = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
+    }
+    if (status == 0 && error >= 0) {
+        status = posix_spawn_file_actions_adddup2(&actions, error, STDERR_FILENO);
+    }
+    if (status == 0) {
+        status = posix_spawnp(child, args[0], &actions, &attributes, args, environment);
+    }
+    (void)posix_spawn_file_actions_destroy(&actions);
+    (void)posix_spawnattr_destroy(&attributes);
+    return status;
+}
+#endif
+
+#if !defined(_WIN32)
+static int32_t fdn_process_open_redirections(
+    const fdn_process_redirections *redirections, int streams[3], int opened[3]) {
+    int32_t status = 0;
+    for (size_t index = 0; index < 3; ++index) {
+        const fdn_string *path = &redirections->paths[index];
+        if (path->length == 0) {
+            continue;
+        }
+        if (index == 2 && redirections->append[1] == redirections->append[2] &&
+            fdn_string_equal(redirections->paths[1], *path)) {
+            streams[index] = opened[1];
+            continue;
+        }
+        char *file = fdn_process_posix_text(path);
+        if (file == NULL) {
+            status = FDN_PROCESS_INVALID_ARGUMENT;
+            break;
+        }
+        const int writing = O_WRONLY | O_CREAT | (redirections->append[index] ? O_APPEND : O_TRUNC);
+        int descriptor = open(file, (index == 0 ? O_RDONLY : writing) | O_CLOEXEC, 0666);
+        const int reason = errno;
+        fdn_dealloc(file);
+        if (descriptor < 0) {
+            status = fdn_process_posix_status(reason);
+            break;
+        }
+        if (descriptor < 3) {
+            const int replacement = fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
+            const int duplicate_error = errno;
+            (void)close(descriptor);
+            if (replacement < 0) {
+                status = fdn_process_posix_status(duplicate_error);
+                break;
+            }
+            descriptor = replacement;
+        }
+        opened[index] = descriptor;
+        streams[index] = descriptor;
+    }
+    return status;
+}
+
+static void fdn_process_close_redirections(const int opened[3]) {
+    for (size_t index = 0; index < 3; ++index) {
+        if (opened[index] >= 0) {
+            (void)close(opened[index]);
+        }
+    }
+}
+
+static int fdn_process_exec_search(char **arguments) {
+    const char *program = arguments[0];
+    if (strchr(program, '/') != NULL) {
+        (void)execv(program, arguments);
+        return errno;
+    }
+
+    char *default_path = NULL;
+    const char *search = getenv("PATH");
+    if (search == NULL) {
+        const size_t length = confstr(_CS_PATH, NULL, 0);
+        if (length == 0) {
+            return ENOENT;
+        }
+        default_path = fdn_alloc(length);
+        const size_t written = confstr(_CS_PATH, default_path, length);
+        if (written == 0 || written > length) {
+            fdn_dealloc(default_path);
+            return ENOENT;
+        }
+        search = default_path;
+    }
+
+    const size_t program_length = strlen(program);
+    int status = ENOENT;
+    while (true) {
+        const char *delimiter = strchr(search, ':');
+        const size_t length = delimiter != NULL ? (size_t)(delimiter - search) : strlen(search);
+        if (length > SIZE_MAX - program_length - 2) {
+            status = ENOMEM;
+            break;
+        }
+        char *candidate = fdn_alloc(length + program_length + 2);
+        size_t offset = 0;
+        if (length != 0) {
+            (void)memcpy(candidate, search, length);
+            candidate[length] = '/';
+            offset = length + 1;
+        }
+        (void)memcpy(candidate + offset, program, program_length + 1);
+        (void)execv(candidate, arguments);
+        const int error = errno;
+        fdn_dealloc(candidate);
+        if (error == EACCES) {
+            status = EACCES;
+        } else if (error != ENOENT && error != ENOTDIR) {
+            status = error;
+            break;
+        }
+        if (delimiter == NULL) {
+            break;
+        }
+        search = delimiter + 1;
+    }
+    fdn_dealloc(default_path);
+    return status;
+}
+
+static int fdn_process_dup_to(int source, int target) {
+    int result;
+    do {
+        result = dup2(source, target);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+
+static int32_t fdn_process_exec_redirected(
+    const fdn_process_redirections *redirections, char **arguments) {
+    int streams[3] = {-1, -1, -1};
+    int opened[3] = {-1, -1, -1};
+    int saved[3] = {-1, -1, -1};
+    int flags[3] = {0, 0, 0};
+    bool changed[3] = {false, false, false};
+    int32_t status = fdn_process_open_redirections(redirections, streams, opened);
+    for (int index = 0; status == 0 && index < 3; ++index) {
+        if (streams[index] < 0) {
+            continue;
+        }
+        flags[index] = fcntl(index, F_GETFD);
+        if (flags[index] < 0) {
+            if (errno != EBADF) {
+                status = fdn_process_posix_status(errno);
+            }
+            continue;
+        }
+        saved[index] = fcntl(index, F_DUPFD_CLOEXEC, 3);
+        if (saved[index] < 0) {
+            status = fdn_process_posix_status(errno);
+        }
+    }
+    for (int index = 0; status == 0 && index < 3; ++index) {
+        if (streams[index] < 0) {
+            continue;
+        }
+        if (fdn_process_dup_to(streams[index], index) < 0) {
+            status = fdn_process_posix_status(errno);
+            break;
+        }
+        changed[index] = true;
+    }
+    if (status == 0) {
+        status = fdn_process_posix_status(fdn_process_exec_search(arguments));
+    }
+    for (int index = 0; index < 3; ++index) {
+        if (changed[index]) {
+            if (saved[index] >= 0) {
+                (void)fdn_process_dup_to(saved[index], index);
+                (void)fcntl(index, F_SETFD, flags[index]);
+            } else {
+                (void)close(index);
+            }
+        }
+        if (saved[index] >= 0) {
+            (void)close(saved[index]);
+        }
+    }
+    fdn_process_close_redirections(opened);
+    return status;
+}
+#endif
+
+int32_t foundation_runtime_process_replace(uint64_t handle) {
+    const fdn_process *process = fdn_process_from_handle(handle);
+    if (process == NULL) {
+        return FDN_PROCESS_CLOSED;
+    }
+    if (process->has_working_directory || fdn_process_environment_block_required(process)) {
+        return FDN_PROCESS_INVALID_ARGUMENT;
+    }
+#if defined(_WIN32)
+    return FDN_PROCESS_UNAVAILABLE;
+#else
+    char **arguments = fdn_process_posix_argv(process);
+    if (arguments == NULL) {
+        return FDN_PROCESS_RESOURCE_LIMIT;
+    }
+    const int32_t status = fdn_process_has_redirections(process)
+        ? fdn_process_exec_redirected(&process->redirections, arguments)
+        : fdn_process_posix_status(fdn_process_exec_search(arguments));
+    fdn_process_posix_argv_close(process, arguments);
+    return status;
+#endif
+}
+
+#if !defined(_WIN32)
+static int32_t fdn_process_start_foreground(const fdn_process *process, int input, int output,
+                                            int error, pid_t *child) {
+    char *working_directory = NULL;
+    int32_t status = fdn_process_posix_cwd(process, &working_directory);
+    if (status != 0) {
+        return status;
+    }
+    char **arguments = fdn_process_posix_argv(process);
+    char **environment = environ;
+    const bool own_environment = fdn_process_environment_block_required(process);
+    if (own_environment) {
+        environment = fdn_process_posix_environment(process);
+    }
+    int spawned = ENOMEM;
+    if (arguments != NULL && environment != NULL) {
+        spawned = fdn_process_spawn_inherited(child, arguments, environment, working_directory, input, output, error);
+    }
+    fdn_process_posix_argv_close(process, arguments);
+    if (own_environment) {
+        fdn_process_posix_environment_close(process, environment);
+    }
+    fdn_dealloc(working_directory);
+    return spawned == 0 ? 0 : fdn_process_posix_status(spawned);
+}
+
+static int32_t fdn_process_start_configured(
+    const fdn_process *process, const fdn_process_redirections *redirections,
+    int input, int output, int error, pid_t *child) {
+    int streams[3] = {input, output, error};
+    int opened[3] = {-1, -1, -1};
+    int32_t status = fdn_process_open_redirections(redirections, streams, opened);
+    if (status == 0) {
+        status = fdn_process_start_foreground(
+            process, streams[0], streams[1], streams[2], child);
+    }
+    fdn_process_close_redirections(opened);
+    return status;
+}
+
+static int32_t fdn_process_wait_foreground(pid_t child, int32_t *exit_code) {
+    int child_status;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &child_status, 0);
+    } while (waited == -1 && errno == EINTR);
+    if (waited == -1) {
+        return fdn_process_posix_status(errno);
+    }
+    if (WIFEXITED(child_status)) {
+        *exit_code = WEXITSTATUS(child_status);
+        return 0;
+    }
+    if (WIFSIGNALED(child_status)) {
+        *exit_code = 128 + WTERMSIG(child_status);
+        return 0;
+    }
+    return FDN_PROCESS_IO;
+}
+#endif
+
+int32_t foundation_runtime_process_run_foreground(uint64_t handle, int32_t *exit_code) {
+    const fdn_process *process = fdn_process_from_handle(handle);
+    if (exit_code == NULL) {
+        fdn_panic_cstr("process exit code output is null");
+    }
+    *exit_code = 0;
+    if (process == NULL) {
+        return FDN_PROCESS_CLOSED;
+    }
+#if defined(_WIN32)
+    return FDN_PROCESS_UNAVAILABLE;
+#else
+    pid_t child;
+    const int32_t status = fdn_process_start_configured(
+        process, &process->redirections, -1, -1, -1, &child);
+    return status == 0 ? fdn_process_wait_foreground(child, exit_code) : status;
+#endif
+}
+
+int32_t foundation_runtime_process_run_redirected(
+    uint64_t handle, const fdn_string *input, const fdn_string *output,
+    const fdn_string *error, bool append, int32_t *exit_code) {
+    const fdn_process *process = fdn_process_from_handle(handle);
+    if (exit_code == NULL) {
+        fdn_panic_cstr("process exit code output is null");
+    }
+    *exit_code = 0;
+    if (process == NULL) {
+        return FDN_PROCESS_CLOSED;
+    }
+    if (!fdn_process_text_valid(input, true) || !fdn_process_text_valid(output, true) ||
+        !fdn_process_text_valid(error, true)) {
+        return FDN_PROCESS_INVALID_ARGUMENT;
+    }
+#if defined(_WIN32)
+    (void)append;
+    return FDN_PROCESS_UNAVAILABLE;
+#else
+    const fdn_process_redirections redirections = {
+        .paths = {*input, *output, *error},
+        .append = {false, append, append},
+    };
+    pid_t child;
+    const int32_t status = fdn_process_start_configured(
+        process, &redirections, -1, -1, -1, &child);
+    return status == 0 ? fdn_process_wait_foreground(child, exit_code) : status;
+#endif
+}
+
+typedef struct fdn_pipeline_stage {
+    const fdn_process *process;
+    int32_t exit_code;
+#if !defined(_WIN32)
+    pid_t child;
+#endif
+} fdn_pipeline_stage;
+
+typedef struct fdn_pipeline {
+    size_t count;
+    fdn_pipeline_stage stages[];
+} fdn_pipeline;
+
+static int32_t fdn_process_pipeline_run(fdn_pipeline_stage *stages, size_t count) {
+    for (size_t index = 0; index < count; ++index) {
+        if (stages[index].process == NULL) {
+            return FDN_PROCESS_CLOSED;
+        }
+        stages[index].exit_code = 0;
+    }
+#if defined(_WIN32)
+    return FDN_PROCESS_UNAVAILABLE;
+#else
+    int inbound = -1;
+    int32_t status = 0;
+    size_t started = 0;
+    while (started < count) {
+        int outgoing[2] = {-1, -1};
+        if (started + 1 < count && !fdn_process_pipe(outgoing)) {
+            status = FDN_PROCESS_RESOURCE_LIMIT;
+            break;
+        }
+        const fdn_process *process = stages[started].process;
+        status = fdn_process_start_configured(process, &process->redirections,
+                                              inbound, outgoing[1], -1, &stages[started].child);
+        if (inbound >= 0) {
+            (void)close(inbound);
+        }
+        if (outgoing[1] >= 0) {
+            (void)close(outgoing[1]);
+        }
+        inbound = outgoing[0];
+        if (status != 0) {
+            break;
+        }
+        ++started;
+    }
+    if (inbound >= 0) {
+        (void)close(inbound);
+    }
+    if (status != 0) {
+        for (size_t index = 0; index < started; ++index) {
+            (void)kill(stages[index].child, SIGKILL);
+        }
+    }
+    for (size_t index = 0; index < started; ++index) {
+        const int32_t waited = fdn_process_wait_foreground(stages[index].child,
+                                                           &stages[index].exit_code);
+        if (status == 0) {
+            status = waited;
+        }
+    }
+    return status;
+#endif
+}
+
+uint64_t foundation_runtime_process_pipeline_open(uint64_t count) {
+    if (count == 0 || count > (SIZE_MAX - sizeof(fdn_pipeline)) / sizeof(fdn_pipeline_stage)) {
+        return 0;
+    }
+    const size_t size = (size_t)count * sizeof(fdn_pipeline_stage);
+    fdn_pipeline *pipeline = fdn_alloc(sizeof(*pipeline) + size);
+    pipeline->count = (size_t)count;
+    (void)memset(pipeline->stages, 0, size);
+    return (uint64_t)(uintptr_t)pipeline;
+}
+
+void foundation_runtime_process_pipeline_set(uint64_t handle, uint64_t index, uint64_t process) {
+    fdn_pipeline *pipeline = (fdn_pipeline *)(uintptr_t)handle;
+    if (pipeline == NULL || index >= pipeline->count) {
+        fdn_panic_cstr("process pipeline stage is out of bounds");
+    }
+    pipeline->stages[index].process = fdn_process_from_handle(process);
+}
+
+int32_t foundation_runtime_process_pipeline_run(uint64_t handle) {
+    fdn_pipeline *pipeline = (fdn_pipeline *)(uintptr_t)handle;
+    if (pipeline == NULL) {
+        return FDN_PROCESS_CLOSED;
+    }
+    return fdn_process_pipeline_run(pipeline->stages, pipeline->count);
+}
+
+int32_t foundation_runtime_process_pipeline_exit(uint64_t handle, uint64_t index) {
+    const fdn_pipeline *pipeline = (const fdn_pipeline *)(uintptr_t)handle;
+    if (pipeline == NULL || index >= pipeline->count) {
+        fdn_panic_cstr("process pipeline exit code is out of bounds");
+    }
+    return pipeline->stages[index].exit_code;
+}
+
+void foundation_runtime_process_pipeline_close(uint64_t handle) {
+    fdn_dealloc((void *)(uintptr_t)handle);
+}
+
+int32_t foundation_runtime_process_run_pipe(uint64_t producer_handle, uint64_t consumer_handle,
+                                            int32_t *producer_exit, int32_t *consumer_exit) {
+    if (producer_exit == NULL || consumer_exit == NULL) {
+        fdn_panic_cstr("process pipeline exit code output is null");
+    }
+    fdn_pipeline_stage stages[2] = {
+        {.process = fdn_process_from_handle(producer_handle)},
+        {.process = fdn_process_from_handle(consumer_handle)},
+    };
+    const int32_t status = fdn_process_pipeline_run(stages, 2);
+    *producer_exit = stages[0].exit_code;
+    *consumer_exit = stages[1].exit_code;
+    return status;
+}
+
+int32_t foundation_runtime_process_change_working_directory(const fdn_string *directory) {
+    int32_t status = 0;
+    if (!fdn_process_text_valid(directory, false)) {
+        return FDN_PROCESS_INVALID_WORKING_DIRECTORY;
+    }
+#if defined(_WIN32)
+    wchar_t *path = fdn_process_windows_text(directory);
+    if (path == NULL) {
+        return FDN_PROCESS_INVALID_WORKING_DIRECTORY;
+    }
+    if (!SetCurrentDirectoryW(path)) {
+        DWORD error = GetLastError();
+        status = error == ERROR_DIRECTORY ? FDN_PROCESS_INVALID_WORKING_DIRECTORY
+                                          : fdn_process_windows_status(error);
+    }
+#else
+    char *path = fdn_process_posix_text(directory);
+    if (path == NULL) {
+        return FDN_PROCESS_INVALID_WORKING_DIRECTORY;
+    }
+    if (chdir(path) != 0) {
+        int error = errno;
+        status = error == ENOTDIR ? FDN_PROCESS_INVALID_WORKING_DIRECTORY
+                                 : fdn_process_posix_status(error);
+    }
+#endif
+    fdn_dealloc(path);
+    return status;
+}
+
 int32_t foundation_runtime_process_run(uint64_t handle, int32_t *exit_code,
                                        uint64_t *stdout_handle,
                                        uint64_t *stderr_handle) {
@@ -1426,6 +2044,9 @@ int32_t foundation_runtime_process_run(uint64_t handle, int32_t *exit_code,
     *stderr_handle = 0;
     if (process == NULL) {
         return FDN_PROCESS_CLOSED;
+    }
+    if (fdn_process_has_redirections(process)) {
+        return FDN_PROCESS_INVALID_ARGUMENT;
     }
     return fdn_process_run_platform(process, exit_code, stdout_handle,
                                     stderr_handle);

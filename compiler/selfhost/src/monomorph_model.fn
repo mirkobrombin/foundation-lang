@@ -18,12 +18,16 @@ struct monomorphizer {
 }
 
 fn newMonomorphizer() own monomorphizer {
+    newMonomorphizerWithBuckets(4096)
+}
+
+fn newMonomorphizerWithBuckets(bucketCount u64) own monomorphizer {
     own monomorphizer {
         result = newFirProgram()
         structs = newArena<monomorphEntry>()
         enums = newArena<monomorphEntry>()
         contracts = newArena<monomorphEntry>()
-        functions = newSemanticSymbolTable()
+        functions = newSemanticSymbolTableWithBuckets(bucketCount)
         preserveSourceTypes = false
     }
 }

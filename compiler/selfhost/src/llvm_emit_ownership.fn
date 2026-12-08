@@ -74,7 +74,8 @@ fn llvmBuildsOwnerReturn(&function firFunction, id u64, result bool) bool {
 fn llvmCanReturnOwnerInSlot(&program firProgram, id u64) bool {
     if id >= program.functions.len() return false
     var function = cFunctionAt(&program, id)
-    if !function.hasBody || function.taskFunction || function.callback ||
+    if !function.hasBody || function.sessionDefinition || function.sessionImport ||
+        function.taskFunction || function.callback ||
         function.closure || function.variadic || function.blocking ||
         function.diverges || function.actionFunction {
         return false
@@ -675,9 +676,11 @@ fn llvmEmitDrops(
 ) void {
     var index u64 = 0
     while index < drops.len() {
-        llvmEmitLocalDrop(&builder, &module, &program,
-            &function, &state, cU64At(&drops, index))
+        const local = cU64At(&drops, index)
         index += 1
+        if state.sessionEntry && !text.IsEmpty(cLocalAt(&function, local).sessionSlot) continue
+        llvmEmitLocalDrop(&builder, &module, &program,
+            &function, &state, local)
     }
 }
 

@@ -597,6 +597,10 @@ fn llvmDebugBeginFunction(
     &state llvmFunctionEmission,
     sourcePath String
 ) String {
+    if !module.debugMetadata {
+        llvmSetLocation(&state, function.sourceSpan)
+        return ""
+    }
     var types = if function.diverges {
         "null"
     } else {

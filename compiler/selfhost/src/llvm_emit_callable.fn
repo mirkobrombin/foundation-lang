@@ -131,15 +131,14 @@ fn llvmEmitClosureExpression(
                 llvmInstruction(&builder, &state, "store ptr " +
                     sourceAddress + ", ptr " + destination)
             } else {
-                const sourceValue = llvmLoad(
-                    &program,
-                    &builder, &state, &sourceType, sourceAddress)
-                llvmStore(&program, &builder, &state, &sourceType, sourceValue, destination)
-                if llvmCaptureOwn(selected.mode) {
-                    const empty = llvmZeroValue(&sourceType)
-                    llvmStore(&program, &builder, &state, &sourceType,
-                        empty, sourceAddress)
+                const sourceValue = if llvmCaptureOwn(selected.mode) {
+                    const moved = llvmEmitMoveExpression(
+                        &builder, &program, &function, &state, selected.local)
+                    text.Copy(moved.value)
+                } else {
+                    llvmLoad(&program, &builder, &state, &sourceType, sourceAddress)
                 }
+                llvmStore(&program, &builder, &state, &sourceType, sourceValue, destination)
             }
             captureIndex += 1
         }

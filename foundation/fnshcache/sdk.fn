@@ -1,0 +1,127 @@
+package foundation.fnshcache
+
+import std.env
+import std.fs
+import std.path
+import std.text
+
+fn projectSdkRootValid(root String) bool {
+    const standard = fs.Kind(path.Join(root, "std"))
+    match standard {
+        Err(error): {
+            discard error
+            false
+        }
+        Ok(standardKind): {
+            if !projectEntryIsDirectory(standardKind) return false
+            const framework = fs.Kind(path.Join(root, "foundation"))
+            match framework {
+                Err(error): {
+                    discard error
+                    false
+                }
+                Ok(frameworkKind): projectEntryIsDirectory(frameworkKind)
+            }
+        }
+    }
+}
+
+fn FindSdkRoot(input String, executable String) Option<String> {
+    match Environment("FOUNDATION_SDK_ROOT") {
+        None: {}
+        Some(value): {
+            if !text.IsEmpty(value) && projectSdkRootValid(value) {
+                return .Some(path.Normalize(value))
+            }
+        }
+    }
+    if !text.IsEmpty(executable) {
+        var root = path.Parent(path.Normalize(executable))
+        var depth u64 = 0
+        while depth < 4 && !text.IsEmpty(root) {
+            if projectSdkRootValid(root) return .Some(root)
+            const parent = path.Parent(root)
+            if parent == root break
+            root = parent
+            depth += 1
+        }
+    }
+    var current = path.Normalize(input)
+    match fs.Kind(current) {
+        Ok(kind): {
+            if !projectEntryIsDirectory(kind) {
+                current = path.Parent(current)
+            }
+        }
+        Err(error): {
+            discard error
+            current = path.Parent(current)
+        }
+    }
+    while !text.IsEmpty(current) {
+        if projectSdkRootValid(current) return .Some(text.Copy(current))
+        const parent = path.Parent(current)
+        if parent == current break
+        current = parent
+    }
+    .None
+}
+
+fn ConfigPath() Option<String> {
+    const configured = env.Get("XDG_CONFIG_HOME") else { return .None }
+    match configured {
+        None: {}
+        Some(root): {
+            if path.IsAbsolute(root) return .Some(path.Join(root, "fnsh/config.fn"))
+        }
+    }
+    const home = env.Home() else { return .None }
+    match home {
+        None: .None
+        Some(root): {
+            if !path.IsAbsolute(root) return .None
+            .Some(path.Join(root, ".config/fnsh/config.fn"))
+        }
+    }
+}
+
+fn PreludePath(sdk String) String {
+    const installed = path.Join(sdk, "share/foundation/fnsh/prelude.fn")
+    if regularFile(installed) return installed
+    path.Join(sdk, "tools/fnsh/src/prelude.fn")
+}
+
+fn projectEntryIsDirectory(kind fs.EntryKind) bool {
+    match kind {
+        Directory: true
+        _: false
+    }
+}
+
+fn regularFile(file String) bool {
+    const kind = fs.Kind(file) else { return false }
+    match kind {
+        File: true
+        _: false
+    }
+}
+
+fn Environment(name String) Option<String> {
+    const value = env.Get(name) else { return .None }
+    value
+}
+
+fn hasProjectManifest(input String) bool {
+    var current = path.Parent(input)
+    while !text.IsEmpty(current) {
+        const kind = fs.Kind(path.Join(current, "foundation.package")) else { return true }
+        match kind {
+            Missing: {}
+            _: { return true }
+        }
+        const parent = path.Parent(current)
+        if parent == current break
+        current = parent
+    }
+    false
+}

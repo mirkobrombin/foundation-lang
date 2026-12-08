@@ -74,6 +74,7 @@ endif()
 
 option(FOUNDATION_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(FOUNDATION_BUILD_FUZZERS "Build Clang libFuzzer targets" OFF)
+option(FOUNDATION_BUILD_FNSH_COMPACT "Build the static fnsh-sh-compact launcher" OFF)
 option(FOUNDATION_BUILD_OPENSSL_PROVIDER "Build the optional OpenSSL 3.5.6 provider" OFF)
 option(FOUNDATION_OPENSSL_TSAN "Build the OpenSSL provider native test with ThreadSanitizer" OFF)
 option(FOUNDATION_BUILD_SDL_PROVIDER "Build the optional SDL 3 UI provider" OFF)
@@ -339,6 +340,7 @@ else()
         Core
         IRReader
         Object
+        OrcJIT
         Passes
         Support
         Target
@@ -676,9 +678,19 @@ add_custom_command(
     DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} ${FOUNDATION_SELFHOST_INPUTS}
     VERBATIM
 )
-add_library(foundation_selfhost_llvm_target OBJECT compiler/src/llvm_target.cpp)
+add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.cpp)
+target_include_directories(foundation_shell_cache PRIVATE runtime/include)
+
+add_library(foundation_selfhost_llvm_target OBJECT
+    compiler/src/llvm_target.cpp
+    compiler/src/llvm_session.cpp
+)
+target_include_directories(foundation_selfhost_llvm_target PRIVATE compiler/include runtime/include)
 target_include_directories(foundation_selfhost_llvm_target SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(foundation_selfhost_llvm_target PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
+if(WIN32)
+    target_link_libraries(foundation_selfhost_llvm_target INTERFACE advapi32)
+endif()
 
 add_executable(foundationc_selfhost_stage1 EXCLUDE_FROM_ALL "${FOUNDATION_SELFHOST_STAGE1}")
 set_target_properties(foundationc_selfhost_stage1 PROPERTIES
@@ -687,7 +699,7 @@ set_target_properties(foundationc_selfhost_stage1 PROPERTIES
 )
 target_include_directories(foundationc_selfhost_stage1 PRIVATE runtime/include)
 target_link_libraries(foundationc_selfhost_stage1 PRIVATE foundation_runtime
-    foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
+    foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE2}"
     COMMAND ${CMAKE_COMMAND} -E env
@@ -704,8 +716,14 @@ set_target_properties(foundationc_selfhost PROPERTIES
     LINKER_LANGUAGE CXX
 )
 target_include_directories(foundationc_selfhost PRIVATE runtime/include)
-target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime
-    foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(foundationc_selfhost PROPERTIES ENABLE_EXPORTS ON)
+    target_link_libraries(foundationc_selfhost PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_runtime>")
+else()
+    target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime)
+endif()
+target_link_libraries(foundationc_selfhost PRIVATE
+    foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAMP}"
     BYPRODUCTS "${FOUNDATION_SELFHOST_STAGE3}"
@@ -820,7 +838,7 @@ add_executable(foundation-ls "${FOUNDATION_LS_SOURCE}")
 target_include_directories(foundation-ls PRIVATE runtime/include)
 set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(foundation-ls PRIVATE foundation_runtime
-    foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
+    foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
 if(MSVC)
     target_link_options(foundationc PRIVATE /STACK:16777216)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
@@ -866,10 +884,55 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${CMAKE_CURRENT_BINARY_DIR}/generator-sandbox"
         "${FOUNDATION_LIBEXEC_DIRECTORY}/generator-sandbox"
     )
+    set(fnsh_source "${CMAKE_CURRENT_SOURCE_DIR}/tools/fnsh")
+    set(fnsh_c "${CMAKE_CURRENT_BINARY_DIR}/fnsh.c")
+    file(GLOB_RECURSE fnsh_sources CONFIGURE_DEPENDS "${fnsh_source}/src/*.fn")
+    add_custom_command(
+        OUTPUT "${fnsh_c}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> emit-c "${fnsh_source}" -o "${fnsh_c}"
+        DEPENDS foundationc "${fnsh_source}/foundation.package"
+            "${fnsh_source}/foundation.lock" ${fnsh_sources} ${FOUNDATION_SDK_PACKAGE_SOURCES}
+        VERBATIM
+    )
+    add_executable(fnsh "${fnsh_c}")
+    set_target_properties(fnsh PROPERTIES
+        LINKER_LANGUAGE CXX
+        RUNTIME_OUTPUT_DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}"
+    )
+    target_link_libraries(fnsh PRIVATE foundation_runtime foundation_shell_cache m)
 endif()
 add_custom_target(foundation_libexec ALL DEPENDS ${FOUNDATION_LIBEXEC_OUTPUTS})
 
 include(GNUInstallDirs)
+if(TARGET fnsh)
+    add_dependencies(foundation_libexec fnsh)
+    install(TARGETS fnsh RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(FOUNDATION_BUILD_FNSH_COMPACT)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "fnsh-sh-compact requires a Linux target")
+    endif()
+    set(compact_source "${CMAKE_CURRENT_SOURCE_DIR}/tools/fnsh-sh-compact")
+    set(compact_c "${CMAKE_CURRENT_BINARY_DIR}/fnsh-sh-compact.c")
+    file(GLOB_RECURSE compact_sources CONFIGURE_DEPENDS "${compact_source}/src/*.fn")
+    add_custom_command(
+        OUTPUT "${compact_c}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> emit-c "${compact_source}" -o "${compact_c}"
+        DEPENDS foundationc "${compact_source}/foundation.package"
+            "${compact_source}/foundation.lock" ${compact_sources} ${FOUNDATION_SDK_PACKAGE_SOURCES}
+        VERBATIM
+    )
+    add_executable(fnsh-sh-compact "${compact_c}")
+    target_include_directories(fnsh-sh-compact PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
+    target_compile_options(fnsh-sh-compact PRIVATE -Os -ffunction-sections -fdata-sections)
+    target_link_options(fnsh-sh-compact PRIVATE -static -Wl,--gc-sections -s)
+    target_link_libraries(fnsh-sh-compact PRIVATE foundation_runtime m)
+    install(TARGETS fnsh-sh-compact RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(TARGETS foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS $<TARGET_FILE:foundationc_selfhost>
         DESTINATION ${CMAKE_INSTALL_BINDIR}
@@ -919,6 +982,7 @@ install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
         DESTINATION share/foundation/mcp)
 install(DIRECTORY tools/mcp/templates/ DESTINATION share/foundation/mcp/templates)
+install(FILES tools/fnsh/src/prelude.fn DESTINATION share/foundation/fnsh)
 
 install(DIRECTORY examples/ DESTINATION examples
         FILES_MATCHING
@@ -1214,6 +1278,35 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(TARGET fnsh AND TARGET foundationc_selfhost)
+        add_test(
+            NAME fnsh.stdio
+            COMMAND ${CMAKE_COMMAND} -E env
+                "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
+                ${CMAKE_COMMAND}
+                "-DCOMPILER=$<TARGET_FILE:foundationc_selfhost>"
+                "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/fnsh-stdio-test"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-stdio.cmake"
+        )
+        add_test(
+            NAME fnsh.bindings
+            COMMAND ${CMAKE_COMMAND}
+                "-DCOMPILER=$<TARGET_FILE:foundationc_selfhost>"
+                "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/fnsh-bindings-test"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-bindings.cmake"
+        )
+    endif()
+    if(TARGET fnsh-sh-compact)
+        add_test(
+            NAME fnsh.sh-compact
+            COMMAND ${CMAKE_COMMAND}
+                "-DCOMPACT=$<TARGET_FILE:fnsh-sh-compact>"
+                "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/fnsh-sh-compact-test"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-sh-compact.cmake"
+        )
+    endif()
     set(FOUNDATION_SHORT_COMPILE_RUN_TIMEOUT 15)
     set(FOUNDATION_COMPILE_RUN_TIMEOUT 30)
     set(FOUNDATION_SELFHOST_TEST_TIMEOUT 2400)
@@ -2251,7 +2344,8 @@ if(BUILD_TESTING)
     add_test(NAME tooling.lsp.unit COMMAND foundation_lsp_tests)
     add_test(NAME tooling.lsp.selfhost COMMAND foundation_lsp_tests)
     set_tests_properties(tooling.lsp.selfhost PROPERTIES
-        ENVIRONMENT "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>"
+        ENVIRONMENT
+            "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>;FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         TIMEOUT 7200
     )
     add_test(NAME tooling.formatter.unit COMMAND foundation_formatter_tests)
@@ -2842,6 +2936,31 @@ if(BUILD_TESTING)
             "-DPROGRAM_ARGS=$<TARGET_FILE:foundation_runtime_process_test>"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    foreach(backend IN ITEMS llvm c)
+        add_test(
+            NAME compiler.run.process-command-line.${backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-command-line.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-command-line.out
+                -DBACKEND=${backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(backend IN ITEMS llvm c)
+            add_test(
+                NAME compiler.run.process-pipeline.${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-pipeline.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-pipeline.out
+                    -DBACKEND=${backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
+            set_tests_properties(compiler.run.process-pipeline.${backend} PROPERTIES TIMEOUT 20)
+        endforeach()
+    endif()
     add_test(
         NAME compiler.run.process-stream.llvm
         COMMAND ${CMAKE_COMMAND}

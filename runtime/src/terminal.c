@@ -417,8 +417,8 @@ int32_t foundation_runtime_terminal_open(uint64_t* reader, uint64_t* controller,
     return 0;
 }
 
-int32_t foundation_runtime_terminal_read(uint64_t handle, uint64_t limit, uint32_t* kind,
-                                         uint16_t* columns, uint16_t* rows, uint64_t* value) {
+static int32_t fdn_terminal_read(uint64_t handle, uint64_t limit, bool editing, uint32_t* kind,
+                                 uint16_t* columns, uint16_t* rows, uint64_t* value) {
     fdn_terminal* terminal = (fdn_terminal*)(uintptr_t)handle;
     struct pollfd waiting[2];
     uint8_t* data;
@@ -474,7 +474,7 @@ int32_t foundation_runtime_terminal_read(uint64_t handle, uint64_t limit, uint32
         }
         data = fdn_alloc((size_t)limit);
         do {
-            count = read(STDIN_FILENO, data, (size_t)limit);
+            count = read(STDIN_FILENO, data, editing ? 1 : (size_t)limit);
         } while (count < 0 && errno == EINTR);
         if (count < 0) {
             fdn_dealloc(data);
@@ -485,6 +485,18 @@ int32_t foundation_runtime_terminal_read(uint64_t handle, uint64_t limit, uint32
             *kind = FDN_TERMINAL_EOF;
             return 0;
         }
+        while (editing && (uint64_t)count < limit) {
+            const uint8_t last = data[count - 1];
+            if (last == 3 || last == 4 || last == '\n' || last == '\r' ||
+                poll(waiting, 2, 0) <= 0 || waiting[0].revents != 0 ||
+                (waiting[1].revents & POLLIN) == 0) {
+                break;
+            }
+            if (read(STDIN_FILENO, data + count, 1) != 1) {
+                break;
+            }
+            ++count;
+        }
         if (fdn_bytes_adopt(data, (size_t)count, (size_t)limit, value) != 0) {
             fdn_dealloc(data);
             return FDN_TERMINAL_IO;
@@ -492,6 +504,11 @@ int32_t foundation_runtime_terminal_read(uint64_t handle, uint64_t limit, uint32
         *kind = FDN_TERMINAL_DATA;
         return 0;
     }
+}
+
+int32_t foundation_runtime_terminal_read(uint64_t handle, uint64_t limit, uint32_t* kind,
+                                         uint16_t* columns, uint16_t* rows, uint64_t* value) {
+    return fdn_terminal_read(handle, limit, false, kind, columns, rows, value);
 }
 
 void foundation_runtime_terminal_abort(uint64_t handle) {
@@ -515,3 +532,12 @@ uint64_t foundation_runtime_terminal_live_handles(void) {
     return atomic_load_explicit(&fdn_terminal_count, memory_order_relaxed);
 }
 #endif
+
+int32_t foundation_runtime_terminal_read_edit(uint64_t handle, uint64_t limit, uint32_t* kind,
+                                              uint16_t* columns, uint16_t* rows, uint64_t* value) {
+#ifdef _WIN32
+    return foundation_runtime_terminal_read(handle, limit == 0 ? 0 : 1, kind, columns, rows, value);
+#else
+    return fdn_terminal_read(handle, limit, true, kind, columns, rows, value);
+#endif
+}

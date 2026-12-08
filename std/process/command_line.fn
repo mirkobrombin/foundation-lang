@@ -1,0 +1,111 @@
+package std.process
+
+import std.collections
+import std.text
+
+enum CommandLineError {
+    Empty
+    InvalidProgram
+    InvalidArgument
+    InvalidEscape
+    UnterminatedQuote
+}
+
+struct commandLineArgument {
+    value String
+    next u64
+}
+
+fn commandLineByte(line String, index u64) u64 {
+    const byte = text.ByteAt(line, index) else { panic("command line byte outside input") }
+    byte
+}
+
+fn commandLineUnquoted(byte u64) bool {
+    if byte < 32 || byte == 127 return false
+    !(byte == 34 || byte == 35 || byte == 36 || byte == 38 || byte == 39 ||
+        byte == 40 || byte == 41 || byte == 42 || byte == 59 || byte == 60 ||
+        byte == 62 || byte == 63 || byte == 92 || byte == 96 || byte == 124 ||
+        byte == 126)
+}
+
+fn quotedCommandArgument(
+    line String,
+    offset u64,
+    size u64
+) Result<commandLineArgument, CommandLineError> {
+    var index = offset + 1
+    var start = index
+    var argument = text.NewBuilder()
+    while index < size {
+        const byte = commandLineByte(line, index)
+        if byte == 0 return .Err(.InvalidArgument)
+        if byte == 36 || byte == 96 return .Err(.InvalidEscape)
+        if byte == 34 || byte == 92 {
+            const part = text.Slice(line, start, index) else { return .Err(.InvalidArgument) }
+            discard argument.Write(part)
+            index += 1
+            if byte == 34 {
+                if index < size && commandLineByte(line, index) != 32 {
+                    return .Err(.InvalidArgument)
+                }
+                const value = argument.Finish() else { return .Err(.InvalidArgument) }
+                return .Ok(commandLineArgument { value = value next = index })
+            }
+            if index == size return .Err(.InvalidEscape)
+            const escaped = commandLineByte(line, index)
+            if escaped != 34 && escaped != 36 && escaped != 92 && escaped != 96 {
+                return .Err(.InvalidEscape)
+            }
+            discard argument.WriteCodePoint(escaped)
+            start = index + 1
+        }
+        index += 1
+    }
+    .Err(.UnterminatedQuote)
+}
+
+fn unquotedCommandArgument(
+    line String,
+    start u64,
+    size u64
+) Result<commandLineArgument, CommandLineError> {
+    var index = start
+    while index < size {
+        const byte = commandLineByte(line, index)
+        if byte == 32 break
+        if !commandLineUnquoted(byte) return .Err(.InvalidArgument)
+        index += 1
+    }
+    const value = text.Slice(line, start, index) else { return .Err(.InvalidArgument) }
+    .Ok(commandLineArgument { value = value next = index })
+}
+
+// Splits a decoded Desktop Entry Exec value in argument order.
+// Removes double quoting and its escapes. Field codes remain literal.
+fn ParseCommandLine(line String) Result<own collections.Queue<String>, CommandLineError> {
+    var arguments = collections.NewQueue<String>()
+    const size = text.ByteLen(line)
+    var index u64 = 0
+    while index < size {
+        const byte = commandLineByte(line, index)
+        if byte == 32 {
+            index += 1
+            continue
+        }
+        const parsed = if byte == 34 {
+            quotedCommandArgument(line, index, size)
+        } else {
+            unquotedCommandArgument(line, index, size)
+        }
+        const result = parsed else error { return .Err(error) }
+        const commandLineArgument { value as argument next } = result
+        index = next
+        if arguments.IsEmpty() && (text.IsEmpty(argument) || text.Contains(argument, "=")) {
+            return .Err(.InvalidProgram)
+        }
+        arguments.Enqueue($argument)
+    }
+    if arguments.IsEmpty() return .Err(.Empty)
+    .Ok(arguments)
+}

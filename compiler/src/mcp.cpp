@@ -29,6 +29,7 @@ constexpr std::size_t maxReleaseSize = 256 * 1024;
 constexpr auto releaseApi =
     "https://api.github.com/repos/mirkobrombin/foundation-lang/releases/latest";
 constexpr auto releaseTags = "https://github.com/mirkobrombin/foundation-lang/releases/tag/v";
+constexpr auto fnshGuideUri = "foundation://fnsh/guide";
 
 std::string readText(const fs::path &path) {
     std::ifstream input(path, std::ios::binary);
@@ -412,7 +413,7 @@ Object callTool(const fs::path &sdk, const Object &params) {
     throw std::runtime_error("Unknown Foundation tool.");
 }
 
-std::optional<Value> dispatch(const fs::path &sdk, const Value &request) {
+std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fnsh) {
     const auto *object = request.getAsObject();
     const auto *id = object ? object->get("id") : nullptr;
     const auto validId = id && (id->getAsString() || id->getAsInteger());
@@ -436,8 +437,12 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request) {
         const auto requested = params ? params->getString("protocolVersion") : std::nullopt;
         const auto protocol = requested == "2025-03-26" || requested == "2025-06-18"
             ? *requested : llvm::StringRef("2025-11-25");
+        Object capabilities{{"tools", Object{}}};
+        if (fnsh) {
+            capabilities["resources"] = Object{};
+        }
         result = Object{{"protocolVersion", protocol},
-                        {"capabilities", Object{{"tools", Object{}}}},
+                        {"capabilities", std::move(capabilities)},
                         {"serverInfo", Object{{"name", "foundation-mcp"},
                                               {"version", packageSdkVersion().string()}}}};
         if (const auto release = latestSdkRelease();
@@ -445,6 +450,19 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request) {
             result["instructions"] = "Foundation SDK " + release->version.string() +
                 " is available. Installed: " + packageSdkVersion().string() +
                 ". Let the user know. Use sdk_check_update for the release notes.";
+        }
+    } else if (fnsh && method == "resources/list") {
+        result = Object{{"resources", Array{Object{{"uri", fnshGuideUri},
+            {"name", "fnsh guide"}, {"mimeType", "text/markdown"}}}}};
+    } else if (fnsh && method == "resources/read") {
+        if (!params || params->getString("uri") != fnshGuideUri) {
+            return error(-32602, "Unknown fnsh resource");
+        }
+        try {
+            result = Object{{"contents", Array{Object{{"uri", fnshGuideUri},
+                {"mimeType", "text/markdown"}, {"text", readText(sdk / "docs/fnsh.md")}}}}};
+        } catch (const std::exception &) {
+            return error(-32603, "Cannot read the installed fnsh guide");
         }
     } else if (method == "tools/list") {
         result = Object{{"tools", Array{
@@ -474,7 +492,7 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request) {
     return Value(Object{{"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(result)}});
 }
 
-int serve(const fs::path &sdk, std::istream &input, std::ostream &output) {
+int serve(const fs::path &sdk, std::istream &input, std::ostream &output, bool fnsh) {
     for (std::string line; std::getline(input, line);) {
         if (line.size() > maxRequestSize) {
             return 1;
@@ -486,7 +504,7 @@ int serve(const fs::path &sdk, std::istream &input, std::ostream &output) {
                    << '\n' << std::flush;
             continue;
         }
-        if (const auto response = dispatch(sdk, *request)) {
+        if (const auto response = dispatch(sdk, *request, fnsh)) {
             output << jsonText(*response) << '\n' << std::flush;
         }
     }
@@ -498,7 +516,10 @@ int serve(const fs::path &sdk, std::istream &input, std::ostream &output) {
 int runMcp(const fs::path &sdk, std::span<const std::string_view> arguments,
            std::istream &input, std::ostream &output, std::ostream &error) {
     if (arguments.empty() || (arguments.size() == 1 && arguments[0] == "stdio")) {
-        return serve(sdk, input, output);
+        return serve(sdk, input, output, false);
+    }
+    if (arguments.size() == 2 && arguments[0] == "stdio" && arguments[1] == "--fnsh") {
+        return serve(sdk, input, output, true);
     }
     if (arguments.size() == 1 && arguments[0] == "config") {
         output << jsonText(Object{{"command", sdkTool(sdk, "foundation-mcp").string()},
@@ -520,7 +541,7 @@ int runMcp(const fs::path &sdk, std::span<const std::string_view> arguments,
         error << "foundation-mcp: " << exception.what() << '\n';
         return 1;
     }
-    error << "Usage: foundation-mcp stdio | config | init <path> <package> "
+    error << "Usage: foundation-mcp stdio [--fnsh] | config | init <path> <package> "
              "<application|library> | verify <path>\n";
     return 1;
 }

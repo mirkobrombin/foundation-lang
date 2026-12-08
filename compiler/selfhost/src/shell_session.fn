@@ -1,0 +1,304 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.format
+import std.text
+
+struct shellCell {
+    entry String
+    ir String
+    bindings own arena<shellBinding>
+    definition String
+}
+
+struct shellCellName {
+    name String
+    symbol String
+    canRetire bool
+}
+
+enum shellCellKind {
+    Prelude
+    Definition
+    Statement
+}
+
+fn compileShellCell(
+    preludePath String,
+    prelude String,
+    sdk String,
+    config shellConfig,
+    source String,
+    kind shellCellKind,
+    functions String,
+    sequence u64,
+    canRetire bool,
+    &bindings arena<shellBinding>,
+    &cache shellProjectCache
+) Option<shellCell> {
+    const ordinal = format.U64(sequence)
+    const name = "shellCell" + ordinal
+    const entry = "fnsh_cell_" + ordinal
+    const completed = name + "Complete"
+    const definition = match kind {
+        Definition: text.Copy(source) + "\n"
+        _: ""
+    }
+    const initializes = match kind {
+        Prelude: true
+        _: false
+    }
+    const declaration = match kind {
+        Definition: true
+        _: false
+    }
+    const statements = match kind {
+        Statement: text.Copy(source)
+        Prelude: "fnshConfigure()" if config.initializes else ""
+        Definition: ""
+    }
+    const header = prelude + "\n"
+    const persisted = header + functions
+    const topLevel = persisted + definition
+    const submission = "export c var " + completed +
+        " u8 as " + entry + "_complete = 0\nextern c fn " + name +
+        "() i32 as " + entry + " {\n" + statements + "\n" +
+        "// SAFETY: this cell owns the flag and runs synchronously on the session thread.\n" +
+        "unsafe { " + completed + " = 1 }\n0\n}\n"
+    const cell = shellCellName { name = name symbol = entry canRetire = canRetire }
+    if !declaration {
+        var usedBindings = shellUsedBindings(&bindings, statements)
+        return emitShellStatement(
+            preludePath, persisted, sdk, config, submission, cell, initializes, &usedBindings, &cache)
+    }
+
+    var program = match lowerShellDeclaration(preludePath, topLevel, submission, config) {
+        None: { return .None }
+        Some(value): value
+    }
+    prepareShellFunctions(&program, text.ByteLen(persisted), text.ByteLen(topLevel))
+    .Some(emitShellCell(&program, cell, definition, 0, true, &bindings))
+}
+
+fn emitShellCell(
+    &program firProgram,
+    cell shellCellName,
+    definition String,
+    first u64,
+    fullModule bool,
+    &bindings arena<shellBinding>
+) shellCell {
+    const added = prepareShellBindings(&program, cell.name, cell.symbol, first, &bindings)
+    var target = hostLlvmEmissionTarget()
+    target.externalFrameCalls = true
+    if !fullModule {
+        target.firstLibraryRoot = first
+        target.smallLibraryModule = true
+    }
+    target.debugMetadata = false
+    if cell.canRetire && added.len() == 0 { target.checkedShellEntry = text.Copy(cell.symbol) }
+    const ir = emitSelfHostedTargetLlvm(&program, "<fnsh>", .None, .Some("fnsh"), target)
+    shellCell {
+        entry = text.Copy(cell.symbol)
+        ir = ir
+        bindings = added
+        definition = text.Copy(definition)
+    }
+}
+
+fn lowerShellDeclaration(
+    preludePath String,
+    topLevel String,
+    submission String,
+    config shellConfig
+) Option<own firProgram> {
+    var overlays = newArena<projectOverlay>()
+    discard overlays.add(newProjectOverlay(preludePath, topLevel + submission))
+    addShellConfig(&overlays, preludePath, "fnsh", config)
+    const compiled = match loadLoweredProjectWithOverlays(
+        preludePath, false, .Production, hostTargetPlatform(), false, &overlays) {
+        None: { return .None }
+        Some(value): value
+    }
+    const loweredProgram { loaded program } = compiled
+    discard loaded
+    .Some(program)
+}
+
+fn initializeShellPrelude(
+    &session llvmSession,
+    preludePath String,
+    prelude String,
+    sdk String,
+    config shellConfig,
+    &bindings arena<shellBinding>,
+    &cache shellProjectCache
+) bool {
+    session.Open() else error {
+        compilerProcessFailure(error)
+        return false
+    }
+    const base = match compileShellCell(preludePath, prelude, sdk, config, "", .Prelude,
+        "", 0, false, &bindings, &cache) {
+        None: { return false }
+        Some(value): value
+    }
+    const ready = session.Evaluate(base.ir, base.entry, "", false) else error {
+        compilerProcessFailure(error)
+        return false
+    }
+    if !ready.completed || ready.status != 0 {
+        compilerProcessFailure("cannot initialize the fnsh prelude")
+        return false
+    }
+    true
+}
+
+fn runShellSession() i32 {
+    const sdk = match compilerSDKRoot(".") {
+        None: { return 1 }
+        Some(value): value
+    }
+    const preludePath = fnshcache.PreludePath(sdk)
+    const prelude = shellPrelude(sdk) else {
+        compilerProcessFailure("cannot read the SDK's fnsh prelude")
+        return 1
+    }
+    const config = match readShellConfig() {
+        None: { return 1 }
+        Some(value): value
+    }
+    var session = own llvmSession {}
+    var sequence u64 = 0
+    var history = newArena<String>()
+    var killed = shellKillBuffer {}
+    var bindings = newArena<shellBinding>()
+    var cache = shellProjectCache {}
+    var scalarCache = shellProjectCache {}
+    var functions = ""
+    var functionNames = newArena<String>()
+    for name in ["cd", "pwd", "ls", "run", "exec", "pipe", "pipeAll", "redirect", "status", "exit"] {
+        discard functionNames.add(text.Copy(name))
+    }
+    registerShellCompletionFunctions(&functionNames, config.contents)
+    var pending = ""
+    var preludeLoaded = false
+    if !text.IsEmpty(config.contents) {
+        if !initializeShellPrelude(&session, preludePath, prelude, sdk, config, &bindings, &cache) return 1
+        preludeLoaded = true
+    }
+    while true {
+        const multiline = !text.IsEmpty(pending)
+        const line = match readShellLine(&history, &killed, &functionNames, &bindings, multiline) {
+            Cancelled: {
+                pending = ""
+                continue
+            }
+            End: {
+                if multiline {
+                    var body = parseShellInput(text.Copy(pending), 0, true)
+                    reportShellInput(&body, pending)
+                }
+                return 0
+            }
+            Line(value): value
+        }
+        const source = if multiline { pending + "\n" + line } else { text.Copy(line) }
+        if text.IsEmpty(source) continue
+        pending = ""
+        const bindingCount = bindings.len()
+        match session.Replay(source) {
+            None: {}
+            Some(result): {
+                discard history.add(text.Copy(source))
+                bindings = retainShellBindings(&session, $bindings)
+                if bindings.len() != bindingCount {
+                    session.ClearReplays()
+                }
+                reportShellCellStatus(result.status)
+                continue
+            }
+        }
+        var body = parseShellInput(text.Copy(source), 0, true)
+        if body.incomplete {
+            pending = text.Copy(source)
+            continue
+        }
+        discard history.add(text.Copy(source))
+        if body.diagnostics.hasErrors() {
+            reportShellInput(&body, source)
+            continue
+        }
+        const scalar = shellCanRetire(&body)
+        const standaloneScalar = scalar && !preludeLoaded
+        if standaloneScalar && sequence == 0 {
+            session.Open() else error {
+                compilerProcessFailure(error)
+                return 1
+            }
+            scalarCache.project = .Some(openScalarShellProject())
+        }
+        if !preludeLoaded && !standaloneScalar {
+            if !initializeShellPrelude(&session, preludePath, prelude, sdk, config, &bindings, &cache) return 1
+            preludeLoaded = true
+            scalarCache.project = .None
+        }
+        const kind = if body.declaration { shellCellKind.Definition } else { shellCellKind.Statement }
+        sequence += 1
+        const compiled = if standaloneScalar {
+            compileShellCell(preludePath, "", sdk, config, source,
+                kind, "", sequence, true, &bindings, &scalarCache)
+        } else {
+            compileShellCell(preludePath, prelude, sdk, config, source,
+                kind, functions, sequence, scalar, &bindings, &cache)
+        }
+        match compiled {
+            None: {}
+            Some(cell): {
+                const shellCell { entry ir bindings as added definition } = cell
+                const structural = added.len() != 0 || !text.IsEmpty(definition)
+                const reusable = if structural { "" } else { text.Copy(source) }
+                const canRetire = !structural && scalar
+                match session.Evaluate(ir, entry, reusable, canRetire) {
+                    Err(message): compilerProcessFailure(message)
+                    Ok(result): {
+                        if result.completed {
+                            appendShellBindings(&bindings, $added)
+                            if !text.IsEmpty(definition) {
+                                functions = functions + definition
+                                registerShellCompletionFunctions(&functionNames, definition)
+                                cache.project = .None
+                            }
+                        }
+                        bindings = retainShellBindings(&session, $bindings)
+                        if (result.completed && structural) || bindings.len() != bindingCount {
+                            session.ClearReplays()
+                        }
+                        if !canRetire || result.completed {
+                            reportShellCellStatus(result.status)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+fn reportShellInput(&body shellBody, source String) void {
+    var sources = newArena<projectSource>()
+    discard sources.add(projectSource {
+        identity = "<fnsh>"
+        path = "<fnsh>"
+        contents = text.Copy(source)
+        packageName = "fnsh"
+    })
+    const diagnostics = replace body.diagnostics with newDiagnostics()
+    writeCompilerDiagnostics($diagnostics, &sources, "<fnsh>")
+}
+
+fn reportShellCellStatus(status i32) void {
+    if status != 0 {
+        compilerProcessFailure("submission returned " + format.I32(status))
+    }
+}

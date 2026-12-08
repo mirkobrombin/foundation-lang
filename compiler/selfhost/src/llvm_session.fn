@@ -1,0 +1,87 @@
+package foundation.compiler
+
+extern c fn openLlvmSessionNative(
+    &diagnostic String
+) u64 as foundation_llvm_session_open
+
+extern c fn evaluateLlvmSessionNative(
+    handle u64,
+    ir String,
+    entry String,
+    &value i32,
+    &completed bool,
+    &diagnostic String,
+    reusable String,
+    canRetire bool
+) i32 as foundation_llvm_session_evaluate
+
+extern c fn replayLlvmSessionNative(
+    handle u64,
+    source String,
+    &value i32,
+    &completed bool
+) bool as foundation_llvm_session_replay
+
+extern c fn clearLlvmSessionReplays(handle u64) void as foundation_llvm_session_clear_replays
+
+extern c fn closeLlvmSessionNative(handle u64) void as foundation_llvm_session_close
+
+extern c fn sessionBindingLiveNative(
+    handle u64,
+    slot String
+) bool as foundation_llvm_session_binding_live
+
+struct llvmCellResult {
+    status i32
+    completed bool
+}
+
+struct llvmSession {
+    handle u64 = 0
+
+    fn Open(&self) Result<void, String> {
+        if self.handle != 0 return .Ok
+        var diagnostic = ""
+        const handle = openLlvmSessionNative(&diagnostic)
+        if handle == 0 return .Err(diagnostic)
+        self.handle = handle
+        .Ok
+    }
+
+    fn Evaluate(
+        &self,
+        ir String,
+        entry String,
+        reusable String,
+        canRetire bool
+    ) Result<llvmCellResult, String> {
+        var diagnostic = ""
+        var value i32 = 0
+        var completed = false
+        if evaluateLlvmSessionNative(
+            self.handle, ir, entry, &value, &completed, &diagnostic, reusable, canRetire) != 0 {
+            return .Err(diagnostic)
+        }
+        .Ok(llvmCellResult { status = value completed = completed })
+    }
+
+    fn Replay(&self, source String) Option<llvmCellResult> {
+        if self.handle == 0 return .None
+        var value i32 = 0
+        var completed = false
+        if !replayLlvmSessionNative(self.handle, source, &value, &completed) return .None
+        .Some(llvmCellResult { status = value completed = completed })
+    }
+
+    fn ClearReplays(&self) void {
+        clearLlvmSessionReplays(self.handle)
+    }
+
+    fn BindingLive(&self, slot String) bool {
+        sessionBindingLiveNative(self.handle, slot)
+    }
+
+    fn drop(&self) void {
+        closeLlvmSessionNative(self.handle)
+    }
+}

@@ -1,0 +1,88 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.env
+import std.fs
+import std.path
+import std.text
+
+struct shellConfig {
+    contents String = ""
+    initializes bool = false
+}
+
+fn readShellConfig() Option<shellConfig> {
+    const file = match fnshcache.ConfigPath() {
+        None: { return .Some(shellConfig {}) }
+        Some(value): value
+    }
+    const exists = fs.Exists(file) else {
+        compilerProcessFailure("cannot check fnsh configuration " + file)
+        return .None
+    }
+    if !exists return .Some(shellConfig {})
+    const contents = fs.ReadTextSync(file, 16777216) else {
+        compilerProcessFailure("cannot read fnsh configuration " + file)
+        return .None
+    }
+    var parsed = parseSource(text.Copy(contents), 0)
+    if parsed.diagnostics.hasErrors() {
+        var sources = newArena<projectSource>()
+        discard sources.add(projectSource {
+            path = text.Copy(file)
+            identity = text.Copy(file)
+            contents = text.Copy(contents)
+            packageName = "fnsh"
+        })
+        const diagnostics = replace parsed.diagnostics with newDiagnostics()
+        writeCompilerDiagnostics($diagnostics, &sources, file)
+        return .None
+    }
+    if parsed.program.hasPackageDeclaration {
+        compilerProcessFailure("fnsh configuration inherits its package: " + file)
+        return .None
+    }
+    const initializer = shellFunctionBody(&parsed.program, "fnshConfigure")
+    const initializes = match initializer {
+        None: false
+        Some(body): { discard body true }
+    }
+    .Some(shellConfig { contents = contents initializes = initializes })
+}
+
+fn shellFunctionBody(&source program, name String) Option<u64> {
+    var index u64 = 0
+    while index < source.functions.len() {
+        const function = match source.functions.take(index) {
+            None: panic("fnsh function slot is empty")
+            Some(value): value
+        }
+        const found = function.name == name && function.hasBody
+        const body = function.body
+        source.functions.restore(index, $function)
+        if found return .Some(body)
+        index += 1
+    }
+    .None
+}
+
+fn addShellConfig(&overlays arena<projectOverlay>, input String, packageName String, config shellConfig) void {
+    if text.IsEmpty(config.contents) return
+    const header = if text.IsEmpty(packageName) { "" } else { "package " + packageName + "\n" }
+    discard overlays.add(newProjectOverlay(input + ".fnsh-config.fn", header + config.contents))
+}
+
+fn initializeShellScript(&source program, contents String) String {
+    const entry = match shellFunctionBody(&source, "main") {
+        None: { return text.Copy(contents) }
+        Some(value): value
+    }
+    const body = match source.blocks.take(entry) {
+        None: panic("fnsh script body slot is empty")
+        Some(value): value
+    }
+    const opening = body.span.offset + 1
+    source.blocks.restore(entry, $body)
+    shellInputSlice(contents, 0, opening) + "\nfnshConfigure()\n" +
+        shellInputSlice(contents, opening, text.ByteLen(contents))
+}

@@ -947,21 +947,23 @@ fn analyzeSemanticExpressionStatement(
     &statement expressionStatement,
     span sourceSpan
 ) bool {
+    const display = shellDisplaysExpression(&analyzer.model, statement.expression)
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
     if semanticFunctionTask(&source, analyzer.state.currentFunction) {
         analyzer.state.taskWaitRoot = .Some(statement.expression)
         analyzer.state.taskWaitVoidStatement = true
     }
+    const mode = if display { expressionUse.Inspect } else { expressionUse.Consume }
     var type = analyzeSemanticExpressionWithoutExpected(
-        &analyzer, &source, statement.expression, .Consume)
+        &analyzer, &source, statement.expression, mode)
     analyzer.state.taskWaitRoot = previousRoot
     analyzer.state.taskWaitVoidStatement = previousVoid
-    if isSemanticResult(&source, &type) {
+    if !display && isSemanticResult(&source, &type) {
         analyzer.diagnostics.reportError(
             "FDN2051", "Result value must be handled or discarded", span)
     }
-    if requiresSemanticDrop(&analyzer, &source, &type) {
+    if !display && requiresSemanticDrop(&analyzer, &source, &type) {
         analyzer.diagnostics.reportError(
             "FDN2076", "owned value must be handled or discarded", span)
     }

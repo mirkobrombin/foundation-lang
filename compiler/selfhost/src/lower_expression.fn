@@ -720,6 +720,18 @@ fn lowerSemanticCallExpression(
     var arguments = newArena<u64>()
     var pending = collections.NewList<u64>()
     var index u64 = 0
+    if !text.IsEmpty(target.shellCommand) {
+        const name = addFirExpression(&function,
+            $firExpressionValue.StringValue(firStringExpression {
+                value = text.Copy(target.shellCommand)
+            }), stringSemanticType(), span)
+        discard arguments.add(addFirExpression(&function,
+            $firExpressionValue.Ownership(firOwnershipExpression {
+                operation = .View
+                operand = name
+                implicitRead = true
+            }), unarySemanticType(.View, stringSemanticType()), span))
+    }
     const lowersArguments = !target.kind.Matches("OffsetOf")
     const skipsName = target.kind.Matches("Syscall") && target.fieldPath.len() != 0
     while lowersArguments && !call.arguments.IsEmpty() {

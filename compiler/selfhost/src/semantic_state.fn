@@ -110,6 +110,7 @@ struct semanticAnalyzerState {
     closureOuterNames own arena<String>
     currentPackageOverride String
     transientBorrowsAllowed bool
+    shellCommands bool = false
     spawnCall Option<u64>
     transferRoot Option<u64>
     taskWaitRoot Option<u64>
@@ -225,6 +226,7 @@ fn findSemanticSymbol(&symbols arena<semanticSymbol>, name String) Option<u64> {
 struct semanticSymbolTable {
     entries own arena<semanticSymbol>
     buckets own arena<own arena<u64>>
+    bucketMask u64
 
     fn len(self) u64 {
         self.entries.len()
@@ -240,19 +242,27 @@ struct semanticSymbolTable {
 }
 
 fn newSemanticSymbolTable() own semanticSymbolTable {
-    var buckets = newArena<own arena<u64>>()
-    while buckets.len() < 4096 {
-        discard buckets.add($newArena<u64>())
-    }
-    own semanticSymbolTable { entries = newArena<semanticSymbol>() buckets = buckets }
+    newSemanticSymbolTableWithBuckets(4096)
 }
 
-fn semanticSymbolBucket(name String) u64 {
-    projectHashText(11, name) % 4096
+fn newSemanticSymbolTableWithBuckets(bucketCount u64) own semanticSymbolTable {
+    var buckets = newArena<own arena<u64>>()
+    while buckets.len() < bucketCount {
+        discard buckets.add($newArena<u64>())
+    }
+    own semanticSymbolTable {
+        entries = newArena<semanticSymbol>()
+        buckets = buckets
+        bucketMask = bucketCount - 1
+    }
+}
+
+fn semanticSymbolBucket(name String, mask u64) u64 {
+    projectHashText(11, name) & mask
 }
 
 fn findSemanticTableSymbol(&symbols semanticSymbolTable, name String) Option<u64> {
-    const bucket = semanticSymbolBucket(name)
+    const bucket = semanticSymbolBucket(name, symbols.bucketMask)
     var slot = match symbols.buckets.take(bucket) {
         None: panic("semantic symbol bucket is empty")
         Some(slot): slot
@@ -286,7 +296,7 @@ fn addSemanticTableSymbol(
     match findSemanticTableSymbol(&symbols, name) {
         None: {
             const entry = symbols.entries.add(semanticSymbol { name = text.Copy(name) id = id })
-            const bucket = semanticSymbolBucket(name)
+            const bucket = semanticSymbolBucket(name, symbols.bucketMask)
             var slot = match symbols.buckets.take(bucket) {
                 None: panic("semantic symbol bucket is empty")
                 Some(slot): slot
@@ -299,6 +309,28 @@ fn addSemanticTableSymbol(
             discard existing
             false
         }
+    }
+}
+
+fn truncateSemanticTable(&symbols semanticSymbolTable, length u64) void {
+    while symbols.entries.len() > length {
+        const index = symbols.entries.len() - 1
+        const symbol = match symbols.entries.take(index) {
+            None: panic("semantic symbol slot is empty")
+            Some(value): value
+        }
+        const bucket = semanticSymbolBucket(symbol.name, symbols.bucketMask)
+        var slot = match symbols.buckets.take(bucket) {
+            None: panic("semantic symbol bucket is empty")
+            Some(value): value
+        }
+        const last = slot.len() - 1
+        if projectBucketEntry(&slot, last) != index {
+            panic("semantic symbol bucket is out of order")
+        }
+        slot.truncate(last)
+        symbols.buckets.restore(bucket, $slot)
+        symbols.entries.truncate(index)
     }
 }
 

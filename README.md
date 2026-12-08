@@ -157,6 +157,11 @@ cmake --build --preset dev --target foundation_selfhost_bootstrap
 ./build/dev/foundationc-selfhost version
 ```
 
+## fnsh
+
+The Linux SDK includes [fnsh](docs/fnsh.md), an interactive Foundation shell and script
+launcher. Run `fnsh` for a prompt or `fnsh script.fn` to run a file.
+
 ## Documentation
 
 - [Language reference](docs/language.md)

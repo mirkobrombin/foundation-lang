@@ -1,7 +1,9 @@
 package std.process
 
 import std.bytes
+import std.collections
 import std.concurrent
+import std.text
 
 enum Error {
     NotFound
@@ -16,10 +18,33 @@ enum Error {
     Unavailable
 }
 
+struct FileRedirection {
+    Path String = ""
+    Append bool = false
+}
+
+struct Redirections {
+    Stdin String = ""
+    Stdout FileRedirection = FileRedirection {}
+    Stderr FileRedirection = FileRedirection {}
+}
+
+struct EnvironmentVariable {
+    Name String
+    Value String
+}
+
 struct Options {
     WorkingDirectory Option<String>
     InheritEnvironment bool
     OutputLimit u64
+    Redirections Option<Redirections> = .None
+    Environment Option<own collections.List<EnvironmentVariable>> = .None
+}
+
+struct PipeStatus {
+    Producer i32
+    Consumer i32
 }
 
 struct Output {
@@ -56,6 +81,72 @@ struct Command {
         const status = addEnvironmentNative(self.handle, entry)
         if status == 0 return .Ok
         .Err(errorFor(status))
+    }
+
+    fn AddEnvironmentVariable(&self, variable EnvironmentVariable) Result<void, Error> {
+        if text.Contains(variable.Name, "=") return .Err(.InvalidEnvironment)
+        self.AddEnvironment(variable.Name + "=" + variable.Value)
+    }
+
+    // An empty path keeps the default stream for RunForeground, Replace, and pipelines.
+    fn SetRedirections(&self, redirections Redirections) Result<void, Error> {
+        const status = setRedirectionsNative(self.handle, redirections.Stdin,
+            redirections.Stdout.Path, redirections.Stderr.Path,
+            redirections.Stdout.Append, redirections.Stderr.Append)
+        if status == 0 return .Ok
+        .Err(errorFor(status))
+    }
+
+    // Replaces the process using its current environment and working directory.
+    fn Replace(&self) Result<void, Error> {
+        var handle = replace self.handle with 0
+        if handle == 0 return .Err(.Closed)
+
+        const status = replaceNative(handle)
+        closeNative(&handle)
+        .Err(errorFor(status))
+    }
+
+    // Runs the command with the process's standard input, output, and error streams.
+    fn RunForeground(&self) Result<i32, Error> {
+        var handle = replace self.handle with 0
+        if handle == 0 return .Err(.Closed)
+
+        var exitCode i32 = 0
+        const status = runForegroundNative(handle, &exitCode)
+        closeNative(&handle)
+        if status != 0 return .Err(errorFor(status))
+        .Ok(exitCode)
+    }
+
+    fn RunRedirected(
+        &self,
+        input String,
+        output String,
+        error String,
+        append bool
+    ) Result<i32, Error> {
+        var handle = replace self.handle with 0
+        if handle == 0 return .Err(.Closed)
+
+        var exitCode i32 = 0
+        const status = runRedirectedNative(handle, input, output, error, append, &exitCode)
+        closeNative(&handle)
+        if status != 0 return .Err(errorFor(status))
+        .Ok(exitCode)
+    }
+
+    fn PipeTo(&self, &consumer Command) Result<PipeStatus, Error> {
+        if self.handle == 0 || consumer.handle == 0 return .Err(.Closed)
+        var first = replace self.handle with 0
+        var second = replace consumer.handle with 0
+        var producerExit i32 = 0
+        var consumerExit i32 = 0
+        const status = runPipeNative(first, second, &producerExit, &consumerExit)
+        closeNative(&first)
+        closeNative(&second)
+        if status != 0 return .Err(errorFor(status))
+        .Ok(PipeStatus { Producer = producerExit Consumer = consumerExit })
     }
 
     fn Capture(&self) Result<own Output, Error> {
@@ -113,6 +204,33 @@ extern c fn addEnvironmentNative(
     handle u64,
     entry String
 ) i32 as foundation_runtime_process_add_environment
+extern c fn replaceNative(handle u64) i32 as foundation_runtime_process_replace
+extern c fn runRedirectedNative(
+    handle u64,
+    input String,
+    output String,
+    error String,
+    append bool,
+    &exitCode i32
+) i32 as foundation_runtime_process_run_redirected
+extern c fn setRedirectionsNative(
+    handle u64,
+    input String,
+    output String,
+    error String,
+    appendOutput bool,
+    appendError bool
+) i32 as foundation_runtime_process_set_redirections
+extern c fn runPipeNative(
+    producer u64,
+    consumer u64,
+    &producerExit i32,
+    &consumerExit i32
+) i32 as foundation_runtime_process_run_pipe
+extern c fn runForegroundNative(
+    handle u64,
+    &exitCode i32
+) i32 as foundation_runtime_process_run_foreground
 extern c fn runNative(
     handle u64,
     &exitCode i32,
@@ -123,6 +241,12 @@ extern c fn currentIDNative() u64 as foundation_runtime_process_current_id
 extern c fn executableNative(
     &result String
 ) i32 as foundation_runtime_process_executable
+extern c fn workingDirectoryNative(
+    &result String
+) i32 as foundation_runtime_process_working_directory
+extern c fn changeWorkingDirectoryNative(
+    directory String
+) i32 as foundation_runtime_process_change_working_directory
 extern c fn closeNative(
     &handle u64
 ) void as foundation_runtime_process_close
@@ -159,6 +283,20 @@ fn Executable() Result<String, Error> {
     .Err(errorFor(status))
 }
 
+fn WorkingDirectory() Result<String, Error> {
+    var result = ""
+    const status = workingDirectoryNative(&result)
+    if status == 0 return .Ok(result)
+    .Err(errorFor(status))
+}
+
+// Changes the working directory for the entire process.
+fn ChangeWorkingDirectory(directory String) Result<void, Error> {
+    const status = changeWorkingDirectoryNative(directory)
+    if status == 0 return .Ok
+    .Err(errorFor(status))
+}
+
 fn Open(
     program String,
     $options Options
@@ -167,6 +305,8 @@ fn Open(
         WorkingDirectory
         InheritEnvironment
         OutputLimit
+        Redirections as configuredStreams
+        Environment as configuredEnvironment
     } = options
     var handle u64 = 0
     const status = openNative(
@@ -183,6 +323,25 @@ fn Open(
         Some(workingDirectory): {
             command.SetWorkingDirectory(workingDirectory) else error {
                 return .Err(error)
+            }
+        }
+    }
+    match configuredStreams {
+        None: {}
+        Some(streams): {
+            command.SetRedirections(streams) else error { return .Err(error) }
+        }
+    }
+    match configuredEnvironment {
+        None: {}
+        Some(variables): {
+            var pending = variables
+            while !pending.IsEmpty() {
+                const variable = match pending.PopFront() {
+                    None: panic("process environment list is empty")
+                    Some(value): value
+                }
+                command.AddEnvironmentVariable(variable) else error { return .Err(error) }
             }
         }
     }

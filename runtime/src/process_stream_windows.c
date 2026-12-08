@@ -208,6 +208,9 @@ int32_t foundation_runtime_process_stream_start(uint64_t process_handle, uint64_
     if (configuration == NULL) {
         return FDN_STREAM_CLOSED;
     }
+    if (fdn_process_has_redirections(configuration)) {
+        return FDN_STREAM_INVALID_ARGUMENT;
+    }
     program = fdn_process_windows_program(configuration);
     command = fdn_process_windows_command(configuration);
     environment = fdn_process_windows_environment(configuration);

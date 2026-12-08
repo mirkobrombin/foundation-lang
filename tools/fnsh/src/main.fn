@@ -1,0 +1,56 @@
+package fnsh
+
+import std.io
+import std.path
+import std.process
+
+fn launchMcp() i32 {
+    const executable = process.Executable() else {
+        discard io.WriteStderrText("fnsh: cannot locate the SDK bin directory\n")
+        return 1
+    }
+    const server = path.Join(path.Parent(executable), "foundation-mcp")
+    exec(server, ["stdio", "--fnsh"]) else {
+        discard io.WriteStderrText("fnsh: cannot start the SDK's foundation-mcp\n")
+        return 1
+    }
+    0
+}
+
+fn showHelp() void {
+    print("Usage: fnsh [script.fn [arguments] | --help | --mcp]")
+    print("")
+    print("  --mcp    Start the Foundation SDK MCP server with the fnsh guide.")
+    print("")
+    print("MCP client configuration:")
+    print("{\"command\":\"/path/to/sdk/bin/fnsh\",\"args\":[\"--mcp\"]}")
+}
+
+fn launchSession() i32 {
+    const executable = process.Executable() else {
+        discard io.WriteStderrText("fnsh: cannot locate the SDK bin directory\n")
+        return 1
+    }
+    const compiler = path.Join(path.Parent(executable), "foundationc")
+    exec(compiler, ["shell-session"]) else {
+        discard io.WriteStderrText("fnsh: cannot start the SDK compiler\n")
+        return 1
+    }
+    0
+}
+
+fn main(arguments [String]) i32 {
+    if len(arguments) == 0 return launchSession()
+    if len(arguments) == 1 {
+        if arguments[0] == "--mcp" return launchMcp()
+        if arguments[0] == "--help" {
+            showHelp()
+            return 0
+        }
+    }
+    if len(arguments) != 0 && path.Extension(arguments[0]) == ".fn" {
+        return runScript(arguments[0], arguments)
+    }
+    discard io.WriteStderrText("fnsh: expected a .fn script, --help, or --mcp\n")
+    2
+}

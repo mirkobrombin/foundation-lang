@@ -1,0 +1,458 @@
+package foundation.compiler
+
+import std.format
+import std.io
+import std.terminal
+import std.text
+
+extern c fn drawShellEditor(
+    full String,
+    prefix String,
+    columns u64,
+    firstRender bool,
+    &row u64,
+    &lastRow u64,
+    &display String
+) void as foundation_shell_draw_editor
+
+struct shellEditor {
+    columns u64 = 80
+    cursorRow u64 = 0
+    lastRow u64 = 0
+    firstRender bool = true
+    input shellInput = shellInput {}
+    query String = ""
+    searching bool = false
+    matchIndex Option<u64> = .None
+    historyIndex Option<u64> = .None
+    draft shellInput = shellInput {}
+    escape u8 = 0
+    escapeParameter u64 = 0
+    codePoint u64 = 0
+    continuation u8 = 0
+    minimum u64 = 0
+}
+
+struct shellKillBuffer {
+    value String = ""
+}
+
+fn shellLastCharacter(value String) u64 {
+    var position = text.ByteLen(value)
+    while position != 0 {
+        position -= 1
+        const current = text.ByteAt(value, position) else { return 0 }
+        if current < 128 || current >= 192 return position
+    }
+    0
+}
+
+fn shellFirstCharacterEnd(value String) u64 {
+    const size = text.ByteLen(value)
+    var position u64 = 1
+    while position < size {
+        const current = text.ByteAt(value, position) else { return size }
+        if current < 128 || current >= 192 return position
+        position += 1
+    }
+    size
+}
+
+fn shellInsertCharacter(&editor shellEditor, byte u64) Option<String> {
+    if byte < 128 {
+        editor.continuation = 0
+        editor.codePoint = byte
+        editor.minimum = 0
+    } else {
+        if byte >= 194 && byte < 245 {
+            editor.continuation = 1
+            editor.minimum = 160
+            editor.codePoint = byte & 31
+            if byte >= 224 {
+                editor.continuation = 2
+                editor.minimum = 2048
+                editor.codePoint = byte & 15
+            }
+            if byte >= 240 {
+                editor.continuation = 3
+                editor.minimum = 65536
+                editor.codePoint = byte & 7
+            }
+            return .None
+        }
+        if byte < 128 || byte >= 192 || editor.continuation == 0 return .None
+        editor.codePoint = (editor.codePoint << 6) | (byte & 63)
+        editor.continuation -= 1
+        if editor.continuation != 0 return .None
+    }
+    if editor.codePoint < editor.minimum return .None
+    shellCodePoint(editor.codePoint)
+}
+
+fn shellCodePoint(codePoint u64) Option<String> {
+    var builder = text.NewBuilder()
+    const written = builder.WriteCodePoint(codePoint) else { return .None }
+    discard written
+    const result = builder.Finish() else { return .None }
+    .Some(result)
+}
+
+fn shellFindHistory(&editor shellEditor, &history arena<String>, limit u64) void {
+    var index = limit
+    while index != 0 {
+        index -= 1
+        const line = cStringAt(&history, index)
+        if text.Contains(line, editor.query) {
+            editor.input = shellInput { before = line }
+            editor.matchIndex = .Some(index)
+            return
+        }
+    }
+    editor.matchIndex = .None
+}
+
+fn shellHistorySearch(&editor shellEditor, &history arena<String>) void {
+    if !editor.searching {
+        editor.searching = true
+        editor.query = ""
+        editor.matchIndex = .None
+    }
+    const limit = match editor.matchIndex {
+        None: history.len()
+        Some(value): value
+    }
+    shellFindHistory(&editor, &history, limit)
+}
+
+fn shellEditorMove(&input shellInput, right bool) void {
+    if right {
+        if text.IsEmpty(input.after) return
+        const end = shellFirstCharacterEnd(input.after)
+        input.before = input.before + shellInputSlice(input.after, 0, end)
+        input.after = shellInputSlice(input.after, end, text.ByteLen(input.after))
+        return
+    }
+    if text.IsEmpty(input.before) return
+    const end = shellLastCharacter(input.before)
+    input.after = shellInputSlice(input.before, end, text.ByteLen(input.before)) + input.after
+    input.before = shellInputSlice(input.before, 0, end)
+}
+
+fn shellEditorDisplay(value String) String {
+    var remaining = text.Copy(value)
+    var rendered = ""
+    while true {
+        const separator = match text.Find(remaining, "\n") {
+            None: { return rendered + remaining }
+            Some(value): value
+        }
+        rendered = rendered + shellInputSlice(remaining, 0, separator) + "\\n"
+        remaining = shellInputSlice(remaining, separator + 1, text.ByteLen(remaining))
+    }
+    rendered
+}
+
+fn shellEditorRender(&editor shellEditor, prompt String, color bool) void {
+    const input = editor.input.before + editor.input.after
+    const position = text.ByteLen(editor.input.before)
+    const before = if color {
+        shellHighlight(input, position)
+    } else {
+        shellEditorDisplay(editor.input.before)
+    }
+    const label = if editor.searching { "(reverse-i-search) " + editor.query + ": " } else {
+        text.Copy(prompt)
+    }
+    const prefix = label + before
+    const full = if editor.searching || text.IsEmpty(editor.input.after) {
+        text.Copy(prefix)
+    } else {
+        label + if color { shellHighlight(input, text.ByteLen(input)) } else {
+            before + shellEditorDisplay(editor.input.after)
+        }
+    }
+    var cursor = editor.cursorRow
+    var last = editor.lastRow
+    var display = ""
+    drawShellEditor(full, prefix, editor.columns, editor.firstRender, &cursor, &last, &display)
+    editor.firstRender = false
+    editor.cursorRow = cursor
+    editor.lastRow = last
+    discard io.WriteStdoutText(display)
+}
+
+fn shellEditorNewline(&editor shellEditor, suffix String) void {
+    if editor.cursorRow < editor.lastRow {
+        match shellCodePoint(27) {
+            None: {}
+            Some(escape): {
+                discard io.WriteStdoutText(escape + "[" +
+                    format.U64(editor.lastRow - editor.cursorRow) + "B")
+            }
+        }
+    }
+    discard io.WriteStdoutText(suffix + "\r\n")
+    editor.cursorRow = 0
+    editor.lastRow = 0
+}
+
+fn shellEditorKey(&editor shellEditor, byte u64) u64 {
+    if byte == 27 {
+        editor.escape = 1
+        editor.escapeParameter = 0
+        return 0
+    }
+    if editor.escape == 1 {
+        editor.escape = 2 if byte == 91 || byte == 79 else 0
+        return 0
+    }
+    if editor.escape == 0 return byte
+    if byte >= 48 && byte <= 57 {
+        if editor.escapeParameter < 1000 {
+            editor.escapeParameter = editor.escapeParameter * 10 + byte - 48
+        }
+        return 0
+    }
+    if byte < 64 || byte > 126 return 0
+    editor.escape = 0
+    if byte == 65 return 16
+    if byte == 66 return 14
+    if byte == 67 return 6
+    if byte == 68 return 2
+    if byte == 70 return 5
+    if byte == 72 return 1
+    if byte != 126 return 0
+    if editor.escapeParameter == 1 || editor.escapeParameter == 7 return 1
+    if editor.escapeParameter == 3 return 4
+    if editor.escapeParameter == 4 || editor.escapeParameter == 8 return 5
+    0
+}
+
+fn shellHistoryStep(&editor shellEditor, &history arena<String>, older bool) void {
+    const end = history.len()
+    const position = match editor.historyIndex {
+        None: {
+            if !older || end == 0 return
+            editor.draft = shellInput {
+                before = text.Copy(editor.input.before)
+                after = text.Copy(editor.input.after)
+            }
+            end
+        }
+        Some(index): index
+    }
+    if older && position == 0 return
+    const selected = if older { position - 1 } else { position + 1 }
+    if selected == end {
+        editor.input = replace editor.draft with shellInput {}
+        editor.historyIndex = .None
+        return
+    }
+    editor.input = shellInput { before = cStringAt(&history, selected) }
+    editor.historyIndex = .Some(selected)
+}
+
+fn shellWordStart(value String) u64 {
+    var index = text.ByteLen(value)
+    while index != 0 {
+        const byte = text.ByteAt(value, index - 1) else { return index }
+        if byte != 32 && byte != 9 break
+        index -= 1
+    }
+    while index != 0 {
+        const byte = text.ByteAt(value, index - 1) else { return index }
+        if byte == 32 || byte == 9 break
+        index -= 1
+    }
+    index
+}
+
+fn shellEditorControl(
+    &editor shellEditor,
+    &history arena<String>,
+    &killed shellKillBuffer,
+    key u64
+) bool {
+    editor.searching = false
+    if key == 1 {
+        editor.input.after = editor.input.before + editor.input.after
+        editor.input.before = ""
+        return true
+    }
+    if key == 5 {
+        editor.input.before = editor.input.before + editor.input.after
+        editor.input.after = ""
+        return true
+    }
+    if key == 2 || key == 6 {
+        shellEditorMove(&editor.input, key == 6)
+        return true
+    }
+    if key == 4 {
+        if text.IsEmpty(editor.input.after) return false
+        const end = shellFirstCharacterEnd(editor.input.after)
+        editor.input.after = shellInputSlice(editor.input.after, end,
+            text.ByteLen(editor.input.after))
+        return true
+    }
+    if key == 11 {
+        if text.IsEmpty(editor.input.after) return false
+        killed.value = replace editor.input.after with ""
+        return true
+    }
+    if key == 12 {
+        const escape = match shellCodePoint(27) {
+            None: { return false }
+            Some(value): value
+        }
+        discard io.WriteStdoutText(escape + "[H" + escape + "[2J")
+        editor.cursorRow = 0
+        editor.lastRow = 0
+        return true
+    }
+    if key == 14 || key == 16 {
+        shellHistoryStep(&editor, &history, key == 16)
+        return true
+    }
+    if key == 21 {
+        if text.IsEmpty(editor.input.before) return false
+        killed.value = replace editor.input.before with ""
+        return true
+    }
+    if key == 23 {
+        if text.IsEmpty(editor.input.before) return false
+        const start = shellWordStart(editor.input.before)
+        killed.value = shellInputSlice(editor.input.before, start, text.ByteLen(editor.input.before))
+        editor.input.before = shellInputSlice(editor.input.before, 0, start)
+        return true
+    }
+    if key != 25 return false
+    editor.input.before = editor.input.before + killed.value
+    true
+}
+
+fn shellEditorByte(
+    &editor shellEditor,
+    &history arena<String>,
+    &killed shellKillBuffer,
+    &functions arena<String>,
+    &bindings arena<shellBinding>,
+    raw u64
+) bool {
+    const byte = shellEditorKey(&editor, raw)
+    if byte == 0 return false
+    if byte == 9 {
+        editor.searching = false
+        const choices = completeShellInput(&editor.input, &functions, &bindings)
+        if !text.IsEmpty(choices) {
+            shellEditorNewline(&editor, "")
+            discard io.WriteStdoutText(choices + "\r\n")
+        }
+        return true
+    }
+    if byte == 18 {
+        shellHistorySearch(&editor, &history)
+        return true
+    }
+    if byte == 127 || byte == 8 {
+        if editor.searching {
+            editor.query = shellInputSlice(editor.query, 0, shellLastCharacter(editor.query))
+            const end = history.len()
+            shellFindHistory(&editor, &history, end)
+            return true
+        }
+        editor.input.before = shellInputSlice(
+            editor.input.before, 0, shellLastCharacter(editor.input.before))
+        return true
+    }
+    if byte < 32 return shellEditorControl(&editor, &history, &killed, byte)
+    match shellInsertCharacter(&editor, byte) {
+        None: false
+        Some(value): {
+            if editor.searching {
+                editor.query = editor.query + value
+                const end = history.len()
+                shellFindHistory(&editor, &history, end)
+            } else {
+                editor.input.before = editor.input.before + value
+            }
+            true
+        }
+    }
+}
+
+enum shellLine {
+    Line(String)
+    Cancelled
+    End
+}
+
+fn readShellLine(
+    &history arena<String>,
+    &killed shellKillBuffer,
+    &functions arena<String>,
+    &bindings arena<shellBinding>,
+    multiline bool
+) shellLine {
+    const opened = terminal.Open() else {
+        discard io.WriteStdoutText("...> " if multiline else "fnsh> ")
+        const pending = spawn io.ReadStdinLine()
+        const line = $pending.wait() else { return .End }
+        return match line {
+            None: .End
+            Some(value): .Line(value)
+        }
+    }
+    const terminal.Terminal { Size Reader Controller } = opened
+    var reader = Reader
+    var controller = Controller
+    var editor = shellEditor { columns = u64.From(Size.Columns) }
+    const color = shellPromptColors()
+    const prompt = shellTerminalPrompt(multiline, color)
+    shellEditorRender(&editor, prompt, color)
+    while true {
+        const pending = spawn terminal.ReadEdit($reader, 256)
+        const terminal.ReadOutcome { Reader as returned Value } = $pending.wait()
+        reader = returned
+        const event = Value else { return .End }
+        const bytes = match event {
+            EOF: { return .End }
+            Resize(value): {
+                editor.columns = u64.From(value.Columns)
+                shellEditorRender(&editor, prompt, color)
+                continue
+            }
+            Data(value): value
+        }
+        const size = bytes.Len() else { return .End }
+        var index u64 = 0
+        var changed = false
+        while index < size {
+            const byte = bytes.At(index) else { return .End }
+            index += 1
+            if byte == 3 {
+                shellEditorNewline(&editor, "^C")
+                return .Cancelled
+            }
+            if byte == 4 && text.IsEmpty(editor.input.before) && text.IsEmpty(editor.input.after) {
+                shellEditorNewline(&editor, "")
+                return .End
+            }
+            if byte == 13 || byte == 10 {
+                if changed {
+                    shellEditorRender(&editor, prompt, color)
+                }
+                shellEditorNewline(&editor, "")
+                discard controller.Close()
+                return .Line(editor.input.before + editor.input.after)
+            }
+            if shellEditorByte(&editor, &history, &killed, &functions, &bindings, byte) {
+                changed = true
+            }
+        }
+        if changed {
+            shellEditorRender(&editor, prompt, color)
+        }
+    }
+    .End
+}

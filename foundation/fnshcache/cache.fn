@@ -1,0 +1,224 @@
+package foundation.fnshcache
+
+import std.bytes
+import std.env
+import std.fs
+import std.path
+import std.text
+
+extern c fn shellCacheCompilerIdentity(
+    &identity String
+) bool as foundation_shell_cache_compiler_identity
+
+extern c fn shellCacheFileIdentity(
+    file String,
+    &identity String
+) bool as foundation_shell_cache_file_identity
+
+extern c fn openShellCacheNative(
+    key String,
+    &temporary String,
+    &executable String,
+    &ready bool
+) u64 as foundation_shell_cache_open
+
+extern c fn Publish(handle u64) bool as foundation_shell_cache_publish
+extern c fn closeShellCacheNative(handle u64) void as foundation_shell_cache_close
+
+struct Cache {
+    Handle u64 = 0
+    Temporary String = ""
+    Executable String = ""
+    Ready bool = false
+
+    fn drop(&self) void {
+        closeShellCacheNative(self.Handle)
+    }
+}
+
+enum DigestMode {
+    Contents
+    Stamps
+    SourceStamps
+}
+
+fn Empty() Cache {
+    Cache {}
+}
+
+fn Open(key String) Cache {
+    var temporary = ""
+    var executable = ""
+    var ready = false
+    const handle = openShellCacheNative(key, &temporary, &executable, &ready)
+    Cache {
+        Handle = handle
+        Temporary = temporary
+        Executable = executable
+        Ready = ready
+    }
+}
+
+fn DigestFile(&hash bytes.Sha256, file String) bool {
+    const data = fs.ReadBytesSync(file, 536870912) else { return false }
+    const size = data.Len() else { return false }
+    WriteEntryHeader(&hash, file, size) && WriteBytes(&hash, data)
+}
+
+fn shellDigestStamp(&hash bytes.Sha256, file String) bool {
+    var identity = ""
+    shellCacheFileIdentity(file, &identity) &&
+        WriteEntryHeader(&hash, file, text.ByteLen(identity)) &&
+        WriteText(&hash, identity)
+}
+
+fn shellDigestTreeStamp(&hash bytes.Sha256, &tree fs.TreeReader, file String) bool {
+    const identity = match tree.CurrentFileIdentity() {
+        None: { return shellDigestStamp(&hash, file) }
+        Some(value): value
+    }
+    WriteEntryHeader(&hash, file, text.ByteLen(identity)) && WriteText(&hash, identity)
+}
+
+fn shellDigestTree(&hash bytes.Sha256, root String, mode DigestMode) bool {
+    const selectedTree = match mode {
+        Contents: fs.OpenTree(root, 100000, 4096)
+        _: fs.OpenTreeWithIdentities(root, 100000, 4096)
+    }
+    const opened = selectedTree else { return false }
+    var reader = opened
+    while true {
+        const selected = reader.Next() else { return false }
+        const entry = match selected {
+            None: { return true }
+            Some(value): value
+        }
+        match entry.Kind {
+            File: {
+                const added = match mode {
+                    Contents: DigestFile(&hash, path.Join(root, entry.Path))
+                    Stamps: shellDigestTreeStamp(&hash, &reader, path.Join(root, entry.Path))
+                    SourceStamps: path.Extension(entry.Path) != ".fn" ||
+                        shellDigestTreeStamp(&hash, &reader, path.Join(root, entry.Path))
+                }
+                if !added return false
+            }
+            Directory: {
+                match mode {
+                    Contents: {}
+                    _: {
+                        if !WriteEntryHeader(&hash, path.Join(root, entry.Path), 0) {
+                            return false
+                        }
+                    }
+                }
+            }
+            _: { return false }
+        }
+    }
+    false
+}
+
+fn DigestCompiler(&hash bytes.Sha256, compiler String) bool {
+    var identity = ""
+    if !shellCacheCompilerIdentity(&identity) return DigestFile(&hash, compiler)
+    WriteEntryHeader(&hash, "running compiler", text.ByteLen(identity)) &&
+        WriteText(&hash, identity)
+}
+
+fn DigestRuntime(
+    &hash bytes.Sha256,
+    sdk String,
+    compiler String,
+    mode DigestMode
+) bool {
+    const root = fs.Canonicalize(path.Join(sdk, "runtime")) else { return false }
+    if !shellDigestTree(&hash, root, mode) return false
+
+    const archive = match Environment("FOUNDATION_C_RUNTIME_ARCHIVE") {
+        None: ""
+        Some(value): value
+    }
+    if !text.IsEmpty(archive) {
+        const added = match mode {
+            Contents: DigestFile(&hash, archive)
+            _: shellDigestStamp(&hash, archive)
+        }
+        if !added return false
+    }
+
+    const localRuntime = path.Join(path.Parent(compiler), "runtime")
+    const localBitcode = path.Join(localRuntime, "bitcode")
+    const exists = fs.Exists(localBitcode) else { return false }
+    if !exists return true
+    const bitcode = fs.Canonicalize(localBitcode) else { return false }
+    bitcode == path.Join(root, "bitcode") || shellDigestTree(&hash, bitcode, mode)
+}
+
+fn DigestSettings(&hash bytes.Sha256) bool {
+    const names = [
+        "PATH", "CC", "FOUNDATION_CC", "FOUNDATION_C_COMPILER", "FOUNDATION_CLANG",
+        "FOUNDATION_C_RUNTIME_ARCHIVE", "FOUNDATION_SDK_ROOT",
+        "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "SDKROOT"
+    ]
+    for name in names {
+        const configured = env.Get(name) else { return false }
+        const value = match configured {
+            None: ""
+            Some(value): value
+        }
+        if !WriteEntryHeader(&hash, name, text.ByteLen(value)) ||
+            !WriteText(&hash, value) {
+            return false
+        }
+    }
+    true
+}
+
+fn shellDigestConfig(&hash bytes.Sha256) bool {
+    const file = match ConfigPath() {
+        None: { return true }
+        Some(value): value
+    }
+    const exists = fs.Exists(file) else { return false }
+    !exists || shellDigestStamp(&hash, file)
+}
+
+fn StandaloneKey(input String, sdk String, compiler String, identity String) Option<String> {
+    if path.Extension(input) != ".fn" return .None
+    if hasProjectManifest(input) return .None
+    for suffix in [".fnsh-prelude.fn", ".fnsh-config.fn"] {
+        const kind = fs.Kind(input + suffix) else { return .None }
+        match kind {
+            Missing: {}
+            _: { return .None }
+        }
+    }
+    var hash = bytes.NewSha256()
+    if !WriteText(&hash, "fnsh-cache/standalone-v2\n") ||
+        !WriteEntryHeader(&hash, "running compiler", text.ByteLen(identity)) ||
+        !WriteText(&hash, identity) ||
+        !shellDigestStamp(&hash, input) ||
+        !shellDigestStamp(&hash, PreludePath(sdk)) ||
+        !shellDigestConfig(&hash) ||
+        !DigestSettings(&hash) ||
+        !DigestRuntime(&hash, sdk, compiler, .Stamps) ||
+        !shellDigestTree(&hash, path.Join(sdk, "std"), .SourceStamps) ||
+        !shellDigestTree(&hash, path.Join(sdk, "foundation"), .SourceStamps) {
+        return .None
+    }
+    const digest = hash.Finish() else { return .None }
+    .Some(DigestHex(digest))
+}
+
+fn RunningCompilerIdentity() Option<String> {
+    var identity = ""
+    if !shellCacheCompilerIdentity(&identity) return .None
+    .Some(identity)
+}
+
+fn CompilerIdentity(file String) Option<String> {
+    var identity = ""
+    if !shellCacheFileIdentity(file, &identity) return .None
+    .Some(identity)
+}

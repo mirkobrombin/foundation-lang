@@ -2945,16 +2945,72 @@ fn semanticStructIsService(&source program, id u64) bool {
     matched
 }
 
+struct semanticExistingFunctionSymbols {
+    cSymbols own arena<String>
+    callbackCancelSymbols own arena<String>
+}
+
+fn collectSemanticExistingFunctionSymbols(
+    &analyzer semanticAnalyzer,
+    &source program,
+    first u64
+) own semanticExistingFunctionSymbols {
+    var cSymbols = semanticFunctionCSymbolsBefore(&source, first)
+    var callbackCancelSymbols = newArena<String>()
+    var index u64 = 0
+    while index < analyzer.model.dataSymbols.len() {
+        const data = match analyzer.model.dataSymbols.take(index) {
+            None: panic("semantic data symbol slot is empty")
+            Some(value): value
+        }
+        discard cSymbols.add(text.Copy(data.cSymbol))
+        analyzer.model.dataSymbols.restore(index, $data)
+        index += 1
+    }
+    index = 0
+    while index < first {
+        var known = match analyzer.model.functions.take(index) {
+            None: panic("semantic function slot is empty")
+            Some(value): value
+        }
+        match replace known.callbackCancelSymbol with .None {
+            None: {}
+            Some(symbol): {
+                discard callbackCancelSymbols.add(text.Copy(symbol))
+                known.callbackCancelSymbol = .Some(symbol)
+            }
+        }
+        analyzer.model.functions.restore(index, $known)
+        index += 1
+    }
+    own semanticExistingFunctionSymbols {
+        cSymbols = cSymbols callbackCancelSymbols = callbackCancelSymbols
+    }
+}
+
 fn declareSemanticFunctions(
     &analyzer semanticAnalyzer,
     &source program
 ) void {
+    var existing = collectSemanticExistingFunctionSymbols(&analyzer, &source, 0)
+    declareSemanticFunctionsFrom(&analyzer, &source, 0, &existing)
+}
+
+fn declareSemanticFunctionsFrom(
+    &analyzer semanticAnalyzer,
+    &source program,
+    first u64,
+    &existing semanticExistingFunctionSymbols
+) void {
     var foundMain = false
-    var cSymbols = newArena<String>()
+    var cSymbols = copyStringArena(&existing.cSymbols)
     var cSymbolShapes = newArena<String>()
-    var callbackCancelSymbols = newArena<String>()
+    var callbackCancelSymbols = copyStringArena(&existing.callbackCancelSymbols)
     var testNames = newArena<String>()
-    var index u64 = 0
+    while cSymbolShapes.len() < cSymbols.len() {
+        discard cSymbolShapes.add("")
+    }
+    var index = first
     while index < source.functions.len() {
         var function = match source.functions.take(index) {
             None: panic("function slot is empty")

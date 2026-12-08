@@ -17,6 +17,7 @@ typedef struct fdn_process fdn_process;
 
 const fdn_process *fdn_process_from_handle(uint64_t handle);
 bool fdn_process_environment_block_required(const fdn_process *process);
+bool fdn_process_has_redirections(const fdn_process *process);
 
 #if defined(_WIN32)
 int32_t fdn_process_windows_status(DWORD error);

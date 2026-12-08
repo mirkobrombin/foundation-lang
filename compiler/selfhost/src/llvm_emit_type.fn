@@ -154,6 +154,9 @@ fn llvmFunctionName(&program firProgram, function u64) String {
     if function == program.main return "fdn_program_main"
     if function >= program.functions.len() return "fdn_invalid_function"
     var declaration = cFunctionAt(&program, function)
+    if declaration.sessionDefinition || declaration.sessionImport {
+        return "fdn_fn_" + llvmSafeName(declaration.name) + "_session"
+    }
     var result = "fdn_fn_" + llvmSafeName(declaration.name) + "_" +
         format.U64(declaration.source)
     if declaration.generic {

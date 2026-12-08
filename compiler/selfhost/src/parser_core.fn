@@ -47,17 +47,17 @@ struct parser {
     target targetPlatform
 }
 
-fn parse(
+fn newParser(
     $tokens own collections.List<token>,
     $diagnostics own diagnostics,
     installBuiltins bool,
     target targetPlatform
-) own parseResult {
+) own parser {
     var buffer = newTokenBuffer($tokens)
     const first = buffer.firstSnapshot()
     const firstCode = tokenCode(first.kind)
     const previous = copyTokenSnapshot(first)
-    var state = own parser {
+    own parser {
         tokens = buffer
         diagnostics = diagnostics
         program = newProgram()
@@ -78,6 +78,15 @@ fn parse(
         installBuiltinTypes = installBuiltins
         target = target
     }
+}
+
+fn parse(
+    $tokens own collections.List<token>,
+    $diagnostics own diagnostics,
+    installBuiltins bool,
+    target targetPlatform
+) own parseResult {
+    var state = newParser($tokens, $diagnostics, installBuiltins, target)
     state.parseProgram()
     const parsed = replace state.program with newProgram()
     const found = replace state.diagnostics with newDiagnostics()

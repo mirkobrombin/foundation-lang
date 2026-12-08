@@ -61,6 +61,7 @@ struct callTarget {
     argumentBorrows own arena<Option<semanticType>>
     argumentConversions own arena<Option<contractConversion>>
     argumentParameters own arena<u64>
+    shellCommand String = ""
     fieldPath own arena<u64> = newArena<u64>()
 }
 
@@ -293,6 +294,7 @@ struct forTarget {
 }
 
 struct semanticModel {
+    shellOutput Option<u64> = .None
     expressionTypes own arena<semanticType>
     expressionReads own arena<bool>
     expressionContractConversions own arena<Option<contractConversion>>
@@ -466,7 +468,12 @@ fn newSemanticModel(&source program) own semanticModel {
         expressionDataSymbols = newArena<Option<u64>>()
         main = 0
     }
-    var index u64 = 0
+    extendSemanticModel(&result, &source)
+    result
+}
+
+fn extendSemanticModel(&result semanticModel, &source program) void {
+    var index = result.expressionTypes.len()
     while index < source.expressions.len() {
         discard result.expressionTypes.add(invalidSemanticType())
         discard result.expressionReads.add(false)
@@ -491,7 +498,7 @@ fn newSemanticModel(&source program) own semanticModel {
         addMissing<u64>(&result.expressionDataSymbols)
         index += 1
     }
-    index = 0
+    index = result.statementLocals.len()
     while index < source.statements.len() {
         addMissing<selectTarget>(&result.selectTargets)
         addMissing<forTarget>(&result.forTargets)
@@ -501,35 +508,34 @@ fn newSemanticModel(&source program) own semanticModel {
         addEmptyIDs(&result.statementDrops)
         index += 1
     }
-    index = 0
+    index = result.blockDrops.len()
     while index < source.blocks.len() {
         addEmptyIDs(&result.blockDrops)
         index += 1
     }
-    index = 0
+    index = result.structs.len()
     while index < source.structs.len() {
         discard result.structs.add(newSemanticStruct())
         index += 1
     }
-    index = 0
+    index = result.enums.len()
     while index < source.enums.len() {
         discard result.enums.add(newSemanticEnum())
         index += 1
     }
-    index = 0
+    index = result.contracts.len()
     while index < source.contracts.len() {
         discard result.contracts.add(newSemanticContract())
         index += 1
     }
-    index = 0
+    index = result.attributeDeclarations.len()
     while index < source.attributeDeclarations.len() {
         discard result.attributeDeclarations.add(newFirAttributeDeclaration())
         index += 1
     }
-    index = 0
+    index = result.functions.len()
     while index < source.functions.len() {
         discard result.functions.add(newSemanticFunction())
         index += 1
     }
-    result
 }

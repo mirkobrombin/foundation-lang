@@ -1,0 +1,43 @@
+package foundation.compiler
+
+import std.text
+
+fn prepareShellFunctions(
+    &program firProgram,
+    existingEnd u64,
+    end u64
+) void {
+    markFirDivergingFunctions(&program)
+    var index u64 = 0
+    while index < program.functions.len() {
+        var function = match program.functions.take(index) {
+            None: panic("FIR function slot is empty")
+            Some(value): value
+        }
+        const offset = function.sourceSpan.offset
+        const fromConfig = text.EndsWith(function.sourcePath, ".fnsh-config.fn")
+        if function.packageName == "fnsh" && (fromConfig || offset < end) &&
+            function.hasBody && !function.generic && !function.closure &&
+            !function.taskFunction && !optionStringPresent(function.cSymbol) {
+            function.sessionImport = existingEnd != 0 && (fromConfig || offset < existingEnd)
+            function.sessionDefinition = !function.sessionImport
+        }
+        program.functions.restore(index, $function)
+        index += 1
+    }
+    if existingEnd == 0 return
+    index = 0
+    while index < program.dataSymbols.len() {
+        var symbol = match program.dataSymbols.take(index) {
+            None: panic("FIR data symbol slot is empty")
+            Some(value): value
+        }
+        if symbol.packageName == "fnsh" && !text.StartsWith(symbol.cSymbol, "fnsh_cell_") {
+            symbol.kind = .Import
+            symbol.initializer = .None
+            symbol.section = .None
+        }
+        program.dataSymbols.restore(index, $symbol)
+        index += 1
+    }
+}

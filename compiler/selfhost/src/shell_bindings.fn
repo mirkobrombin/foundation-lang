@@ -1,0 +1,174 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+struct shellBinding {
+    name String
+    slot String
+    type semanticType
+    mutableBinding bool
+    managed bool
+}
+
+fn prepareShellBinding(
+    &program firProgram,
+    &function firFunction,
+    localID u64,
+    entry String,
+    &added arena<shellBinding>
+) void {
+    var local = match function.locals.take(localID) {
+        None: panic("FIR local slot is empty")
+        Some(value): value
+    }
+    if !local.borrowedClosure && !containsSemanticBorrow(&local.type) {
+        const slot = entry + "_local_" + format.U64(localID)
+        local.sessionSlot = text.Copy(slot)
+        discard added.add(shellBinding {
+            name = text.Copy(local.name)
+            slot = slot
+            type = copySemanticType(&local.type)
+            mutableBinding = local.mutableBinding
+            managed = cTypeRequiresDrop(&program, &local.type)
+        })
+    }
+    function.locals.restore(localID, $local)
+}
+
+fn shellUsedBindings(&bindings arena<shellBinding>, input String) own arena<shellBinding> {
+    var selected = newArena<shellBinding>()
+    if bindings.len() == 0 return selected
+    const scanResult { tokens diagnostics } = scan(text.Copy(input), 0)
+    discard diagnostics
+    var names = newArena<String>()
+    var pending = tokens
+    while !pending.IsEmpty() {
+        const token = match pending.PopFront() {
+            None: panic("fnsh token list is empty")
+            Some(value): value
+        }
+        if tokenCode(token.kind) == tokenCode(.Identifier) {
+            discard names.add(text.Copy(token.text))
+        }
+    }
+    var index u64 = 0
+    while index < bindings.len() {
+        var binding = match bindings.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        if semanticStringContains(&names, binding.name) {
+            discard selected.add(shellBinding {
+                name = text.Copy(binding.name)
+                slot = text.Copy(binding.slot)
+                type = copySemanticType(&binding.type)
+                mutableBinding = binding.mutableBinding
+                managed = binding.managed
+            })
+        }
+        bindings.restore(index, $binding)
+        index += 1
+    }
+    selected
+}
+
+fn prepareShellImports(&function firFunction, &bindings arena<shellBinding>) void {
+    var index u64 = 0
+    while index < bindings.len() {
+        var binding = match bindings.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        var local = match function.locals.take(index) {
+            None: panic("missing fnsh binding in FIR")
+            Some(value): value
+        }
+        if local.name != binding.name { panic("fnsh binding order changed") }
+        local.sessionSlot = text.Copy(binding.slot)
+        local.sessionImport = true
+        function.locals.restore(index, $local)
+        bindings.restore(index, $binding)
+        index += 1
+    }
+}
+
+fn prepareShellBindings(
+    &program firProgram,
+    name String,
+    entry String,
+    first u64,
+    &bindings arena<shellBinding>
+) own arena<shellBinding> {
+    var added = newArena<shellBinding>()
+    const qualified = projectInternalName("fnsh", name)
+    var index = first
+    while index < program.functions.len() {
+        var function = match program.functions.take(index) {
+            None: panic("FIR function slot is empty")
+            Some(value): value
+        }
+        const selected = function.name == qualified
+        if selected {
+            if first != 0 { prepareShellImports(&function, &bindings) }
+            const bodyID = function.body
+            var body = cBlockAt(&function, bodyID)
+            var statement u64 = 0
+            while statement < body.statements.len() {
+                const id = cU64At(&body.statements, statement)
+                const firStatement { value span } = cStatementAt(&function, id)
+                discard span
+                match value {
+                    Variable(binding): {
+                        prepareShellBinding(&program, &function, binding.local, entry, &added)
+                    }
+                    LetElse(binding): {
+                        prepareShellBinding(&program, &function, binding.local, entry, &added)
+                    }
+                    _: {}
+                }
+                statement += 1
+            }
+        }
+        program.functions.restore(index, $function)
+        if selected return added
+        index += 1
+    }
+    panic("fnsh entry is missing")
+}
+
+fn appendShellBindings(
+    &bindings arena<shellBinding>,
+    $added own arena<shellBinding>
+) void {
+    var pending = added
+    var index u64 = 0
+    while index < pending.len() {
+        const binding = match pending.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        discard bindings.add($binding)
+        index += 1
+    }
+}
+
+fn retainShellBindings(
+    &session llvmSession,
+    $bindings own arena<shellBinding>
+) own arena<shellBinding> {
+    var pending = bindings
+    var retained = newArena<shellBinding>()
+    var index u64 = 0
+    while index < pending.len() {
+        const binding = match pending.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        if !binding.managed || session.BindingLive(binding.slot) {
+            discard retained.add($binding)
+        }
+        index += 1
+    }
+    retained
+}

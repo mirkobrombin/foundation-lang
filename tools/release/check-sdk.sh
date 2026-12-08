@@ -36,6 +36,25 @@ for backend in llvm c; do
     test "$(printf '%s' "$actual" | tr -d '\r')" = "hello from foundation"
 done
 
+if [ "$(uname -s)" = Linux ]; then
+    export PATH="$root/bin:$PATH"
+    export XDG_CONFIG_HOME="$work/config"
+    mkdir "$XDG_CONFIG_HOME"
+    printf '%s\n' 'const value = 6 * 7' 'value' 'exit(0)' | fnsh > fnsh.out
+    grep -q '42$' fnsh.out
+
+    printf '%s\n' '#!/usr/bin/env fnsh' 'print("hello from fnsh")' > script.fn
+    chmod +x script.fn
+    test "$(./script.fn)" = "hello from fnsh"
+    test "$(./script.fn)" = "hello from fnsh"
+    foundationc shell-build script.fn -o standalone
+    test "$(./standalone)" = "hello from fnsh"
+    test "$(fnsh-sh-compact -c 'printf hello | cat')" = hello
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"resources/list"}' |
+        FOUNDATION_MCP_OFFLINE=1 fnsh --mcp > fnsh-mcp.jsonl
+    grep -q 'foundation://fnsh/guide' fnsh-mcp.jsonl
+fi
+
 mcp="$root/bin/foundation-mcp$suffix"
 "$mcp" config > mcp-config.json
 grep -q 'foundation-mcp' mcp-config.json

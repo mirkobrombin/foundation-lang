@@ -107,6 +107,7 @@ fn llvmEmitVariableStatement(
     &state llvmFunctionEmission,
     variable firVariableStatement
 ) bool {
+    if state.sessionEntry && cLocalAt(&function, variable.local).sessionImport return false
     var initializer = if state.ownerReplacement.enabled &&
         state.ownerReplacement.initializer == variable.initializer {
         const slot = "" + state.ownerReplacement.first
@@ -759,6 +760,10 @@ fn llvmEmitStatementValue(
             llvmEmitAssignment(&builder, &module, &program, &function, &state, assignment, narrow)
         }
         Expression(expression): {
+            if expression.display {
+                return llvmEmitShellOutput(&builder, &module, &program, &function,
+                    &state, expression.expression)
+            }
             const emitted = llvmEmitExpression(&builder, &module, &program,
                 &function, &state, expression.expression)
             emitted.diverges

@@ -1,0 +1,72 @@
+package fnsh
+
+import foundation.fnshcache
+import std.fs
+import std.io
+import std.path
+import std.process
+import std.text
+
+fn runScript(script String, arguments [String]) i32 {
+    const input = fs.Canonicalize(script) else {
+        discard io.WriteStderrText("fnsh: cannot resolve " + script + "\n")
+        return 1
+    }
+    const executable = process.Executable() else {
+        discard io.WriteStderrText("fnsh: cannot locate the SDK compiler\n")
+        return 1
+    }
+    const compiler = path.Join(path.Parent(executable), "foundationc")
+    match cachedScript(input, compiler) {
+        None: {}
+        Some(cached): {
+            const opened = process.Open(cached, process.DefaultOptions()) else {
+                discard io.WriteStderrText("fnsh: cannot open compiled script\n")
+                return 1
+            }
+            var command = opened
+            return replaceScript(&command, arguments, "fnsh: cannot start cached script\n")
+        }
+    }
+    const opened = openCommand(compiler, ["shell-run", input]) else {
+        discard io.WriteStderrText("fnsh: cannot open the SDK compiler\n")
+        return 1
+    }
+    var command = opened
+    replaceScript(&command, arguments, "fnsh: cannot start the SDK compiler\n")
+}
+
+fn cachedScript(input String, compilerPath String) Option<String> {
+    const compiler = fs.Canonicalize(compilerPath) else { return .None }
+    const sdk = match fnshcache.FindSdkRoot(input, compiler) {
+        None: { return .None }
+        Some(value): value
+    }
+    const identity = match fnshcache.CompilerIdentity(compiler) {
+        None: { return .None }
+        Some(value): value
+    }
+    const key = match fnshcache.StandaloneKey(input, sdk, compiler, identity) {
+        None: { return .None }
+        Some(value): value
+    }
+    const cache = fnshcache.Open(key)
+    if !cache.Ready return .None
+    .Some(text.Copy(cache.Executable))
+}
+
+fn replaceScript(&command process.Command, arguments [String], failure String) i32 {
+    var index usize = 1
+    while index < len(arguments) {
+        command.AddArgument(arguments[index]) else {
+            discard io.WriteStderrText("fnsh: cannot forward script arguments\n")
+            return 1
+        }
+        index += 1
+    }
+    command.Replace() else {
+        discard io.WriteStderrText(failure)
+        return 1
+    }
+    0
+}

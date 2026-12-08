@@ -205,10 +205,8 @@ fn cEmitSliceDefinitions(
         var element = semanticTypeArgument(&slice, 0)
         const name = cSliceName(&value)
         cWrite(&builder, "typedef struct " + name + " {\n    ")
-        if value.kind.Matches("View") {
-            cWrite(&builder, "const ")
-        }
-        cWrite(&builder, cTypeName(&element) + " *fdn_data;\n")
+        const qualifier = " const" if value.kind.Matches("View") else ""
+        cWrite(&builder, cTypeName(&element) + qualifier + " *fdn_data;\n")
         cWrite(&builder, "    size_t fdn_length;\n} " + name + ";\n\n")
         collected.slices.restore(index, $value)
         index += 1

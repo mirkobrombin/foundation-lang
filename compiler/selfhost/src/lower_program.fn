@@ -741,16 +741,38 @@ fn lowerProgram(
         discard result.contracts.add(lowerFirContract(&source, &model, index))
         index += 1
     }
-    // A generation separates the local IDs of each function.
-    var expressionMap = newLowerMap(source.expressions.len())
-    var statementMap = newLowerMap(source.statements.len())
-    var blockMap = newLowerMap(source.blocks.len())
-    index = 0
-    while index < source.functions.len() {
-        discard result.functions.add(lowerFirFunction(
-            &source, &model, &expressionMap, &statementMap, &blockMap, index))
-        index += 1
-    }
+    lowerFirFunctions(&source, &model, &result.functions)
     lowerStructDropFunctions(&source, &result)
     result
+}
+
+fn lowerFirFunctions(
+    &source program,
+    &model semanticModel,
+    &functions arena<firFunction>
+) void {
+    var expressions = newLowerMap()
+    var statements = newLowerMap()
+    var blocks = newLowerMap()
+    lowerFirFunctionsWithMaps(&source, &model, &functions, &expressions, &statements, &blocks)
+}
+
+fn lowerFirFunctionsWithMaps(
+    &source program,
+    &model semanticModel,
+    &functions arena<firFunction>,
+    &expressions lowerMap,
+    &statements lowerMap,
+    &blocks lowerMap
+) void {
+    // A generation separates the local IDs of each function.
+    extendLowerMap(&expressions, source.expressions.len())
+    extendLowerMap(&statements, source.statements.len())
+    extendLowerMap(&blocks, source.blocks.len())
+    var index = functions.len()
+    while index < source.functions.len() {
+        discard functions.add(lowerFirFunction(
+            &source, &model, &expressions, &statements, &blocks, index))
+        index += 1
+    }
 }

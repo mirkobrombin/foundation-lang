@@ -1,0 +1,172 @@
+package fnsh.sh.compact
+
+import std.collections
+import std.parse
+import std.process
+import std.text
+
+enum condition {
+    Always
+    OnSuccess
+    OnFailure
+}
+
+struct invocation {
+    program String = ""
+    arguments own collections.Queue<String> = collections.NewQueue<String>()
+    streams process.Redirections = process.Redirections {}
+    exitStatus Option<i32> = .None
+
+    fn HasRedirections(self) bool {
+        !text.IsEmpty(self.streams.Stdin) ||
+            !text.IsEmpty(self.streams.Stdout.Path) || !text.IsEmpty(self.streams.Stderr.Path)
+    }
+}
+
+struct commandGroup {
+    gate condition
+    stages own collections.Queue<invocation> = collections.NewQueue<invocation>()
+}
+
+fn readPath(&cursor inputCursor) Result<String, syntaxError> {
+    const next = cursor.Next() else error { return .Err(error) }
+    match next {
+        Word(value): {
+            if text.IsEmpty(value) return .Err(.MissingPath)
+            .Ok(value)
+        }
+        _: .Err(.MissingPath)
+    }
+}
+
+fn outputPath(&cursor inputCursor, append bool) Result<process.FileRedirection, syntaxError> {
+    const path = readPath(&cursor) else error { return .Err(error) }
+    .Ok(process.FileRedirection { Path = path Append = append })
+}
+
+fn compactReserved(name String) bool {
+    name == "if" || name == "then" || name == "elif" || name == "else" || name == "fi" ||
+        name == "for" || name == "case" || name == "esac" || name == "select" ||
+        name == "while" || name == "until" || name == "do" || name == "done" ||
+        name == "function" || name == "!" || text.Contains(name, "=")
+}
+
+fn readInvocation(
+    &cursor inputCursor,
+    &next condition,
+    &more bool,
+    &pipeNext bool
+) Result<invocation, syntaxError> {
+    var command = invocation {}
+    while true {
+        const token = cursor.Next() else error { return .Err(error) }
+        match token {
+            End: {
+                more = false
+                break
+            }
+            Then: {
+                next = .Always
+                break
+            }
+            And: {
+                next = .OnSuccess
+                break
+            }
+            Or: {
+                next = .OnFailure
+                break
+            }
+            Pipe: {
+                pipeNext = true
+                break
+            }
+            Word(value): {
+                if text.IsEmpty(command.program) {
+                    if text.IsEmpty(value) return .Err(.MissingCommand)
+                    if compactReserved(value) return .Err(.Unsupported)
+                    command.program = value
+                    continue
+                }
+                command.arguments.Enqueue($value)
+            }
+            Stdin: {
+                if !text.IsEmpty(command.streams.Stdin) return .Err(.DuplicateRedirection)
+                const path = readPath(&cursor) else error { return .Err(error) }
+                command.streams.Stdin = path
+            }
+            Stdout: {
+                if !text.IsEmpty(command.streams.Stdout.Path) return .Err(.DuplicateRedirection)
+                const output = outputPath(&cursor, false) else error { return .Err(error) }
+                command.streams.Stdout = output
+            }
+            AppendStdout: {
+                if !text.IsEmpty(command.streams.Stdout.Path) return .Err(.DuplicateRedirection)
+                const output = outputPath(&cursor, true) else error { return .Err(error) }
+                command.streams.Stdout = output
+            }
+            Stderr: {
+                if !text.IsEmpty(command.streams.Stderr.Path) return .Err(.DuplicateRedirection)
+                const output = outputPath(&cursor, false) else error { return .Err(error) }
+                command.streams.Stderr = output
+            }
+            AppendStderr: {
+                if !text.IsEmpty(command.streams.Stderr.Path) return .Err(.DuplicateRedirection)
+                const output = outputPath(&cursor, true) else error { return .Err(error) }
+                command.streams.Stderr = output
+            }
+        }
+    }
+    if text.IsEmpty(command.program) return .Err(.MissingCommand)
+    if command.program == "exit" {
+        if command.HasRedirections() || command.arguments.Len() > 1 {
+            return .Err(.Unsupported)
+        }
+        match command.arguments.Dequeue() {
+            None: {}
+            Some(argument): {
+                const code = parse.U8(argument) else { return .Err(.Unsupported) }
+                command.exitStatus = .Some(i32.From(code))
+            }
+        }
+    }
+    .Ok(command)
+}
+
+fn parseCompact(line String) Result<own collections.Queue<commandGroup>, syntaxError> {
+    var offset u64 = 0
+    while offset < text.ByteLen(line) {
+        const byte = text.ByteAt(line, offset) else { return .Err(.Unsupported) }
+        if (byte < 32 && byte != 9) || byte == 127 return .Err(.Unsupported)
+        offset += 1
+    }
+    var cursor = inputCursor { line = text.Copy(line) }
+    var commands = collections.NewQueue<commandGroup>()
+    var gate condition = .Always
+    var more = true
+    while more {
+        while cursor.At(0) == 9 || cursor.At(0) == 32 {
+            cursor.offset += 1
+        }
+        if cursor.At(0) == 0 {
+            match gate {
+                Always: { break }
+                _: { return .Err(.MissingCommand) }
+            }
+        }
+        var group = commandGroup { gate = gate }
+        var pipeNext = true
+        while pipeNext {
+            pipeNext = false
+            const stage = readInvocation(&cursor, &gate, &more, &pipeNext) else error {
+                return .Err(error)
+            }
+            if stage.program == "exit" && (pipeNext || !group.stages.IsEmpty()) {
+                return .Err(.Unsupported)
+            }
+            group.stages.Enqueue($stage)
+        }
+        commands.Enqueue($group)
+    }
+    .Ok(commands)
+}

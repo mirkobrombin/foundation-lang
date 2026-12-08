@@ -1,0 +1,127 @@
+package foundation.compiler
+
+import std.env
+import std.format
+import std.process
+import std.text
+
+extern c fn shellIdentity(&user String) void as foundation_shell_identity
+extern c fn shellHostname(&hostname String) bool as foundation_shell_hostname
+extern c fn takeShellStatus() i32 as foundation_runtime_shell_take_status
+
+fn shellPromptColors() bool {
+    const disabled = env.Get("NO_COLOR") else { return false }
+    match disabled {
+        None: {}
+        Some(value): { discard value return false }
+    }
+    const terminal = env.Get("TERM") else { return false }
+    match terminal {
+        None: false
+        Some(value): !text.IsEmpty(value) && value != "dumb"
+    }
+}
+
+fn shellPromptPart(value String, fallback String) String {
+    const length = text.ByteLen(value)
+    if length == 0 return text.Copy(fallback)
+    var index u64 = 0
+    while index < length {
+        const byte = text.ByteAt(value, index) else { return text.Copy(fallback) }
+        if byte < 32 || byte == 127 return text.Copy(fallback)
+        index += 1
+    }
+    text.Copy(value)
+}
+
+fn shellPromptDirectory() String {
+    const directory = process.WorkingDirectory() else { return "?" }
+    const configured = env.Home() else { return shellPromptPart(directory, "?") }
+    match configured {
+        None: shellPromptPart(directory, "?")
+        Some(home): {
+            if directory == home return "~"
+            if !text.IsEmpty(home) && text.StartsWith(directory, home + "/") {
+                return shellPromptPart("~" + shellInputSlice(directory,
+                    text.ByteLen(home), text.ByteLen(directory)), "?")
+            }
+            shellPromptPart(directory, "?")
+        }
+    }
+}
+
+fn shellTerminalPrompt(multiline bool, color bool) String {
+    if multiline return "...> "
+    const code = takeShellStatus()
+    const status = if code == 0 { "" } else { " [" + format.I32(code) + "]" }
+    var user = ""
+    shellIdentity(&user)
+    const account = shellPromptPart(user, "?")
+    const directory = shellPromptDirectory()
+    var host = ""
+    if !shellHostname(&host) return account + ":" + directory + status + " "
+    const hostname = shellPromptPart(host, "?")
+    const plain = account + "@" + hostname + ":" + directory + status + " "
+    if !color return plain
+    const escape = match shellCodePoint(27) {
+        None: { return plain }
+        Some(value): value
+    }
+    const reset = escape + "[0m"
+    const suffix = if code == 0 { "" } else { escape + "[31m" + status + reset }
+    escape + "[1;32m" + account + reset + "@" +
+        escape + "[36m" + hostname + reset + ":" +
+        escape + "[34m" + directory + reset + suffix + " "
+}
+
+fn shellTokenColor(kind tokenKind) String {
+    match kind {
+        StringLiteral: "[32m"
+        Integer: "[33m"
+        Floating: "[33m"
+        True: "[33m"
+        False: "[33m"
+        _: {
+            const code = tokenCode(kind)
+            if code >= tokenCode(.Package) && code < tokenCode(.True) return "[35m"
+            ""
+        }
+    }
+}
+
+fn shellHighlight(input String, limit u64) String {
+    if limit == 0 return ""
+    const escape = match shellCodePoint(27) {
+        None: { return shellEditorDisplay(shellInputSlice(input, 0, limit)) }
+        Some(value): value
+    }
+    const scanResult { tokens diagnostics } = scan(text.Copy(input), 0)
+    discard diagnostics
+    var pending = tokens
+    var output = text.NewBuilder()
+    var offset u64 = 0
+    while !pending.IsEmpty() {
+        const token = match pending.PopFront() {
+            None: { break }
+            Some(value): value
+        }
+        const first = token.span.offset
+        if tokenCode(token.kind) == tokenCode(.Eof) || first >= limit break
+        if first < offset continue
+        const gap = shellEditorDisplay(shellInputSlice(input, offset, first))
+        const last = first + token.span.length
+        const end = if last < limit { last } else { limit }
+        const visible = shellEditorDisplay(shellInputSlice(input, first, end))
+        const color = shellTokenColor(token.kind)
+        const piece = if text.IsEmpty(color) { text.Copy(visible) } else { escape + color + visible + escape + "[0m" }
+        const appended = output.Write(gap + piece) else { return shellEditorDisplay(shellInputSlice(input, 0, limit)) }
+        if !appended return shellEditorDisplay(shellInputSlice(input, 0, limit))
+        offset = end
+    }
+    const appended = output.Write(shellEditorDisplay(shellInputSlice(input, offset, limit))) else {
+        return shellEditorDisplay(shellInputSlice(input, 0, limit))
+    }
+    if !appended return shellEditorDisplay(shellInputSlice(input, 0, limit))
+    const rendered = output.Finish() else { return shellEditorDisplay(shellInputSlice(input, 0, limit)) }
+    rendered
+}

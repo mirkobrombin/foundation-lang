@@ -127,7 +127,8 @@ fn resetSemanticFunctionState(
 fn analyzeSemanticFunction(
     &analyzer semanticAnalyzer,
     &source program,
-    function u64
+    function u64,
+    &bindings arena<shellBinding>
 ) void {
     var body = semanticFunctionBodyAt(&source, function)
     if body.closure return
@@ -159,6 +160,18 @@ fn analyzeSemanticFunction(
     }
     if analyzeSemanticSpecialFunction(&analyzer, &source, function) return
     if !body.hasBody return
+    index = 0
+    while index < bindings.len() {
+        var binding = match bindings.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        var type = copySemanticType(&binding.type)
+        discard addSemanticLocalToFunction(
+            &analyzer, &source, binding.name, $type, binding.mutableBinding, bodySpan)
+        bindings.restore(index, $binding)
+        index += 1
+    }
     const returns = analyzeSemanticBlock(
         &analyzer, &source, body.body, false)
     reportSemanticScopeAt(&analyzer, 0)
@@ -173,9 +186,37 @@ fn analyzeSemanticFunctions(
     &analyzer semanticAnalyzer,
     &source program
 ) void {
-    var function u64 = 0
+    var bindings = newArena<shellBinding>()
+    analyzeSemanticFunctionsFrom(&analyzer, &source, 0, "", &bindings)
+}
+
+fn analyzeSemanticFunctionsFrom(
+    &analyzer semanticAnalyzer,
+    &source program,
+    first u64,
+    entry String,
+    &bindings arena<shellBinding>
+) void {
+    var empty = newArena<shellBinding>()
+    var function = first
     while function < source.functions.len() {
-        analyzeSemanticFunction(&analyzer, &source, function)
+        const selected = if text.IsEmpty(entry) { false } else {
+            const declaration = match source.functions.take(function) {
+                None: panic("fnsh function slot is empty")
+                Some(value): value
+            }
+            const matches = match semanticOptionalStringCopy(declaration.cSymbol) {
+                None: false
+                Some(value): value == entry
+            }
+            source.functions.restore(function, $declaration)
+            matches
+        }
+        if selected {
+            analyzeSemanticFunction(&analyzer, &source, function, &bindings)
+        } else {
+            analyzeSemanticFunction(&analyzer, &source, function, &empty)
+        }
         function += 1
     }
 }
@@ -216,6 +257,20 @@ fn analyzeProgram(
     &source program,
     options analyzeOptions
 ) semanticAnalysis {
+    var analyzer = prepareSemanticAnalyzer(&source, options)
+    var model Option<own semanticModel> = .None
+    if !analyzer.diagnostics.hasErrors() || options.retainInvalidModel {
+        const selected = replace analyzer.model with newSemanticModel(&source)
+        model = .Some(selected)
+    }
+    const diagnostics = replace analyzer.diagnostics with newDiagnostics()
+    semanticAnalysis { model = model diagnostics = diagnostics }
+}
+
+fn prepareSemanticAnalyzer(
+    &source program,
+    options analyzeOptions
+) own semanticAnalyzer {
     var analyzer = newSemanticAnalyzer(&source, options)
     analyzer.state.deferRecordPointees = true
     declareSemanticTypes(&analyzer, &source)
@@ -233,11 +288,5 @@ fn analyzeProgram(
     verifySemanticImplementations(&analyzer, &source)
     analyzeSemanticFunctions(&analyzer, &source)
     rejectSemanticPolymorphicRecursion(&analyzer, &source)
-    var model Option<own semanticModel> = .None
-    if !analyzer.diagnostics.hasErrors() || options.retainInvalidModel {
-        const selected = replace analyzer.model with newSemanticModel(&source)
-        model = .Some(selected)
-    }
-    const diagnostics = replace analyzer.diagnostics with newDiagnostics()
-    semanticAnalysis { model = model diagnostics = diagnostics }
+    analyzer
 }

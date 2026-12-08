@@ -1003,6 +1003,13 @@ fn instantiateMonomorphFunctionSpecialized(
         }
         parameterIndex += 1
     }
+    if instance.sessionImport {
+        instance.expressions = newArena<firExpression>()
+        instance.statements = newArena<firStatement>()
+        instance.blocks = newArena<firBlock>()
+        setArenaValue(&state.result.functions, id, $instance)
+        return id
+    }
     monomorphFunctionExpressions(
         &state,
         &source,

@@ -71,8 +71,47 @@ fn loadCheckedProject(
     target targetPlatform,
     completeSdk bool
 ) Option<own checkedProgram> {
+    var overlays = newArena<projectOverlay>()
+    loadCheckedProjectWithOverlays(input, requireMain, mode, target, completeSdk, &overlays)
+}
+
+fn loadCheckedProjectWithOverlays(
+    input String,
+    requireMain bool,
+    mode projectMode,
+    target targetPlatform,
+    completeSdk bool,
+    &overlays arena<projectOverlay>
+) Option<own checkedProgram> {
+    const loaded = match loadCompilerProject(input, mode, target, completeSdk, &overlays) {
+        None: { return .None }
+        Some(value): value
+    }
+    checkCompilerProject(input, requireMain, target, $loaded)
+}
+
+fn loadCompilerProject(
+    input String,
+    mode projectMode,
+    target targetPlatform,
+    completeSdk bool,
+    &overlays arena<projectOverlay>
+) Option<own loadedProject> {
+    loadCompilerProjectLinked(input, mode, target, completeSdk, &overlays, false, false)
+}
+
+fn loadCompilerProjectLinked(
+    input String,
+    mode projectMode,
+    target targetPlatform,
+    completeSdk bool,
+    &overlays arena<projectOverlay>,
+    retainSymbols bool,
+    shellPrelude bool
+) Option<own loadedProject> {
     var found = newDiagnostics()
-    const selected = loadProjectScope(input, &found, mode, target, .None, completeSdk)
+    const selected = loadProjectInternalLinked(input, &found, mode, target,
+        .None, completeSdk, &overlays, retainSymbols)
     const loadFailed = found.hasErrors()
     var loaded = match selected {
         None: {
@@ -89,7 +128,8 @@ fn loadCheckedProject(
     if loadFailed return .None
 
     var generated Option<String> = .None
-    if compilerDerivesApplication(&loaded.sources) {
+    if (!shellPrelude || shellPreludeMayDeriveApplication(&loaded.program)) &&
+        compilerDerivesApplication(&loaded.sources) {
         generated = deriveApplicationSource(&loaded.program, &found)
     }
     const generationFailed = found.hasErrors()
@@ -101,8 +141,8 @@ fn loadCheckedProject(
     match generated {
         None: {}
         Some(source): {
-            const complete = loadProjectScope(
-                input, &found, mode, target, .Some(text.Copy(source)), completeSdk)
+            const complete = loadProjectInternalLinked(input, &found, mode, target,
+                .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols)
             const reloadFailed = found.hasErrors()
             loaded = match complete {
                 None: {
@@ -117,9 +157,31 @@ fn loadCheckedProject(
             if reloadFailed return .None
         }
     }
+    .Some(loaded)
+}
 
+fn checkCompilerProject(
+    input String,
+    requireMain bool,
+    target targetPlatform,
+    $loaded own loadedProject
+) Option<own checkedProgram> {
+    var project = loaded
+    const model = match checkLoadedCompilerProject(input, requireMain, target, &project) {
+        None: { return .None }
+        Some(value): value
+    }
+    .Some(own checkedProgram { loaded = project model = model })
+}
+
+fn checkLoadedCompilerProject(
+    input String,
+    requireMain bool,
+    target targetPlatform,
+    &project loadedProject
+) Option<own semanticModel> {
     const analysis = analyzeProgram(
-        &loaded.program,
+        &project.program,
         analyzeOptions {
         requireMain = requireMain
         retainInvalidModel = false
@@ -131,20 +193,14 @@ fn loadCheckedProject(
     if semanticDiagnostics.len() != 0 {
         writeCompilerDiagnostics(
             $semanticDiagnostics,
-            &loaded.sources,
+            &project.sources,
             input
         )
     } else {
         discard semanticDiagnostics
     }
     if analysisFailed return .None
-    match model {
-        None: .None
-        Some(model): .Some(own checkedProgram {
-            loaded = loaded
-            model = model
-        })
-    }
+    model
 }
 
 fn loadLoweredProgram(
@@ -163,7 +219,20 @@ fn loadLoweredProject(
     target targetPlatform,
     completeSdk bool
 ) Option<own loweredProgram> {
-    const selected = loadCheckedProject(input, requireMain, mode, target, completeSdk)
+    var overlays = newArena<projectOverlay>()
+    loadLoweredProjectWithOverlays(input, requireMain, mode, target, completeSdk, &overlays)
+}
+
+fn loadLoweredProjectWithOverlays(
+    input String,
+    requireMain bool,
+    mode projectMode,
+    target targetPlatform,
+    completeSdk bool,
+    &overlays arena<projectOverlay>
+) Option<own loweredProgram> {
+    const selected = loadCheckedProjectWithOverlays(
+        input, requireMain, mode, target, completeSdk, &overlays)
     var checked = match selected {
         None: {
             return .None
@@ -513,6 +582,16 @@ fn runCompilerBuild(
     outputPath String,
     &options compilerNativeOptions
 ) i32 {
+    var overlays = newArena<projectOverlay>()
+    runCompilerBuildWithOverlays(input, outputPath, &options, &overlays)
+}
+
+fn runCompilerBuildWithOverlays(
+    input String,
+    outputPath String,
+    &options compilerNativeOptions,
+    &overlays arena<projectOverlay>
+) i32 {
     var target = match resolveCompilerBuildTarget(input, options.target) {
         None: {
             return 1
@@ -524,11 +603,8 @@ fn runCompilerBuild(
         return 2
     }
     if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
-    const selected = loadLoweredProgram(
-        input,
-        true,
-        .Production,
-        target.platform
+    const selected = loadLoweredProjectWithOverlays(
+        input, true, .Production, target.platform, false, &overlays
     )
     var lowered = match selected {
         None: {
@@ -542,6 +618,17 @@ fn runCompilerBuild(
         }
         Some(value): value
     }
+    linkCompilerProgram(input, outputPath, root, &lowered.program, &target, &options)
+}
+
+fn linkCompilerProgram(
+    input String,
+    outputPath String,
+    root String,
+    &program firProgram,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) i32 {
     const temporary = match createCompilerTempDirectory() {
         None: {
             return 1
@@ -557,7 +644,7 @@ fn runCompilerBuild(
     }
     const ltoClang = compilerHostLtoClang(root, &target, options.backend)
     const generated = match writeCompilerGeneratedProgram(
-        input, &lowered.program, &target, &options, temporary, "program", .None,
+        input, &program, &target, &options, temporary, "program", .None,
         !text.IsEmpty(ltoClang)) {
         None: {
             removeCompilerTempDirectory(temporary)

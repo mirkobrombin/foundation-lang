@@ -39,6 +39,13 @@ methods parser {
             return parsedBlockContents { statements = collections.NewList<u64>() }
         }
         self.blockDepth += 1
+        const statements = self.parseStatementList(tailResult)
+        discard self.expectToken(.RightBrace, "FDN1009", "expected } after block")
+        self.blockDepth -= 1
+        parsedBlockContents { statements = statements }
+    }
+
+    fn parseStatementList(&self, tailResult bool) own collections.List<u64> {
         var statements = collections.NewList<u64>()
         while !self.check(.RightBrace) && !self.atEnd() {
             if tailResult && self.startsTailIfExpression() {
@@ -51,9 +58,7 @@ methods parser {
             }
             statements.PushFront($self.parseStatement())
         }
-        discard self.expectToken(.RightBrace, "FDN1009", "expected } after block")
-        self.blockDepth -= 1
-        parsedBlockContents { statements = statements }
+        statements
     }
 
     fn parseStatement(&self) u64 {
