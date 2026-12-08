@@ -87,7 +87,6 @@ static const uint32_t fdn_sha256_constants[64] = {
 };
 
 #if defined(FDN_CRYPTO_X86)
-#if defined(__APPLE__)
 static unsigned fdn_crypto_avx_level(void) {
     static atomic_uint capability;
     unsigned selected = atomic_load_explicit(&capability, memory_order_relaxed);
@@ -112,10 +111,6 @@ static unsigned fdn_crypto_avx_level(void) {
 
 #define FDN_CRYPTO_HAS_AVX() (fdn_crypto_avx_level() >= 2)
 #define FDN_CRYPTO_HAS_AVX2() (fdn_crypto_avx_level() == 3)
-#else
-#define FDN_CRYPTO_HAS_AVX() __builtin_cpu_supports("avx")
-#define FDN_CRYPTO_HAS_AVX2() __builtin_cpu_supports("avx2")
-#endif
 #endif
 
 static uint32_t fdn_rotate_right(uint32_t value, uint32_t count) {
