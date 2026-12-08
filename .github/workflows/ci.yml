@@ -24,20 +24,20 @@ jobs:
             os: ubuntu-24.04
             cc: gcc
             cxx: g++
-            seed-archive: foundation-1.2.0-linux-x86_64.tar.gz
-            seed-sha256: fe0574873ec5bdb0bb353bf86580696413a6c7428cddec0b008d187b8c452f52
+            seed-archive: foundation-1.3.1-linux-x86_64.tar.gz
+            seed-sha256: 011719e43f8a29d2722e3d4cdff7c1d35969172c31d271015db2523a68f1c3e7
           - name: Linux Clang
             os: ubuntu-24.04
             cc: clang-21
             cxx: clang++-21
-            seed-archive: foundation-1.2.0-linux-x86_64.tar.gz
-            seed-sha256: fe0574873ec5bdb0bb353bf86580696413a6c7428cddec0b008d187b8c452f52
+            seed-archive: foundation-1.3.1-linux-x86_64.tar.gz
+            seed-sha256: 011719e43f8a29d2722e3d4cdff7c1d35969172c31d271015db2523a68f1c3e7
           - name: macOS AppleClang
             os: macos-15
             cc: clang
             cxx: clang++
-            seed-archive: foundation-1.2.0-macos-aarch64.tar.gz
-            seed-sha256: a69623347d34f3394f4b72b98f0772906cc90e7c8f7da4c0231640412019fdcb
+            seed-archive: foundation-1.3.1-macos-aarch64.tar.gz
+            seed-sha256: e716d238a0d6852cadb596aedb599745b2558e9a091406bc8f483b7bea3b2885
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -84,7 +84,7 @@ jobs:
           SEED_SHA256: ${{ matrix.seed-sha256 }}
         run: |
           archive="$RUNNER_TEMP/$SEED_ARCHIVE"
-          curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.2.0/$SEED_ARCHIVE"
+          curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.3.1/$SEED_ARCHIVE"
           if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$SEED_SHA256" ]; then
             echo "previous SDK checksum mismatch" >&2
             exit 1
@@ -185,11 +185,11 @@ jobs:
       - name: Download previous SDK
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP "foundation-1.2.0-windows-x86_64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP "foundation-1.3.1-windows-x86_64.zip"
           $seed = Join-Path $env:RUNNER_TEMP "seed"
-          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.2.0/foundation-1.2.0-windows-x86_64.zip" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.3.1/foundation-1.3.1-windows-x86_64.zip" -OutFile $archive
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -ne "2c48d49c641cbd9acabce7e1d25ccdb3d2d307093006c323c1772a67b15e22e9") {
+          if ($digest -ne "f26916662e4bf683c517465a22b10ab181ab411fad73852c5ee15ef5f337368e") {
             throw "previous SDK checksum mismatch"
           }
           Expand-Archive -Path $archive -DestinationPath $seed

@@ -91,7 +91,7 @@ set(FOUNDATION_BOOTSTRAP_COMPILER "" CACHE FILEPATH
     "foundationc of the previous minor SDK release, which compiles the first self-hosted stage")
 option(FOUNDATION_COLD_BOOTSTRAP
     "Compile the first self-hosted stage with the in-tree stage0 instead of the previous SDK" OFF)
-set(FOUNDATION_BOOTSTRAP_VERSION "1.2.0")
+set(FOUNDATION_BOOTSTRAP_VERSION "1.3.1")
 set(FOUNDATION_BOOTSTRAP_RELEASES
     "https://github.com/mirkobrombin/foundation-lang/releases/download")
 
@@ -556,6 +556,10 @@ set(FOUNDATION_SELFHOST_INPUTS
 file(GLOB_RECURSE FOUNDATION_LS_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/*.fn"
 )
+file(GLOB_RECURSE FOUNDATION_SDK_PACKAGE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/std/*.fn"
+    "${CMAKE_CURRENT_SOURCE_DIR}/foundation/*.fn"
+)
 function(foundation_download_bootstrap_compiler output)
     string(TOLOWER "${CMAKE_HOST_SYSTEM_PROCESSOR}" host_processor)
     if(host_processor MATCHES "^(x86_64|amd64)$")
@@ -577,12 +581,12 @@ function(foundation_download_bootstrap_compiler output)
         set(host_system "${CMAKE_HOST_SYSTEM_NAME}")
     endif()
     set(digests
-        "linux-x86_64=fe0574873ec5bdb0bb353bf86580696413a6c7428cddec0b008d187b8c452f52"
-        "linux-aarch64=32a4521c453ae0f7e42e7e543518a48ffeeef63c1a35e0cfcaa62ed11b0dc8f5"
-        "macos-aarch64=a69623347d34f3394f4b72b98f0772906cc90e7c8f7da4c0231640412019fdcb"
-        "macos-x86_64=fa680a72c01f0bcbb4b4b2cada88a69c448803048d84dc5c4f217b82ec19e749"
-        "windows-x86_64=2c48d49c641cbd9acabce7e1d25ccdb3d2d307093006c323c1772a67b15e22e9"
-        "windows-aarch64=d0beac1a17b08b605d986da57477ba25eed0c04699af8550eec0203673460e1b")
+        "linux-x86_64=011719e43f8a29d2722e3d4cdff7c1d35969172c31d271015db2523a68f1c3e7"
+        "linux-aarch64=29ac44840febe19260bfd43d1433850e7401e36fced266b7a442d621193b2e73"
+        "macos-aarch64=e716d238a0d6852cadb596aedb599745b2558e9a091406bc8f483b7bea3b2885"
+        "macos-x86_64=8ebbe75feed8f25e527eb4e35788772c9f6cabb15b48da4f3f5f5758bf113bad"
+        "windows-x86_64=f26916662e4bf683c517465a22b10ab181ab411fad73852c5ee15ef5f337368e"
+        "windows-aarch64=9ebf27dd9b0a63dc4f662462e8cae94bc5a37ed661b3b2d5caec97fd95747fb0")
     set(host "${host_system}-${host_architecture}")
     set(digest "")
     foreach(entry IN LISTS digests)
@@ -626,7 +630,6 @@ function(foundation_download_bootstrap_compiler output)
     set(${output} "${compilers}" PARENT_SCOPE)
 endfunction()
 
-set(FOUNDATION_SELFHOST_SEED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 if(FOUNDATION_BOOTSTRAP_COMPILER)
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_COMPILER}")
         message(FATAL_ERROR
@@ -644,14 +647,6 @@ else()
     set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_SELFHOST_SEED}")
     message(STATUS "Self-hosted compiler seed: ${FOUNDATION_SELFHOST_SEED}")
 endif()
-if(FOUNDATION_BOOTSTRAP_COMPILER OR NOT FOUNDATION_COLD_BOOTSTRAP)
-    file(REAL_PATH "${FOUNDATION_SELFHOST_SEED}" seed_executable)
-    get_filename_component(seed_bin "${seed_executable}" DIRECTORY)
-    get_filename_component(seed_root "${seed_bin}" DIRECTORY)
-    if(EXISTS "${seed_root}/std/platform/platform.fn")
-        set(FOUNDATION_SELFHOST_SEED_ROOT "${seed_root}")
-    endif()
-endif()
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOUNDATION_SELFHOST_PROJECT}"
@@ -666,16 +661,17 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/tests"
         "${FOUNDATION_SELFHOST_PROJECT}/tests"
     COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${FOUNDATION_SELFHOST_SEED_ROOT}"
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         ${FOUNDATION_SELFHOST_SEED} package resolve
         "${FOUNDATION_SELFHOST_PROJECT}"
         --target "${FOUNDATION_SELFHOST_TARGET}"
     COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${FOUNDATION_SELFHOST_SEED_ROOT}"
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         ${FOUNDATION_SELFHOST_SEED} emit-c
         "${FOUNDATION_SELFHOST_PROJECT}"
         -o "${FOUNDATION_SELFHOST_STAGE1}"
     DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} ${FOUNDATION_SELFHOST_INPUTS}
+        ${FOUNDATION_SDK_PACKAGE_SOURCES}
     VERBATIM
 )
 add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.cpp)
@@ -848,10 +844,6 @@ if(MSVC)
 endif()
 
 set(FOUNDATION_LIBEXEC_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/libexec/foundation")
-file(GLOB_RECURSE FOUNDATION_SDK_PACKAGE_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/std/*.fn"
-    "${CMAKE_CURRENT_SOURCE_DIR}/foundation/*.fn"
-)
 set(FOUNDATION_LIBEXEC_OUTPUTS)
 function(foundation_libexec_program source_directory build_directory executable)
     file(GLOB_RECURSE program_sources CONFIGURE_DEPENDS "${source_directory}/*.fn")
