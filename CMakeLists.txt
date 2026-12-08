@@ -1006,7 +1006,8 @@ if(MSVC)
     target_compile_options(foundation-ls PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
     target_compile_options(foundation-mcp PRIVATE /W4 /permissive- /EHsc)
     # LLVM 21 JSON instantiates narrowing conversions in the MSVC standard library.
-    set_property(SOURCE compiler/src/mcp.cpp APPEND PROPERTY COMPILE_OPTIONS /wd4244)
+    set_property(SOURCE compiler/src/mcp.cpp compiler/src/mcp_shell.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS /wd4244)
     set_source_files_properties(
         compiler/src/driver.cpp
         compiler/src/llvm_codegen.cpp
