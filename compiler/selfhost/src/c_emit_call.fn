@@ -531,7 +531,8 @@ fn cCallInvocation(
     &program firProgram,
     &function firFunction,
     &call firCallExpression,
-    &arguments arena<String>
+    &arguments arena<String>,
+    taskPoll bool
 ) String {
     var builder = text.NewBuilder()
     if cCallKindContract(call.kind) {
@@ -552,7 +553,7 @@ fn cCallInvocation(
         return cFinish(&builder)
     }
     if cCallKindFunctionValue(call.kind) {
-        const callable = cLocalValue(&function, call.local, false)
+        const callable = cLocalValue(&function, call.local, taskPoll)
         var callableType = cLocalTypeAt(&function, call.local)
         const pointer = callableType.kind.Matches("View") ||
             callableType.kind.Matches("Edit")
@@ -879,7 +880,8 @@ fn cEmitCallExpression(
     if !state.frameless {
         cEmitLocation(&builder, span, depth)
     }
-    const invocation = cCallInvocation(&program, &function, &call, &arguments)
+    const invocation = cCallInvocation(
+        &program, &function, &call, &arguments, state.taskPoll)
     var targetDiverges = false
     if cCallKindFunction(call.kind) && call.function < program.functions.len() {
         const target = cFunctionAt(&program, call.function)

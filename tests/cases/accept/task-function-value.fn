@@ -1,0 +1,57 @@
+import std.format
+
+fn double(value i32) i32 {
+    value * 2
+}
+
+fn increment(value i32) i32 {
+    value + 1
+}
+
+task apply(
+    $transform transferable fn(i32) i32,
+    $next transferable fn(i32) i32,
+    value i32,
+    $sender Sender<i32>
+) i32 {
+    var first = 0
+    if value > 0 {
+        first = transform(value)
+    }
+    sender.send(first) else error {
+        return 10
+    }
+    const step = $next
+    if first > 0 {
+        sender.send(step(first)) else error {
+            return 11
+        }
+    }
+    0
+}
+
+task collect($receiver Receiver<i32>) i32 {
+    const first = receiver.receive() else error {
+        return 20
+    }
+    const second = receiver.receive() else error {
+        return 21
+    }
+    print(format.I32(first))
+    print(format.I32(second))
+    0
+}
+
+fn main() i32 {
+    const Channel { sender receiver } = channel<i32>(0)
+    const transform transferable fn(i32) i32 = double
+    const next transferable fn(i32) i32 = increment
+    const applying = spawn apply($transform, $next, 20, $sender)
+    const collecting = spawn collect($receiver)
+    const applied = $applying.wait()
+    const collected = $collecting.wait()
+    if applied != 0 {
+        return applied
+    }
+    collected
+}
