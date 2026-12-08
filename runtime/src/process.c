@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -49,6 +50,28 @@ extern char **environ;
 
 static FDN_PROCESS_THREAD_LOCAL int32_t fdn_shell_status;
 static FDN_PROCESS_THREAD_LOCAL int32_t fdn_shell_pending_status;
+
+#if !defined(_WIN32)
+static _Atomic uint64_t fdn_shell_request_deadline;
+static atomic_int fdn_shell_request_cancelled;
+
+void foundation_runtime_shell_begin_request(uint64_t milliseconds) {
+    atomic_store(&fdn_shell_request_cancelled, 0);
+    atomic_store(&fdn_shell_request_deadline,
+        foundation_runtime_time_monotonic_nanoseconds() + milliseconds * UINT64_C(1000000));
+}
+
+void foundation_runtime_shell_cancel_request(void) {
+    atomic_store(&fdn_shell_request_cancelled, 1);
+}
+
+int32_t foundation_runtime_shell_end_request(void) {
+    const uint64_t deadline = atomic_exchange(&fdn_shell_request_deadline, 0);
+    if (atomic_load(&fdn_shell_request_cancelled)) return 130;
+    if (deadline != 0 && foundation_runtime_time_monotonic_nanoseconds() >= deadline) return 124;
+    return 0;
+}
+#endif
 
 void foundation_runtime_shell_record_status(int32_t status) {
     fdn_shell_status = status;
@@ -81,6 +104,7 @@ enum {
 typedef struct fdn_process_redirections {
     fdn_string paths[3];
     bool append[3];
+    bool merge_stderr;
 } fdn_process_redirections;
 
 struct fdn_process {
@@ -94,6 +118,7 @@ struct fdn_process {
     size_t environment_count;
     size_t environment_capacity;
     size_t output_limit;
+    uint64_t timeout_ms;
     bool has_working_directory;
     bool inherit_environment;
 };
@@ -436,6 +461,7 @@ int32_t foundation_runtime_process_open(const fdn_string *program,
     }
     process = fdn_alloc(sizeof(*process));
     process->redirections = (fdn_process_redirections){0};
+    process->timeout_ms = 0;
     process->program = foundation_runtime_string_copy(program);
     process->working_directory = fdn_string_static("", 0);
     process->arguments = NULL;
@@ -509,10 +535,37 @@ int32_t foundation_runtime_process_set_redirections(
     return 0;
 }
 
-bool fdn_process_has_redirections(const fdn_process *process) {
+static bool fdn_process_has_file_redirections(const fdn_process *process) {
     return process->redirections.paths[0].length != 0 ||
            process->redirections.paths[1].length != 0 ||
            process->redirections.paths[2].length != 0;
+}
+
+bool fdn_process_has_redirections(const fdn_process *process) {
+    return process->redirections.merge_stderr || fdn_process_has_file_redirections(process);
+}
+
+int32_t foundation_runtime_shell_merge_stderr(uint64_t handle) {
+    fdn_process *process = (fdn_process *)(uintptr_t)handle;
+    if (process == NULL) return FDN_PROCESS_CLOSED;
+#if defined(_WIN32)
+    return FDN_PROCESS_UNAVAILABLE;
+#else
+    if (process->redirections.paths[2].length != 0) return FDN_PROCESS_INVALID_ARGUMENT;
+    process->redirections.merge_stderr = true;
+    return 0;
+#endif
+}
+
+int32_t foundation_runtime_shell_set_timeout(uint64_t handle, uint64_t milliseconds) {
+    fdn_process *process = (fdn_process *)(uintptr_t)handle;
+    if (process == NULL) return FDN_PROCESS_CLOSED;
+    if (milliseconds > UINT64_C(86400000)) return FDN_PROCESS_INVALID_ARGUMENT;
+#if defined(_WIN32)
+    if (milliseconds != 0) return FDN_PROCESS_UNAVAILABLE;
+#endif
+    process->timeout_ms = milliseconds;
+    return 0;
 }
 
 int32_t foundation_runtime_process_add_environment(uint64_t handle,
@@ -1341,13 +1394,50 @@ static int fdn_process_pipe(int descriptors[2]) {
     return 1;
 }
 
-static int fdn_process_posix_read(int descriptor,
-                                  fdn_process_capture *capture) {
+static uint64_t fdn_process_deadline(uint64_t milliseconds) {
+    const uint64_t request = atomic_load(&fdn_shell_request_deadline);
+    if (milliseconds == 0) return request;
+    const uint64_t limit = foundation_runtime_time_monotonic_nanoseconds() +
+        milliseconds * UINT64_C(1000000);
+    return request != 0 && request < limit ? request : limit;
+}
+
+static int fdn_process_remaining_ms(uint64_t deadline) {
+    if (deadline == 0) return -1;
+    if (atomic_load(&fdn_shell_request_deadline) != 0 &&
+        atomic_load(&fdn_shell_request_cancelled)) return 0;
+    const uint64_t now = foundation_runtime_time_monotonic_nanoseconds();
+    if (now >= deadline) return 0;
+    return (int)((deadline - now + UINT64_C(999999)) / UINT64_C(1000000));
+}
+
+static bool fdn_process_timed_group(uint64_t deadline) {
+    return deadline != 0 && !isatty(STDIN_FILENO);
+}
+
+static void fdn_process_kill_child(pid_t child, bool grouped) {
+    (void)kill(grouped ? -child : child, SIGKILL);
+}
+
+static pid_t fdn_process_wait_until(pid_t child, int *status, uint64_t deadline) {
+    for (;;) {
+        const pid_t result = waitpid(child, status, deadline == 0 ? 0 : WNOHANG);
+        if (result > 0) return result;
+        if (result < 0 && errno != EINTR) return result;
+        if (deadline == 0) continue;
+        const int remaining = fdn_process_remaining_ms(deadline);
+        if (remaining == 0) return 0;
+        (void)poll(NULL, 0, remaining < 10 ? remaining : 10);
+    }
+}
+
+static int fdn_process_posix_read(int descriptor, fdn_process_capture *capture, uint64_t deadline) {
     uint8_t buffer[4096];
     for (;;) {
         const ssize_t count = read(descriptor, buffer, sizeof(buffer));
         if (count > 0) {
             (void)fdn_process_capture_append(capture, buffer, (size_t)count);
+            if (fdn_process_remaining_ms(deadline) == 0) return 1;
             continue;
         }
         if (count == 0) {
@@ -1371,7 +1461,9 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     int stdout_pipe[2] = {-1, -1};
     int stderr_pipe[2] = {-1, -1};
     posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
     int actions_ready = 0;
+    bool attributes_ready = false;
     char **arguments = NULL;
     char **environment = NULL;
     char *working_directory = NULL;
@@ -1381,6 +1473,9 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     fdn_process_capture stderr_capture = {NULL, 0, 0, process->output_limit, false, false};
     int32_t status = fdn_process_posix_cwd(process, &working_directory);
     int spawned = 0;
+    const uint64_t deadline = fdn_process_deadline(process->timeout_ms);
+    const bool grouped = fdn_process_timed_group(deadline);
+    bool timed_out = false;
     if (status != 0) {
         goto cleanup;
     }
@@ -1400,7 +1495,8 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     }
     actions_ready = 1;
     if (posix_spawn_file_actions_adddup2(&actions, stdout_pipe[1], STDOUT_FILENO) != 0 ||
-        posix_spawn_file_actions_adddup2(&actions, stderr_pipe[1], STDERR_FILENO) != 0 ||
+        posix_spawn_file_actions_adddup2(&actions,
+            process->redirections.merge_stderr ? stdout_pipe[1] : stderr_pipe[1], STDERR_FILENO) != 0 ||
         posix_spawn_file_actions_addclose(&actions, stdout_pipe[0]) != 0 ||
         posix_spawn_file_actions_addclose(&actions, stderr_pipe[0]) != 0 ||
         (working_directory != NULL &&
@@ -1408,7 +1504,19 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
         status = FDN_PROCESS_RESOURCE_LIMIT;
         goto cleanup;
     }
-    status = posix_spawnp(&child, arguments[0], &actions, NULL, arguments,
+    if (grouped) {
+        status = posix_spawnattr_init(&attributes);
+        if (status == 0) {
+            attributes_ready = true;
+            status = posix_spawnattr_setpgroup(&attributes, 0);
+        }
+        if (status == 0) status = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        if (status != 0) {
+            status = fdn_process_posix_status(status);
+            goto cleanup;
+        }
+    }
+    status = posix_spawnp(&child, arguments[0], &actions, attributes_ready ? &attributes : NULL, arguments,
                           environment);
     if (status != 0) {
         status = fdn_process_posix_status(status);
@@ -1442,7 +1550,15 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
             descriptors[count].revents = 0;
             ++count;
         }
-        polled = poll(descriptors, count, -1);
+        const int remaining = fdn_process_remaining_ms(deadline);
+        const int interval = atomic_load(&fdn_shell_request_deadline) != 0 && remaining > 25
+            ? 25 : remaining;
+        polled = poll(descriptors, count, interval);
+        if (fdn_process_remaining_ms(deadline) == 0) {
+            timed_out = true;
+            break;
+        }
+        if (polled == 0) continue;
         if (polled < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1462,7 +1578,7 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
             if ((descriptors[poll_index].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
                 continue;
             }
-            if (!fdn_process_posix_read(descriptor, capture)) {
+            if (!fdn_process_posix_read(descriptor, capture, deadline)) {
                 (void)close(descriptor);
                 if (count == 0) {
                     stdout_pipe[0] = -1;
@@ -1472,11 +1588,17 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
             }
         }
     }
-    while (waitpid(child, &child_status, 0) < 0) {
-        if (errno != EINTR) {
+    if (!timed_out) {
+        const pid_t waited = fdn_process_wait_until(child, &child_status, deadline);
+        if (waited < 0) {
             status = FDN_PROCESS_IO;
             goto cleanup;
         }
+        timed_out = waited == 0;
+    }
+    if (timed_out) {
+        fdn_process_kill_child(child, grouped);
+        (void)fdn_process_wait_until(child, &child_status, 0);
     }
     spawned = 0;
     if (stdout_capture.failed || stderr_capture.failed) {
@@ -1487,7 +1609,9 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
         status = FDN_PROCESS_OUTPUT_LIMIT;
         goto cleanup;
     }
-    if (WIFEXITED(child_status)) {
+    if (timed_out) {
+        *exit_code = 124;
+    } else if (WIFEXITED(child_status)) {
         *exit_code = WEXITSTATUS(child_status);
     } else if (WIFSIGNALED(child_status)) {
         *exit_code = 128 + WTERMSIG(child_status);
@@ -1517,12 +1641,13 @@ cleanup:
         (void)close(stderr_pipe[1]);
     }
     if (spawned) {
-        while (waitpid(child, &child_status, 0) < 0 && errno == EINTR) {
-        }
+        fdn_process_kill_child(child, grouped);
+        (void)fdn_process_wait_until(child, &child_status, 0);
     }
     if (actions_ready) {
         (void)posix_spawn_file_actions_destroy(&actions);
     }
+    if (attributes_ready) (void)posix_spawnattr_destroy(&attributes);
     fdn_process_posix_argv_close(process, arguments);
     fdn_process_posix_environment_close(process, environment);
     fdn_dealloc(working_directory);
@@ -1536,7 +1661,8 @@ cleanup:
 
 #if !defined(_WIN32)
 static int fdn_process_spawn_inherited(pid_t *child, char **args, char **environment,
-                                       const char *working_directory, int input, int output, int error) {
+                                       const char *working_directory, int input, int output, int error,
+                                       bool grouped) {
     posix_spawnattr_t attributes;
     posix_spawn_file_actions_t actions;
     sigset_t signals;
@@ -1554,7 +1680,11 @@ static int fdn_process_spawn_inherited(pid_t *child, char **args, char **environ
     (void)sigaddset(&signals, SIGQUIT);
     status = posix_spawnattr_setsigdefault(&attributes, &signals);
     if (status == 0) {
-        status = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+        status = posix_spawnattr_setflags(&attributes,
+            POSIX_SPAWN_SETSIGDEF | (grouped ? POSIX_SPAWN_SETPGROUP : 0));
+    }
+    if (status == 0 && grouped) {
+        status = posix_spawnattr_setpgroup(&attributes, 0);
     }
     if (status == 0 && working_directory != NULL) {
         status = posix_spawn_file_actions_addchdir_np(&actions, working_directory);
@@ -1616,6 +1746,9 @@ static int32_t fdn_process_open_redirections(
         }
         opened[index] = descriptor;
         streams[index] = descriptor;
+    }
+    if (status == 0 && redirections->merge_stderr) {
+        streams[2] = streams[1] >= 0 ? streams[1] : STDOUT_FILENO;
     }
     return status;
 }
@@ -1774,7 +1907,7 @@ int32_t foundation_runtime_process_replace(uint64_t handle) {
 
 #if !defined(_WIN32)
 static int32_t fdn_process_start_foreground(const fdn_process *process, int input, int output,
-                                            int error, pid_t *child) {
+                                            int error, bool grouped, pid_t *child) {
     char *working_directory = NULL;
     int32_t status = fdn_process_posix_cwd(process, &working_directory);
     if (status != 0) {
@@ -1788,7 +1921,8 @@ static int32_t fdn_process_start_foreground(const fdn_process *process, int inpu
     }
     int spawned = ENOMEM;
     if (arguments != NULL && environment != NULL) {
-        spawned = fdn_process_spawn_inherited(child, arguments, environment, working_directory, input, output, error);
+        spawned = fdn_process_spawn_inherited(
+            child, arguments, environment, working_directory, input, output, error, grouped);
     }
     fdn_process_posix_argv_close(process, arguments);
     if (own_environment) {
@@ -1800,24 +1934,29 @@ static int32_t fdn_process_start_foreground(const fdn_process *process, int inpu
 
 static int32_t fdn_process_start_configured(
     const fdn_process *process, const fdn_process_redirections *redirections,
-    int input, int output, int error, pid_t *child) {
+    int input, int output, int error, bool grouped, pid_t *child) {
     int streams[3] = {input, output, error};
     int opened[3] = {-1, -1, -1};
     int32_t status = fdn_process_open_redirections(redirections, streams, opened);
     if (status == 0) {
         status = fdn_process_start_foreground(
-            process, streams[0], streams[1], streams[2], child);
+            process, streams[0], streams[1], streams[2], grouped, child);
     }
     fdn_process_close_redirections(opened);
     return status;
 }
 
-static int32_t fdn_process_wait_foreground(pid_t child, int32_t *exit_code) {
+static int32_t fdn_process_wait_foreground(pid_t child, int32_t *exit_code, uint64_t deadline,
+                                           bool grouped, bool *timed_out) {
     int child_status;
-    pid_t waited;
-    do {
-        waited = waitpid(child, &child_status, 0);
-    } while (waited == -1 && errno == EINTR);
+    pid_t waited = fdn_process_wait_until(child, &child_status, deadline);
+    if (waited == 0) {
+        fdn_process_kill_child(child, grouped);
+        (void)fdn_process_wait_until(child, &child_status, 0);
+        *exit_code = 124;
+        if (timed_out != NULL) *timed_out = true;
+        return 0;
+    }
     if (waited == -1) {
         return fdn_process_posix_status(errno);
     }
@@ -1846,9 +1985,11 @@ int32_t foundation_runtime_process_run_foreground(uint64_t handle, int32_t *exit
     return FDN_PROCESS_UNAVAILABLE;
 #else
     pid_t child;
+    const uint64_t deadline = fdn_process_deadline(process->timeout_ms);
+    const bool grouped = fdn_process_timed_group(deadline);
     const int32_t status = fdn_process_start_configured(
-        process, &process->redirections, -1, -1, -1, &child);
-    return status == 0 ? fdn_process_wait_foreground(child, exit_code) : status;
+        process, &process->redirections, -1, -1, -1, grouped, &child);
+    return status == 0 ? fdn_process_wait_foreground(child, exit_code, deadline, grouped, NULL) : status;
 #endif
 }
 
@@ -1876,9 +2017,11 @@ int32_t foundation_runtime_process_run_redirected(
         .append = {false, append, append},
     };
     pid_t child;
+    const uint64_t deadline = fdn_process_deadline(process->timeout_ms);
+    const bool grouped = fdn_process_timed_group(deadline);
     const int32_t status = fdn_process_start_configured(
-        process, &redirections, -1, -1, -1, &child);
-    return status == 0 ? fdn_process_wait_foreground(child, exit_code) : status;
+        process, &redirections, -1, -1, -1, grouped, &child);
+    return status == 0 ? fdn_process_wait_foreground(child, exit_code, deadline, grouped, NULL) : status;
 #endif
 }
 
@@ -1895,16 +2038,26 @@ typedef struct fdn_pipeline {
     fdn_pipeline_stage stages[];
 } fdn_pipeline;
 
-static int32_t fdn_process_pipeline_run(fdn_pipeline_stage *stages, size_t count) {
+static int32_t fdn_process_pipeline_run(fdn_pipeline_stage *stages, size_t count,
+                                        int capture_output, int capture_error) {
+    uint64_t timeout_ms = 0;
     for (size_t index = 0; index < count; ++index) {
         if (stages[index].process == NULL) {
             return FDN_PROCESS_CLOSED;
         }
+        const uint64_t stage_timeout = stages[index].process->timeout_ms;
+        if (stage_timeout != 0 && (timeout_ms == 0 || stage_timeout < timeout_ms)) {
+            timeout_ms = stage_timeout;
+        }
         stages[index].exit_code = 0;
     }
 #if defined(_WIN32)
+    (void)capture_output;
+    (void)capture_error;
     return FDN_PROCESS_UNAVAILABLE;
 #else
+    uint64_t deadline = fdn_process_deadline(timeout_ms);
+    const bool grouped = fdn_process_timed_group(deadline);
     int inbound = -1;
     int32_t status = 0;
     size_t started = 0;
@@ -1915,8 +2068,9 @@ static int32_t fdn_process_pipeline_run(fdn_pipeline_stage *stages, size_t count
             break;
         }
         const fdn_process *process = stages[started].process;
+        const int output = started + 1 == count ? capture_output : outgoing[1];
         status = fdn_process_start_configured(process, &process->redirections,
-                                              inbound, outgoing[1], -1, &stages[started].child);
+                                              inbound, output, capture_error, grouped, &stages[started].child);
         if (inbound >= 0) {
             (void)close(inbound);
         }
@@ -1934,12 +2088,22 @@ static int32_t fdn_process_pipeline_run(fdn_pipeline_stage *stages, size_t count
     }
     if (status != 0) {
         for (size_t index = 0; index < started; ++index) {
-            (void)kill(stages[index].child, SIGKILL);
+            fdn_process_kill_child(stages[index].child, grouped);
         }
     }
+    bool timed_out = false;
     for (size_t index = 0; index < started; ++index) {
+        bool expired = false;
         const int32_t waited = fdn_process_wait_foreground(stages[index].child,
-                                                           &stages[index].exit_code);
+            &stages[index].exit_code, deadline, grouped, &expired);
+        if (expired) {
+            timed_out = true;
+            deadline = 0;
+            for (size_t rest = index + 1; rest < started; ++rest) {
+                fdn_process_kill_child(stages[rest].child, grouped);
+            }
+        }
+        if (timed_out && stages[index].exit_code == 128 + SIGKILL) stages[index].exit_code = 124;
         if (status == 0) {
             status = waited;
         }
@@ -1972,7 +2136,32 @@ int32_t foundation_runtime_process_pipeline_run(uint64_t handle) {
     if (pipeline == NULL) {
         return FDN_PROCESS_CLOSED;
     }
-    return fdn_process_pipeline_run(pipeline->stages, pipeline->count);
+    return fdn_process_pipeline_run(pipeline->stages, pipeline->count, -1, -1);
+}
+
+int32_t foundation_runtime_shell_pipeline_capture(uint64_t handle, const fdn_string *output,
+                                                   const fdn_string *error) {
+#if defined(_WIN32)
+    (void)handle;
+    (void)output;
+    (void)error;
+    return FDN_PROCESS_UNAVAILABLE;
+#else
+    fdn_pipeline *pipeline = (fdn_pipeline *)(uintptr_t)handle;
+    if (pipeline == NULL) return FDN_PROCESS_CLOSED;
+    if (!fdn_process_text_valid(output, false) || !fdn_process_text_valid(error, false)) {
+        return FDN_PROCESS_INVALID_ARGUMENT;
+    }
+    const fdn_process_redirections redirections = {.paths = {fdn_string_static("", 0), *output, *error}};
+    int streams[3] = {-1, -1, -1};
+    int opened[3] = {-1, -1, -1};
+    int32_t status = fdn_process_open_redirections(&redirections, streams, opened);
+    if (status == 0) {
+        status = fdn_process_pipeline_run(pipeline->stages, pipeline->count, streams[1], streams[2]);
+    }
+    fdn_process_close_redirections(opened);
+    return status;
+#endif
 }
 
 int32_t foundation_runtime_process_pipeline_exit(uint64_t handle, uint64_t index) {
@@ -1996,7 +2185,7 @@ int32_t foundation_runtime_process_run_pipe(uint64_t producer_handle, uint64_t c
         {.process = fdn_process_from_handle(producer_handle)},
         {.process = fdn_process_from_handle(consumer_handle)},
     };
-    const int32_t status = fdn_process_pipeline_run(stages, 2);
+    const int32_t status = fdn_process_pipeline_run(stages, 2, -1, -1);
     *producer_exit = stages[0].exit_code;
     *consumer_exit = stages[1].exit_code;
     return status;
@@ -2045,7 +2234,7 @@ int32_t foundation_runtime_process_run(uint64_t handle, int32_t *exit_code,
     if (process == NULL) {
         return FDN_PROCESS_CLOSED;
     }
-    if (fdn_process_has_redirections(process)) {
+    if (fdn_process_has_file_redirections(process)) {
         return FDN_PROCESS_INVALID_ARGUMENT;
     }
     return fdn_process_run_platform(process, exit_code, stdout_handle,

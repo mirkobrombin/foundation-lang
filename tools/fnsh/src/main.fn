@@ -1,5 +1,6 @@
 package fnsh
 
+import std.env
 import std.io
 import std.path
 import std.process
@@ -18,21 +19,24 @@ fn launchMcp() i32 {
 }
 
 fn showHelp() void {
-    print("Usage: fnsh [script.fn [arguments] | --help | --mcp]")
+    print("Usage: fnsh [script.fn [arguments] | --login | --help | --mcp]")
     print("")
-    print("  --mcp    Start the Foundation SDK MCP server with the fnsh guide.")
+    print("  --login  Start a login session.")
+    print("  --mcp    Start the local fnsh MCP server.")
     print("")
     print("MCP client configuration:")
     print("{\"command\":\"/path/to/sdk/bin/fnsh\",\"args\":[\"--mcp\"]}")
 }
 
-fn launchSession() i32 {
+fn launchSession(login bool) i32 {
     const executable = process.Executable() else {
         discard io.WriteStderrText("fnsh: cannot locate the SDK bin directory\n")
         return 1
     }
     const compiler = path.Join(path.Parent(executable), "foundationc")
-    exec(compiler, ["shell-session"]) else {
+    const arguments = ["shell-session", "--login"]
+    const started = if login { exec(compiler, arguments) } else { exec(compiler, ["shell-session"]) }
+    started else {
         discard io.WriteStderrText("fnsh: cannot start the SDK compiler\n")
         return 1
     }
@@ -40,15 +44,17 @@ fn launchSession() i32 {
 }
 
 fn main(arguments [String]) i32 {
-    if len(arguments) == 0 return launchSession()
+    if len(arguments) == 0 return launchSession(false)
     if len(arguments) == 1 {
         if arguments[0] == "--mcp" return launchMcp()
+        if arguments[0] == "--login" return launchSession(true)
         if arguments[0] == "--help" {
             showHelp()
             return 0
         }
     }
     if len(arguments) != 0 && path.Extension(arguments[0]) == ".fn" {
+        env.Set("FNSH_MODE", "script") else { return 1 }
         return runScript(arguments[0], arguments)
     }
     discard io.WriteStderrText("fnsh: expected a .fn script, --help, or --mcp\n")

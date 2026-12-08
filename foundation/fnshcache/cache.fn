@@ -176,12 +176,19 @@ fn DigestSettings(&hash bytes.Sha256) bool {
 }
 
 fn shellDigestConfig(&hash bytes.Sha256) bool {
-    const file = match ConfigPath() {
-        None: { return true }
+    const listed = match ConfigFiles() {
+        None: { return false }
         Some(value): value
     }
-    const exists = fs.Exists(file) else { return false }
-    !exists || shellDigestStamp(&hash, file)
+    var files = listed
+    while !files.IsEmpty() {
+        const file = match files.PopFront() {
+            None: { return false }
+            Some(value): value
+        }
+        if !shellDigestStamp(&hash, file) return false
+    }
+    true
 }
 
 fn StandaloneKey(input String, sdk String, compiler String, identity String) Option<String> {

@@ -454,7 +454,13 @@ fn runCompilerCommand(args [String]) Option<i32> {
         }
     }
     if command == "shell-session" && len(args) == 1 {
-        return .Some(runShellSession())
+        return .Some(runShellSession(false, false))
+    }
+    if command == "shell-session" && len(args) == 2 && compilerArgument(args, 1) == "--batch" {
+        return .Some(runShellSession(true, false))
+    }
+    if command == "shell-session" && len(args) == 2 && compilerArgument(args, 1) == "--login" {
+        return .Some(runShellSession(false, true))
     }
     if command == "shell-run" && len(args) >= 2 {
         return .Some(runShellScript(compilerArgument(args, 1), args))

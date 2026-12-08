@@ -83,6 +83,85 @@ fn projects() String {
 Calling `cd(projects())` works at the prompt and inside a script. Changing
 `config.fn` invalidates cached script builds. A prompt reads the file at startup.
 
+On Unix, fnsh reads system configuration from the absolute directories in
+`XDG_CONFIG_DIRS`, or `/etc/xdg` by default. In each directory it reads
+`fnsh/config.fn` followed by `fnsh/config.d/*.fn` in filename order. It reads
+the user file last. Each file can define its own `fnshConfigure()`, and the
+hooks run in that same order. Give other declarations distinct names across
+the layers. A later hook can change an environment value set by an earlier one.
+Define a function such as `ll()` for an alias. To pass `--color=auto` from the
+built-in `ls()`, set `FNSH_LS_COLOR` to `auto`.
+
+Use `interactive()` and `login()` in a hook to select the sessions it configures.
+`fnsh --login` requests a login session. `shellMode()` returns `interactive`,
+`batch`, `script`, or `mcp`. To set a terminal prompt in a hook, set
+`FNSH_PROMPT` to a string such as `"%u@%h:%w$ "`. Use `%u` for the user,
+`%h` for the hostname, `%w` for the working directory, `%?` for the last
+status and `%%` for a percent sign.
+
+## Find and use packages
+
+Search the [package catalog](https://lang.foundation/packages.html), or use
+[Foundation Build](https://github.com/mirkobrombin/foundation-build):
+
+```sh
+foundation registry search linux
+foundation registry versions linux
+foundation registry documentation linux 0.2.8
+```
+
+In the script's project, declare the package in `foundation.package`:
+
+```text
+dependency linux 0.2.8 registry foundation
+```
+
+Run `foundation package update .`, then `foundation check .`. Foundation
+Build resolves the manifest and fetches the locked packages from the catalog.
+Keep `foundation.lock` with the manifest. Import the package in a source file
+inside that project. For a Linux script
+that needs the behavior of `readlink -f` on an existing path, use
+`linux.ResolvePath`. The package follows symbolic links and returns an
+absolute path. Handle its error when a path is missing or inaccessible.
+
+```foundation
+package resolveguide
+
+import linux
+
+fn main() i32 {
+    const resolved = linux.ResolvePath("current") else { return 1 }
+    print(resolved)
+    0
+}
+```
+
+Use a project script for registry dependencies. The prompt runs against the
+installed SDK prelude and does not resolve packages from the current directory.
+
+## MCP execution
+
+Start the local stdio server with `fnsh --mcp`. Read the guide at
+`foundation://fnsh/guide`. Call `fnsh_run` with a `source` string that contains
+Foundation code. Calls on one connection share the same foreground session
+and run in request order. Bindings, functions, directory and environment
+changes survive between calls. Use `reset: true` to start a new session.
+
+Optional arguments include `cwd`, `env`, `stdin`, `timeoutMs`, and
+`maxOutputBytes`. The directory and environment overrides apply to that call.
+Without `stdin`, reads see end of file. Output and diagnostics have separate
+text previews and paths to the complete files. `status` is the last process
+status and `blockStatus` reports execution of the block. The foreground
+timeout defaults to 30 seconds. Cancellation or timeout interrupts child
+commands and preserves the session. If the Foundation cell itself stops
+responding, the server restarts the worker and reports `sessionReset`.
+
+For a long build, pass `background: true`. The response contains a `jobId`
+and paths to read while it runs. Use `action: "list"`, `"wait"`, or `"stop"`
+on the same tool. Pass the `jobId` to wait or stop. Background submissions
+start in their own session and do not share foreground bindings. Specify
+`cwd` and `env` when they need overrides. They end when the connection closes.
+
 ## Processes
 
 `exec` replaces fnsh with the requested executable. `pipe` connects the
@@ -99,6 +178,22 @@ consumer's code. A terminal prompt shows a nonzero code once, even when the
 call used `discard`. Use `exit(0)` to end the shell or `exit(code)` to return
 a specific code. In scripts, return a code from `main` when you want normal
 Foundation scope cleanup before the process ends.
+
+Use `captureOutput(program, arguments)` for a command's stdout and stderr as
+UTF-8 text, plus its exit status. Use `pipeStatuses` for every exit code in an
+N-stage pipeline and `capturePipeline` for those exit codes alongside the
+final stdout and the stages' stderr. Call `command.MergeStderr()` before
+queuing a stage to pipe its stderr with its stdout. To write both streams to
+one file, use `redirectMerged`. Use `runFor`, `captureFor`, and `pipeFor`
+with a timeout in milliseconds. A command terminated at its deadline returns
+124. A command with `SetTimeout` in an N-stage pipeline sets a deadline for
+that pipeline.
+
+Use `which` to search `PATH`, `glob` for sorted `*`, `?`, and bracket
+matches, and `listDir` for sorted directory entries. `readText`, `writeText`,
+`appendText`, `exists`, `mkdir`, and `removeFile` work on files directly.
+`getEnv`, `setEnv`, and `unsetEnv` edit the shell environment. In a script
+used as a hook, read its entire UTF-8 input with `readStdin()`.
 
 ```foundation
 discard pipe("printf", ["hello"], "wc", ["-c"])

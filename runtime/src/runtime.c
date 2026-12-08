@@ -590,6 +590,26 @@ int32_t foundation_runtime_env_set(const fdn_string *name, const fdn_string *val
     return success ? 0 : 4;
 }
 
+int32_t foundation_runtime_shell_unset_env(const fdn_string *name) {
+    if (!fdn_valid_env_name(name) || name->length > (size_t)INT_MAX ||
+        !fdn_utf8_valid(name->data, name->length)) {
+        return 2;
+    }
+#if defined(_WIN32)
+    wchar_t *native = fdn_env_wide(name);
+    if (native == NULL) return 4;
+    const bool success = SetEnvironmentVariableW(native, NULL) ||
+        GetLastError() == ERROR_ENVVAR_NOT_FOUND;
+#else
+    char *native = fdn_alloc(name->length + 1);
+    memcpy(native, name->data, name->length);
+    native[name->length] = '\0';
+    const bool success = unsetenv(native) == 0;
+#endif
+    fdn_dealloc(native);
+    return success ? 0 : 4;
+}
+
 static const char *fdn_system_architecture(void) {
 #if defined(_M_X64) || defined(__x86_64__)
     return "amd64";

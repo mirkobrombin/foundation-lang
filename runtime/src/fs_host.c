@@ -26,6 +26,7 @@
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <glob.h>
 #if defined(__linux__)
 #include <linux/fs.h>
 #include <sys/syscall.h>
@@ -1754,6 +1755,75 @@ int32_t foundation_runtime_fs_is_executable(const fdn_string *path,
         *result = (info.st_mode & 0111) != 0;
         return 0;
     }
+#endif
+}
+
+int32_t foundation_runtime_shell_glob(const fdn_string *pattern, fdn_string *paths) {
+#if defined(_WIN32)
+    (void)pattern;
+    (void)paths;
+    return FDN_FS_UNSUPPORTED;
+#else
+    char *native = fdn_host_posix_path(pattern);
+    if (native == NULL) return FDN_FS_INVALID_PATH;
+    glob_t matches = {0};
+    const int status = glob(native, GLOB_ERR | GLOB_NOSORT, NULL, &matches);
+    fdn_dealloc(native);
+    if (status != 0 && status != GLOB_NOMATCH) {
+        globfree(&matches);
+        return status == GLOB_NOSPACE ? FDN_FS_TOO_LARGE : FDN_FS_IO;
+    }
+    size_t size = 0;
+    for (size_t index = 0; index < matches.gl_pathc; ++index) {
+        const char *path = matches.gl_pathv[index];
+        const size_t length = strlen(path);
+        if (length >= 16777216 - size || !fdn_utf8_valid(path, length)) {
+            globfree(&matches);
+            return length >= 16777216 - size ? FDN_FS_TOO_LARGE : FDN_FS_INVALID_UTF8;
+        }
+        size += length + 1;
+    }
+    char *data = fdn_alloc(size + 1);
+    size_t offset = 0;
+    for (size_t index = 0; index < matches.gl_pathc; ++index) {
+        const char *path = matches.gl_pathv[index];
+        const size_t length = strlen(path) + 1;
+        memcpy(data + offset, path, length);
+        offset += length;
+    }
+    globfree(&matches);
+    fdn_string_drop(paths);
+    *paths = fdn_string_concat(fdn_string_static(data, size), fdn_string_static("", 0));
+    fdn_dealloc(data);
+    return 0;
+#endif
+}
+
+int32_t foundation_runtime_shell_append_text(const fdn_string *path, const fdn_string *value) {
+#if defined(_WIN32)
+    (void)path;
+    (void)value;
+    return FDN_FS_UNSUPPORTED;
+#else
+    char *native = fdn_host_posix_path(path);
+    if (native == NULL) return FDN_FS_INVALID_PATH;
+    const int file = open(native, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);
+    fdn_dealloc(native);
+    if (file < 0) return fdn_host_posix_status(errno);
+    int32_t status = 0;
+    size_t written = 0;
+    while (written < value->length) {
+        const ssize_t count = write(file, value->data + written, value->length - written);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) {
+            status = count < 0 ? fdn_host_posix_status(errno) : FDN_FS_IO;
+            break;
+        }
+        written += (size_t)count;
+    }
+    const int closed = close(file);
+    if (status == 0 && closed != 0) status = fdn_host_posix_status(errno);
+    return status;
 #endif
 }
 

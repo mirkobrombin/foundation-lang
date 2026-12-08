@@ -123,12 +123,12 @@ fn openScalarShellProject() own shellProject {
 fn openShellProject(
     preludePath String,
     persisted String,
-    config shellConfig,
+    &config shellConfig,
     initializes bool
 ) Option<own shellProject> {
     var overlays = newArena<projectOverlay>()
     discard overlays.add(newProjectOverlay(preludePath, persisted))
-    addShellConfig(&overlays, preludePath, "fnsh", config)
+    addShellConfig(&overlays, preludePath, "fnsh", &config)
     var loaded = match loadCompilerProjectLinked(
         preludePath, .Production, hostTargetPlatform(), false, &overlays, true, true) {
         None: { return .None }
@@ -203,7 +203,7 @@ fn emitShellStatement(
     preludePath String,
     persisted String,
     sdk String,
-    config shellConfig,
+    &config shellConfig,
     submission String,
     cell shellCellName,
     initializes bool,
@@ -212,7 +212,7 @@ fn emitShellStatement(
 ) Option<shellCell> {
     const base = match replace cache.project with .None {
         None: {
-            match openShellProject(preludePath, persisted, config, initializes) {
+            match openShellProject(preludePath, persisted, &config, initializes) {
                 None: { return .None }
                 Some(value): value
             }

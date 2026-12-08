@@ -97,6 +97,20 @@ struct Command {
         .Err(errorFor(status))
     }
 
+    // Sends standard error to the effective standard output of the command.
+    fn MergeStderr(&self) Result<void, Error> {
+        const status = mergeStderrNative(self.handle)
+        if status == 0 return .Ok
+        .Err(errorFor(status))
+    }
+
+    // Sets a deadline for the next run. Zero leaves the command untimed.
+    fn SetTimeout(&self, milliseconds u64) Result<void, Error> {
+        const status = setTimeoutNative(self.handle, milliseconds)
+        if status == 0 return .Ok
+        .Err(errorFor(status))
+    }
+
     // Replaces the process using its current environment and working directory.
     fn Replace(&self) Result<void, Error> {
         var handle = replace self.handle with 0
@@ -205,6 +219,8 @@ extern c fn addEnvironmentNative(
     entry String
 ) i32 as foundation_runtime_process_add_environment
 extern c fn replaceNative(handle u64) i32 as foundation_runtime_process_replace
+extern c fn mergeStderrNative(handle u64) i32 as foundation_runtime_shell_merge_stderr
+extern c fn setTimeoutNative(handle u64, milliseconds u64) i32 as foundation_runtime_shell_set_timeout
 extern c fn runRedirectedNative(
     handle u64,
     input String,

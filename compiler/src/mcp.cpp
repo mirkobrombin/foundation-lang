@@ -1,4 +1,5 @@
 #include "foundation/mcp.hpp"
+#include "foundation/mcp_shell.hpp"
 
 #include "foundation/package.hpp"
 
@@ -11,9 +12,13 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 namespace foundation {
 
@@ -413,7 +418,8 @@ Object callTool(const fs::path &sdk, const Object &params) {
     throw std::runtime_error("Unknown Foundation tool.");
 }
 
-std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fnsh) {
+std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fnsh,
+                              McpShell *shell = nullptr, const std::atomic_bool *cancelled = nullptr) {
     const auto *object = request.getAsObject();
     const auto *id = object ? object->get("id") : nullptr;
     const auto validId = id && (id->getAsString() || id->getAsInteger());
@@ -445,12 +451,19 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fn
                         {"capabilities", std::move(capabilities)},
                         {"serverInfo", Object{{"name", "foundation-mcp"},
                                               {"version", packageSdkVersion().string()}}}};
+        std::string instructions;
+        if (fnsh && mcpShellAvailable()) {
+            instructions = "Use fnsh_run for local Foundation commands. Read foundation://fnsh/guide "
+                           "for shell syntax, package discovery, dependencies and imports.";
+        }
         if (const auto release = latestSdkRelease();
             release && release->version > packageSdkVersion()) {
-            result["instructions"] = "Foundation SDK " + release->version.string() +
+            if (!instructions.empty()) instructions += "\n\n";
+            instructions += "Foundation SDK " + release->version.string() +
                 " is available. Installed: " + packageSdkVersion().string() +
                 ". Let the user know. Use sdk_check_update for the release notes.";
         }
+        if (!instructions.empty()) result["instructions"] = std::move(instructions);
     } else if (fnsh && method == "resources/list") {
         result = Object{{"resources", Array{Object{{"uri", fnshGuideUri},
             {"name", "fnsh guide"}, {"mimeType", "text/markdown"}}}}};
@@ -477,12 +490,23 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fn
             tool("project_verify", "Check manifest, source and FCS using the installed SDK.",
                  {"path"}),
         }}};
+        if (fnsh && mcpShellAvailable()) result.getArray("tools")->emplace_back(mcpShellTool());
     } else if (method == "tools/call") {
         if (!params) {
             return error(-32602, "Missing tool parameters");
         }
         try {
-            result = callTool(sdk, *params);
+            if (shell && cancelled && params->getString("name") == "fnsh_run") {
+                const auto *arguments = params->getObject("arguments");
+                if (!arguments) return error(-32602, "Missing fnsh arguments");
+                auto execution = shell->call(*arguments, *cancelled);
+                const bool failed = !execution.getBoolean("completed").value_or(true) ||
+                    execution.getInteger("blockStatus").value_or(0) != 0;
+                result = content(jsonText(Value(Object(execution))), failed);
+                result["structuredContent"] = std::move(execution);
+            } else {
+                result = callTool(sdk, *params);
+            }
         } catch (const std::exception &exception) {
             result = content(exception.what(), true);
         }
@@ -492,7 +516,103 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fn
     return Value(Object{{"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(result)}});
 }
 
+class ShellRequests {
+public:
+    ShellRequests(const fs::path &sdk, std::mutex &outputLock, std::ostream &output)
+        : sdk_(sdk), outputLock_(outputLock), output_(output), shell_(sdkTool(sdk, "foundationc")),
+          worker_([this] { serve(); }) {}
+
+    ~ShellRequests() {
+        {
+            std::lock_guard lock(mutex_);
+            if (active_) active_->cancelled = true;
+            pending_.clear();
+            closed_ = true;
+        }
+        ready_.notify_one();
+        worker_.join();
+    }
+
+    bool route(Value &request) {
+        const auto *object = request.getAsObject();
+        if (!object || object->getString("jsonrpc") != "2.0") return false;
+        const auto method = object->getString("method");
+        const auto *params = object->getObject("params");
+        if (!params) return false;
+        if (method == "notifications/cancelled" && !object->get("id")) {
+            if (const auto *id = params->get("requestId")) {
+                std::lock_guard lock(mutex_);
+                if (active_ && active_->id == *id) active_->cancelled = true;
+                for (auto &entry : pending_) {
+                    if (entry->id == *id) entry->cancelled = true;
+                }
+            }
+            return true;
+        }
+        const auto *id = object->get("id");
+        if (method != "tools/call" || params->getString("name") != "fnsh_run" ||
+            !id || (!id->getAsString() && !id->getAsInteger())) return false;
+        const auto requestId = *id;
+        std::lock_guard lock(mutex_);
+        if (pending_.size() >= 64) {
+            std::lock_guard outputLock(outputLock_);
+            output_ << jsonText(Object{{"jsonrpc", "2.0"}, {"id", requestId},
+                {"result", content("fnsh request queue is full", true)}}) << '\n' << std::flush;
+            return true;
+        }
+        pending_.push_back(std::make_unique<Request>(requestId, std::move(request)));
+        ready_.notify_one();
+        return true;
+    }
+
+private:
+    struct Request {
+        Request(Value requestId, Value input) : id(std::move(requestId)), value(std::move(input)) {}
+
+        Value id;
+        Value value;
+        std::atomic_bool cancelled{false};
+    };
+
+    void serve() {
+        for (;;) {
+            Request *request;
+            {
+                std::unique_lock lock(mutex_);
+                ready_.wait(lock, [this] { return closed_ || !pending_.empty(); });
+                if (closed_) return;
+                active_ = std::move(pending_.front());
+                pending_.pop_front();
+                request = active_.get();
+            }
+            if (!request->cancelled) {
+                const auto response = dispatch(sdk_, request->value, true, &shell_, &request->cancelled);
+                if (response && !request->cancelled) {
+                    std::lock_guard outputLock(outputLock_);
+                    output_ << jsonText(*response) << '\n' << std::flush;
+                }
+            }
+            std::lock_guard lock(mutex_);
+            active_.reset();
+        }
+    }
+
+    const fs::path &sdk_;
+    std::mutex &outputLock_;
+    std::ostream &output_;
+    McpShell shell_;
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<std::unique_ptr<Request>> pending_;
+    std::unique_ptr<Request> active_;
+    bool closed_ = false;
+    std::thread worker_;
+};
+
 int serve(const fs::path &sdk, std::istream &input, std::ostream &output, bool fnsh) {
+    std::mutex outputLock;
+    std::optional<ShellRequests> requests;
+    if (fnsh && mcpShellAvailable()) requests.emplace(sdk, outputLock, output);
     for (std::string line; std::getline(input, line);) {
         if (line.size() > maxRequestSize) {
             return 1;
@@ -500,11 +620,14 @@ int serve(const fs::path &sdk, std::istream &input, std::ostream &output, bool f
         auto request = llvm::json::parse(line);
         if (!request) {
             llvm::consumeError(request.takeError());
+            std::lock_guard lock(outputLock);
             output << R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})"
                    << '\n' << std::flush;
             continue;
         }
+        if (requests && requests->route(*request)) continue;
         if (const auto response = dispatch(sdk, *request, fnsh)) {
+            std::lock_guard lock(outputLock);
             output << jsonText(*response) << '\n' << std::flush;
         }
     }

@@ -2,6 +2,7 @@ package fnsh
 
 import std.collections
 import std.env
+import std.fs
 import std.io
 import std.path
 import std.process
@@ -10,6 +11,9 @@ import std.text
 extern c fn recordStatus(code i32) void as foundation_runtime_shell_record_status
 extern c fn currentStatus() i32 as foundation_runtime_shell_status
 extern c fn exitProcess(code i32) void as exit
+extern c fn unsetEnvironment(name String) i32 as foundation_runtime_shell_unset_env
+extern c fn matchPaths(pattern String, &matches String) i32 as foundation_runtime_shell_glob
+extern c fn appendFileText(file String, contents String) i32 as foundation_runtime_shell_append_text
 
 fn exit(code i32) void {
     exitProcess(code)
@@ -17,6 +21,27 @@ fn exit(code i32) void {
 
 fn status() i32 {
     currentStatus()
+}
+
+fn shellMode() String {
+    const value = env.Get("FNSH_MODE") else { return "script" }
+    match value {
+        None: "script"
+        Some(mode): mode
+    }
+}
+
+fn interactive() bool {
+    shellMode() == "interactive"
+}
+
+fn login() bool {
+    if shellMode() == "script" return false
+    const value = env.Get("FNSH_LOGIN") else { return false }
+    match value {
+        None: false
+        Some(flag): flag == "1"
+    }
 }
 
 fn commandErrorStatus(error process.Error) i32 {
@@ -84,12 +109,184 @@ fn flushCommandOutput() void {
 }
 
 fn run(program String, arguments [String]) Result<i32, process.Error> {
+    runFor(program, arguments, 0)
+}
+
+fn runFor(program String, arguments [String], timeoutMs u64) Result<i32, process.Error> {
     const opened = openCommand(program, arguments) else error { return failedCommand<i32>(error) }
     var command = opened
+    if timeoutMs != 0 {
+        command.SetTimeout(timeoutMs) else error { return failedCommand<i32>(error) }
+    }
     flushCommandOutput()
     const code = command.RunForeground() else error { return failedCommand<i32>(error) }
     recordStatus(code)
     .Ok(code)
+}
+
+struct commandOutput {
+    stdout String
+    stderr String
+    status i32
+}
+
+fn captureOutput(program String, arguments [String]) Result<commandOutput, process.Error> {
+    captureFor(program, arguments, 0)
+}
+
+fn captureFor(
+    program String,
+    arguments [String],
+    timeoutMs u64
+) Result<commandOutput, process.Error> {
+    const opened = openCommand(program, arguments) else error {
+        return failedCommand<commandOutput>(error)
+    }
+    var command = opened
+    if timeoutMs != 0 {
+        command.SetTimeout(timeoutMs) else error { return failedCommand<commandOutput>(error) }
+    }
+    flushCommandOutput()
+    const result = command.Capture() else error { return failedCommand<commandOutput>(error) }
+    recordStatus(result.ExitCode)
+    const output = result.StdoutText() else { return .Err(.Io) }
+    const diagnostics = result.StderrText() else { return .Err(.Io) }
+    .Ok(commandOutput { stdout = output stderr = diagnostics status = result.ExitCode })
+}
+
+fn readStdin() Result<String, io.Error> {
+    const pending = spawn io.ReadStdinText(16777216)
+    const read = $pending.wait() else { return .Err(.Io) }
+    .Ok(read)
+}
+
+fn readText(file String) Result<String, fs.HostError> {
+    fs.ReadTextSync(file, 16777216)
+}
+
+fn writeText(file String, contents String) Result<void, fs.HostError> {
+    fs.WriteTextAtomic(file, contents, 16777216)
+}
+
+fn shellFileError(status i32) fs.HostError {
+    if status == 1 return .NotFound
+    if status == 2 return .Permission
+    if status == 3 return .InvalidPath
+    if status == 5 return .TooLarge
+    if status == 6 return .InvalidUtf8
+    if status == 9 return .IsDirectory
+    if status == 10 return .Unsupported
+    .Io
+}
+
+fn appendText(file String, contents String) Result<void, fs.HostError> {
+    const status = appendFileText(file, contents)
+    if status == 0 return .Ok
+    .Err(shellFileError(status))
+}
+
+fn listDir(directory String) Result<own collections.List<String>, fs.Error> {
+    const opened = fs.OpenDir(directory) else error { return .Err(error) }
+    var reader = opened
+    var names = collections.NewList<String>()
+    while true {
+        const next = reader.Next() else error { return .Err(error) }
+        match next {
+            None: { break }
+            Some(value): names.PushFront($value)
+        }
+    }
+    .Ok(collections.Sort($names, text.Compare))
+}
+
+fn glob(pattern String) Result<own collections.List<String>, fs.HostError> {
+    const expanded = expandHome(pattern) else { return .Err(.InvalidPath) }
+    var paths = ""
+    const status = matchPaths(expanded, &paths)
+    if status != 0 return .Err(shellFileError(status))
+    var names = collections.NewList<String>()
+    var start u64 = 0
+    var offset u64 = 0
+    while offset < text.ByteLen(paths) {
+        const byte = text.ByteAt(paths, offset) else { return .Err(.Io) }
+        if byte == 0 {
+            const name = text.Slice(paths, start, offset) else { return .Err(.Io) }
+            names.PushFront($name)
+            start = offset + 1
+        }
+        offset += 1
+    }
+    .Ok(collections.Sort($names, text.Compare))
+}
+
+fn exists(file String) Result<bool, fs.HostError> {
+    fs.Exists(file)
+}
+
+fn mkdir(directory String) Result<void, fs.HostError> {
+    fs.CreateDirectory(directory)
+}
+
+fn removeFile(file String) Result<void, fs.HostError> {
+    fs.RemoveFile(file)
+}
+
+fn getEnv(name String) Result<Option<String>, env.Error> {
+    env.Get(name)
+}
+
+fn setEnv(name String, value String) Result<void, env.Error> {
+    env.Set(name, value)
+}
+
+fn unsetEnv(name String) Result<void, env.Error> {
+    const status = unsetEnvironment(name)
+    if status == 0 return .Ok
+    if status == 2 return .Err(.InvalidName)
+    .Err(.Platform)
+}
+
+fn executableAt(file String) bool {
+    const resolved = fs.Canonicalize(file) else { return false }
+    const executable = fs.IsExecutable(resolved) else { return false }
+    executable
+}
+
+fn which(program String) Option<String> {
+    if text.IsEmpty(program) return .None
+    match text.Find(program, "/") {
+        None: {}
+        Some(index): {
+            discard index
+            return .Some(text.Copy(program)) if executableAt(program) else .None
+        }
+    }
+    const configured = env.Get("PATH") else { return .None }
+    var remaining = match configured {
+        None: { return .None }
+        Some(value): value
+    }
+    while true {
+        const separator = text.Find(remaining, ":")
+        var directory = text.Copy(remaining)
+        match separator {
+            None: {}
+            Some(index): {
+                const part = text.Slice(remaining, 0, index) else { return .None }
+                const tail = text.Slice(remaining, index + 1, text.ByteLen(remaining)) else { return .None }
+                directory = part
+                remaining = tail
+            }
+        }
+        const location = "." if text.IsEmpty(directory) else text.Copy(directory)
+        const candidate = path.Join(location, program)
+        if executableAt(candidate) return .Some(candidate)
+        match separator {
+            None: { return .None }
+            Some(index): { discard index }
+        }
+    }
+    .None
 }
 
 fn fnshExternal(program String, arguments [String]) i32 {
@@ -114,6 +311,13 @@ fn exec(program String, arguments [String]) Result<void, process.Error> {
 }
 
 fn ls() i32 {
+    const configured = env.Get("FNSH_LS_COLOR") else { return fnshExternalEmpty("ls") }
+    match configured {
+        None: {}
+        Some(value): {
+            if value == "auto" return fnshExternal("ls", ["--color=auto"])
+        }
+    }
     fnshExternalEmpty("ls")
 }
 
@@ -123,6 +327,16 @@ fn pipe(
     consumer String,
     consumerArguments [String]
 ) Result<process.PipeStatus, process.Error> {
+    pipeFor(producer, producerArguments, consumer, consumerArguments, 0)
+}
+
+fn pipeFor(
+    producer String,
+    producerArguments [String],
+    consumer String,
+    consumerArguments [String],
+    timeoutMs u64
+) Result<process.PipeStatus, process.Error> {
     const source = openCommand(producer, producerArguments) else error {
         return failedCommand<process.PipeStatus>(error)
     }
@@ -131,6 +345,9 @@ fn pipe(
     }
     var first = source
     var second = destination
+    if timeoutMs != 0 {
+        first.SetTimeout(timeoutMs) else error { return failedCommand<process.PipeStatus>(error) }
+    }
     flushCommandOutput()
     const codes = first.PipeTo(&second) else error { return failedCommand<process.PipeStatus>(error) }
     recordStatus(codes.Consumer)
@@ -138,9 +355,8 @@ fn pipe(
 }
 
 fn pipeAll($commands own collections.Queue<own process.Command>) Result<i32, process.Error> {
-    flushCommandOutput()
-    const started = process.Pipeline($commands) else error { return failedCommand<i32>(error) }
-    var codes = started
+    const statuses = pipeStatuses($commands) else error { return .Err(error) }
+    var codes = statuses
     var last i32 = 0
     while !codes.IsEmpty() {
         last = match codes.PopFront() {
@@ -148,8 +364,55 @@ fn pipeAll($commands own collections.Queue<own process.Command>) Result<i32, pro
             Some(code): code
         }
     }
-    recordStatus(last)
     .Ok(last)
+}
+
+fn pipeStatuses(
+    $commands own collections.Queue<own process.Command>
+) Result<own collections.List<i32>, process.Error> {
+    flushCommandOutput()
+    const started = process.Pipeline($commands) else error {
+        return failedCommand<own collections.List<i32>>(error)
+    }
+    .Ok(rememberPipelineStatuses($started))
+}
+
+fn capturePipeline(
+    $commands own collections.Queue<own process.Command>
+) Result<own process.PipelineOutput, process.Error> {
+    flushCommandOutput()
+    const started = process.CapturePipeline($commands) else error {
+        return failedCommand<own process.PipelineOutput>(error)
+    }
+    const process.PipelineOutput { Statuses Stdout Stderr } = started
+    .Ok(own process.PipelineOutput {
+        Statuses = rememberPipelineStatuses($Statuses)
+        Stdout = Stdout
+        Stderr = Stderr
+    })
+}
+
+fn rememberPipelineStatuses($statuses own collections.List<i32>) own collections.List<i32> {
+    var codes = statuses
+    var reversed = collections.NewList<i32>()
+    var last i32 = 0
+    while !codes.IsEmpty() {
+        last = match codes.PopFront() {
+            None: panic("process pipeline exit list is empty")
+            Some(code): code
+        }
+        reversed.PushFront(last)
+    }
+    recordStatus(last)
+    var ordered = collections.NewList<i32>()
+    while !reversed.IsEmpty() {
+        const code = match reversed.PopFront() {
+            None: panic("process pipeline exit list is empty")
+            Some(value): value
+        }
+        ordered.PushFront(code)
+    }
+    ordered
 }
 
 fn redirect(
@@ -170,6 +433,28 @@ fn redirect(
         Stdout = process.FileRedirection { Path = to Append = append }
         Stderr = process.FileRedirection { Path = diagnostics Append = append }
     }) else error { return failedCommand<i32>(error) }
+    flushCommandOutput()
+    const code = command.RunForeground() else error { return failedCommand<i32>(error) }
+    recordStatus(code)
+    .Ok(code)
+}
+
+fn redirectMerged(
+    program String,
+    arguments [String],
+    input String,
+    output String,
+    append bool
+) Result<i32, process.Error> {
+    const from = expandHome(input) else error { return failedCommand<i32>(error) }
+    const to = expandHome(output) else error { return failedCommand<i32>(error) }
+    const opened = openCommand(program, arguments) else error { return failedCommand<i32>(error) }
+    var command = opened
+    command.SetRedirections(process.Redirections {
+        Stdin = from
+        Stdout = process.FileRedirection { Path = to Append = append }
+    }) else error { return failedCommand<i32>(error) }
+    command.MergeStderr() else error { return failedCommand<i32>(error) }
     flushCommandOutput()
     const code = command.RunForeground() else error { return failedCommand<i32>(error) }
     recordStatus(code)

@@ -28,7 +28,7 @@ fn prepareShellSources(input String, sdk String) Option<own arena<projectOverlay
         compilerProcessFailure("cannot read fnsh script " + input)
         return .None
     }
-    const config = match readShellConfig() {
+    var config = match readShellConfig() {
         None: { return .None }
         Some(value): value
     }
@@ -63,7 +63,7 @@ fn prepareShellSources(input String, sdk String) Option<own arena<projectOverlay
     discard overlays.add(newProjectOverlay(input, program))
     discard overlays.add(newProjectOverlay(
         input + ".fnsh-prelude.fn", prefix + shellAfterFirstLine(prelude)))
-    addShellConfig(&overlays, input, scriptPackage, config)
+    addShellConfig(&overlays, input, scriptPackage, &config)
 
     .Some(overlays)
 }

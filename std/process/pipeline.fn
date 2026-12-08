@@ -1,10 +1,18 @@
 package std.process
 
 import std.collections
+import std.env
+import std.fs
+import std.text
 
 extern c fn pipelineOpen(count u64) u64 as foundation_runtime_process_pipeline_open
 extern c fn pipelineSet(handle u64, index u64, command u64) void as foundation_runtime_process_pipeline_set
 extern c fn pipelineRun(handle u64) i32 as foundation_runtime_process_pipeline_run
+extern c fn pipelineCapture(
+    handle u64,
+    output String,
+    error String
+) i32 as foundation_runtime_shell_pipeline_capture
 extern c fn pipelineExit(handle u64, index u64) i32 as foundation_runtime_process_pipeline_exit
 extern c fn pipelineClose(handle u64) void as foundation_runtime_process_pipeline_close
 
@@ -16,9 +24,59 @@ struct pipelineHandle {
     }
 }
 
+struct PipelineOutput {
+    Statuses own collections.List<i32>
+    Stdout String
+    Stderr String
+}
+
+struct pipelineFiles {
+    output String
+    error String
+
+    fn drop(&self) void {
+        discard fs.RemoveFile(self.output)
+        discard fs.RemoveFile(self.error)
+    }
+}
+
+fn makePipelineFiles() Result<own pipelineFiles, Error> {
+    const configured = env.Get("TMPDIR") else { return .Err(.Io) }
+    const directory = match configured {
+        None: "/tmp"
+        Some(value): "/tmp" if text.IsEmpty(value) else text.Copy(value)
+    }
+    const output = fs.CreateTempFile(directory, "fnsh-pipe-stdout") else { return .Err(.Io) }
+    const error = fs.CreateTempFile(directory, "fnsh-pipe-stderr") else {
+        discard fs.RemoveFile(output)
+        return .Err(.Io)
+    }
+    .Ok(own pipelineFiles { output = output error = error })
+}
+
 // Runs queued commands concurrently and returns their exit codes in stage order.
 fn Pipeline(
     $commands own collections.Queue<own Command>
+) Result<own collections.List<i32>, Error> {
+    runPipelineCommands($commands, "", "")
+}
+
+fn CapturePipeline(
+    $commands own collections.Queue<own Command>
+) Result<own PipelineOutput, Error> {
+    const files = makePipelineFiles() else error { return .Err(error) }
+    const statuses = runPipelineCommands($commands, files.output, files.error) else error {
+        return .Err(error)
+    }
+    const output = fs.ReadTextSync(files.output, 16777216) else { return .Err(.Io) }
+    const error = fs.ReadTextSync(files.error, 16777216) else { return .Err(.Io) }
+    .Ok(own PipelineOutput { Statuses = statuses Stdout = output Stderr = error })
+}
+
+fn runPipelineCommands(
+    $commands own collections.Queue<own Command>,
+    output String,
+    error String
 ) Result<own collections.List<i32>, Error> {
     var pending = $commands
     const count = u64.From(pending.Len()) else { return .Err(.ResourceLimit) }
@@ -37,13 +95,17 @@ fn Pipeline(
         retained.Enqueue($command)
         index += 1
     }
-    const result = runPipeline(stages.value, count)
+    const status = if text.IsEmpty(output) {
+        pipelineRun(stages.value)
+    } else {
+        pipelineCapture(stages.value, output, error)
+    }
+    const result = pipelineStatuses(stages.value, count, status)
     discard retained
     result
 }
 
-fn runPipeline(handle u64, count u64) Result<own collections.List<i32>, Error> {
-    const status = pipelineRun(handle)
+fn pipelineStatuses(handle u64, count u64, status i32) Result<own collections.List<i32>, Error> {
     if status != 0 return .Err(errorFor(status))
     var codes = collections.NewList<i32>()
     var index = count

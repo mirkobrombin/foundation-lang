@@ -1,26 +1,57 @@
 package foundation.compiler
 
 import foundation.fnshcache
-import std.env
+import std.format
 import std.fs
-import std.path
 import std.text
 
 struct shellConfig {
-    contents String = ""
+    sources own arena<String>
     initializes bool = false
 }
 
+fn emptyShellConfig() shellConfig {
+    shellConfig { sources = newArena<String>() }
+}
+
 fn readShellConfig() Option<shellConfig> {
-    const file = match fnshcache.ConfigPath() {
-        None: { return .Some(shellConfig {}) }
+    const listed = match fnshcache.ConfigFiles() {
+        None: {
+            compilerProcessFailure("cannot list fnsh configuration files")
+            return .None
+        }
         Some(value): value
     }
-    const exists = fs.Exists(file) else {
-        compilerProcessFailure("cannot check fnsh configuration " + file)
-        return .None
+    var files = listed
+    var config = emptyShellConfig()
+    var calls = ""
+    while !files.IsEmpty() {
+        const file = match files.PopFront() {
+            None: { return .None }
+            Some(value): value
+        }
+        const suffix = format.U64(config.sources.len())
+        const initializer = "fnshConfigureLayer" + suffix
+        const source = match readShellConfigFile(file, initializer) {
+            None: { return .None }
+            Some(value): value
+        }
+        if source.initializes { calls = calls + initializer + "()\n" }
+        discard config.sources.add(text.Copy(source.contents))
     }
-    if !exists return .Some(shellConfig {})
+    if !text.IsEmpty(calls) {
+        discard config.sources.add("fn fnshConfigure() void {\n" + calls + "}\n")
+        config.initializes = true
+    }
+    .Some(config)
+}
+
+struct shellConfigSource {
+    contents String
+    initializes bool
+}
+
+fn readShellConfigFile(file String, initializer String) Option<shellConfigSource> {
     const contents = fs.ReadTextSync(file, 16777216) else {
         compilerProcessFailure("cannot read fnsh configuration " + file)
         return .None
@@ -42,12 +73,32 @@ fn readShellConfig() Option<shellConfig> {
         compilerProcessFailure("fnsh configuration inherits its package: " + file)
         return .None
     }
-    const initializer = shellFunctionBody(&parsed.program, "fnshConfigure")
-    const initializes = match initializer {
+    const hook = shellFunctionBody(&parsed.program, "fnshConfigure")
+    const initializes = match hook {
         None: false
         Some(body): { discard body true }
     }
-    .Some(shellConfig { contents = contents initializes = initializes })
+    const source = renameShellInitializer(contents, initializer) if initializes else text.Copy(contents)
+    .Some(shellConfigSource { contents = source initializes = initializes })
+}
+
+fn renameShellInitializer(source String, initializer String) String {
+    const scanResult { tokens diagnostics } = scan(text.Copy(source), 0)
+    discard diagnostics
+    var pending = tokens
+    var cursor u64 = 0
+    var output = ""
+    while !pending.IsEmpty() {
+        const token = match pending.PopFront() {
+            None: { break }
+            Some(value): value
+        }
+        if token.text == "fnshConfigure" && tokenCode(token.kind) == tokenCode(.Identifier) {
+            output = output + shellInputSlice(source, cursor, token.span.offset) + initializer
+            cursor = token.span.offset + token.span.length
+        }
+    }
+    output + shellInputSlice(source, cursor, text.ByteLen(source))
 }
 
 fn shellFunctionBody(&source program, name String) Option<u64> {
@@ -66,10 +117,37 @@ fn shellFunctionBody(&source program, name String) Option<u64> {
     .None
 }
 
-fn addShellConfig(&overlays arena<projectOverlay>, input String, packageName String, config shellConfig) void {
-    if text.IsEmpty(config.contents) return
+fn addShellConfig(
+    &overlays arena<projectOverlay>,
+    input String,
+    packageName String,
+    &config shellConfig
+) void {
     const header = if text.IsEmpty(packageName) { "" } else { "package " + packageName + "\n" }
-    discard overlays.add(newProjectOverlay(input + ".fnsh-config.fn", header + config.contents))
+    var index u64 = 0
+    while index < config.sources.len() {
+        const source = match config.sources.take(index) {
+            None: panic("fnsh config slot is empty")
+            Some(value): value
+        }
+        const file = input + "." + format.U64(index) + ".fnsh-config.fn"
+        discard overlays.add(newProjectOverlay(file, header + source))
+        config.sources.restore(index, $source)
+        index += 1
+    }
+}
+
+fn registerShellConfigFunctions(&names arena<String>, &config shellConfig) void {
+    var index u64 = 0
+    while index < config.sources.len() {
+        const source = match config.sources.take(index) {
+            None: panic("fnsh config slot is empty")
+            Some(value): value
+        }
+        registerShellCompletionFunctions(&names, source)
+        config.sources.restore(index, $source)
+        index += 1
+    }
 }
 
 fn initializeShellScript(&source program, contents String) String {

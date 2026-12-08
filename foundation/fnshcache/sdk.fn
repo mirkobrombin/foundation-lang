@@ -1,5 +1,6 @@
 package foundation.fnshcache
 
+import std.collections
 import std.env
 import std.fs
 import std.path
@@ -83,6 +84,76 @@ fn ConfigPath() Option<String> {
             .Some(path.Join(root, ".config/fnsh/config.fn"))
         }
     }
+}
+
+fn appendConfig(&files collections.List<String>, directory String) bool {
+    const config = path.Join(directory, "config.fn")
+    const exists = fs.Exists(config) else { return false }
+    if exists { files.PushFront($config) }
+    const dropins = path.Join(directory, "config.d")
+    const directoryExists = fs.Exists(dropins) else { return false }
+    if !directoryExists return true
+    const opened = fs.OpenDir(dropins) else { return false }
+    var reader = opened
+    var names = collections.NewList<String>()
+    while true {
+        const next = reader.Next() else { return false }
+        match next {
+            None: { break }
+            Some(name): {
+                if path.Extension(name) == ".fn" { names.PushFront($name) }
+            }
+        }
+    }
+    var sorted = collections.Sort($names, text.Compare)
+    while !sorted.IsEmpty() {
+        const name = match sorted.PopFront() {
+            None: { return false }
+            Some(value): value
+        }
+        const file = path.Join(dropins, name)
+        files.PushFront($file)
+    }
+    true
+}
+
+fn ConfigFiles() Option<own collections.List<String>> {
+    const configured = env.Get("XDG_CONFIG_DIRS") else { return .None }
+    var roots = match configured {
+        None: "/etc/xdg"
+        Some(value): "/etc/xdg" if text.IsEmpty(value) else text.Copy(value)
+    }
+    var files = collections.NewList<String>()
+    while !text.IsEmpty(roots) {
+        var root = text.Copy(roots)
+        const split = text.Find(roots, ":")
+        match split {
+            None: { roots = "" }
+            Some(index): {
+                const first = text.Slice(roots, 0, index) else { return .None }
+                const rest = text.Slice(roots, index + 1, text.ByteLen(roots)) else { return .None }
+                root = first
+                roots = rest
+            }
+        }
+        if path.IsAbsolute(root) && !appendConfig(&files, path.Join(root, "fnsh")) return .None
+    }
+    match ConfigPath() {
+        None: {}
+        Some(file): {
+            const exists = fs.Exists(file) else { return .None }
+            if exists { files.PushFront($file) }
+        }
+    }
+    var ordered = collections.NewList<String>()
+    while !files.IsEmpty() {
+        const file = match files.PopFront() {
+            None: { return .None }
+            Some(value): value
+        }
+        ordered.PushFront($file)
+    }
+    .Some(ordered)
 }
 
 fn PreludePath(sdk String) String {

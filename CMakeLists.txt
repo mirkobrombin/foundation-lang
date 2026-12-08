@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.4.1 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.4.2 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -413,7 +413,7 @@ target_link_libraries(foundationc PRIVATE foundation_compiler)
 add_executable(foundation-ls-stage0 compiler/src/lsp_main.cpp)
 target_link_libraries(foundation-ls-stage0 PRIVATE foundation_compiler)
 
-add_executable(foundation-mcp compiler/src/mcp_main.cpp compiler/src/mcp.cpp)
+add_executable(foundation-mcp compiler/src/mcp_main.cpp compiler/src/mcp.cpp compiler/src/mcp_shell.cpp)
 target_link_libraries(foundation-mcp PRIVATE foundation_compiler)
 target_include_directories(foundation-mcp SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(foundation-mcp PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
@@ -682,6 +682,7 @@ target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 add_library(foundation_selfhost_llvm_target OBJECT
     compiler/src/llvm_target.cpp
     compiler/src/llvm_session.cpp
+    compiler/src/shell_batch.cpp
 )
 target_include_directories(foundation_selfhost_llvm_target PRIVATE compiler/include runtime/include)
 target_include_directories(foundation_selfhost_llvm_target SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
@@ -1309,6 +1310,18 @@ if(BUILD_TESTING)
                 "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/fnsh-bindings-test"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-bindings.cmake"
         )
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(
+                NAME fnsh.mcp
+                COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-mcp.py"
+                    $<TARGET_FILE:fnsh> "${CMAKE_CURRENT_BINARY_DIR}/fnsh-mcp-test"
+                    $<TARGET_FILE:foundationc_selfhost> $<TARGET_FILE:foundation-mcp>
+                    "${CMAKE_CURRENT_SOURCE_DIR}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
+            )
+            set_tests_properties(fnsh.mcp PROPERTIES TIMEOUT 90)
+        endif()
     endif()
     if(TARGET fnsh-sh-compact)
         add_test(

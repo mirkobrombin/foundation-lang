@@ -50,6 +50,52 @@ fn shellPromptDirectory() String {
     }
 }
 
+fn shellPromptReplacement(
+    key u64,
+    account String,
+    hostname String,
+    directory String,
+    code i32
+) Option<String> {
+    if key == 37 return .Some("%")
+    if key == 117 return .Some(text.Copy(account))
+    if key == 104 return .Some(text.Copy(hostname))
+    if key == 119 return .Some(text.Copy(directory))
+    if key == 63 return .Some(format.I32(code))
+    .None
+}
+
+fn shellPromptTemplate(
+    pattern String,
+    account String,
+    hostname String,
+    directory String,
+    code i32
+) String {
+    var cursor u64 = 0
+    var literal u64 = 0
+    var result = ""
+    const length = text.ByteLen(pattern)
+    while cursor + 1 < length {
+        const byte = text.ByteAt(pattern, cursor) else { break }
+        if byte == 37 {
+            const key = text.ByteAt(pattern, cursor + 1) else { break }
+            const value = shellPromptReplacement(key, account, hostname, directory, code)
+            match value {
+                None: {}
+                Some(replacement): {
+                    result = result + shellInputSlice(pattern, literal, cursor) + replacement
+                    cursor += 2
+                    literal = cursor
+                    continue
+                }
+            }
+        }
+        cursor += 1
+    }
+    result + shellInputSlice(pattern, literal, length)
+}
+
 fn shellTerminalPrompt(multiline bool, color bool) String {
     if multiline return "...> "
     const code = takeShellStatus()
@@ -59,8 +105,23 @@ fn shellTerminalPrompt(multiline bool, color bool) String {
     const account = shellPromptPart(user, "?")
     const directory = shellPromptDirectory()
     var host = ""
-    if !shellHostname(&host) return account + ":" + directory + status + " "
+    const gotHost = shellHostname(&host)
     const hostname = shellPromptPart(host, "?")
+    const configured Option<String> = match env.Get("FNSH_PROMPT") {
+        Ok(value): value
+        Err(error): {
+            discard error
+            .None
+        }
+    }
+    match configured {
+        None: {}
+        Some(pattern): {
+            const safe = shellPromptPart(pattern, "")
+            if !text.IsEmpty(safe) return shellPromptTemplate(safe, account, hostname, directory, code)
+        }
+    }
+    if !gotHost return account + ":" + directory + status + " "
     const plain = account + "@" + hostname + ":" + directory + status + " "
     if !color return plain
     const escape = match shellCodePoint(27) {
