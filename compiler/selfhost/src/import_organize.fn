@@ -46,12 +46,17 @@ fn renderImportLines(&lines arena<importLine>, newline String) String {
     result
 }
 
+fn organizeImports(&analysis compilerAnalysis, sourceId u64) own organizedSource {
+    var symbols = collectImportSymbols(&analysis.loaded.program)
+    organizeImportsWithSymbols(&analysis, &symbols, sourceId)
+}
+
 // Rewrites the import block of one analyzed source: unused imports are
 // removed, uniquely inferable packages are added, and the block is sorted by
 // package and alias. Comments between imports move ahead of the next kept
 // import or after the block. A source that does not parse, or whose rewrite
 // would not parse, is returned unchanged with its diagnostics.
-fn organizeImports(
+fn organizeImportsWithSymbols(
     &analysis compilerAnalysis,
     &symbols importSymbols,
     sourceId u64
