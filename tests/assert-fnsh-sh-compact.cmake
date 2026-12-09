@@ -60,3 +60,27 @@ compact_case([[./no-interpreter; true]] 0 "")
 if(EXISTS "${TEST_DIRECTORY}/partial")
     message(FATAL_ERROR "An executable file without a shebang invoked a shell")
 endif()
+
+compact_case([[cd / && pwd]] 0 "/\n")
+compact_case([[cd missing-compact-directory || printf moved]] 0 moved)
+
+function(interactive_case input expected_status expected_output)
+    file(WRITE "${TEST_DIRECTORY}/typed" "${input}")
+    execute_process(
+        COMMAND "${COMPACT}"
+        INPUT_FILE "${TEST_DIRECTORY}/typed"
+        WORKING_DIRECTORY "${TEST_DIRECTORY}"
+        RESULT_VARIABLE status
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE diagnostics
+        TIMEOUT 5
+    )
+    if(NOT status STREQUAL expected_status OR NOT output STREQUAL expected_output)
+        message(FATAL_ERROR "Unexpected interactive status or stdout: ${status}; ${output}; ${diagnostics}")
+    endif()
+endfunction()
+
+interactive_case("printf ciao | tr a-z A-Z\n\nprintf x >typed-out; cat <typed-out\n" 0 CIAOx)
+interactive_case("echo \"open\nprintf next\n" 0 next)
+interactive_case("cd /\npwd\nexit 7\nprintf never\n" 7 "/\n")
+interactive_case("false\n" 1 "")

@@ -1,6 +1,8 @@
 package fnsh.sh.compact
 
 import std.collections
+import std.env
+import std.fs
 import std.io
 import std.process
 import std.text
@@ -92,20 +94,44 @@ fn executePipeline(&group commandGroup) i32 {
     status
 }
 
-fn main(arguments [String]) i32 {
-    const count = len(arguments)
-    const hasMarker = count >= 2 && arguments[1] == "--"
-    const lineIndex usize = if hasMarker { 2 } else { 1 }
-    if count != lineIndex + 1 || arguments[0] != "-c" {
-        discard io.WriteStderrText("usage: fnsh-sh-compact -c [--] <line>\n")
+struct lineOutcome {
+    status i32
+    exit bool
+}
+
+fn changeDirectory(&entry invocation) i32 {
+    if entry.HasRedirections() || entry.arguments.Len() > 1 {
+        discard io.WriteStderrText("fnsh-sh-compact: cd takes one directory\n")
         return 2
     }
-    const line = text.Copy(arguments[lineIndex])
-    const parsed = parseCompact(line) else error { return reportSyntax(line, error) }
-    var commands = parsed
-    var status i32 = 0
-    while !commands.IsEmpty() {
-        var group = match commands.Dequeue() {
+    const target = match entry.arguments.Dequeue() {
+        Some(value): value
+        None: {
+            const home = env.Home() else { return 1 }
+            match home {
+                Some(value): value
+                None: "/"
+            }
+        }
+    }
+    process.ChangeWorkingDirectory(target) else {
+        discard io.WriteStderrText("cd: cannot change directory to " + target + "\n")
+        return 1
+    }
+    0
+}
+
+// Runs the command groups of one line. The last command of a `-c` line
+// replaces the shell; a line typed at the prompt never does.
+fn runGroups(
+    $commands own collections.Queue<commandGroup>,
+    start i32,
+    replaceLast bool
+) lineOutcome {
+    var groups = commands
+    var status = start
+    while !groups.IsEmpty() {
+        var group = match groups.Dequeue() {
             None: panic("compact shell command queue is empty")
             Some(value): value
         }
@@ -124,12 +150,78 @@ fn main(arguments [String]) i32 {
             Some(value): value
         }
         if entry.program == "exit" {
-            return match entry.exitStatus {
+            const code = match entry.exitStatus {
                 None: status
-                Some(code): code
+                Some(value): value
             }
+            return lineOutcome { status = code exit = true }
         }
-        status = executeCompact(&entry, commands.IsEmpty())
+        if entry.program == "cd" {
+            status = changeDirectory(&entry)
+            continue
+        }
+        status = executeCompact(&entry, replaceLast && groups.IsEmpty())
+    }
+    lineOutcome { status = status exit = false }
+}
+
+fn promptText() String {
+    const status = fs.ReadTextSync("/proc/self/status", 65536) else { return "$ " }
+    if text.Contains(status, "\nUid:\t0\t") return "# "
+    "$ "
+}
+
+fn blank(line String) bool {
+    var offset u64 = 0
+    while offset < text.ByteLen(line) {
+        const byte = text.ByteAt(line, offset) else { return true }
+        if byte != 9 && byte != 32 return false
+        offset += 1
+    }
+    true
+}
+
+// Reads lines from standard input and runs each one until `exit` or the end
+// of input.
+fn interactive() i32 {
+    const prompt = promptText()
+    var status i32 = 0
+    while true {
+        discard io.WriteStderrText(prompt)
+        const reading = spawn io.ReadStdinLine()
+        const read = $reading.wait() else {
+            discard io.WriteStderrText("\n")
+            return status
+        }
+        const line = match read {
+            None: {
+                discard io.WriteStderrText("\n")
+                return status
+            }
+            Some(value): value
+        }
+        if blank(line) continue
+        const parsed = parseCompact(line) else error {
+            status = reportSyntax(line, error)
+            continue
+        }
+        const outcome = runGroups($parsed, status, false)
+        status = outcome.status
+        if outcome.exit return status
     }
     status
+}
+
+fn main(arguments [String]) i32 {
+    const count = len(arguments)
+    if count == 0 || (count == 1 && arguments[0] == "-i") return interactive()
+    const hasMarker = count >= 2 && arguments[1] == "--"
+    const lineIndex usize = if hasMarker { 2 } else { 1 }
+    if count != lineIndex + 1 || arguments[0] != "-c" {
+        discard io.WriteStderrText("usage: fnsh-sh-compact [-i | -c [--] <line>]\n")
+        return 2
+    }
+    const line = text.Copy(arguments[lineIndex])
+    const parsed = parseCompact(line) else error { return reportSyntax(line, error) }
+    runGroups($parsed, 0, true).status
 }
