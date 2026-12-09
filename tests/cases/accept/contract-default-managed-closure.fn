@@ -1,0 +1,29 @@
+contract BufferView {
+    fn Handle(self) u32
+
+    fn Each(self, $handler fn(Buffer, u32) void) u32 {
+        handler(Buffer { handle = self.Handle() }, 1)
+        self.Handle()
+    }
+}
+
+struct Buffer implements BufferView {
+    handle u32
+
+    fn Handle(self) u32 {
+        self.handle
+    }
+
+    fn drop(&self) void {
+        discard self.handle
+    }
+}
+
+fn main() i32 {
+    const buffer = Buffer { handle = 7 }
+    const result = buffer.Each(fn(seen Buffer, count u32) void {
+        if seen.Handle() != 7 || count != 1 { panic("invalid callback arguments") }
+    })
+    if result != 7 return 1
+    0
+}

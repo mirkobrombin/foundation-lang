@@ -162,10 +162,13 @@ fn monomorphSourceTypeCopyActive(
         if value.declaration >= source.structs.len() {
             copy = false
         } else {
-            var declaration = match source.structs.take(value.declaration) {
+            const selected = match source.structs.take(value.declaration) {
                 None: panic("source struct slot is empty")
                 Some(found): found
             }
+            const firStructCopy { original value as declarationCopy } = copyFirStruct($selected)
+            source.structs.restore(value.declaration, $original)
+            var declaration = declarationCopy
             if monomorphU64Present(declaration.dropFunction) {
                 copy = false
             }
@@ -182,16 +185,18 @@ fn monomorphSourceTypeCopyActive(
                 declaration.fields.restore(index, $field)
                 index += 1
             }
-            source.structs.restore(value.declaration, $declaration)
         }
     } else {
         if value.declaration >= source.enums.len() {
             copy = false
         } else {
-            var declaration = match source.enums.take(value.declaration) {
+            const selected = match source.enums.take(value.declaration) {
                 None: panic("source enum slot is empty")
                 Some(found): found
             }
+            const firEnumCopy { original value as declarationCopy } = copyFirEnum($selected)
+            source.enums.restore(value.declaration, $original)
+            var declaration = declarationCopy
             var index u64 = 0
             while index < declaration.variants.len() && copy {
                 var variant = match declaration.variants.take(index) {
@@ -213,7 +218,6 @@ fn monomorphSourceTypeCopyActive(
                 declaration.variants.restore(index, $variant)
                 index += 1
             }
-            source.enums.restore(value.declaration, $declaration)
         }
     }
     active.truncate(active.len() - 1)
@@ -277,12 +281,11 @@ fn instantiateMonomorphType(
             None: panic("wrapper type argument is missing")
             Some(found): found
         }
-        var target = instantiateMonomorphType(&state, &source, &argument)
+        const copyRead = value.kind.Matches("View") && value.declaration == 1 &&
+            monomorphSourceTypeCopy(&source, &argument)
+        const target = instantiateMonomorphType(&state, &source, &argument)
         value.arguments.restore(0, $argument)
-        if value.kind.Matches("View") && value.declaration == 1 &&
-            monomorphParameterTypeCopy(&state, &source, &target) {
-            return target
-        }
+        if copyRead return target
         return monomorphUnaryType(value.kind, value.declaration, $target)
     }
     if value.kind.Matches("ContractValue") {

@@ -260,6 +260,10 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/task-function-value.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/task-function-value.out"
         "-DBACKEND=${backend}")
+    run_checked("${backend} contract default callback" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/contract-default-managed-closure.fn" --backend "${backend}")
+    run_checked("${backend} recursive enum callback" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/enum-recursive-closure.fn" --backend "${backend}")
     run_checked("${backend} read owned generic argument" "${COMPILER}" run
         "${ROOT}/tests/cases/accept/read-owned-generic.fn" --backend "${backend}")
     run_checked("${backend} test" "${COMPILER}" test "${tests}" --backend "${backend}")

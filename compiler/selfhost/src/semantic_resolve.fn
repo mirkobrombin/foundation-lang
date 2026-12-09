@@ -238,7 +238,9 @@ fn isCopySemanticParameterTypeActive(
         return type.arguments.len() == 1
     }
     if isCSemanticFunction(&type) return true
-    if type.kind.Matches("Array") && type.arguments.len() == 1 {
+    if (type.kind.Matches("Array") ||
+        (type.kind.Matches("View") && type.declaration == 1)) &&
+        type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
         return isCopySemanticParameterTypeActive(
             &analyzer,
@@ -275,7 +277,7 @@ fn isCopySemanticParameterTypeActive(
                 None: panic("semantic field type slot is empty")
                 Some(field): field
             }
-            var substituted = substituteCheckedSemanticType(&analyzer, &source, &field, &type.arguments)
+            var substituted = substituteSemanticType(&field, &type.arguments)
             copy = isCopySemanticParameterTypeActive(
                 &analyzer,
                 &source,
@@ -291,7 +293,10 @@ fn isCopySemanticParameterTypeActive(
     }
     if !structValue && type.declaration < analyzer.model.enums.len() {
         var semantic = match analyzer.model.enums.take(type.declaration) {
-            None: panic("semantic enum slot is empty")
+            None: {
+                active.truncate(active.len() - 1)
+                return false
+            }
             Some(semantic): semantic
         }
         var payloads = copySemanticOptionalTypeArena(&semantic.payloadTypes)
@@ -309,7 +314,7 @@ fn isCopySemanticParameterTypeActive(
                 }
                 Some(value): {
                     var original = value
-                    var substituted = substituteCheckedSemanticType(&analyzer, &source, &original, &type.arguments)
+                    var substituted = substituteSemanticType(&original, &type.arguments)
                     copy = isCopySemanticParameterTypeActive(
                         &analyzer,
                         &source,
