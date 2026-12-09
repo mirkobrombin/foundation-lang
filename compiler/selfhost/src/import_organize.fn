@@ -51,7 +51,11 @@ fn renderImportLines(&lines arena<importLine>, newline String) String {
 // package and alias. Comments between imports move ahead of the next kept
 // import or after the block. A source that does not parse, or whose rewrite
 // would not parse, is returned unchanged with its diagnostics.
-fn organizeImports(&analysis compilerAnalysis, sourceId u64) own organizedSource {
+fn organizeImports(
+    &analysis compilerAnalysis,
+    &symbols importSymbols,
+    sourceId u64
+) own organizedSource {
     const selected = match analysis.loaded.sources.take(sourceId) {
         None: panic("project source slot is empty")
         Some(found): found
@@ -122,7 +126,7 @@ fn organizeImports(&analysis compilerAnalysis, sourceId u64) own organizedSource
         })
     }
     var inferred = inferImportPackages(
-        &analysis, sourceId, &tokens, &imported, currentPackage)
+        &analysis, &symbols, sourceId, &tokens, &imported, currentPackage)
     if parsed.imports.len() == 0 && inferred.len() == 0 {
         return unchangedImportSource(contents, $found)
     }

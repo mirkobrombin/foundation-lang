@@ -33,6 +33,7 @@ fn runCompilerImports(input String, mode compilerFormatMode) i32 {
         writeCompilerAnalysisDiagnostics(&analysis)
         return 1
     }
+    var symbols = collectImportSymbols(&analysis.loaded.program)
     var changed = newArena<compilerChangedFile>()
     var index u64 = 0
     while index < sources.len() {
@@ -51,7 +52,7 @@ fn runCompilerImports(input String, mode compilerFormatMode) i32 {
             }
             Some(value): value
         }
-        const organized = organizeImports(&analysis, sourceId)
+        const organized = organizeImports(&analysis, &symbols, sourceId)
         const organizedSource { contents diagnostics } = organized
         if diagnostics.hasErrors() {
             writeCompilerFoundDiagnostics($diagnostics, &analysis.loaded.sources)
