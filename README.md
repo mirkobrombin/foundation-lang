@@ -10,7 +10,7 @@ npm run check
 npm run preview
 ```
 
-GitHub Pages serves the static output in `dist/`. Page filenames preserve the public URLs.
+GitHub Pages serves the static output in `dist/`. Pages use directory URLs. The previous HTML URLs redirect to their canonical pages.
 The benchmark report and the book are imported as generated HTML.
 
 Release links, metadata and the news feed share `src/site.mjs`. After adding a page or

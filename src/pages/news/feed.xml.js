@@ -9,7 +9,7 @@ export function GET() {
   });
   return xml(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>
 <title>Foundation news</title>
-<link>${absolute('/news.html')}</link>
+<link>${absolute('/news/')}</link>
 <description>Foundation language and SDK releases</description>
 <language>en</language>
 <atom:link href="${absolute('/news/feed.xml')}" rel="self" type="application/rss+xml"/>

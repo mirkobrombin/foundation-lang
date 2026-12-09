@@ -2,7 +2,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import struct
-from urllib.parse import urlparse
+from urllib.parse import unquote, urljoin, urlparse
 import xml.etree.ElementTree as ET
 
 
@@ -15,11 +15,13 @@ class Head(HTMLParser):
         super().__init__()
         self.meta = {}
         self.links = []
+        self.references = []
         self.structured = []
         self.in_json = False
 
     def handle_starttag(self, tag, attributes):
         attrs = dict(attributes)
+        self.references.extend((tag, value) for key, value in attributes if key in {"href", "src"} and value)
         if tag == "meta" and (key := attrs.get("name", attrs.get("property"))):
             self.meta[key] = attrs.get("content")
         if tag == "link":
@@ -37,12 +39,22 @@ class Head(HTMLParser):
 
 
 indexed = set()
-pages = sorted(root.rglob("*.html"))
+pages = sorted(root.rglob("index.html"))
 for path in pages:
     rel = path.relative_to(root).as_posix()
     canonical = origin + "/" + rel.removesuffix("index.html")
     head = Head()
-    head.feed(path.read_text().split("</head>", 1)[0])
+    document = path.read_text()
+    head.feed(document.split("</head>", 1)[0])
+    body = Head()
+    body.feed(document.split("</head>", 1)[1])
+    for tag, value in head.references + body.references:
+        url = urlparse(urljoin(canonical, value))
+        if url.netloc != urlparse(origin).netloc:
+            continue
+        target = root / unquote(url.path.lstrip("/"))
+        assert target.is_file() or (target / "index.html").is_file(), (rel, value)
+        assert tag != "a" or not url.path.endswith(".html"), (rel, value)
     assert [link["href"] for link in head.links if link["rel"] == "canonical"] == [canonical], rel
     assert head.meta["description"] and head.meta["og:description"] == head.meta["description"], rel
     assert head.meta["og:url"] == canonical and head.meta["twitter:card"] == "summary_large_image", rel
@@ -54,6 +66,11 @@ for path in pages:
     assert any(link.get("type") == "application/rss+xml" and link["href"] == "/news/feed.xml" for link in head.links), rel
     if "noindex" not in head.meta["robots"]:
         indexed.add(canonical)
+    if rel not in {"index.html", "book/index.html", "book/es/index.html", "book/it/index.html"}:
+        legacy = root / rel.removesuffix("/index.html")
+        redirect = legacy.with_suffix(".html").read_text()
+        assert f'link rel="canonical" href="{canonical}"' in redirect, legacy
+        assert 'location.search + location.hash' in redirect, legacy
     if rel.startswith("book/"):
         assert {link["hreflang"] for link in head.links if "hreflang" in link} == {"en", "es", "it", "x-default"}, rel
 
@@ -61,5 +78,5 @@ sitemap = ET.parse(root / "sitemap.xml")
 assert {loc.text for loc in sitemap.findall("{*}url/{*}loc")} == indexed
 assert origin + "/sitemap.xml" in (root / "robots.txt").read_text()
 feed = ET.parse(root / "news/feed.xml")
-assert feed.findall("channel/item/guid") and feed.findtext("channel/link") == origin + "/news.html"
+assert feed.findall("channel/item/guid") and feed.findtext("channel/link") == origin + "/news/"
 print(f"Verified SEO metadata and covers for {len(pages)} static pages, {len(indexed)} sitemap URLs, and the news feed.")

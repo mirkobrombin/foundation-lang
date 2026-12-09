@@ -4,6 +4,6 @@ export default defineConfig({
   site: 'https://lang.foundation',
   output: 'static',
   compressHTML: false,
-  build: { format: 'preserve' },
+  build: { format: 'directory' },
   devToolbar: { enabled: false },
 });

@@ -76,7 +76,7 @@ function packageRow(versions) {
     const latest = versions.find(release => !release.yanked);
     const row = document.createElement('li');
     const title = element('h2', '');
-    title.append(link(latest.name, 'package.html?name=' + encodeURIComponent(latest.name)),
+    title.append(link(latest.name, '/package/?name=' + encodeURIComponent(latest.name)),
         element('span', latest.version));
     const count = versions.length;
     const details = releaseDetails(latest, count + (count === 1 ? ' version' : ' versions') + ' · ');

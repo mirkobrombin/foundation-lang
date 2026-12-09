@@ -1,16 +1,29 @@
 ---
 import Document from './Document.astro';
+import { origin, publicPath } from '../site.mjs';
 
 const { html, path } = Astro.props;
 const [, head] = html.match(/<head>([\s\S]*?)<\/head>/);
 const [, title] = head.match(/<title>([\s\S]*?)<\/title>/);
 const [, attributes, body] = html.match(/<body([^>]*)>([\s\S]*?)<\/body>/);
 const bodyClass = attributes.match(/class="([^"]+)"/)?.[1];
+const showHeader = !path.startsWith('/book/');
 const legacyHead = head
   .replace(/<title>[\s\S]*?<\/title>/, '')
   .replace(/<meta (?:charset|name="(?:viewport|description)")[^>]*>/g, '');
+
+function updateLinks(markup) {
+  return markup.replace(/\b(href|src)="([^"]+)"/g, (original, attribute, value) => {
+    if (value.startsWith('#')) return original;
+    const url = new URL(value, origin + path);
+    if (url.origin !== origin) return original;
+    return attribute + '="' + publicPath(url.pathname) + url.search + url.hash + '"';
+  });
+}
+
+const content = showHeader ? body.replace(/<header>[\s\S]*?<\/header>/, '') : body;
 ---
-<Document {title} {path} {bodyClass}>
-  <Fragment slot="head" set:html={legacyHead} />
-  <Fragment set:html={body} />
+<Document {title} path={publicPath(path)} {bodyClass} {showHeader}>
+  <Fragment slot="head" set:html={updateLinks(legacyHead)} />
+  <Fragment set:html={updateLinks(content)} />
 </Document>
