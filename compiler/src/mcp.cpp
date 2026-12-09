@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <condition_variable>
 #include <deque>
 #include <fstream>
@@ -19,6 +20,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 namespace foundation {
 
@@ -454,7 +457,8 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fn
         std::string instructions;
         if (fnsh && mcpShellAvailable()) {
             instructions = "Use fnsh_run for local Foundation commands. Read foundation://fnsh/guide "
-                           "for shell syntax, package discovery, dependencies and imports.";
+                           "for shell syntax, package discovery, dependencies and imports. "
+                           "On a shared connection, each caller should use its own session name.";
         }
         if (const auto release = latestSdkRelease();
             release && release->version > packageSdkVersion()) {
@@ -516,21 +520,46 @@ std::optional<Value> dispatch(const fs::path &sdk, const Value &request, bool fn
     return Value(Object{{"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(result)}});
 }
 
+std::size_t shellWorkerCount() {
+    constexpr std::size_t defaultWorkers = 4;
+    const auto configured = llvm::sys::Process::GetEnv("FOUNDATION_FNSH_MCP_WORKERS");
+    if (!configured) return defaultWorkers;
+    const std::string_view value(*configured);
+    std::size_t count = 0;
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, count);
+    return parsed.ec == std::errc{} && parsed.ptr == end && count >= 1 && count <= 16
+        ? count : defaultWorkers;
+}
+
 class ShellRequests {
 public:
     ShellRequests(const fs::path &sdk, std::mutex &outputLock, std::ostream &output)
-        : sdk_(sdk), outputLock_(outputLock), output_(output), shell_(sdkTool(sdk, "foundationc")),
-          worker_([this] { serve(); }) {}
+        : sdk_(sdk), outputLock_(outputLock), output_(output), active_(shellWorkerCount()) {
+        workers_.reserve(active_.size());
+        try {
+            for (std::size_t index = 0; index < active_.size(); ++index) {
+                workers_.emplace_back([this, index] { serve(index); });
+            }
+        } catch (...) {
+            close();
+            throw;
+        }
+    }
 
-    ~ShellRequests() {
+    ~ShellRequests() { close(); }
+
+    void close() {
         {
             std::lock_guard lock(mutex_);
-            if (active_) active_->cancelled = true;
+            for (auto &entry : active_) {
+                if (entry) entry->cancelled = true;
+            }
             pending_.clear();
             closed_ = true;
         }
-        ready_.notify_one();
-        worker_.join();
+        ready_.notify_all();
+        for (auto &worker : workers_) worker.join();
     }
 
     bool route(Value &request) {
@@ -542,7 +571,9 @@ public:
         if (method == "notifications/cancelled" && !object->get("id")) {
             if (const auto *id = params->get("requestId")) {
                 std::lock_guard lock(mutex_);
-                if (active_ && active_->id == *id) active_->cancelled = true;
+                for (auto &entry : active_) {
+                    if (entry && entry->id == *id) entry->cancelled = true;
+                }
                 for (auto &entry : pending_) {
                     if (entry->id == *id) entry->cancelled = true;
                 }
@@ -555,58 +586,98 @@ public:
         const auto requestId = *id;
         std::lock_guard lock(mutex_);
         if (pending_.size() >= 64) {
-            std::lock_guard outputLock(outputLock_);
-            output_ << jsonText(Object{{"jsonrpc", "2.0"}, {"id", requestId},
-                {"result", content("fnsh request queue is full", true)}}) << '\n' << std::flush;
+            reject(requestId, "fnsh request queue is full");
             return true;
         }
-        pending_.push_back(std::make_unique<Request>(requestId, std::move(request)));
-        ready_.notify_one();
+        std::string session;
+        if (const auto *arguments = params->getObject("arguments"); arguments && arguments->get("session")) {
+            const auto name = arguments->getString("session");
+            if (!name || name->empty() || name->size() > 64 || name->contains('\0')) {
+                reject(requestId, "fnsh session must be a nonempty string of at most 64 bytes");
+                return true;
+            }
+            session = name->str();
+        }
+        auto found = sessions_.find(session);
+        if (found == sessions_.end()) {
+            if (!session.empty() && sessions_.size() - sessions_.count("") >= 16) {
+                reject(requestId, "fnsh connection already has 16 named sessions");
+                return true;
+            }
+            auto shell = std::make_unique<McpShell>(sdkTool(sdk_, "foundationc"));
+            found = sessions_.emplace(std::move(session), std::move(shell)).first;
+        }
+        pending_.push_back(std::make_unique<Request>(requestId, std::move(request), *found->second));
+        ready_.notify_all();
         return true;
     }
 
 private:
     struct Request {
-        Request(Value requestId, Value input) : id(std::move(requestId)), value(std::move(input)) {}
+        Request(Value requestId, Value input, McpShell &session)
+            : id(std::move(requestId)), value(std::move(input)), shell(session) {}
 
         Value id;
         Value value;
+        McpShell &shell;
         std::atomic_bool cancelled{false};
     };
 
-    void serve() {
+    void reject(const Value &id, std::string message) {
+        std::lock_guard lock(outputLock_);
+        output_ << jsonText(Object{{"jsonrpc", "2.0"}, {"id", id},
+            {"result", content(std::move(message), true)}}) << '\n' << std::flush;
+    }
+
+    auto nextRequest() {
+        return std::find_if(pending_.begin(), pending_.end(), [this](const auto &request) {
+            return std::none_of(active_.begin(), active_.end(), [&request](const auto &entry) {
+                return entry && &entry->shell == &request->shell;
+            });
+        });
+    }
+
+    void serve(std::size_t index) {
         for (;;) {
             Request *request;
             {
                 std::unique_lock lock(mutex_);
-                ready_.wait(lock, [this] { return closed_ || !pending_.empty(); });
+                auto next = pending_.end();
+                ready_.wait(lock, [this, &next] {
+                    if (closed_) return true;
+                    next = nextRequest();
+                    return next != pending_.end();
+                });
                 if (closed_) return;
-                active_ = std::move(pending_.front());
-                pending_.pop_front();
-                request = active_.get();
+                active_[index] = std::move(*next);
+                pending_.erase(next);
+                request = active_[index].get();
             }
             if (!request->cancelled) {
-                const auto response = dispatch(sdk_, request->value, true, &shell_, &request->cancelled);
+                const auto response = dispatch(sdk_, request->value, true, &request->shell, &request->cancelled);
                 if (response && !request->cancelled) {
                     std::lock_guard outputLock(outputLock_);
                     output_ << jsonText(*response) << '\n' << std::flush;
                 }
             }
-            std::lock_guard lock(mutex_);
-            active_.reset();
+            {
+                std::lock_guard lock(mutex_);
+                active_[index].reset();
+            }
+            ready_.notify_all();
         }
     }
 
     const fs::path &sdk_;
     std::mutex &outputLock_;
     std::ostream &output_;
-    McpShell shell_;
+    std::unordered_map<std::string, std::unique_ptr<McpShell>> sessions_;
     std::mutex mutex_;
     std::condition_variable ready_;
     std::deque<std::unique_ptr<Request>> pending_;
-    std::unique_ptr<Request> active_;
+    std::vector<std::unique_ptr<Request>> active_;
     bool closed_ = false;
-    std::thread worker_;
+    std::vector<std::thread> workers_;
 };
 
 int serve(const fs::path &sdk, std::istream &input, std::ostream &output, bool fnsh) {

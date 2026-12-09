@@ -59,7 +59,8 @@ user.mkdir(parents=True, exist_ok=True)
     'fn fnshConfigure() void { print("user") }\n'
 )
 env = dict(os.environ, XDG_CONFIG_HOME=str(user.parent), XDG_CONFIG_DIRS=str(system.parent))
-env.update(TMPDIR=str(directory), TMP=str(directory), TEMP=str(directory))
+env.update(TMPDIR=str(directory), TMP=str(directory), TEMP=str(directory),
+           FOUNDATION_FNSH_MCP_WORKERS="2")
 master, slave = pty.openpty()
 
 
@@ -71,7 +72,7 @@ def attach_terminal():
 
 with subprocess.Popen(
     [fnsh, "--mcp"], cwd=directory, env=env,
-    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
     pass_fds=(slave,), preexec_fn=attach_terminal,
 ) as server:
     os.close(slave)
@@ -197,9 +198,37 @@ with subprocess.Popen(
         assert output["stdout"]["text"] == "42\n", output
         reset = run(source='print("again")')
         assert reset["stdout"]["text"].endswith("again\n"), reset
+
+        first = directory / "first"
+        first.mkdir(exist_ok=True)
+        marker = first / "parallel-started"
+        marker.unlink(missing_ok=True)
+        run(session="first", source='const item = 11\ndiscard cd("first")\n'
+            'discard setEnv("FNSH_SESSION_TEST", "first")')
+        run(session="second", source='const item = 22\ndiscard setEnv("FNSH_SESSION_TEST", "second")')
+        blocking = send("tools/call", {"name": "fnsh_run", "arguments": {
+            "session": "first",
+            "source": 'discard writeText("parallel-started", "ready")\ndiscard run("sleep", ["30"])',
+        }})
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert marker.exists(), "parallel test never reached the running block"
+        state = 'discard run("pwd", [])\ndiscard run("printenv", ["FNSH_SESSION_TEST"])'
+        queued = send("tools/call", {"name": "fnsh_run", "arguments": {
+            "session": "first", "source": 'if item != 11 { panic("wrong session") }\n' + state,
+        }})
+        independent = send("tools/call", {"name": "fnsh_run", "arguments": {
+            "session": "second", "source": 'if item != 22 { panic("wrong session") }\n' + state,
+        }})
+        output = receive(independent)["structuredContent"]["stdout"]["text"]
+        assert output == f"{directory.resolve()}\nsecond\n", output
+        send("notifications/cancelled", {"requestId": blocking}, notification=True)
+        output = receive(queued)["structuredContent"]["stdout"]["text"]
+        assert output == f"{first.resolve()}\nfirst\n", output
     finally:
         server.stdin.close()
         server.wait(timeout=10)
         os.close(master)
 
-print("fnsh MCP: persistent submissions, config layers, process helpers, cancellation and timeout passed")
+print("fnsh MCP: persistent submissions, isolated parallel sessions, cancellation and process helpers passed")

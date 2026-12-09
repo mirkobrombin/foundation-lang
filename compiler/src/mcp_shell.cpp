@@ -326,10 +326,13 @@ bool mcpShellAvailable() {
 
 Object mcpShellTool() {
     return Object{{"name", "fnsh_run"},
-        {"description", "Evaluate Foundation source, or manage an independent background submission."},
+        {"description", "Evaluate Foundation source or manage background submissions. "
+                        "On a shared connection, use a distinct session name per caller."},
         {"inputSchema", Object{{"type", "object"}, {"additionalProperties", false},
             {"properties", Object{
                 {"source", Object{{"type", "string"}}},
+                {"session", Object{{"type", "string"}, {"minLength", 1}, {"maxLength", 64},
+                    {"description", "Name of the persistent session. Omit for the default session."}}},
                 {"reset", Object{{"type", "boolean"}}},
                 {"background", Object{{"type", "boolean"}}},
                 {"action", Object{{"type", "string"}, {"enum", Array{"run", "list", "wait", "stop"}}}},

@@ -143,9 +143,17 @@ installed SDK prelude and does not resolve packages from the current directory.
 
 Start the local stdio server with `fnsh --mcp`. Read the guide at
 `foundation://fnsh/guide`. Call `fnsh_run` with a `source` string that contains
-Foundation code. Calls on one connection share the same foreground session
-and run in request order. Bindings, functions, directory and environment
-changes survive between calls. Use `reset: true` to start a new session.
+Foundation code. On a shared connection, give each caller its own `session`
+name, for example `"session": "agent-a"`. Calls in a session run in request
+order. Bindings, functions, directory and environment changes survive between
+calls in that session. Calls without a name share the default session. Use
+`reset: true` to clear the foreground state for the selected session.
+
+Different sessions run in parallel. The server allows 16 named sessions per
+connection, and runs up to four tool requests at once. Set
+`FOUNDATION_FNSH_MCP_WORKERS` to an integer from 1 to 16 before starting the
+server to change that limit. The limit applies to tool requests. Background
+jobs keep running after their submission returns.
 
 Optional arguments include `cwd`, `env`, `stdin`, `timeoutMs`, and
 `maxOutputBytes`. The directory and environment overrides apply to that call.
@@ -158,7 +166,7 @@ responding, the server restarts the worker and reports `sessionReset`.
 
 For a long build, pass `background: true`. The response contains a `jobId`
 and paths to read while it runs. Use `action: "list"`, `"wait"`, or `"stop"`
-on the same tool. Pass the `jobId` to wait or stop. Background submissions
+on the same tool with the same `session` name. Pass the `jobId` to wait or stop. Background submissions
 start in their own session and do not share foreground bindings. Specify
 `cwd` and `env` when they need overrides. They end when the connection closes.
 
