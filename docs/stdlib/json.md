@@ -17,6 +17,8 @@ fn DefaultStringifyOptions() StringifyOptions
 validated source spelling so parsing does not lose precision. `Array.PopFront` and `Object.Take`
 transfer owned values without copying the remaining tree. `Object.PopFront` removes the first
 remaining field and returns both its owned `Key` and `Value` as an `ObjectEntry`.
+Parsed objects retain source order. `Object.Set` appends a new field, and `Object.Take`
+preserves the order of the fields it leaves behind.
 
 The parser validates escapes, UTF-16 surrogate pairs, number grammar, trailing input, duplicate
 object keys, and nesting depth. `Error` reports an `ErrorKind` and byte offset. Input is borrowed

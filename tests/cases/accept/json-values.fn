@@ -165,6 +165,38 @@ fn inspectNumberBlock() bool {
     }
 }
 
+fn keysAre(&fields json.Object, expected [String]) bool {
+    for key in expected {
+        const entry = match fields.PopFront() {
+            None: { return false }
+            Some(value): value
+        }
+        if entry.Key != key return false
+    }
+    fields.Len() == 0
+}
+
+fn objectOrder(source String, expected [String]) bool {
+    const parsed = json.Parse(source) else { return false }
+    match parsed {
+        Object(value): {
+            var fields = value
+            keysAre(&fields, expected)
+        }
+        _: false
+    }
+}
+
+fn insertedObjectOrder() bool {
+    var fields = json.NewObject()
+    discard fields.Set("z", .Null)
+    discard fields.Set("remove", .Null)
+    discard fields.Set("a", .Null)
+    discard fields.Set("z", .Bool(true))
+    discard fields.Take("remove")
+    keysAre(&fields, ["z", "a"])
+}
+
 fn main() i32 {
     const source = "{\"name\":\"Foundation \\uD83D\\uDE42\",\"count\":12.5e2,\"items\":[true,null,\"x\"],\"escaped\":\"a\\nb\"}"
     const parsed = json.Parse(source) else error {
@@ -206,6 +238,15 @@ fn main() i32 {
     if !inspectNumberBlock() {
         return 11
     }
+    if !objectOrder("{\"days\":127,\"start\":\"22:00\",\"enabled\":true}",
+        ["days", "start", "enabled"]) {
+        return 12
+    }
+    if !objectOrder("{\"a\":0,\"b\":1,\"c\":2,\"d\":3,\"e\":4,\"f\":5,\"g\":6,\"h\":7,\"i\":{}}",
+        ["a", "b", "c", "d", "e", "f", "g", "h", "i"]) {
+        return 13
+    }
+    if !insertedObjectOrder() return 14
     print("json ok")
     0
 }

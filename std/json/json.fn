@@ -659,7 +659,7 @@ struct Object {
         self.fields = reverseFields($selected, .None)
     }
 
-    fn hasKey(&self, expected String) bool {
+    fn hasKeyAndReverse(&self, expected String) bool {
         var state = fieldSearch {
             current = replace self.fields with .None
             result = .None
@@ -690,7 +690,7 @@ struct Object {
         }
         const fieldTake { current remaining value found } = state
         discard current
-        self.fields = remaining
+        self.fields = reverseFields($remaining, .None)
         if found {
             self.length = self.length - 1
         }
@@ -698,12 +698,14 @@ struct Object {
     }
 
     fn Set(&self, $key String, $value Value) Result<void, ObjectError> {
-        if self.hasKey(key) {
+        if self.hasKeyAndReverse(key) {
+            self.reverse()
             discard key
             discard value
             return .Err(.DuplicateKey)
         }
         self.pushFront($key, $value)
+        self.reverse()
         .Ok
     }
 
@@ -865,77 +867,44 @@ struct hashBranch {
 
 struct parsedObject {
     hashes hashBranch
-    odd Object
-    even Object
-    count u64
+    object own Object
 
     fn insertKey(&self, key String) bool {
         const hash = keyHash(key)
         if self.hashes.insert(hash, hash) return true
-        // Check the owned keys on a hash hit, then restore both chains.
-        const oddMatch = self.odd.hasKey(key)
-        self.odd.reverse()
-        if oddMatch return false
-        const evenMatch = self.even.hasKey(key)
-        self.even.reverse()
-        !evenMatch
+        const duplicate = self.object.hasKeyAndReverse(key)
+        self.object.reverse()
+        !duplicate
     }
 
     fn append(&self, $key String, $value Value) void {
-        if (self.count & 1) == 0 {
-            self.odd.pushFront($key, $value)
-        } else {
-            self.even.pushFront($key, $value)
-        }
-        self.count += 1
+        self.object.pushFront($key, $value)
     }
 
     fn finish(&self) own Object {
-        var result = newObject()
-        // Previous decoders reversed the prefix for each duplicate check.
-        const tail = if (self.count & 1) == 0 {
-            replace self.even.fields with .None
-        } else { replace self.odd.fields with .None }
-        const head = if (self.count & 1) == 0 {
-            replace self.odd.fields with .None
-        } else { replace self.even.fields with .None }
-        const prefix = reverseFields($head, .None)
-        const suffix = reverseFields($tail, .None)
-        result.fields = reverseFields($prefix, $suffix)
-        result.length = self.count
+        var result = replace self.object with newObject()
+        result.reverse()
         result
     }
 }
 
-// The eight-field prefix contains descending evens followed by ascending odds.
 fn indexObject($source own Object) own parsedObject {
     var fields = source
-    var indexed = own parsedObject {
-        hashes = hashBranch {}
-        odd = Object { fields = .None length = 0 }
-        even = Object { fields = .None length = 0 }
-        count = fields.length
-    }
-    var remaining = fields.length
-    while remaining != 0 {
+    var hashes = hashBranch {}
+    var prefix Option<own field> = .None
+    while true {
         const extracted = replace fields.fields with .None
         var node = match extracted {
-            None: panic("JSON field count is incorrect")
+            None: { break }
             Some(field): field
         }
         const hash = keyHash(node.key)
-        discard indexed.hashes.insert(hash, hash)
-        if remaining > indexed.count / 2 {
-            fields.fields = replace node.next with replace indexed.even.fields with .None
-            indexed.even.fields = .Some($node)
-        } else {
-            fields.fields = replace node.next with replace indexed.odd.fields with .None
-            indexed.odd.fields = .Some($node)
-        }
-        remaining -= 1
+        discard hashes.insert(hash, hash)
+        fields.fields = replace node.next with replace prefix with .None
+        prefix = .Some($node)
     }
-    indexed.even.reverse()
-    indexed
+    fields.fields = reverseFields($prefix, .None)
+    own parsedObject { hashes = hashes object = fields }
 }
 
 struct parser {
@@ -1134,7 +1103,9 @@ struct parser {
 
     fn parseKey(&self, source String, &object Object) Result<String, Error> {
         const key = self.readKey(source) else error { return .Err(error) }
-        if object.hasKey(key) {
+        const duplicate = object.hasKeyAndReverse(key)
+        object.reverse()
+        if duplicate {
             return .Err(parseError(.DuplicateKey, self.offset))
         }
         self.keySeparator(source) else error { return .Err(error) }
