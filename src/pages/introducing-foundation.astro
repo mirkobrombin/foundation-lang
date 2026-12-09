@@ -1,0 +1,90 @@
+---
+import Document from '../layouts/Document.astro';
+---
+<Document title="Introducing Foundation | Foundation Lang" path="/introducing-foundation.html" bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</Fragment>
+<header lang="en">
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.1.0/docs/language.md">Language reference</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.1.0/docs/stdlib">Standard library</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.1.0/docs/framework">Application framework</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.1.0/examples">Examples</a></li>
+                        <li><a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.1.0/docs/compatibility.md">Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html" aria-current="true">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="news.html"><span aria-hidden="true">←</span> All news</a>
+            <div class="news-meta"><time datetime="2026-12-01">1 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>Introducing Foundation</h1>
+            <p class="news-deck">Moving from Go Foundation libraries to a compiled language with application contracts in source.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#go-foundation">Go Foundation</a></li>
+                    <li><a href="#rules">Contracts in source</a></li>
+                    <li><a href="#agents">Coding agents</a></li>
+                    <li><a href="#try-it">Trying the SDK</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <p>When I started Go Foundation, the goal was to stop writing the same plumbing across applications: registering actions, wiring services into handlers, and declaring routes without repeating boilerplate in every package.</p>
+
+                <h2 id="go-foundation">Go Foundation</h2>
+                <p>It began as a set of Go packages, later collected in <a href="https://github.com/mirkobrombin/go-foundation">Go Foundation</a>. Routes lived in struct tags, fields named the services they required, and contracts sat next to the implementing types.</p>
+                <p>The first version resolved those bindings at runtime via reflection. In v2 I added a static analyzer and code generator so mistakes failed before startup, editor navigation jumped to providers, and the Go compiler checked the generated assertions. Go Foundation v2 is still maintained for Go projects.</p>
+                <p>The limit was the host language itself. Renaming a dependency across Go files compiled cleanly while leaving a stale name inside a struct tag, because Go treated the tag as an opaque string. Every new declaration kind meant updating multiple tools to parse the same convention. That led directly to designing Foundation as its own language.</p>
+
+                <h2 id="rules">Contracts in source</h2>
+                <p>Consider an order workflow: payment is only valid after submission, and a paid order carries a receipt. Encoding that in plain enums splits the states, the transition checks, and any documentation diagram across separate files. In Foundation, the declaration holds the entire state machine:</p>
+                <figure class="snippet">
+                    <figcaption><a href="https://github.com/mirkobrombin/foundation-lang/tree/v1.1.0/examples/state-machine">Order state machine</a></figcaption>
+                    <pre><code><span class="keyword">state_machine</span> Order &#123;
+    <span class="keyword">state</span> Draft
+    <span class="keyword">state</span> Submitted
+    <span class="keyword">state</span> Paid(receipt i32)
+
+    <span class="keyword">on</span> Submit <span class="keyword">from</span> Draft <span class="keyword">to</span> Submitted
+    <span class="keyword">on</span> Pay(receipt i32) <span class="keyword">from</span> Submitted <span class="keyword">to</span> Paid(receipt)
+&#125;</code></pre>
+                </figure>
+                <p>Transitions to non-existent states fail compilation, and state diagrams are derived from the same AST. Services, injected dependencies, and HTTP routes follow the same approach.</p>
+                <p>Outside application wiring, Foundation remains a regular compiled language: plain functions and structs for CLI tools, standard-library HTTP packages for services, and direct C ABI calls when linking existing native libraries.</p>
+
+                <h2 id="agents">Coding agents</h2>
+                <p>Automated coding agents tend to introduce drift: an agent implements a feature, invents a local registration helper or error convention, and passes tests while leaving two incompatible patterns in the repository for the next session to guess between.</p>
+                <p>Foundation narrows those choices in the language and toolchain. Exclusive mutable borrows use <code>&amp;value</code>, ownership transfers use <code>$value</code>, and functions returning <code>Result</code> require explicit handling. Formatting and lint rules live in the <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.1.0/docs/foundation-code-standard.md">Foundation Code Standard</a>, selected per project in the manifest.</p>
+                <p>Business semantics—such as whether a paid order can be cancelled—still belong to the developer, and once decided they stay explicit in the source rather than buried in ad-hoc handlers.</p>
+
+                <h2 id="try-it">Trying the SDK</h2>
+                <p>Prebuilt SDKs are available for Linux, macOS, and Windows. Foundation 1 is the stable language and ABI line, so SDK updates preserve existing project compatibility.</p>
+                <p>The easiest way to evaluate it is to port a small existing tool or multi-route service and check where compiler diagnostics help or fall short. Bug reports with minimal reproducers and compiler output are welcome on GitHub.</p>
+                <p class="article-links"><a href="./#download">Download SDK</a><a href="getting-started.html">Getting started</a><a href="https://github.com/mirkobrombin/foundation-lang/issues">Issue tracker <span aria-hidden="true">↗</span></a></p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+<footer lang="en"><p>Foundation is available under the MIT or Apache 2.0 license.</p></footer>
+</Document>

@@ -1,0 +1,16 @@
+---
+import Document from './Document.astro';
+
+const { html, path } = Astro.props;
+const [, head] = html.match(/<head>([\s\S]*?)<\/head>/);
+const [, title] = head.match(/<title>([\s\S]*?)<\/title>/);
+const [, attributes, body] = html.match(/<body([^>]*)>([\s\S]*?)<\/body>/);
+const bodyClass = attributes.match(/class="([^"]+)"/)?.[1];
+const legacyHead = head
+  .replace(/<title>[\s\S]*?<\/title>/, '')
+  .replace(/<meta (?:charset|name="(?:viewport|description)")[^>]*>/g, '');
+---
+<Document {title} {path} {bodyClass}>
+  <Fragment slot="head" set:html={legacyHead} />
+  <Fragment set:html={body} />
+</Document>

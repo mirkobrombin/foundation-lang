@@ -1,0 +1,108 @@
+---
+import { absolute, author, bookAlternates, coverFor, origin, pages, repository, sdkVersion } from '../site.mjs';
+
+const { title, path, bodyClass } = Astro.props;
+const page = pages[path];
+const lang = page.lang ?? 'en';
+const canonical = absolute(path);
+const label = title.replace(/ \| Foundation Lang$/, '');
+const cover = { url: coverFor(path), alt: title };
+const article = page.kind === 'TechArticle' || page.kind === 'BlogPosting';
+const siteId = origin + '/#website';
+const softwareId = origin + '/#foundation';
+const image = {
+  '@type': 'ImageObject', '@id': cover.url, url: cover.url,
+  width: 1200, height: 630, caption: cover.alt,
+};
+const primary = {
+  '@type': article ? 'WebPage' : page.kind ?? 'WebPage',
+  '@id': canonical + '#page',
+  url: canonical,
+  name: label,
+  description: page.description,
+  inLanguage: lang,
+  isPartOf: { '@id': siteId },
+  primaryImageOfPage: { '@id': cover.url },
+  ...(path === '/' ? { mainEntity: { '@id': softwareId } } : {}),
+};
+const graph = [
+  author,
+  { '@type': 'WebSite', '@id': siteId, url: origin + '/', name: 'Foundation Lang', publisher: author },
+  image,
+  primary,
+];
+if (path === '/') {
+  graph.push({
+    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+    '@id': softwareId,
+    name: 'Foundation Lang',
+    description: page.description,
+    url: canonical,
+    image: { '@id': cover.url },
+    codeRepository: repository,
+    downloadUrl: repository + '/releases/tag/v' + sdkVersion,
+    softwareVersion: sdkVersion,
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: 'Linux, macOS, Windows',
+    license: ['https://spdx.org/licenses/MIT.html', 'https://spdx.org/licenses/Apache-2.0.html'],
+    author,
+    isAccessibleForFree: true,
+  });
+}
+if (article) {
+  graph.push({
+    '@type': page.kind, '@id': canonical + '#article', headline: label,
+    description: page.description, mainEntityOfPage: { '@id': primary['@id'] },
+    image: { '@id': cover.url }, inLanguage: lang, author, publisher: author,
+    ...(page.date ? { datePublished: page.date } : {}),
+  });
+}
+if (page.book) {
+  graph.push({
+    '@type': 'Book', '@id': canonical + '#book', name: label, url: canonical,
+    description: page.description, inLanguage: lang, image: { '@id': cover.url },
+    author, isAccessibleForFree: true,
+  });
+}
+const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replaceAll('<', '\\u003c');
+---
+<!doctype html>
+<html lang={lang}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content={page.description}>
+<meta name="author" content={author.name}>
+<meta name="application-name" content="Foundation Lang">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fdfbfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171419" media="(prefers-color-scheme: dark)">
+<meta name="robots" content={page.index === false ? 'noindex, follow' : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'}>
+<link rel="canonical" href={canonical}>
+<link rel="alternate" type="application/rss+xml" title="Foundation news" href="/news/feed.xml">
+{page.book && bookAlternates(path).map(({ lang, url }) => <link rel="alternate" hreflang={lang} href={url} />)}
+<meta property="og:type" content={article ? 'article' : 'website'}>
+<meta property="og:site_name" content="Foundation Lang">
+<meta property="og:locale" content={{ en: 'en_US', it: 'it_IT', es: 'es_ES' }[lang]}>
+<meta property="og:title" content={title}>
+<meta property="og:description" content={page.description}>
+<meta property="og:url" content={canonical}>
+<meta property="og:image" content={cover.url}>
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content={cover.alt}>
+{article && page.date && <meta property="article:published_time" content={page.date} />}
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content={title}>
+<meta name="twitter:description" content={page.description}>
+<meta name="twitter:image" content={cover.url}>
+<meta name="twitter:image:alt" content={cover.alt}>
+<script is:inline type="application/ld+json" set:html={jsonLd}></script>
+<slot name="head" />
+</head>
+<body class={bodyClass}>
+<slot />
+</body>
+</html>

@@ -1,0 +1,75 @@
+---
+import Document from '../layouts/Document.astro';
+import { sdkPath } from '../site.mjs';
+---
+<Document title="Coding agent integration | Foundation Lang" path="/coding-agents.html">
+<Fragment slot="head">
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<script is:inline src="coding-agents.js" defer></script>
+</Fragment>
+<header>
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href="coding-agents.html" aria-current="page">Coding agent integration</a></li>
+                        <li><a href={sdkPath("blob", "/docs/language.md")}>Language reference</a></li>
+                        <li><a href={sdkPath("tree", "/docs/stdlib")}>Standard library</a></li>
+                        <li><a href={sdkPath("tree", "/docs/framework")}>Application framework</a></li>
+                        <li><a href={sdkPath("tree", "/examples")}>Examples</a></li>
+                        <li><a href={sdkPath("blob", "/docs/compatibility.md")}>Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+
+<main>
+    <div class="intro">
+        <h1>Coding agent integration</h1>
+        <p><code>foundation-mcp</code> exposes the SDK's offline language reference, Foundation Code Standard (FCS), project templates, and compiler checks over stdio MCP.</p>
+    </div>
+
+    <h2 id="connect">MCP server configuration</h2>
+    <p>With the SDK <code>bin</code> directory on <code>PATH</code>, print the stdio server command and arguments:</p>
+    <div class="snippet"><pre><code>foundation-mcp config</code></pre></div>
+    <p>Register the output as a local MCP server named <code>foundation</code> in your client. Reference and FCS lookups read the files bundled inside the installed SDK offline.</p>
+    <p>To run Foundation code as well as read the SDK reference, <a href="fnsh.html#mcp">connect through <code>fnsh --mcp</code></a>. Agents sharing the server can each keep their own shell session.</p>
+
+    <p>Since SDK 1.2.1, the server checks for newer stable releases on connect and exposes release notes through <code>sdk_check_update</code>. Updates remain manual; set <code>FOUNDATION_MCP_OFFLINE=1</code> to disable update checks.</p>
+
+    <h2 id="project">Project scaffolding</h2>
+    <div class="snippet"><pre><code>foundation-mcp init ./order example.order application
+cd order
+foundation-mcp verify .
+foundationc test .</code></pre></div>
+    <p>See <a href="getting-started.html#install">Installation</a> for host native toolchain requirements used by <code>foundationc test</code>.</p>
+    <p>Pass <code>library</code> instead of <code>application</code> for reusable packages. Both templates include a manifest, lockfile, source and test directories, and CI configured with FCS Strict.</p>
+
+    <h2 id="task">Sample agent prompt</h2>
+    <p>Run the agent in <code>order</code> with the prompt below:</p>
+    <figure class="snippet">
+        <figcaption class="agent-task-heading">Order workflow <button class="action-link" type="button" id="copy-task" hidden>Copy task</button></figcaption>
+        <pre class="agent-task"><code id="task-text">Add a Cancelled state to Order and allow Cancel from Submitted. Add a test that submits a draft, cancels it, and verifies the final state. Consult the installed Foundation reference. Run foundation-mcp verify . and foundationc test . before reporting the change.</code></pre>
+    </figure>
+    <span id="copy-status" role="status"></span>
+
+    <h2 id="diagnostics">Compiler and FCS verification</h2>
+    <p>Misspelling a target state (for example, <code>Canceled</code> when the state is <code>Cancelled</code>) causes <code>foundation-mcp verify .</code> to reject the transition at compile time:</p>
+    <div class="snippet"><pre><code>src/main.fn:24:33: error[FDN1210]: unknown state Canceled</code></pre></div>
+    <p>Omitting the doc comment above an exported symbol triggers an FCS Strict warning:</p>
+    <div class="snippet"><pre><code>warning[FCS2001]: strict profile requires documentation for exported enum Order</code></pre></div>
+    <p><a href="getting-started.html">Getting started</a></p>
+</main>
+</Document>

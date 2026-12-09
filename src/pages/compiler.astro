@@ -1,0 +1,78 @@
+---
+import Document from '../layouts/Document.astro';
+import { sdkPath } from '../site.mjs';
+---
+<Document title="Compiler and backends | Foundation Lang" path="/compiler.html" bodyClass="compiler-page">
+<Fragment slot="head">
+<link rel="icon" href="assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</Fragment>
+<header>
+    <nav aria-label="Main navigation">
+        <ul>
+            <li class="site-brand"><a href="./"><img class="mark" src="assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
+            <li><a href="getting-started.html">Getting started</a></li>
+            <li><a href="./#download">Download</a></li>
+            <li class="nav-docs">
+                <details>
+                    <summary>Documentation <span aria-hidden="true">▾</span></summary>
+                    <ul class="nav-menu">
+                        <li><a href={sdkPath("blob", "/docs/language.md")}>Language reference</a></li>
+                        <li><a href={sdkPath("tree", "/docs/stdlib")}>Standard library</a></li>
+                        <li><a href={sdkPath("tree", "/docs/framework")}>Application framework</a></li>
+                        <li><a href={sdkPath("tree", "/examples")}>Examples</a></li>
+                        <li><a href="compiler.html" aria-current="page">Compiler and backends</a></li>
+                        <li><a href={sdkPath("blob", "/docs/compatibility.md")}>Compatibility</a></li>
+                    </ul>
+                </details>
+            </li>
+            <li><a href="./#example">Example</a></li>
+            <li><a href="packages.html">Packages</a></li>
+            <li><a href="news.html">News</a></li>
+            <li class="nav-source"><a href="https://github.com/mirkobrombin/foundation-lang">Source <span aria-hidden="true">↗</span></a></li>
+        </ul>
+    </nav>
+</header>
+
+<main>
+    <div class="intro">
+        <h1>Compiler and backends</h1>
+        <p>Foundation compiles ahead of time to native machine code through LLVM by default, or emits C11 for an external C toolchain.</p>
+    </div>
+
+    <h2 id="build">Compilation</h2>
+    <p>Compile a source file or package with <code>foundationc build</code>; pass <code>--backend c</code> to emit C11 instead of LLVM IR.</p>
+    <div class="snippet"><pre><code>foundationc build main.fn -o main
+foundationc build main.fn --backend c -o main</code></pre></div>
+
+    <dl class="compiler-paths">
+        <div>
+            <dt>Default build</dt>
+            <dd>Foundation source &rarr; FIR &rarr; LLVM IR &rarr; native code</dd>
+        </div>
+        <div>
+            <dt><code>--backend c</code></dt>
+            <dd>Foundation source &rarr; FIR &rarr; C11 &rarr; native code</dd>
+        </div>
+    </dl>
+
+    <h2 id="fir">Foundation IR</h2>
+    <p>After type and ownership checking, the compiler lowers the program to Foundation IR (FIR), representing typed control flow, ownership transfers, scope cleanup, and task suspension. Both backends lower from FIR.</p>
+    <p>Inspect backend output directly with <code>emit-llvm</code> or <code>emit-c</code>:</p>
+    <div class="snippet"><pre><code>foundationc emit-llvm main.fn -o main.ll
+foundationc emit-c main.fn -o main.c</code></pre></div>
+
+    <h2 id="cross-targets">Cross-compilation: FreeBSD and SIX</h2>
+    <p>Hosted FreeBSD builds take a target triple and a matching base-system sysroot; the SDK links against the target C library.</p>
+    <div class="snippet"><pre><code>foundationc build main.fn --target freebsd \
+  --triple aarch64-unknown-freebsd15.1 --sysroot "$FREEBSD_SYSROOT" -o main</code></pre></div>
+    <p>For the native SIX ABI, compile a freestanding static library and link it against the SIX native SDK, which provides the entry point, ABI note, and <code>libsix.a</code>.</p>
+    <div class="snippet"><pre><code>foundationc build-library native --kind static --target six \
+  --triple aarch64-unknown-freebsd15.1 -o six-library</code></pre></div>
+    <p>For amd64 targets, substitute <code>x86_64-unknown-freebsd15.1</code>. <a href={sdkPath("blob", "/docs/language.md#target-selection")}>Target selection reference</a>.</p>
+
+    <h2 id="bootstrap">Self-hosting bootstrap</h2>
+    <p>The SDK ships the self-hosted compiler written in Foundation. Release builds compile the new compiler from a prior SDK through the C backend, rebuild it with itself, and verify identical C output across the last two stages.</p>
+    <p><a href={sdkPath("blob", "/docs/compiler.md")}>Compiler implementation guide</a></p>
+</main>
+</Document>
