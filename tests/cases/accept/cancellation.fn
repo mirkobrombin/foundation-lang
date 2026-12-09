@@ -14,8 +14,11 @@ fn main() i32 {
     const source = concurrent.NewCancellationSource()
     const beforePending = spawn observe(source.Token())
     const before = $beforePending.wait()
+    const token = source.Token()
+    const clone = token.Clone()
+    discard token
     source.Cancel()
-    const afterPending = spawn observe(source.Token())
+    const afterPending = spawn observe($clone)
     const after = $afterPending.wait()
 
     const dropSource = concurrent.NewCancellationSource()

@@ -30,6 +30,9 @@ fn main() i32 {
 `Cancellation` reference. Moving a token into a task consumes that token, while the source remains
 available to request cancellation. Dropping either value releases exactly one reference.
 
+`Cancellation.Clone()` retains the same shared state and returns an owned token. Use it
+to pass cancellation to additional tasks when you have a token and the source lives elsewhere.
+
 `Cancellation.IsRequested()` observes both its source and the current task's structured
 cancellation state. Dropping a live task handle therefore reaches code that already checks its
 token; APIs do not need a second cancellation mechanism for structured shutdown.
