@@ -41,7 +41,8 @@ with sync_playwright() as playwright:
     options = {"executable_path": sys.argv[1]} if len(sys.argv) > 1 else {}
     browser = playwright.chromium.launch(**options)
     page = browser.new_page(viewport={"width": 1200, "height": 630}, color_scheme="dark")
-    for source in sorted(dist.rglob("*.html")):
+    sources = [dist / sys.argv[2]] if len(sys.argv) > 2 else sorted(dist.rglob("index.html"))
+    for source in sources:
         page.goto(source.as_uri(), wait_until="domcontentloaded")
         image = page.locator('meta[property="og:image"]').get_attribute("content", timeout=1000)
         name = Path(urlparse(image).path).name

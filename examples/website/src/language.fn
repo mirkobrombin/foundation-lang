@@ -1,0 +1,66 @@
+package website.examples
+
+state_machine Order {
+    state Draft
+    state Submitted
+    state Paid
+    state Cancelled
+
+    on Submit from Draft to Submitted
+    on Pay from Submitted to Paid
+    on Cancel from Draft, Submitted to Cancelled
+}
+
+extern c fn Greeting(name String) String as example_greeting {
+    "Hello, " + name + "!"
+}
+
+fn readOrder(value i32) Order {
+    if value == 1 return .Submitted
+    if value == 2 return .Paid
+    if value == 3 return .Cancelled
+    .Draft
+}
+
+extern c fn Transition(state i32, operation i32) i32 as example_transition {
+    var order = readOrder(state)
+    if operation == 0 {
+        order.Submit() else { return -1 }
+        return 1
+    }
+    if operation == 1 {
+        order.Pay() else { return -1 }
+        return 2
+    }
+    if operation == 2 {
+        order.Cancel() else { return -1 }
+        return 3
+    }
+    -1
+}
+
+extern c fn Workflow(failAt i32, step i32) i32 as example_workflow {
+    if step < 0 || step > 2 return 0
+    if failAt < 0 || failAt > 2 return 1
+    if step < failAt return 1
+    if step == failAt return -1
+    0
+}
+
+extern c fn Channel(queue i32, capacity i32, produced i32, wanted i32) i32 as example_channel {
+    const consumed = if wanted < queue { wanted } else { queue }
+    const free = capacity - queue + consumed
+    const accepted = if produced < free { produced } else { free }
+    (queue - consumed + accepted) + accepted * 100 + consumed * 10000
+}
+
+extern c fn Http(method i32, route i32, quantity i32) i32 as example_http {
+    if route < 0 return 404
+    if route == 0 {
+        if method == 0 return 200
+        return 405
+    }
+    if method != 1 return 405
+    if quantity < 1 || quantity > 10 return 422
+    201
+}

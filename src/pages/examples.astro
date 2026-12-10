@@ -1,0 +1,165 @@
+---
+import Document from '../layouts/Document.astro';
+import language from '../../examples/website/src/language.fn?raw';
+import orbit from '../../examples/website/src/orbit.fn?raw';
+import owned from '../../examples/ownership/valid.fn?raw';
+import moved from '../../examples/ownership/moved.fn?raw';
+import shell from '../../examples/website/fnsh.fn?raw';
+
+const part = (start, end) => language.slice(language.indexOf(start), end ? language.indexOf(end) : undefined).trim();
+const examples = [
+    ['orbital-links', 'Orbital Links', 'Play three holes of 3D gravity golf.'],
+    ['hello', 'Hello, World!', 'Pass a string to Foundation.'],
+    ['state-machine', 'Order state machine', 'Try an illegal transition.'],
+    ['workflow', 'Workflow', 'Trace a payment rollback.'],
+    ['ownership', 'Ownership', 'Inspect a use-after-move diagnostic.'],
+    ['channel', 'Bounded channel', 'Fill a queue and see backpressure.'],
+    ['http', 'HTTP request', 'Send a request to a demo handler.'],
+    ['shell', 'fnsh', 'Try command input, history, and completion.'],
+];
+---
+<Document title="Examples | Foundation Lang" path="/examples/">
+<Fragment slot="head">
+    <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+    <link rel="stylesheet" href="/site.css">
+    <link rel="stylesheet" href="/examples.css">
+</Fragment>
+<main class="page-width examples-page">
+    <div class="examples-intro">
+        <h1>Examples</h1>
+        <p>Run a program, change an input, and see what Foundation does with it.</p>
+    </div>
+
+    <nav class="example-index" aria-label="Examples">
+        {examples.map(([id, title, description]) => <a href={'#' + id}><b>{title}</b><span>{description}</span></a>)}
+    </nav>
+
+    <section class="orbit-section" id="orbital-links" aria-labelledby="orbit-title">
+        <h2 id="orbit-title">Orbital Links</h2>
+        <p>Launch a probe into a gate. Gravity bends the path in three dimensions. Finish all three holes.</p>
+        <div class="orbit-stage">
+            <canvas tabindex="0" aria-label="Orbital Links flight view"></canvas>
+            <div class="orbit-launch">
+                <button type="button" class="action-link" id="orbit-start">Play Orbital Links</button>
+            </div>
+            <p class="orbit-status" id="orbit-status" role="status" hidden></p>
+        </div>
+        <div id="orbit-controls" class="orbit-controls" hidden>
+            <label>Aim <output for="orbit-aim"></output><input id="orbit-aim" type="range" min="-60" max="60" value="0"></label>
+            <label>Elevation <output for="orbit-elevation"></output><input id="orbit-elevation" type="range" min="-45" max="45" value="0"></label>
+            <label>Power <output for="orbit-power"></output><input id="orbit-power" type="range" min="2" max="14" step=".1" value="7"></label>
+            <label>Gravity <output for="orbit-gravity"></output><input id="orbit-gravity" type="range" min="50" max="160" value="100"></label>
+            <div class="example-actions">
+                <button type="button" id="orbit-shoot">Shoot</button>
+                <button type="button" id="orbit-replay" disabled>Replay</button>
+                <button type="button" id="orbit-camera">Rotate camera</button>
+                <button type="button" id="orbit-reset">Restart hole</button>
+                <button type="button" id="orbit-next" hidden>Next hole</button>
+            </div>
+        </div>
+        <p class="example-note">Drag on the scene to aim. The sliders and Shoot button also work with the keyboard. Gravity, collision checks, and scoring run in Foundation compiled to WebAssembly.</p>
+        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{orbit.trim()}</code></pre></details>
+    </section>
+
+    <section class="example-lab" id="hello">
+        <div class="example-input">
+            <h2>Hello, World!</h2>
+            <form data-demo="hello">
+                <label>Name <input name="name" maxlength="60" value="Foundation"></label>
+                <button type="submit">Run</button>
+            </form>
+            <output class="example-output" data-output="hello" aria-live="polite"></output>
+        </div>
+        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Greeting', 'fn readOrder')}</code></pre></details>
+    </section>
+
+    <section class="example-lab" id="state-machine">
+        <div class="example-input">
+            <h2>Order state machine</h2>
+            <p>Start in Draft. Try paying before you submit the order.</p>
+            <ol class="order-states" aria-label="Order states">
+                {['Draft', 'Submitted', 'Paid', 'Cancelled'].map((state, index) => <li data-order-state={index} aria-current={index === 0 ? 'step' : undefined}>{state}</li>)}
+            </ol>
+            <div class="example-actions" data-demo="order">
+                <button type="button" value="0">Submit</button><button type="button" value="1">Pay</button>
+                <button type="button" value="2">Cancel</button><button type="button" value="-1">Reset</button>
+            </div>
+            <output class="example-output" data-output="order" aria-live="polite">State: Draft</output>
+        </div>
+        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('state_machine Order', 'extern c fn Greeting')}</code></pre></details>
+    </section>
+
+    <section class="example-lab" id="workflow">
+        <div class="example-input">
+            <h2>Workflow</h2>
+            <form data-demo="workflow">
+                <label>Fail at <select name="failure"><option value="-1">No failure</option><option value="0">Reserve stock</option><option value="1">Charge payment</option><option value="2" selected>Dispatch order</option></select></label>
+                <button type="submit">Run workflow</button>
+            </form>
+            <ol class="example-output" data-output="workflow" aria-live="polite"></ol>
+        </div>
+        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Workflow', 'extern c fn Channel')}</code></pre></details>
+    </section>
+
+    <section class="example-lab" id="ownership">
+        <div class="example-input">
+            <h2>Ownership</h2>
+            <form data-demo="ownership">
+                <label><input type="checkbox" name="reuse" checked> Read the message after moving it</label>
+                <button type="submit">Show compiler result</button>
+            </form>
+            <pre class="example-output" data-output="ownership" aria-live="polite"></pre>
+            <p class="example-note">Compiler results recorded when these two fixtures were built.</p>
+        </div>
+        <details class="example-source" open><summary>Source code</summary>
+            <pre><code data-foundation id="ownership-source">{moved.trim()}</code></pre>
+            <template id="ownership-valid">{owned.trim()}</template>
+            <template id="ownership-moved">{moved.trim()}</template>
+        </details>
+    </section>
+
+    <section class="example-lab" id="channel">
+        <div class="example-input">
+            <h2>Bounded channel</h2>
+            <form data-demo="channel">
+                <label>Capacity <input name="capacity" type="number" min="1" max="20" value="5" required></label>
+                <label>Producer per tick <input name="producer" type="number" min="0" max="20" value="4" required></label>
+                <label>Consumer per tick <input name="consumer" type="number" min="0" max="20" value="1" required></label>
+                <button type="submit">Step</button>
+                <button type="button" data-channel-reset>Reset</button>
+            </form>
+            <meter min="0" max="5" value="0" aria-label="Channel occupancy"></meter>
+            <output class="example-output" data-output="channel" aria-live="polite">Queue empty.</output>
+            <p class="example-note">A deterministic model of a bounded channel. A full queue leaves producer work pending.</p>
+        </div>
+        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Channel', 'extern c fn Http')}</code></pre></details>
+    </section>
+
+    <section class="example-lab" id="http">
+        <div class="example-input">
+            <h2>HTTP request</h2>
+            <form data-demo="http">
+                <label>Method <select name="method"><option>GET</option><option>POST</option></select></label>
+                <label>Path <select name="route"><option>/health</option><option>/orders</option><option>/unknown</option></select></label>
+                <label>Quantity <input type="number" name="quantity" min="-9999" max="9999" value="2" required></label>
+                <button type="submit">Send request</button>
+            </form>
+            <pre class="example-output" data-output="http" aria-live="polite"></pre>
+            <p class="example-note">In-browser request dispatch. The demo handler runs in Foundation Wasm.</p>
+        </div>
+        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Http')}</code></pre></details>
+    </section>
+
+    <section class="example-lab" id="shell">
+        <div class="example-input">
+            <h2>fnsh</h2>
+            <p>Try <code>pwd()</code>, <code>ls()</code>, or <code>cd("examples")</code>. Use Tab to complete paths and Up to recall commands.</p>
+            <pre class="example-output shell-output" data-output="shell" role="log" aria-live="polite"></pre>
+            <form data-demo="shell"><label for="shell-command">fnsh&gt;</label><input id="shell-command" name="command" autocomplete="off" spellcheck="false"><button type="submit">Enter</button></form>
+            <p class="example-note">Browser simulation with a small virtual filesystem. <a href="/fnsh/">Run the real shell with the SDK.</a></p>
+        </div>
+        <details class="example-source"><summary>Script for the SDK</summary><pre><code data-foundation>{shell.trim()}</code></pre></details>
+    </section>
+</main>
+<script is:inline type="module" src="/examples.js"></script>
+</Document>

@@ -1,0 +1,25 @@
+package website.examples
+
+fn square(value f64) f64 {
+    value * value
+}
+
+extern c fn Gravity(dx f64, dy f64, dz f64, mass f64) f64 as orbit_gravity {
+    const radiusSquared = square(dx) + square(dy) + square(dz) + 1.25
+    var radius = if radiusSquared > 1.0 { radiusSquared * 0.5 } else { 1.0 }
+    var step i32 = 0
+    while step < 12 {
+        radius = (radius + radiusSquared / radius) * 0.5
+        step = step + 1
+    }
+    mass / (radiusSquared * radius)
+}
+
+extern c fn Contact(x f64, y f64, z f64, radius f64) i32 as orbit_contact {
+    if square(x) + square(y) + square(z) <= square(radius) return 1
+    0
+}
+
+extern c fn Score(strokes i32, par i32) i32 as orbit_score {
+    strokes - par
+}

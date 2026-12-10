@@ -1,3 +1,5 @@
+import { renderReference } from './reference.js';
+
 const catalog = 'https://github.com/mirkobrombin/foundation-registry/blob/catalog';
 const indexUrl = 'https://raw.githubusercontent.com/mirkobrombin/foundation-registry/catalog/index.json';
 const status = document.querySelector('#package-status');
@@ -14,7 +16,7 @@ function link(label, href) {
     return anchor;
 }
 
-function releaseDetails(release, versionCount = '') {
+function releaseDetails(release, versionCount = '', onPackagePage = false) {
     const details = document.createElement('p');
     const links = document.createElement('span');
     const path = [release.name, release.version].map(encodeURIComponent).join('/');
@@ -22,7 +24,9 @@ function releaseDetails(release, versionCount = '') {
     const directory = release.directory === '.' ? '' : '/' + release.directory.split('/').map(encodeURIComponent).join('/');
     details.className = 'package-details';
     links.className = 'package-links';
-    links.append(link('Documentation', catalog + '/packages/' + path + '/documentation.md'),
+    const documentation = onPackagePage ? catalog + '/packages/' + path + '/documentation.md' :
+        '/package/?name=' + encodeURIComponent(release.name) + '&version=' + encodeURIComponent(release.version);
+    links.append(link(onPackagePage ? 'Markdown' : 'Documentation', documentation),
         ' · ', link('Source', source + directory));
     details.append(element('span', versionCount + release.license), links);
     return details;
@@ -122,21 +126,65 @@ function showPackage(releases) {
     }
 
     const latest = versions.find(release => !release.yanked);
+    const selector = document.querySelector('#package-version');
+    const description = document.querySelector('#package-description');
+    const details = document.querySelector('#package-release-details');
+    const outline = document.querySelector('#package-doc-outline');
+    const reference = document.querySelector('#package-reference');
+    const layout = document.querySelector('#package-doc-layout');
+    let pending;
     document.title = name + ' | Foundation Lang';
     document.querySelector('#package-name').textContent = name;
-    const description = document.querySelector('#package-description');
-    description.textContent = (latest || versions[0]).description;
-    description.hidden = false;
-    document.querySelector('#package-versions').replaceChildren(...versions.map(release => {
-        const row = document.createElement('li');
-        const title = element('h3', release.version);
-        if (release === latest) title.append(element('span', 'Latest'));
-        if (release.yanked) title.append(element('span', 'Withdrawn'));
-        row.append(title, releaseDetails(release));
-        return row;
+    selector.replaceChildren(...versions.map(release => {
+        const option = element('option', release.version + (release === latest ? ' (latest)' : release.yanked ? ' (withdrawn)' : ''));
+        option.value = release.version;
+        return option;
     }));
-    document.querySelector('#package-history').hidden = false;
-    status.textContent = latest ? '' : 'All versions of this package have been withdrawn.';
+    description.hidden = false;
+    document.querySelector('#package-version-controls').hidden = false;
+
+    async function showVersion() {
+        const requested = new URLSearchParams(location.search).get('version');
+        const release = versions.find(item => item.version === requested) || latest || versions[0];
+        selector.value = release.version;
+        description.textContent = release.description;
+        details.replaceChildren(releaseDetails(release, '', true));
+        pending?.abort();
+        const request = new AbortController();
+        pending = request;
+        layout.hidden = true;
+        status.textContent = 'Loading reference...';
+        const path = [name, release.version].map(encodeURIComponent).join('/');
+        const url = new URL('packages/' + path + '/documentation.md', indexUrl);
+        try {
+            const response = await fetch(url, { signal: request.signal });
+            if (!response.ok) throw new Error('Reference unavailable');
+            const source = await response.text();
+            if (request.signal.aborted) return;
+            if (source.length > 2000000) throw new Error('Reference exceeds the display limit');
+            renderReference(source, reference, outline);
+            status.textContent = release.yanked ? 'This version has been withdrawn.' : '';
+            layout.hidden = false;
+            if (location.hash.startsWith('#ref-')) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+        } catch {
+            if (request.signal.aborted) return;
+            status.replaceChildren('The reference could not be loaded. ', link('Open the Markdown on GitHub', catalog + '/packages/' + path + '/documentation.md'));
+        }
+    }
+
+    selector.addEventListener('change', () => {
+        const url = new URL(location.href);
+        url.searchParams.set('version', selector.value);
+        url.hash = '';
+        history.pushState(null, '', url);
+        showVersion();
+    });
+    window.addEventListener('popstate', () => {
+        const params = new URLSearchParams(location.search);
+        const version = params.get('version') || (latest || versions[0]).version;
+        if (selector.value !== version) showVersion();
+    });
+    showVersion();
 }
 
 async function loadCatalog() {

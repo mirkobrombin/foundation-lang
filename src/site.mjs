@@ -1,6 +1,6 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
-export const sdkVersion = '1.4.4';
+export const sdkVersion = '1.4.5';
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
 export const pages = {
@@ -11,6 +11,7 @@ export const pages = {
   '/coding-agents/': { description: 'Connect coding agents to the Foundation SDK reference, project templates, compiler checks, and fnsh over MCP.', kind: 'TechArticle' },
   '/packages/': { description: 'Search the Foundation package registry and browse published versions.', kind: 'CollectionPage' },
   '/package/': { description: 'Browse versions of a package in the Foundation registry.', index: false },
+  '/examples/': { description: 'Run Foundation examples for state machines, ownership, workflows, and play the Orbital Links 3D game.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
   '/introducing-foundation/': { description: 'Why Foundation grew out of Go Foundation and how it brings application rules into the language.', kind: 'BlogPosting', date: '2026-12-01' },
@@ -50,7 +51,15 @@ export function coverFor(path) {
   return absolute('/covers/' + name + '.png');
 }
 
+export const latestSdkRelease = {
+  title: 'Foundation SDK ' + sdkVersion,
+  url: sdkPath('releases/tag'),
+  date: '2026-12-10',
+  description: 'The compiler now points to the reserved name, trailing comma, or misplaced else that caused a syntax error. Valid Foundation 1 code keeps working as written.',
+};
+
 export const news = [
+  latestSdkRelease,
   { title: 'Foundation SDK 1.4.4', url: repository + '/releases/tag/v1.4.4', date: '2026-12-09', description: 'Independent fnsh MCP sessions can run in parallel. The SDK also fixes callback compilation and preserves JSON object field order.' },
   { title: 'Foundation SDK 1.4.0', url: absolute('/foundation-sdk-1-4-0/'), description: 'Interactive shell, cached shebang scripts, and standalone shell binaries for Linux x86_64 and ARM64.' },
   { title: 'Foundation SDK 1.3.0', url: absolute('/foundation-sdk-1-3-0/'), date: '2026-12-07', description: 'FreeBSD and SIX cross targets, read-only JSON documents, and byte buffer replacement.' },
