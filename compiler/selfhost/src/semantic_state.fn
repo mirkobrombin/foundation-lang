@@ -98,7 +98,7 @@ struct semanticAnalyzerState {
     attributes own semanticSymbolTable
     functions own semanticSymbolTable
     dropOwners own arena<String>
-    methodList own arena<semanticMethodSymbol>
+    methodList own semanticMethodTable
     typeParameters own arena<semanticSymbol>
     currentTypeParameterNames own arena<String>
     scopes own arena<semanticScope>
@@ -159,7 +159,7 @@ fn newSemanticAnalyzerState() own semanticAnalyzerState {
         attributes = newSemanticSymbolTable()
         functions = newSemanticSymbolTable()
         dropOwners = newArena<String>()
-        methodList = newArena<semanticMethodSymbol>()
+        methodList = newSemanticMethodTable(16384)
         typeParameters = newArena<semanticSymbol>()
         currentTypeParameterNames = newArena<String>()
         scopes = newArena<semanticScope>()
@@ -351,39 +351,85 @@ fn addSemanticSymbol(
     }
 }
 
+// Methods in insertion order, hashed by owner and name so that each lookup
+// visits only the entries of one bucket.
+struct semanticMethodTable {
+    entries own arena<semanticMethodSymbol>
+    buckets own arena<own arena<u64>>
+    bucketMask u64
+}
+
+fn newSemanticMethodTable(bucketCount u64) own semanticMethodTable {
+    var buckets = newArena<own arena<u64>>()
+    while buckets.len() < bucketCount {
+        discard buckets.add($newArena<u64>())
+    }
+    own semanticMethodTable {
+        entries = newArena<semanticMethodSymbol>()
+        buckets = buckets
+        bucketMask = bucketCount - 1
+    }
+}
+
+fn semanticMethodBucket(owner String, name String, mask u64) u64 {
+    projectHashText(projectHashText(13, owner), name) & mask
+}
+
 fn findSemanticMethod(
-    &methodValues arena<semanticMethodSymbol>,
+    &methodValues semanticMethodTable,
     owner String,
     name String
 ) Option<u64> {
+    const bucket = semanticMethodBucket(owner, name, methodValues.bucketMask)
+    var slot = match methodValues.buckets.take(bucket) {
+        None: panic("semantic method bucket is empty")
+        Some(slot): slot
+    }
+    var result Option<u64> = .None
     var index u64 = 0
-    while index < methodValues.len() {
-        const method = match methodValues.take(index) {
+    while index < slot.len() {
+        const entry = projectBucketEntry(&slot, index)
+        const method = match methodValues.entries.take(entry) {
             None: panic("semantic method slot is empty")
             Some(method): method
         }
         const found = method.owner == owner && method.name == name
         const id = method.id
-        methodValues.restore(index, $method)
-        if found return .Some(id)
+        methodValues.entries.restore(entry, $method)
+        if found {
+            result = .Some(id)
+            break
+        }
         index += 1
     }
-    .None
+    methodValues.buckets.restore(bucket, $slot)
+    result
 }
 
 fn addSemanticMethod(
-    &methodValues arena<semanticMethodSymbol>,
+    &methodValues semanticMethodTable,
     owner String,
     name String,
     id u64
 ) bool {
     match findSemanticMethod(&methodValues, owner, name) {
         None: {
-            discard methodValues.add(semanticMethodSymbol {
+            const entry = methodValues.entries.add(semanticMethodSymbol {
                 owner = text.Copy(owner)
                 name = text.Copy(name)
                 id = id
             })
+            const bucket = semanticMethodBucket(
+                owner,
+                name,
+                methodValues.bucketMask
+            )
+            var slot = match methodValues.buckets.take(bucket) {
+                None: panic("semantic method bucket is empty")
+                Some(slot): slot
+            }
+            discard slot.add(entry)
+            methodValues.buckets.restore(bucket, $slot)
             true
         }
         Some(existing): {
