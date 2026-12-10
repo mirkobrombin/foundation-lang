@@ -1941,6 +1941,13 @@ ReceiverKind Parser::receiver(const char *code, const char *message) {
 }
 
 Parameter Parser::parameter(bool allowInferredType) {
+    if (check(TokenKind::RightParen) && previous().kind == TokenKind::Comma) {
+        diagnostics_.error("FDN1026", "trailing comma is not allowed in a parameter list",
+                           previous().span);
+        Parameter invalid;
+        invalid.span = previous().span;
+        return invalid;
+    }
     auto parsedAttributes = attributes(false);
     const auto start = current().span;
     auto mode = ParameterMode::Read;
@@ -2108,7 +2115,18 @@ AstStatementId Parser::structDestructureStatement(const Token &start) {
 }
 
 AstStatementId Parser::variableStatement(const Token &start, bool mutableBinding) {
-    const auto name = expect(TokenKind::Identifier, "FDN1018", "expected binding name");
+    const auto name = [&]() -> const Token & {
+        const auto kind = current().kind;
+        if (kind >= TokenKind::Package && kind <= TokenKind::False &&
+            current().span.line == start.span.line) {
+            const auto &reserved = advance();
+            diagnostics_.error("FDN1018",
+                               "reserved word '" + reserved.text + "' cannot be a binding name",
+                               reserved.span);
+            return reserved;
+        }
+        return expect(TokenKind::Identifier, "FDN1018", "expected binding name");
+    }();
     std::optional<TypeSyntax> type;
     if (!check(TokenKind::Equal)) {
         type = typeSyntax("FDN1019", "expected binding type");
@@ -2143,7 +2161,16 @@ AstStatementId Parser::returnStatement(const Token &start) {
 }
 
 AstStatementId Parser::discardStatement(const Token &start) {
-    return addStatement(DiscardStatement{expression()}, start.span);
+    const auto value = expression();
+    rejectResultElse("discard cannot use else. Use a const binding or a Result statement.");
+    return addStatement(DiscardStatement{value}, start.span);
+}
+
+void Parser::rejectResultElse(const char *message) {
+    if (!match(TokenKind::Else)) return;
+    diagnostics_.error("FDN1023", message, previous().span);
+    if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::LeftBrace) advance();
+    if (check(TokenKind::LeftBrace)) block();
 }
 
 AstStatementId Parser::ifStatement(const Token &start) {
@@ -2387,7 +2414,9 @@ AstStatementId Parser::expressionStatement() {
         assignment = AssignmentOperator::ShiftRight;
     }
     if (assignment.has_value()) {
-        return addStatement(AssignmentStatement{value, *assignment, expression()}, start);
+        const auto initializer = expression();
+        rejectResultElse("assignment cannot use else. Unwrap the value first.");
+        return addStatement(AssignmentStatement{value, *assignment, initializer}, start);
     }
     if (match(TokenKind::Else)) {
         std::optional<std::string> binding;
@@ -2792,6 +2821,11 @@ AstExpressionId Parser::finishCall(const Token &callee, std::vector<TypeSyntax> 
             argumentNames.push_back(std::move(name));
             argumentNameSpans.push_back(nameSpan);
             arguments.push_back(expression());
+            if (check(TokenKind::Comma) && peek(1).kind == TokenKind::RightParen) {
+                diagnostics_.error("FDN1023", "trailing comma is not allowed in a call",
+                                   advance().span);
+                break;
+            }
         } while (match(TokenKind::Comma));
     }
     expect(TokenKind::RightParen, "FDN1024", "expected ) after call arguments");
@@ -2847,6 +2881,11 @@ AstExpressionId Parser::finishMember(std::optional<AstExpressionId> base) {
                 argumentNames.push_back(std::move(name));
                 argumentNameSpans.push_back(nameSpan);
                 arguments.push_back(expression());
+                if (check(TokenKind::Comma) && peek(1).kind == TokenKind::RightParen) {
+                    diagnostics_.error("FDN1023", "trailing comma is not allowed in a call",
+                                       advance().span);
+                    break;
+                }
             } while (match(TokenKind::Comma));
         }
         expect(TokenKind::RightParen, "FDN1052", "expected ) after member invocation");

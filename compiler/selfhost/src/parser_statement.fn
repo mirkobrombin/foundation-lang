@@ -152,8 +152,18 @@ methods parser {
         start tokenSnapshot,
         mutableBinding bool
     ) u64 {
-        const name = self.expectToken(
-            .Identifier, "FDN1018", "expected binding name")
+        const reservedName = self.currentCode >= tokenCode(.Package) &&
+            self.currentCode <= tokenCode(.False) &&
+            self.currentSpan().line == start.span.line
+        const name = if reservedName {
+            const reserved = self.advance()
+            const message = "reserved word '" + reserved.text +
+                "' cannot be a binding name"
+            self.diagnostics.reportError("FDN1018", $message, reserved.span)
+            reserved
+        } else {
+            self.expectToken(.Identifier, "FDN1018", "expected binding name")
+        }
         var type Option<typeSyntax> = .None
         if !self.check(.Equal) {
             type = .Some(self.parseTypeSyntax("FDN1019", "expected binding type"))
@@ -204,9 +214,27 @@ methods parser {
     }
 
     fn parseDiscardStatement(&self, start tokenSnapshot) u64 {
+        const value = self.parseExpression()
+        if self.matchToken(.Else) {
+            self.rejectResultElse(
+                "discard cannot use else. Use a const binding or a " +
+                "Result statement."
+            )
+        }
         self.addStatement(.DiscardValue(discardStatement {
-            value = self.parseExpression()
+            value = value
         }), start.span)
+    }
+
+    fn rejectResultElse(&self, $message String) void {
+        const span = self.previousToken().span
+        self.diagnostics.reportError("FDN1023", $message, span)
+        if self.check(.Identifier) && self.peekIs(1, .LeftBrace) {
+            self.skip()
+        }
+        if self.check(.LeftBrace) {
+            discard self.parseBlock(false)
+        }
     }
 
     fn parseIfStatement(&self, start tokenSnapshot) u64 {
@@ -528,10 +556,16 @@ methods parser {
         discard assigned
         match assignment {
             Some(operation): {
+                const initializer = self.parseExpression()
+                if self.matchToken(.Else) {
+                    self.rejectResultElse(
+                        "assignment cannot use else. Unwrap the value first."
+                    )
+                }
                 return self.addStatement(.Assignment(assignmentStatement {
                     target = value
                     operation = operation
-                    value = self.parseExpression()
+                    value = initializer
                 }), start)
             }
             None: {}

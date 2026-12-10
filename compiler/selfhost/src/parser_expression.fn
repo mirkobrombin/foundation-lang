@@ -674,6 +674,15 @@ methods parser {
                 spans.PushFront($span)
                 values.PushFront($self.parseExpression())
                 more = self.matchToken(.Comma)
+                if more && sameTokenKind(closing, .RightParen) &&
+                    self.check(closing) {
+                    self.diagnostics.reportError(
+                        "FDN1023",
+                        "trailing comma is not allowed in a call",
+                        self.previousToken().span
+                    )
+                    break
+                }
             }
         }
         discard self.expectToken(closing, $code, $message)

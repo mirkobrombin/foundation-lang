@@ -81,6 +81,7 @@ class Parser {
     AstStatementId structDestructureStatement(const Token &start);
     AstStatementId returnStatement(const Token &start);
     AstStatementId discardStatement(const Token &start);
+    void rejectResultElse(const char *message);
     AstStatementId ifStatement(const Token &start);
     AstStatementId whileStatement(const Token &start);
     AstStatementId forStatement(const Token &start);

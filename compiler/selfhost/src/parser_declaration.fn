@@ -983,6 +983,23 @@ methods parser {
             self.matchToken(.Dollar) {
             mode = .Transfer
         }
+        if self.check(.RightParen) &&
+            sameTokenKind(self.previousToken().kind, .Comma) {
+            const span = self.previousToken().span
+            self.diagnostics.reportError(
+                "FDN1026",
+                "trailing comma is not allowed in a parameter list",
+                span
+            )
+            return parameter {
+                name = ""
+                type = emptyType(span)
+                span = span
+                attributes = applications
+                mode = mode
+                inferredType = false
+            }
+        }
         const name = self.expectToken(
             .Identifier, "FDN1026", "expected parameter name")
         const inferredType = allowInferredType &&

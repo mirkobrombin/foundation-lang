@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.4.4 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.4.5 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -1281,6 +1281,18 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    foreach(parser_compiler IN ITEMS foundationc foundationc_selfhost)
+        if(TARGET ${parser_compiler})
+            add_test(
+                NAME compiler.parser.diagnostics.${parser_compiler}
+                COMMAND ${CMAKE_COMMAND}
+                    "-DCOMPILER=$<TARGET_FILE:${parser_compiler}>"
+                    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                    "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/parser-diagnostics-${parser_compiler}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-parser-diagnostics.cmake"
+            )
+        endif()
+    endforeach()
     if(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST)
         add_test(NAME compiler.selfhost.verify.parity
             COMMAND ${FOUNDATION_SELFHOST_PARITY_CHECK})
