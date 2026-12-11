@@ -137,6 +137,24 @@ fn symbolParameterDocumentation(&sources arena<projectSource>, &value parameter)
     symbolDocumentationBefore(source, offset)
 }
 
+// Finds the first occurrence of needle in value between two byte offsets.
+// It compares bytes, so a start inside a multi-byte character is safe: a
+// UTF-8 needle can only match at a character boundary.
+fn symbolFindBytes(value String, start u64, end u64, needle String) Option<u64> {
+    const length = text.ByteLen(needle)
+    if length == 0 || end < start || end - start < length return .None
+    var position = start
+    while position + length <= end {
+        var at u64 = 0
+        while at < length && applicationByteAt(value, position + at) == applicationByteAt(needle, at) {
+            at += 1
+        }
+        if at == length return .Some(position)
+        position += 1
+    }
+    .None
+}
+
 // Locates the declared identifier within 1024 bytes after its declaration
 // anchor, falling back to the anchor itself.
 fn symbolIdentifierSpan(
@@ -153,11 +171,11 @@ fn symbolIdentifierSpan(
     const limit = size if offset + 1024 > size else offset + 1024
     while offset < limit {
         const windowEnd = size if limit + identifierLength > size else limit + identifierLength
-        const found = match text.Find(applicationSlice(source, offset, windowEnd), identifier) {
+        const found = match symbolFindBytes(source, offset, windowEnd, identifier) {
             None: {
                 return anchor
             }
-            Some(position): offset + position
+            Some(position): position
         }
         if found >= limit return anchor
         const end = found + identifierLength
