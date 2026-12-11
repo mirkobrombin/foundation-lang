@@ -898,6 +898,9 @@ class LlvmEmitter {
             if (fields.empty()) {
                 continue;
             }
+            if (changesCaptures(function)) {
+                fields.push_back(llvm::Type::getInt8Ty(context_));
+            }
             closureEnvironmentTypes_[id] =
                 llvm::StructType::create(context_, fields, closureEnvironmentName(program_, id));
         }
@@ -2508,6 +2511,7 @@ class LlvmEmitter {
         builder_.SetInsertPoint(entry);
         bindTaskFrame(adapter, worker->getArg(0));
         frame_ = builder_.CreateAlloca(frameType_, nullptr, "frame");
+        captureGuard_ = nullptr;
         enterFrame();
 
         std::vector<llvm::Value *> arguments;
@@ -2559,6 +2563,7 @@ class LlvmEmitter {
         builder_.SetInsertPoint(entry);
         bindTaskFrame(adapter, start->getArg(0));
         frame_ = builder_.CreateAlloca(frameType_, nullptr, "frame");
+        captureGuard_ = nullptr;
         enterNativeFrame(*program_.functions[callback->function].cSymbol,
                          source.expressions[expressionId].span);
         std::vector<llvm::Value *> arguments;
@@ -2585,6 +2590,7 @@ class LlvmEmitter {
         entry = llvm::BasicBlock::Create(context_, "entry", cancel);
         builder_.SetInsertPoint(entry);
         frame_ = builder_.CreateAlloca(frameType_, nullptr, "frame");
+        captureGuard_ = nullptr;
         auto *operation =
             builder_.CreateLoad(pointerType(), frameField(adapter.frame, cancel->getArg(0),
                                                           *adapter.callbackFields[expressionId]));
@@ -2656,6 +2662,7 @@ class LlvmEmitter {
             taskPoll_ = false;
             taskFrame_ = nullptr;
             frame_ = nullptr;
+            captureGuard_ = nullptr;
             locals_.clear();
             localActive_.clear();
             auto *entry = llvm::BasicBlock::Create(context_, "entry", function);
@@ -2679,6 +2686,7 @@ class LlvmEmitter {
             taskPoll_ = false;
             taskFrame_ = nullptr;
             frame_ = nullptr;
+            captureGuard_ = nullptr;
             locals_.clear();
             localActive_.clear();
             auto *entry = llvm::BasicBlock::Create(context_, "entry", drop.function);
@@ -2696,6 +2704,7 @@ class LlvmEmitter {
         function_ = nullptr;
         llvmFunction_ = nullptr;
         frame_ = nullptr;
+        captureGuard_ = nullptr;
         taskFrame_ = nullptr;
         taskAdapter_ = nullptr;
         taskPreviousCancellation_ = nullptr;
@@ -2770,6 +2779,7 @@ class LlvmEmitter {
             declareLocalDebugInfo(local);
         }
         frame_ = builder_.CreateAlloca(frameType_, nullptr, "frame");
+        captureGuard_ = nullptr;
         taskPreviousCancellation_ = builder_.CreateCall(
             runtimeFunction("fdn_task_cancellation_enter", llvm::Type::getInt1Ty(context_),
                             {llvm::Type::getInt1Ty(context_)}),
@@ -2873,6 +2883,7 @@ class LlvmEmitter {
         taskAdapter_ = &adapter;
         taskFrame_ = adapter.dropFrame->getArg(0);
         frame_ = nullptr;
+        captureGuard_ = nullptr;
         auto *entry = llvm::BasicBlock::Create(context_, "entry", adapter.dropFrame);
         builder_.SetInsertPoint(entry);
         bindTaskFrame(adapter, taskFrame_);
@@ -3589,6 +3600,7 @@ class LlvmEmitter {
         attachFunctionDebugInfo(*function_);
         locals_.assign(function_->locals.size(), nullptr);
         captureAddresses_.assign(function_->locals.size(), nullptr);
+        captureGuard_ = nullptr;
         for (FirLocalId local = 0; local < function_->locals.size(); ++local) {
             if (function_->locals[local].capture) {
                 continue;
@@ -3625,6 +3637,10 @@ class LlvmEmitter {
                 } else {
                     captureAddresses_[local] = field;
                 }
+            }
+            if (changesCaptures(*function_)) {
+                guardCaptures(builder_.CreateStructGEP(environmentType, environment,
+                                                       llvmIndex(captureIndex)));
             }
         }
         std::size_t parameterIndex{};
@@ -5075,6 +5091,11 @@ class LlvmEmitter {
                     }
                 }
                 ++targetLocal;
+            }
+            if (changesCaptures(target)) {
+                builder_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), 0),
+                                     builder_.CreateStructGEP(environmentType, environment,
+                                                              llvmIndex(captureIndex)));
             }
             drop = closureDrops_[closure.function];
         }
@@ -7500,10 +7521,33 @@ class LlvmEmitter {
     }
 
     void leaveFrame() {
+        if (captureGuard_ != nullptr) {
+            builder_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), 0),
+                                 captureGuard_);
+        }
         if (frame_ == nullptr) {
             return;
         }
         popFrame(builder_, frame_);
+    }
+
+    void guardCaptures(llvm::Value *guard) {
+        auto *owner = builder_.GetInsertBlock()->getParent();
+        auto *busy = llvm::BasicBlock::Create(context_, "capture.reentered", owner);
+        auto *free = llvm::BasicBlock::Create(context_, "capture.free", owner);
+        auto *state = builder_.CreateLoad(llvm::Type::getInt8Ty(context_), guard, "capture.busy");
+        builder_.CreateCondBr(
+            builder_.CreateICmpNE(state, llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), 0)),
+            busy, free, llvm::MDBuilder(context_).createUnlikelyBranchWeights());
+        builder_.SetInsertPoint(busy);
+        auto *message = builder_.CreateGlobalString(
+            "closure called again while it changes its captures", "capture.reentered.message");
+        auto *panic = builder_.CreateCall(coldPanic(), {message});
+        panic->setDoesNotReturn();
+        builder_.CreateUnreachable();
+        builder_.SetInsertPoint(free);
+        builder_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), 1), guard);
+        captureGuard_ = guard;
     }
 
     llvm::GlobalVariable *frameSlot() {
@@ -8385,6 +8429,7 @@ class LlvmEmitter {
     std::unordered_set<const llvm::Instruction *> frameCalls_;
     std::vector<llvm::Value *> locals_;
     std::vector<llvm::Value *> captureAddresses_;
+    llvm::Value *captureGuard_{};
     std::vector<llvm::Value *> localActive_;
     std::vector<LoopTarget> loops_;
     std::vector<MatchCleanup> matchCleanups_;

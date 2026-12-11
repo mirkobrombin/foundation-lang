@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.4.6 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.4.7 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -3544,6 +3544,15 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/closures.fn
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/closures.out
+            -DBACKEND=llvm
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME compiler.run.llvm.closure-var-capture
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/closure-var-capture.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/closure-var-capture.out
             -DBACKEND=llvm
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
@@ -8641,6 +8650,14 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(
+        NAME compiler.run.closure-var-capture
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/closure-var-capture.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/closure-var-capture.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
         NAME compiler.run.closure-inference
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -8912,7 +8929,10 @@ if(BUILD_TESTING)
             "closure-inference-mode;FDN2011"
             "closure-use-after-own-capture;FDN2065"
             "closure-edit-alias;FDN2073"
-            "closure-view-move;FDN2067")
+            "closure-view-move;FDN2067"
+            "closure-var-capture-view;FDN2119"
+            "closure-var-capture-edit;FDN1192"
+            "closure-var-capture-transfer;FDN2185")
         list(GET closure_case 0 closure_name)
         list(GET closure_case 1 closure_code)
         add_test(

@@ -2046,6 +2046,12 @@ class FunctionEmitter {
 
     void omitFrame() { frameless_ = true; }
 
+    void releaseCaptures(unsigned int depth) {
+        if (changesCaptures(function_)) {
+            out_ << indentation(depth) << "fdn_env_data->fdn_capture_guard = 0;\n";
+        }
+    }
+
     bool emitBlock(FirBlockId id, unsigned int depth) {
         for (const auto statement : function_.blocks[id].statements) {
             if (taskPoll_ && emitSuspendingStatement(function_.statements[statement], depth)) {
@@ -2435,6 +2441,9 @@ class FunctionEmitter {
                          << source << ";\n";
                 }
                 ++captureLocal;
+            }
+            if (changesCaptures(target)) {
+                out_ << indentation(depth) << environment << "->fdn_capture_guard = 0;\n";
             }
             out_ << indentation(depth) << temporary << ".fdn_env = " << environment << ";\n";
             out_ << indentation(depth) << temporary << ".fdn_drop = &"
@@ -4291,6 +4300,7 @@ class FunctionEmitter {
                     out_ << indentation(depth) << "return FDN_TASK_READY;\n";
                     return true;
                 }
+                releaseCaptures(depth);
                 if (!frameless_) {
                     out_ << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
                 }
@@ -4305,6 +4315,7 @@ class FunctionEmitter {
                     out_ << indentation(depth) << "return FDN_TASK_READY;\n";
                     return true;
                 }
+                releaseCaptures(depth);
                 if (!frameless_) {
                     out_ << indentation(depth) << "fdn_frame_pop(&fdn_frame_current);\n";
                 }
@@ -4999,6 +5010,9 @@ void emitClosureEnvironmentDefinition(std::ostringstream &out, const FirProgram 
             out << ' ';
         }
         out << "fdn_capture_" << local << ";\n";
+    }
+    if (changesCaptures(function)) {
+        out << "    unsigned char fdn_capture_guard;\n";
     }
     out << "};\n\n";
 }
@@ -6936,6 +6950,13 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
                 out << "    struct " << closureEnvironmentName(program, index)
                     << " *fdn_env_data = (struct "
                     << closureEnvironmentName(program, index) << " *)fdn_env;\n";
+                if (changesCaptures(function)) {
+                    out << "    if (fdn_env_data->fdn_capture_guard != 0) {\n";
+                    out << "        fdn_panic_cstr(\"closure called again while it changes its "
+                           "captures\");\n";
+                    out << "    }\n";
+                    out << "    fdn_env_data->fdn_capture_guard = 1;\n";
+                }
             } else {
                 out << "    (void)fdn_env;\n";
             }
@@ -6978,6 +6999,9 @@ std::string emitCImpl(const FirProgram &source, std::string_view sourcePath,
             out << "    }\n";
         } else {
             exits = emitter.emitBlock(function.body, 1);
+        }
+        if (function.returnType == voidType && !exits && changesCaptures(function)) {
+            out << "    fdn_env_data->fdn_capture_guard = 0;\n";
         }
         if (function.returnType == voidType && !exits && !frameless) {
             out << "    fdn_frame_pop(&fdn_frame_current);\n";

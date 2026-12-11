@@ -89,6 +89,9 @@ fn cEmitClosureEnvironmentDefinition(
         }
         localID += 1
     }
+    if firChangesCaptures(&function) {
+        cWrite(&builder, "    unsigned char fdn_capture_guard;\n")
+    }
     cWrite(&builder, "};\n\n")
 }
 
@@ -338,6 +341,12 @@ fn cEmitFunctionBody(
             const environment = cClosureEnvironmentName(&program, id)
             cWrite(&builder, "    struct " + environment +
                 " *fdn_env_data = (struct " + environment + " *)fdn_env;\n")
+            if firChangesCaptures(&function) {
+                cWrite(&builder, "    if (fdn_env_data->fdn_capture_guard != 0) {\n" +
+                    "        fdn_panic_cstr(\"closure called again while it changes " +
+                    "its captures\");\n    }\n" +
+                    "    fdn_env_data->fdn_capture_guard = 1;\n")
+            }
         } else {
             cWrite(&builder, "    (void)fdn_env;\n")
         }
@@ -387,6 +396,9 @@ fn cEmitFunctionBody(
     } else {
         exits = cEmitBlock(
             &builder, &program, &function, &state, body, 1)
+    }
+    if function.returnType.kind.Matches("Void") && !exits {
+        cReleaseCaptures(&builder, &function, 1)
     }
     if function.returnType.kind.Matches("Void") && !exits && !frameless {
         cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
@@ -583,4 +595,10 @@ fn cEmitFunctions(
         }
         index += 1
     }
+}
+
+/// Clears a closure's reentry guard before it returns.
+fn cReleaseCaptures(&builder text.Builder, &function firFunction, depth u64) void {
+    if !firChangesCaptures(&function) return
+    cWrite(&builder, cIndent(depth) + "fdn_env_data->fdn_capture_guard = 0;\n")
 }

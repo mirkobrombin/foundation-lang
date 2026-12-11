@@ -167,9 +167,42 @@ fn llvmEmitFrameLeave(
     &module llvmModuleEmission,
     &state llvmFunctionEmission
 ) void {
+    if state.captureGuard != "" {
+        const guard = "store i8 0, ptr " + state.captureGuard
+        llvmInstruction(&builder, &state, guard)
+    }
     if state.frame == "" return
     const frame = "" + state.frame
     llvmEmitFramePop(&builder, &module, &state, frame, "")
+}
+
+// Marks a closure's captures busy. A call that finds them busy reaches a cold panic.
+fn llvmEmitCaptureGuard(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    guard String
+) void {
+    const busy = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, busy + " = load i8, ptr " + guard)
+    const free = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, free + " = icmp eq i8 " + busy + ", 0")
+    const freeBlock = llvmNextBlock(&state, "capture.free")
+    const busyBlock = llvmNextBlock(&state, "capture.reentered")
+    llvmInstruction(&builder, &state, "br i1 " + free + ", label %" + freeBlock +
+        ", label %" + busyBlock + ", !prof !{!\"branch_weights\", i32 1048575, i32 1}")
+    state.terminated = true
+    llvmBlock(&builder, &state, busyBlock)
+    llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
+    const message = llvmStringConstantName(
+        &module, "closure called again while it changes its captures")
+    llvmWrite(&builder, "  call void @fdn_panic_cstr(ptr " + message + ") cold noreturn" +
+        llvmDebugAttachment(&state) + "\n")
+    llvmInstruction(&builder, &state, "unreachable")
+    state.terminated = true
+    llvmBlock(&builder, &state, freeBlock)
+    llvmInstruction(&builder, &state, "store i8 1, ptr " + guard)
+    state.captureGuard = "" + guard
 }
 
 fn llvmEmitFunctionDefinitionSignature(
@@ -280,6 +313,15 @@ fn llvmPrepareLocals(
             }
         }
         local += 1
+    }
+    if captureField != 0 && firChangesCaptures(&function) {
+        const guard = llvmNextTemporary(&state)
+        const owner = state.function
+        llvmInstruction(&builder, &state, guard +
+            " = getelementptr inbounds " +
+            llvmClosureEnvironmentName(&program, owner) +
+            ", ptr %fdn_env, i32 0, i32 " + format.U64(captureField))
+        llvmEmitCaptureGuard(&builder, &module, &state, guard)
     }
     var parameter u64 = 0
     while parameter < function.parameters.len() {

@@ -343,6 +343,9 @@ fn llvmEmitClosureEnvironmentType(
         function.locals.restore(local, $selected)
         local += 1
     }
+    if fields.len() != 0 && firChangesCaptures(&function) {
+        discard fields.add("i8")
+    }
     if fields.len() != 0 {
         llvmWrite(&builder, llvmClosureEnvironmentName(&program, id) + " = type { ")
         var field u64 = 0

@@ -604,6 +604,20 @@ struct FirFunction {
     bool variadic{};
 };
 
+inline bool changesCaptures(const FirFunction &function) {
+    if (!function.closure) {
+        return false;
+    }
+    for (const auto &local : function.locals) {
+        if (local.capture && local.mutableBinding &&
+            (local.captureMode == FirCaptureMode::Own ||
+             local.captureMode == FirCaptureMode::Copy)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 struct FirStructField {
     std::string name;
     Type type{invalidType};

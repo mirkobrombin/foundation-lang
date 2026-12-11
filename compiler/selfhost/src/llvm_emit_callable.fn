@@ -142,6 +142,15 @@ fn llvmEmitClosureExpression(
             }
             captureIndex += 1
         }
+        var target = cFunctionAt(&program, closure.function)
+        if firChangesCaptures(&target) {
+            const guard = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, guard +
+                " = getelementptr inbounds " +
+                llvmClosureEnvironmentName(&program, closure.function) +
+                ", ptr " + environment + ", i32 0, i32 " + format.U64(captureIndex))
+            llvmInstruction(&builder, &state, "store i8 0, ptr " + guard)
+        }
     }
     const first = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, first +

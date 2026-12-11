@@ -410,6 +410,20 @@ An anonymous function is a closure. Every outer binding it reads must appear aft
 A bare name copies a copy type or takes a read loan. `$name` transfers a drop-requiring value into
 the environment, and `&name` stores an exclusive edit loan.
 
+`var` before a copied or owned capture (`var name`, `var $name`) makes the environment's copy
+mutable. The closure keeps that state across calls and drops it with the environment, so a callback
+handed to native code can own and change its state without a borrowed place. While a call runs, the
+closure marks its environment busy; calling the same closure again before that call returns panics.
+`var` cannot apply to a read loan (`FDN2119`) or an edit loan (`FDN1192`), and a transferable
+function cannot change its captures (`FDN2185`).
+
+```foundation
+const next = fn() i32 capture(var count) {
+    count = count + 1
+    count
+}
+```
+
 An anonymous parameter type and the result type may be omitted when the surrounding expression
 provides one complete function type. This includes an annotated binding, a function argument, a
 struct field, an enum payload, or a typed conditional branch. Parameter modes remain explicit.

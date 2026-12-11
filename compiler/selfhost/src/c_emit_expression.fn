@@ -108,6 +108,22 @@ fn cFunctionAt(&program firProgram, id u64) firFunction {
     value
 }
 
+/// Reports whether a closure owns a capture it may change, which needs a reentry guard.
+fn firChangesCaptures(&function firFunction) bool {
+    if !function.closure return false
+    var local u64 = 0
+    while local < function.locals.len() {
+        const declaration = cLocalAt(&function, local)
+        if declaration.captured && declaration.mutableBinding &&
+            !cCaptureModeView(declaration.captureMode) &&
+            !cCaptureModeEdit(declaration.captureMode) {
+            return true
+        }
+        local += 1
+    }
+    false
+}
+
 fn cLocalAt(&function firFunction, id u64) firLocal {
     var selected = match function.locals.take(id) {
         None: panic("FIR local slot is empty")

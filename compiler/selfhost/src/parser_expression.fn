@@ -868,6 +868,7 @@ methods parser {
             while more {
                 var mode = captureMode.Copy
                 var span = self.currentSpan()
+                const mutableBinding = self.matchToken(.Var)
                 if self.matchToken(.Dollar) {
                     mode = .Own
                     span = self.previousSpan()
@@ -892,10 +893,17 @@ methods parser {
                     }
                     self.diagnostics.reportError("FDN1188", $removed, old.span)
                 }
+                if mutableBinding && captureModeCode(mode) == captureModeCode(.Edit) {
+                    self.diagnostics.reportError(
+                        "FDN1192", "var capture copies or owns its value; drop var", span)
+                }
                 const name = self.expectToken(
                     .Identifier, "FDN1127", "expected captured binding")
                 captures.PushFront($closureCapture {
-                    mode = mode name = text.Copy(name.text) span = span
+                    mode = mode
+                    name = text.Copy(name.text)
+                    span = span
+                    mutableBinding = mutableBinding
                 })
                 more = self.matchToken(.Comma)
             }

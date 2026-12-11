@@ -370,6 +370,7 @@ struct Capture {
     CaptureMode mode{CaptureMode::Copy};
     std::string name;
     SourceSpan span;
+    bool mutableBinding{};
 };
 
 struct StateTransitionFunction {

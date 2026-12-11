@@ -3055,6 +3055,7 @@ AstExpressionId Parser::functionExpression(const Token &start) {
         do {
             auto mode = CaptureMode::Copy;
             SourceSpan span = current().span;
+            const auto mutableBinding = match(TokenKind::Var);
             if (match(TokenKind::Dollar)) {
                 mode = CaptureMode::Own;
                 span = previous().span;
@@ -3077,9 +3078,13 @@ AstExpressionId Parser::functionExpression(const Token &start) {
                 mode = CaptureMode::Edit;
                 span = previous().span;
             }
+            if (mutableBinding && mode == CaptureMode::Edit) {
+                diagnostics_.error("FDN1192", "var capture copies or owns its value; drop var",
+                                   span);
+            }
             const auto name = expect(TokenKind::Identifier, "FDN1127",
                                      "expected captured binding");
-            captures.push_back({mode, name.text, span});
+            captures.push_back({mode, name.text, span, mutableBinding});
         } while (match(TokenKind::Comma));
         expect(TokenKind::RightParen, "FDN1129", "expected ) after capture list");
     }

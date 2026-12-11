@@ -14,6 +14,7 @@ struct semanticClosureCapture {
     name String
     mode captureMode
     span sourceSpan
+    mutableBinding bool
 }
 
 struct semanticClosureInfo {
@@ -104,6 +105,7 @@ fn semanticClosureInfoAt(
             name = text.Copy(value.name)
             mode = value.mode
             span = value.span
+            mutableBinding = value.mutableBinding
         })
         pendingCaptures.PushFront($value)
     }
@@ -157,6 +159,7 @@ fn semanticClosureCaptureAt(
         name = text.Copy(value.name)
         mode = value.mode
         span = value.span
+        mutableBinding = value.mutableBinding
     }
     values.restore(index, $value)
     result
@@ -328,7 +331,8 @@ fn analyzeSemanticClosureBody(
             &source,
             captureInfo.name,
             copySemanticType(&type),
-            semanticCaptureModeMatches(mode, "Edit"),
+            semanticCaptureModeMatches(mode, "Edit") ||
+            captureInfo.mutableBinding,
             captureInfo.span
         )
         semanticSetCaptureLocal(&analyzer, local, mode)
@@ -593,6 +597,15 @@ fn analyzeSemanticClosure(
             requiresSemanticDrop(&analyzer, &source, &type) {
             mode = .View
         }
+        if captureInfo.mutableBinding &&
+            semanticCaptureModeMatches(mode, "View") {
+            analyzer.diagnostics.reportError(
+                "FDN2119",
+                "var capture must own " + captureInfo.name + "; use var $" +
+                captureInfo.name,
+                captureInfo.span
+            )
+        }
         if containsSemanticBorrow(&type) &&
             !semanticCaptureModeMatches(mode, "View") &&
             !semanticCaptureModeMatches(mode, "Edit") {
@@ -686,9 +699,17 @@ fn analyzeSemanticClosure(
                     captureInfo.span
                 )
             } else {
+                if captureInfo.mutableBinding {
+                    analyzer.diagnostics.reportError(
+                        "FDN2185",
+                        "transferable function cannot change capture " +
+                        captureInfo.name,
+                        captureInfo.span
+                    )
+                }
                 var type = semanticTypeArenaAt(&captureTypes, index)
-                if !parallelSemanticTransferSafe(
-                    &analyzer, &source, &type) {
+                if !captureInfo.mutableBinding &&
+                    !parallelSemanticTransferSafe(&analyzer, &source, &type) {
                     analyzer.diagnostics.reportError(
                         "FDN2185",
                         "transferable function capture is not safe to transfer between threads: " +

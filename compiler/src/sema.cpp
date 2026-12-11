@@ -5099,6 +5099,12 @@ class Analyzer {
             if (captureMode == CaptureMode::Copy && requiresDrop(type)) {
                 captureMode = CaptureMode::View;
             }
+            if (capture.mutableBinding && captureMode == CaptureMode::View) {
+                diagnostics_.error("FDN2119",
+                                   "var capture must own " + capture.name + "; use var $" +
+                                       capture.name,
+                                   capture.span);
+            }
             if (containsBorrow(type) && captureMode != CaptureMode::View &&
                 captureMode != CaptureMode::Edit) {
                 diagnostics_.error("FDN2123", "capture cannot own an existing borrow",
@@ -5158,6 +5164,12 @@ class Analyzer {
                         "transferable function cannot borrow capture " +
                             closure.captures[index].name,
                         closure.captures[index].span);
+                } else if (closure.captures[index].mutableBinding) {
+                    diagnostics_.error(
+                        "FDN2185",
+                        "transferable function cannot change capture " +
+                            closure.captures[index].name,
+                        closure.captures[index].span);
                 } else if (!parallelTransferSafe(captureTypes[index])) {
                     diagnostics_.error(
                         "FDN2185",
@@ -5206,7 +5218,8 @@ class Analyzer {
         setTypeParameters(closure.typeParameters, closure.span);
         for (std::size_t index = 0; index < captureTypes.size(); ++index) {
             const auto local = addLocal(closure.captures[index].name, captureTypes[index],
-                                        captureModes[index] == CaptureMode::Edit,
+                                        captureModes[index] == CaptureMode::Edit ||
+                                            closure.captures[index].mutableBinding,
                                         closure.captures[index].span);
             semantic.locals[local].capture = true;
             semantic.locals[local].captureMode = captureModes[index];
