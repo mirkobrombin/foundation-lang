@@ -1,6 +1,11 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
-export const sdkVersion = '1.4.7';
+const latestSdkNews = {
+  version: '1.4.7',
+  date: '2026-12-11',
+  description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.',
+};
+export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
 export const pages = {
@@ -52,10 +57,9 @@ export function coverFor(path) {
 }
 
 export const latestSdkRelease = {
+  ...latestSdkNews,
   title: 'Foundation SDK ' + sdkVersion,
   url: sdkPath('releases/tag'),
-  date: '2026-12-11',
-  description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.',
 };
 
 export const sdkPatchReleases = [
