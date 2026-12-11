@@ -48,6 +48,7 @@
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
 #include <cpuid.h>
 #include <immintrin.h>
+#include <stdatomic.h>
 #define FDN_UTF8_AVX2 1
 #endif
 
