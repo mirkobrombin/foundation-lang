@@ -1,6 +1,6 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
-export const sdkVersion = '1.4.5';
+export const sdkVersion = '1.4.7';
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
 export const pages = {
@@ -54,13 +54,19 @@ export function coverFor(path) {
 export const latestSdkRelease = {
   title: 'Foundation SDK ' + sdkVersion,
   url: sdkPath('releases/tag'),
-  date: '2026-12-10',
-  description: 'The compiler now points to the reserved name, trailing comma, or misplaced else that caused a syntax error. Valid Foundation 1 code keeps working as written.',
+  date: '2026-12-11',
+  description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.',
 };
 
-export const news = [
+export const sdkPatchReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.4.6', url: repository + '/releases/tag/v1.4.6', date: '2026-12-10', description: 'The compiler indexes methods by owner and name to speed up semantic analysis.' },
+  { title: 'Foundation SDK 1.4.5', url: repository + '/releases/tag/v1.4.5', date: '2026-12-10', description: 'The compiler points to the reserved name, trailing comma, or misplaced else that caused a syntax error.' },
   { title: 'Foundation SDK 1.4.4', url: repository + '/releases/tag/v1.4.4', date: '2026-12-09', description: 'Independent fnsh MCP sessions can run in parallel. The SDK also fixes callback compilation and preserves JSON object field order.' },
+];
+
+export const news = [
+  ...sdkPatchReleases,
   { title: 'Foundation SDK 1.4.0', url: absolute('/foundation-sdk-1-4-0/'), description: 'Interactive shell, cached shebang scripts, and standalone shell binaries for Linux x86_64 and ARM64.' },
   { title: 'Foundation SDK 1.3.0', url: absolute('/foundation-sdk-1-3-0/'), date: '2026-12-07', description: 'FreeBSD and SIX cross targets, read-only JSON documents, and byte buffer replacement.' },
   { title: 'Introducing Foundation', url: absolute('/introducing-foundation/'), date: '2026-12-01', description: 'Moving from Go Foundation libraries to a compiled language with application contracts in source.' },

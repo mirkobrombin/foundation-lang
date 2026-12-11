@@ -1,6 +1,6 @@
 ---
 import Document from '../layouts/Document.astro';
-import { latestSdkRelease, repository } from '../site.mjs';
+import { sdkPatchReleases } from '../site.mjs';
 ---
 <Document title="News | Foundation Lang" path="/news/" bodyClass="news-page">
 <Fragment slot="head">
@@ -17,20 +17,15 @@ import { latestSdkRelease, repository } from '../site.mjs';
                 </div>
     </article>
     <ol class="news-archive">
-        <li class="news-row">
-            <div class="news-meta"><time datetime={latestSdkRelease.date}>10 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href={latestSdkRelease.url}>{latestSdkRelease.title} <span aria-hidden="true">&nearr;</span></a></h2>
-                <p>{latestSdkRelease.description}</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-09">9 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href={repository + '/releases/tag/v1.4.4'}>Foundation SDK 1.4.4 <span aria-hidden="true">&nearr;</span></a></h2>
-                <p>Independent fnsh MCP sessions can run in parallel. The SDK also fixes callback compilation and preserves JSON object field order.</p>
-            </div>
-        </li>
+        {sdkPatchReleases.map(release => (
+            <li class="news-row">
+                <div class="news-meta"><time datetime={release.date}>{new Date(release.date).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' })}</time><span>SDK</span></div>
+                <div>
+                    <h2><a href={release.url}>{release.title} <span aria-hidden="true">&nearr;</span></a></h2>
+                    <p>{release.description}</p>
+                </div>
+            </li>
+        ))}
         <li class="news-row">
             <div class="news-meta"><span>SDK 1.4.0</span></div>
             <div>
