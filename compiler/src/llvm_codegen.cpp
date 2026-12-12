@@ -4441,7 +4441,7 @@ class LlvmEmitter {
             if (auto *address = emitAddress(assignment->target); address != nullptr) {
                 const auto *local = std::get_if<FirLocalExpression>(
                     &function_->expressions[assignment->target].value);
-                if (local != nullptr) {
+                if (local != nullptr && !function_->locals[local->local].capture) {
                     dropLocal(local->local);
                 } else {
                     dropAddress(address, function_->expressions[assignment->target].type);
