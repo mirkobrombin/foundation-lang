@@ -2,6 +2,8 @@ import foundation.plugin
 import std.bytes
 import std.time
 
+extern c fn waitWamrIdle() bool as foundation_runtime_wamr_wait_idle
+
 fn main(args [String]) i32 {
     if len(args) != 2 && len(args) != 5 return 1
     var metadata = fixtureMetadata()
@@ -188,6 +190,8 @@ fn main(args [String]) i32 {
         discard error
         return 30
     }
+    // A timed out call releases its module and engine on the worker thread.
+    if !waitWamrIdle() return 33
     print("ok")
     0
 }

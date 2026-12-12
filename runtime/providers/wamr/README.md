@@ -22,6 +22,9 @@ cannot enforce distinct read and write rights; any writable preopen must be supp
 
 ## Build and verify
 
+Build the WAMR interpreter with `-DWAMR_BUILD_THREAD_MGR=1` so a timeout can stop a guest
+inside a loop. Without the thread manager the interpreter keeps running after cancellation.
+
 ```sh
 cmake -S . -B build/wamr -G Ninja \
     -DBUILD_TESTING=ON \

@@ -195,6 +195,7 @@ typedef int32_t (*fdn_wamr_host_dispatch_fn)(void* context, const fdn_string* ca
 /* The callback owns input_handle. On success it transfers output_handle back. */
 typedef int32_t (*fdn_wamr_capability_fn)(uint64_t context, const fdn_string* operation,
                                           uint64_t input_handle, uint64_t* output_handle);
+bool foundation_runtime_wamr_wait_idle(void);
 int32_t foundation_runtime_wamr_engine_open(const fdn_string* adapter_path, uint64_t* handle);
 int32_t foundation_runtime_wamr_engine_close(uint64_t* handle);
 int32_t foundation_runtime_wamr_module_open(uint64_t engine_handle, const fdn_string* path,

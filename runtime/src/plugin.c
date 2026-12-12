@@ -658,6 +658,19 @@ static void fdn_wamr_slots_unlock(void) {
     fdn_wamr_bridge_unlock(&fdn_wamr_module_slots_lock);
 }
 
+static uint64_t fdn_wamr_live_jobs;
+
+bool foundation_runtime_wamr_wait_idle(void) {
+    for (uint32_t attempt = 0; ; ++attempt) {
+        fdn_wamr_slots_lock();
+        const bool idle = fdn_wamr_live_jobs == 0;
+        fdn_wamr_slots_unlock();
+        if (idle) return true;
+        if (attempt == 12) return false;
+        fdn_retry_wait(attempt);
+    }
+}
+
 static uint64_t fdn_wamr_module_reference(const fdn_wamr_module_slot *slot) {
     return ((uint64_t)slot->generation << 32) | slot->index;
 }
@@ -1003,6 +1016,9 @@ static void fdn_wamr_call_job_release(fdn_wamr_call_job *job) {
     fdn_string_drop(&job->method);
     fdn_dealloc(job->input);
     fdn_dealloc(job);
+    fdn_wamr_slots_lock();
+    --fdn_wamr_live_jobs;
+    fdn_wamr_slots_unlock();
 }
 
 #if defined(_WIN32)
@@ -1129,6 +1145,9 @@ static fdn_wamr_call_job *fdn_wamr_call_job_open(
         return NULL;
     }
 #endif
+    fdn_wamr_slots_lock();
+    ++fdn_wamr_live_jobs;
+    fdn_wamr_slots_unlock();
     return job;
 }
 

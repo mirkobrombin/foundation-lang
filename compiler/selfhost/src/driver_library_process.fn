@@ -283,7 +283,10 @@ fn archiveCompilerTargetLibrary(
         }
         Some(found): found
     }
-    const darwin = sameTarget(target.platform, .MacOS)
+    const darwin = match tripleTargetPlatform(target.selection.triple) {
+        Some(platform): sameTarget(platform, .MacOS)
+        None: false
+    }
     const layout = "--format=darwin" if darwin else "--format=gnu"
     if !compilerAddArgument(&command, layout) || !compilerAddArgument(&command, "rcsD") ||
         !compilerAddArgument(&command, output) || !compilerAddArenaArguments(&command, &objects) {
