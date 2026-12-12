@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.format
+import std.parse
 import std.text
 
 fn llvmExpressionAt(&function firFunction, id u64) firExpression {
@@ -307,13 +308,20 @@ fn llvmIntegerConstant(
     magnitude
 }
 
-fn llvmFloatingConstant(value String) String {
+fn llvmFloatingConstant(value String, single bool) String {
+    if !single return llvmFloatingText(value)
+    // LLVM reads decimal constants as doubles and requires an exact conversion to float.
+    const rounded = parse.F32(value) else { return llvmFloatingText(value) }
+    llvmFloatingText(format.F64(f64.From(rounded)))
+}
+
+fn llvmFloatingText(value String) String {
     if text.Contains(value, ".") return text.Copy(value)
     const exponent = match text.Find(value, "e") {
         Some(index): index
         None: {
             match text.Find(value, "E") {
-                None: { return text.Copy(value) }
+                None: { return value + ".0" }
                 Some(index): index
             }
         }
