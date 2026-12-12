@@ -1,50 +1,55 @@
+set(stage0 "${FOUNDATION_STAGE0_SOURCE}/compiler")
+if(NOT EXISTS "${stage0}/src/main.cpp" OR NOT EXISTS "${stage0}/tests/compiler_test.cpp")
+    message(FATAL_ERROR "FOUNDATION_STAGE0_SOURCE must contain the historical compiler and tests")
+endif()
+
 add_library(foundation_compiler STATIC
-    compiler/src/application.cpp
-    compiler/src/backend.cpp
-    compiler/src/code_standard.cpp
-    compiler/src/codegen.cpp
-    compiler/src/diagnostic.cpp
-    compiler/src/documentation.cpp
-    compiler/src/driver.cpp
-    compiler/src/formatter.cpp
-    compiler/src/fsm.cpp
-    compiler/src/imports.cpp
-    compiler/src/language_service.cpp
-    compiler/src/lexer.cpp
-    compiler/src/lint.cpp
-    compiler/src/lsp.cpp
-    compiler/src/lower.cpp
-    compiler/src/llvm_codegen.cpp
-    compiler/src/metadata.cpp
-    compiler/src/numeric.cpp
-    compiler/src/package.cpp
-    compiler/src/package_cache.cpp
-    compiler/src/package_catalog.cpp
-    compiler/src/package_cli.cpp
-    compiler/src/package_environment.cpp
-    compiler/src/package_export.cpp
-    compiler/src/package_interface.cpp
-    compiler/src/package_lock.cpp
-    compiler/src/package_project.cpp
-    compiler/src/package_registry.cpp
-    compiler/src/package_resolver.cpp
-    compiler/src/package_source.cpp
-    compiler/src/parser.cpp
-    compiler/src/process.cpp
-    compiler/src/project.cpp
-    compiler/src/sema.cpp
-    compiler/src/sha256.cpp
-    compiler/src/sdk.cpp
-    compiler/src/target.cpp
-    compiler/src/type.cpp
+    "${stage0}/src/application.cpp"
+    "${stage0}/src/backend.cpp"
+    "${stage0}/src/code_standard.cpp"
+    "${stage0}/src/codegen.cpp"
+    "${stage0}/src/diagnostic.cpp"
+    "${stage0}/src/documentation.cpp"
+    "${stage0}/src/driver.cpp"
+    "${stage0}/src/formatter.cpp"
+    "${stage0}/src/fsm.cpp"
+    "${stage0}/src/imports.cpp"
+    "${stage0}/src/language_service.cpp"
+    "${stage0}/src/lexer.cpp"
+    "${stage0}/src/lint.cpp"
+    "${stage0}/src/lsp.cpp"
+    "${stage0}/src/lower.cpp"
+    "${stage0}/src/llvm_codegen.cpp"
+    "${stage0}/src/metadata.cpp"
+    "${stage0}/src/numeric.cpp"
+    "${stage0}/src/package.cpp"
+    "${stage0}/src/package_cache.cpp"
+    "${stage0}/src/package_catalog.cpp"
+    "${stage0}/src/package_cli.cpp"
+    "${stage0}/src/package_environment.cpp"
+    "${stage0}/src/package_export.cpp"
+    "${stage0}/src/package_interface.cpp"
+    "${stage0}/src/package_lock.cpp"
+    "${stage0}/src/package_project.cpp"
+    "${stage0}/src/package_registry.cpp"
+    "${stage0}/src/package_resolver.cpp"
+    "${stage0}/src/package_source.cpp"
+    "${stage0}/src/parser.cpp"
+    "${stage0}/src/process.cpp"
+    "${stage0}/src/project.cpp"
+    "${stage0}/src/sema.cpp"
+    "${stage0}/src/sha256.cpp"
+    "${stage0}/src/sdk.cpp"
+    "${stage0}/src/target.cpp"
+    "${stage0}/src/type.cpp"
 )
-target_include_directories(foundation_compiler PUBLIC compiler/include)
+target_include_directories(foundation_compiler PUBLIC "${stage0}/include")
 target_include_directories(foundation_compiler SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(foundation_compiler PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
 target_link_libraries(foundation_compiler PRIVATE ${FOUNDATION_LLVM_LIBRARIES})
 get_filename_component(FOUNDATION_C_COMPILER_NAME "${CMAKE_C_COMPILER}" NAME)
 get_filename_component(FOUNDATION_ARCHIVER_NAME "${CMAKE_AR}" NAME)
-set_property(SOURCE compiler/src/package.cpp APPEND PROPERTY
+set_property(SOURCE "${stage0}/src/package.cpp" APPEND PROPERTY
     COMPILE_DEFINITIONS FOUNDATION_SDK_VERSION="${PROJECT_VERSION}")
 target_compile_definitions(foundation_compiler PRIVATE
     FOUNDATION_C_COMPILER="${FOUNDATION_C_COMPILER_NAME}"
@@ -90,10 +95,10 @@ elseif(FOUNDATION_WAMR_TSAN OR FOUNDATION_OPENSSL_TSAN)
     )
 endif()
 
-add_executable(foundationc-stage0 compiler/src/main.cpp)
+add_executable(foundationc-stage0 "${stage0}/src/main.cpp")
 target_link_libraries(foundationc-stage0 PRIVATE foundation_compiler)
 
-add_executable(foundation-ls-stage0 compiler/src/lsp_main.cpp)
+add_executable(foundation-ls-stage0 "${stage0}/src/lsp_main.cpp")
 target_link_libraries(foundation-ls-stage0 PRIVATE foundation_compiler)
 
 if(MSVC)
@@ -103,8 +108,8 @@ if(MSVC)
     target_compile_options(foundationc-stage0 PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls-stage0 PRIVATE /W4 /permissive- /EHsc)
     set_source_files_properties(
-        compiler/src/driver.cpp
-        compiler/src/llvm_codegen.cpp
+        "${stage0}/src/driver.cpp"
+        "${stage0}/src/llvm_codegen.cpp"
         PROPERTIES COMPILE_OPTIONS /wd4702
     )
     if(FOUNDATION_WARNINGS_AS_ERRORS)
@@ -135,14 +140,14 @@ if(FOUNDATION_BUILD_FUZZERS)
 endif()
 
 function(foundation_stage0_tests)
-    add_executable(foundation_compiler_tests compiler/tests/compiler_test.cpp)
+    add_executable(foundation_compiler_tests "${stage0}/tests/compiler_test.cpp")
     target_link_libraries(foundation_compiler_tests PRIVATE foundation_compiler)
     target_compile_definitions(foundation_compiler_tests PRIVATE
         FOUNDATION_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
-    add_executable(foundation_lsp_tests compiler/tests/lsp_test.cpp)
+    add_executable(foundation_lsp_tests "${stage0}/tests/lsp_test.cpp")
     target_link_libraries(foundation_lsp_tests PRIVATE foundation_compiler)
-    add_executable(foundation_formatter_tests compiler/tests/formatter_test.cpp)
+    add_executable(foundation_formatter_tests "${stage0}/tests/formatter_test.cpp")
     target_link_libraries(foundation_formatter_tests PRIVATE foundation_compiler)
     target_compile_definitions(foundation_formatter_tests PRIVATE
         FOUNDATION_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -202,15 +207,15 @@ function(foundation_stage0_tests)
     endforeach()
     add_test(NAME tooling.formatter.unit COMMAND foundation_formatter_tests)
     add_executable(foundation_package_tests
-        compiler/tests/package_test.cpp
-        compiler/tests/package_cache_test.cpp
-        compiler/tests/package_catalog_test.cpp
-        compiler/tests/package_lock_test.cpp
-        compiler/tests/package_project_test.cpp
-        compiler/tests/package_registry_test.cpp
-        compiler/tests/package_resolver_test.cpp
-        compiler/tests/package_source_test.cpp
-        compiler/tests/sha256_test.cpp
+        "${stage0}/tests/package_test.cpp"
+        "${stage0}/tests/package_cache_test.cpp"
+        "${stage0}/tests/package_catalog_test.cpp"
+        "${stage0}/tests/package_lock_test.cpp"
+        "${stage0}/tests/package_project_test.cpp"
+        "${stage0}/tests/package_registry_test.cpp"
+        "${stage0}/tests/package_resolver_test.cpp"
+        "${stage0}/tests/package_source_test.cpp"
+        "${stage0}/tests/sha256_test.cpp"
     )
     target_link_libraries(foundation_package_tests PRIVATE foundation_compiler)
     if(FOUNDATION_BUILD_FUZZERS)
@@ -229,7 +234,7 @@ function(foundation_stage0_tests)
         endif()
     endif()
     add_test(NAME packages.unit COMMAND foundation_package_tests)
-    add_executable(foundation_package_target_tests compiler/tests/package_target_test.cpp)
+    add_executable(foundation_package_target_tests "${stage0}/tests/package_target_test.cpp")
     target_link_libraries(foundation_package_target_tests PRIVATE foundation_compiler)
     if(FOUNDATION_BUILD_FUZZERS)
         target_link_options(foundation_package_target_tests PRIVATE -fsanitize=address,undefined)

@@ -19,9 +19,9 @@ public pull request.
 
 | Path | Responsibility |
 | --- | --- |
-| `compiler/src/` | C++20 stage0, compiler services, stage0 language server, and command entry points |
-| `compiler/include/` | Stage0 interfaces |
-| `compiler/selfhost/` | Compiler and language server written in Foundation, and their bootstrap tests |
+| `compiler/src/` | C adapters for the shell and MCP server, and the LLVM bridge |
+| `compiler/include/` | LLVM session interface |
+| `compiler/selfhost/` | Compiler, language server, MCP server and bootstrap tests |
 | `runtime/` | Stable C11 ABI, platform adapters, and native runtime tests |
 | `std/` | General-purpose Foundation packages |
 | `foundation/` | Application packages built on the language and standard library |
@@ -118,8 +118,7 @@ compiler does not implement it. Examples must compile under the state label they
 
 ### Language and compiler behavior
 
-A syntax or semantic change must update the C++ stage0 and the Foundation compiler wherever both
-own that behavior. Add an accepted fixture for valid behavior and a rejected fixture for every new
+Implement syntax and semantic changes in `compiler/selfhost/src`. Add an accepted fixture for valid behavior and a rejected fixture for every new
 failure boundary. The rejected fixture asserts the public FDN code, not diagnostic prose.
 
 Update semantic analysis, FIR, both native backends, formatting, language services, documentation,
@@ -127,14 +126,15 @@ and package behavior only where the change reaches them. Do not add a second par
 type rule in editor code. Compiler-derived application declarations remain in the semantic model;
 inspection commands may emit them, but a normal build cannot depend on generated workspace source.
 
-After stage0 and self-hosted behavior agree, prove the fixed point:
+Verify the bootstrap fixed point with the following target.
 
 ```sh
 cmake --build --preset dev --target foundation_selfhost_verify
 ```
 
-This builds three compiler generations, requires byte-identical stage2 and stage3 output, then
-checks the final compiler's version, package, LLVM, C11, build, run, and test commands.
+This builds three compiler generations, requires byte-identical stage2 and stage3 output, and
+checks frame elision. To compare commands with the historical compiler, configure
+[`FOUNDATION_STAGE0_SOURCE`](docs/compiler.md#bootstrap).
 
 ### Runtime and public ABI
 
@@ -145,7 +145,7 @@ test and, when the header is shared with C++, keep the C++ consumer test green.
 Do not make a stable ABI depend on the exact compiler or SDK version. Compatibility is selected by
 the ABI major and minor, target, layout, and contract. Preserve old fields and status values; add
 size-tagged fields or a new minor when extension is safe, and use a new major or symbol when it is
-not. Raw stage0 objects and FIR are implementation artifacts, not public ABIs.
+not. Compiler internals and FIR are implementation artifacts, not public ABIs.
 
 Changes to `build-library`, generated headers, Package Interface IR, plugin descriptors, or runtime
 support require a compatibility test that consumes the produced artifact rather than inspecting
@@ -153,8 +153,7 @@ only an internal structure.
 
 ### Packages, manifests, and locks
 
-Package syntax is implemented in stage0 and the self-hosted package parser. A new directive updates
-both parsers, canonical renderers, data models, unit tests, workflow fixtures, and the VS Code package
+A new package directive updates the parser, canonical renderers, data models, unit tests, workflow fixtures, and the VS Code package
 grammar. Canonical rendering is deterministic. Existing manifest and lock formats retain their
 bytes unless a format revision explicitly changes them.
 
@@ -230,7 +229,7 @@ files, local status notes, screenshots, site code, and unrelated cleanup out of 
 A ready pull request satisfies all of these conditions:
 
 - the implementation and public documentation agree;
-- stage0 and self-hosted paths have parity where both apply;
+- historical comparisons pass for unchanged behavior;
 - accepted and rejected boundaries have tests;
 - compatibility and ABI impact is explicit;
 - Foundation source passes imports, format, and its selected FCS profile;
@@ -239,7 +238,7 @@ A ready pull request satisfies all of these conditions:
 ## Release procedure
 
 Only a maintainer publishes a release. Start from a clean `main` commit whose complete CI run is
-green. Update the toolchain version consistently in CMake, stage0 version output, self-hosted version
+green. Update the toolchain version consistently in CMake, self-hosted version
 output, debug producer metadata, language-server metadata, and version assertions. Search the tree
 for the previous version before committing; legacy SDK fixture requirements are test data and do
 not change automatically.

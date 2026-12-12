@@ -45,13 +45,6 @@ def main():
     arm = numbers("asm-generic/unistd.h", GENERIC_DEFINES,
                   names(header_path("asm-generic/unistd.h")))
     calls = sorted(set(x86) | set(arm))
-    cpp = ["#ifndef FOUNDATION_LINUX_SYSCALLS_HPP", "#define FOUNDATION_LINUX_SYSCALLS_HPP", "",
-           "#include <string_view>", "", "namespace foundation {", "",
-           "struct LinuxSyscall {", "    std::string_view name;", "    int x86_64;",
-           "    int aarch64;", "};", "", "inline constexpr LinuxSyscall linuxSyscalls[] = {"]
-    cpp += ['    {"%s", %d, %d},' % (name, x86.get(name, -1), arm.get(name, -1)) for name in calls]
-    cpp += ["};", "", "} // namespace foundation", "", "#endif", ""]
-    pathlib.Path("compiler/include/foundation/linux_syscalls.hpp").write_text("\n".join(cpp))
     selfhost = ["package foundation.compiler", "", "struct linuxSyscallNumber {",
                 "    x86_64 u64", "    aarch64 u64", "}", "",
                 "fn linuxSyscallNumbers(name String) Option<linuxSyscallNumber> {"]

@@ -91,9 +91,11 @@ set(FOUNDATION_BOOTSTRAP_SOURCE "" CACHE FILEPATH
     "Generated compiler C source for the host, used in place of a bootstrap executable")
 set(FOUNDATION_BOOTSTRAP_COMPILER "" CACHE FILEPATH
     "foundationc of the previous minor SDK release, which compiles the first self-hosted stage")
-option(FOUNDATION_COLD_BOOTSTRAP
-    "Compile the first self-hosted stage with the in-tree stage0 instead of the previous SDK" OFF)
-option(FOUNDATION_TEST_STAGE0 "Compare the self-hosted tools with stage0" OFF)
+set(FOUNDATION_STAGE0_SOURCE "" CACHE PATH
+    "Path to the historical checkout for stage0 comparison tests")
+if(FOUNDATION_COLD_BOOTSTRAP)
+    message(FATAL_ERROR "Use FOUNDATION_BOOTSTRAP_SOURCE with a generated compiler C file")
+endif()
 option(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST
     "Schedule self-hosted parity checks with the CTest suite" OFF)
 set(FOUNDATION_BOOTSTRAP_VERSION "1.3.1")
@@ -318,7 +320,7 @@ find_program(FOUNDATION_SELFHOST_CLANG
 if(NOT FOUNDATION_SELFHOST_CLANG)
     set(FOUNDATION_SELFHOST_CLANG clang)
 endif()
-if(FOUNDATION_COLD_BOOTSTRAP OR FOUNDATION_TEST_STAGE0)
+if(FOUNDATION_STAGE0_SOURCE)
     include(compiler/stage0.cmake)
 endif()
 
@@ -489,7 +491,7 @@ function(foundation_download_bootstrap_compiler output)
     if(digest STREQUAL "")
         message(FATAL_ERROR
             "Foundation ${FOUNDATION_BOOTSTRAP_VERSION} has no SDK for ${host}; set "
-            "FOUNDATION_BOOTSTRAP_COMPILER or FOUNDATION_COLD_BOOTSTRAP=ON")
+            "FOUNDATION_BOOTSTRAP_COMPILER or FOUNDATION_BOOTSTRAP_SOURCE")
     endif()
     set(archive_name "foundation-${FOUNDATION_BOOTSTRAP_VERSION}-${host}.${extension}")
     set(directory "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-sdk")
@@ -507,7 +509,7 @@ function(foundation_download_bootstrap_compiler output)
             list(GET download_status 1 download_message)
             message(FATAL_ERROR
                 "cannot download ${archive_name}: ${download_message}; set "
-                "FOUNDATION_BOOTSTRAP_COMPILER or FOUNDATION_COLD_BOOTSTRAP=ON")
+                "FOUNDATION_BOOTSTRAP_COMPILER or FOUNDATION_BOOTSTRAP_SOURCE")
         endif()
         file(REMOVE_RECURSE "${root}")
         file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${root}")
@@ -523,7 +525,7 @@ function(foundation_download_bootstrap_compiler output)
 endfunction()
 
 if(FOUNDATION_BOOTSTRAP_SOURCE)
-    if(FOUNDATION_BOOTSTRAP_COMPILER OR FOUNDATION_COLD_BOOTSTRAP)
+    if(FOUNDATION_BOOTSTRAP_COMPILER)
         message(FATAL_ERROR "Select a single bootstrap source or compiler")
     endif()
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_SOURCE}" OR IS_DIRECTORY "${FOUNDATION_BOOTSTRAP_SOURCE}")
@@ -538,10 +540,6 @@ elseif(FOUNDATION_BOOTSTRAP_COMPILER)
     set(FOUNDATION_SELFHOST_SEED "${FOUNDATION_BOOTSTRAP_COMPILER}")
     set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_BOOTSTRAP_COMPILER}")
     message(STATUS "Self-hosted compiler seed: ${FOUNDATION_BOOTSTRAP_COMPILER}")
-elseif(FOUNDATION_COLD_BOOTSTRAP)
-    set(FOUNDATION_SELFHOST_SEED $<TARGET_FILE:foundationc-stage0>)
-    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY foundationc-stage0)
-    message(STATUS "Self-hosted compiler seed: stage0 (cold bootstrap)")
 else()
     foundation_download_bootstrap_compiler(FOUNDATION_SELFHOST_SEED)
     set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_SELFHOST_SEED}")
@@ -673,7 +671,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FOUNDATION_CROSS_TEST_SYSROOT STRE
    NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     set(FOUNDATION_CROSS_TESTS ON)
 endif()
-if(FOUNDATION_TEST_STAGE0)
+if(FOUNDATION_STAGE0_SOURCE)
     set(FOUNDATION_SELFHOST_PARITY_CHECK
         ${CMAKE_COMMAND} -E env
             "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -1183,7 +1181,7 @@ if(BUILD_TESTING)
     endforeach()
     if(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST)
         set(verify_tests compiler.selfhost.verify.frames)
-        if(FOUNDATION_TEST_STAGE0)
+        if(FOUNDATION_STAGE0_SOURCE)
             list(APPEND verify_tests compiler.selfhost.verify.parity)
             add_test(NAME compiler.selfhost.verify.parity
                 COMMAND ${FOUNDATION_SELFHOST_PARITY_CHECK})
@@ -2232,7 +2230,7 @@ if(BUILD_TESTING)
         endif()
     endif()
 
-    if(FOUNDATION_TEST_STAGE0)
+    if(FOUNDATION_STAGE0_SOURCE)
         foundation_stage0_tests()
     endif()
     add_test(

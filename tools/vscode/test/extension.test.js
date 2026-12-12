@@ -1212,12 +1212,12 @@ test("maps compiler call hierarchy edges to VS Code calls", async () => {
 });
 
 test("grammar and completions track compiler keywords", () => {
-    const lexer = fs.readFileSync(path.join(repositoryRoot, "compiler/src/lexer.cpp"), "utf8");
+    const lexer = fs.readFileSync(path.join(repositoryRoot, "compiler/selfhost/src/lexer.fn"), "utf8");
     const grammar = fs.readFileSync(
         path.join(extensionRoot, "syntaxes/foundation.tmLanguage.json"),
         "utf8"
     );
-    const recognizedKeywords = [...lexer.matchAll(/text == "([A-Za-z_][A-Za-z0-9_]*)"/g)]
+    const recognizedKeywords = [...lexer.matchAll(/if value == "(\w+)" return \.Some\(\./g)]
         .map((match) => match[1]);
     const compilerKeywords = recognizedKeywords.filter((keyword) => keyword !== "let");
     const completionLabels = new Set(staticCompletions.map((entry) => entry.label));

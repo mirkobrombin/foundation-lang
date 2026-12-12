@@ -18,10 +18,9 @@ The MCP server in `compiler/selfhost/mcp` shares the front end and uses a C tran
 `foundation-ls` is written in Foundation on the same front end. Its sources live in
 `compiler/selfhost/ls`; the build copies them next to the compiler sources, leaves out the compiler
 entry point, and emits and links one executable. It serves the same Language Server Protocol
-methods, responses, and error codes as the stage0 server, which stays in the build as
-`foundation-ls-stage0` for tests and is not installed.
+methods, responses, and error codes as the stage0 server, built only for comparison tests.
 
-With `FOUNDATION_TEST_STAGE0=ON`, the LSP suite runs twice. `tooling.lsp.unit` drives the stage0 server in process.
+With `FOUNDATION_STAGE0_SOURCE` set, the LSP suite runs twice. `tooling.lsp.unit` drives the stage0 server in process.
 `tooling.lsp.selfhost` sets `FOUNDATION_LS_SERVER` to the built `foundation-ls`, runs every
 transcript through both servers, and fails when the responses, error output, or exit status
 differ by a single byte.
@@ -51,9 +50,11 @@ For an offline bootstrap without a compiler binary, pass
 Use the C source from a verified SDK for the build host. CMake compiles it as stage1, then
 rebuilds the compiler from the checkout and compares stage2 and stage3 as usual.
 
-The default build skips the old C++ compiler. Use `-DFOUNDATION_TEST_STAGE0=ON` to build
-its internal tests and compare both compilers with `foundation_selfhost_verify`.
-`-DFOUNDATION_COLD_BOOTSTRAP=ON` selects the old compiler as a seed for bootstrap checks.
+For historical comparisons, check out commit `b23135cfe546eaf4dccec7d375d0582a3bc5e878`
+in a separate directory. Pass its root to CMake as `-DFOUNDATION_STAGE0_SOURCE=<path>`.
+Only `compiler/src`, `compiler/include` and `compiler/tests` are needed. This enables the old
+unit tests and adds command and diagnostic comparisons to `foundation_selfhost_verify`.
+The historical compiler never seeds the build.
 
 The target resolves the package for the host, compiles both Foundation generations, compares their
 generated source, and leaves `foundationc` as the final executable. Builds use warnings as
