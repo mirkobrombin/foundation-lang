@@ -146,11 +146,9 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-The SDK compiler, `foundationc`, is the self-hosted compiler. Its bootstrap is a separate build
-target, seeded by the `foundationc` of the previous SDK release, which configuration downloads
-unless `FOUNDATION_BOOTSTRAP_COMPILER` names one. `FOUNDATION_COLD_BOOTSTRAP=ON` seeds it with the
-C++ stage0 in `compiler/src` instead, as described in
-[the compiler reference](docs/compiler.md#bootstrap):
+The build and SDK both use the self-hosted `foundationc`. CMake downloads a verified seed SDK
+unless `FOUNDATION_BOOTSTRAP_COMPILER` points to an installed compiler. For an offline build
+with a C seed, see [the compiler reference](docs/compiler.md#bootstrap).
 
 ```sh
 cmake --build --preset dev --target foundation_selfhost_bootstrap

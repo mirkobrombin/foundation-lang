@@ -1,0 +1,35 @@
+package foundation.compiler
+
+import std.bytes
+
+extern c fn Fuzz(data *const u8, size usize) i32 as LLVMFuzzerTestOneInput {
+    // SAFETY: libFuzzer keeps size input bytes alive until this call returns.
+    unsafe {
+        const input = bytes.CopyFromRaw(data, u64.From(size)) else { return 0 }
+        const scanResult { tokens diagnostics } = scanBytes($input, 0)
+        var parsed = parse($tokens, $diagnostics, true, hostTargetPlatform())
+        if parsed.diagnostics.hasErrors() return 0
+        var analysis = analyzeProgram(&parsed.program, analyzeOptions {
+            requireMain = true
+            retainInvalidModel = false
+            target = hostTargetPlatform()
+        })
+        match replace analysis.model with .None {
+            None: {}
+            Some(value): {
+                var model = value
+                var lowered = lowerProgram(&parsed.program, &model)
+                discard emitSelfHostedC(&lowered, "input.fn")
+            }
+        }
+        return 0
+    }
+}
+
+fn main() i32 {
+    var byte u8 = 0
+    // SAFETY: the empty input is backed by a live byte.
+    unsafe {
+        return Fuzz(addressOf(byte), 0)
+    }
+}

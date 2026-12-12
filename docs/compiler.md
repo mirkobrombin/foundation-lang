@@ -3,15 +3,15 @@
 Status: current repository implementation for Foundation Language 1. Release state is
 maintained in the [README](../README.md#status).
 
-The repository contains a Foundation compiler and its C++20 stage0. The Foundation implementation
+The self-hosted compiler in `compiler/selfhost/src`
 owns parsing, package resolution, semantic analysis, FIR, application derivation, C11 output,
 LLVM output, and native build, run, and test commands. It formats sources, organizes imports,
 lints against the Foundation Code Standard, and renders API documentation. It emits the C ABI
 header, package interface, program metadata, application plan, OpenAPI document, and
 state-machine diagrams, writes package snapshots, builds native libraries, and exports packages
-for Zig, Rust, and Go, with output identical to stage0. The SDK ships it as `foundationc`. Stage0
-remains in the repository for the cold bootstrap, as a second opinion in the test suite, and for
-comparison with the language server.
+for Zig, Rust, and Go. The SDK and the build tree both use this compiler as `foundationc`.
+The shell uses a C++ bridge for LLVM target options, ORC JIT sessions and Unicode column widths.
+The MCP server in `compiler/selfhost/mcp` shares the front end and uses a C transport.
 
 ## Language server
 
@@ -21,7 +21,7 @@ entry point, and emits and links one executable. It serves the same Language Ser
 methods, responses, and error codes as the stage0 server, which stays in the build as
 `foundation-ls-stage0` for tests and is not installed.
 
-The LSP suite runs twice. `tooling.lsp.unit` drives the stage0 server in process.
+With `FOUNDATION_TEST_STAGE0=ON`, the LSP suite runs twice. `tooling.lsp.unit` drives the stage0 server in process.
 `tooling.lsp.selfhost` sets `FOUNDATION_LS_SERVER` to the built `foundation-ls`, runs every
 transcript through both servers, and fails when the responses, error output, or exit status
 differ by a single byte.
@@ -51,11 +51,9 @@ For an offline bootstrap without a compiler binary, pass
 Use the C source from a verified SDK for the build host. CMake compiles it as stage1, then
 rebuilds the compiler from the checkout and compares stage2 and stage3 as usual.
 
-`-DFOUNDATION_COLD_BOOTSTRAP=ON` makes the C++ stage0 compiler in `compiler/src` the seed. This
-cold bootstrap needs only a C++ compiler and LLVM, and stays in the repository for the whole of
-Language 1. Stage0 is not part of the SDK. The test suite also runs with stage0 as a second
-opinion: `foundation_selfhost_verify` compares the commands, artifacts, and diagnostics of both
-compilers.
+The default build skips the old C++ compiler. Use `-DFOUNDATION_TEST_STAGE0=ON` to build
+its internal tests and compare both compilers with `foundation_selfhost_verify`.
+`-DFOUNDATION_COLD_BOOTSTRAP=ON` selects the old compiler as a seed for bootstrap checks.
 
 The target resolves the package for the host, compiles both Foundation generations, compares their
 generated source, and leaves `foundationc` as the final executable. Builds use warnings as
