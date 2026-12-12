@@ -2234,6 +2234,13 @@ if(BUILD_TESTING)
         foundation_stage0_tests()
     endif()
     add_test(
+        NAME tooling.lsp.protocol
+        COMMAND ${CMAKE_COMMAND}
+            -DSERVER=$<TARGET_FILE:foundation-ls>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/lsp-protocol
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-lsp.cmake
+    )
+    add_test(
         NAME tooling.test.cli
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -10642,7 +10649,8 @@ if(BUILD_TESTING)
             set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
                 "FOUNDATION_TEST_SANITIZER=${foundation_test_sanitizer}")
         endif()
-        if(test MATCHES "^compiler[.]" OR test MATCHES "^providers[.]")
+        if(test MATCHES "^(compiler|providers|packages|abi|tooling)[.]" AND
+           NOT test STREQUAL "tooling.sdk.relocated")
             set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
                 "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                 "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
