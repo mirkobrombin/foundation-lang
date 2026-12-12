@@ -415,11 +415,6 @@ target_link_libraries(foundationc-stage0 PRIVATE foundation_compiler)
 add_executable(foundation-ls-stage0 compiler/src/lsp_main.cpp)
 target_link_libraries(foundation-ls-stage0 PRIVATE foundation_compiler)
 
-add_executable(foundation-mcp compiler/src/mcp_main.cpp compiler/src/mcp.cpp compiler/src/mcp_shell.cpp)
-target_link_libraries(foundation-mcp PRIVATE foundation_compiler)
-target_include_directories(foundation-mcp SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-target_compile_options(foundation-mcp PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
-
 file(GLOB_RECURSE FOUNDATION_REFERENCE_PAGES CONFIGURE_DEPENDS
      RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/docs" "${CMAKE_CURRENT_SOURCE_DIR}/docs/*.md")
 list(SORT FOUNDATION_REFERENCE_PAGES)
@@ -555,9 +550,6 @@ file(GLOB_RECURSE FOUNDATION_SELFHOST_TEST_INPUTS CONFIGURE_DEPENDS
 set(FOUNDATION_SELFHOST_INPUTS
     ${FOUNDATION_SELFHOST_LIBRARY_INPUTS}
     ${FOUNDATION_SELFHOST_TEST_INPUTS}
-)
-file(GLOB_RECURSE FOUNDATION_LS_INPUTS CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/*.fn"
 )
 file(GLOB_RECURSE FOUNDATION_SDK_PACKAGE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/std/*.fn"
@@ -833,43 +825,46 @@ add_custom_target(foundation_selfhost_verify
     VERBATIM
 )
 add_dependencies(foundation_selfhost_verify foundation_selfhost_bootstrap)
-set(FOUNDATION_LS_PROJECT "${FOUNDATION_SELFHOST_DIRECTORY}/ls")
-set(FOUNDATION_LS_SOURCE "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-ls.c")
-add_custom_command(
-    OUTPUT "${FOUNDATION_LS_SOURCE}"
-    COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOUNDATION_LS_PROJECT}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_LS_PROJECT}"
-    COMMAND ${CMAKE_COMMAND} -E copy
-        "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/foundation.package"
-        "${FOUNDATION_LS_PROJECT}/foundation.package"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/src"
-        "${FOUNDATION_LS_PROJECT}/src"
-    COMMAND ${CMAKE_COMMAND} -E rm "${FOUNDATION_LS_PROJECT}/src/main.fn"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls"
-        "${FOUNDATION_LS_PROJECT}/src"
-    COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        $<TARGET_FILE:foundationc> package resolve
-        "${FOUNDATION_LS_PROJECT}"
-        --target "${FOUNDATION_SELFHOST_TARGET}"
-    COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        $<TARGET_FILE:foundationc> emit-c
-        "${FOUNDATION_LS_PROJECT}"
-        -o "${FOUNDATION_LS_SOURCE}"
-    DEPENDS foundationc ${FOUNDATION_SELFHOST_LIBRARY_INPUTS} ${FOUNDATION_LS_INPUTS}
-    VERBATIM
-)
-add_executable(foundation-ls "${FOUNDATION_LS_SOURCE}")
-target_include_directories(foundation-ls PRIVATE runtime/include)
+function(foundation_compiler_tool name)
+    set(project "${FOUNDATION_SELFHOST_DIRECTORY}/${name}")
+    set(source "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}.c")
+    set(directory "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/${name}")
+    set(json "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/ls_json.fn")
+    file(GLOB inputs CONFIGURE_DEPENDS "${directory}/*.fn")
+    add_custom_command(
+        OUTPUT "${source}"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${project}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${project}"
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/foundation.package" "${project}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/src" "${project}/src"
+        COMMAND ${CMAKE_COMMAND} -E rm "${project}/src/main.fn"
+        COMMAND ${CMAKE_COMMAND} -E copy "${json}" "${project}/src"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${directory}" "${project}/src"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> package resolve "${project}"
+            --target "${FOUNDATION_SELFHOST_TARGET}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> emit-c "${project}" -o "${source}"
+        DEPENDS foundationc ${FOUNDATION_SELFHOST_LIBRARY_INPUTS} ${inputs} "${json}"
+        VERBATIM
+    )
+    add_executable(foundation-${name} "${source}" ${ARGN})
+    target_link_libraries(foundation-${name} PRIVATE foundation_runtime)
+endfunction()
+
+foundation_compiler_tool(mcp compiler/src/mcp_transport.c)
+foundation_compiler_tool(ls)
 set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(foundation-ls PRIVATE foundation_runtime
+target_link_libraries(foundation-ls PRIVATE
     foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
 if(MSVC)
     target_link_options(foundationc-stage0 PRIVATE /STACK:16777216)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
+    target_link_options(foundation-mcp PRIVATE /STACK:16777216)
     target_link_options(foundation-ls-stage0 PRIVATE /STACK:16777216)
     target_link_options(foundationc_selfhost_stage1 PRIVATE /STACK:16777216)
     target_link_options(foundationc PRIVATE /STACK:16777216)
@@ -1030,10 +1025,7 @@ if(MSVC)
     target_compile_options(foundationc-stage0 PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls-stage0 PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
-    target_compile_options(foundation-mcp PRIVATE /W4 /permissive- /EHsc)
-    # LLVM 21 JSON instantiates narrowing conversions in the MSVC standard library.
-    set_property(SOURCE compiler/src/mcp.cpp compiler/src/mcp_shell.cpp
-                 APPEND PROPERTY COMPILE_OPTIONS /wd4244)
+    target_compile_options(foundation-mcp PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
     set_source_files_properties(
         compiler/src/driver.cpp
         compiler/src/llvm_codegen.cpp
@@ -1090,6 +1082,7 @@ if(FOUNDATION_BUILD_FUZZERS)
         FOUNDATION_GENERATED_ADDRESS_UNDEFINED_SANITIZER=1
     )
     target_link_options(foundationc-stage0 PRIVATE -fsanitize=address,undefined)
+    target_compile_options(foundation-mcp PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-mcp PRIVATE -fsanitize=address,undefined)
     target_compile_options(foundation-ls PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-ls PRIVATE -fsanitize=address,undefined)

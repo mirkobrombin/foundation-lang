@@ -1,0 +1,74 @@
+package foundation.compiler
+
+import std.env
+import std.io
+import std.path
+import std.process
+import std.text
+
+extern c fn mcpNext(&line String, &id String, &data String, &failed bool) i32 as foundation_mcp_next
+extern c fn mcpClose() void as foundation_mcp_close
+extern c fn mcpCancel(id String) void as foundation_mcp_cancel
+extern c fn mcpAvailable() bool as foundation_mcp_available
+
+fn mcpServe(sdk String, shell bool) i32 {
+    while true {
+        var line = ""
+        var id = ""
+        var data = ""
+        var failed = false
+        const event = mcpNext(&line, &id, &data, &failed)
+        if event == 0 break
+        if event < 0 return 1
+        const reply = if event == 1 {
+            mcpDispatch(sdk, shell, line)
+        } else {
+            mcpContent(id, mcpResult {
+                status = 1 if failed else 0
+                message = text.Copy(data)
+                data = data
+            })
+        }
+        if reply != "" {
+            io.WriteStdoutText(reply + "\n") else { return 1 }
+        }
+    }
+    0
+}
+
+fn main(args [String]) i32 {
+    const executable = process.Executable() else { return 1 }
+    const sdk = path.Parent(path.Parent(executable))
+    if !isRealDirectory(path.Join(sdk, "std")) || !isRealDirectory(path.Join(sdk, "foundation")) {
+        discard io.WriteStderrText("foundation-mcp: run this command from an installed Foundation SDK\n")
+        return 1
+    }
+    env.Set("FOUNDATION_SDK_ROOT", sdk) else { return 1 }
+    const command = compilerArgument(args, 0)
+    const shell = len(args) == 2 && compilerArgument(args, 1) == "--fnsh"
+    if len(args) == 0 || (command == "stdio" && (len(args) == 1 || shell)) {
+        const status = mcpServe(sdk, shell && mcpAvailable())
+        mcpClose()
+        return status
+    }
+    if command == "config" && len(args) == 1 {
+        print("{\"command\":" + lsJsonQuote(executable) + ",\"args\":[\"stdio\"]}")
+        return 0
+    }
+    if (command == "init" && len(args) == 4) || (command == "verify" && len(args) == 2) {
+        const directory = match mcpDirectory(compilerArgument(args, 1)) {
+            None: { return 1 }
+            Some(value): value
+        }
+        const result = if command == "init" {
+            mcpInit(sdk, directory, compilerArgument(args, 2), compilerArgument(args, 3))
+        } else {
+            mcpVerify(sdk, directory)
+        }
+        discard io.WriteStdoutText(result.message)
+        return result.status
+    }
+    discard io.WriteStderrText("Usage: foundation-mcp stdio [--fnsh] | config | init " +
+        "<path> <package> <application|library> | verify <path>\n")
+    1
+}

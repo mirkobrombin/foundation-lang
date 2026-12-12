@@ -1,0 +1,125 @@
+package foundation.compiler
+
+import std.text
+
+extern c fn mcpSubmit(
+    compiler String,
+    id String,
+    session String,
+    operation String,
+    source String,
+    directory String,
+    environment String,
+    input String,
+    background bool,
+    reset bool,
+    duration u64,
+    limit u64,
+    job u64,
+    &error String
+) bool as foundation_mcp_submit
+
+fn mcpFlag(&doc lsJsonDocument, object Option<u64>, name String) bool {
+    const node = lsJsonField(&doc, object, name)
+    match lsJsonBooleanValue(&doc, node) {
+        None: false
+        Some(value): value
+    }
+}
+
+fn mcpNumber(&doc lsJsonDocument, object Option<u64>, name String, fallback u64) u64 {
+    const node = match lsJsonField(&doc, object, name) {
+        None: { return fallback }
+        Some(value): value
+    }
+    match lsJsonNonNegative(&doc, .Some(node)) {
+        None: 18446744073709551615
+        Some(value): value
+    }
+}
+
+fn mcpEnvironment(&doc lsJsonDocument, args Option<u64>) Option<String> {
+    const index = match lsJsonField(&doc, args, "env") {
+        None: { return .Some("") }
+        Some(value): value
+    }
+    if !lsJsonKindIs(&doc, index, "ObjectValue") return .None
+    var node = match doc.nodes.take(index) {
+        None: { return .None }
+        Some(value): value
+    }
+    var environment = ""
+    var valid = true
+    var i u64 = 0
+    while i < node.keys.len() {
+        const key = arenaStringAt(&node.keys, i)
+        const field = arenaU64(&node.items, i)
+        const value = match lsJsonText(&doc, .Some(field)) {
+            None: {
+                valid = false
+                break
+            }
+            Some(found): found
+        }
+        if key == "" || text.Contains(key, "=") || text.Contains(key, "\0") ||
+            text.Contains(value, "\0") {
+            valid = false
+            break
+        }
+        environment += key + "\0" + value + "\0"
+        i += 1
+    }
+    doc.nodes.restore(index, $node)
+    if !valid return .None
+    .Some(environment)
+}
+
+fn mcpShellCall(
+    sdk String,
+    id String,
+    &doc lsJsonDocument,
+    args Option<u64>
+) String {
+    const session = match lsJsonField(&doc, args, "session") {
+        None: ""
+        Some(node): {
+            const name = mcpField(&doc, args, "session")
+            if name == "" || text.ByteLen(name) > 64 || text.Contains(name, "\0") {
+                return mcpContent(id, mcpFailure("Invalid fnsh session name."))
+            }
+            name
+        }
+    }
+    const actionName = mcpField(&doc, args, "action")
+    const operation = "run" if actionName == "" else actionName
+    const reset = mcpFlag(&doc, args, "reset")
+    const background = mcpFlag(&doc, args, "background")
+    const source = match lsJsonStringField(&doc, args, "source") {
+        None: {
+            if operation == "run" && !reset return mcpContent(id, mcpFailure("Missing source."))
+            ""
+        }
+        Some(value): value
+    }
+    const directory = mcpField(&doc, args, "cwd")
+    const input = mcpField(&doc, args, "stdin")
+    const environment = match mcpEnvironment(&doc, args) {
+        None: { return mcpContent(id, mcpFailure("Invalid fnsh environment.")) }
+        Some(value): value
+    }
+    const limit = mcpNumber(&doc, args, "maxOutputBytes", 8192)
+    const job = mcpNumber(&doc, args, "jobId", 0)
+    const running = operation == "run"
+    const fallback u64 = if running { 86400000 if background else 30000 } else { 1000 }
+    const duration = mcpNumber(&doc, args, "timeoutMs", fallback)
+    if duration == 0 || duration > 86400000 || (!running && duration > 30000) ||
+        limit > 262144 || text.Contains(source, "\0") || text.Contains(directory, "\0") {
+        return mcpContent(id, mcpFailure("Invalid fnsh arguments."))
+    }
+    var error = ""
+    if !mcpSubmit(mcpTool(sdk, "foundationc"), id, session, operation, source, directory,
+        environment, input, background, reset, duration, limit, job, &error) {
+        return mcpContent(id, mcpFailure(error))
+    }
+    ""
+}

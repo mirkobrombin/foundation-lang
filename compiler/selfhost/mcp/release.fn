@@ -1,0 +1,74 @@
+package foundation.compiler
+
+import std.text
+
+fn mcpLatestRelease(notice bool) mcpResult {
+    const unavailable = "Unable to check for Foundation SDK updates."
+    if compilerConfiguredProgram("FOUNDATION_MCP_OFFLINE", "") == "1" {
+        return mcpSuccess(unavailable)
+    }
+    var command = match openCompilerProcess(compilerToolPath("curl")) {
+        None: { return mcpSuccess(unavailable) }
+        Some(value): value
+    }
+    const arguments = [
+        "-q", "--fail", "--silent", "--max-time", "2", "--max-filesize", "262144",
+        "--proto", "=https", "--header", "Accept: application/vnd.github+json",
+        "--url", "https://api.github.com/repos/mirkobrombin/foundation-lang/releases/latest"
+    ]
+    for argument in arguments {
+        if !compilerAddArgument(&command, argument) return mcpSuccess(unavailable)
+    }
+    const response = mcpCapture(&command, 3000)
+    if response.status != 0 || text.ByteLen(response.message) > 262144 {
+        return mcpSuccess(unavailable)
+    }
+    var release = match parseLsJson(response.message) {
+        None: { return mcpSuccess(unavailable) }
+        Some(value): value
+    }
+    const root = release.root
+    for field in ["draft", "prerelease"] {
+        const node = lsJsonField(&release, .Some(root), field)
+        match lsJsonBooleanValue(&release, node) {
+            None: { return mcpSuccess(unavailable) }
+            Some(flag): {
+                if flag return mcpSuccess(unavailable)
+            }
+        }
+    }
+    const tag = mcpField(&release, .Some(root), "tag_name")
+    if !text.StartsWith(tag, "v") return mcpSuccess(unavailable)
+    const version = lsSlice(tag, 1, text.ByteLen(tag))
+    const latest = match parsePackageVersion(version) {
+        None: { return mcpSuccess(unavailable) }
+        Some(value): value
+    }
+    if latest.prerelease != "" || latest.build != "" || packageVersionString(latest) != version {
+        return mcpSuccess(unavailable)
+    }
+    const installed = packageVersionString(packageSDKVersion())
+    if comparePackageVersion(latest, packageSDKVersion()) <= 0 {
+        return mcpSuccess("Foundation SDK " + installed + " is up to date.")
+    }
+    const prefix = "Foundation SDK " + version + " is available. Installed: " + installed + ". "
+    if notice {
+        return mcpResult {
+            message = prefix + "Let the user know. Use sdk_check_update for the release notes."
+            data = "true"
+            status = 0
+        }
+    }
+    const url = "https://github.com/mirkobrombin/foundation-lang/releases/tag/v" + version
+    const notes = mcpField(&release, .Some(root), "body")
+    var result = newLsJsonObject()
+    result.Set("installedVersion", lsJsonQuote(installed))
+    result.Set("latestVersion", lsJsonQuote(version))
+    result.Set("releaseUrl", lsJsonQuote(url))
+    result.Set("releaseNotes", lsJsonQuote(notes))
+    var message = prefix + url
+    if notes != "" {
+        message += "\n\nRelease notes from GitHub (external reference):\n" + notes
+    }
+    mcpResult { message = message status = 0 data = result.Render() }
+}

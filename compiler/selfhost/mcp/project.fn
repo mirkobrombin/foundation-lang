@@ -1,0 +1,163 @@
+package foundation.compiler
+
+import std.fs
+import std.path
+import std.process
+import std.text
+
+struct mcpResult {
+    status i32
+    message String
+    data String = ""
+}
+
+fn mcpFailure(message String) mcpResult {
+    mcpResult { status = 1 message = text.Copy(message) }
+}
+
+fn mcpSuccess(message String) mcpResult {
+    mcpResult { status = 0 message = text.Copy(message) }
+}
+
+fn mcpRead(file String) Option<String> {
+    const contents = fs.ReadTextSync(file, 67108864) else { return .None }
+    .Some(contents)
+}
+
+fn mcpTool(sdk String, name String) String {
+    compilerExecutablePath(path.Join(sdk, "bin"), name)
+}
+
+fn mcpCapture(&command process.Command, duration u64) mcpResult {
+    command.SetTimeout(duration) else { return mcpFailure("Cannot set timeout.") }
+    const output = command.Capture() else { return mcpFailure("Cannot execute command.") }
+    const stdout = output.StdoutText() else { return mcpFailure("Invalid command output.") }
+    const stderr = output.StderrText() else { return mcpFailure("Invalid command diagnostics.") }
+    mcpResult { status = output.ExitCode message = stdout + stderr }
+}
+
+fn mcpCompiler(sdk String, project String, resolve bool) mcpResult {
+    var command = match openCompilerProcess(mcpTool(sdk, "foundationc")) {
+        None: { return mcpFailure("Cannot start foundationc.") }
+        Some(value): value
+    }
+    if resolve {
+        if !compilerAddArgument(&command, "package") ||
+            !compilerAddArgument(&command, "resolve") {
+            return mcpFailure("Cannot prepare package resolution.")
+        }
+    } else {
+        if !compilerAddArgument(&command, "lint") return mcpFailure("Cannot prepare lint.")
+    }
+    if !compilerAddArgument(&command, project) return mcpFailure("Invalid project path.")
+    mcpCapture(&command, 120000)
+}
+
+fn mcpDirectory(input String) Option<String> {
+    if input == "" || text.Contains(input, "\0") return .None
+    if path.IsAbsolute(input) return .Some(path.Normalize(input))
+    const cwd = fs.Canonicalize(".") else { return .None }
+    .Some(path.Normalize(path.Join(cwd, input)))
+}
+
+fn mcpVerify(sdk String, directory String) mcpResult {
+    if !isRegularFile(path.Join(directory, "foundation.package")) {
+        return mcpFailure("Select a package directory containing foundation.package.\n")
+    }
+    const result = mcpCompiler(sdk, directory, false)
+    if result.status != 0 return result
+    mcpSuccess("Foundation project check and FCS lint passed.\n")
+}
+
+fn mcpLayout(directory String) mcpResult {
+    var parsed = readPackageManifest(path.Join(directory, "foundation.package"))
+    const manifest = match replace parsed.value with .None {
+        None: {
+            match parsed.errors.take(0) {
+                None: { return mcpFailure("Cannot load project manifest.") }
+                Some(error): { return mcpFailure(renderPackageError(error)) }
+            }
+        }
+        Some(value): value
+    }
+    var result = newLsJsonObject()
+    result.Set("name", lsJsonQuote(manifest.name))
+    result.Set("source", lsJsonQuote(projectPortablePath(manifest.source)))
+    result.Set("fcs", lsJsonQuote(codeStandardProfileName(manifest.codeStandard)))
+    match copyFirStringOption(manifest.testSource) {
+        None: {}
+        Some(tests): result.Set("tests", lsJsonQuote(projectPortablePath(tests)))
+    }
+    mcpSuccess(result.Render())
+}
+
+fn mcpSubstitute(template String, key String, replacement String) String {
+    var tail = text.Copy(template)
+    var result = ""
+    while true {
+        match text.Find(tail, key) {
+            None: { break }
+            Some(position): {
+                result = result + lsSlice(tail, 0, position) + replacement
+                tail = lsSlice(tail, position + text.ByteLen(key), text.ByteLen(tail))
+            }
+        }
+    }
+    result + tail
+}
+
+fn mcpTemplate(
+    sdk String,
+    name String,
+    template String,
+    output String
+) bool {
+    const source = match mcpRead(path.Join(path.Join(sdk, "share/foundation/mcp/templates"), template)) {
+        None: { return false }
+        Some(value): value
+    }
+    const contents = mcpSubstitute(mcpSubstitute(source, "@PACKAGE@", name),
+        "@SDK_VERSION@", packageVersionString(packageSDKVersion()))
+    fs.CreateDirectory(path.Parent(output)) else { return false }
+    fs.WriteTextAtomic(output, contents, 67108864) else { return false }
+    true
+}
+
+fn mcpScaffold(sdk String, directory String, name String, kind String) mcpResult {
+    const manifest = "format foundation.package/v1\nname " + name +
+        "\nversion 0.1.0\nlanguage 1\nfcs strict\nsource src\ntest_source tests\n"
+    fs.WriteTextAtomic(path.Join(directory, "foundation.package"), manifest, 65536) else {
+        return mcpFailure("Cannot create package manifest.")
+    }
+    const entry = "src/main.fn" if kind == "application" else "src/library.fn"
+    if !mcpTemplate(sdk, name, kind + ".fn.in", path.Join(directory, entry)) ||
+        !mcpTemplate(sdk, name, kind + "-test.fn.in", path.Join(directory, "tests/project.fn")) ||
+        !mcpTemplate(sdk, name, "AGENTS.md.in", path.Join(directory, "AGENTS.md")) ||
+        !mcpTemplate(sdk, name, "ci.yml.in", path.Join(directory, ".github/workflows/foundation.yml")) {
+        return mcpFailure("Cannot write project templates.")
+    }
+    const result = mcpCompiler(sdk, directory, true)
+    if result.status != 0 return result
+    mcpSuccess("Created " + kind + " at " + projectPortablePath(directory) + "\n")
+}
+
+fn mcpInit(sdk String, directory String, name String, kind String) mcpResult {
+    if !isValidPackageName(name) || name == "" {
+        return mcpFailure("Supply a valid Foundation package name.")
+    }
+    if kind != "application" && kind != "library" {
+        return mcpFailure("Choose application or library.")
+    }
+    const opened = fs.OpenRoot(path.Parent(directory)) else {
+        return mcpFailure("Cannot open parent directory.")
+    }
+    var parent = opened
+    parent.CreateDirectoryEntry(path.FileName(directory), 448) else {
+        return mcpFailure("Choose a new directory. Scaffold never overwrites a project.")
+    }
+    const result = mcpScaffold(sdk, directory, name, kind)
+    if result.status != 0 {
+        discard fs.RemoveTree(directory, 32, 6)
+    }
+    result
+}

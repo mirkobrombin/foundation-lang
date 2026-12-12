@@ -1,0 +1,151 @@
+package foundation.compiler
+
+import std.format
+import std.path
+import std.text
+
+fn mcpField(&document lsJsonDocument, object Option<u64>, key String) String {
+    match lsJsonStringField(&document, object, key) {
+        None: ""
+        Some(value): value
+    }
+}
+
+fn mcpError(id String, code i32, message String) String {
+    "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" +
+        format.I32(code) + ",\"message\":" + lsJsonQuote(message) + "}}"
+}
+
+fn mcpResponse(id String, result String) String {
+    "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}"
+}
+
+fn mcpContent(id String, result mcpResult) String {
+    var content = newLsJsonObject()
+    content.Set("content", "[{\"type\":\"text\",\"text\":" + lsJsonQuote(result.message) + "}]")
+    content.Set("isError", lsJsonBool(result.status != 0))
+    if result.data != "" {
+        content.Set("structuredContent", result.data)
+    }
+    mcpResponse(id, content.Render())
+}
+
+fn mcpCall(
+    sdk String,
+    name String,
+    &request lsJsonDocument,
+    arguments Option<u64>
+) mcpResult {
+    if name == "sdk_check_update" return mcpLatestRelease(false)
+    const input = mcpField(&request, arguments, "path")
+    if name == "reference_search" {
+        return mcpSearch(sdk, mcpField(&request, arguments, "query"))
+    }
+    if name == "reference_read" {
+        return mcpReference(sdk, input, mcpField(&request, arguments, "heading"))
+    }
+    const directory = match mcpDirectory(input) {
+        None: { return mcpFailure("Supply a project directory.") }
+        Some(value): value
+    }
+    if name == "project_layout" return mcpLayout(directory)
+    if name == "project_init" {
+        const packageName = mcpField(&request, arguments, "name")
+        return mcpInit(sdk, directory, packageName, mcpField(&request, arguments, "kind"))
+    }
+    if name == "project_verify" {
+        var result = mcpVerify(sdk, directory)
+        result.data = "{\"status\":" + format.I32(result.status) +
+            ",\"diagnostics\":" + lsJsonQuote(result.message) + "}"
+        return result
+    }
+    mcpFailure("Unknown Foundation tool.")
+}
+
+fn mcpInitialize(version String, shell bool) String {
+    var result = newLsJsonObject()
+    const protocol = text.Copy(version) if version == "2025-03-26" || version == "2025-06-18" else "2025-11-25"
+    result.Set("protocolVersion", lsJsonQuote(protocol))
+    result.Set("serverInfo", "{\"name\":\"foundation-mcp\",\"version\":" +
+        lsJsonQuote(packageVersionString(packageSDKVersion())) + "}")
+    var instructions = ""
+    if shell {
+        result.Set("capabilities", "{\"tools\":{},\"resources\":{}}")
+        instructions = "Use fnsh_run for local Foundation commands. Read foundation://fnsh/guide " +
+            "for shell syntax, package discovery, dependencies and imports. " +
+            "On a shared connection, each caller should use its own session name."
+    } else {
+        result.Set("capabilities", "{\"tools\":{}}")
+    }
+    const notice = mcpLatestRelease(true)
+    if notice.data != "" {
+        if instructions != "" {
+            instructions += "\n\n"
+        }
+        instructions += notice.message
+    }
+    if instructions != "" {
+        result.Set("instructions", lsJsonQuote(instructions))
+    }
+    result.Render()
+}
+
+fn mcpDispatch(sdk String, shell bool, line String) String {
+    var request = match parseLsJson(line) {
+        None: { return mcpError("null", -32700, "Parse error") }
+        Some(value): value
+    }
+    const root = request.root
+    const method = mcpField(&request, .Some(root), "method")
+    if mcpField(&request, .Some(root), "jsonrpc") != "2.0" || method == "" {
+        return mcpError("null", -32600, "Invalid Request")
+    }
+    const params = lsJsonField(&request, .Some(root), "params")
+    const id = match lsJsonField(&request, .Some(root), "id") {
+        None: {
+            if shell && method == "notifications/cancelled" {
+                match lsJsonField(&request, params, "requestId") {
+                    None: {}
+                    Some(node): mcpCancel(lsJsonRender(&request, node))
+                }
+            }
+            return ""
+        }
+        Some(node): {
+            if !lsJsonKindIs(&request, node, "Text") && !lsJsonKindIs(&request, node, "Number") {
+                return mcpError("null", -32600, "Invalid Request ID")
+            }
+            lsJsonRender(&request, node)
+        }
+    }
+    if method == "ping" return mcpResponse(id, "{}")
+    if method == "initialize" {
+        return mcpResponse(id, mcpInitialize(mcpField(&request, params, "protocolVersion"), shell))
+    }
+    if method == "tools/list" return mcpResponse(id, mcpTools(shell))
+    if method == "tools/call" {
+        const name = mcpField(&request, params, "name")
+        if name == "" return mcpError(id, -32602, "Missing tool parameters")
+        const arguments = lsJsonField(&request, params, "arguments")
+        if shell && name == "fnsh_run" {
+            return mcpShellCall(sdk, id, &request, arguments)
+        }
+        return mcpContent(id, mcpCall(sdk, name, &request, arguments))
+    }
+    if shell && method == "resources/list" {
+        return mcpResponse(id, "{\"resources\":[{\"uri\":\"foundation://fnsh/guide\"," +
+            "\"name\":\"fnsh guide\",\"mimeType\":\"text/markdown\"}]}")
+    }
+    if shell && method == "resources/read" {
+        if mcpField(&request, params, "uri") != "foundation://fnsh/guide" {
+            return mcpError(id, -32602, "Unknown fnsh resource")
+        }
+        const guide = match mcpRead(path.Join(sdk, "docs/fnsh.md")) {
+            None: { return mcpError(id, -32603, "Cannot read the installed fnsh guide") }
+            Some(value): value
+        }
+        return mcpResponse(id, "{\"contents\":[{\"uri\":\"foundation://fnsh/guide\"," +
+            "\"mimeType\":\"text/markdown\",\"text\":" + lsJsonQuote(guide) + "}]}")
+    }
+    mcpError(id, -32601, "Method not found")
+}

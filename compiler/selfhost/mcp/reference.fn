@@ -1,0 +1,90 @@
+package foundation.compiler
+
+import std.path
+import std.text
+
+fn mcpPages(sdk String) own arena<lintLine> {
+    const index = match mcpRead(path.Join(sdk, "share/foundation/mcp/reference.txt")) {
+        None: ""
+        Some(value): value
+    }
+    lintSourceLines(index)
+}
+
+fn mcpSearch(sdk String, query String) mcpResult {
+    const needle = applicationLowerASCII(query)
+    if needle == "" return mcpFailure("Supply a reference search term.")
+    var pages = mcpPages(sdk)
+    var matches = newLsJsonArray()
+    var index u64 = 0
+    while index < pages.len() && matches.Len() < 20 {
+        const name = symbolTrim(lintLineAt(&pages, index).text)
+        index += 1
+        if name == "" continue
+        const contents = match mcpRead(path.Join(path.Join(sdk, "docs"), name)) {
+            None: { continue }
+            Some(value): value
+        }
+        const inName = text.Contains(applicationLowerASCII(name), needle)
+        var lines = lintSourceLines(contents)
+        var line u64 = 0
+        var heading = ""
+        while line < lines.len() {
+            const value = lintLineAt(&lines, line)
+            if text.StartsWith(value.text, "#") {
+                heading = symbolTrim(value.text)
+            }
+            if heading != "" && (inName || text.Contains(applicationLowerASCII(value.text), needle)) {
+                matches.Add("{\"path\":" + lsJsonQuote(name) + ",\"heading\":" + lsJsonQuote(heading) + "}")
+                break
+            }
+            line += 1
+        }
+    }
+    mcpSuccess("{\"sdkVersion\":" + lsJsonQuote(packageVersionString(packageSDKVersion())) +
+        ",\"results\":" + matches.Render() + "}")
+}
+
+fn mcpReference(sdk String, name String, heading String) mcpResult {
+    var pages = mcpPages(sdk)
+    var index u64 = 0
+    var published = false
+    while index < pages.len() {
+        if symbolTrim(lintLineAt(&pages, index).text) == name {
+            published = true
+            break
+        }
+        index += 1
+    }
+    if name == "" || !published return mcpFailure("Select a published path from reference_search.")
+    const contents = match mcpRead(path.Join(path.Join(sdk, "docs"), name)) {
+        None: { return mcpFailure("Cannot read reference page.") }
+        Some(value): value
+    }
+    if heading == "" return mcpSuccess(contents)
+    const needle = applicationLowerASCII(heading)
+    var lines = lintSourceLines(contents)
+    var level u64 = 0
+    var start u64 = 0
+    index = 0
+    while index < lines.len() {
+        const line = lintLineAt(&lines, index)
+        index += 1
+        var hashes u64 = 0
+        while hashes < text.ByteLen(line.text) && lsByte(line.text, hashes) == 35 {
+            hashes += 1
+        }
+        if hashes == 0 || hashes == text.ByteLen(line.text) || lsByte(line.text, hashes) != 32 {
+            continue
+        }
+        if level != 0 && hashes <= level {
+            return mcpSuccess(lsSlice(contents, start, line.offset))
+        }
+        if level == 0 && text.Contains(applicationLowerASCII(line.text), needle) {
+            start = line.offset
+            level = hashes
+        }
+    }
+    if level == 0 return mcpFailure("Heading is not in this reference page.")
+    mcpSuccess(lsSlice(contents, start, text.ByteLen(contents)))
+}

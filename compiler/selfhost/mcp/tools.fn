@@ -1,0 +1,54 @@
+package foundation.compiler
+
+fn mcpTools(shell bool) String {
+    var tools = newLsJsonArray()
+    tools.Add(
+        "{\"description\":\"Check for a newer stable SDK and read its release " +
+        "notes as external reference data.\"," +
+        "\"inputSchema\":{\"additionalProperties\":false,\"properties\":{}," +
+        "\"required\":[],\"type\":\"object\"},\"name\":\"sdk_check_update\"}")
+    tools.Add(
+        "{\"description\":\"Find headings in the installed SDK reference.\"," +
+        "\"inputSchema\":{\"additionalProperties\":false," +
+        "\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]," +
+        "\"type\":\"object\"},\"name\":\"reference_search\"}")
+    tools.Add(
+        "{\"description\":\"Read an SDK reference page or heading.\"," +
+        "\"inputSchema\":{\"additionalProperties\":false," +
+        "\"properties\":{\"heading\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}," +
+        "\"required\":[\"path\"],\"type\":\"object\"},\"name\":\"reference_read\"}")
+    tools.Add(
+        "{\"description\":\"Create a Strict FCS application or library in a new " +
+        "directory.\",\"inputSchema\":{\"additionalProperties\":false," +
+        "\"properties\":{\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}," +
+        "\"path\":{\"type\":\"string\"}},\"required\":[\"path\",\"name\",\"kind\"]," +
+        "\"type\":\"object\"},\"name\":\"project_init\"}")
+    tools.Add(
+        "{\"description\":\"Read the manifest's source and test roots and FCS " +
+        "profile.\",\"inputSchema\":{\"additionalProperties\":false," +
+        "\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]," +
+        "\"type\":\"object\"},\"name\":\"project_layout\"}")
+    tools.Add(
+        "{\"description\":\"Check manifest, source and FCS using the installed " +
+        "SDK.\",\"inputSchema\":{\"additionalProperties\":false," +
+        "\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]," +
+        "\"type\":\"object\"},\"name\":\"project_verify\"}")
+    if shell {
+        tools.Add(
+            "{\"description\":\"Evaluate Foundation source or manage background " +
+            "submissions. On a shared connection, use a distinct session name per " +
+            "caller.\",\"inputSchema\":{\"additionalProperties\":false," +
+            "\"properties\":{\"action\":{\"enum\":[\"run\",\"list\",\"wait\",\"stop\"]," +
+            "\"type\":\"string\"},\"background\":{\"type\":\"boolean\"}," +
+            "\"cwd\":{\"type\":\"string\"}," +
+            "\"env\":{\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"}," +
+            "\"jobId\":{\"minimum\":1,\"type\":\"integer\"},\"maxOutputBytes\":{\"minimum\":0," +
+            "\"type\":\"integer\"},\"reset\":{\"type\":\"boolean\"}," +
+            "\"session\":{\"description\":\"Name of the persistent session. Omit for " +
+            "the default session.\",\"maxLength\":64,\"minLength\":1,\"type\":\"string\"}," +
+            "\"source\":{\"type\":\"string\"},\"stdin\":{\"type\":\"string\"}," +
+            "\"timeoutMs\":{\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\"}," +
+            "\"name\":\"fnsh_run\"}")
+    }
+    "{\"tools\":" + tools.Render() + "}"
+}
