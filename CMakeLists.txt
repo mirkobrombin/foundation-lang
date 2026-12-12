@@ -407,8 +407,8 @@ elseif(FOUNDATION_WAMR_TSAN OR FOUNDATION_OPENSSL_TSAN)
     )
 endif()
 
-add_executable(foundationc compiler/src/main.cpp)
-target_link_libraries(foundationc PRIVATE foundation_compiler)
+add_executable(foundationc-stage0 compiler/src/main.cpp)
+target_link_libraries(foundationc-stage0 PRIVATE foundation_compiler)
 
 add_executable(foundation-ls-stage0 compiler/src/lsp_main.cpp)
 target_link_libraries(foundation-ls-stage0 PRIVATE foundation_compiler)
@@ -527,7 +527,6 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
         install(FILES "${FOUNDATION_RUNTIME_BITCODE}" DESTINATION "runtime/bitcode/${runtime_triple}")
     endforeach()
     add_custom_target(foundation_runtime_bitcode ALL DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OUTPUTS})
-    add_dependencies(foundationc foundation_runtime_bitcode)
 endif()
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")
@@ -641,8 +640,8 @@ if(FOUNDATION_BOOTSTRAP_COMPILER)
     set(FOUNDATION_SELFHOST_SEED_DEPENDENCY "${FOUNDATION_BOOTSTRAP_COMPILER}")
     message(STATUS "Self-hosted compiler seed: ${FOUNDATION_BOOTSTRAP_COMPILER}")
 elseif(FOUNDATION_COLD_BOOTSTRAP)
-    set(FOUNDATION_SELFHOST_SEED $<TARGET_FILE:foundationc>)
-    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY foundationc)
+    set(FOUNDATION_SELFHOST_SEED $<TARGET_FILE:foundationc-stage0>)
+    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY foundationc-stage0)
     message(STATUS "Self-hosted compiler seed: stage0 (cold bootstrap)")
 else()
     foundation_download_bootstrap_compiler(FOUNDATION_SELFHOST_SEED)
@@ -709,33 +708,35 @@ add_custom_command(
     DEPENDS foundationc_selfhost_stage1 "${FOUNDATION_SELFHOST_STAGE1}"
     VERBATIM
 )
-add_executable(foundationc_selfhost EXCLUDE_FROM_ALL "${FOUNDATION_SELFHOST_STAGE2}")
-set_target_properties(foundationc_selfhost PROPERTIES
-    OUTPUT_NAME foundationc-selfhost
+add_executable(foundationc "${FOUNDATION_SELFHOST_STAGE2}")
+set_target_properties(foundationc PROPERTIES
     LINKER_LANGUAGE CXX
 )
-target_include_directories(foundationc_selfhost PRIVATE runtime/include)
+target_include_directories(foundationc PRIVATE runtime/include)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set_target_properties(foundationc_selfhost PROPERTIES ENABLE_EXPORTS ON)
-    target_link_libraries(foundationc_selfhost PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_runtime>")
+    set_target_properties(foundationc PROPERTIES ENABLE_EXPORTS ON)
+    target_link_libraries(foundationc PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_runtime>")
 else()
-    target_link_libraries(foundationc_selfhost PRIVATE foundation_runtime)
+    target_link_libraries(foundationc PRIVATE foundation_runtime)
 endif()
-target_link_libraries(foundationc_selfhost PRIVATE
+target_link_libraries(foundationc PRIVATE
     foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
+if(TARGET foundation_runtime_bitcode)
+    add_dependencies(foundationc foundation_runtime_bitcode)
+endif()
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAMP}"
     BYPRODUCTS "${FOUNDATION_SELFHOST_STAGE3}"
     COMMAND ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        $<TARGET_FILE:foundationc_selfhost> emit-c
+        $<TARGET_FILE:foundationc> emit-c
         "${FOUNDATION_SELFHOST_PROJECT}"
         -o "${FOUNDATION_SELFHOST_STAGE3}"
     COMMAND ${CMAKE_COMMAND} -E compare_files
         "${FOUNDATION_SELFHOST_STAGE2}"
         "${FOUNDATION_SELFHOST_STAGE3}"
     COMMAND ${CMAKE_COMMAND} -E touch "${FOUNDATION_SELFHOST_STAMP}"
-    DEPENDS foundationc_selfhost "${FOUNDATION_SELFHOST_STAGE2}"
+    DEPENDS foundationc "${FOUNDATION_SELFHOST_STAGE2}"
     VERBATIM
 )
 add_custom_target(foundation_selfhost_bootstrap
@@ -767,8 +768,8 @@ set(FOUNDATION_SELFHOST_PARITY_CHECK
         "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
         "FOUNDATION_ARCHIVER=${CMAKE_AR}"
         ${CMAKE_COMMAND}
-        -DCOMPILER=$<TARGET_FILE:foundationc_selfhost>
-        -DSTAGE0=$<TARGET_FILE:foundationc>
+        -DCOMPILER=$<TARGET_FILE:foundationc>
+        -DSTAGE0=$<TARGET_FILE:foundationc-stage0>
         -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
         -DPROJECT=${FOUNDATION_SELFHOST_PROJECT}
         -DOUTPUT_DIRECTORY=${FOUNDATION_SELFHOST_DIRECTORY}/verify
@@ -798,7 +799,7 @@ set(FOUNDATION_SELFHOST_FRAME_CHECK
         "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
         "FOUNDATION_ARCHIVER=${CMAKE_AR}"
         ${CMAKE_COMMAND}
-        -DCOMPILER=$<TARGET_FILE:foundationc_selfhost>
+        -DCOMPILER=$<TARGET_FILE:foundationc>
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/elision.fn
         -DWORK=${FOUNDATION_SELFHOST_DIRECTORY}/frame-elision-test
         -DCHECK_SELFHOST_OPTIMIZATIONS=ON
@@ -845,11 +846,11 @@ set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(foundation-ls PRIVATE foundation_runtime
     foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
 if(MSVC)
-    target_link_options(foundationc PRIVATE /STACK:16777216)
+    target_link_options(foundationc-stage0 PRIVATE /STACK:16777216)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
     target_link_options(foundation-ls-stage0 PRIVATE /STACK:16777216)
     target_link_options(foundationc_selfhost_stage1 PRIVATE /STACK:16777216)
-    target_link_options(foundationc_selfhost PRIVATE /STACK:16777216)
+    target_link_options(foundationc PRIVATE /STACK:16777216)
 endif()
 
 set(FOUNDATION_LIBEXEC_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/libexec/foundation")
@@ -865,6 +866,8 @@ function(foundation_libexec_program source_directory build_directory executable)
             $<TARGET_FILE:foundationc> package resolve "${build_directory}"
         COMMAND ${CMAKE_COMMAND} -E env
             "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
+            "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
             $<TARGET_FILE:foundationc> build "${build_directory}" -o "${executable}"
         DEPENDS foundationc foundation_runtime "${source_directory}/foundation.package"
             ${program_sources} ${FOUNDATION_SDK_PACKAGE_SOURCES}
@@ -898,7 +901,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         VERBATIM
     )
     add_executable(fnsh "${fnsh_c}")
-    add_dependencies(fnsh foundationc_selfhost)
     set_target_properties(fnsh PROPERTIES
         LINKER_LANGUAGE CXX
         RUNTIME_OUTPUT_DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}"
@@ -936,11 +938,11 @@ if(FOUNDATION_BUILD_FNSH_COMPACT)
     install(TARGETS fnsh-sh-compact RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 install(TARGETS foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(PROGRAMS $<TARGET_FILE:foundationc_selfhost>
+install(PROGRAMS $<TARGET_FILE:foundationc>
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         RENAME foundationc${CMAKE_EXECUTABLE_SUFFIX})
 if(WIN32)
-    install(PROGRAMS $<TARGET_FILE:foundationc_selfhost>
+    install(PROGRAMS $<TARGET_FILE:foundationc>
             DESTINATION ${CMAKE_INSTALL_BINDIR}
             RENAME foundationc-selfhost${CMAKE_EXECUTABLE_SUFFIX})
 else()
@@ -1001,7 +1003,7 @@ install(FILES LICENSE-MIT LICENSE-APACHE README.md CONTRIBUTING.md SECURITY.md D
 if(MSVC)
     target_compile_options(foundation_runtime PRIVATE /W4)
     target_compile_options(foundation_compiler PRIVATE /W4 /permissive- /EHsc)
-    target_compile_options(foundationc PRIVATE /W4 /permissive- /EHsc)
+    target_compile_options(foundationc-stage0 PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls-stage0 PRIVATE /W4 /permissive- /EHsc)
     target_compile_options(foundation-ls PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
     target_compile_options(foundation-mcp PRIVATE /W4 /permissive- /EHsc)
@@ -1016,37 +1018,37 @@ if(MSVC)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE
         /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>
     )
-    target_compile_options(foundationc_selfhost PRIVATE
+    target_compile_options(foundationc PRIVATE
         /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>
     )
     if(FOUNDATION_WARNINGS_AS_ERRORS)
         target_compile_options(foundation_runtime PRIVATE /WX)
         target_compile_options(foundation_compiler PRIVATE /WX)
-        target_compile_options(foundationc PRIVATE /WX)
+        target_compile_options(foundationc-stage0 PRIVATE /WX)
         target_compile_options(foundation-ls PRIVATE /WX)
         target_compile_options(foundation-ls-stage0 PRIVATE /WX)
         target_compile_options(foundation-mcp PRIVATE /WX)
         target_compile_options(foundationc_selfhost_stage1 PRIVATE /WX)
-        target_compile_options(foundationc_selfhost PRIVATE /WX)
+        target_compile_options(foundationc PRIVATE /WX)
     endif()
 else()
     target_compile_options(foundation_runtime PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundation_compiler PRIVATE -Wall -Wextra -Wpedantic)
-    target_compile_options(foundationc PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(foundationc-stage0 PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundation-ls-stage0 PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundation-ls PRIVATE -O2 -Wall -Wextra -Wpedantic)
     target_compile_options(foundation-mcp PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE -O2 -Wall -Wextra -Wpedantic)
-    target_compile_options(foundationc_selfhost PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(foundationc PRIVATE -O2 -Wall -Wextra -Wpedantic)
     if(FOUNDATION_WARNINGS_AS_ERRORS)
         target_compile_options(foundation_runtime PRIVATE -Werror)
         target_compile_options(foundation_compiler PRIVATE -Werror)
-        target_compile_options(foundationc PRIVATE -Werror)
+        target_compile_options(foundationc-stage0 PRIVATE -Werror)
         target_compile_options(foundation-ls PRIVATE -Werror)
         target_compile_options(foundation-ls-stage0 PRIVATE -Werror)
         target_compile_options(foundation-mcp PRIVATE -Werror)
         target_compile_options(foundationc_selfhost_stage1 PRIVATE -Werror)
-        target_compile_options(foundationc_selfhost PRIVATE -Werror)
+        target_compile_options(foundationc PRIVATE -Werror)
     endif()
 endif()
 
@@ -1063,15 +1065,15 @@ if(FOUNDATION_BUILD_FUZZERS)
     target_compile_definitions(foundation_compiler PRIVATE
         FOUNDATION_GENERATED_ADDRESS_UNDEFINED_SANITIZER=1
     )
-    target_link_options(foundationc PRIVATE -fsanitize=address,undefined)
+    target_link_options(foundationc-stage0 PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-mcp PRIVATE -fsanitize=address,undefined)
     target_compile_options(foundation-ls PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-ls PRIVATE -fsanitize=address,undefined)
     target_link_options(foundation-ls-stage0 PRIVATE -fsanitize=address,undefined)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE -fsanitize=address,undefined)
     target_link_options(foundationc_selfhost_stage1 PRIVATE -fsanitize=address,undefined)
-    target_compile_options(foundationc_selfhost PRIVATE -fsanitize=address,undefined)
-    target_link_options(foundationc_selfhost PRIVATE -fsanitize=address,undefined)
+    target_compile_options(foundationc PRIVATE -fsanitize=address,undefined)
+    target_link_options(foundationc PRIVATE -fsanitize=address,undefined)
     add_executable(foundation_parser_fuzz compiler/fuzz/parser_fuzz.cpp)
     target_link_libraries(foundation_parser_fuzz PRIVATE foundation_compiler)
     target_compile_options(foundation_parser_fuzz PRIVATE
@@ -1281,7 +1283,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(parser_compiler IN ITEMS foundationc foundationc_selfhost)
+    foreach(parser_compiler IN ITEMS foundationc-stage0 foundationc)
         if(TARGET ${parser_compiler})
             add_test(
                 NAME compiler.parser.diagnostics.${parser_compiler}
@@ -1304,13 +1306,13 @@ if(BUILD_TESTING)
                     "FOUNDATION_C_RUNTIME_ARCHIVE=$<$<PLATFORM_ID:Linux>:$<TARGET_FILE:foundation_runtime>>"
                 TIMEOUT 7200)
     endif()
-    if(TARGET fnsh AND TARGET foundationc_selfhost)
+    if(TARGET fnsh)
         add_test(
             NAME fnsh.stdio
             COMMAND ${CMAKE_COMMAND} -E env
                 "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
                 ${CMAKE_COMMAND}
-                "-DCOMPILER=$<TARGET_FILE:foundationc_selfhost>"
+                "-DCOMPILER=$<TARGET_FILE:foundationc>"
                 "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/fnsh-stdio-test"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-stdio.cmake"
@@ -1318,7 +1320,7 @@ if(BUILD_TESTING)
         add_test(
             NAME fnsh.bindings
             COMMAND ${CMAKE_COMMAND}
-                "-DCOMPILER=$<TARGET_FILE:foundationc_selfhost>"
+                "-DCOMPILER=$<TARGET_FILE:foundationc>"
                 "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/fnsh-bindings-test"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-bindings.cmake"
@@ -1329,7 +1331,7 @@ if(BUILD_TESTING)
                 NAME fnsh.mcp
                 COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-fnsh-mcp.py"
                     $<TARGET_FILE:fnsh> "${CMAKE_CURRENT_BINARY_DIR}/fnsh-mcp-test"
-                    $<TARGET_FILE:foundationc_selfhost> $<TARGET_FILE:foundation-mcp>
+                    $<TARGET_FILE:foundationc> $<TARGET_FILE:foundation-mcp>
                     "${CMAKE_CURRENT_SOURCE_DIR}"
                     "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
             )
@@ -1925,7 +1927,7 @@ if(BUILD_TESTING)
             -DSDK_DIR=${CMAKE_BINARY_DIR}/sdk-test
             -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
             -DCONFIG=$<CONFIG>
-            -DSELFHOST=$<TARGET_FILE:foundationc_selfhost>
+            -DSELFHOST=$<TARGET_FILE:foundationc>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-sdk-bundle.cmake
     )
     set_tests_properties(tooling.sdk.relocated PROPERTIES
@@ -10846,4 +10848,16 @@ if(BUILD_TESTING)
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools/vscode
         )
     endif()
+    get_property(foundation_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS foundation_tests)
+        if(test MATCHES "^compiler[.]")
+            set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+                "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
+                "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
+                "FOUNDATION_ARCHIVER=${CMAKE_AR}"
+                "FOUNDATION_C_RUNTIME_ARCHIVE=$<$<PLATFORM_ID:Linux>:$<TARGET_FILE:foundation_runtime>>"
+            )
+        endif()
+    endforeach()
 endif()
