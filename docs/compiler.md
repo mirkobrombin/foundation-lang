@@ -47,8 +47,9 @@ SDK and fail when the compiler source uses something that release cannot compile
 
 For an offline bootstrap without a compiler binary, pass
 `-DFOUNDATION_BOOTSTRAP_SOURCE=/path/to/share/foundation/bootstrap/foundationc.c`.
-Use the C source from a verified SDK for the build host. CMake compiles it as stage1, then
-rebuilds the compiler from the checkout and compares stage2 and stage3 as usual.
+Use the C source from a verified SDK for the build host. CMake compiles it into a seed executable.
+The seed emits stage1 from the checkout so changes to the C emitter take effect before the
+stage2 and stage3 comparison.
 
 For historical comparisons, check out commit `b23135cfe546eaf4dccec7d375d0582a3bc5e878`
 in a separate directory. Pass its root to CMake as `-DFOUNDATION_STAGE0_SOURCE=<path>`.

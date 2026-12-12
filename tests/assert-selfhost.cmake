@@ -430,8 +430,7 @@ run_selfhost_script("frame elision" assert-frame-elision.cmake
 foreach(backend IN ITEMS llvm c)
     run_selfhost_script("${backend} panic locations" assert-panic-locations.cmake
         "-DDIRECTORY=${ROOT}/tests/cases/panic/locations"
-        "-DBACKEND=${backend}"
-        "-DSUFFIX=.selfhost")
+        "-DBACKEND=${backend}")
 endforeach()
 foreach(backend IN ITEMS llvm c)
     run_checked("${backend} nested variant payload test" "${COMPILER}" test

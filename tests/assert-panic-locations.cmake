@@ -10,7 +10,7 @@ endif()
 
 foreach(source IN LISTS sources)
     get_filename_component(name "${source}" NAME_WE)
-    set(expected_file "${DIRECTORY}/${name}.${BACKEND}${SUFFIX}.stderr")
+    set(expected_file "${DIRECTORY}/${name}.${BACKEND}.stderr")
     if(NOT EXISTS "${expected_file}")
         message(FATAL_ERROR "missing expected trace ${expected_file}")
     endif()

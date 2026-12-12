@@ -531,7 +531,9 @@ if(FOUNDATION_BOOTSTRAP_SOURCE)
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_SOURCE}" OR IS_DIRECTORY "${FOUNDATION_BOOTSTRAP_SOURCE}")
         message(FATAL_ERROR "Cannot read bootstrap source: ${FOUNDATION_BOOTSTRAP_SOURCE}")
     endif()
-    set(FOUNDATION_SELFHOST_STAGE1 "${FOUNDATION_BOOTSTRAP_SOURCE}")
+    set(FOUNDATION_SELFHOST_SEED $<TARGET_FILE:foundationc_seed>)
+    set(FOUNDATION_SELFHOST_SEED_DEPENDENCY foundationc_seed)
+    message(STATUS "Self-hosted compiler seed source: ${FOUNDATION_BOOTSTRAP_SOURCE}")
 elseif(FOUNDATION_BOOTSTRAP_COMPILER)
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_COMPILER}")
         message(FATAL_ERROR
@@ -561,23 +563,21 @@ add_custom_command(
     DEPENDS ${FOUNDATION_SELFHOST_INPUTS}
     VERBATIM
 )
-if(NOT FOUNDATION_BOOTSTRAP_SOURCE)
-    add_custom_command(
-        OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
-        COMMAND ${CMAKE_COMMAND} -E env
-            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-            ${FOUNDATION_SELFHOST_SEED} package resolve
-            "${FOUNDATION_SELFHOST_PROJECT}"
-            --target "${FOUNDATION_SELFHOST_TARGET}"
-        COMMAND ${CMAKE_COMMAND} -E env
-            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-            ${FOUNDATION_SELFHOST_SEED} emit-c
-            "${FOUNDATION_SELFHOST_PROJECT}"
-            -o "${FOUNDATION_SELFHOST_STAGE1}"
-        DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
-        VERBATIM
-    )
-endif()
+add_custom_command(
+    OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
+    COMMAND ${CMAKE_COMMAND} -E env
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        ${FOUNDATION_SELFHOST_SEED} package resolve
+        "${FOUNDATION_SELFHOST_PROJECT}"
+        --target "${FOUNDATION_SELFHOST_TARGET}"
+    COMMAND ${CMAKE_COMMAND} -E env
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        ${FOUNDATION_SELFHOST_SEED} emit-c
+        "${FOUNDATION_SELFHOST_PROJECT}"
+        -o "${FOUNDATION_SELFHOST_STAGE1}"
+    DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
+    VERBATIM
+)
 add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
 target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 
@@ -594,14 +594,22 @@ if(WIN32)
     target_link_libraries(foundation_selfhost_llvm_target INTERFACE advapi32)
 endif()
 
-add_executable(foundationc_selfhost_stage1 EXCLUDE_FROM_ALL "${FOUNDATION_SELFHOST_STAGE1}")
-set_target_properties(foundationc_selfhost_stage1 PROPERTIES
-    OUTPUT_NAME foundationc-selfhost-stage1
-    LINKER_LANGUAGE CXX
-)
-target_include_directories(foundationc_selfhost_stage1 PRIVATE runtime/include)
-target_link_libraries(foundationc_selfhost_stage1 PRIVATE foundation_runtime
-    foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
+function(foundation_bootstrap_tool target source)
+    add_executable(${target} EXCLUDE_FROM_ALL "${source}")
+    set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
+    target_include_directories(${target} PRIVATE runtime/include)
+    target_link_libraries(${target} PRIVATE foundation_runtime
+        foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
+    if(MSVC)
+        target_link_options(${target} PRIVATE /STACK:16777216)
+    endif()
+endfunction()
+
+if(FOUNDATION_BOOTSTRAP_SOURCE)
+    foundation_bootstrap_tool(foundationc_seed "${FOUNDATION_BOOTSTRAP_SOURCE}")
+endif()
+foundation_bootstrap_tool(foundationc_selfhost_stage1 "${FOUNDATION_SELFHOST_STAGE1}")
+set_target_properties(foundationc_selfhost_stage1 PROPERTIES OUTPUT_NAME foundationc-selfhost-stage1)
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE2}"
     COMMAND ${CMAKE_COMMAND} -E env
@@ -763,7 +771,6 @@ target_link_libraries(foundation-ls PRIVATE
 if(MSVC)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
     target_link_options(foundation-mcp PRIVATE /STACK:16777216)
-    target_link_options(foundationc_selfhost_stage1 PRIVATE /STACK:16777216)
     target_link_options(foundationc PRIVATE /STACK:16777216)
 endif()
 
