@@ -26,6 +26,11 @@ struct loweredProgram {
     program own firProgram
 }
 
+fn compilerGeneratedSource(contents String) bool {
+    text.Contains(contents, "// foundation:generated package/v1") ||
+        text.Contains(contents, "// foundation:generated application/v1")
+}
+
 // Application declarations are derived only when the root source declares a
 // package and no source is already generated; a package-less source file is
 // compiled as written.
@@ -44,8 +49,7 @@ fn compilerDerivesApplication(&sources arena<projectSource>) bool {
             None: panic("project source slot is empty")
             Some(value): value
         }
-        const generated = text.Contains(value.contents, "// foundation:generated package/v1") ||
-            text.Contains(value.contents, "// foundation:generated application/v1")
+        const generated = compilerGeneratedSource(value.contents)
         sources.restore(index, $value)
         if generated return false
         index += 1
@@ -130,7 +134,7 @@ fn loadCompilerProjectLinked(
     var generated Option<String> = .None
     if (!shellPrelude || shellPreludeMayDeriveApplication(&loaded.program)) &&
         compilerDerivesApplication(&loaded.sources) {
-        generated = deriveApplicationSource(&loaded.program, &found)
+        generated = deriveApplicationSource(&loaded.program, &found, false)
     }
     const generationFailed = found.hasErrors()
     if found.len() != 0 {
@@ -283,6 +287,29 @@ fn runCompilerEmitApplicationHost(
     outputPath String,
     target targetPlatform
 ) i32 {
+    if path.Extension(outputPath) != ".fn" {
+        compilerProcessFailure("generated source output must use the .fn extension")
+        return 2
+    }
+    const kind = fs.Kind(outputPath) else error {
+        discard error
+        compilerProcessFailure("cannot inspect " + outputPath)
+        return 1
+    }
+    match kind {
+        Missing: {}
+        _: {
+            if !compilerReplaceableFile(outputPath) return 1
+            const contents = match compilerReadSource(outputPath) {
+                None: { return 1 }
+                Some(value): value
+            }
+            if !compilerGeneratedSource(contents) {
+                compilerProcessFailure("refusing to replace non-generated source " + outputPath)
+                return 1
+            }
+        }
+    }
     var found = newDiagnostics()
     const selected = loadProject(input, &found, .Production, target)
     const failed = found.hasErrors()
@@ -299,7 +326,7 @@ fn runCompilerEmitApplicationHost(
         found = newDiagnostics()
     }
     if failed return 1
-    const generated = deriveApplicationSource(&loaded.program, &found)
+    const generated = deriveApplicationSource(&loaded.program, &found, true)
     const generationFailed = found.hasErrors()
     if found.len() != 0 {
         writeCompilerDiagnostics($found, &loaded.sources, input)
@@ -414,6 +441,16 @@ fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOp
             return 1
         }
         Some(value): value
+    }
+    var index u64 = 0
+    while index < lowered.loaded.sources.len() {
+        const source = match lowered.loaded.sources.take(index) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        discard lowered.program.debugSources.add(projectPortablePath(source.identity))
+        lowered.loaded.sources.restore(index, $source)
+        index += 1
     }
     writeCompilerOutput(
         outputPath,

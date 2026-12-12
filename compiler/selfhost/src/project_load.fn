@@ -796,6 +796,7 @@ fn parseProjectInputs(
         const projectInputFile { identity displayPath contents as provided } = input
         var contents = ""
         var readable = true
+        var invalidUtf8 = false
         var overlaid = provided
         if !optionStringPresent(overlaid) {
             overlaid = projectOverlayContents(&overlays, identity)
@@ -808,7 +809,10 @@ fn parseProjectInputs(
                 const contentsResult = fs.ReadTextSync(identity, 67108864)
                 match contentsResult {
                     Err(error): {
-                        discard error
+                        invalidUtf8 = match error {
+                            InvalidUtf8: true
+                            _: false
+                        }
                         readable = false
                     }
                     Ok(value): {
@@ -825,7 +829,8 @@ fn parseProjectInputs(
                 packageName = ""
             })
             diagnostics.reportError(
-                "FDN3001", "cannot read source file",
+                "FDN0005" if invalidUtf8 else "FDN3001",
+                "source file is not valid UTF-8" if invalidUtf8 else "cannot read source file",
                 sourceSpan {
                 offset = 0 length = 0 line = 1 column = 1 source = index
             })

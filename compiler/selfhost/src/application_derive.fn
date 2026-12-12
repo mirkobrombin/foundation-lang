@@ -151,7 +151,8 @@ fn applicationRestoreBodies(
 
 fn deriveApplicationSource(
     &source program,
-    &diagnostics diagnostics
+    &diagnostics diagnostics,
+    explicitHost bool
 ) Option<String> {
     var bodies = applicationDisableBodies(&source)
     const analyzed = analyzeProgram(
@@ -182,7 +183,7 @@ fn deriveApplicationSource(
         }
         Some(value): value
     }
-    var model = if applicationDerivesHost(&lowered) {
+    var model = if explicitHost || applicationDerivesHost(&lowered) {
         planApplication(&lowered, rootPackage, &diagnostics)
     } else {
         planPackageSource(&lowered, rootPackage, &diagnostics)

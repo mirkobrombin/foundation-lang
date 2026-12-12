@@ -584,7 +584,15 @@ fn llvmDebugFunctionName(&function firFunction) String {
     }
 }
 
-fn llvmDebugSourcePath(&function firFunction, sourcePath String) String {
+fn llvmDebugSourcePath(
+    &module llvmModuleEmission,
+    &function firFunction,
+    sourcePath String
+) String {
+    if function.sourceSpan.source < module.debugSources.len() {
+        const identity = cStringAt(&module.debugSources, function.sourceSpan.source)
+        if identity != "" return identity
+    }
     if function.sourcePath == "" return "" + sourcePath
     "" + function.sourcePath
 }
@@ -625,7 +633,8 @@ fn llvmDebugBeginSubprogram(
     name String,
     types String
 ) String {
-    const file = llvmDebugFileNode(&module, llvmDebugSourcePath(&function, sourcePath))
+    const path = llvmDebugSourcePath(&module, &function, sourcePath)
+    const file = llvmDebugFileNode(&module, path)
     const node = llvmDebugReserve(&module)
     const line = format.U64(function.sourceSpan.line)
     state.debugSubprogram = "distinct !DISubprogram(name: " +
