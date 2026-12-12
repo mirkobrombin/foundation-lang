@@ -36,7 +36,7 @@ because a different compiler emitted it.
 ```sh
 cmake --preset dev
 cmake --build --preset dev --target foundation_selfhost_bootstrap
-./build/dev/foundationc-selfhost version
+./build/dev/foundationc version
 ```
 
 By default, configuration downloads the previous release's SDK archive for the host into
@@ -46,6 +46,11 @@ access. Stage1 uses the libraries shipped with the seed SDK. Stage2 and stage3 u
 from the source tree. CI and the release workflow build every change from the previous release's
 SDK and fail when the compiler source uses something that release cannot compile.
 
+For an offline bootstrap without a compiler binary, pass
+`-DFOUNDATION_BOOTSTRAP_SOURCE=/path/to/share/foundation/bootstrap/foundationc.c`.
+Use the C source from a verified SDK for the build host. CMake compiles it as stage1, then
+rebuilds the compiler from the checkout and compares stage2 and stage3 as usual.
+
 `-DFOUNDATION_COLD_BOOTSTRAP=ON` makes the C++ stage0 compiler in `compiler/src` the seed. This
 cold bootstrap needs only a C++ compiler and LLVM, and stays in the repository for the whole of
 Language 1. Stage0 is not part of the SDK. The test suite also runs with stage0 as a second
@@ -53,7 +58,7 @@ opinion: `foundation_selfhost_verify` compares the commands, artifacts, and diag
 compilers.
 
 The target resolves the package for the host, compiles both Foundation generations, compares their
-generated source, and leaves `foundationc-selfhost` as the final executable. Builds use warnings as
+generated source, and leaves `foundationc` as the final executable. Builds use warnings as
 errors when `FOUNDATION_WARNINGS_AS_ERRORS` is enabled, including in CI. An SDK install requires
 that executable and installs it as `bin/foundationc`; `bin/foundationc-selfhost` is an alias of
 the same compiler for existing scripts and will be removed in a later release.

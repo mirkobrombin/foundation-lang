@@ -87,6 +87,8 @@ set(FOUNDATION_WAMR_SOURCE "" CACHE PATH "Path to the pinned WAMR 2.4.5 source")
 set(FOUNDATION_WAMR_LIBRARY "" CACHE FILEPATH "Path to the pinned WAMR 2.4.5 iwasm library")
 set(FOUNDATION_V2_SOURCE "" CACHE PATH
     "Path to the pinned go-foundation v2 source used by compatibility tests")
+set(FOUNDATION_BOOTSTRAP_SOURCE "" CACHE FILEPATH
+    "Generated compiler C source for the host, used in place of a bootstrap executable")
 set(FOUNDATION_BOOTSTRAP_COMPILER "" CACHE FILEPATH
     "foundationc of the previous minor SDK release, which compiles the first self-hosted stage")
 option(FOUNDATION_COLD_BOOTSTRAP
@@ -631,7 +633,15 @@ function(foundation_download_bootstrap_compiler output)
     set(${output} "${compilers}" PARENT_SCOPE)
 endfunction()
 
-if(FOUNDATION_BOOTSTRAP_COMPILER)
+if(FOUNDATION_BOOTSTRAP_SOURCE)
+    if(FOUNDATION_BOOTSTRAP_COMPILER OR FOUNDATION_COLD_BOOTSTRAP)
+        message(FATAL_ERROR "Select a single bootstrap source or compiler")
+    endif()
+    if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_SOURCE}" OR IS_DIRECTORY "${FOUNDATION_BOOTSTRAP_SOURCE}")
+        message(FATAL_ERROR "Cannot read bootstrap source: ${FOUNDATION_BOOTSTRAP_SOURCE}")
+    endif()
+    set(FOUNDATION_SELFHOST_STAGE1 "${FOUNDATION_BOOTSTRAP_SOURCE}")
+elseif(FOUNDATION_BOOTSTRAP_COMPILER)
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_COMPILER}")
         message(FATAL_ERROR
             "FOUNDATION_BOOTSTRAP_COMPILER does not exist: ${FOUNDATION_BOOTSTRAP_COMPILER}")
@@ -649,7 +659,7 @@ else()
     message(STATUS "Self-hosted compiler seed: ${FOUNDATION_SELFHOST_SEED}")
 endif()
 add_custom_command(
-    OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
+    OUTPUT "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOUNDATION_SELFHOST_PROJECT}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${FOUNDATION_SELFHOST_PROJECT}"
     COMMAND ${CMAKE_COMMAND} -E copy
@@ -661,20 +671,26 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/tests"
         "${FOUNDATION_SELFHOST_PROJECT}/tests"
-    COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        ${FOUNDATION_SELFHOST_SEED} package resolve
-        "${FOUNDATION_SELFHOST_PROJECT}"
-        --target "${FOUNDATION_SELFHOST_TARGET}"
-    COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        ${FOUNDATION_SELFHOST_SEED} emit-c
-        "${FOUNDATION_SELFHOST_PROJECT}"
-        -o "${FOUNDATION_SELFHOST_STAGE1}"
-    DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} ${FOUNDATION_SELFHOST_INPUTS}
-        ${FOUNDATION_SDK_PACKAGE_SOURCES}
+    DEPENDS ${FOUNDATION_SELFHOST_INPUTS}
     VERBATIM
 )
+if(NOT FOUNDATION_BOOTSTRAP_SOURCE)
+    add_custom_command(
+        OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            ${FOUNDATION_SELFHOST_SEED} package resolve
+            "${FOUNDATION_SELFHOST_PROJECT}"
+            --target "${FOUNDATION_SELFHOST_TARGET}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            ${FOUNDATION_SELFHOST_SEED} emit-c
+            "${FOUNDATION_SELFHOST_PROJECT}"
+            -o "${FOUNDATION_SELFHOST_STAGE1}"
+        DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
+        VERBATIM
+    )
+endif()
 add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
 target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 
@@ -702,10 +718,16 @@ add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE2}"
     COMMAND ${CMAKE_COMMAND} -E env
         "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        $<TARGET_FILE:foundationc_selfhost_stage1> package resolve
+        "${FOUNDATION_SELFHOST_PROJECT}"
+        --target "${FOUNDATION_SELFHOST_TARGET}"
+    COMMAND ${CMAKE_COMMAND} -E env
+        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         $<TARGET_FILE:foundationc_selfhost_stage1> emit-c
         "${FOUNDATION_SELFHOST_PROJECT}"
         -o "${FOUNDATION_SELFHOST_STAGE2}"
     DEPENDS foundationc_selfhost_stage1 "${FOUNDATION_SELFHOST_STAGE1}"
+        "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
     VERBATIM
 )
 add_executable(foundationc "${FOUNDATION_SELFHOST_STAGE2}")
@@ -937,6 +959,8 @@ if(FOUNDATION_BUILD_FNSH_COMPACT)
     target_link_libraries(fnsh-sh-compact PRIVATE foundation_runtime m)
     install(TARGETS fnsh-sh-compact RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
+install(FILES "${FOUNDATION_SELFHOST_STAGE2}" DESTINATION share/foundation/bootstrap
+        RENAME foundationc.c)
 install(TARGETS foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS $<TARGET_FILE:foundationc>
         DESTINATION ${CMAKE_INSTALL_BINDIR}

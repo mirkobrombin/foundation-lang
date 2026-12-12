@@ -34,6 +34,7 @@ foreach(path IN ITEMS
         "bin/foundationc-selfhost${EXECUTABLE_SUFFIX}"
         "bin/foundation-ls${EXECUTABLE_SUFFIX}"
         "bin/foundation-mcp${EXECUTABLE_SUFFIX}"
+        "share/foundation/bootstrap/foundationc.c"
         "share/foundation/mcp/reference.txt"
         "share/foundation/mcp/templates/application.fn.in"
         "include/foundation/ui.h"

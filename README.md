@@ -154,7 +154,7 @@ C++ stage0 in `compiler/src` instead, as described in
 
 ```sh
 cmake --build --preset dev --target foundation_selfhost_bootstrap
-./build/dev/foundationc-selfhost version
+./build/dev/foundationc version
 ```
 
 ## fnsh
