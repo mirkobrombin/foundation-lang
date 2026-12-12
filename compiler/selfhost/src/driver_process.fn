@@ -277,11 +277,22 @@ fn compilerAddArenaArguments(
     true
 }
 
+fn compilerSanitizer() String {
+    const mode = compilerConfiguredProgram("FOUNDATION_TEST_SANITIZER", "")
+    if mode == "address,undefined" || mode == "thread" return mode
+    ""
+}
+
 // Adds the system libraries every program links for the target platform.
 fn compilerAddTargetPlatformLinks(
     &command process.Command,
     &target compilerBuildTarget
 ) bool {
+    const sanitizer = compilerSanitizer()
+    if !text.IsEmpty(sanitizer) &&
+        !compilerAddArgument(&command, "-fsanitize=" + sanitizer) {
+        return false
+    }
     if sameTarget(target.platform, .Windows) {
         const stack = "-Wl,/STACK:16777216" if target.selection.coff else "-Wl,--stack,16777216"
         return compilerAddArgument(&command, stack) &&
@@ -343,7 +354,7 @@ fn compileGeneratedProgram(
         return 1
     }
     if !compilerAddArgument(&command, generated) return 1
-    const runtimeArchive = if target.toolchain {
+    const runtimeArchive = if target.toolchain || !text.IsEmpty(compilerSanitizer()) {
         ""
     } else {
         compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
@@ -480,6 +491,7 @@ fn compilerExecutableRuntimeBitcode(relative String) Option<String> {
 // Finds the runtime bitcode shipped for a triple: under the SDK root, then
 // next to the compiler executable, where a build tree places it.
 fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
+    if !text.IsEmpty(compilerSanitizer()) return .None
     const relative = path.Join(path.Join(path.Join("runtime", "bitcode"), triple),
         "foundation-runtime.bc")
     const shipped = path.Join(sdkRoot, relative)

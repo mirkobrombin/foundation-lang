@@ -675,13 +675,13 @@ add_custom_command(
         ${FOUNDATION_SDK_PACKAGE_SOURCES}
     VERBATIM
 )
-add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.cpp)
+add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
 target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 
 add_library(foundation_selfhost_llvm_target OBJECT
     compiler/src/llvm_target.cpp
     compiler/src/llvm_session.cpp
-    compiler/src/shell_batch.cpp
+    compiler/src/shell_batch.c
 )
 target_include_directories(foundation_selfhost_llvm_target PRIVATE compiler/include runtime/include)
 target_include_directories(foundation_selfhost_llvm_target SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
@@ -10848,9 +10848,18 @@ if(BUILD_TESTING)
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools/vscode
         )
     endif()
+    if(FOUNDATION_BUILD_FUZZERS OR FOUNDATION_WAMR_SANITIZERS)
+        set(foundation_test_sanitizer "address,undefined")
+    elseif(FOUNDATION_WAMR_TSAN OR FOUNDATION_OPENSSL_TSAN)
+        set(foundation_test_sanitizer "thread")
+    endif()
     get_property(foundation_tests DIRECTORY PROPERTY TESTS)
     foreach(test IN LISTS foundation_tests)
-        if(test MATCHES "^compiler[.]")
+        if(foundation_test_sanitizer)
+            set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+                "FOUNDATION_TEST_SANITIZER=${foundation_test_sanitizer}")
+        endif()
+        if(test MATCHES "^compiler[.]" OR test MATCHES "^providers[.]")
             set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
                 "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                 "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
