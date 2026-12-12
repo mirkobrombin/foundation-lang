@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.4.7',
-  date: '2026-12-11',
-  description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.',
+  version: '1.4.9',
+  date: '2026-12-12',
+  description: 'The bootstrap compiler now frees the previous value when a closure replaces an owned capture in LLVM builds.',
 };
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
@@ -64,6 +64,8 @@ export const latestSdkRelease = {
 
 export const sdkPatchReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.4.8', url: repository + '/releases/tag/v1.4.8', date: '2026-12-11', description: 'Lint diagnostics keep identifier highlights on UTF-8 character boundaries.' },
+  { title: 'Foundation SDK 1.4.7', url: repository + '/releases/tag/v1.4.7', date: '2026-12-11', description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.' },
   { title: 'Foundation SDK 1.4.6', url: repository + '/releases/tag/v1.4.6', date: '2026-12-10', description: 'The compiler indexes methods by owner and name to speed up semantic analysis.' },
   { title: 'Foundation SDK 1.4.5', url: repository + '/releases/tag/v1.4.5', date: '2026-12-10', description: 'The compiler points to the reserved name, trailing comma, or misplaced else that caused a syntax error.' },
   { title: 'Foundation SDK 1.4.4', url: repository + '/releases/tag/v1.4.4', date: '2026-12-09', description: 'Independent fnsh MCP sessions can run in parallel. The SDK also fixes callback compilation and preserves JSON object field order.' },
