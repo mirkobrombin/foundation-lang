@@ -518,13 +518,15 @@ fn llvmVariadicCallType(
 
 fn llvmEmitDirectCall(
     &builder text.Builder,
+    &module llvmModuleEmission,
     &program firProgram,
     &state llvmFunctionEmission,
     &call firCallExpression,
     &types arena<semanticType>,
     &values arena<String>,
     &valueType semanticType,
-    ownerSlot String
+    ownerSlot String,
+    callerPackage String
 ) llvmEmittedValue {
     if call.function >= program.functions.len() {
         panic("LLVM function call target is invalid")
@@ -575,23 +577,36 @@ fn llvmEmitDirectCall(
     }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
-    if diverges {
+    var frame = ""
+    var previous = ""
+    if !target.hasBody && !firFrameStringRead(&program, call.function, callerPackage) {
+        frame = llvmNextTemporary(&state)
+        llvmStackSlot(&state, frame, "%fdn.frame")
+        const symbolName = llvmStringConstantName(&module, symbol)
+        const sourceName = llvmStringConstantName(&module, target.sourcePath)
+        previous = llvmEmitFramePush(&builder, &module, &state, frame, "null",
+            symbolName, sourceName, target.sourceSpan, true)
+    }
+    var result = ""
+    if diverges || indirect || valueType.kind.Matches("Void") {
         llvmInstruction(&builder, &state, callText)
+    } else {
+        result = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, result + " = " + callText)
+    }
+    if diverges {
         llvmInstruction(&builder, &state, "unreachable")
         state.terminated = true
         return llvmEmitted("", copySemanticType(&valueType), false, true)
     }
+    if frame != "" {
+        llvmEmitFramePop(&builder, &module, &state, frame, previous)
+    }
     if indirect {
-        llvmInstruction(&builder, &state, callText)
         const loaded = llvmLoad(&program, &builder, &state, &valueType, resultAddress)
         return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
     }
-    if valueType.kind.Matches("Void") {
-        llvmInstruction(&builder, &state, callText)
-        return llvmVoidValue()
-    }
-    const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = " + callText)
+    if valueType.kind.Matches("Void") return llvmVoidValue()
     if structResult.direct != "" {
         const coerced = llvmCCoerce(&builder, &state, text.Copy(structResult.direct), result,
             llvmTypeName(&program, &valueType), llvmMemberSize(&program, &valueType))
@@ -885,8 +900,8 @@ fn llvmEmitCallExpression(
                 discard module.ownerSlotFunctions.add(call.function)
             }
         }
-        var result = llvmEmitDirectCall(&builder, &program, &state, &call,
-            &types, &values, &valueType, ownerSlot)
+        var result = llvmEmitDirectCall(&builder, &module, &program, &state, &call,
+            &types, &values, &valueType, ownerSlot, function.packageName)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
                 &function, &state, &call, &emittedArguments)

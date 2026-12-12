@@ -168,7 +168,7 @@ fn llvmEmitMatchBinding(
         }
     }
     llvmActivateLocal(&builder, &program, &function, &state, local)
-    localType.kind.Matches("Own")
+    llvmTypeRequiresDrop(&program, &localType)
 }
 
 fn llvmEmitMatchExpression(
@@ -269,7 +269,7 @@ fn llvmEmitMatchExpression(
                 llvmBlock(&builder, &state, guardedBlock)
             }
         }
-        const movedOwner = match arm.binding {
+        const movedPayload = match arm.binding {
             None: false
             Some(local): llvmEmitMatchBinding(&builder, &program, &function,
                 &state, local, payload, &payloadType)
@@ -320,7 +320,7 @@ fn llvmEmitMatchExpression(
             match arm.valueStorage {
                 None: {
                     if arm.wildcard ||
-                        (!movedOwner && llvmTypeRequiresDrop(&program, &payloadType)) {
+                        (!movedPayload && llvmTypeRequiresDrop(&program, &payloadType)) {
                         llvmEmitDropAddress(&builder, &module, &program,
                             &state, &sourceType, sourceAddress)
                     }

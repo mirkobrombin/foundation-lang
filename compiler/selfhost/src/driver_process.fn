@@ -277,6 +277,31 @@ fn compilerAddArenaArguments(
     true
 }
 
+fn compilerAddNativeInputs(
+    &command process.Command,
+    generated String,
+    &inputs arena<String>
+) bool {
+    if inputs.len() == 0 return true
+    if !compilerAddArgument(&command, "-I") ||
+        !compilerAddArgument(&command, path.Parent(generated)) {
+        return false
+    }
+    var index u64 = 0
+    while index < inputs.len() {
+        const input = match inputs.take(index) {
+            None: panic("native input slot is empty")
+            Some(value): value
+        }
+        const added = compilerAddPrefixMap(&command, path.Parent(input), "source") &&
+            compilerAddArgument(&command, input)
+        inputs.restore(index, $input)
+        if !added return false
+        index += 1
+    }
+    true
+}
+
 fn compilerSanitizer() String {
     const mode = compilerConfiguredProgram("FOUNDATION_TEST_SANITIZER", "")
     if mode == "address,undefined" || mode == "thread" return mode
@@ -375,7 +400,7 @@ fn compileGeneratedProgram(
         !compilerAddArgument(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
-    ) || !compilerAddArenaArguments(&command, &options.inputs) ||
+    ) || !compilerAddNativeInputs(&command, generated, &options.inputs) ||
         (!text.IsEmpty(runtimeArchive) &&
             !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
@@ -577,7 +602,7 @@ fn compileGeneratedLlvm(
         !compilerAddArgument(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
-    ) || !compilerAddArenaArguments(&command, &options.inputs) ||
+    ) || !compilerAddNativeInputs(&command, generated, &options.inputs) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
         return 1
     }

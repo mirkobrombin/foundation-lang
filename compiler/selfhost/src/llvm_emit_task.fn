@@ -320,6 +320,8 @@ fn llvmEmitTaskWaitExpression(
         &function, &state, wait.taskValue)
     if emittedTask.diverges return emittedTask
     const taskAddress = llvmEnsureAddress(&program, &builder, &state, &emittedTask)
+    const operand = llvmExpressionAt(&function, wait.taskValue)
+    llvmSetLocation(&state, operand.span)
     llvmRequireExternal(
         &module, "fdn_task_wait", "void @fdn_task_wait(ptr, ptr)")
     if valueType.kind.Matches("Void") {

@@ -287,17 +287,19 @@ fn cEmitMatchExpression(
             }
         }
         cWrite(&builder, cIndent(armDepth) + matched + " = true;\n")
+        var payloadType = cEnumPayloadType(
+            &program, matchValue.type.declaration, variant)
+        var movedPayload = false
         match binding {
             None: {}
             Some(local): {
                 var localType = cLocalTypeAt(&function, local)
-                var payloadType = cEnumPayloadType(
-                    &program, matchValue.type.declaration, variant)
                 var assigned = "" + payload
                 if cTypeRequiresDrop(&program, &localType) {
                     const moved = cEmitMoveValue(&builder, &program, &state,
                         &localType, payload, armDepth)
                     assigned = "" + moved.value
+                    movedPayload = true
                 } else {
                     if localType.kind.Matches("View") &&
                         !payloadType.kind.Matches("Own") &&
@@ -354,8 +356,13 @@ fn cEmitMatchExpression(
             cEmitDrops(&builder, &program, &function,
                 &state, &dropValues, armDepth)
             match valueStorage {
-                None: cEmitDropValue(&builder, &program, &sourceType,
-                    emittedValue.value, armDepth)
+                None: {
+                    if wildcard ||
+                        (!movedPayload && cTypeRequiresDrop(&program, &payloadType)) {
+                        cEmitDropValue(&builder, &program, &sourceType,
+                            emittedValue.value, armDepth)
+                    }
+                }
                 Some(storage): { discard storage }
             }
             if hasGuard {

@@ -609,6 +609,9 @@ fn llvmEmitFor(
     const sequenceValue = llvmEnsureValue(&program, &builder, &state, &sequence)
     const sequenceAddress = llvmLocal(&state, loop.sequenceStorage)
     llvmStore(&program, &builder, &state, &sequenceType, sequenceValue, sequenceAddress)
+    if loop.ownsSequence {
+        llvmActivateLocal(&builder, &program, &function, &state, loop.sequenceStorage)
+    }
     var indexType = llvmLocalTypeAt(&function, loop.index)
     const indexAddress = llvmLocal(&state, loop.index)
     llvmStore(&program, &builder, &state, &indexType, "0", indexAddress)
@@ -641,6 +644,7 @@ fn llvmEmitFor(
             const valueAddress = llvmLocal(&state, loop.value)
             llvmStore(&program, &builder, &state, &valueType, payload,
                 valueAddress)
+            llvmActivateLocal(&builder, &program, &function, &state, loop.value)
         }
         None: {
             const sequenceValueLoaded = llvmLoad(

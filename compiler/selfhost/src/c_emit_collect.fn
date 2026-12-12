@@ -26,7 +26,11 @@ fn cTypeArenaContains(
             None: panic("C type collection slot is empty")
             Some(found): found
         }
-        const same = sameSemanticType(&current, &value)
+        const same = if current.kind.Matches("Function") && value.kind.Matches("Function") {
+            cFunctionTypeTag(&current) == cFunctionTypeTag(&value)
+        } else {
+            sameSemanticType(&current, &value)
+        }
         values.restore(index, $current)
         if same return true
         index += 1

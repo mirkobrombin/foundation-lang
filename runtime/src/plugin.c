@@ -609,6 +609,7 @@ static fdn_wamr_bridge_mutex fdn_wamr_module_slots_lock = {SRWLOCK_INIT};
 #else
 static fdn_wamr_bridge_mutex fdn_wamr_module_slots_lock = {PTHREAD_MUTEX_INITIALIZER};
 #endif
+/* Generation slots survive close and are reused for the lifetime of the process. */
 static fdn_wamr_module_slot *fdn_wamr_module_slots;
 static uint32_t fdn_wamr_next_module_slot = 1;
 static fdn_wamr_engine_slot *fdn_wamr_engine_slots;
@@ -682,12 +683,9 @@ static fdn_wamr_engine_slot *fdn_wamr_engine_slot_assign(fdn_wamr_engine_bridge 
             return slot;
         }
     }
-    slot = fdn_alloc(sizeof(*slot));
-    if (slot == NULL || fdn_wamr_next_engine_slot == 0) {
-        fdn_dealloc(slot);
-        return NULL;
-    }
-    (void)memset(slot, 0, sizeof(*slot));
+    if (fdn_wamr_next_engine_slot == 0) return NULL;
+    slot = calloc(1, sizeof(*slot));
+    if (slot == NULL) return NULL;
     slot->index = fdn_wamr_next_engine_slot++;
     slot->generation = 1;
     slot->bridge = bridge;
@@ -715,12 +713,9 @@ static fdn_wamr_module_slot *fdn_wamr_module_slot_assign(fdn_wamr_module_bridge 
             return slot;
         }
     }
-    slot = fdn_alloc(sizeof(*slot));
-    if (slot == NULL || fdn_wamr_next_module_slot == 0) {
-        fdn_dealloc(slot);
-        return NULL;
-    }
-    (void)memset(slot, 0, sizeof(*slot));
+    if (fdn_wamr_next_module_slot == 0) return NULL;
+    slot = calloc(1, sizeof(*slot));
+    if (slot == NULL) return NULL;
     slot->index = fdn_wamr_next_module_slot++;
     slot->generation = 1;
     slot->bridge = bridge;

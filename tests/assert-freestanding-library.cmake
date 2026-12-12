@@ -158,16 +158,9 @@ if(MODE STREQUAL "symbols")
     endforeach()
     message(STATUS "freestanding archive symbols stay within the permitted set")
 elseif(MODE STREQUAL "run")
-    # Optimized LLVM library code records only native boundary frames, so a panic names the
-    # exported C symbol at its declaration. The C backend also records the Foundation frame.
-    if(BACKEND STREQUAL "c")
-        set(index_location
-            "test\\.freestanding_library\\.FreestandingIndex \\([^)]*library\\.fn:21\\)")
-        set(nested_location "FreestandingNestedPanic")
-    else()
-        set(index_location "\\[native\\] freestanding_index \\([^)]*library\\.fn:19\\)")
-        set(nested_location "freestanding_nested_panic")
-    endif()
+    set(index_location
+        "test\\.freestanding_library\\.FreestandingIndex \\([^)]*library\\.fn:21\\)")
+    set(nested_location "FreestandingNestedPanic")
     foreach(required IN ITEMS TRIPLE C_COMPILER HARNESS_DIRECTORY RUN)
         if(NOT DEFINED ${required})
             message(FATAL_ERROR "run mode requires ${required}")

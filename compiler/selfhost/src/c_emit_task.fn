@@ -121,7 +121,11 @@ fn cTaskSuspensionCount(&function firFunction) u64 {
 fn cTraceFunctionName(&function firFunction) String {
     var selected = match replace function.testName with .None {
         None: {
-            return semanticSourceName(function.name)
+            const prefix = function.packageName + "."
+            if function.packageName != "" && text.StartsWith(function.name, prefix) {
+                return projectSlice(function.name, text.ByteLen(prefix), text.ByteLen(function.name))
+            }
+            return text.Copy(function.name)
         }
         Some(found): found
     }
