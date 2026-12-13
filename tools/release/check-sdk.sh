@@ -11,7 +11,22 @@ if [ "$suffix" = .exe ]; then
     export TMPDIR
 fi
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+stage="compiler versions"
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        printf 'SDK check failed during %s\n' "$stage" >&2
+        for output in server.out mcp-project.jsonl cli.out mcp.out; do
+            if [ -f "$work/$output" ]; then
+                printf '\n%s\n' "$output" >&2
+                cat "$work/$output" >&2
+            fi
+        done
+    fi
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
 
 for tool in foundationc foundationc-selfhost; do
     actual=$("$root/bin/$tool$suffix" version)
@@ -20,6 +35,7 @@ done
 
 cmp -s "$root/bin/foundationc$suffix" "$root/bin/foundationc-selfhost$suffix"
 
+stage="language server"
 initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}'
 shutdown='{"jsonrpc":"2.0","id":2,"method":"shutdown"}'
 exit_notification='{"jsonrpc":"2.0","method":"exit"}'
@@ -28,6 +44,7 @@ for message in "$initialize" "$shutdown" "$exit_notification"; do
 done | "$root/bin/foundation-ls$suffix" > "$work/server.out"
 grep -q "\"serverInfo\":{\"name\":\"foundation-ls\",\"version\":\"$version\"}" "$work/server.out"
 
+stage="C and LLVM builds"
 cd "$work"
 printf 'fn main() i32 {\n    print("hello from foundation")\n    0\n}\n' > hello.fn
 for backend in llvm c; do
@@ -36,6 +53,7 @@ for backend in llvm c; do
     test "$(printf '%s' "$actual" | tr -d '\r')" = "hello from foundation"
 done
 
+stage="Linux shell"
 if [ "$(uname -s)" = Linux ]; then
     export PATH="$root/bin:$PATH"
     export XDG_CONFIG_HOME="$work/config"
@@ -55,6 +73,7 @@ if [ "$(uname -s)" = Linux ]; then
     grep -q 'foundation://fnsh/guide' fnsh-mcp.jsonl
 fi
 
+stage="MCP tools and scaffolding"
 mcp="$root/bin/foundation-mcp$suffix"
 "$mcp" config > mcp-config.json
 grep -q 'foundation-mcp' mcp-config.json
@@ -86,12 +105,14 @@ grep '"id":9,' mcp-project.jsonl | grep -q 'Unable to check for Foundation SDK u
 grep -q '^name example.order$' 'order demo/foundation.package'
 test -f 'order demo/foundation.lock'
 test -f 'order demo/.github/workflows/foundation.yml'
+stage="scaffolded project tests"
 "$root/bin/foundationc$suffix" test 'order demo'
 
 "$mcp" init library example.library library
 "$mcp" verify library
 "$root/bin/foundationc$suffix" test library
 
+stage="MCP diagnostics"
 cp 'order demo/src/main.fn' original.fn
 for breakage in compiler fcs; do
     case "$breakage" in
