@@ -401,26 +401,18 @@ fn llvmEmitNumericConversion(
 }
 
 fn llvmCallTargetSymbol(
-    &program firProgram,
-    id u64
+    mainFunction u64,
+    id u64,
+    &target firFunction
 ) String {
-    if id >= program.functions.len() {
-        panic("LLVM function call target is invalid")
+    if target.hasBody {
+        if id == mainFunction return "fdn_program_main"
+        return llvmDeclaredFunctionName(&target, id)
     }
-    var target = cFunctionAt(&program, id)
-    var result = ""
-    const hasBody = target.hasBody
-    if !target.hasBody {
-        match replace target.cSymbol with .None {
-            None: {}
-            Some(symbol): {
-                result = "" + symbol
-                target.cSymbol = .Some(symbol)
-            }
-        }
+    match copyFirStringOption(target.cSymbol) {
+        None: ""
+        Some(symbol): symbol
     }
-    if hasBody return llvmFunctionName(&program, id)
-    result
 }
 
 fn llvmAppendArguments(
@@ -535,7 +527,7 @@ fn llvmEmitDirectCall(
     const structResult = llvmCImportResult(&program, &target, true)
     const indirect = llvmUsesExternalResultPointer(&target) || structResult.indirect
     const diverges = target.diverges
-    const name = llvmCallTargetSymbol(&program, call.function)
+    const name = llvmCallTargetSymbol(program.main, call.function, &target)
     const symbol = if ownerSlot == "" { text.Copy(name) } else { name + ".owner_slot" }
     var invocation = text.NewBuilder()
     var resultAddress = ""

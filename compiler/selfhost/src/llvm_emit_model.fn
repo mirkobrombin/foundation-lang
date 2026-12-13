@@ -8,12 +8,6 @@ struct llvmExternalDeclaration {
     signature String
 }
 
-struct llvmStringConstant {
-    name String
-    value String
-    length u64
-}
-
 struct llvmCleanup {
     address String
     type semanticType
@@ -35,10 +29,10 @@ struct llvmLoopTarget {
 struct llvmModuleEmission {
     debugSources own arena<String> = newArena<String>()
     externals own arena<llvmExternalDeclaration>
-    strings own arena<llvmStringConstant>
+    externalNames own semanticSymbolTable
+    strings own semanticSymbolTable
     globals own text.Builder
     functions own text.Builder
-    nextString u64
     ownerSlotFunctions own arena<u64> = newArena<u64>()
     frameSlot bool = false
     externalFrameCalls bool = false
@@ -97,13 +91,18 @@ struct llvmDeferredFrame {
     guardedCallee Option<u64> = .None
 }
 
-fn newLlvmModuleEmission() own llvmModuleEmission {
+fn newLlvmModuleEmission(functionCount u64) own llvmModuleEmission {
+    var buckets u64 = 64
+    while buckets < functionCount && buckets < 16384 {
+        buckets *= 2
+    }
+    const externalBuckets u64 = if buckets > 4096 { 4096 } else { buckets }
     own llvmModuleEmission {
         externals = newArena<llvmExternalDeclaration>()
-        strings = newArena<llvmStringConstant>()
+        externalNames = newSemanticSymbolTableWithBuckets(externalBuckets)
+        strings = newSemanticSymbolTableWithBuckets(buckets)
         globals = text.NewBuilder()
         functions = text.NewBuilder()
-        nextString = 0
     }
 }
 
@@ -402,23 +401,23 @@ fn llvmRequireExternal(
     name String,
     declaration String
 ) void {
-    var index u64 = 0
-    while index < module.externals.len() {
-        var selected = match module.externals.take(index) {
-            None: panic("LLVM external declaration slot is empty")
-            Some(found): found
-        }
-        const same = selected.name == name
-        const compatible = selected.signature == declaration
-        module.externals.restore(index, $selected)
-        if same {
+    match findSemanticTableSymbol(&module.externalNames, name) {
+        Some(index): {
+            const selected = match module.externals.take(index) {
+                None: panic("LLVM external declaration slot is empty")
+                Some(found): found
+            }
+            const compatible = selected.signature == declaration
+            module.externals.restore(index, $selected)
             if !compatible {
                 panic("incompatible LLVM declaration for " + name)
             }
             return
         }
-        index += 1
+        None: {}
     }
+    const index = module.externals.len()
+    discard addSemanticTableSymbol(&module.externalNames, name, index)
     discard module.externals.add(llvmExternalDeclaration {
         name = "" + name signature = "" + declaration
     })
@@ -462,26 +461,15 @@ fn llvmStringConstantName(
     &module llvmModuleEmission,
     value String
 ) String {
-    var index u64 = 0
-    while index < module.strings.len() {
-        var selected = match module.strings.take(index) {
-            None: panic("LLVM string constant slot is empty")
-            Some(found): found
+    const index = match findSemanticTableSymbol(&module.strings, value) {
+        Some(found): found
+        None: {
+            const next = module.strings.len()
+            discard addSemanticTableSymbol(&module.strings, value, next)
+            next
         }
-        const same = selected.value == value
-        const result = "" + selected.name
-        module.strings.restore(index, $selected)
-        if same return result
-        index += 1
     }
-    const name = "@fdn.string." + format.U64(module.nextString)
-    module.nextString += 1
-    discard module.strings.add(llvmStringConstant {
-        name = "" + name
-        value = "" + value
-        length = text.ByteLen(value)
-    })
-    "" + name
+    "@fdn.string." + format.U64(index)
 }
 
 fn llvmEmitStringConstants(
@@ -490,15 +478,15 @@ fn llvmEmitStringConstants(
 ) void {
     var index u64 = 0
     while index < module.strings.len() {
-        var selected = match module.strings.take(index) {
+        const selected = match module.strings.take(index) {
             None: panic("LLVM string constant slot is empty")
             Some(found): found
         }
         llvmWrite(
             &builder,
-            selected.name + " = private unnamed_addr constant [" +
-            format.U64(selected.length + 1) + " x i8] c\"" +
-            llvmEscapedBytes(selected.value) + "\", align 1\n"
+            "@fdn.string." + format.U64(index) + " = private unnamed_addr constant [" +
+            format.U64(text.ByteLen(selected.name) + 1) + " x i8] c\"" +
+            llvmEscapedBytes(selected.name) + "\", align 1\n"
         )
         module.strings.restore(index, $selected)
         index += 1

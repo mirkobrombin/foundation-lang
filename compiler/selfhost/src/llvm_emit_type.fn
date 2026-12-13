@@ -153,7 +153,16 @@ fn llvmBorrowTypeName(&program firProgram, &value semanticType) String {
 fn llvmFunctionName(&program firProgram, function u64) String {
     if function == program.main return "fdn_program_main"
     if function >= program.functions.len() return "fdn_invalid_function"
-    var declaration = cFunctionAt(&program, function)
+    var declaration = match program.functions.take(function) {
+        None: panic("FIR function slot is empty")
+        Some(found): found
+    }
+    const name = llvmDeclaredFunctionName(&declaration, function)
+    program.functions.restore(function, $declaration)
+    name
+}
+
+fn llvmDeclaredFunctionName(&declaration firFunction, function u64) String {
     if declaration.sessionDefinition || declaration.sessionImport {
         return "fdn_fn_" + llvmSafeName(declaration.name) + "_session"
     }

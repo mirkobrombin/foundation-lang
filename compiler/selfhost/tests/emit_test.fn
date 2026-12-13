@@ -21,3 +21,19 @@ test "state machine timeouts use the largest exact unit" {
     expect(stateMachineDuration(7) == "7.nanoseconds")
     expect(stateMachineDuration(0) == "0.seconds")
 }
+
+test "LLVM string names follow first use even with colliding keys" {
+    var module = newLlvmModuleEmission(1)
+    expect(llvmStringConstantName(&module, "key0") == "@fdn.string.0")
+    expect(llvmStringConstantName(&module, "key24") == "@fdn.string.1")
+    expect(llvmStringConstantName(&module, "key0") == "@fdn.string.0")
+    expect(llvmStringConstantName(&module, "key0\0") == "@fdn.string.2")
+}
+
+test "LLVM external declarations share an entry only by name" {
+    var module = newLlvmModuleEmission(1)
+    llvmRequireExternal(&module, "key0", "void @key0()")
+    llvmRequireExternal(&module, "key24", "void @key24()")
+    llvmRequireExternal(&module, "key0", "void @key0()")
+    expect(module.externals.len() == 2)
+}
