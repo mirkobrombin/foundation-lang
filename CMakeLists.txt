@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.4.13 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.4.14 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -590,6 +590,13 @@ add_library(foundation_selfhost_llvm_target OBJECT
 target_include_directories(foundation_selfhost_llvm_target PRIVATE compiler/include runtime/include)
 target_include_directories(foundation_selfhost_llvm_target SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(foundation_selfhost_llvm_target PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
+if(NOT LLVM_ENABLE_RTTI)
+    if(MSVC)
+        target_compile_options(foundation_selfhost_llvm_target PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR->)
+    else()
+        target_compile_options(foundation_selfhost_llvm_target PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+    endif()
+endif()
 if(WIN32)
     target_link_libraries(foundation_selfhost_llvm_target INTERFACE advapi32)
 endif()
