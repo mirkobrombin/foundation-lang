@@ -30,6 +30,7 @@ export const pages = {
   '/coding-agents/': { description: 'Connect coding agents to the Foundation SDK reference, project templates, compiler checks, and fnsh over MCP.', kind: 'TechArticle' },
   '/packages/': { description: 'Search the Foundation package registry and browse published versions.', kind: 'CollectionPage' },
   '/package/': { description: 'Browse versions of a package in the Foundation registry.', index: false },
+  '/tour/': { description: 'Learn Foundation with editable lessons, compiler diagnostics, and programs you can run with the SDK.', kind: 'CollectionPage' },
   '/examples/': { description: 'Run Foundation examples for state machines, ownership, workflows, and play the Orbital Links 3D game.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
@@ -68,7 +69,7 @@ export function bookAlternates(path) {
 }
 
 export function coverFor(path) {
-  if (path === '/404.html' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === '/404.html' || path === '/tour/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }

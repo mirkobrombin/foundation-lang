@@ -1,0 +1,83 @@
+---
+import Document from '../layouts/Document.astro';
+import { chapters, lessons } from '../tour/lessons.mjs';
+
+const first = lessons[0];
+---
+<Document title="Foundation Tour | Foundation Lang" path="/tour/">
+<Fragment slot="head">
+    <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+    <link rel="stylesheet" href="/site.css">
+    <link rel="stylesheet" href="/tour.css">
+</Fragment>
+<main class="page-width tour">
+    <header class="tour-intro">
+        <h1>Foundation Tour</h1>
+        <p>Learn Foundation by changing one small program at a time.</p>
+    </header>
+    <div class="tour-layout">
+        <nav class="tour-contents" aria-label="Tour contents">
+            {chapters.map(chapter => (
+                <div>
+                    <h2>{chapter.title}</h2>
+                    <ul>
+                        {chapter.lessons.map(lesson => (
+                            <li>
+                                <a href={'#' + lesson.id} data-lesson={lesson.id}
+                                   aria-current={lesson.id === first.id ? 'step' : undefined}>
+                                    {lesson.title}
+                                </a>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            ))}
+            <a class="tour-reference" href="/book/">Read the Foundation Book <span aria-hidden="true">&rarr;</span></a>
+            <a class="tour-reference" href="/docs/language/">Language reference <span aria-hidden="true">&rarr;</span></a>
+        </nav>
+
+        <section class="tour-lesson" aria-labelledby="tour-title">
+            <h2 id="tour-title" tabindex="-1">{first.title}</h2>
+            <p id="tour-explanation">{first.explanation}</p>
+            <p class="tour-exercise" id="tour-exercise">{first.exercise}</p>
+
+            <div class="tour-workbench">
+                <div class="tour-tools">
+                    <label class="tour-file" for="tour-code">
+                        <img src="/assets/foundation.svg" width="16" height="16" alt="">
+                        <span id="tour-filename">hello.fn</span>
+                    </label>
+                    <div class="tour-actions">
+                        <a id="tour-download" href="/tour/source/hello.fn" download="hello.fn">Download</a>
+                        <button id="tour-reset" type="button">Reset</button>
+                        <button id="tour-run" type="button">Run <kbd>Ctrl ↵</kbd></button>
+                    </div>
+                </div>
+                <div class="tour-panels">
+                    <div class="tour-editor">
+                        <div class="tour-highlight" aria-hidden="true"><pre id="tour-source"></pre></div>
+                        <textarea id="tour-code" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off">{first.source}</textarea>
+                        <button class="tour-copy" id="tour-copy" type="button" aria-label="Copy code" title="Copy code">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>
+                        </button>
+                        <span class="tour-copy-status" id="tour-copy-status" role="status"></span>
+                    </div>
+                    <div class="tour-result">
+                        <p id="tour-mode" role="status">Runs in the browser</p>
+                        <pre id="tour-command" hidden><span aria-hidden="true">$ </span><code id="tour-command-text"></code></pre>
+                        <pre id="tour-output" aria-live="polite">Run the program to see its output.</pre>
+                    </div>
+                </div>
+            </div>
+
+            <nav class="tour-pagination" aria-label="Previous and next lessons">
+                <a id="tour-back" hidden></a>
+                <a id="tour-next" href="#bindings">Constants and variables <span aria-hidden="true">&rarr;</span></a>
+            </nav>
+        </section>
+    </div>
+</main>
+<script>
+    import '../tour/tour.js';
+</script>
+</Document>

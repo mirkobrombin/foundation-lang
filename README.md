@@ -35,6 +35,11 @@ loopback port 8080. After building the site, run them locally with:
 FOUNDATION_SDK_ROOT=/path/to/sdk python3 scripts/verify-sdk-examples.py
 ```
 
+The Foundation Tour lives at `/tour/`. Lessons are grouped in `src/tour/lessons.mjs`.
+Browser lessons use the Port Night compiler assets. Their editable function
+returns text, and the download adds an SDK entry point. Hosted lessons use the
+same source for the editor and download, and show the SDK command to run it.
+
 Port Night builds programs in browser workers. The website workflow builds and
 ships its Foundation compiler, Clang and LLD, and the reference language runtimes
 under `public/port-runtime/`. For a local build with the event, install Go, Rust

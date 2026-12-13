@@ -27,7 +27,7 @@ async function loadFoundation() {
     const [create, wasmBinary, files] = await Promise.all([
         loader('foundation.mjs'), unpack('foundation.wasm.gz'), asset('sources.json').then(response => response.json()),
     ]);
-    return async (source, report) => {
+    return async (source, report, tour) => {
         const compiler = await create({
             wasmBinary,
             noInitialRun: true,
@@ -36,9 +36,21 @@ async function loadFoundation() {
         });
         compiler.FS.mkdirTree('/sdk/foundation');
         populate(compiler.FS, files);
-        const program = source.replace(/^import std\.(collections|format)[ \t]*$/gm, '')
+        const file = tour ? 'lesson.fn' : 'notes.fn';
+        if (tour) {
+            compiler.FS.unlink('/app/src/list.fn');
+            compiler.FS.unlink('/app/src/queue.fn');
+            compiler.FS.writeFile('/app/src/bridge.fn', `package website.examples
+
+extern c fn Render(input String) String as render_note {
+    discard input
+    Lesson()
+}
+`);
+        }
+        const program = tour ? source : source.replace(/^import std\.(collections|format)[ \t]*$/gm, '')
             .replaceAll('collections.Queue', 'Queue').replaceAll('format.I32', 'decimal');
-        compiler.FS.writeFile('/app/src/notes.fn', 'package website.examples\n\n' + program);
+        compiler.FS.writeFile('/app/src/' + file, 'package website.examples\n\n' + program);
         compiler.FS.chdir('/app');
         if (compiler.callMain(['.', 'out.c']) !== 0) return null;
         return compiler.FS.readFile('/app/out.c');
@@ -81,16 +93,20 @@ async function loadLinker() {
 let foundation;
 let linker;
 
-self.onmessage = async ({ data: source }) => {
+self.onmessage = async ({ data }) => {
     try {
-        if (new TextEncoder().encode(source).length > 16384) throw new Error('Keep the program under 16 KiB.');
+        const tour = data?.mode === 'tour';
+        const source = tour ? data.source : data;
+        if (typeof source !== 'string' || new TextEncoder().encode(source).length > 16384) {
+            throw new Error('Keep the program under 16 KiB.');
+        }
         const diagnostics = [];
         const compile = await (foundation ??= loadFoundation());
-        const generated = await compile(source, line => diagnostics.push(line));
+        const generated = await compile(source, line => diagnostics.push(line), tour);
         if (!generated) {
-            const error = diagnostics.join('\n').replace(/notes\.fn:(\d+):/g, (_, line) =>
-                'notes.fn:' + Math.max(1, Number(line) - 2) + ':');
-            self.postMessage({diagnostics: error || 'Foundation could not compile notes.fn.'});
+            const error = diagnostics.join('\n').replace(/(notes|lesson)\.fn:(\d+):/g, (_, file, line) =>
+                file + '.fn:' + Math.max(1, Number(line) - 2) + ':');
+            self.postMessage({diagnostics: error || 'Foundation could not compile the program.'});
             return;
         }
         const link = await (linker ??= loadLinker());
