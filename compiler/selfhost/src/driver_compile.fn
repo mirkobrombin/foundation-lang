@@ -5,6 +5,7 @@ import std.fs
 import std.io
 import std.path
 import std.text
+import std.time
 
 fn writeCompilerDiagnostics(
     $found own diagnostics,
@@ -609,9 +610,11 @@ fn writeCompilerGeneratedProgram(
     if llvmBackend {
         const extension = ".bc" if bitcode else compilerObjectExtensionFor(target.platform)
         const object = path.Join(directory, name + extension)
-        const module = emitSelfHostedTargetLlvm(
-            &program, input, testEntry, .None, compilerEmissionTarget(&target))
-        if !writeCompilerObject(input, &target, $module, object, true, bitcode) return .None
+        const incremental = optionStringPresent(options.incrementalCache)
+        var emission = compilerEmissionTarget(&target)
+        emission.incremental = incremental
+        const module = emitSelfHostedTargetLlvm(&program, input, testEntry, .None, emission)
+        if !writeCompilerObject(input, &target, $module, object, true, bitcode, incremental) return .None
         return .Some(object)
     }
     const generated = path.Join(directory, name + ".c")
@@ -623,13 +626,39 @@ fn writeCompilerGeneratedProgram(
     .Some(generated)
 }
 
+extern c fn compilerPeakRss() u64 as foundation_runtime_process_peak_rss
+
+fn compilerTimingEnabled() bool {
+    compilerConfiguredProgram("FOUNDATION_BUILD_TIMINGS", "") == "1"
+}
+
+fn compilerTimingStamp(enabled bool) u64 {
+    time.MonotonicNow().Nanoseconds() if enabled else 0
+}
+
+fn compilerReportTime(start u64, phase String) void {
+    if start == 0 return
+    const elapsed = (time.MonotonicNow().Nanoseconds() - start) / 1000000
+    discard io.WriteStderrText("foundationc: " + phase + " " + format.U64(elapsed) + " ms\n")
+}
+
 fn runCompilerBuild(
     input String,
     outputPath String,
     &options compilerNativeOptions
 ) i32 {
+    const timings = compilerTimingEnabled()
+    const start = compilerTimingStamp(timings)
     var overlays = newArena<projectOverlay>()
-    runCompilerBuildWithOverlays(input, outputPath, &options, &overlays)
+    const status = runCompilerBuildWithOverlays(input, outputPath, &options, &overlays)
+    compilerReportTime(start, "total")
+    if timings {
+        const peak = compilerPeakRss()
+        if peak != 0 {
+            discard io.WriteStderrText("foundationc: peak RSS " + format.U64(peak / 1024) + " KiB\n")
+        }
+    }
+    status
 }
 
 fn runCompilerBuildWithOverlays(
@@ -649,9 +678,11 @@ fn runCompilerBuildWithOverlays(
         return 2
     }
     if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
+    const checking = compilerTimingStamp(compilerTimingEnabled())
     const selected = loadLoweredProjectWithOverlays(
         input, true, .Production, target.platform, false, &overlays
     )
+    compilerReportTime(checking, "load/check/lower")
     const lowered = match selected {
         None: {
             return 1
@@ -692,9 +723,19 @@ fn linkCompilerProgram(
         Some(value): value
     }
     const ltoClang = compilerHostLtoClang(root, &target, options.backend)
-    const generated = match writeCompilerGeneratedProgram(
+    if optionStringPresent(options.incrementalCache) &&
+        (text.IsEmpty(ltoClang) || sameTarget(target.platform, .Windows)) {
+        removeCompilerTempDirectory(temporary)
+        compilerProcessFailure("incremental builds require the LLVM backend and matching Clang and LLD on Linux or macOS")
+        return 2
+    }
+    const timings = compilerTimingEnabled()
+    const emitting = compilerTimingStamp(timings)
+    const written = writeCompilerGeneratedProgram(
         input, &program, &target, &options, temporary, "program", .None,
-        !text.IsEmpty(ltoClang)) {
+        !text.IsEmpty(ltoClang))
+    compilerReportTime(emitting, "emit")
+    const generated = match written {
         None: {
             removeCompilerTempDirectory(temporary)
             return 1
@@ -707,8 +748,10 @@ fn linkCompilerProgram(
         compilerProcessFailure("cannot create output directory")
         return 1
     }
+    const linking = compilerTimingStamp(timings)
     const status = compileGeneratedProgram(
         compiler, ltoClang, &target, generated, outputPath, root, &options, false)
+    compilerReportTime(linking, "native inputs/link")
     removeCompilerTempDirectory(temporary)
     status
 }

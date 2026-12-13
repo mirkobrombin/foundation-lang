@@ -3,6 +3,8 @@ package foundation.compiler
 import std.bytes
 import std.text
 
+extern c fn llvmWriteThinModules(module *void, output *const u8) i32 as foundation_llvm_write_thin_modules
+
 extern c fn llvmInitializeTargets() void as foundation_llvm_initialize_targets
 
 extern c fn llvmMemoryAllocate(size usize) *void as malloc
@@ -350,6 +352,7 @@ struct llvmObjectRequest {
     features String
     positionIndependent bool
     freestanding bool
+    incremental bool = false
 }
 
 // Marks every defined function so that the optimizer never introduces C library calls.
@@ -422,6 +425,18 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
             llvmContextDispose(context)
             llvmDisposeMachine(machine)
             return llvmObjectFailure("FDN8003", "invalid LLVM module: " + verifyMessage)
+        }
+        if request.incremental {
+            const output = llvmCopyText(request.output)
+            const emitted = llvmWriteThinModules(module, output)
+            llvmReleaseText(output)
+            llvmDisposeModule(module)
+            llvmContextDispose(context)
+            llvmDisposeMachine(machine)
+            if emitted != 0 {
+                return llvmObjectFailure("FDN8004", "cannot write incremental LLVM modules")
+            }
+            return .None
         }
         if request.freestanding {
             llvmForbidLibraryCalls(context, module)

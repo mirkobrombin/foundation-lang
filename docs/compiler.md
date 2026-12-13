@@ -76,6 +76,27 @@ as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from its bui
 next to its executable. Without bitcode for the triple, the runtime C sources join the same
 link. An unavailable explicitly selected Clang is reported as `FDN8014`.
 
+Use `foundationc build <source-or-project> -o <executable> --incremental-cache <directory>`
+to reuse native code for unchanged source modules in subsequent host builds. This uses ThinLTO
+and requires matching Clang and LLD on Linux or macOS. The compiler checks and lowers the whole
+program, then splits its LLVM module by source file. LLD reuses cached machine code when the
+module and the definitions it imports remain the same. Keep the cache directory between builds
+and use a directory writable only by trusted build processes. A build without this option uses
+the usual link-time optimization pipeline.
+
+`foundationc cc` and `foundationc c++` run Clang in C and C++ driver mode, respectively. They
+accept Clang arguments and work outside Foundation projects. Set `CC="foundationc cc"` and
+`CXX="foundationc c++"` for build tools that accept compiler commands. Use `--target=<triple>`
+for cross-compilation and provide the target sysroot if the program needs its system headers or
+libraries. The commands look for Clang in `FOUNDATION_CLANG`, the SDK, and then `PATH`.
+
+Set `FOUNDATION_BUILD_TIMINGS=1` on `foundationc build` to print wall-clock
+milliseconds to stderr for loading, checking and lowering, backend emission,
+native inputs and linking, and the total invocation. On Linux and macOS the
+report also includes the compiler process's peak resident memory in KiB.
+External compiler and linker processes have their own memory usage. Foundation
+Build sets this variable when invoked with `foundation build --timings`.
+
 Checked integer arithmetic lowers to the `llvm.*.with.overflow` intrinsics and inline comparisons
 for division, remainder, shifts, negation, and index bounds. The failure branch is unlikely and
 calls a `cold`, `noreturn` panic entry point, which the runtime keeps out of line. Owned

@@ -5,6 +5,8 @@ import std.text
 
 fn compilerUsage() String {
     "usage:\n" +
+        "  foundationc cc <clang-option>...\n" +
+        "  foundationc c++ <clang-option>...\n" +
         "  foundationc check <source-or-project> " +
         "[--target <platform>]\n" +
         "  foundationc lint <source-or-project> " +
@@ -35,7 +37,7 @@ fn compilerUsage() String {
         "  foundationc emit-openapi <source-or-project> -o <output.json> " +
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
-        "[--backend <llvm|c>] [--native <input>] " +
+        "[--backend <llvm|c>] [--incremental-cache <directory>] [--native <input>] " +
         "[--native-link <library>]... [<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
         "--kind <static|shared> [--pic] [--backend <llvm|c>] [--native <input>]... " +
@@ -154,6 +156,14 @@ fn parseCompilerBuildArguments(
     while index < len(args) {
         if index + 1 >= len(args) return false
         const option = compilerArgument(args, index)
+        if option == "--incremental-cache" {
+            if optionStringPresent(options.incrementalCache) return false
+            const cache = compilerArgument(args, index + 1)
+            if text.IsEmpty(cache) return false
+            options.incrementalCache = .Some($cache)
+            index += 2
+            continue
+        }
         if option == "-o" {
             match output {
                 Some(value): {
@@ -286,6 +296,9 @@ fn runCompilerCommand(args [String]) Option<i32> {
         len(args) == 1 {
         discard io.WriteStdoutText(compilerUsage())
         return .Some(0)
+    }
+    if command == "cc" || command == "c++" {
+        return .Some(runCompilerClang(args, command == "c++"))
     }
     if command == "package" {
         var packageArguments = compilerPackageArguments(args)

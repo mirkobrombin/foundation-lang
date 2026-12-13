@@ -542,8 +542,11 @@ fn llvmEmitFunctionBody(
     const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
         if ownerSlot { ".owner_slot" } else { if fastSha { ".normal" } else { "" } }
     }
-    llvmEmitFunctionDefinitionSignature(
-        &builder, &program, &function, id, attributes + attachment, ownerSlot, nameSuffix)
+    const partition = if module.incremental && !text.IsEmpty(function.sourcePath) {
+        " !fdn.source !{!" + llvmDebugString(function.sourcePath) + "}"
+    } else { "" }
+    llvmEmitFunctionDefinitionSignature(&builder, &program, &function, id,
+        attributes + attachment + partition, ownerSlot, nameSuffix)
     llvmBlock(&builder, &state, "entry")
     match shortBytes {
         Some(operation): {

@@ -452,6 +452,7 @@ void foundation_runtime_process_stream_abort(uint64_t handle);
 void foundation_runtime_process_stream_close(uint64_t handle);
 uint64_t foundation_runtime_process_stream_live_handles(void);
 uint64_t foundation_runtime_process_current_id(void);
+uint64_t foundation_runtime_process_peak_rss(void);
 int32_t foundation_runtime_process_executable(fdn_string *result);
 int32_t foundation_runtime_process_working_directory(fdn_string *result);
 int32_t foundation_runtime_process_change_working_directory(const fdn_string *directory);

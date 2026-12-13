@@ -32,6 +32,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -177,6 +178,20 @@ uint64_t foundation_runtime_process_current_id(void) {
     return (uint64_t)GetCurrentProcessId();
 #else
     return (uint64_t)getpid();
+#endif
+}
+
+uint64_t foundation_runtime_process_peak_rss(void) {
+#if defined(__linux__) || defined(__APPLE__)
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss <= 0) return 0;
+#if defined(__APPLE__)
+    return (uint64_t)usage.ru_maxrss;
+#else
+    return (uint64_t)usage.ru_maxrss * UINT64_C(1024);
+#endif
+#else
+    return 0;
 #endif
 }
 
@@ -1041,10 +1056,28 @@ static DWORD WINAPI fdn_process_windows_reader(void *context) {
     return 0;
 }
 
+static HANDLE fdn_process_windows_standard_handle(
+    DWORD stream, DWORD access, SECURITY_ATTRIBUTES *security)
+{
+    const HANDLE current = GetStdHandle(stream);
+    HANDLE inherited = NULL;
+    if (current != NULL && current != INVALID_HANDLE_VALUE) {
+        (void)DuplicateHandle(GetCurrentProcess(), current,
+                              GetCurrentProcess(), &inherited, 0, TRUE,
+                              DUPLICATE_SAME_ACCESS);
+    }
+    if (inherited == NULL) {
+        inherited = CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    return inherited == INVALID_HANDLE_VALUE ? NULL : inherited;
+}
+
 static int32_t fdn_process_run_platform(const fdn_process *process,
                                         int32_t *exit_code,
                                         uint64_t *stdout_handle,
                                         uint64_t *stderr_handle) {
+    const bool foreground = stdout_handle == NULL;
     SECURITY_ATTRIBUTES security = {sizeof(security), NULL, TRUE};
     STARTUPINFOEXW startup;
     PROCESS_INFORMATION information;
@@ -1083,31 +1116,24 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
         status = FDN_PROCESS_RESOURCE_LIMIT;
         goto cleanup;
     }
-    if (CreatePipe(&stdout_read, &stdout_write, &security, 0) == 0 ||
-        SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0) == 0 ||
-        CreatePipe(&stderr_read, &stderr_write, &security, 0) == 0 ||
-        SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0) == 0) {
-        status = FDN_PROCESS_IO;
-        goto cleanup;
-    }
-    {
-        const HANDLE current_input = GetStdHandle(STD_INPUT_HANDLE);
-        if (current_input != NULL && current_input != INVALID_HANDLE_VALUE) {
-            (void)DuplicateHandle(GetCurrentProcess(), current_input,
-                                  GetCurrentProcess(), &stdin_handle, 0, TRUE,
-                                  DUPLICATE_SAME_ACCESS);
-        }
-        if (stdin_handle == NULL) {
-            stdin_handle = CreateFileW(L"NUL", GENERIC_READ,
-                                       FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                       &security, OPEN_EXISTING,
-                                       FILE_ATTRIBUTE_NORMAL, NULL);
-        }
-        if (stdin_handle == INVALID_HANDLE_VALUE) {
-            stdin_handle = NULL;
+    if (foreground) {
+        stdout_write = fdn_process_windows_standard_handle(STD_OUTPUT_HANDLE, GENERIC_WRITE, &security);
+        stderr_write = fdn_process_windows_standard_handle(STD_ERROR_HANDLE, GENERIC_WRITE, &security);
+        if (stdout_write == NULL || stderr_write == NULL) {
             status = FDN_PROCESS_IO;
             goto cleanup;
         }
+    } else if (CreatePipe(&stdout_read, &stdout_write, &security, 0) == 0 ||
+               SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0) == 0 ||
+               CreatePipe(&stderr_read, &stderr_write, &security, 0) == 0 ||
+               SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0) == 0) {
+        status = FDN_PROCESS_IO;
+        goto cleanup;
+    }
+    stdin_handle = fdn_process_windows_standard_handle(STD_INPUT_HANDLE, GENERIC_READ, &security);
+    if (stdin_handle == NULL) {
+        status = FDN_PROCESS_IO;
+        goto cleanup;
     }
     inherited[0] = stdin_handle;
     inherited[1] = stdout_write;
@@ -1143,7 +1169,7 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
         }
     }
     created = CreateProcessW(program, command, NULL, NULL, TRUE,
-                             CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
+                             CREATE_UNICODE_ENVIRONMENT | (foreground ? 0 : CREATE_NO_WINDOW) |
                                  EXTENDED_STARTUPINFO_PRESENT |
                                  (job == NULL ? 0 : CREATE_SUSPENDED),
                              fdn_process_environment_block_required(process) ? environment : NULL,
@@ -1164,22 +1190,25 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     stdout_write = NULL;
     (void)CloseHandle(stderr_write);
     stderr_write = NULL;
-    stdout_context.pipe = stdout_read;
-    stderr_context.pipe = stderr_read;
-    stdout_thread = CreateThread(NULL, 0, fdn_process_windows_reader,
-                                 &stdout_context, 0, NULL);
-    stderr_thread = CreateThread(NULL, 0, fdn_process_windows_reader,
-                                 &stderr_context, 0, NULL);
-    if (stdout_thread == NULL || stderr_thread == NULL) {
-        (void)TerminateProcess(information.hProcess, 1);
-        status = FDN_PROCESS_RESOURCE_LIMIT;
-        goto cleanup;
+    if (!foreground) {
+        stdout_context.pipe = stdout_read;
+        stderr_context.pipe = stderr_read;
+        stdout_thread = CreateThread(NULL, 0, fdn_process_windows_reader,
+                                     &stdout_context, 0, NULL);
+        stderr_thread = CreateThread(NULL, 0, fdn_process_windows_reader,
+                                     &stderr_context, 0, NULL);
+        if (stdout_thread == NULL || stderr_thread == NULL) {
+            (void)TerminateProcess(information.hProcess, 1);
+            status = FDN_PROCESS_RESOURCE_LIMIT;
+            goto cleanup;
+        }
     }
     const HANDLE handles[] = {information.hProcess, stdout_thread, stderr_thread};
-    const DWORD waited = WaitForMultipleObjects(3, handles, TRUE, timeout);
+    const DWORD handle_count = foreground ? 1 : 3;
+    const DWORD waited = WaitForMultipleObjects(handle_count, handles, TRUE, timeout);
     if (waited == WAIT_TIMEOUT) {
         if (!TerminateJobObject(job, 124) ||
-            WaitForMultipleObjects(3, handles, TRUE, INFINITE) != WAIT_OBJECT_0) {
+            WaitForMultipleObjects(handle_count, handles, TRUE, INFINITE) != WAIT_OBJECT_0) {
             status = FDN_PROCESS_IO;
             goto cleanup;
         }
@@ -1187,6 +1216,10 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     } else if (waited != WAIT_OBJECT_0 ||
                !GetExitCodeProcess(information.hProcess, &child_status)) {
         status = FDN_PROCESS_IO;
+        goto cleanup;
+    }
+    if (foreground) {
+        *exit_code = (int32_t)child_status;
         goto cleanup;
     }
     if (stdout_capture.failed || stderr_capture.failed) {
@@ -2007,7 +2040,8 @@ int32_t foundation_runtime_process_run_foreground(uint64_t handle, int32_t *exit
         return FDN_PROCESS_CLOSED;
     }
 #if defined(_WIN32)
-    return FDN_PROCESS_UNAVAILABLE;
+    if (fdn_process_has_redirections(process)) return FDN_PROCESS_UNAVAILABLE;
+    return fdn_process_run_platform(process, exit_code, NULL, NULL);
 #else
     pid_t child;
     const uint64_t deadline = fdn_process_deadline(process->timeout_ms);

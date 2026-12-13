@@ -19,6 +19,7 @@ struct compilerNativeOptions {
     links own arena<String>
     target compilerTargetOptions
     noRunOutput Option<String>
+    incrementalCache Option<String> = .None
 }
 
 fn newCompilerNativeOptions() own compilerNativeOptions {
@@ -34,6 +35,33 @@ fn newCompilerNativeOptions() own compilerNativeOptions {
 
 fn compilerProcessFailure(message String) void {
     discard io.WriteStderrText("foundationc-selfhost: " + message + "\n")
+}
+
+fn runCompilerClang(arguments [String], cxx bool) i32 {
+    const root = match process.Executable() {
+        Ok(executable): sdkRootOf(executable)
+        Err(error): {
+            discard error
+            ""
+        }
+    }
+    const clang = compilerToolchainClang(root)
+    const opened = process.Open(clang, process.DefaultOptions()) else {
+        compilerProcessFailure("cannot open Clang: " + clang)
+        return 1
+    }
+    var command = opened
+    if cxx && !compilerAddArgument(&command, "--driver-mode=g++") return 1
+    var index usize = 1
+    while index < len(arguments) {
+        if !compilerAddArgument(&command, arguments[index]) return 1
+        index += 1
+    }
+    const status = command.RunForeground() else {
+        compilerProcessFailure("cannot start Clang: " + clang)
+        return 1
+    }
+    status
 }
 
 fn compilerAddArgument(
@@ -579,7 +607,12 @@ fn compileGeneratedLlvm(
         return 1
     }
     var command = opened
-    if !compilerAddArgument(&command, "-flto=full") ||
+    const cache = match copyFirStringOption(options.incrementalCache) {
+        None: ""
+        Some(value): value
+    }
+    const lto = "-flto=full" if text.IsEmpty(cache) else "-flto=thin"
+    if !compilerAddArgument(&command, lto) ||
         !compilerAddArgument(&command, "-O2") ||
         !compilerAddArgument(&command, "-fuse-ld=lld") ||
         !compilerAddArgument(&command, "-std=c11") ||
@@ -601,7 +634,37 @@ fn compileGeneratedLlvm(
         !compilerAddArgument(&command, "-DFOUNDATION_VERIFY_ALLOCATIONS=1") {
         return 1
     }
+    if !text.IsEmpty(cache) && !compilerAddArgument(&command, "-Xlinker") return 1
     if !compilerAddArgument(&command, generated) return 1
+    if !text.IsEmpty(cache) {
+        fs.CreateDirectory(cache) else {
+            compilerProcessFailure("cannot create incremental cache: " + cache)
+            return 1
+        }
+        const absolute = fs.Canonicalize(cache) else {
+            compilerProcessFailure("cannot resolve incremental cache: " + cache)
+            return 1
+        }
+        const cacheOption = if macos { "-cache_path_lto" } else { "--thinlto-cache-dir=" + absolute }
+        if !compilerAddArgument(&command, "-Xlinker") ||
+            !compilerAddArgument(&command, cacheOption) {
+            return 1
+        }
+        if macos && (!compilerAddArgument(&command, "-Xlinker") ||
+            !compilerAddArgument(&command, absolute)) {
+            return 1
+        }
+        var index u64 = 1
+        var partition = generated + "." + format.U64(index) + ".bc"
+        while isRegularFile(partition) {
+            if !compilerAddArgument(&command, "-Xlinker") ||
+                !compilerAddArgument(&command, partition) {
+                return 1
+            }
+            index += 1
+            partition = generated + "." + format.U64(index) + ".bc"
+        }
+    }
     match compilerRuntimeBitcode(sdkRoot, triple) {
         Some(bitcode): {
             if !compilerAddArgument(&command, "-Xlinker") ||

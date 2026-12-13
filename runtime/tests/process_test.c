@@ -126,6 +126,22 @@ static int child_main(int argc, char **argv) {
         (void)fprintf(stderr, "err:%s\n", argv[3]);
         return 7;
     }
+    if (argc == 4 && strcmp(argv[2], "foreground") == 0) {
+        const fdn_string program = text(argv[0]);
+        const fdn_string child = text("child");
+        const fdn_string emit = text("emit");
+        const fdn_string argument = text(argv[3]);
+        uint64_t process = 0;
+        int32_t exit_code = 0;
+        const bool ran =
+            foundation_runtime_process_open(&program, 1, true, &process) == 0 &&
+            foundation_runtime_process_add_argument(process, &child) == 0 &&
+            foundation_runtime_process_add_argument(process, &emit) == 0 &&
+            foundation_runtime_process_add_argument(process, &argument) == 0 &&
+            foundation_runtime_process_run_foreground(process, &exit_code) == 0;
+        foundation_runtime_process_close(&process);
+        return ran ? exit_code : 1;
+    }
     if (argc >= 3 && strcmp(argv[2], "cwd") == 0) {
         char directory[4096];
         if (getcwd(directory, sizeof(directory)) == NULL) {
@@ -379,7 +395,7 @@ static int run_process(const char *program, const char *working_directory) {
     fdn_string program_value = text(program);
     fdn_string working_directory_value = text(working_directory);
     fdn_string child = text("child");
-    fdn_string emit = text("emit");
+    fdn_string foreground = text("foreground");
     fdn_string argument = text(literal);
     fdn_string cwd = text("cwd");
     fdn_string environment_mode = text("environment");
@@ -396,7 +412,7 @@ static int run_process(const char *program, const char *working_directory) {
     if (foundation_runtime_process_open(&program_value, 4096, true, &process) != 0 ||
         process == 0 || foundation_runtime_process_live_handles() != 1 ||
         foundation_runtime_process_add_argument(process, &child) != 0 ||
-        foundation_runtime_process_add_argument(process, &emit) != 0 ||
+        foundation_runtime_process_add_argument(process, &foreground) != 0 ||
         foundation_runtime_process_add_argument(process, &argument) != 0 ||
         foundation_runtime_shell_set_timeout(process, 10000) != 0 ||
         foundation_runtime_process_set_working_directory(

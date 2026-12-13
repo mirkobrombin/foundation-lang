@@ -15,6 +15,32 @@ if(CMAKE_HOST_APPLE)
     file(CREATE_LINK "${lld}" "${linker_path}/ld64.lld" SYMBOLIC)
 endif()
 
+file(WRITE "${WORK}/driver-input.c" "#define MESSAGE cc_driver_ok\nMESSAGE\n")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_CLANG=${CLANG}"
+        "${COMPILER}" cc -E -P -x c -
+    INPUT_FILE "${WORK}/driver-input.c"
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+string(STRIP "${output}" output)
+if(NOT status EQUAL 0 OR NOT output STREQUAL "cc_driver_ok")
+    message(FATAL_ERROR "cc did not forward standard streams: ${status}\n${output}${error}")
+endif()
+
+file(WRITE "${WORK}/driver-input.cpp" "template<int N> struct Value { int value = N; };\nValue<1> x;\n")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_CLANG=${CLANG}"
+        "${COMPILER}" c++ -fsyntax-only -x c++ -
+    INPUT_FILE "${WORK}/driver-input.cpp"
+    RESULT_VARIABLE status
+    ERROR_VARIABLE error
+)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "c++ rejected valid C++ input: ${status}\n${error}")
+endif()
+
 function(require_hello label executable)
     execute_process(
         COMMAND "${executable}"
@@ -64,6 +90,52 @@ execute_process(
 )
 if(status EQUAL 0 OR NOT error MATCHES "error\\[FDN8014\\]: no runtime bitcode for ")
     message(FATAL_ERROR "missing Clang without runtime bitcode did not report FDN8014:\n${output}${error}")
+endif()
+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set(project "${WORK}/incremental")
+    set(cache "${WORK}/incremental cache")
+    set(executable "${project}/app")
+    file(MAKE_DIRECTORY "${project}/src")
+    file(WRITE "${project}/foundation.package"
+        "format foundation.package/v1\nname example.incremental\nversion 1.0.0\nsdk ^0.1.0\nsource src\n")
+    file(WRITE "${project}/src/main.fn"
+        "package example.incremental\nfn main() i32 { changed() + stable() }\n")
+    file(WRITE "${project}/src/changed.fn"
+        "package example.incremental\nfn changed() i32 { 9 }\n")
+    file(WRITE "${project}/src/stable.fn"
+        "package example.incremental\nfn stable() i32 { 6 }\n")
+    set(ENV{FOUNDATION_CLANG} "${CLANG}")
+    execute_process(COMMAND "${COMPILER}" package resolve "${project}" --target linux
+        COMMAND_ERROR_IS_FATAL ANY)
+
+    function(build_incremental expected)
+        execute_process(COMMAND "${COMPILER}" build "${project}" -o "${executable}"
+            --incremental-cache "${cache}" COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${executable}" RESULT_VARIABLE actual)
+        if(NOT actual EQUAL expected)
+            message(FATAL_ERROR "incremental executable returned ${actual}; expected ${expected}")
+        endif()
+    endfunction()
+
+    build_incremental(15)
+    file(GLOB cold "${cache}/llvmcache-*")
+    build_incremental(15)
+    file(GLOB warm "${cache}/llvmcache-*")
+    if(NOT cold OR NOT cold STREQUAL warm)
+        message(FATAL_ERROR "identical build missed the LLVM cache")
+    endif()
+
+    file(WRITE "${project}/src/changed.fn"
+        "package example.incremental\nfn changed() i32 { 10 }\n")
+    build_incremental(16)
+    file(GLOB edited "${cache}/llvmcache-*")
+    list(REMOVE_ITEM edited ${cold})
+    list(LENGTH cold cold_count)
+    list(LENGTH edited edited_count)
+    if(edited_count EQUAL 0 OR edited_count GREATER_EQUAL cold_count)
+        message(FATAL_ERROR "editing one source did not reuse LLVM cache entries")
+    endif()
 endif()
 
 message(STATUS "the LLVM backend links with Clang and lld, without a system C compiler")

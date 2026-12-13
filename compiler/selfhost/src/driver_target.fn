@@ -291,9 +291,11 @@ fn writeCompilerObject(
     $module String,
     output String,
     positionIndependent bool,
-    bitcode bool
+    bitcode bool,
+    incremental bool
 ) bool {
-    const request = compilerObjectRequest(&target, output, positionIndependent)
+    var request = compilerObjectRequest(&target, output, positionIndependent)
+    request.incremental = incremental
     match llvmWriteObject($module, request, bitcode) {
         None: true
         Some(failure): {
@@ -335,8 +337,10 @@ fn compilerToolchainClang(sdkRoot String) String {
             if !text.IsEmpty(value) return compilerToolPath(value)
         }
     }
-    const shipped = path.Join(path.Join(sdkRoot, "bin"), compilerClangFileName())
-    if isRegularFile(shipped) return shipped
+    if !text.IsEmpty(sdkRoot) {
+        const shipped = path.Join(path.Join(sdkRoot, "bin"), compilerClangFileName())
+        if isRegularFile(shipped) return shipped
+    }
     compilerToolPath("clang")
 }
 

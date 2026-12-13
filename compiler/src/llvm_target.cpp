@@ -1,10 +1,20 @@
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/Analysis/ModuleSummaryAnalysis.h>
+#include <llvm/Analysis/ProfileSummaryInfo.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 
 #include <cstdint>
+#include <map>
 #include <mutex>
+#include <string>
 
 extern "C" void foundation_llvm_initialize_targets() {
     static std::once_flag initialized;
@@ -30,4 +40,67 @@ extern "C" void *foundation_llvm_create_target_machine(
     return selected->createTargetMachine(
         parsed, reinterpret_cast<const char *>(cpu), reinterpret_cast<const char *>(features),
         options, pic ? llvm::Reloc::PIC_ : llvm::Reloc::Static);
+}
+
+extern "C" std::int32_t foundation_llvm_write_thin_modules(
+    void *handle, const std::uint8_t *output) {
+    auto &module = *static_cast<llvm::Module *>(handle);
+    const auto filename = reinterpret_cast<const char *>(output);
+    const auto sourceKind = module.getContext().getMDKindID("fdn.source");
+    std::map<llvm::StringRef, unsigned> partitions;
+    llvm::DenseMap<const llvm::GlobalValue *, unsigned> owners;
+    for (auto &function : module) {
+        if (const auto *source = function.getMetadata(sourceKind)) {
+            const auto path = llvm::cast<llvm::MDString>(source->getOperand(0))->getString();
+            const auto entry = partitions.try_emplace(path, partitions.size() + 1);
+            owners[&function] = entry.first->second;
+        }
+    }
+
+    // Shared helpers and globals stay in partition zero. Local values can be
+    // referenced by the other partitions, so give them hidden linkage.
+    for (auto &value : module.global_values()) {
+        if (value.hasLocalLinkage()) {
+            value.setLinkage(llvm::GlobalValue::ExternalLinkage);
+            value.setVisibility(llvm::GlobalValue::HiddenVisibility);
+        }
+    }
+
+    for (unsigned index = 0; index <= partitions.size(); ++index) {
+        llvm::ValueToValueMapTy values;
+        auto part = llvm::CloneModule(module, values,
+            [&](const llvm::GlobalValue *value) { return owners.lookup(value) == index; });
+        for (auto &function : llvm::make_early_inc_range(part->functions())) {
+            function.setMetadata(sourceKind, nullptr);
+            if (function.isDeclaration()) {
+                function.removeDeadConstantUsers();
+                if (function.use_empty()) function.eraseFromParent();
+            }
+        }
+        for (auto &global : llvm::make_early_inc_range(part->globals())) {
+            if (global.isDeclaration()) {
+                global.removeDeadConstantUsers();
+                if (global.use_empty()) global.eraseFromParent();
+            }
+        }
+        if (llvm::verifyModule(*part, &llvm::errs())) return 1;
+        const std::string path = index == 0 ? filename :
+            std::string(filename) + "." + std::to_string(index) + ".bc";
+        std::error_code error;
+        llvm::raw_fd_ostream stream(path, error, llvm::sys::fs::OF_None);
+        if (error) {
+            llvm::errs() << path << ": " << error.message() << '\n';
+            return 1;
+        }
+        llvm::ProfileSummaryInfo profile(*part);
+        const auto summary = llvm::buildModuleSummaryIndex(*part, [](const llvm::Function &) -> llvm::BlockFrequencyInfo * { return nullptr; }, &profile);
+        llvm::WriteBitcodeToFile(*part, stream, false, &summary, true);
+        stream.close();
+        if (stream.has_error()) {
+            llvm::errs() << path << ": " << stream.error().message() << '\n';
+            stream.clear_error();
+            return 1;
+        }
+    }
+    return 0;
 }
