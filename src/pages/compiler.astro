@@ -7,6 +7,7 @@ import { sdkPath } from '../site.mjs';
 const sections = [
     ['build', 'Compilation'],
     ['fir', 'Foundation IR'],
+    ['cgo', 'Build Go programs that use C'],
     ['cross-targets', 'Cross-compilation: FreeBSD and SIX'],
     ['bootstrap', 'Self-hosting bootstrap'],
 ];
@@ -44,6 +45,31 @@ foundationc build main.fn --backend c -o main</code></pre></div>
     <p>Inspect backend output directly with <code>emit-llvm</code> or <code>emit-c</code>:</p>
     <div class="snippet"><pre><code>foundationc emit-llvm main.fn -o main.ll
 foundationc emit-c main.fn -o main.c</code></pre></div>
+
+    <h2 id="cgo">Build Go programs that use C</h2>
+    <p>Use Foundation SDK 1.4.13 or later for <code>foundationc cc</code> and <code>foundationc c++</code>. They pass arguments to Clang and preserve the compiler's input, output, and exit status. Install Clang, add the SDK's <code>bin</code> directory to <code>PATH</code>, and verify it with <code>foundationc cc --version</code>. Set <code>FOUNDATION_CLANG</code> if your Clang is outside <code>PATH</code>.</p>
+    <p>Go compiles the Go source. For packages using <code>import "C"</code>, cgo uses <code>CC</code> to compile the C code and drive external linking. Save this example as <code>main.go</code>:</p>
+    <div class="snippet"><pre><code>{`package main
+
+// #include <stdlib.h>
+import "C"
+
+import "fmt"
+
+func main() {
+    fmt.Println(C.abs(-42))
+}`}</code></pre></div>
+    <div class="snippet"><pre><code>CGO_ENABLED=1 CC='foundationc cc' go build -buildmode=pie -o cgo-native main.go
+./cgo-native</code></pre></div>
+    <p>The program prints <code>42</code>.</p>
+    <h3>Cross-build for Linux ARM64</h3>
+    <p>On Ubuntu 24.04 x86-64, install <code>gcc-aarch64-linux-gnu</code> and <code>libc6-dev-arm64-cross</code> to supply the target linker, startup files, headers and libraries. Then select ARM64 for both Go and Clang:</p>
+    <div class="snippet"><pre><code>GOOS=linux GOARCH=arm64 CGO_ENABLED=1 \
+  CC='foundationc cc --target=aarch64-linux-gnu' \
+  go build -buildmode=pie -o cgo-arm64 main.go
+readelf -h cgo-arm64</code></pre></div>
+    <p>The ELF header identifies the machine as <code>AArch64</code>. Run that binary on an ARM64 Linux system. If your cross toolchain uses a separate sysroot, pass its <code>--sysroot</code> argument through <code>CC</code> and install any additional C libraries for the target. For projects with C++ sources, set <code>CXX</code> to <code>foundationc c++</code> with the matching target options.</p>
+    <p><a href="https://pkg.go.dev/cmd/cgo">Go cgo reference</a></p>
 
     <h2 id="cross-targets">Cross-compilation: FreeBSD and SIX</h2>
     <p>Hosted FreeBSD builds take a target triple and a matching base-system sysroot; the SDK links against the target C library.</p>

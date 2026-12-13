@@ -1,0 +1,56 @@
+---
+import Document from '../layouts/Document.astro';
+import { sintyTimingPost as post } from '../site.mjs';
+---
+<Document title={post.title + ' | Foundation Lang'} path={post.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={post.date}>13 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{post.title}</h1>
+            <p class="news-deck">{post.description}</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#timings">A timer on the build command</a></li>
+                    <li><a href="#regionpicker">What one optimization level buys</a></li>
+                    <li><a href="#cache">What survives the next edit</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <p>Sinty OS is the Linux operating system I'm building around Singularity, a Wayland desktop with its own panel, dock, and apps. I use Foundation for the desktop shell. When a change takes longer than usual to compile, it holds up the next thing I want to try in the desktop. <a href="https://sinty.dev/">Sinty OS</a></p>
+                <p>In the <a href="/sinty-build/">first article</a> I traced one of those slow builds to the compiler generating the same contract tables over and over. I found it by looking at the LLVM output. I wanted to start the next investigation with a simpler question. How much time went into checking the program, and how much went into turning it into something I could run?</p>
+
+                <h2 id="timings">A timer on the build command</h2>
+                <p>With Foundation SDK 1.4.13, set this on a build you already run:</p>
+                <figure class="snippet"><pre><code>FOUNDATION_BUILD_TIMINGS=1 foundationc build . -o build/app</code></pre></figure>
+                <p>Foundation writes the time spent loading, checking and lowering the program, emitting backend code, and compiling native inputs and linking. On Linux and macOS it also shows its own peak resident memory. Clang and the linker have separate memory usage, so I still measure those processes if I'm tracking down an out-of-memory build.</p>
+                <p>Foundation Build has <code>--explain</code> and <code>--timings</code> for the steps around compilation. That gives me a way to see when dependency preparation or cache lookup is taking time. If the artifact cache can restore the executable, there's no compiler run to time. When I build workspace members in parallel, I can see the total elapsed time as well as each member's time.</p>
+
+                <h2 id="regionpicker">What one optimization level buys</h2>
+                <p>I tried this on Regionpicker, the small tool that lets you select an area of the Sinty desktop. Foundation took 22.8 seconds to emit its LLVM IR and peaked at about 1,021 MiB. I gave that same IR to Clang 21.1.8 on Linux x86_64 and ran each optimization level three times. <a href="https://github.com/singularityos-lab/singularity-shell/tree/12e4f0e487fae36ae4c94ad9e29f5134c31d6279/regionpicker">Regionpicker source and lock</a> &middot; <a href="https://github.com/mirkobrombin/foundation-lang/commit/61d9544">Compiler revision</a></p>
+                <ul>
+                    <li><code>-O1 -fPIC</code> took 4.08 seconds, peaked at 182 MiB, and produced a 2,085,800-byte object.</li>
+                    <li><code>-O2 -fPIC</code> took 5.23 seconds, peaked at 184 MiB, and produced a 2,088,072-byte object.</li>
+                </ul>
+                <p>I saved about a second in Clang. I'd already spent almost 23 seconds getting to that point. These are medians for the object file, before the final link and before Regionpicker starts. For the desktop shell I'd want to time startup too before changing the optimization level I use every day.</p>
+
+                <h2 id="cache">What survives the next edit</h2>
+                <p>For repeated host builds with compatible Clang and LLD, Foundation can keep the machine code that ThinLTO generated:</p>
+                <figure class="snippet"><pre><code>foundationc build . -o build/app --incremental-cache build/llvm-cache</code></pre></figure>
+                <p>I checked it with a three-file program. The first build wrote four cache entries, and building it again with the same source wrote zero. When I edited one function, the executable picked up the change. LLD wrote three entries and reused the one for the independent module. Foundation still checked and lowered the whole program.</p>
+                <p>The next time a shell build slows down, I want to know whether I need to look at Foundation, at the work I handed to the native toolchain, or at a cache that stopped matching. That gives me somewhere to start before I change a flag and rebuild the desktop again.</p>
+                <p class="article-links"><a href="/sinty-build/">Why a Sinty desktop build took hours</a><a href="/compiler/">Compiler and backends</a></p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+<footer lang="en"><p>Foundation is available under the MIT or Apache 2.0 license.</p></footer>
+</Document>
