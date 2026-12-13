@@ -2349,33 +2349,28 @@ fn semanticCImportShape(&semantic semanticFunction, unshared bool) String {
     shape
 }
 
-fn semanticSharedCImport(
-    &symbols arena<String>,
+fn registerSemanticCImport(
+    &symbols semanticSymbolTable,
     &shapes arena<String>,
     symbol String,
     shape String
 ) bool {
-    if shape == "" return false
-    var index u64 = 0
-    while index < symbols.len() {
-        const current = match symbols.take(index) {
-            None: panic("semantic string slot is empty")
-            Some(current): current
-        }
-        const found = current == symbol
-        symbols.restore(index, $current)
-        if found {
-            const known = match shapes.take(index) {
-                None: panic("semantic shape slot is empty")
-                Some(known): known
-            }
-            const same = known == shape
-            shapes.restore(index, $known)
-            return same
-        }
-        index += 1
+    if addSemanticTableSymbol(&symbols, symbol, shapes.len()) {
+        discard shapes.add(text.Copy(shape))
+        return true
     }
-    false
+    if shape == "" return false
+    const index = match findSemanticTableSymbol(&symbols, symbol) {
+        None: panic("semantic C symbol slot is empty")
+        Some(value): value
+    }
+    const known = match shapes.take(index) {
+        None: panic("semantic shape slot is empty")
+        Some(value): value
+    }
+    const same = known == shape
+    shapes.restore(index, $known)
+    same
 }
 
 fn isSemanticCLayoutRecord(&analyzer semanticAnalyzer, &type semanticType) bool {
@@ -3008,12 +3003,23 @@ fn declareSemanticFunctionsFrom(
     &existing semanticExistingFunctionSymbols
 ) void {
     var foundMain = false
-    var cSymbols = copyStringArena(&existing.cSymbols)
+    var buckets u64 = 16
+    while buckets < 4096 && buckets < source.functions.len() {
+        buckets *= 2
+    }
+    var cSymbols = newSemanticSymbolTableWithBuckets(buckets)
     var cSymbolShapes = newArena<String>()
     var callbackCancelSymbols = copyStringArena(&existing.callbackCancelSymbols)
     var testNames = newArena<String>()
-    while cSymbolShapes.len() < cSymbols.len() {
-        discard cSymbolShapes.add("")
+    var prior u64 = 0
+    while prior < existing.cSymbols.len() {
+        const name = match existing.cSymbols.take(prior) {
+            None: panic("existing C symbol slot is empty")
+            Some(value): value
+        }
+        discard registerSemanticCImport(&cSymbols, &cSymbolShapes, name, "")
+        existing.cSymbols.restore(prior, $name)
+        prior += 1
     }
     var index = first
     while index < source.functions.len() {
@@ -3182,7 +3188,8 @@ fn declareSemanticFunctionsFrom(
                         } else {
                             semantic.callbackCancelSymbol = .Some(
                                 text.Copy(cancelName))
-                            if semanticStringContains(&cSymbols, cancelName) {
+                            if optionU64Present(
+                                findSemanticTableSymbol(&cSymbols, cancelName)) {
                                 analyzer.diagnostics.reportError(
                                     "FDN2181",
                                     "callback cancel symbol conflicts with C symbol " +
@@ -3280,8 +3287,7 @@ fn declareSemanticFunctionsFrom(
                 shape = shape + "..."
             }
             const duplicateCSymbol = !invalidCSymbol &&
-                semanticStringContains(&cSymbols, cSymbol) &&
-                !semanticSharedCImport(&cSymbols, &cSymbolShapes, cSymbol, shape)
+                !registerSemanticCImport(&cSymbols, &cSymbolShapes, cSymbol, shape)
             if invalidCSymbol {
                 analyzer.diagnostics.reportError(
                     "FDN2110",
@@ -3303,11 +3309,6 @@ fn declareSemanticFunctionsFrom(
                     "C symbol conflicts with callback cancel symbol " + cSymbol,
                     function.span
                 )
-            }
-            if !invalidCSymbol && !duplicateCSymbol &&
-                !semanticStringContains(&cSymbols, cSymbol) {
-                discard cSymbols.add(text.Copy(cSymbol))
-                discard cSymbolShapes.add(text.Copy(shape))
             }
             if listLength(&function.typeParameters) != 0 {
                 analyzer.diagnostics.reportError(
