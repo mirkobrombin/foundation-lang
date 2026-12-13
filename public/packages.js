@@ -76,22 +76,43 @@ function compareVersion(left, right) {
     return leftParts.length - rightParts.length;
 }
 
+const topics = {
+    'Desktop and UI': 'sit sinty wayland vt xdg',
+    'Networking': 'cast download dtls mdns netkind rtp srtp stun upnp webrtc websocket wfd wpactl',
+    'Security': 'crypto ed25519 fido2 pam recoverycode sandbox sealedlog sintytpm tpm2',
+    'Data and files': 'compress dirwatch flate gofiles gojson gvdb gvariant keyfile protobuf sysfiles tar texts xml zip',
+    'Media': 'drm mpegts pixels pulse v4l2 vaapi',
+    'Tools': 'flags foundation reals',
+};
+
+function category(name) {
+    const prefix = name.split('.')[0];
+    return Object.keys(topics).find(topic => topics[topic].split(' ').includes(prefix)) || 'System';
+}
+
 function packageRow(versions) {
     const latest = versions.find(release => !release.yanked);
     const row = document.createElement('li');
     const title = element('h2', '');
     title.append(link(latest.name, '/package/?name=' + encodeURIComponent(latest.name)),
         element('span', latest.version));
-    const count = versions.length;
-    const details = releaseDetails(latest, count + (count === 1 ? ' version' : ' versions') + ' · ');
-    row.append(title, element('p', latest.description), details);
+    const details = releaseDetails(latest, versions.length + (versions.length === 1 ? ' version' : ' versions') + ' · ');
+    const platforms = element('div', '');
+    platforms.className = 'platform-tags';
+    for (const [key, name] of Object.entries({ linux: 'Linux', macos: 'macOS', windows: 'Windows' })) {
+        if (latest.targets?.includes(key)) platforms.append(element('span', name));
+    }
+    row.append(title, element('p', latest.description), platforms, details);
     return row;
 }
 
 function showCatalog(releases) {
-    const search = document.querySelector('#package-search');
     const query = document.querySelector('#package-query');
     const results = document.querySelector('#package-results');
+    const filters = document.querySelector('#catalog-filters');
+    const sort = document.querySelector('#package-sort');
+    const clear = document.querySelector('#catalog-clear');
+    const params = new URLSearchParams(location.search);
     const packages = new Map();
     for (const release of releases) {
         if (!packages.has(release.name)) packages.set(release.name, []);
@@ -100,19 +121,65 @@ function showCatalog(releases) {
     const entries = [...packages.values()]
         .filter(versions => versions.some(release => !release.yanked))
         .sort((a, b) => a[0].name.localeCompare(b[0].name));
+    const groups = ['All packages', ...Object.keys(topics), 'System'];
+    const buttons = groups.map(group => {
+        const button = element('button', group);
+        button.type = 'button';
+        button.append(element('span', ''));
+        button.addEventListener('click', () => {
+            selected = group;
+            render();
+        });
+        document.querySelector('#catalog-topics').append(button);
+        return button;
+    });
+    let selected = groups.find(group => group === params.get('category')) || groups[0];
+    query.value = params.get('q') || '';
+    sort.value = ['reverse', 'versions'].includes(params.get('sort')) ? params.get('sort') : 'name';
+    const targets = Array.from(filters.querySelectorAll('input'));
+    for (const input of targets) input.checked = params.getAll('target').includes(input.value);
     const render = () => {
         const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const matches = entries.filter(versions => {
-            const text = versions.map(({name, description, version}) => [name, description, version].join(' '))
+        const platforms = targets.filter(input => input.checked).map(input => input.value);
+        const available = entries.filter(versions => {
+            const latest = versions.find(release => !release.yanked);
+            if (!platforms.every(key => latest.targets?.includes(key))) return false;
+            const text = versions.map(({ name, description, version }) => [name, description, version].join(' '))
                 .join(' ').toLowerCase();
             return terms.every(term => text.includes(term));
         });
+        const inGroup = (versions, group) => group === groups[0] || category(versions[0].name) === group;
+        buttons.forEach((button, index) => {
+            button.setAttribute('aria-pressed', String(groups[index] === selected));
+            button.lastElementChild.textContent = available.filter(item => inGroup(item, groups[index])).length;
+        });
+        const matches = available.filter(item => inGroup(item, selected));
+        if (sort.value === 'reverse') matches.reverse();
+        if (sort.value === 'versions') matches.sort((a, b) => b.length - a.length);
         results.replaceChildren(...matches.map(packageRow));
         status.textContent = !entries.length ? 'No packages have been published yet.' :
             !matches.length ? 'No packages match your search.' :
                 matches.length + (matches.length === 1 ? ' package' : ' packages');
+        const url = new URL(location.href);
+        url.search = '';
+        if (query.value) url.searchParams.set('q', query.value);
+        if (selected !== groups[0]) url.searchParams.set('category', selected);
+        for (const target of platforms) url.searchParams.append('target', target);
+        clear.hidden = !url.search;
+        if (sort.value !== 'name') url.searchParams.set('sort', sort.value);
+        if (url.href !== location.href) history.replaceState(null, '', url);
     };
-    search.hidden = false;
+    document.querySelector('#catalog-total').textContent = entries.length + ' packages · ' + releases.length + ' releases';
+    document.querySelector('#package-search').hidden = filters.hidden = sort.hidden = false;
+    clear.addEventListener('click', () => {
+        selected = groups[0];
+        query.value = '';
+        for (const target of targets) target.checked = false;
+        render();
+        query.focus();
+    });
+    filters.addEventListener('change', render);
+    sort.addEventListener('change', render);
     query.addEventListener('input', render);
     render();
 }

@@ -1,17 +1,27 @@
 ---
+import Guide from '../components/Guide.astro';
+import CompilerStack from '../components/CompilerStack.astro';
 import Document from '../layouts/Document.astro';
 import { sdkPath } from '../site.mjs';
+
+const sections = [
+    ['build', 'Compilation'],
+    ['fir', 'Foundation IR'],
+    ['cross-targets', 'Cross-compilation: FreeBSD and SIX'],
+    ['bootstrap', 'Self-hosting bootstrap'],
+];
 ---
 <Document title="Compiler and backends | Foundation Lang" path="/compiler/" bodyClass="compiler-page">
 <Fragment slot="head">
 <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css">
 </Fragment>
-<main>
-    <div class="intro">
+<Guide sections={sections}>
+    <div class="intro" slot="intro">
         <h1>Compiler and backends</h1>
         <p>Foundation compiles ahead of time to native machine code through LLVM by default, or emits C11 for an external C toolchain.</p>
     </div>
+    <div class="guide-art" slot="illustration"><CompilerStack /></div>
 
     <h2 id="build">Compilation</h2>
     <p>Compile a source file or package with <code>foundationc build</code>; pass <code>--backend c</code> to emit C11 instead of LLVM IR.</p>
@@ -42,10 +52,10 @@ foundationc emit-c main.fn -o main.c</code></pre></div>
     <p>For the native SIX ABI, compile a freestanding static library and link it against the SIX native SDK, which provides the entry point, ABI note, and <code>libsix.a</code>.</p>
     <div class="snippet"><pre><code>foundationc build-library native --kind static --target six \
   --triple aarch64-unknown-freebsd15.1 -o six-library</code></pre></div>
-    <p>For amd64 targets, substitute <code>x86_64-unknown-freebsd15.1</code>. <a data-sdk-ref="blob/docs/language.md#target-selection" href={sdkPath("blob", "/docs/language.md#target-selection")}>Target selection reference</a>.</p>
+    <p>For amd64 targets, substitute <code>x86_64-unknown-freebsd15.1</code>. <a href="/docs/language/#target-selection">Target selection reference</a>.</p>
 
     <h2 id="bootstrap">Self-hosting bootstrap</h2>
     <p>The SDK ships the self-hosted compiler written in Foundation. Release builds compile the new compiler from a prior SDK through the C backend, rebuild it with itself, and verify identical C output across the last two stages.</p>
-    <p><a data-sdk-ref="blob/docs/compiler.md" href={sdkPath("blob", "/docs/compiler.md")}>Compiler implementation guide</a></p>
-</main>
+    <p><a href="/docs/compiler/">Compiler implementation guide</a></p>
+</Guide>
 </Document>

@@ -1,0 +1,53 @@
+---
+const mark = 'M451.3 194.5H686.3v157H452.4L311.3 471.2V313.3Z M310.5 546.3L451.5 428.1L687.3 427.5L582.5 550H452.5L453.3 667.1L310.5 801Z';
+const levels = [
+    { y: 306, name: 'LLVM / C11', edge: '#800031', face: '#c10052' },
+    { y: 222, name: 'Foundation IR', edge: '#e982a8', face: '#ffd4e4' },
+    { y: 138, name: 'Source', edge: '#f5cadc', face: '#fff9fb' },
+];
+---
+<svg class="stack" viewBox="0 0 600 460" role="img" aria-label="Foundation source, Foundation IR, LLVM or C11">
+    <defs>
+        <pattern id="grid" width="56" height="28" patternUnits="userSpaceOnUse">
+            <path d="M0 0L56 28M0 28L56 0" stroke="currentColor" opacity=".13" stroke-width=".8"/>
+        </pattern>
+        <radialGradient id="fade"><stop offset=".48" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+        <mask id="field"><ellipse cx="300" cy="235" rx="310" ry="225" fill="url(#fade)"/></mask>
+        <linearGradient id="light" x2="1" y2=".6">
+            <stop stop-color="#fff" stop-opacity=".36"/><stop offset=".64" stop-color="#fff" stop-opacity="0"/>
+        </linearGradient>
+        <path id="plate" d="M-173 -6L-12 -86Q0 -92 12 -86L173 -6Q185 0 173 6L12 86Q0 92 -12 86L-173 6Q-185 0 -173 -6Z"/>
+        <pattern id="contacts" width="7" height="12" patternUnits="userSpaceOnUse">
+            <path d="M2 3v6" stroke="#ffe0ec" stroke-width="2"/>
+        </pattern>
+    </defs>
+    <path d="M0 0H600V460H0Z" mask="url(#field)" fill="url(#grid)"/>
+    <g transform="translate(288 331)" opacity=".15"><use href="#plate" fill="#c10052"/></g>
+    {levels.map(({y, edge, face, name}, i) => (
+        <g transform={'translate(288 ' + y + ')'}>
+            <g class={'tier tier-' + i}>
+                <path d="M-179 0v15q0 3 6 6l161 80q12 6 24 0l161-80q6-3 6-6V0Z" fill={edge} stroke="#a60046" stroke-linejoin="round"/>
+                <path d="M0 89v15q6 0 12-3l161-80q6-3 6-6V0Z" fill="#6f0036" opacity=".21"/>
+                <use href="#plate" fill={face} stroke="#a60046" stroke-width="1.25"/>
+                <use href="#plate" fill="url(#light)"/>
+                <use href="#plate" transform="scale(.915)" stroke={i === 0 ? '#ff8cb8' : '#dc578b'} fill="none" stroke-dasharray={i === 2 ? '0' : '3 4'} opacity=".65"/>
+                {i === 2 ? (
+                    <g transform="matrix(.218 .109 -.218 .109 0 -109)">
+                        <path d={mark} fill="#850039" transform="translate(19 19)"/>
+                        <path d={mark} fill="#c10052" stroke="#c10052" stroke-width="3"/>
+                    </g>
+                ) : (
+                    <g fill="none" stroke={i === 0 ? '#ffbcda' : '#c10052'} stroke-width="1.3">
+                        {Array.from({ length: 11 }, (_, n) => <path d={'M' + (n*10-136) + ' ' + (n*5+10) + 'l24 -12h32l36 -18'} />)}
+                    </g>
+                )}
+                <path transform="matrix(1 -.5 0 1 43 70)" d="M0 0h78v12H0Z" fill="url(#contacts)"/>
+                <g transform={i === 1 ? 'translate(-146 23)' : 'translate(146 23)'}>
+                    <path d={i === 1 ? 'M0 0l-43 22h-77' : 'M0 0l43 22h93'} stroke="currentColor" fill="none"/>
+                    <circle r="4" fill="var(--accent)" stroke="var(--page)" stroke-width="1.5"/>
+                    <text x={i === 1 ? -120 : 136} y="14" text-anchor={i === 1 ? 'start' : 'end'} fill="currentColor">{i === 1 ? 'FIR' : name}</text>
+                </g>
+            </g>
+        </g>
+    ))}
+</svg>

@@ -1,6 +1,7 @@
 ---
+import ReleaseRow from '../components/ReleaseRow.astro';
 import Document from '../layouts/Document.astro';
-import { sdkPatchReleases } from '../site.mjs';
+import { sdkReleases } from '../site.mjs';
 ---
 <Document title="News | Foundation Lang" path="/news/" bodyClass="news-page">
 <Fragment slot="head">
@@ -8,7 +9,7 @@ import { sdkPatchReleases } from '../site.mjs';
 <link rel="stylesheet" href="/site.css">
 </Fragment>
 <main class="page-width">
-    <h1 class="news-index-title">News</h1>
+    <div class="archive-top"><h1 class="news-index-title">News</h1><a href="/news/feed.xml">RSS feed ↗</a></div>
     <article class="news-row news-feature">
                 <div class="news-meta"><time datetime="2026-12-01">1 December 2026</time><span>Project</span></div>
                 <div>
@@ -16,87 +17,26 @@ import { sdkPatchReleases } from '../site.mjs';
                     <p>Moving from Go Foundation libraries to a compiled language with application contracts in source.</p>
                 </div>
     </article>
+    <div class="archive-top">
+        <h2>Release archive</h2>
+        <input type="search" id="release-filter" aria-label="Search releases" placeholder="Search releases">
+    </div>
+    <p id="no-releases" hidden>No matching releases.</p>
     <ol class="news-archive">
-        {sdkPatchReleases.map(release => (
-            <li class="news-row">
-                <div class="news-meta"><time datetime={release.date}>{new Date(release.date).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' })}</time><span>SDK</span></div>
-                <div>
-                    <h2><a href={release.url}>{release.title} <span aria-hidden="true">&nearr;</span></a></h2>
-                    <p>{release.description}</p>
-                </div>
-            </li>
-        ))}
-        <li class="news-row">
-            <div class="news-meta"><span>SDK 1.4.0</span></div>
-            <div>
-                <h2><a href="/foundation-sdk-1-4-0/">Foundation SDK 1.4.0</a></h2>
-                <p>Interactive shell, cached shebang scripts, and standalone shell binaries for Linux x86_64 and ARM64.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-07">7 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="/foundation-sdk-1-3-0/">Foundation SDK 1.3.0</a></h2>
-                <p>FreeBSD and SIX cross targets, read-only JSON documents, and byte buffer replacement.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-06">6 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.3">Foundation SDK 1.2.3 <span aria-hidden="true">&nearr;</span></a></h2>
-                <p>Release discarded match values on early return and loop exits.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-05">5 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.2">Foundation SDK 1.2.2 <span aria-hidden="true">&nearr;</span></a></h2>
-                <p>Release owned values when a loop returns after a reassignment inside a match.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-04">4 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.2.1">Foundation SDK 1.2.1 <span aria-hidden="true">↗</span></a></h2>
-                <p>Coding agents can see when a new SDK is available and read its release notes.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-04">4 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="/foundation-sdk-1-2-0/">Foundation SDK 1.2.0</a></h2>
-                <p>Self-hosted <code>foundationc</code> by default, local MCP tooling via <code>foundation-mcp</code>, and LLVM bitcode host builds.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-03">3 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="/foundation-sdk-1-1-0/">Foundation SDK 1.1.0</a></h2>
-                <p>C-compatible struct layouts, inline Linux syscalls, and iterative JSON parsing and cleanup.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-12-02">2 December 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="/foundation-sdk-1-0-2/">Foundation SDK 1.0.2</a></h2>
-                <p>Inline checked arithmetic, TLS descriptors for Linux shared libraries, and self-hosted package fetching.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-11-30">30 November 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.1">Foundation SDK 1.0.1 <span aria-hidden="true">↗</span></a></h2>
-                <p>Fixes cleanup of temporary values and ships OpenSSL provider bindings. Language 1 and ABI 1 stay the same.</p>
-            </div>
-        </li>
-        <li class="news-row">
-            <div class="news-meta"><time datetime="2026-11-27">27 November 2026</time><span>SDK</span></div>
-            <div>
-                <h2><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.0.0">Foundation SDK 1.0.0 <span aria-hidden="true">↗</span></a></h2>
-                <p>The first stable SDK release, with downloads for Linux, macOS, and Windows.</p>
-            </div>
-        </li>
+        {sdkReleases.map(release => <ReleaseRow release={release} />)}
     </ol>
 </main>
 <footer lang="en"><p>Foundation is available under the MIT or Apache 2.0 license.</p></footer>
+<script>
+    const search = document.querySelector<HTMLInputElement>('#release-filter')!;
+    const releases = document.querySelectorAll<HTMLElement>('.news-archive .news-row');
+    search.addEventListener('input', () => {
+        let found = false;
+        for (const release of releases) {
+            release.hidden = !release.textContent?.toLowerCase().includes(search.value.toLowerCase().trim());
+            if (!release.hidden) found = true;
+        }
+        document.getElementById('no-releases')!.hidden = found;
+    });
+</script>
 </Document>

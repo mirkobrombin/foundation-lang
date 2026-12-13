@@ -1,19 +1,31 @@
 ---
+import Guide from '../components/Guide.astro';
 import Document from '../layouts/Document.astro';
 import { repository, sdkPath, sdkVersion } from '../site.mjs';
+
+const sections = [
+    ['install', 'Installation'],
+    ['run', 'HTTP server example'],
+    ['routing', 'Dependency injection and routing'],
+    ['check', 'Static service checking'],
+    ['next', 'Next steps'],
+];
 ---
 <Document title="Getting started | Foundation Lang" path="/getting-started/">
 <Fragment slot="head">
 <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css">
 </Fragment>
-<main>
-    <div class="intro">
+<Guide sections={sections}>
+    <div class="intro" slot="intro">
         <h1>Getting started</h1>
         <p>Install the SDK, build a minimal HTTP route with compile-time dependency injection, and verify static service checking.</p>
     </div>
+    <div class="guide-art install" slot="illustration">
+        <a class="action-link hero-action" href="/#download">↓ Foundation SDK <span data-sdk-version>{sdkVersion}</span></a>
+        <a class="action-link" href="/greeting.fn" download>↓ greeting.fn</a>
+    </div>
 
-    <p><a href="/coding-agents/">Coding agent integration</a></p>
 
     <h2 id="install">Installation</h2>
     <p><a class="sdk-link" data-sdk-release href={repository + "/releases/latest"}><span aria-hidden="true">↓</span> Foundation SDK <span data-sdk-version>{sdkVersion}</span></a></p>
@@ -29,7 +41,7 @@ import { repository, sdkPath, sdkVersion } from '../site.mjs';
     <div class="snippet"><pre><code>curl http://127.0.0.1:8080/hello</code></pre></div>
     <p>The endpoint returns <code>Hello, Foundation</code>.</p>
 
-    <h2>Dependency injection and routing</h2>
+    <h2 id="routing">Dependency injection and routing</h2>
     <p>The route injects <code>Greeter</code>, and the compiler verifies service registration and method resolution at compile time:</p>
     <figure class="snippet">
         <figcaption>greeting.fn</figcaption>
@@ -60,10 +72,11 @@ import { repository, sdkPath, sdkVersion } from '../site.mjs';
     <div class="snippet"><pre><code>foundationc check greeting.fn</code></pre></div>
     <p>The compiler emits <code>FDN2357</code> because no service provides <code>String</code> for <code>prefix</code>.</p>
 
-    <h2>Next steps</h2>
+    <h2 id="next">Next steps</h2>
+    <p><a href="/coding-agents/">Coding agent integration</a></p>
     <ul>
-        <li><a data-sdk-ref="blob/docs/framework/web.md" href={sdkPath("blob", "/docs/framework/web.md")}>HTTP package guide</a></li>
+        <li><a href="/docs/framework/web/">HTTP package guide</a></li>
         <li><a data-sdk-ref="tree/examples/web-app" href={sdkPath("tree", "/examples/web-app")}>Web application example</a> with request binding and middleware</li>
     </ul>
-</main>
+</Guide>
 </Document>

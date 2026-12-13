@@ -16,6 +16,8 @@ function updateLinks(markup) {
   return markup.replace(/\b(href|src)="([^"]+)"/g, (original, attribute, value) => {
     if (value.startsWith('#')) return original;
     const url = new URL(value, origin + path);
+    const doc = url.href.match(/^https:\/\/github\.com\/mirkobrombin\/foundation-lang\/(?:blob|tree)\/[^/]+(\/docs\/[^#]+?)(?:\.md)?(#.*)?$/);
+    if (doc) return attribute + '="' + doc[1] + '/' + (doc[2] || '') + '"';
     if (url.origin !== origin) return original;
     return attribute + '="' + publicPath(url.pathname) + url.search + url.hash + '"';
   });
@@ -26,4 +28,46 @@ const content = showHeader ? body.replace(/<header>[\s\S]*?<\/header>/, '') : bo
 <Document {title} path={publicPath(path)} {bodyClass} {showHeader}>
   <Fragment slot="head" set:html={updateLinks(legacyHead)} />
   <Fragment set:html={updateLinks(content)} />
+  <script>
+    const chapters = document.querySelectorAll<HTMLHeadingElement>('.article-copy h3[id]');
+    const outline = document.querySelector('.article-outline');
+    if (chapters.length && outline) {
+        const input = document.createElement('input');
+        input.type = 'search';
+        const labels: Record<string, string> = { en: 'Find a chapter', it: 'Cerca un capitolo', es: 'Buscar capítulo' };
+        input.placeholder = labels[document.documentElement.lang] || labels.en;
+        input.setAttribute('aria-label', input.placeholder);
+        const matches = document.createElement('ul');
+        const contents = outline.querySelector('ul')!;
+        outline.prepend(input, matches);
+        input.addEventListener('input', () => {
+            const query = input.value.toLowerCase().trim();
+            contents.hidden = !!query;
+            matches.replaceChildren();
+            if (!query) return;
+            for (const heading of chapters) {
+                if (!heading.textContent?.toLowerCase().includes(query)) continue;
+                const item = document.createElement('li');
+                const link = document.createElement('a');
+                link.href = '#' + heading.id;
+                link.textContent = heading.textContent;
+                item.append(link);
+                matches.append(item);
+            }
+        });
+    }
+    const workloads = document.querySelectorAll<HTMLElement>('.workload');
+    if (workloads.length) {
+        const picker = document.createElement('select');
+        picker.setAttribute('aria-label', 'Jump to workload');
+        picker.append(new Option('Jump to workload', ''));
+        for (const workload of workloads) {
+            picker.append(new Option(workload.querySelector('h2')!.textContent || workload.id, workload.id));
+        }
+        picker.addEventListener('change', () => {
+            if (picker.value) location.hash = picker.value;
+        });
+        document.querySelector('.benchmark-archive')!.after(picker);
+    }
+  </script>
 </Document>

@@ -1,0 +1,61 @@
+---
+const states = [
+    { name: 'Draft', x: 103, y: 189 },
+    { name: 'Submitted', x: 300, y: 91 },
+    { name: 'Paid', x: 497, y: 189 },
+    { name: 'Cancelled', x: 300, y: 287 },
+];
+---
+<div class="machine" role="group" aria-label="Order state machine">
+    <svg viewBox="0 0 600 370" role="img" aria-label="Submit a draft, then pay. A draft or a submitted order can be cancelled.">
+        <defs>
+            <pattern id="mesh" width="48" height="24" patternUnits="userSpaceOnUse">
+                <path d="M0 0L48 24M0 24L48 0" stroke="currentColor" opacity=".14" stroke-width=".8"/>
+            </pattern>
+            <radialGradient id="wash"><stop offset=".54" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+            <mask id="field"><ellipse cx="300" cy="194" rx="335" ry="192" fill="url(#wash)"/></mask>
+            <marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="var(--accent)"/></marker>
+            <path id="tile" d="M-78 -5L-10 -39Q0 -44 10 -39L78 -5Q88 0 78 5L10 39Q0 44 -10 39L-78 5Q-88 0 -78 -5Z"/>
+        </defs>
+        <rect width="600" height="370" mask="url(#field)" fill="url(#mesh)"/>
+        <g stroke="var(--accent)" stroke-width="2" fill="none" marker-end="url(#arrow)">
+            <path d="M147 177l104 -52"/><path d="M343 124l105 52"/>
+            <path d="M147 222l103 52"/><path d="M300 147v97"/>
+        </g>
+        <g fill="currentColor" font-size="15" text-anchor="middle">
+            <text transform="translate(193 133) rotate(-26.56)">Submit</text>
+            <text transform="translate(407 135) rotate(26.56)">Pay</text>
+            <text transform="translate(205 234) rotate(26.56)">Cancel</text>
+            <text x="343" y="199">Cancel</text>
+        </g>
+        {states.map(({name, x, y}, i) => (
+            <g transform={'translate('+x+' '+y+')'} data-order-state={i} aria-current={i === 0 ? 'step' : undefined}>
+                <use href="#tile" y="26" fill="#c10052" opacity=".16"/>
+                <g class="order-block" stroke="#a60046" stroke-linejoin="round">
+                    <path d="M-83 0v19q0 3 5 5l68 34q10 5 20 0l68-34q5-2 5-5V0Z" fill="var(--edge)"/>
+                    <path d="M0 42V60q5 0 10-2l68-34q5-2 5-5V0Z" fill="#68012c" opacity=".22"/>
+                    <use href="#tile" fill="var(--face)"/>
+                    <use href="#tile" transform="scale(.89)" stroke="var(--ink)" stroke-width=".8" opacity=".65" fill="none"/>
+                    <g transform="matrix(.92 .46 -.92 .46 0 0)" fill="none" stroke="var(--ink)" stroke-width="4" stroke-linecap="round">
+                        {i === 0 && <path d="M-17-23H6L17-12V23H-17ZM6-23V-12H17M-8-2H8M-8 7H8M-8 15H2"/>}
+                        {i === 1 && <path d="M-24-3L22-22L6 23L-3 5ZM-3 5L22-22"/>}
+                        {i === 2 && <><circle r="23"/><path transform="rotate(-35)" d="M-11 0l8 9L12-9"/></>}
+                        {i === 3 && <><circle r="23"/><path transform="rotate(-45)" d="M-9-9L9 9M-9 9L9-9"/></>}
+                    </g>
+                    <path d="M-69 15v7m6-4v7m6-4v7" stroke="var(--ink)" stroke-width="2"/>
+                </g>
+                <text y={i === 3 ? 83 : -61} x={i === 1 ? 0 : i === 0 ? -12 : 12} fill="currentColor" text-anchor="middle">{name}</text>
+            </g>
+        ))}
+    </svg>
+    <div class="order-panel">
+        <code>state_machine Order</code>
+        <output data-output="order" aria-live="polite">State: Draft</output>
+        <div data-demo="order">
+            <button type="button" value="0">Submit</button>
+            <button type="button" value="1">Pay</button>
+            <button type="button" value="2">Cancel</button>
+            <button type="button" value="-1">Reset</button>
+        </div>
+    </div>
+</div>

@@ -1,7 +1,8 @@
+import { docs } from '../docs.mjs';
 import { absolute, pages } from '../site.mjs';
 
 export function getStaticPaths() {
-  return Object.keys(pages).filter((path) => path !== '/' && !['/book/', '/book/es/', '/book/it/'].includes(path))
+  return Object.keys({ ...pages, ...docs }).filter((path) => path !== '/' && !['/book/', '/book/es/', '/book/it/'].includes(path))
     .map((path) => ({ params: { legacy: path.slice(1, -1) }, props: { path } }));
 }
 

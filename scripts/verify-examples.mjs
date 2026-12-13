@@ -30,3 +30,13 @@ for (const [index, hole] of holes.entries()) {
 }
 assert.notEqual(trace(holes[0], holes[0].tee, [-60, 45, 14, 100], wasm).result, 'Captured');
 console.log('Foundation Wasm examples and all three Orbital Links holes verified.');
+
+for (const phase of [0, 1.5, 3]) {
+    const point = (u, v) => [0, 1, 2].map(axis => wasm.knot_project(u, v, phase, .4, .6, axis));
+    for (let i = 0; i < 32; i++) {
+        const t = 2 * Math.PI * i / 32;
+        for (const [a, b] of [[point(0, t), point(2*Math.PI, t)], [point(t, 0), point(t, 2*Math.PI)]]) {
+            assert.ok(a.every((value, axis) => Number.isFinite(value) && Math.abs(value - b[axis]) < .00001));
+        }
+    }
+}

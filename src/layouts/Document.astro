@@ -3,7 +3,7 @@ import Header from '../components/Header.astro';
 import { absolute, author, bookAlternates, coverFor, origin, pages, repository } from '../site.mjs';
 
 const { title, path, bodyClass, showHeader = true } = Astro.props;
-const page = pages[path];
+const page = Astro.props.metadata ?? pages[path];
 const lang = page.lang ?? 'en';
 const canonical = absolute(path);
 const label = title.replace(/ \| Foundation Lang$/, '');
@@ -101,6 +101,8 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
 <meta name="twitter:image:alt" content={cover.alt}>
 <script is:inline type="application/ld+json" set:html={jsonLd}></script>
 <slot name="head" />
+<link rel="preload" href="/assets/type/outfit.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/design.css">
 </head>
 <body class={bodyClass}>
 {showHeader && <Header {path} />}

@@ -1,0 +1,54 @@
+---
+const server = { command: 'foundation-mcp', args: ['stdio'] };
+const config = { mcpServers: { foundation: server } };
+const clients = [
+    ['Claude Code', 'claude-color', 'https://code.claude.com/docs/en/mcp', 'Terminal', 'claude mcp add --transport stdio foundation -- foundation-mcp stdio'],
+    ['Codex', 'codex-color', 'https://developers.openai.com/codex/mcp/', 'Terminal', 'codex mcp add foundation -- foundation-mcp stdio'],
+    ['Gemini CLI', 'gemini-color', 'https://geminicli.com/docs/tools/mcp-server/', '.gemini/settings.json', config],
+    ['Cursor', 'cursor', 'https://cursor.com/docs/context/mcp', '.cursor/mcp.json', config],
+    ['GitHub Copilot', 'githubcopilot', 'https://code.visualstudio.com/docs/copilot/customization/mcp-servers', '.vscode/mcp.json', { servers: { foundation: { type: 'stdio', ...server } } }],
+    ['OpenCode', 'opencode', 'https://opencode.ai/docs/mcp-servers/', 'opencode.json', { mcp: { foundation: { type: 'local', command: ['foundation-mcp', 'stdio'] } } }],
+];
+---
+<div class="clients">
+    <div class="client-picker" role="group" aria-label="MCP client">
+        {clients.map(([name, icon], index) => (
+            <button type="button" aria-label={name} title={name} aria-pressed={index === 0 ? 'true' : 'false'}>
+                <img class={icon.endsWith('-color') ? '' : 'mono-icon'} src={'/assets/clients/' + icon + '.svg'} width="28" height="28" alt="">
+            </button>
+        ))}
+    </div>
+    {clients.map(([name, , url, file, value], index) => (
+        <div class="client-config" hidden={index !== 0}>
+            <div><strong>{name}</strong><a href={url}>{file} ↗</a></div>
+            <pre><code>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</code></pre>
+            <div><span>foundation-mcp · stdio</span><button type="button">Copy</button></div>
+        </div>
+    ))}
+</div>
+<script>
+    for (const root of document.querySelectorAll('.clients')) {
+        const tabs = root.querySelectorAll('button[aria-pressed]');
+        const panels = root.querySelectorAll<HTMLElement>('.client-config');
+        tabs.forEach((tab, index) => {
+            tab.addEventListener('click', () => {
+                tabs.forEach((other, id) => {
+                    other.setAttribute('aria-pressed', String(index === id));
+                    panels[id].hidden = index !== id;
+                });
+            });
+            const button = panels[index].querySelector('button')!;
+            const code = panels[index].querySelector('code')!;
+            button.addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(code.textContent || '');
+                    button.textContent = 'Copied';
+                } catch {
+                    window.getSelection()?.selectAllChildren(code);
+                    button.textContent = 'Selected';
+                }
+                setTimeout(() => button.textContent = 'Copy', 1500);
+            });
+        });
+    }
+</script>

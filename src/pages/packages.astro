@@ -1,4 +1,5 @@
 ---
+import RegistryArt from '../components/RegistryArt.astro';
 import Document from '../layouts/Document.astro';
 ---
 <Document title="Packages | Foundation Lang" path="/packages/">
@@ -6,20 +7,46 @@ import Document from '../layouts/Document.astro';
 <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css?v=packages-2">
 </Fragment>
-<main>
-    <div class="intro">
-        <h1>Packages</h1>
-        <p>Search published Foundation packages and release versions.</p>
+<main class="page-width catalog">
+    <div class="catalog-head">
+        <div>
+            <h1>Packages</h1>
+            <p>Search published Foundation packages and release versions.</p>
+            <search id="package-search" hidden>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                <input id="package-query" aria-label="Search packages" type="search" placeholder="Name, description, or version" autocomplete="off">
+            </search>
+            <div class="catalog-meta"><span id="catalog-total"></span><a href="#publish">Publish a package ↗</a></div>
+        </div>
+        <RegistryArt />
     </div>
-
-    <search id="package-search" hidden>
-        <label for="package-query">Search packages</label>
-        <input id="package-query" type="search" placeholder="Name, description, or version" autocomplete="off">
-    </search>
-    <p id="package-status" role="status"></p>
-    <ul id="package-results" class="package-list" role="list" aria-label="Package results"></ul>
-
-    <section aria-labelledby="publish-title">
+    <div class="catalog-body">
+        <aside id="catalog-filters" hidden>
+            <fieldset>
+                <legend>Platform</legend>
+                {['Linux', 'macOS', 'Windows'].map(name => (
+                    <label><input type="checkbox" value={name.toLowerCase()} />{name}</label>
+                ))}
+            </fieldset>
+            <fieldset>
+                <legend>Categories</legend>
+                <div id="catalog-topics"></div>
+            </fieldset>
+        </aside>
+        <div>
+            <div class="catalog-tools">
+                <p id="package-status" role="status">Loading packages...</p>
+                <button type="button" id="catalog-clear" hidden>Clear filters</button>
+                <select id="package-sort" aria-label="Sort packages" hidden>
+                    <option value="name">Name (A-Z)</option>
+                    <option value="versions">Most versions</option>
+                    <option value="reverse">Name (Z-A)</option>
+                </select>
+            </div>
+            <ul id="package-results" class="package-list" role="list" aria-label="Package results"></ul>
+        </div>
+    </div>
+    <section id="publish" aria-labelledby="publish-title">
         <h2 id="publish-title">Publishing</h2>
         <p>Submit a public GitHub repository to the package catalog with Foundation Build:</p>
         <div class="snippet"><pre><code>foundation registry publish . --description "Describe your package"</code></pre></div>

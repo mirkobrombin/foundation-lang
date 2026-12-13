@@ -52,6 +52,7 @@ export function bookAlternates(path) {
 }
 
 export function coverFor(path) {
+  if (path === '/404.html' || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -62,18 +63,30 @@ export const latestSdkRelease = {
   url: sdkPath('releases/tag'),
 };
 
-export const sdkPatchReleases = [
+export const sdkReleases = [
   latestSdkRelease,
   { title: 'Foundation SDK 1.4.8', url: repository + '/releases/tag/v1.4.8', date: '2026-12-11', description: 'Lint diagnostics keep identifier highlights on UTF-8 character boundaries.' },
   { title: 'Foundation SDK 1.4.7', url: repository + '/releases/tag/v1.4.7', date: '2026-12-11', description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.' },
   { title: 'Foundation SDK 1.4.6', url: repository + '/releases/tag/v1.4.6', date: '2026-12-10', description: 'The compiler indexes methods by owner and name to speed up semantic analysis.' },
   { title: 'Foundation SDK 1.4.5', url: repository + '/releases/tag/v1.4.5', date: '2026-12-10', description: 'The compiler points to the reserved name, trailing comma, or misplaced else that caused a syntax error.' },
   { title: 'Foundation SDK 1.4.4', url: repository + '/releases/tag/v1.4.4', date: '2026-12-09', description: 'Independent fnsh MCP sessions can run in parallel. The SDK also fixes callback compilation and preserves JSON object field order.' },
+  { title: 'Foundation SDK 1.4.3', url: repository + '/releases/tag/v1.4.3', date: '2026-12-09', description: 'Use cd to change directories in an interactive fnsh-sh-compact session.' },
+  { title: 'Foundation SDK 1.4.2', url: repository + '/releases/tag/v1.4.2', date: '2026-12-09', description: 'Run Foundation commands through fnsh MCP. C builds now read function values from the task frame.' },
+  { title: 'Foundation SDK 1.4.1', url: repository + '/releases/tag/v1.4.1', date: '2026-12-08', description: 'The compiler now checks for AVX support in position-independent x86 code.' },
+  { title: 'Foundation SDK 1.4.0', url: absolute('/foundation-sdk-1-4-0/'), date: '2026-12-08', description: 'Interactive shell, cached shebang scripts, and standalone shell binaries for Linux x86_64 and ARM64.' },
+  { title: 'Foundation SDK 1.3.1', url: repository + '/releases/tag/v1.3.1', date: '2026-12-08', description: 'The compiler preserves borrows in forwarded contract arguments and nested closures. It can infer generic callback types from earlier arguments.' },
+  { title: 'Foundation SDK 1.3.0', url: absolute('/foundation-sdk-1-3-0/'), date: '2026-12-07', description: 'FreeBSD and SIX cross targets, read-only JSON documents, and byte buffer replacement.' },
+  { title: 'Foundation SDK 1.2.3', url: repository + '/releases/tag/v1.2.3', date: '2026-12-06', description: 'Release discarded match values on early return and loop exits.' },
+  { title: 'Foundation SDK 1.2.2', url: repository + '/releases/tag/v1.2.2', date: '2026-12-05', description: 'Release owned values when a loop returns after a reassignment inside a match.' },
+  { title: 'Foundation SDK 1.2.1', url: repository + '/releases/tag/v1.2.1', date: '2026-12-05', description: 'Coding agents can see when a new SDK is available and read its release notes.' },
+  { title: 'Foundation SDK 1.2.0', url: absolute('/foundation-sdk-1-2-0/'), date: '2026-12-04', description: 'Self-hosted foundationc by default, local MCP tooling via foundation-mcp, and LLVM bitcode host builds.' },
+  { title: 'Foundation SDK 1.1.0', url: absolute('/foundation-sdk-1-1-0/'), date: '2026-12-03', description: 'C-compatible struct layouts, inline Linux syscalls, and iterative JSON parsing and cleanup.' },
+  { title: 'Foundation SDK 1.0.2', url: absolute('/foundation-sdk-1-0-2/'), date: '2026-12-02', description: 'Inline checked arithmetic, TLS descriptors for Linux shared libraries, and self-hosted package fetching.' },
+  { title: 'Foundation SDK 1.0.1', url: repository + '/releases/tag/v1.0.1', date: '2026-11-30', description: 'Fixes cleanup of temporary values and ships OpenSSL provider bindings. Language 1 and ABI 1 stay the same.' },
+  { title: 'Foundation SDK 1.0.0', url: repository + '/releases/tag/v1.0.0', date: '2026-11-27', description: 'The first stable SDK release, with downloads for Linux, macOS, and Windows.' },
 ];
 
 export const news = [
-  ...sdkPatchReleases,
-  { title: 'Foundation SDK 1.4.0', url: absolute('/foundation-sdk-1-4-0/'), description: 'Interactive shell, cached shebang scripts, and standalone shell binaries for Linux x86_64 and ARM64.' },
-  { title: 'Foundation SDK 1.3.0', url: absolute('/foundation-sdk-1-3-0/'), date: '2026-12-07', description: 'FreeBSD and SIX cross targets, read-only JSON documents, and byte buffer replacement.' },
+  ...sdkReleases,
   { title: 'Introducing Foundation', url: absolute('/introducing-foundation/'), date: '2026-12-01', description: 'Moving from Go Foundation libraries to a compiled language with application contracts in source.' },
-];
+].sort((a, b) => b.date.localeCompare(a.date));

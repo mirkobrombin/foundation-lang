@@ -1,0 +1,44 @@
+fn vertex(u f64, v f64) String {
+    const x = project(u, v, 0.0, 0.6, 0.5, 0)
+    const y = project(u, v, 0.0, 0.6, 0.5, 1)
+    format.F64(x) + "," + format.F64(y)
+}
+
+fn write(&svg text.Builder, line String) void {
+    const written = svg.Write(line + "\n") else error {
+        discard error
+        panic("Cannot build the SVG")
+    }
+    if !written { panic("Cannot append to the SVG") }
+}
+
+fn main() i32 {
+    var svg = text.NewBuilder()
+    write(&svg, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'>")
+    write(&svg, "<g fill='none' stroke='#db1762' stroke-width='0.012'>")
+    write(&svg, "<animateTransform attributeName='transform' type='rotate' from='0' to='360' dur='24s' repeatCount='indefinite'/>")
+    const step = 6.28318530718 / 108.0
+    const arc = 6.28318530718 / 16.0
+    var u = 0.0
+    while u < 6.28 {
+        var v = 0.0
+        while v < 6.28 {
+            write(&svg, "<polyline points='" + vertex(u + step, v) + " " +
+                vertex(u, v) + " " + vertex(u, v + arc) + "'/>")
+            v += arc
+        }
+        u += step
+    }
+    write(&svg, "</g></svg>")
+    const image = svg.Finish() else error {
+        discard error
+        return 1
+    }
+    fs.WriteTextAtomic("knot.svg", image, 1048576) else error {
+        discard error
+        print("Cannot write knot.svg")
+        return 1
+    }
+    print("Open knot.svg in your browser.")
+    0
+}

@@ -1,0 +1,51 @@
+---
+import Document from '../../layouts/Document.astro';
+import { docs, groups, docsPath } from '../../docs.mjs';
+import { sdkVersion, sdkPath } from '../../site.mjs';
+
+export function getStaticPaths() {
+    return Object.keys(docs).map(path => ({ params: { slug: path.slice(6,-1) || undefined }, props: { path } }));
+}
+
+const { path } = Astro.props;
+const page = docs[path];
+const items = Object.values(docs).filter(entry => entry.file && entry.group === page.group && entry.path !== docsPath('docs/' + entry.group));
+const landing = path === docsPath('docs/' + page.group);
+const groupURL = (group) => docsPath('docs/' + group);
+---
+<Document title={page.title + ' | Foundation Lang'} path={path} metadata={page} bodyClass="docs">
+    <Fragment slot="head">
+        <link rel="icon" href="/assets/foundation.svg" type="image/svg+xml">
+        <link rel="stylesheet" href="/site.css">
+    </Fragment>
+    <main class="page-width docs-layout">
+        <aside class="docs-sidebar">
+            <a href="/docs/" class="docs-title">Documentation <span>v{sdkVersion}</span></a>
+            <input id="docs-query" type="search" aria-label="Search documentation" placeholder="Search docs">
+            <div class="docs-results" hidden></div>
+            <div class="docs-groups">
+                {Object.entries(groups).map(([group, name]) => (
+                    <details open={page.group === group}>
+                        <summary>{group === '' ? 'Language and tools' : name}</summary>
+                        {group !== '' && <a href={groupURL(group)}>Overview</a>}
+                        {Object.values(docs).filter(entry => entry.file && entry.group === group && entry.path !== groupURL(group)).map(entry =>
+                            <a href={entry.path} aria-current={entry.path === path ? 'page' : undefined}>{entry.title}</a>)}
+                    </details>
+                ))}
+            </div>
+        </aside>
+        <article class="docs-copy">
+            {page.file && <div class="doc-crumb"><a href={groupURL(page.group)}>{groups[page.group]}</a><a href={sdkPath('blob','/'+page.file)}>Source ↗</a></div>}
+            {page.body ? <div set:html={page.body} /> : <h1>{page.title}</h1>}
+            {path === '/docs/' && <div class="docs-sections">
+                {Object.entries(groups).slice(1).map(([group, title]) => <a href={groupURL(group)}>{title} <span>→</span></a>)}
+            </div>}
+            {landing && <div class="docs-list">{items.map(entry => <a href={entry.path}>{entry.title}</a>)}</div>}
+        </article>
+        {page.headings?.length > 0 && <aside class="docs-sections-index">
+            <strong>On this page</strong>
+            {page.headings.map(heading => <a href={'#'+heading.slug}>{heading.text}</a>)}
+        </aside>}
+    </main>
+    <script is:inline type="module" src="/docs.js"></script>
+</Document>

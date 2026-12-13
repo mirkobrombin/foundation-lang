@@ -1,0 +1,50 @@
+<div class="shell-demo" data-shell-demo>
+    <div class="shell-demo-controls" hidden>
+        <div class="shell-scenes" role="group" aria-label="Shell examples">
+            <button type="button" aria-pressed="true" aria-controls="shell-explore">Prompt</button>
+            <button type="button" aria-pressed="false" aria-controls="shell-process">Processes</button>
+            <button type="button" aria-pressed="false" aria-controls="shell-script">Script</button>
+        </div>
+        <button class="shell-replay" type="button">Replay</button>
+    </div>
+    <figure class="snippet shell-example" id="shell-explore">
+        <figcaption class="snippet-label shell-caption">Path completion <span><kbd>Tab</kbd></span></figcaption>
+        <pre><code>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~</span> </span><span data-shell-frame hidden>cd<span class="shell-caret" aria-hidden="true"></span> <kbd>Tab</kbd></span><span data-shell-frame hidden>cd(<span class="string">&quot;<span class="shell-caret" aria-hidden="true"></span>&quot;</span>)</span><span data-shell-frame hidden>cd(<span class="string">&quot;~/Pro<span class="shell-caret" aria-hidden="true"></span>&quot;</span>) <kbd>Tab</kbd></span><span data-shell-frame hidden>cd(<span class="string">&quot;~/Projects/<span class="shell-caret" aria-hidden="true"></span>&quot;</span>) <kbd>Enter</kbd></span><span data-shell-frame>cd(<span class="string">&quot;~/Projects/&quot;</span>)</span></span>
+            <span class="shell-line shell-output">true</span>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~/Projects</span> </span>pwd()</span>
+            <span class="shell-line shell-output">/home/dev/Projects</span>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~/Projects</span> </span><span class="keyword">const</span> report = <span class="string">&quot;status.txt&quot;</span></span>
+        </code></pre>
+    </figure>
+    <figure class="snippet shell-example" id="shell-process" hidden>
+        <figcaption class="snippet-label">Pipelines and error status</figcaption>
+        <pre><code>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~</span> </span><span class="keyword">discard</span> pipe(<span class="string">&quot;printf&quot;</span>, [<span class="string">&quot;%s\n&quot;</span>, <span class="string">&quot;ok&quot;</span>, <span class="string">&quot;failed&quot;</span>],</span>
+            <span class="shell-line shell-continuation"><span class="shell-prompt">...&gt; </span><span class="string">&quot;grep&quot;</span>, [<span class="string">&quot;failed&quot;</span>])</span>
+            <span class="shell-line shell-output">failed</span>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~</span> </span>status()</span>
+            <span class="shell-line shell-output">0</span>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~</span> </span><span class="number">1</span> / <span class="number">0</span></span>
+            <span class="shell-line shell-error">arithmetic error: division by zero</span>
+            <span class="shell-line shell-command"><span class="shell-prompt"><span class="shell-user">dev</span>@<span class="shell-host">linux</span>:<span class="shell-directory">~</span> <span class="shell-error">[1]</span> </span><span class="number">6</span> * <span class="number">7</span></span>
+            <span class="shell-line shell-output">42</span>
+        </code></pre>
+    </figure>
+    <figure class="snippet shell-example" id="shell-script" hidden>
+        <figcaption class="snippet-label">Shebang execution and standalone build</figcaption>
+        <pre><code>
+            <span class="shell-line shell-source">#!/usr/bin/env fnsh</span>
+            <span class="shell-line shell-source"><span class="keyword">fn</span> main() i32 &#123;</span>
+            <span class="shell-line shell-source">    print(<span class="string">&quot;Checking working tree&quot;</span>)</span>
+            <span class="shell-line shell-source">    <span class="keyword">const</span> code = run(<span class="string">&quot;git&quot;</span>, [<span class="string">&quot;status&quot;</span>, <span class="string">&quot;--short&quot;</span>]) <span class="keyword">else</span> &#123; <span class="keyword">return</span> <span class="number">1</span> &#125;</span>
+            <span class="shell-line shell-source">    code</span>
+            <span class="shell-line shell-source">&#125;</span>
+            <span class="shell-line shell-note"></span>
+            <span class="shell-line shell-external"><span class="shell-prompt">$ </span>chmod +x report.fn</span>
+            <span class="shell-line shell-external"><span class="shell-prompt">$ </span>./report.fn</span>
+            <span class="shell-line shell-output">Checking working tree</span>
+            <span class="shell-line shell-external"><span class="shell-prompt">$ </span>foundationc shell-build report.fn -o report</span>
+        </code></pre>
+    </figure>
+</div>

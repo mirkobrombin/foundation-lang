@@ -1,0 +1,68 @@
+package website.examples
+
+fn knot(u f64, v f64, phase f64) Point {
+    const radius = 1.62 + 0.73 * cosine(3.0 * u)
+    const x = cosine(2.0 * u)
+    const y = sine(2.0 * u)
+    const slope = -2.19 * sine(3.0 * u)
+    const dx = slope * x - 2.0 * radius * y
+    const dy = slope * y + 2.0 * radius * x
+    const dz = 2.7 * cosine(3.0 * u)
+    const planar = length(dx, dy)
+    const speed = length(planar, dz)
+
+    // Sweep each ring perpendicular to the curve.
+    const tube = 0.47 + 0.055 * cosine(3.0 * u - phase)
+    const side = tube * cosine(v)
+    const up = tube * sine(v)
+    Point {
+        x = radius * x + (side * dy - up * dx * dz / speed) / planar
+        y = radius * y - (side * dx + up * dy * dz / speed) / planar
+        z = 0.9 * sine(3.0 * u) + up * planar / speed
+    }
+}
+
+fn project(
+    u f64, v f64, phase f64, turn f64, tilt f64, axis i32
+) f64 {
+    const p = knot(u, v, phase)
+    const x = p.x * cosine(turn) - p.y * sine(turn)
+    const y = p.x * sine(turn) + p.y * cosine(turn)
+    const depth = y * sine(tilt) + p.z * cosine(tilt)
+    const scale = 10.0 / (10.0 - depth)
+    if axis == 0 return x * scale
+    if axis == 1 return (y * cosine(tilt) - p.z * sine(tilt)) * scale
+    depth
+}
+
+struct Point {
+    x f64
+    y f64
+    z f64
+}
+
+fn sine(angle f64) f64 {
+    var x = angle
+    while x > 3.14159265359 { x -= 6.28318530718 }
+    while x < -3.14159265359 { x += 6.28318530718 }
+    if x > 1.57079632679 { x = 3.14159265359 - x }
+    if x < -1.57079632679 { x = -3.14159265359 - x }
+    const a = x * x
+    x * (1.0 - a / 6.0 * (1.0 - a / 20.0 *
+        (1.0 - a / 42.0 * (1.0 - a / 72.0 * (1.0 - a / 110.0)))))
+}
+
+fn cosine(angle f64) f64 {
+    sine(angle + 1.57079632679)
+}
+
+fn length(x f64, y f64) f64 {
+    const squared = x * x + y * y
+    var root = 4.0
+    var i i32 = 0
+    while i < 6 {
+        root = (root + squared / root) * 0.5
+        i += 1
+    }
+    root
+}

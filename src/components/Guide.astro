@@ -1,0 +1,38 @@
+---
+const { sections } = Astro.props;
+---
+<main class="guide page-width">
+    <div class="guide-head">
+        <slot name="intro" />
+        <slot name="illustration" />
+    </div>
+    <div class="guide-layout">
+        <aside class="guide-index">
+            <strong>On this page</strong>
+            <ol>
+                {sections.map(([id, title]) => <li><a href={'#' + id}>{title}</a></li>)}
+            </ol>
+            <a href="/book/">Read the Book →</a>
+            <a href="/examples/">Examples →</a>
+        </aside>
+        <article class="guide-body">
+            <slot />
+        </article>
+    </div>
+</main>
+<script>
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.guide-index li a'));
+    const sections = links.map(link => document.getElementById(link.hash.slice(1))!);
+    function followSection() {
+        let active = 0;
+        sections.forEach((section, index) => {
+            if (section.getBoundingClientRect().top <= 100) active = index;
+        });
+        links.forEach((link, index) => {
+            if (index === active) link.setAttribute('aria-current', 'location');
+            else link.removeAttribute('aria-current');
+        });
+    }
+    window.addEventListener('scroll', followSection, { passive: true });
+    followSection();
+</script>

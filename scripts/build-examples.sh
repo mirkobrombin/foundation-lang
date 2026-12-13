@@ -15,6 +15,7 @@ mkdir -p "$output"
 "$clang" --target=wasm32-unknown-unknown -fuse-ld=lld -ffreestanding -nostdlib -O2 \
     -I "$work/dist/include" -Wl,--no-entry -Wl,--export-memory \
     -Wl,--export=example_transition,--export=example_workflow,--export=example_channel,--export=example_http \
+    -Wl,--export=knot_project \
     -Wl,--export=orbit_gravity,--export=orbit_contact,--export=orbit_score \
     "$project/host.c" "$work/dist/lib/"*.a -o "$work/examples.wasm"
 cp "$work/examples.wasm" "$output/examples.wasm"

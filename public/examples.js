@@ -1,23 +1,8 @@
+import { bindOrder, engine } from './order.js';
 import { highlight } from './reference.js';
 
 const output = key => document.querySelector('[data-output="' + key + '"]');
 const demo = key => document.querySelector('[data-demo="' + key + '"]');
-let modulePromise;
-function engine() {
-    modulePromise ??= fetch('/examples/runtime/examples.wasm')
-        .then(response => {
-            if (!response.ok) throw new Error('Example runtime unavailable');
-            return response.arrayBuffer();
-        })
-        .then(bytes => WebAssembly.instantiate(bytes))
-        .then(module => module.instance.exports)
-        .catch(error => {
-            modulePromise = undefined;
-            throw error;
-        });
-    return modulePromise;
-}
-
 function form(name, run) {
     demo(name).addEventListener('submit', async event => {
         event.preventDefault();
@@ -39,29 +24,7 @@ form('hello', async (data, result) => {
     result.textContent = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, address, name.length + 8));
 });
 
-let order = 0;
-const states = ['Draft', 'Submitted', 'Paid', 'Cancelled'];
-demo('order').addEventListener('click', async event => {
-    const button = event.target.closest('button');
-    if (!button) return;
-    try {
-        const wasm = await engine();
-        const value = Number(button.value);
-        const next = value < 0 ? 0 : wasm.example_transition(order, value);
-        if (next < 0) {
-            output('order').textContent = button.textContent + ' is invalid in ' + states[order] + '.';
-            return;
-        }
-        order = next;
-        for (const state of document.querySelectorAll('[data-order-state]')) {
-            if (Number(state.dataset.orderState) === order) state.setAttribute('aria-current', 'step');
-            else state.removeAttribute('aria-current');
-        }
-        output('order').textContent = 'State: ' + states[order];
-    } catch {
-        output('order').textContent = 'The state machine could not run.';
-    }
-});
+bindOrder(document);
 
 form('workflow', async (data, result) => {
     const wasm = await engine();
