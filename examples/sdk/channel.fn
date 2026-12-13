@@ -1,0 +1,22 @@
+task produce($sender Sender<String>) Result<void, ChannelError> {
+    const sent = sender.send("hello from a task")
+    sent
+}
+
+task consume($receiver Receiver<String>) Result<String, ChannelError> {
+    const message = receiver.receive()
+    message
+}
+
+fn main() i32 {
+    const Channel { sender receiver } = channel<String>(1)
+    const producer = spawn produce($sender)
+    const sent = $producer.wait()
+    sent else { return 1 }
+
+    const consumer = spawn consume($receiver)
+    const result = $consumer.wait()
+    const message = result else { return 1 }
+    print(message)
+    0
+}

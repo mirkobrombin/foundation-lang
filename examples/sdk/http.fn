@@ -1,0 +1,33 @@
+package example.http
+
+import foundation.web
+
+@web.Route(.GET, "/health")
+fn Health() web.Response {
+    web.Text(200, "healthy")
+}
+
+@web.Route(.POST, "/orders")
+fn CreateOrder(@web.Query("quantity") quantity i32) web.Response {
+    if quantity < 1 || quantity > 10 {
+        return web.Text(422, "quantity must be between 1 and 10")
+    }
+    web.Text(201, "order created")
+}
+
+fn main() i32 {
+    const app = BuildFoundationApplication()
+    const listener = web.NewServer<FoundationWebError>("127.0.0.1", 8080, $app) else {
+        return 1
+    }
+    var server = listener
+    print("Listening on http://127.0.0.1:8080")
+    while true {
+        const serving = server.ServeOne()
+        const outcome = $serving.wait()
+        const web.ServeOutcome { Server Value } = outcome
+        server = Server
+        Value else { return 1 }
+    }
+    0
+}

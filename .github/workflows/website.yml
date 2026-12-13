@@ -43,10 +43,12 @@ jobs:
           rustup target add wasm32-unknown-unknown
           sh scripts/build-port.sh "$work"
           sh scripts/build-port-compiler.sh "$work"
+          echo "FOUNDATION_SDK_ROOT=$FOUNDATION_SDK_ROOT" >> "$GITHUB_ENV"
       - run: npm run build
         env:
           ASTRO_TELEMETRY_DISABLED: '1'
       - run: npm run check
+      - run: python3 scripts/verify-sdk-examples.py
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: dist

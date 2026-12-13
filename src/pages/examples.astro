@@ -1,13 +1,11 @@
 ---
 import Order from '../components/Order.astro';
 import Document from '../layouts/Document.astro';
-import language from '../../examples/website/src/language.fn?raw';
-import orbit from '../../examples/website/src/orbit.fn?raw';
+import SdkExample from '../components/SdkExample.astro';
 import owned from '../../examples/ownership/valid.fn?raw';
 import moved from '../../examples/ownership/moved.fn?raw';
 import shell from '../../examples/website/fnsh.fn?raw';
 
-const part = (start, end) => language.slice(language.indexOf(start), end ? language.indexOf(end) : undefined).trim();
 const examples = [
     ['orbital-links', 'Orbital Links', 'Play three holes of 3D gravity golf.'],
     ['hello', 'Hello, World!', 'Pass a string to Foundation.'],
@@ -28,7 +26,7 @@ const examples = [
 <main class="page-width examples-page">
     <div class="examples-intro">
         <h1>Examples</h1>
-        <p>Run a program, change an input, and see what Foundation does with it.</p>
+        <p>Run an example in the browser or download the Foundation program and try it with the SDK.</p>
     </div>
 
     <div class="labs">
@@ -61,7 +59,7 @@ const examples = [
             </div>
         </div>
         <p class="example-note">Drag on the scene to aim. The sliders and Shoot button also work with the keyboard. Gravity, collision checks, and scoring run in Foundation compiled to WebAssembly.</p>
-        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{orbit.trim()}</code></pre></details>
+        <SdkExample name="orbit" />
     </section>
 
     <section class="example-lab" id="hello">
@@ -73,7 +71,7 @@ const examples = [
             </form>
             <output class="example-output" data-output="hello" aria-live="polite"></output>
         </div>
-        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Greeting', 'fn readOrder')}</code></pre></details>
+        <SdkExample name="hello" />
     </section>
 
     <section class="example-lab" id="state-machine">
@@ -82,19 +80,20 @@ const examples = [
             <p>Start in Draft. Try paying before you submit the order.</p>
             <Order />
         </div>
-        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('state_machine Order', 'extern c fn Greeting')}</code></pre></details>
+        <SdkExample name="order" />
     </section>
 
     <section class="example-lab" id="workflow">
         <div class="example-input">
             <h2>Workflow</h2>
+            <p class="example-note">Step through a rollback in the browser. The SDK example uses a saga.</p>
             <form data-demo="workflow">
                 <label>Fail at <select name="failure"><option value="-1">No failure</option><option value="0">Reserve stock</option><option value="1">Charge payment</option><option value="2" selected>Dispatch order</option></select></label>
                 <button type="submit">Run workflow</button>
             </form>
             <ol class="example-output" data-output="workflow" aria-live="polite"></ol>
         </div>
-        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Workflow', 'extern c fn Channel')}</code></pre></details>
+        <SdkExample name="workflow" />
     </section>
 
     <section class="example-lab" id="ownership">
@@ -126,9 +125,9 @@ const examples = [
             </form>
             <meter min="0" max="5" value="0" aria-label="Channel occupancy"></meter>
             <output class="example-output" data-output="channel" aria-live="polite">Queue empty.</output>
-            <p class="example-note">A deterministic model of a bounded channel. A full queue leaves producer work pending.</p>
+            <p class="example-note">The browser models queue backpressure. The SDK example runs two tasks on a bounded channel.</p>
         </div>
-        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Channel', 'extern c fn Http')}</code></pre></details>
+        <SdkExample name="channel" />
     </section>
 
     <section class="example-lab" id="http">
@@ -141,9 +140,9 @@ const examples = [
                 <button type="submit">Send request</button>
             </form>
             <pre class="example-output" data-output="http" aria-live="polite"></pre>
-            <p class="example-note">In-browser request dispatch. The demo handler runs in Foundation Wasm.</p>
+            <p class="example-note">The browser runs the status-code rules in Wasm. Run the SDK example for a local HTTP server.</p>
         </div>
-        <details class="example-source"><summary>Source code</summary><pre><code data-foundation>{part('extern c fn Http')}</code></pre></details>
+        <SdkExample name="http" />
     </section>
 
     <section class="example-lab" id="shell">

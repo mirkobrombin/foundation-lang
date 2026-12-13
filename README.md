@@ -27,6 +27,14 @@ npm run build
 npm run check
 ```
 
+The source panels on Examples use the same files as their downloads. The website
+workflow runs those programs with the pinned SDK, including the HTTP example on
+loopback port 8080. After building the site, run them locally with:
+
+```sh
+FOUNDATION_SDK_ROOT=/path/to/sdk python3 scripts/verify-sdk-examples.py
+```
+
 Port Night builds programs in browser workers. The website workflow builds and
 ships its Foundation compiler, Clang and LLD, and the reference language runtimes
 under `public/port-runtime/`. For a local build with the event, install Go, Rust

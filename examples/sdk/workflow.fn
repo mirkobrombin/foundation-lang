@@ -1,0 +1,52 @@
+struct Order {
+    rejectDispatch bool
+}
+
+fn Reserve(order Order) Result<void, String> {
+    discard order
+    print("Stock reserved")
+    .Ok
+}
+
+fn Release(order Order) Result<void, String> {
+    discard order
+    print("Stock released")
+    .Ok
+}
+
+fn Charge(order Order) Result<void, String> {
+    discard order
+    print("Payment charged")
+    .Ok
+}
+
+fn Refund(order Order) Result<void, String> {
+    discard order
+    print("Payment refunded")
+    .Ok
+}
+
+fn Dispatch(order Order) Result<void, String> {
+    if order.rejectDispatch return .Err("Dispatch failed")
+    print("Order dispatched")
+    .Ok
+}
+
+saga PlaceOrder(input Order) Result<void, String> {
+    step reserve using Reserve
+        compensate Release
+    step charge using Charge
+        compensate Refund
+    step dispatch using Dispatch
+}
+
+fn main() i32 {
+    PlaceOrder(Order { rejectDispatch = true }) else failure {
+        match failure {
+            Step(error): print(error)
+            Compensation(details): print(details.Original)
+        }
+        return 0
+    }
+    1
+}
