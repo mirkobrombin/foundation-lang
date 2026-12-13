@@ -122,10 +122,20 @@ fn buildProjectPackageGraph(
             discard node.edges.add($edge)
             edgeIndex += 1
         }
-        sortArena<projectPackageEdge>(&node.edges, compareProjectPackageEdges)
         graph.restore(sourceNode, $node)
         files.restore(fileIndex, $file)
         fileIndex += 1
+    }
+
+    var nodeIndex u64 = 0
+    while nodeIndex < graph.len() {
+        var node = match graph.take(nodeIndex) {
+            None: panic("package graph slot is empty")
+            Some(value): value
+        }
+        sortArena<projectPackageEdge>(&node.edges, compareProjectPackageEdges)
+        graph.restore(nodeIndex, $node)
+        nodeIndex += 1
     }
     graph
 }

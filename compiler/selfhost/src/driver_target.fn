@@ -271,12 +271,10 @@ fn compilerEmissionTarget(&target compilerBuildTarget) llvmEmissionTarget {
 
 fn compilerObjectRequest(
     &target compilerBuildTarget,
-    module String,
     output String,
     positionIndependent bool
 ) llvmObjectRequest {
     llvmObjectRequest {
-        module = text.Copy(module)
         output = text.Copy(output)
         triple = text.Copy(target.selection.triple)
         cpu = if target.selection.cpuSelected { text.Copy(target.selection.cpu) } else { "" }
@@ -290,13 +288,13 @@ fn compilerObjectRequest(
 fn writeCompilerObject(
     input String,
     &target compilerBuildTarget,
-    module String,
+    $module String,
     output String,
     positionIndependent bool,
     bitcode bool
 ) bool {
-    const request = compilerObjectRequest(&target, module, output, positionIndependent)
-    match llvmWriteObject(request, bitcode) {
+    const request = compilerObjectRequest(&target, output, positionIndependent)
+    match llvmWriteObject($module, request, bitcode) {
         None: true
         Some(failure): {
             const llvmFailure { code message } = failure

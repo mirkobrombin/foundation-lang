@@ -442,20 +442,24 @@ fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOp
         }
         Some(value): value
     }
+    const loweredProgram { loaded as project program as unit } = lowered
+    var loaded = project
+    var program = unit
     var index u64 = 0
-    while index < lowered.loaded.sources.len() {
-        const source = match lowered.loaded.sources.take(index) {
+    while index < loaded.sources.len() {
+        const source = match loaded.sources.take(index) {
             None: panic("project source slot is empty")
             Some(value): value
         }
-        discard lowered.program.debugSources.add(projectPortablePath(source.identity))
-        lowered.loaded.sources.restore(index, $source)
+        discard program.debugSources.add(projectPortablePath(source.identity))
+        loaded.sources.restore(index, $source)
         index += 1
     }
+    discard loaded
     writeCompilerOutput(
         outputPath,
         compilerTargetModuleHeader(&target, options) +
-        emitSelfHostedTargetLlvm(&lowered.program, input, .None, .None, emission)
+        emitSelfHostedTargetLlvm(&program, input, .None, .None, emission)
     )
 }
 
@@ -607,7 +611,7 @@ fn writeCompilerGeneratedProgram(
         const object = path.Join(directory, name + extension)
         const module = emitSelfHostedTargetLlvm(
             &program, input, testEntry, .None, compilerEmissionTarget(&target))
-        if !writeCompilerObject(input, &target, module, object, true, bitcode) return .None
+        if !writeCompilerObject(input, &target, $module, object, true, bitcode) return .None
         return .Some(object)
     }
     const generated = path.Join(directory, name + ".c")
@@ -648,7 +652,7 @@ fn runCompilerBuildWithOverlays(
     const selected = loadLoweredProjectWithOverlays(
         input, true, .Production, target.platform, false, &overlays
     )
-    var lowered = match selected {
+    const lowered = match selected {
         None: {
             return 1
         }
@@ -660,7 +664,10 @@ fn runCompilerBuildWithOverlays(
         }
         Some(value): value
     }
-    linkCompilerProgram(input, outputPath, root, &lowered.program, &target, &options)
+    const loweredProgram { loaded program } = lowered
+    discard loaded
+    var loweredProgramValue = program
+    linkCompilerProgram(input, outputPath, root, &loweredProgramValue, &target, &options)
 }
 
 fn linkCompilerProgram(

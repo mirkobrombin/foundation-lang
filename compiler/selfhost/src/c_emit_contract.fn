@@ -64,6 +64,16 @@ fn cContractTargetAt(
     result
 }
 
+fn cIsContractExpression(value firExpressionValue) bool {
+    match value {
+        ContractValue(payload): {
+            discard payload
+            true
+        }
+        _: false
+    }
+}
+
 fn cCollectContractUses(
     &program firProgram
 ) own arena<cContractUse> {
@@ -71,9 +81,22 @@ fn cCollectContractUses(
     var keys = newArena<String>()
     var functionID u64 = 0
     while functionID < program.functions.len() {
-        var function = cFunctionAt(&program, functionID)
+        var function = match program.functions.take(functionID) {
+            None: panic("FIR function slot is empty")
+            Some(found): found
+        }
         var expressionID u64 = 0
         while expressionID < function.expressions.len() {
+            const candidate = match function.expressions.take(expressionID) {
+                None: panic("FIR expression slot is empty")
+                Some(found): found
+            }
+            const isContract = cIsContractExpression(candidate.value)
+            function.expressions.restore(expressionID, $candidate)
+            if !isContract {
+                expressionID += 1
+                continue
+            }
             const expression = cExpressionAt(&function, expressionID)
             const firExpression { value type span } = expression
             discard type
@@ -98,6 +121,7 @@ fn cCollectContractUses(
             }
             expressionID += 1
         }
+        program.functions.restore(functionID, $function)
         functionID += 1
     }
     result
@@ -140,8 +164,13 @@ fn cContractMethodIndex(
 ) u64 {
     var index u64 = 0
     while index < declaration.methodList.len() {
-        var method = cContractMethodAt(&declaration, index)
-        if method.name == name return index
+        const method = match declaration.methodList.take(index) {
+            None: panic("FIR contract method slot is empty")
+            Some(found): found
+        }
+        const matches = method.name == name
+        declaration.methodList.restore(index, $method)
+        if matches return index
         index += 1
     }
     panic("default contract method is missing from the effective contract")
@@ -154,62 +183,23 @@ fn cDefaultSelfVtableName(table String, method u64) String {
 fn cEmitDefaultSelfVtable(
     &builder text.Builder,
     &program firProgram,
-    &use cContractUse,
-    &target firContractMethodTarget,
-    table String,
-    methodIndex u64
+    &effective firContract,
+    originID u64,
+    table String
 ) void {
-    if !target.defaultContract.kind.Matches("ContractValue") ||
-        target.defaultContract.declaration >= program.contracts.len() {
-        panic("default method contract is invalid")
-    }
-    var effective = cContractAt(&program, use.contractType.declaration)
-    var origin = cContractAt(
-        &program, target.defaultContract.declaration)
-    const selfTable = cDefaultSelfVtableName(table, methodIndex)
+    var origin = cContractAt(&program, originID)
+    const selfTable = cDefaultSelfVtableName(table, originID)
+    cWrite(&builder, "static const struct fdn_contract_" +
+        format.U64(originID) + "_vtable " + selfTable + " = {\n")
+    cWrite(&builder, "    " + table + "_drop")
     var methodID u64 = 0
     while methodID < origin.methodList.len() {
         var declaration = cContractMethodAt(&origin, methodID)
-        const effectiveMethod = cContractMethodIndex(
-            &effective, declaration.name)
-        cWrite(&builder, "static " + cTypeName(&declaration.returnType) + " " +
-            selfTable + "_m" + format.U64(methodID) + "(void *fdn_data")
-        var parameter u64 = 0
-        while parameter < declaration.parameters.len() {
-            var parameterType = semanticTypeArenaAt(
-                &declaration.parameters, parameter)
-            cWrite(&builder, ", " + cTypeName(&parameterType) + " fdn_arg_" +
-                format.U64(parameter))
-            parameter += 1
-        }
-        cWrite(&builder, ") {\n    ")
-        if !declaration.returnType.kind.Matches("Void") {
-            cWrite(&builder, "return ")
-        }
-        cWrite(&builder, table + "_m" + format.U64(effectiveMethod) +
-            "(fdn_data")
-        parameter = 0
-        while parameter < declaration.parameters.len() {
-            cWrite(&builder, ", fdn_arg_" + format.U64(parameter))
-            parameter += 1
-        }
-        cWrite(&builder, ");\n}\n")
+        const effectiveMethod = cContractMethodIndex(&effective, declaration.name)
+        cWrite(&builder, ",\n    " + table + "_m" + format.U64(effectiveMethod))
         methodID += 1
     }
-    cWrite(&builder, "static const struct fdn_contract_" +
-        format.U64(target.defaultContract.declaration) + "_vtable " +
-        selfTable + " = {\n")
-    cWrite(&builder, "    " + table + "_drop")
-    cWrite(&builder, if origin.methodList.len() == 0 { "\n" } else { ",\n" })
-    methodID = 0
-    while methodID < origin.methodList.len() {
-        cWrite(&builder, "    " + selfTable + "_m" + format.U64(methodID))
-        cWrite(&builder, if methodID + 1 == origin.methodList.len() {
-            "\n"
-        } else { ",\n" })
-        methodID += 1
-    }
-    cWrite(&builder, "};\n")
+    cWrite(&builder, "\n};\n")
 }
 
 fn cEmitContractAdapterSignature(
@@ -264,6 +254,23 @@ fn cEmitContractAdapters(
         cWrite(&builder, ";\n")
         methodID += 1
     }
+    cWrite(&builder, "static const struct fdn_contract_" +
+        format.U64(use.contractType.declaration) + "_vtable " + table +
+        " = {\n")
+    cWrite(&builder, "    " + table + "_drop")
+    cWrite(&builder, if contractDeclaration.methodList.len() == 0 {
+        "\n"
+    } else { ",\n" })
+    methodID = 0
+    while methodID < contractDeclaration.methodList.len() {
+        cWrite(&builder, "    " + table + "_m" + format.U64(methodID))
+        cWrite(&builder, if methodID + 1 == contractDeclaration.methodList.len() {
+            "\n"
+        } else { ",\n" })
+        methodID += 1
+    }
+    cWrite(&builder, "};\n\n")
+    var origins = newArena<u64>()
     methodID = 0
     while methodID < contractDeclaration.methodList.len() {
         var declaration = cContractMethodAt(&contractDeclaration, methodID)
@@ -276,9 +283,21 @@ fn cEmitContractAdapters(
             panic("contract adapter implementation is invalid")
         }
         const adapter = table + "_m" + format.U64(methodID)
+        var selfTable = text.Copy(table)
         if target.contractDefault {
-            cEmitDefaultSelfVtable(
-                &builder, &program, &use, &target, table, methodID)
+            const origin = target.defaultContract.declaration
+            if !target.defaultContract.kind.Matches("ContractValue") ||
+                origin >= program.contracts.len() {
+                panic("default method contract is invalid")
+            }
+            if origin != use.contractType.declaration {
+                selfTable = cDefaultSelfVtableName(table, origin)
+                if !cU64ArenaContains(&origins, origin) {
+                    cEmitDefaultSelfVtable(
+                        &builder, &program, &contractDeclaration, origin, table)
+                    discard origins.add(origin)
+                }
+            }
         }
         cEmitContractAdapterSignature(
             &builder, &declaration, adapter, false)
@@ -288,7 +307,7 @@ fn cEmitContractAdapters(
             cWrite(&builder, "struct fdn_contract_" +
                 format.U64(target.defaultContract.declaration) +
                 " fdn_self = {fdn_data, &" +
-                cDefaultSelfVtableName(table, methodID) + "};\n    ")
+                selfTable + "};\n    ")
             if returns {
                 cWrite(&builder, "return ")
             }
@@ -311,22 +330,7 @@ fn cEmitContractAdapters(
         cWrite(&builder, ");\n}\n")
         methodID += 1
     }
-    cWrite(&builder, "static const struct fdn_contract_" +
-        format.U64(use.contractType.declaration) + "_vtable " + table +
-        " = {\n")
-    cWrite(&builder, "    " + table + "_drop")
-    cWrite(&builder, if contractDeclaration.methodList.len() == 0 {
-        "\n"
-    } else { ",\n" })
-    methodID = 0
-    while methodID < contractDeclaration.methodList.len() {
-        cWrite(&builder, "    " + table + "_m" + format.U64(methodID))
-        cWrite(&builder, if methodID + 1 == contractDeclaration.methodList.len() {
-            "\n"
-        } else { ",\n" })
-        methodID += 1
-    }
-    cWrite(&builder, "};\n\n")
+    cWrite(&builder, "\n")
 }
 
 fn cEmitAllContractAdapters(

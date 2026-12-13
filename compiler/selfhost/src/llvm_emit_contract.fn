@@ -93,66 +93,37 @@ fn llvmContractAdapterSignature(
     llvmWrite(&builder, ")")
 }
 
-fn llvmEmitDefaultContractSupport(
+fn llvmDefaultContractTable(
     &module llvmModuleEmission,
     &program firProgram,
     &use cContractUse,
     &target firContractMethodTarget,
-    table String,
-    methodIndex u64
-) void {
+    &origins arena<u64>,
+    table String
+) String {
     if !target.defaultContract.kind.Matches("ContractValue") ||
         target.defaultContract.declaration >= program.contracts.len() {
         panic("LLVM default method contract is invalid")
     }
+    const originID = target.defaultContract.declaration
+    if originID == use.contractType.declaration return text.Copy(table)
+    const selfTable = cDefaultSelfVtableName(table, originID)
+    if cU64ArenaContains(&origins, originID) return selfTable
+    discard origins.add(originID)
     var effective = cContractAt(&program, use.contractType.declaration)
-    var origin = cContractAt(&program, target.defaultContract.declaration)
-    const selfTable = cDefaultSelfVtableName(table, methodIndex)
+    var origin = cContractAt(&program, originID)
+    llvmWrite(&module.globals, "@" + selfTable + " = internal constant %fdn.contract." +
+        format.U64(originID) + ".vtable { ptr @" + table + "_drop")
     var method u64 = 0
     while method < origin.methodList.len() {
         var declaration = cContractMethodAt(&origin, method)
         const effectiveMethod = cContractMethodIndex(
             &effective, declaration.name)
-        var builder = text.NewBuilder()
-        llvmWrite(&builder, "define internal ")
-        llvmContractAdapterSignature(
-            &program,
-            &builder, &declaration,
-            selfTable + "_m" + format.U64(method), true)
-        llvmWrite(&builder, " {\nentry:\n  ")
-        const call = if declaration.returnType.kind.Matches("Void") {
-            "call void"
-        } else {
-            "%result = call " + llvmTypeName(&program, &declaration.returnType)
-        }
-        llvmWrite(&builder, call + " @" + table + "_m" +
-            format.U64(effectiveMethod) + "(ptr %fdn_data")
-        var parameter u64 = 0
-        while parameter < declaration.parameters.len() {
-            var valueType = semanticTypeArenaAt(
-                &declaration.parameters, parameter)
-            llvmWrite(&builder, ", " + llvmTypeName(&program, &valueType) +
-                " %fdn_arg_" + format.U64(parameter))
-            parameter += 1
-        }
-        llvmWrite(&builder, ")\n  " +
-            if declaration.returnType.kind.Matches("Void") {
-            "ret void\n"
-        } else {
-            "ret " + llvmTypeName(&program, &declaration.returnType) + " %result\n"
-        } + "}\n\n")
-        llvmWrite(&module.functions, llvmFinish(&builder))
+        llvmWrite(&module.globals, ", ptr @" + table + "_m" + format.U64(effectiveMethod))
         method += 1
     }
-    var global = "@" + selfTable + " = internal constant %fdn.contract." +
-        format.U64(target.defaultContract.declaration) +
-        ".vtable { ptr @" + table + "_drop"
-    method = 0
-    while method < origin.methodList.len() {
-        global = global + ", ptr @" + selfTable + "_m" + format.U64(method)
-        method += 1
-    }
-    llvmWrite(&module.globals, global + " }\n")
+    llvmWrite(&module.globals, " }\n")
+    selfTable
 }
 
 fn llvmEmitContractMethodAdapter(
@@ -161,6 +132,7 @@ fn llvmEmitContractMethodAdapter(
     &use cContractUse,
     &declaration firContractMethod,
     &target firContractMethodTarget,
+    &origins arena<u64>,
     table String,
     method u64
 ) void {
@@ -170,10 +142,6 @@ fn llvmEmitContractMethodAdapter(
     var function = cFunctionAt(&program, target.function)
     if function.parameters.len() == 0 {
         panic("LLVM contract adapter implementation is invalid")
-    }
-    if target.contractDefault {
-        llvmEmitDefaultContractSupport(
-            &module, &program, &use, &target, table, method)
     }
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define internal ")
@@ -187,6 +155,8 @@ fn llvmEmitContractMethodAdapter(
     const receiverLocal = cU64At(&function.parameters, 0)
     var receiverType = llvmLocalTypeAt(&function, receiverLocal)
     if target.contractDefault {
+        const selfTable = llvmDefaultContractTable(
+            &module, &program, &use, &target, &origins, table)
         var selfType = copySemanticType(&target.defaultContract)
         const first = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, first + " = insertvalue " +
@@ -195,7 +165,7 @@ fn llvmEmitContractMethodAdapter(
         const self = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, self + " = insertvalue " +
             llvmTypeName(&program, &selfType) + " " + first + ", ptr @" +
-            cDefaultSelfVtableName(table, method) + ", 1")
+            selfTable + ", 1")
         receiver = self
     } else {
         receiver = llvmContractTargetData(
@@ -249,23 +219,24 @@ fn llvmEmitContractSupport(
     var concreteType = copySemanticType(&use.concreteType)
     const table = cVtableName(&contractType, &concreteType)
     llvmEmitContractDrop(&module, &program, &use, table)
+    var origins = newArena<u64>()
     var method u64 = 0
     while method < declaration.methodList.len() {
         var contractMethod = cContractMethodAt(&declaration, method)
         var target = cContractTargetAt(&use, method)
         llvmEmitContractMethodAdapter(
-            &module, &program, &use, &contractMethod, &target, table, method)
+            &module, &program, &use, &contractMethod, &target,
+            &origins, table, method)
         method += 1
     }
-    var global = "@" + table + " = internal constant %fdn.contract." +
-        format.U64(use.contractType.declaration) +
-        ".vtable { ptr @" + table + "_drop"
+    llvmWrite(&module.globals, "@" + table + " = internal constant %fdn.contract." +
+        format.U64(use.contractType.declaration) + ".vtable { ptr @" + table + "_drop")
     method = 0
     while method < declaration.methodList.len() {
-        global = global + ", ptr @" + table + "_m" + format.U64(method)
+        llvmWrite(&module.globals, ", ptr @" + table + "_m" + format.U64(method))
         method += 1
     }
-    llvmWrite(&module.globals, global + " }\n")
+    llvmWrite(&module.globals, " }\n")
 }
 
 fn llvmEmitContractSupports(

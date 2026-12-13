@@ -35,6 +35,12 @@ extern c fn llvmCreateBuffer(
     length usize,
     name *const u8
 ) *void as LLVMCreateMemoryBufferWithMemoryRangeCopy
+extern c fn llvmBorrowBuffer(
+    data *const u8,
+    length usize,
+    name *const u8,
+    requiresTerminator i32
+) *void as LLVMCreateMemoryBufferWithMemoryRange
 extern c fn llvmParseModule(
     context *void,
     buffer *void,
@@ -338,7 +344,6 @@ fn llvmTargetHeader(request llvmMachineRequest) String {
 }
 
 struct llvmObjectRequest {
-    module String
     output String
     triple String
     cpu String
@@ -374,7 +379,7 @@ fn llvmObjectFailure(code String, message String) Option<llvmFailure> {
 
 // Parses the textual module, verifies it, runs the O2 pipeline for the target, and writes the
 // object file. Yields the diagnostic of a failure.
-fn llvmWriteObject(request llvmObjectRequest, bitcode bool) Option<llvmFailure> {
+fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<llvmFailure> {
     const machine = llvmCreateMachine(llvmMachineRequest {
         triple = text.Copy(request.triple)
         cpu = text.Copy(request.cpu)
@@ -387,13 +392,14 @@ fn llvmWriteObject(request llvmObjectRequest, bitcode bool) Option<llvmFailure> 
             return llvmObjectFailure("FDN8002", "LLVM target lookup failed: " + machine.message)
         }
         const context = llvmContextCreate()
-        const source = llvmCopyText(request.module)
-        const buffer = llvmCreateBuffer(
-            source, usize.From(text.ByteLen(request.module)), cString("foundation.program"))
-        llvmReleaseText(source)
+        const length = usize.From(text.ByteLen(ir))
+        const source = llvmCopyText(ir)
+        discard ir
+        const buffer = llvmBorrowBuffer(source, length, cString("foundation.program"), 1)
         const moduleSlot = llvmNewSlot()
         const parseSlot = llvmNewMessageSlot()
         const parseFailed = llvmParseModule(context, buffer, moduleSlot, parseSlot) != 0
+        llvmReleaseText(source)
         const parseMessage = llvmTakeSlotMessage(parseSlot)
         const module = *moduleSlot
         llvmReleaseSlot(moduleSlot)

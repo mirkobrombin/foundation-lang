@@ -149,11 +149,40 @@ fn applicationRestoreBodies(
     }
 }
 
+// The linked program includes attributes and services from dependencies.
+// Keep the full planner for field and method metadata even without a host.
+fn applicationMayDeriveSource(&source program) bool {
+    var index u64 = 0
+    while index < source.attributeDeclarations.len() {
+        const declaration = match source.attributeDeclarations.take(index) {
+            None: panic("attribute declaration slot is empty")
+            Some(value): value
+        }
+        const candidate = text.StartsWith(declaration.name, "foundation.")
+        source.attributeDeclarations.restore(index, $declaration)
+        if candidate return true
+        index += 1
+    }
+    index = 0
+    while index < source.structs.len() {
+        const declaration = match source.structs.take(index) {
+            None: panic("struct slot is empty")
+            Some(value): value
+        }
+        const candidate = declaration.kind.Matches("Service")
+        source.structs.restore(index, $declaration)
+        if candidate return true
+        index += 1
+    }
+    false
+}
+
 fn deriveApplicationSource(
     &source program,
     &diagnostics diagnostics,
     explicitHost bool
 ) Option<String> {
+    if !explicitHost && !applicationMayDeriveSource(&source) return .None
     var bodies = applicationDisableBodies(&source)
     const analyzed = analyzeProgram(
         &source,
