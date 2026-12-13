@@ -126,6 +126,7 @@ fn semanticContractMethodTarget(
     &concrete semanticType,
     &contractTypeValue semanticType,
     method u64,
+    direct bool,
     &active arena<String>
 ) Option<contractMethodTarget> {
     if !concrete.kind.Matches("StructValue") ||
@@ -173,72 +174,75 @@ fn semanticContractMethodTarget(
         }
     }
 
-    const key = semanticTypeKey(&concrete) + ":" +
-        semanticTypeKey(&contractTypeValue) + ":" + format.U64(method)
-    if semanticStringContains(&active, key) return .None
-    discard active.add(text.Copy(key))
+    if !direct {
+        const key = semanticTypeKey(&concrete) + ":" +
+            semanticTypeKey(&contractTypeValue) + ":" + format.U64(method)
+        if semanticStringContains(&active, key) return .None
+        discard active.add(text.Copy(key))
 
-    const implemented = implementedSemanticContract(
-        &analyzer, &concrete, contractTypeValue.declaration)
-    match implemented {
-        None: {}
-        Some(matchValue): {
-            var current = matchValue
-            var delegatePresent = false
-            var delegateField u64 = 0
-            match current.delegateID {
-                None: {}
-                Some(value): {
-                    delegatePresent = true
-                    delegateField = value
-                }
-            }
-            if !current.ambiguous && delegatePresent &&
-                sameSemanticType(&current.contractType, &contractTypeValue) {
-                var structModel = match analyzer.model.structs.take(
-                    concrete.declaration) {
-                    None: panic("semantic struct slot is empty")
-                    Some(structModel): structModel
-                }
-                if delegateField < structModel.fieldTypes.len() {
-                    var fieldType = match structModel.fieldTypes.take(
-                        delegateField) {
-                        None: panic("semantic field type slot is empty")
-                        Some(fieldType): fieldType
+        const implemented = implementedSemanticContract(
+            &analyzer, &concrete, contractTypeValue.declaration)
+        match implemented {
+            None: {}
+            Some(matchValue): {
+                var current = matchValue
+                var delegatePresent = false
+                var delegateField u64 = 0
+                match current.delegateID {
+                    None: {}
+                    Some(value): {
+                        delegatePresent = true
+                        delegateField = value
                     }
-                    var delegated = substituteCheckedSemanticType(&analyzer, &source,
-                        &fieldType, &concrete.arguments)
-                    structModel.fieldTypes.restore(delegateField, $fieldType)
-                    analyzer.model.structs.restore(
-                        concrete.declaration, $structModel)
-                    const target = semanticContractMethodTarget(
-                        &analyzer,
-                        &source,
-                        &delegated,
-                        &contractTypeValue,
-                        method,
-                        &active
-                    )
-                    match target {
-                        None: {}
-                        Some(value): {
-                            var result = value
-                            if !result.contractDefault {
-                                result.delegatePath = semanticPrependDelegate(
-                                    &result.delegatePath, delegateField)
-                            }
-                            active.truncate(active.len() - 1)
-                            return .Some(result)
+                }
+                if !current.ambiguous && delegatePresent &&
+                    sameSemanticType(&current.contractType, &contractTypeValue) {
+                    var structModel = match analyzer.model.structs.take(
+                        concrete.declaration) {
+                        None: panic("semantic struct slot is empty")
+                        Some(structModel): structModel
+                    }
+                    if delegateField < structModel.fieldTypes.len() {
+                        var fieldType = match structModel.fieldTypes.take(
+                            delegateField) {
+                            None: panic("semantic field type slot is empty")
+                            Some(fieldType): fieldType
                         }
+                        var delegated = substituteCheckedSemanticType(&analyzer, &source,
+                            &fieldType, &concrete.arguments)
+                        structModel.fieldTypes.restore(delegateField, $fieldType)
+                        analyzer.model.structs.restore(
+                            concrete.declaration, $structModel)
+                        const target = semanticContractMethodTarget(
+                            &analyzer,
+                            &source,
+                            &delegated,
+                            &contractTypeValue,
+                            method,
+                            false,
+                            &active
+                        )
+                        match target {
+                            None: {}
+                            Some(value): {
+                                var result = value
+                                if !result.contractDefault {
+                                    result.delegatePath = semanticPrependDelegate(
+                                        &result.delegatePath, delegateField)
+                                }
+                                active.truncate(active.len() - 1)
+                                return .Some(result)
+                            }
+                        }
+                    } else {
+                        analyzer.model.structs.restore(
+                            concrete.declaration, $structModel)
                     }
-                } else {
-                    analyzer.model.structs.restore(
-                        concrete.declaration, $structModel)
                 }
             }
         }
+        active.truncate(active.len() - 1)
     }
-    active.truncate(active.len() - 1)
 
     match defaultFunction {
         None: .None
@@ -296,10 +300,15 @@ fn semanticContractConversion(
     }
     const implemented = implementedSemanticContract(
         &analyzer, &concrete, contractTypeValue.declaration)
+    var direct = false
     const valid = match implemented {
         None: false
         Some(value): {
             var matchValue = value
+            direct = match matchValue.delegateID {
+                None: true
+                Some(_): false
+            }
             const same = sameSemanticType(
                 &matchValue.contractType, &contractTypeValue)
             !matchValue.ambiguous && same
@@ -325,6 +334,7 @@ fn semanticContractConversion(
             &concrete,
             &contractTypeValue,
             method,
+            direct,
             &active
         ) {
             None: { return .None }
@@ -829,6 +839,7 @@ fn verifySemanticImplementations(
                                     &concrete,
                                     &implementation,
                                     method,
+                                    false,
                                     &active
                                 )
                                 const present = match target {

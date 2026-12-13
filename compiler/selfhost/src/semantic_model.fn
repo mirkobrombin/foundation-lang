@@ -430,8 +430,8 @@ fn addEmptyIDs(&values arena<own arena<u64>>) void {
     discard values.add($value)
 }
 
-fn newSemanticModel(&source program) own semanticModel {
-    var result = own semanticModel {
+fn emptySemanticModel() own semanticModel {
+    own semanticModel {
         expressionTypes = newArena<semanticType>()
         expressionReads = newArena<bool>()
         expressionContractConversions = newArena<Option<contractConversion>>()
@@ -468,6 +468,10 @@ fn newSemanticModel(&source program) own semanticModel {
         expressionDataSymbols = newArena<Option<u64>>()
         main = 0
     }
+}
+
+fn newSemanticModel(&source program) own semanticModel {
+    var result = emptySemanticModel()
     extendSemanticModel(&result, &source)
     result
 }
