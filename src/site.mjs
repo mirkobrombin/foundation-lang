@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.4.9',
-  date: '2026-12-12',
-  description: 'The bootstrap compiler now frees the previous value when a closure replaces an owned capture in LLVM builds.',
+  version: '1.4.11',
+  date: '2026-12-13',
+  description: 'The self-hosted compiler shares contract dispatch tables. The Windows SDK restores timeouts for MCP project commands.',
 };
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
@@ -65,6 +65,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.4.9', url: repository + '/releases/tag/v1.4.9', date: '2026-12-12', description: 'The bootstrap compiler now frees the previous value when a closure replaces an owned capture in LLVM builds.' },
   { title: 'Foundation SDK 1.4.8', url: repository + '/releases/tag/v1.4.8', date: '2026-12-11', description: 'Lint diagnostics keep identifier highlights on UTF-8 character boundaries.' },
   { title: 'Foundation SDK 1.4.7', url: repository + '/releases/tag/v1.4.7', date: '2026-12-11', description: 'Closures can keep and update their own captured state between calls, including when used as native callbacks.' },
   { title: 'Foundation SDK 1.4.6', url: repository + '/releases/tag/v1.4.6', date: '2026-12-10', description: 'The compiler indexes methods by owner and name to speed up semantic analysis.' },
