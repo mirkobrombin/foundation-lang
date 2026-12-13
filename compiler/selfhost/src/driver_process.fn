@@ -308,6 +308,16 @@ fn compilerSanitizer() String {
     ""
 }
 
+fn compilerSanitizedRuntimeArchive() String {
+    const sanitizer = compilerSanitizer()
+    if text.IsEmpty(sanitizer) ||
+        compilerConfiguredProgram("FOUNDATION_TEST_RUNTIME_SANITIZER", "") != sanitizer {
+        return ""
+    }
+    const archive = compilerConfiguredProgram("FOUNDATION_TEST_RUNTIME_ARCHIVE", "")
+    archive if path.IsAbsolute(archive) && isRegularFile(archive) else ""
+}
+
 // Adds the system libraries every program links for the target platform.
 fn compilerAddTargetPlatformLinks(
     &command process.Command,
@@ -379,10 +389,13 @@ fn compileGeneratedProgram(
         return 1
     }
     if !compilerAddArgument(&command, generated) return 1
-    const runtimeArchive = if target.toolchain || !text.IsEmpty(compilerSanitizer()) {
-        ""
-    } else {
-        compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
+    var runtimeArchive = ""
+    if !target.toolchain {
+        runtimeArchive = if text.IsEmpty(compilerSanitizer()) {
+            compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
+        } else {
+            compilerSanitizedRuntimeArchive()
+        }
     }
     if text.IsEmpty(runtimeArchive) {
         const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
@@ -517,8 +530,13 @@ fn compilerExecutableRuntimeBitcode(relative String) Option<String> {
 // next to the compiler executable, where a build tree places it.
 fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
     if !text.IsEmpty(compilerSanitizer()) return .None
-    const relative = path.Join(path.Join(path.Join("runtime", "bitcode"), triple),
-        "foundation-runtime.bc")
+    const filename = path.Join(triple, "foundation-runtime.bc")
+    const buildRoot = compilerConfiguredProgram("FOUNDATION_TEST_RUNTIME_BITCODE", "")
+    if path.IsAbsolute(buildRoot) {
+        const bitcode = path.Join(buildRoot, filename)
+        if isRegularFile(bitcode) return .Some(bitcode)
+    }
+    const relative = path.Join("runtime/bitcode", filename)
     const shipped = path.Join(sdkRoot, relative)
     if isRegularFile(shipped) return .Some(shipped)
     compilerExecutableRuntimeBitcode(relative)
@@ -592,10 +610,16 @@ fn compileGeneratedLlvm(
             }
         }
         None: {
-            const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
-            for source in compilerRuntimeSources() {
-                if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
+            const archive = compilerSanitizedRuntimeArchive()
+            if !text.IsEmpty(archive) {
+                if !compilerAddArgument(&command, archive) return 1
+            } else {
+                const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
+                for source in compilerRuntimeSources() {
+                    if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
+                }
             }
+            discard archive
         }
     }
     if !compilerAddArgument(&command, "-I") ||

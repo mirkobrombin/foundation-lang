@@ -11,6 +11,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: write
 
 env:
@@ -23,6 +24,8 @@ concurrency:
 jobs:
   prepare:
     name: Prepare draft
+    outputs:
+      tested: ${{ steps.ci.outputs.tested }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -48,6 +51,26 @@ jobs:
           fi
           version="${TAG#v}"
           grep -Fq "project(foundation_lang VERSION $version " CMakeLists.txt
+
+      - name: Check CI for the exact release commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if [ "$source" != "$(git rev-parse HEAD)" ]; then
+            echo "tested=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$source" -f status=success -f per_page=1 \
+            --jq '.workflow_runs[0].id // empty') || run=
+          if [ -n "$run" ]; then
+            echo "Reusing successful CI run $run for $source"
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tested=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create draft release
         env:
@@ -170,6 +193,7 @@ jobs:
           "FOUNDATION_BOOTSTRAP_COMPILER=$($compiler.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Checkout Foundation v2 baseline
+        if: needs.prepare.outputs.tested != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: mirkobrombin/go-foundation
@@ -178,6 +202,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
+        if: needs.prepare.outputs.tested != 'true'
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: 1.25.x
@@ -259,7 +284,7 @@ jobs:
           fi
           cmake -S . -B build/release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=ON \
+            -DBUILD_TESTING=${{ needs.prepare.outputs.tested != 'true' }} \
             -DFOUNDATION_LSP_TEST_SHARDS=8 \
             -DFOUNDATION_SELFHOST_VERIFY_WITH_CTEST=ON \
             -DFOUNDATION_WARNINGS_AS_ERRORS=ON \
@@ -278,7 +303,7 @@ jobs:
         shell: pwsh
         run: >-
           cmake -S . -B build/release -A ${{ matrix.msvc-architecture }}
-          -DBUILD_TESTING=ON
+          -DBUILD_TESTING=${{ needs.prepare.outputs.tested != 'true' }}
           -DFOUNDATION_LSP_TEST_SHARDS=8
           -DFOUNDATION_SELFHOST_VERIFY_WITH_CTEST=ON
           -DFOUNDATION_WARNINGS_AS_ERRORS=ON
@@ -290,11 +315,11 @@ jobs:
         run: cmake --build build/release --config Release
 
       - name: Allow user namespaces for the generator sandbox
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.prepare.outputs.tested != 'true'
         run: sh .github/scripts/allow-generator-sandbox.sh build/release
 
       - name: Prepare package locks
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && needs.prepare.outputs.tested != 'true'
         run: >-
           cmake
           -DCOMPILER=${{ github.workspace }}/build/release/foundationc
@@ -302,7 +327,7 @@ jobs:
           -P tests/prepare-host-locks.cmake
 
       - name: Prepare package locks on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.prepare.outputs.tested != 'true'
         shell: pwsh
         run: >-
           cmake
@@ -316,11 +341,11 @@ jobs:
           --target foundation_selfhost_bootstrap
 
       - name: Test
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && needs.prepare.outputs.tested != 'true'
         run: ctest --test-dir build/release -C Release --output-on-failure --parallel 4
 
       - name: Test on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.prepare.outputs.tested != 'true'
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i

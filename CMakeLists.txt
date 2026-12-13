@@ -10659,6 +10659,13 @@ if(BUILD_TESTING)
         if(foundation_test_sanitizer)
             set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
                 "FOUNDATION_TEST_SANITIZER=${foundation_test_sanitizer}")
+            if(NOT test STREQUAL "tooling.sdk.relocated" AND
+               CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+               (FOUNDATION_BUILD_FUZZERS OR FOUNDATION_WAMR_SANITIZERS OR FOUNDATION_WAMR_TSAN))
+                set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+                    "FOUNDATION_TEST_RUNTIME_SANITIZER=${foundation_test_sanitizer}"
+                    "FOUNDATION_TEST_RUNTIME_ARCHIVE=$<TARGET_FILE:foundation_runtime>")
+            endif()
         endif()
         if(test MATCHES "^(compiler|providers|packages|abi|tooling)[.]" AND
            NOT test STREQUAL "tooling.sdk.relocated")
@@ -10667,7 +10674,8 @@ if(BUILD_TESTING)
                 "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
                 "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
                 "FOUNDATION_ARCHIVER=${CMAKE_AR}"
-                "FOUNDATION_C_RUNTIME_ARCHIVE=$<$<PLATFORM_ID:Linux>:$<TARGET_FILE:foundation_runtime>>"
+                "FOUNDATION_TEST_RUNTIME_BITCODE=${CMAKE_CURRENT_BINARY_DIR}/runtime/bitcode"
+                "FOUNDATION_C_RUNTIME_ARCHIVE=$<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:Darwin>>:$<TARGET_FILE:foundation_runtime>>"
             )
         endif()
     endforeach()
