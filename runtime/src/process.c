@@ -561,9 +561,6 @@ int32_t foundation_runtime_shell_set_timeout(uint64_t handle, uint64_t milliseco
     fdn_process *process = (fdn_process *)(uintptr_t)handle;
     if (process == NULL) return FDN_PROCESS_CLOSED;
     if (milliseconds > UINT64_C(86400000)) return FDN_PROCESS_INVALID_ARGUMENT;
-#if defined(_WIN32)
-    if (milliseconds != 0) return FDN_PROCESS_UNAVAILABLE;
-#endif
     process->timeout_ms = milliseconds;
     return 0;
 }
@@ -1061,6 +1058,8 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     HANDLE stderr_write = NULL;
     HANDLE stdout_thread = NULL;
     HANDLE stderr_thread = NULL;
+    HANDLE job = NULL;
+    const DWORD timeout = process->timeout_ms == 0 ? INFINITE : (DWORD)process->timeout_ms;
     fdn_process_capture stdout_capture = {NULL, 0, 0, process->output_limit, false, false};
     fdn_process_capture stderr_capture = {NULL, 0, 0, process->output_limit, false, false};
     fdn_windows_capture stdout_context = {NULL, &stdout_capture};
@@ -1136,14 +1135,29 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     startup.StartupInfo.hStdInput = stdin_handle;
     startup.StartupInfo.hStdOutput = stdout_write;
     startup.StartupInfo.hStdError = stderr_write;
+    if (timeout != INFINITE) {
+        job = CreateJobObjectW(NULL, NULL);
+        if (job == NULL) {
+            status = fdn_process_windows_status(GetLastError());
+            goto cleanup;
+        }
+    }
     created = CreateProcessW(program, command, NULL, NULL, TRUE,
                              CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
-                                 EXTENDED_STARTUPINFO_PRESENT,
+                                 EXTENDED_STARTUPINFO_PRESENT |
+                                 (job == NULL ? 0 : CREATE_SUSPENDED),
                              fdn_process_environment_block_required(process) ? environment : NULL,
                              working_directory, &startup.StartupInfo,
                              &information);
     if (!created) {
         status = fdn_process_windows_status(GetLastError());
+        goto cleanup;
+    }
+    if (job != NULL &&
+        (!AssignProcessToJobObject(job, information.hProcess) ||
+         ResumeThread(information.hThread) == (DWORD)-1)) {
+        status = fdn_process_windows_status(GetLastError());
+        (void)TerminateProcess(information.hProcess, 1);
         goto cleanup;
     }
     (void)CloseHandle(stdout_write);
@@ -1161,10 +1175,17 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
         status = FDN_PROCESS_RESOURCE_LIMIT;
         goto cleanup;
     }
-    if (WaitForSingleObject(information.hProcess, INFINITE) != WAIT_OBJECT_0 ||
-        WaitForSingleObject(stdout_thread, INFINITE) != WAIT_OBJECT_0 ||
-        WaitForSingleObject(stderr_thread, INFINITE) != WAIT_OBJECT_0 ||
-        GetExitCodeProcess(information.hProcess, &child_status) == 0) {
+    const HANDLE handles[] = {information.hProcess, stdout_thread, stderr_thread};
+    const DWORD waited = WaitForMultipleObjects(3, handles, TRUE, timeout);
+    if (waited == WAIT_TIMEOUT) {
+        if (!TerminateJobObject(job, 124) ||
+            WaitForMultipleObjects(3, handles, TRUE, INFINITE) != WAIT_OBJECT_0) {
+            status = FDN_PROCESS_IO;
+            goto cleanup;
+        }
+        child_status = 124;
+    } else if (waited != WAIT_OBJECT_0 ||
+               !GetExitCodeProcess(information.hProcess, &child_status)) {
         status = FDN_PROCESS_IO;
         goto cleanup;
     }
@@ -1186,6 +1207,10 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     }
 
 cleanup:
+    if (job != NULL) {
+        if (created && status != 0) (void)TerminateJobObject(job, 1);
+        (void)CloseHandle(job);
+    }
     if (created && information.hProcess != NULL && status != 0) {
         (void)WaitForSingleObject(information.hProcess, INFINITE);
     }

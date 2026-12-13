@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #if !defined(_WIN32_WINNT)
@@ -22,6 +23,8 @@
 #else
 #include <unistd.h>
 #endif
+
+#include "foundation/process_internal.h"
 
 static fdn_string text(const char *value) {
     return fdn_string_static(value, strlen(value));
@@ -134,6 +137,15 @@ static int child_main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[2], "environment") == 0) {
         const char *value = getenv("FDN_PROCESS_TEST");
         (void)fprintf(stdout, "%s\n", value == NULL ? "missing" : value);
+        return 0;
+    }
+    if (argc >= 3 && strcmp(argv[2], "wait") == 0) {
+#if defined(_WIN32)
+        Sleep(5000);
+#else
+        struct timespec delay = {5, 0};
+        (void)nanosleep(&delay, NULL);
+#endif
         return 0;
     }
     if (argc >= 3 && strcmp(argv[2], "flood") == 0) {
@@ -386,6 +398,7 @@ static int run_process(const char *program, const char *working_directory) {
         foundation_runtime_process_add_argument(process, &child) != 0 ||
         foundation_runtime_process_add_argument(process, &emit) != 0 ||
         foundation_runtime_process_add_argument(process, &argument) != 0 ||
+        foundation_runtime_shell_set_timeout(process, 10000) != 0 ||
         foundation_runtime_process_set_working_directory(
             process, &working_directory_value) != 0 ||
         foundation_runtime_process_run(process, &exit_code, &stdout_handle,
@@ -492,6 +505,28 @@ static int run_process(const char *program, const char *working_directory) {
                : 8;
 }
 
+static int run_timeout(const char *program) {
+    const fdn_string program_value = text(program);
+    const fdn_string child = text("child");
+    const fdn_string wait = text("wait");
+    uint64_t process = 0;
+    uint64_t stdout_handle = 0;
+    uint64_t stderr_handle = 0;
+    int32_t exit_code = 0;
+    const bool timed_out =
+        foundation_runtime_process_open(&program_value, 64, true, &process) == 0 &&
+        foundation_runtime_process_add_argument(process, &child) == 0 &&
+        foundation_runtime_process_add_argument(process, &wait) == 0 &&
+        foundation_runtime_shell_set_timeout(process, 250) == 0 &&
+        foundation_runtime_process_run(process, &exit_code, &stdout_handle,
+                                       &stderr_handle) == 0 &&
+        exit_code == 124;
+    foundation_runtime_bytes_close(&stdout_handle);
+    foundation_runtime_bytes_close(&stderr_handle);
+    foundation_runtime_process_close(&process);
+    return timed_out ? 0 : 10;
+}
+
 int main(int argc, char **argv) {
     int status;
     if (argc >= 2 && strcmp(argv[1], "child") == 0) {
@@ -504,6 +539,9 @@ int main(int argc, char **argv) {
         return 9;
     }
     status = run_process(argv[0], argv[1]);
+    if (status == 0) {
+        status = run_timeout(argv[0]);
+    }
     if (status == 0) {
         status = run_pty(argv[0]);
     }
