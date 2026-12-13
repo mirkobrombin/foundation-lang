@@ -2801,6 +2801,7 @@ if(BUILD_TESTING)
         )
     endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        math(EXPR pipeline_timeout "${FOUNDATION_COMPILE_RUN_TIMEOUT} + 20")
         foreach(backend IN ITEMS llvm c)
             add_test(
                 NAME compiler.run.process-pipeline.${backend}
@@ -2809,9 +2810,12 @@ if(BUILD_TESTING)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-pipeline.fn
                     -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-pipeline.out
                     -DBACKEND=${backend}
+                    "-DEXECUTABLE=${CMAKE_CURRENT_BINARY_DIR}/process-pipeline-${backend}"
+                    -DEXECUTION_TIMEOUT=20
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
             )
-            set_tests_properties(compiler.run.process-pipeline.${backend} PROPERTIES TIMEOUT 20)
+            set_tests_properties(compiler.run.process-pipeline.${backend}
+                PROPERTIES TIMEOUT ${pipeline_timeout})
         endforeach()
     endif()
     add_test(
