@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 
-file(MAKE_DIRECTORY "${WORK}")
-file(WRITE "${WORK}/sample.fn" "package sample\nfn main() i32 { 0 }\n")
-set(uri "file://${WORK}/sample.fn")
+file(MAKE_DIRECTORY "${WORK}/src" "${WORK}/sdk/std/prelude" "${WORK}/sdk/foundation")
+file(WRITE "${WORK}/src/sample.fn" "package sample\nfn main() i32 { 0 }\n")
+set(uri "file://${WORK}/src/sample.fn")
 if(WIN32)
-    set(uri "file:///${WORK}/sample.fn")
+    set(uri "file:///${WORK}/src/sample.fn")
 endif()
 string(REPLACE " " "%20" uri "${uri}")
 set(input "${WORK}/lsp-input")
@@ -30,7 +30,7 @@ send_message([=[{"jsonrpc":"2.0","id":3,"method":"shutdown"}]=])
 send_message([=[{"jsonrpc":"2.0","method":"exit"}]=])
 
 execute_process(
-    COMMAND "${SERVER}"
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_SDK_ROOT=${WORK}/sdk" "${SERVER}"
     INPUT_FILE "${input}"
     OUTPUT_VARIABLE output
     ERROR_VARIABLE diagnostics

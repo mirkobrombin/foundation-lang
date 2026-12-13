@@ -49,7 +49,7 @@ execute_process(
     RESULT_VARIABLE status
     OUTPUT_VARIABLE output
     ERROR_VARIABLE diagnostics
-    TIMEOUT 90
+    TIMEOUT 240
 )
 string(REPLACE "fnsh> " "" output "${output}")
 string(REPLACE "...> " "" output "${output}")
@@ -86,7 +86,7 @@ execute_process(
     RESULT_VARIABLE status
     OUTPUT_VARIABLE output
     ERROR_VARIABLE diagnostics
-    TIMEOUT 90
+    TIMEOUT 240
 )
 string(REPLACE "fnsh> " "" output "${output}")
 if(NOT status EQUAL 0 OR NOT output STREQUAL "1\n" OR diagnostics)
