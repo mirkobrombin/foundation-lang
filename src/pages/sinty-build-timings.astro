@@ -28,7 +28,7 @@ import { sintyTimingPost as post } from '../site.mjs';
                 <p>In the <a href="/sinty-build/">first article</a> I traced one of those slow builds to the compiler generating the same contract tables over and over. I found it by looking at the LLVM output. I wanted to start the next investigation with a simpler question. How much time went into checking the program, and how much went into turning it into something I could run?</p>
 
                 <h2 id="timings">A timer on the build command</h2>
-                <p>With Foundation SDK 1.4.13, set this on a build you already run:</p>
+                <p>With Foundation SDK 1.4.14, set this on a build you already run:</p>
                 <figure class="snippet"><pre><code>FOUNDATION_BUILD_TIMINGS=1 foundationc build . -o build/app</code></pre></figure>
                 <p>Foundation writes the time spent loading, checking and lowering the program, emitting backend code, and compiling native inputs and linking. On Linux and macOS it also shows its own peak resident memory. Clang and the linker have separate memory usage, so I still measure those processes if I'm tracking down an out-of-memory build.</p>
                 <p>Foundation Build has <code>--explain</code> and <code>--timings</code> for the steps around compilation. That gives me a way to see when dependency preparation or cache lookup is taking time. If the artifact cache can restore the executable, there's no compiler run to time. When I build workspace members in parallel, I can see the total elapsed time as well as each member's time.</p>

@@ -2,31 +2,59 @@
 import ReleaseRow from '../components/ReleaseRow.astro';
 import Document from '../layouts/Document.astro';
 import { sdkReleases, sintyBuildPost, sintyTimingPost } from '../site.mjs';
+const earlierPosts = [
+    { ...sintyBuildPost, category: 'Engineering' },
+    {
+        path: '/introducing-foundation/',
+        title: 'Introducing Foundation',
+        date: '2026-12-01',
+        description: 'Moving from Go Foundation libraries to a compiled language with application contracts in source.',
+        category: 'Project',
+    },
+];
+
+const formatDate = (date) => new Date(date).toLocaleDateString('en-GB', {
+    dateStyle: 'long',
+    timeZone: 'UTC',
+});
 ---
 <Document title="News | Foundation Lang" path="/news/" bodyClass="news-page">
 <Fragment slot="head">
 <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css">
 </Fragment>
-<main class="page-width">
-    <div class="archive-top"><h1 class="news-index-title">News</h1><a href="/news/feed.xml">RSS feed ↗</a></div>
-    {[sintyTimingPost, sintyBuildPost].map(post => (
-        <article class="news-row news-feature">
-            <div class="news-meta"><time datetime={post.date}>13 December 2026</time><span>Engineering</span></div>
-            <div>
+<main class="page-width news-index">
+    <div class="archive-top">
+        <h1 class="news-index-title">News</h1>
+        <div class="news-index-links">
+            <a href="#release-archive">SDK releases</a>
+            <a href="/news/feed.xml">RSS feed <span aria-hidden="true">&nearr;</span></a>
+        </div>
+    </div>
+
+    <article class="news-lead">
+        <div class="news-meta">
+            <time datetime={sintyTimingPost.date}>{formatDate(sintyTimingPost.date)}</time>
+            <span>Engineering</span>
+        </div>
+        <h2><a href={sintyTimingPost.path}>{sintyTimingPost.title}</a></h2>
+        <p>{sintyTimingPost.description}</p>
+        <p class="news-byline">Mirko Brombin</p>
+    </article>
+    <div class="news-posts">
+        {earlierPosts.map(post => (
+            <article>
+                <div class="news-meta">
+                    <time datetime={post.date}>{formatDate(post.date)}</time><span>{post.category}</span>
+                </div>
                 <h2><a href={post.path}>{post.title}</a></h2>
                 <p>{post.description}</p>
-            </div>
-        </article>
-    ))}
-    <article class="news-row news-feature">
-                <div class="news-meta"><time datetime="2026-12-01">1 December 2026</time><span>Project</span></div>
-                <div>
-                    <h2><a href="/introducing-foundation/">Introducing Foundation</a></h2>
-                    <p>Moving from Go Foundation libraries to a compiled language with application contracts in source.</p>
-                </div>
-    </article>
-    <div class="archive-top">
+                <p class="news-byline">Mirko Brombin</p>
+            </article>
+        ))}
+    </div>
+
+    <div class="archive-top" id="release-archive">
         <h2>Release archive</h2>
         <input type="search" id="release-filter" aria-label="Search releases" placeholder="Search releases">
     </div>
@@ -49,3 +77,72 @@ import { sdkReleases, sintyBuildPost, sintyTimingPost } from '../site.mjs';
     });
 </script>
 </Document>
+
+
+<style>
+    .news-index-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .5rem 1.25rem;
+        padding-block-end: 1.5rem;
+    }
+    .news-lead, .news-posts {
+        border-block-start: 1px solid var(--rule);
+    }
+    .news-lead {
+        padding-block: clamp(1.75rem, 3.8vw, 3rem);
+    }
+    .news-lead h2 {
+        max-width: 24ch;
+        margin-block: .6rem .5rem;
+        font-size: clamp(1.9rem, 4vw, 3.4rem);
+        letter-spacing: -.035em;
+        line-height: 1.12;
+    }
+    .news-lead > p {
+        max-width: 60ch;
+        margin-block: .6rem;
+    }
+    .news-posts {
+        display: grid;
+        padding-block-end: 1.75rem;
+    }
+    .news-posts article {
+        padding-block: 1.25rem;
+    }
+    .news-posts article + article {
+        border-block-start: 1px solid var(--rule);
+    }
+    .news-posts h2 {
+        margin-block: .5rem;
+        font-size: clamp(1.25rem, 2.4vw, 1.8rem);
+        line-height: 1.2;
+    }
+    .news-posts p {
+        margin-block: .5rem;
+    }
+    .news-lead h2 a, .news-posts h2 a {
+        color: var(--heading);
+    }
+    .news-lead h2 a:hover, .news-posts h2 a:hover {
+        color: var(--accent);
+    }
+    p.news-byline {
+        color: var(--muted);
+        font-size: .85rem;
+    }
+    #release-archive {
+        scroll-margin-block-start: 1rem;
+    }
+    @media (min-width: 48rem) {
+        .news-posts {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: clamp(1.5rem, 4vw, 3rem);
+        }
+        .news-posts article + article {
+            border-block-start: 0;
+            border-inline-start: 1px solid var(--rule);
+            padding-inline-start: clamp(1.5rem, 4vw, 3rem);
+        }
+    }
+</style>
