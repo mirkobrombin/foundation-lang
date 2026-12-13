@@ -1,0 +1,81 @@
+---
+import { sdkVersion } from '../site.mjs';
+import Document from '../layouts/Document.astro';
+import { Content as Readme } from './README.md';
+import Intro from './Intro.astro';
+---
+<Document title="Port Night | Foundation Lang" path="/events/port-night/" bodyClass="port-night" showHeader={false} metadata={{description:"Port a notes CLI to Foundation.",index:false}}>
+<Fragment slot="head">
+    <link rel="icon" href="/assets/foundation.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/site.css">
+</Fragment>
+<Intro/>
+<main class="page-width lab" hidden>
+    <div class="lab-bar">
+        <a href="/" class="lab-brand"><img src="/assets/foundation.svg" alt="" width="20" height="28"/> Port Night</a>
+        <span class="lab-title">Notes CLI <span>/</span> <span id="from-lang">Go</span> to Foundation</span>
+        <button id="intro-again">Replay intro</button>
+        <button id="hint">Hint</button>
+        <button id="run">▶ &nbsp; Run <kbd>Ctrl ↵</kbd></button>
+    </div>
+    <div class="lab-frame">
+        <div class="lab-panes">
+            <section class="lab-pane">
+                <div class="lab-tabs">
+                    <div id="files">
+                        <button id="readme-tab" aria-pressed="true">README.md</button>
+                        <button id="original-tab" aria-pressed="false">notes.go</button>
+                    </div>
+                    <button id="docs-tab" aria-pressed="false">Docs</button>
+                    <select id="language" aria-label="Source language">
+                        <option value="go">Go</option>
+                        <option value="js">JavaScript</option>
+                        <option value="ts">TypeScript</option>
+                        <option value="rs">Rust</option>
+                        <option value="py">Python</option>
+                    </select>
+                </div>
+                <div id="documents">
+                    <article id="readme" class="lab-doc"><Readme/></article>
+                    <div id="original" class="lab-text" hidden><pre class="lines" aria-hidden="true"></pre><pre class="source"></pre></div>
+                    <div id="browse" hidden>
+                        <input type="search" id="lookup" aria-label="Search Foundation documentation" placeholder="Find syntax, types or library functions"/>
+                        <nav id="results" aria-label="Documentation results"></nav>
+                    </div>
+                </div>
+            </section>
+            <section class="lab-pane">
+                <div class="lab-tabs">
+                    <strong><img src="/assets/foundation.svg" width="12" height="17" alt=""/> notes.fn</strong>
+                    <span id="cursor">Ln 1, Col 1</span>
+                    <button id="solution">Solution</button>
+                    <button id="restart">Reset</button>
+                    <button id="download">Save ↓</button>
+                </div>
+                <div id="editor" class="lab-text">
+                    <pre class="lines" aria-hidden="true"></pre><pre class="source" aria-hidden="true"></pre>
+                    <textarea spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Foundation source"></textarea>
+                </div>
+            </section>
+        </div>
+        <div class="lab-bottom">
+            {['Go','Foundation'].map((name,i) => <section class="terminal">
+                <div class="lab-status">
+                    <strong id={i ? undefined : "runtime-name"}>{name}</strong>
+                    {i === 1 && <><span id="status">Ready</span><button id="syntax">Syntax ↗</button></>}
+                </div>
+                <div class="console" tabindex="0" role="group" aria-label={name+" terminal"}>
+                    <div id={i ? 'log' : 'reference'} aria-live="polite"></div>
+                    {i === 1 && <div id="help" hidden><span></span><button id="repair">Apply hint</button></div>}
+                    <div class="prompt" hidden={i===1}></div>
+                </div>
+            </section>)}
+        </div>
+    </div>
+    <div class="lab-foot">Foundation {sdkVersion}</div>
+</main>
+<script>
+    import './intro.js';
+    import './lab.js';
+</script>
+</Document>

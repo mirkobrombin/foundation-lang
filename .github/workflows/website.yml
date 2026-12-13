@@ -22,6 +22,27 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Build Port Night runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work="$RUNNER_TEMP/port-night"
+          mkdir -p "$work"
+          version=$(node --input-type=module -e 'import { sdkVersion } from "./src/site.mjs"; console.log(sdkVersion)')
+          repository=https://github.com/mirkobrombin/foundation-lang.git
+          git fetch --depth=1 "$repository" "refs/tags/v$version:refs/tags/v$version"
+          archive="foundation-$version-linux-x86_64.tar.gz"
+          gh release download "v$version" --repo mirkobrombin/foundation-lang \
+            --pattern "$archive" --pattern "$archive.sha256" --dir "$work"
+          (cd "$work" && sha256sum -c "$archive.sha256" && tar -xzf "$archive")
+          export FOUNDATION_SDK_ROOT="$work/foundation-$version-linux-x86_64"
+          git clone --depth=1 --branch 4.0.21 https://github.com/emscripten-core/emsdk.git "$work/emsdk"
+          "$work/emsdk/emsdk" install 4.0.21
+          "$work/emsdk/emsdk" activate 4.0.21
+          source "$work/emsdk/emsdk_env.sh"
+          rustup target add wasm32-unknown-unknown
+          sh scripts/build-port.sh "$work"
+          sh scripts/build-port-compiler.sh "$work"
       - run: npm run build
         env:
           ASTRO_TELEMETRY_DISABLED: '1'

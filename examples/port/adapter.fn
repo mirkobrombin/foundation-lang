@@ -1,0 +1,40 @@
+package website.examples
+
+import std.text
+
+extern c fn Render(input String) String as render_note {
+    var notes = NewQueue<Note>()
+    var start u64 = 0
+    var i u64 = 0
+    const length = text.ByteLen(input)
+    while i < length {
+        const byte = text.ByteAt(input, i) else { return "" }
+        if byte == 10 {
+            const line = text.Slice(input, start, i) else { return "" }
+            discard command(&notes, line)
+            start = i + 1
+        }
+        i += 1
+    }
+    const last = text.Slice(input, start, length) else { return "" }
+    command(&notes, last)
+}
+
+fn decimal(number i32) String {
+    const digit = symbolFor(number % 10)
+    if number < 10 return digit
+    decimal(number / 10) + digit
+}
+
+fn symbolFor(value i32) String {
+    if value == 0 return "0"
+    if value == 1 return "1"
+    if value == 2 return "2"
+    if value == 3 return "3"
+    if value == 4 return "4"
+    if value == 5 return "5"
+    if value == 6 return "6"
+    if value == 7 return "7"
+    if value == 8 return "8"
+    "9"
+}

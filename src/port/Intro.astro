@@ -1,0 +1,70 @@
+---
+const lessons = [
+    {
+        topic: 'Structs', title: 'Write your first note.',
+        copy: 'A struct keeps related values together. The field name comes first, then its type. A new note starts in Draft.',
+        code: 'struct Note {\n    id String\n    body String\n    status Publication\n}',
+        command: 'write Call Ada', response: '#1 [Draft] Call Ada',
+    },
+    {
+        topic: 'Bindings', title: 'Give it an ID.',
+        copy: 'Use const for a binding that stays fixed. Use var when it needs to change. The queue keeps your notes in the order you wrote them.',
+        code: 'const id = format.I32(notes.Len() + 1)\nvar remaining = notes.Len()',
+        command: 'list', response: '#1 [Draft] Call Ada',
+    },
+    {
+        topic: 'Pattern matching', title: 'Read the status.',
+        copy: 'A match turns each possible state into a label. If you add another state later, the compiler points out the missing branch.',
+        code: 'const label = match item.status {\n    Draft: "Draft"\n    Published: "Published"\n}',
+        command: 'read 1', response: '#1 [Draft] Call Ada',
+    },
+    {
+        topic: 'State machines', title: 'Publish once.',
+        copy: 'An on rule says when an action is allowed. A second publish fails because the note has left Draft. The else block handles that refusal.',
+        code: 'on Publish from Draft to Published\n\nitem.status.Publish() else {\n    return "Already published."\n}',
+        command: 'publish 1', response: '#1 [Published] Call Ada',
+    },
+    {
+        topic: 'Editable parameters', title: 'Edit the same note.',
+        copy: 'The & in &item lets the function edit the original note. Edit puts it back in Draft until you publish again. Your port needs to keep that rule.',
+        code: 'fn apply(&item Note, verb String,\n         body String) String',
+        command: 'edit 1 Call Ada tomorrow', response: '#1 [Draft] Call Ada tomorrow',
+    },
+    {
+        topic: 'Your port', title: 'Build a notes CLI.',
+        copy: 'Choose a language and port the notes CLI to Foundation on the right. Try write, list, read, edit and publish in the terminal. Run checks your port against the original. Start with README.md.',
+        code: 'notes.go  →  notes.fn',
+        command: 'publish 1', response: '#1 [Published] Call Ada tomorrow',
+    },
+];
+---
+<section id="lessons" aria-label="Foundation introduction">
+    <div class="reel">
+        <div class="reel-progress">
+            {lessons.map(({topic},i) => <button aria-label={'Lesson '+(i+1)+' · '+topic}><span></span></button>)}
+        </div>
+        <div class="reel-head">
+            <a href="/"><img src="/assets/foundation.svg" width="17" height="25" alt=""/>Port Night</a>
+            <button id="pause-lessons">Pause</button>
+            <button id="skip-lessons">Skip intro ↗</button>
+        </div>
+        <div class="reel-story" aria-live="polite">
+            {lessons.map(({topic,title,copy,code,command,response},i) => <section hidden={i!==0}>
+                <div>
+                    <small>0{i+1} / 06 &nbsp; {topic}</small>
+                    <h1>{title}</h1>
+                    <p>{copy}</p>
+                </div>
+                <div class="reel-example">
+                    <div class="reel-file">notes.fn</div>
+                    <pre><code>{code.split(/\b(struct|const|var|state_machine|state|on|from|to|fn|enum|return|match|String|else)\b/g).map((token,j) => j%2 ? <b>{token}</b> : token)}</code></pre>
+                    <div class="reel-terminal"><span>notes $</span> {command}<br/><samp>{response}</samp></div>
+                </div>
+            </section>)}
+        </div>
+        <div class="reel-foot">
+            <button id="previous-lesson">← Back</button>
+            <button id="next-lesson">Next →</button>
+        </div>
+    </div>
+</section>

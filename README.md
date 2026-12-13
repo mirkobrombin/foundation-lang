@@ -26,3 +26,16 @@ FOUNDATIONC=/path/to/foundationc CLANG=/path/to/clang sh scripts/build-examples.
 npm run build
 npm run check
 ```
+
+Port Night builds programs in browser workers. The website workflow builds and
+ships its Foundation compiler, Clang and LLD, and the reference language runtimes
+under `public/port-runtime/`. For a local build with the event, install Go, Rust
+with the `wasm32-unknown-unknown` target, Emscripten 4.0.21, and the Foundation SDK
+version in `src/site.mjs`. Fetch the matching SDK tag and run
+
+```sh
+sh scripts/build-port.sh /path/to/build-directory
+FOUNDATION_SDK_ROOT=/path/to/sdk sh scripts/build-port-compiler.sh /path/to/build-directory
+npm run build
+npm run preview
+```

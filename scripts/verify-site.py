@@ -66,7 +66,7 @@ for path in pages:
     assert any(link.get("type") == "application/rss+xml" and link["href"] == "/news/feed.xml" for link in head.links), rel
     if "noindex" not in head.meta["robots"]:
         indexed.add(canonical)
-    if rel not in {"index.html", "book/index.html", "book/es/index.html", "book/it/index.html"}:
+    if rel not in {"index.html", "book/index.html", "book/es/index.html", "book/it/index.html", "events/port-night/index.html"}:
         legacy = root / rel.removesuffix("/index.html")
         redirect = legacy.with_suffix(".html").read_text()
         assert f'link rel="canonical" href="{canonical}"' in redirect, legacy

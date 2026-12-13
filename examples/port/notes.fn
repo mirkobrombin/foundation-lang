@@ -1,0 +1,100 @@
+import std.collections
+import std.format
+import std.text
+
+state_machine Publication {
+    state Draft
+    state Published
+
+    on Publish from Draft to Published
+    on Edit from Draft, Published to Draft
+}
+
+struct Note {
+    id String
+    body String
+    status Publication
+}
+
+fn show(item Note) String {
+    const label = match item.status {
+        Draft: "Draft"
+        Published: "Published"
+    }
+    "#" + item.id + " [" + label + "] " + item.body
+}
+
+fn apply(&item Note, verb String, body String) String {
+    if verb == "publish" {
+        item.status.Publish() else { return "Already published." }
+    }
+    if verb == "edit" {
+        item.status.Edit() else { return "Cannot edit." }
+        item.body = text.Copy(body)
+    }
+    show(item)
+}
+
+fn command(&notes collections.Queue<Note>, line String) String {
+    const verb = first(line)
+    const args = rest(line)
+    if verb == "write" && args != "" {
+        const id = format.I32(notes.Len() + 1)
+        const item = Note { id = id body = args status = .Draft }
+        const result = show(item)
+        notes.Enqueue($item)
+        return result
+    }
+
+    const id = first(args)
+    const body = rest(args)
+    if verb != "list" {
+        if (verb != "read" && verb != "edit" && verb != "publish") ||
+            id == "" || (verb == "edit" && body == "") {
+            return "Usage: write TEXT | list | read ID | edit ID TEXT | publish ID"
+        }
+    }
+
+    var result = "Note not found."
+    var remaining = notes.Len()
+    if verb == "list" && remaining == 0 return "No notes."
+    while remaining > 0 {
+        var item = match notes.Dequeue() {
+            Some(value): value
+            None: { return "Note not found." }
+        }
+        if verb == "list" {
+            if remaining == notes.Len() + 1 {
+                result = show(item)
+            } else {
+                result = result + "\n" + show(item)
+            }
+        }
+        if verb != "list" && item.id == id {
+            result = apply(&item, verb, body)
+        }
+        notes.Enqueue($item)
+        remaining -= 1
+    }
+    result
+}
+
+fn first(line String) String {
+    const end = match text.Find(line, " ") {
+        Some(i): i
+        None: { return text.Copy(line) }
+    }
+    const value = text.Slice(line, 0, end) else { return "" }
+    value
+}
+
+fn rest(line String) String {
+    const begin = match text.Find(line, " ") {
+        Some(i): i + 1
+        None: { return "" }
+    }
+    const value = text.Slice(line, begin, text.ByteLen(line)) else {
+        return ""
+    }
+    value
+}
