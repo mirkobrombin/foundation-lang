@@ -10,9 +10,9 @@ export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://
 
 export const sintyBuildPost = {
   path: '/sinty-build/',
-  title: 'Tracing a slow Sinty build to contract dispatch',
+  title: 'Why a Sinty desktop build took hours',
   date: '2026-12-13',
-  description: 'A slow desktop build led us to thousands of repeated LLVM functions. Here is how we found them and measured the fix.',
+  description: 'I build the Singularity desktop shell in Foundation. When it started taking hours to compile, one plugin showed me where to look.',
 };
 
 export const pages = {
