@@ -1,0 +1,59 @@
+---
+import Document from '../layouts/Document.astro';
+import { sintyBuildPost as post } from '../site.mjs';
+---
+<Document title={post.title + ' | Foundation Lang'} path={post.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={post.date}>13 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{post.title}</h1>
+            <p class="news-deck">{post.description}</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#shell">Where the build stalled</a></li>
+                    <li><a href="#dispatch">Why dispatch grew</a></li>
+                    <li><a href="#measurement">Measuring the fix</a></li>
+                    <li><a href="#sinty">Building Sinty again</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="shell">Where the build stalled</h2>
+                <p>The Sinty desktop shell builds Foundation code alongside native C sources. In one ARM64 job, the Foundation build command took about six and a half hours to return and reported a peak of 33.1 GiB. During the final stretch, Clang reported an extra semicolon in a native dependency header. The job still had no desktop binary to install. <a href="https://github.com/singularityos-lab/os/actions/runs/49037230659/job/150834922188">ARM64 build log</a></p>
+                <p>We split the build into native source compilation, LLVM IR emission, Clang optimization and object generation, and linking. Native sources go first, so an invalid header stops the build early. The process that emits the IR exits before Clang starts, which frees the compiler's memory before the optimizer loads the module.</p>
+
+                <h2 id="dispatch">Why dispatch grew</h2>
+                <p>A Foundation contract can give a method a default body, and that body can call other methods on <code>self</code>. Those calls must reach the concrete type's implementation, including its overrides. The compiler built a dispatch table for each default body, filling it with forwarding functions for all the methods that body could call. With many defaults, the same forwarding work showed up over and over in the generated IR.</p>
+                <p>The C and LLVM backends now share one table per originating contract for a given implementation. Where the layouts already match, they reuse the main table. Otherwise, a table in the originating contract's slot order points directly to the existing adapters. Inherited defaults and overrides still dispatch through the same implementations. <a href="https://github.com/mirkobrombin/foundation-lang/commit/edf7443">Compiler change</a></p>
+
+                <h2 id="measurement">Measuring the fix</h2>
+                <p>We compiled the same program with 160 default methods on Linux x86_64 using the Foundation 1.4.9 SDK and a compiler built from the 1.4.11 tag. Each timing is the median of three runs. Clang 21 compiled the emitted IR with <code>-O2 -fPIC</code> in both cases.</p>
+                <ul>
+                    <li>LLVM function definitions fell from 26,088 to 328.</li>
+                    <li>IR emission took 6.22 seconds with 1.4.9 and 0.275 seconds with 1.4.11.</li>
+                    <li>Clang object generation took 2.66 seconds and 0.39 seconds, respectively. Its peak RSS fell from 247 MiB to 93 MiB.</li>
+                </ul>
+                <p><a href="/downloads/contract-defaults.fn">Download the benchmark program</a> and run these commands with each SDK on the same machine.</p>
+                <figure class="snippet">
+                    <pre><code>time foundationc emit-llvm contract-defaults.fn -o contracts.ll
+grep -c '^define ' contracts.ll
+time clang -O2 -fPIC -c contracts.ll -o contracts.o</code></pre>
+                </figure>
+
+                <h2 id="sinty">Building Sinty again</h2>
+                <p>The subsequent x86_64 image jobs finished successfully in 47m31s and 49m26s. Both installed an existing shell build from the runner's build tree. Those are image job times with a warm build tree. The earlier failed run was on ARM64. <a href="https://github.com/singularityos-lab/os/actions/runs/49121015904/job/151102141961">First x86_64 job</a> · <a href="https://github.com/singularityos-lab/os/actions/runs/49136834423/job/151152471862">Second x86_64 job</a></p>
+                <p>In a separate local run on the pinned shell, the dispatch fix and the other compiler changes available at that point took 13m31s to emit IR and 7m32s for Clang to turn it into an object. Peak RSS was 4.47 GiB for emission and 3.18 GiB for Clang. That measurement ends at the object file, before linking or packaging.</p>
+                <p class="article-links"><a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.4.11">Foundation SDK 1.4.11</a><a href="/events/port-night/">Try Port Night</a></p>
+            </div>
+        </div>
+    </article>
+</main>
+<footer lang="en"><p>Foundation is available under the MIT or Apache 2.0 license.</p></footer>
+</Document>

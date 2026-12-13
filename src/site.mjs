@@ -8,6 +8,13 @@ const latestSdkNews = {
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
+export const sintyBuildPost = {
+  path: '/sinty-build/',
+  title: 'Tracing a slow Sinty build to contract dispatch',
+  date: '2026-12-13',
+  description: 'A slow desktop build led us to thousands of repeated LLVM functions. Here is how we found them and measured the fix.',
+};
+
 export const pages = {
   '/': { description: 'Foundation is a compiled programming language with explicit ownership and compile-time checks for application rules. Download the SDK for Linux, macOS, and Windows.' },
   '/getting-started/': { description: 'Install the Foundation SDK and build and run your first Foundation program.' },
@@ -19,6 +26,7 @@ export const pages = {
   '/examples/': { description: 'Run Foundation examples for state machines, ownership, workflows, and play the Orbital Links 3D game.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [sintyBuildPost.path]: { description: sintyBuildPost.description, kind: 'BlogPosting', date: sintyBuildPost.date },
   '/introducing-foundation/': { description: 'Why Foundation grew out of Go Foundation and how it brings application rules into the language.', kind: 'BlogPosting', date: '2026-12-01' },
   '/foundation-sdk-1-0-2/': { description: 'Release notes for Foundation SDK 1.0.2.', kind: 'TechArticle' },
   '/foundation-sdk-1-1-0/': { description: 'Release notes for Foundation SDK 1.1.0.', kind: 'TechArticle' },
@@ -52,7 +60,7 @@ export function bookAlternates(path) {
 }
 
 export function coverFor(path) {
-  if (path === '/404.html' || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === '/404.html' || path === sintyBuildPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -88,6 +96,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...sintyBuildPost, url: absolute(sintyBuildPost.path) },
   ...sdkReleases,
   { title: 'Introducing Foundation', url: absolute('/introducing-foundation/'), date: '2026-12-01', description: 'Moving from Go Foundation libraries to a compiled language with application contracts in source.' },
 ].sort((a, b) => b.date.localeCompare(a.date));
