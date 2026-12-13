@@ -97,6 +97,12 @@ report also includes the compiler process's peak resident memory in KiB.
 External compiler and linker processes have their own memory usage. Foundation
 Build sets this variable when invoked with `foundation build --timings`.
 
+The release SDK also installs [Foundation Build](https://github.com/mirkobrombin/foundation-build)
+as `bin/foundation`. It prepares dependencies and calls the SDK compiler. Its build command
+forwards `--target`, `--triple`, `--sysroot` and `--cc`, and `--library static|shared` selects
+a native library bundle. Use `--explain --timings` to see the artifact cache decision and
+time spent around the compiler invocation.
+
 Checked integer arithmetic lowers to the `llvm.*.with.overflow` intrinsics and inline comparisons
 for division, remainder, shifts, negation, and index bounds. The failure branch is unlikely and
 calls a `cold`, `noreturn` panic entry point, which the runtime keeps out of line. Owned

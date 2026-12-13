@@ -346,6 +346,14 @@ jobs:
         if: runner.os != 'Windows' && env.REUSE_CI_TESTS != 'true'
         run: ctest --test-dir build/release -C Release --output-on-failure --parallel 4
 
+      - name: Checkout Foundation Build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mirkobrombin/foundation-build
+          ref: 31179a56c7266129bba65a9b7426925798a4258c
+          path: build/foundation-build-source
+          persist-credentials: false
+
       - name: Package Unix SDK
         if: runner.os != 'Windows'
         env:
@@ -361,6 +369,7 @@ jobs:
             -DOUTPUT_DIRECTORY="$GITHUB_WORKSPACE/build/release-assets" \
             -DARCHIVE_NAME="foundation-${TAG#v}-${PLATFORM}-${architecture}" \
             -DEXECUTABLE_SUFFIX= \
+            -DFOUNDATION_BUILD_SOURCE="$GITHUB_WORKSPACE/build/foundation-build-source" \
             -P tools/release/package-sdk.cmake
 
       - name: Check Unix SDK outside the build machine
@@ -395,6 +404,7 @@ jobs:
             "-DOUTPUT_DIRECTORY=$env:GITHUB_WORKSPACE/build/release-assets" `
             "-DARCHIVE_NAME=foundation-$version-windows-$architecture" `
             -DEXECUTABLE_SUFFIX=.exe `
+            "-DFOUNDATION_BUILD_SOURCE=$env:GITHUB_WORKSPACE/build/foundation-build-source" `
             -DCONFIG=Release `
             -P tools/release/package-sdk.cmake
 

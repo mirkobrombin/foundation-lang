@@ -29,6 +29,11 @@ if(NOT install_status EQUAL 0)
     message(FATAL_ERROR "SDK install failed:\n${install_output}${install_error}")
 endif()
 
+if(DEFINED FOUNDATION_BUILD_SOURCE)
+    include("${CMAKE_CURRENT_LIST_DIR}/build-foundation.cmake")
+    build_foundation_cli("${FOUNDATION_BUILD_SOURCE}" "${staging}" "${EXECUTABLE_SUFFIX}")
+endif()
+
 foreach(path IN ITEMS
         "bin/foundationc${EXECUTABLE_SUFFIX}"
         "bin/foundationc-selfhost${EXECUTABLE_SUFFIX}"
