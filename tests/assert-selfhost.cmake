@@ -1108,9 +1108,12 @@ require_report_parity("generator dependency resolve" "${layout_work}"
 require_same_file("generator dependency lock"
     "${layout_work}/stage0-generator-dependency/foundation.lock"
     "${layout_work}/selfhost-generator-dependency/foundation.lock")
-require_command_parity("package export generator name" package export "${export_project}"
+# Stage0 and self-hosted list different package subcommands in their usage.
+require_rejected_parity("package export generator name" 2
+    "foundationc package export <project>" package export "${export_project}"
     -o "${export_work}/invalid" --format Zig)
-require_command_parity("package export missing format" package export "${export_project}"
+require_rejected_parity("package export missing format" 2
+    "foundationc package export <project>" package export "${export_project}"
     -o "${export_work}/invalid")
 require_command_parity("package export project" package export "${hello}"
     -o "${export_work}/invalid" --format zig)
