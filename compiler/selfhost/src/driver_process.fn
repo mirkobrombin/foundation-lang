@@ -622,12 +622,24 @@ fn compileGeneratedLlvm(
         InheritEnvironment = true
         OutputLimit = 67108864
     }
-    const opened = process.Open(clang, $processOptions) else error {
+    const enforceLimit = sameTarget(hostTargetPlatform(), .Linux) && options.codegenMemoryMiB != 0
+    const executable = "/bin/sh" if enforceLimit else text.Copy(clang)
+    const opened = process.Open(executable, $processOptions) else error {
         discard error
         compilerProcessFailure("cannot prepare LLVM compiler")
         return 1
     }
     var command = opened
+    if enforceLimit {
+        const limitKiB = format.U64(options.codegenMemoryMiB * 1024)
+        if !compilerAddArgument(&command, "-c") ||
+            !compilerAddArgument(&command, "ulimit -v \"$1\" && shift && exec \"$@\"") ||
+            !compilerAddArgument(&command, "foundation-link") ||
+            !compilerAddArgument(&command, limitKiB) ||
+            !compilerAddArgument(&command, clang) {
+            return 1
+        }
+    }
     const cache = match copyFirStringOption(options.incrementalCache) {
         None: ""
         Some(value): value

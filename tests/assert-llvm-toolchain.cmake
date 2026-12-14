@@ -105,7 +105,20 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
         "package example.incremental\nfn changed() i32 { 9 }\n")
     file(WRITE "${project}/src/stable.fn"
         "package example.incremental\nfn stable() i32 { 6 }\n")
-    set(ENV{FOUNDATION_CLANG} "${CLANG}")
+    set(probe "${WORK}/limited clang")
+    file(WRITE "${probe}" [=[#!/bin/sh
+for arg do
+    if [ "$arg" = "-flto=thin" ]; then
+        ulimit -v >"$FOUNDATION_TEST_LINK_LIMIT"
+        break
+    fi
+done
+exec "$FOUNDATION_TEST_CLANG" "$@"
+]=])
+    file(CHMOD "${probe}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    set(ENV{FOUNDATION_TEST_CLANG} "${CLANG}")
+    set(ENV{FOUNDATION_TEST_LINK_LIMIT} "${WORK}/linker-limit")
+    set(ENV{FOUNDATION_CLANG} "${probe}")
     execute_process(COMMAND "${COMPILER}" package resolve "${project}" --target linux
         COMMAND_ERROR_IS_FATAL ANY)
 
@@ -120,6 +133,10 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     endfunction()
 
     build_incremental(15)
+    file(STRINGS "${WORK}/linker-limit" actual_limit LIMIT_COUNT 1)
+    if(NOT actual_limit STREQUAL "524288")
+        message(FATAL_ERROR "Clang received address-space limit '${actual_limit}', expected 524288 KiB")
+    endif()
     file(GLOB cold "${cache}/llvmcache-*")
     build_incremental(15)
     file(GLOB warm "${cache}/llvmcache-*")

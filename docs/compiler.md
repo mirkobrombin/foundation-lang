@@ -91,6 +91,7 @@ the usual link-time optimization pipeline.
 On incremental LLVM builds, `--codegen-jobs <n>` sets the upper limit for LLD and ThinLTO
 workers. The default is four, capped to the host's available logical CPUs.
 `--codegen-memory-mib <mib>` also limits the worker count using a 512 MiB allowance per job.
+On Linux the same option caps the address space of Clang and its linker subprocesses.
 The allowance estimates codegen working memory. Peak process memory depends on the program,
 the runtime and the native link inputs.
 
