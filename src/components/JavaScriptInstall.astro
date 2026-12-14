@@ -1,0 +1,100 @@
+---
+const managers = [
+    {
+        name: 'npm', icon: 'npm',
+        create: 'npm create @foundation-lang/app@latest my-app',
+        install: 'npm install', dev: 'npm run dev',
+        add: 'npm install -D @foundation-lang/vite',
+    },
+    {
+        name: 'pnpm', icon: 'pnpm',
+        create: 'pnpm create @foundation-lang/app my-app',
+        install: 'pnpm install', dev: 'pnpm dev',
+        add: 'pnpm add -D @foundation-lang/vite',
+    },
+    {
+        name: 'Yarn', icon: 'yarn',
+        create: 'yarn dlx @foundation-lang/create-app my-app',
+        install: 'yarn install', dev: 'yarn dev',
+        add: 'yarn add -D @foundation-lang/vite',
+    },
+    {
+        name: 'Bun', icon: 'bun',
+        create: 'bun x @foundation-lang/create-app my-app',
+        install: 'bun install', dev: 'bun run dev',
+        add: 'bun add -d @foundation-lang/vite',
+    },
+];
+---
+<div class="javascript-install">
+    <div class="file-list package-tabs" role="group" aria-label="Package manager">
+        {managers.map(({ name, icon }, index) => (
+            <button type="button" aria-controls={'install-' + icon} aria-pressed={index === 0}>
+                <img src={'/assets/package-managers/' + icon + '.svg'} height="16" alt="">
+                {name}
+            </button>
+        ))}
+    </div>
+    {managers.map(({ name, icon, create, install, dev, add }, index) => (
+        <div class="package-panel" id={'install-' + icon} hidden={index !== 0}>
+            <article>
+                <h3>A new Vite app</h3>
+                <div class="command">
+                    <pre><code>{[create, 'cd my-app', install, dev].join('\n')}</code></pre>
+                    <button class="copy" type="button" aria-label={'Copy ' + name + ' scaffold commands'}>Copy</button>
+                </div>
+                <a href="https://www.npmjs.com/package/@foundation-lang/create-app">@foundation-lang/create-app ↗</a>
+            </article>
+            <article>
+                <h3>An existing Vite or Astro app</h3>
+                <div class="command">
+                    <pre><code>{add}</code></pre>
+                    <button class="copy" type="button" aria-label={'Copy ' + name + ' install command'}>Copy</button>
+                </div>
+                <a href="https://www.npmjs.com/package/@foundation-lang/vite">@foundation-lang/vite ↗</a>
+            </article>
+        </div>
+    ))}
+</div>
+<script>
+    import { InstallPackageCommands } from '../javascript/package-commands.fn';
+
+    InstallPackageCommands();
+</script>
+<style>
+    .javascript-install {
+        overflow: hidden;
+        border: 1px solid var(--code-border);
+        border-radius: 1rem;
+    }
+    .package-tabs button img { filter: none; }
+    .package-panel:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    article { min-width: 0; padding: 1.4rem; }
+    article + article { border-inline-start: 1px solid var(--code-border); }
+    h3 { margin: 0 0 .8rem; }
+    .command {
+        position: relative;
+        display: flex;
+        align-items: start;
+        margin-block: 0 1rem;
+        border: 1px solid var(--code-border);
+        border-radius: .6rem;
+        background: var(--code-block);
+    }
+    .command pre {
+        flex: 1;
+        overflow: auto;
+        margin: 0;
+        padding: .8rem 1rem;
+        border: 0;
+        background: none;
+    }
+    .command code { background: none; padding: 0; }
+    .command .copy { position: static; padding: .8rem .75rem; }
+    article > a { font: .82rem var(--mono); overflow-wrap: anywhere; }
+    @media (max-width: 45rem) {
+        .package-panel:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+        article { padding: 1rem; }
+        article + article { border-inline-start: 0; border-top: 1px solid var(--code-border); }
+    }
+</style>

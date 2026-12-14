@@ -1,0 +1,26 @@
+package website.javascript
+
+import foundation.browser
+import std.format
+
+fn selectManager(selected i32) void {
+    const tabs = ".package-tabs button"
+    var index i32 = 0
+    while index < browser.Count(tabs) {
+        const active = index == selected
+        browser.SetAttribute(tabs, index, "aria-pressed", format.Bool(active))
+        browser.SetHidden(".package-panel", index, !active)
+        index += 1
+    }
+}
+
+fn copyCommand(index i32) void {
+    browser.CopySelection(".command code", ".command .copy", index, "Copy")
+}
+
+fn InstallPackageCommands() void {
+    const selectTab = fn(index i32) void { selectManager(index) }
+    const copy = fn(index i32) void { copyCommand(index) }
+    browser.OnClickEach(".package-tabs button", $selectTab)
+    browser.OnClickEach(".command .copy", $copy)
+}

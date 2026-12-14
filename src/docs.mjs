@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSatteriMarkdownProcessor } from '@astrojs/markdown-satteri';
+import javascriptWebGuide from './reference/javascript-web.md?raw';
 import { origin, repository, sdkVersion, sdkPath } from './site.mjs';
 
 const tag = 'v' + sdkVersion;
@@ -67,6 +68,19 @@ async function load() {
         const description = title + ' · Foundation SDK ' + sdkVersion + ' · ' + (groups[group] || groups['']);
         pages[path] = { path, group, title, description, file, body, headings };
     }
+    const guidePath = '/docs/javascript-web/';
+    const guideFile = 'src/reference/javascript-web.md';
+    const guide = await renderer.render(javascriptWebGuide);
+    pages[guidePath] = {
+        path: guidePath,
+        group: '',
+        title: 'Build for JavaScript with Foundation',
+        description: 'Set up Foundation in Vite or Astro, call JavaScript, and debug Foundation source.',
+        file: guideFile,
+        source: repository + '/blob/website/' + guideFile,
+        body: guide.code,
+        headings: guide.metadata.headings.filter(item => item.depth === 2),
+    };
     return pages;
 }
 
