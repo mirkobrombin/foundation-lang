@@ -229,36 +229,22 @@ methods parser {
         const condition = self.parseExpression()
         self.structLiteralsAllowed = allowed
         if !self.check(.LeftBrace) {
-            const sameLine = self.currentSpan().line == start.span.line
-            const jump = self.check(.Return) || self.check(.Break) ||
-                self.check(.Continue)
-            if !sameLine || !jump {
+            const sameLine = self.currentSpan().line == self.previousToken().span.line
+            var statements = collections.NewList<u64>()
+            if !sameLine || !(self.check(.Return) || self.check(.Break) || self.check(.Continue)) {
                 self.diagnostics.reportError(
                     "FDN1173",
-                    "short if requires return, break, or continue on the same line",
-                    self.currentSpan()
-                )
+                    "short if requires return, break, or continue on the last line of its condition",
+                    self.currentSpan())
+            } else {
+                const jump = self.advance()
+                const guarded = if sameTokenKind(jump.kind, .Return) {
+                    self.parseReturnStatement(jump)
+                } else {
+                    self.parseLoopJump(jump, sameTokenKind(jump.kind, .Continue))
+                }
+                statements.PushFront($guarded)
             }
-            var guarded u64 = 0
-            var guardedFound = false
-            if self.matchToken(.Break) {
-                guarded = self.parseLoopJump(self.previousToken(), false)
-                guardedFound = true
-            }
-            if !guardedFound && self.matchToken(.Continue) {
-                guarded = self.parseLoopJump(self.previousToken(), true)
-                guardedFound = true
-            }
-            if !guardedFound {
-                const returned = self.expectToken(
-                    .Return,
-                    "FDN1173",
-                    "short if requires return, break, or continue on the same line"
-                )
-                guarded = self.parseReturnStatement(returned)
-            }
-            var statements = collections.NewList<u64>()
-            statements.PushFront($guarded)
             const body = self.addBlock($statements, start.span)
             return self.addStatement(.IfValue(ifStatement {
                 condition = condition

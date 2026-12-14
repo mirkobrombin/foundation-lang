@@ -266,6 +266,8 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/enum-equality.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/enum-equality.out"
         "-DBACKEND=${backend}")
+    run_checked("${backend} short-if continuation" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/short-if-continuation.fn" --backend "${backend}")
     run_checked("${backend} leading method chain" "${COMPILER}" run
         "${ROOT}/tests/cases/accept/leading-method-chain.fn" --backend "${backend}")
     run_checked("${backend} match tail statement" "${COMPILER}" run
@@ -313,6 +315,7 @@ foreach(case IN ITEMS
         "unannotated-native-handle;FDN2185"
         "retaining-temporary-handle;FDN2560"
         "match-arm-assignment;FDN1056"
+        "short-if-statement;FDN1173"
         "enum-payload-equality;FDN2012"
         "borrowed-string-return;FDN2011")
     list(GET case 0 name)
