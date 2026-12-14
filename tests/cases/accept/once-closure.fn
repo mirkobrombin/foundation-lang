@@ -1,0 +1,32 @@
+struct Resource {
+    Label String
+
+    fn drop(&self) void {
+        print(self.Label)
+    }
+}
+
+fn use($resource own Resource) void {
+    print("used")
+}
+
+fn make() once fn() i32 {
+    const consumed = own Resource { Label = "drop consumed" }
+    const retained = own Resource { Label = "drop retained" }
+    fn() i32 capture($consumed, $retained) {
+        use($consumed)
+        print(retained.Label + " read")
+        42
+    }
+}
+
+fn invoke($operation once fn() i32) i32 {
+    operation()
+}
+
+fn main() i32 {
+    const once = make()
+    if invoke($once) != 42 return 1
+    print("finished")
+    0
+}

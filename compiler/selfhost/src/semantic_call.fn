@@ -999,7 +999,8 @@ fn analyzeSemanticFunctionValueCall(
     span sourceSpan
 ) semanticType {
     var functionType = semanticLocalType(&analyzer, local)
-    if (functionType.kind.Matches("View") || functionType.kind.Matches("Edit")) &&
+    const borrowed = functionType.kind.Matches("View") || functionType.kind.Matches("Edit")
+    if borrowed &&
         functionType.arguments.len() == 1 {
         functionType = semanticTypeArgument(&functionType, 0)
     }
@@ -1079,6 +1080,25 @@ fn analyzeSemanticFunctionValueCall(
         discard conversions.add($conversion)
         discard parameters.add(index)
         index += 1
+    }
+    const move = semanticMoveAt(&analyzer.state.moveStates, local)
+    if move.Matches("Moved") {
+        analyzer.diagnostics.reportError("FDN2065", "use of moved binding " + callee, span)
+    }
+    if move.Matches("MaybeMoved") {
+        analyzer.diagnostics.reportError("FDN2066", "binding may have moved " + callee, span)
+    }
+    if isOnceSemanticFunction(&functionType) {
+        if borrowed || !semanticLoanAt(&analyzer.state.loanStates, local).Matches("None") {
+            analyzer.diagnostics.reportError(
+                "FDN2067", "once function call requires an owned binding", span)
+        } else {
+            if semanticLocalCaptureCannotMove(&analyzer, local) {
+                analyzer.diagnostics.reportError(
+                    "FDN2126", "closure capture cannot be consumed " + callee, span)
+            }
+            setSemanticMove(&analyzer.state.moveStates, local, .Moved)
+        }
     }
     var target = newCallTarget(.FunctionValue)
     target.local = local

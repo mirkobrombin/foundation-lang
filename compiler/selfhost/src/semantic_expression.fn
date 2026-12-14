@@ -406,7 +406,7 @@ fn semanticLocalBorrowedClosure(
     result
 }
 
-fn semanticLocalCapture(
+fn semanticLocalCaptureCannotMove(
     &analyzer semanticAnalyzer,
     local u64
 ) bool {
@@ -418,7 +418,7 @@ fn semanticLocalCapture(
         None: panic("semantic local slot is empty")
         Some(value): value
     }
-    const result = value.captured
+    const result = value.captured && !value.movableCapture
     function.locals.restore(local, $value)
     analyzer.model.functions.restore(analyzer.state.currentFunction, $function)
     result
@@ -517,7 +517,7 @@ fn semanticNameType(
                 )
             }
             if requiresSemanticDrop(&analyzer, &source, &type) {
-                if semanticLocalCapture(&analyzer, local) && use.Matches("Consume") {
+                if semanticLocalCaptureCannotMove(&analyzer, local) && use.Matches("Consume") {
                     analyzer.diagnostics.reportError(
                         "FDN2126",
                         "closure capture cannot be consumed " + name.name,

@@ -916,6 +916,10 @@ fn llvmEmitCallExpression(
         var result = llvmEmitFunctionValueCall(&program, &builder, &function, &state,
             &call, &types, &values, &valueType)
         if !result.diverges {
+            var callable = llvmLocalTypeAt(&function, call.local)
+            if isOnceSemanticFunction(&callable) {
+                llvmEmitLocalDrop(&builder, &module, &program, &function, &state, call.local)
+            }
             llvmFinishArgumentLifetimes(&builder, &module, &program,
                 &function, &state, &call, &emittedArguments, &result)
         }

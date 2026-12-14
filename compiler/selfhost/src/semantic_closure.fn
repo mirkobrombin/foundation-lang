@@ -258,7 +258,8 @@ fn semanticClosureOuterNamesFrom(
 fn semanticSetCaptureLocal(
     &analyzer semanticAnalyzer,
     local u64,
-    mode captureMode
+    mode captureMode,
+    movable bool
 ) void {
     var function = match analyzer.model.functions.take(
         analyzer.state.currentFunction) {
@@ -271,6 +272,7 @@ fn semanticSetCaptureLocal(
     }
     value.captured = true
     value.captureMode = mode
+    value.movableCapture = movable
     function.locals.restore(local, $value)
     analyzer.model.functions.restore(analyzer.state.currentFunction, $function)
 }
@@ -294,7 +296,8 @@ fn analyzeSemanticClosureBody(
     function u64,
     &info semanticClosureInfo,
     &captureTypes arena<semanticType>,
-    &captureModes arena<captureMode>
+    &captureModes arena<captureMode>,
+    once bool
 ) void {
     const savedFunction = analyzer.state.currentFunction
     var savedScopes = replace analyzer.state.scopes with newArena<semanticScope>()
@@ -335,7 +338,7 @@ fn analyzeSemanticClosureBody(
             captureInfo.mutableBinding,
             captureInfo.span
         )
-        semanticSetCaptureLocal(&analyzer, local, mode)
+        semanticSetCaptureLocal(&analyzer, local, mode, once && semanticCaptureModeMatches(mode, "Own"))
         captureTypes.restore(index, $type)
         index += 1
     }
@@ -529,8 +532,8 @@ fn analyzeSemanticClosure(
     analyzer.model.functions.restore(functionValue.function, $semantic)
     var closureType = semanticType {
         kind = .Function
-        declaration = 1 if hasContextual &&
-            isTransferableSemanticFunction(&contextual) else 0
+        declaration = 4 if hasContextual && isOnceSemanticFunction(&contextual) else
+            1 if hasContextual && isTransferableSemanticFunction(&contextual) else 0
         arguments = parts
     }
     if hasContextual {
@@ -722,6 +725,11 @@ fn analyzeSemanticClosure(
         }
     }
 
+    const once = isOnceSemanticFunction(&closureType)
+    if once && borrowed {
+        analyzer.diagnostics.reportError(
+            "FDN2127", "once function cannot borrow captures", span)
+    }
     var target Option<closureTarget> = .Some(closureTarget {
         function = functionValue.function
         captures = captureSources
@@ -739,7 +747,8 @@ fn analyzeSemanticClosure(
             functionValue.function,
             &info,
             &captureTypes,
-            &captureModes
+            &captureModes,
+            once
         )
     }
     closureType

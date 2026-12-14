@@ -340,7 +340,17 @@ fn jsCall(
     if passesContext {
         const context = jsTaskContext(&state)
         const leading = context + (", " if value.arguments.len() != 0 else "")
-        return jsInvoke(&state, &program, &function, &value, callee + ".call", leading, waits)
+        const invocation = jsInvoke(&state, &program, &function, &value, callee + ".call", leading, waits)
+        if cCallKindFunctionValue(value.kind) {
+            var callable = cLocalTypeAt(&function, value.local)
+            if isOnceSemanticFunction(&callable) {
+                state.usesStorage = true
+                const result = jsNextTemporary(&state)
+                return "(" + result + " = " + invocation + ", " + jsDropOperation(&state) +
+                    callee + "), " + callee + " = undefined, " + result + ")"
+            }
+        }
+        return text.Copy(invocation)
     }
     jsInvoke(&state, &program, &function, &value, callee, "", waits)
 }

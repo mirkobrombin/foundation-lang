@@ -944,6 +944,12 @@ fn cEmitEvaluatedCall(
         cTypeName(&valueType) + " " + temporary + " = "
     }
     cWrite(&builder, cIndent(depth) + assignment + invocation + ";\n")
+    if cCallKindFunctionValue(call.kind) {
+        var callable = cLocalTypeAt(&function, call.local)
+        if isOnceSemanticFunction(&callable) {
+            cEmitLocalDrop(&builder, &program, &function, &state, call.local, depth)
+        }
+    }
     if cContractCallConsumesReceiver(&program, &call) && arguments.len() != 0 {
         const receiver = cStringAt(&arguments, 0)
         cWrite(&builder, cIndent(depth) + "fdn_dealloc(" + receiver + ");\n")

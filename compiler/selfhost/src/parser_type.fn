@@ -111,14 +111,17 @@ methods parser {
         const transferableFunction = self.check(.Identifier) &&
             self.currentToken().text == "transferable" &&
             self.peekIs(1, .Fn)
-        if cFunction || transferableFunction || self.matchToken(.Fn) {
-            const start = self.advance() if cFunction || transferableFunction
+        const onceFunction = self.check(.Identifier) &&
+            self.currentToken().text == "once" &&
+            self.peekIs(1, .Fn)
+        if cFunction || transferableFunction || onceFunction || self.matchToken(.Fn) {
+            const start = self.advance() if cFunction || transferableFunction || onceFunction
             else self.previousToken()
             if cFunction {
                 self.skip()
                 self.skip()
             }
-            if transferableFunction {
+            if transferableFunction || onceFunction {
                 self.skip()
             }
             var arguments = collections.NewList<typeSyntax>()
@@ -203,6 +206,7 @@ methods parser {
                 name = "[c-variadic-function]" if variadicType else
                 "[c-function]" if cFunction else
                 "[transferable-function]" if transferableFunction else
+                "[once-function]" if onceFunction else
                 "[function]"
                 arguments = ordered
                 span = start.span
