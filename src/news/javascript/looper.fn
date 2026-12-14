@@ -1,0 +1,31 @@
+state_machine Looper {
+    state Empty
+    state Recording
+    state Playing
+    state Overdubbing
+
+    on Record from Empty to Recording
+    on Play from Recording, Overdubbing to Playing
+    on Overdub from Playing to Overdubbing
+}
+
+fn Step(mode String, command String) Result<String, String> {
+    var loop Looper = .Empty
+    if mode == "Recording" { loop = .Recording }
+    if mode == "Playing" { loop = .Playing }
+    if mode == "Overdubbing" { loop = .Overdubbing }
+
+    if command == "record" {
+        loop.Record() else { return .Err("There's already a take.") }
+        return .Ok("Recording")
+    }
+    if command == "play" {
+        loop.Play() else { return .Err("Record a take first.") }
+        return .Ok("Playing")
+    }
+    if command == "overdub" {
+        loop.Overdub() else { return .Err("Play the loop before overdubbing.") }
+        return .Ok("Overdubbing")
+    }
+    .Err("Unknown transport action.")
+}

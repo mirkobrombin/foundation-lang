@@ -1,4 +1,8 @@
 ---
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import captions from '../news/javascript/captions.fn?raw';
+import looper from '../news/javascript/looper.fn?raw';
 import ViteFoundation from '../components/ViteFoundation.astro';
 import Document from '../layouts/Document.astro';
 import { javascriptLaunchPost as post, sdkPath, sdkVersion } from '../site.mjs';
@@ -25,15 +29,51 @@ const date = new Date(post.date).toLocaleDateString('en-GB', {
         <div class="news-article-layout">
             <aside class="article-outline" aria-label="In this article">
                 <ul>
-                    <li><a href="#site">Starting with this site</a></li>
+                    <li><a href="#why">Why I wanted this on the web</a></li>
+                    <li><a href="#captions">Editing a subtitle cue</a></li>
+                    <li><a href="#looper">Recording a loop</a></li>
+                    <li><a href="#target">Why JavaScript</a></li>
                     <li><a href="#vite">Your first <code>main.fn</code></a></li>
-                    <li><a href="#interop">One file in the app you already have</a></li>
                 </ul>
             </aside>
             <div class="article-copy">
-                <h2 id="site">Starting with this site</h2>
-                <p>This site uses Astro. I wanted to keep writing pages in Astro and use Foundation for the parts that have to do something in the browser. The release search on the <a href="/news/">News page</a> is one of them. The <a href="/javascript/#first-app">Sudoku demo</a> is a bigger example. The grid and controls are HTML and CSS. Foundation checks whether you can place a number, updates the board, and notices when you've solved it. You can play it and read the files on the same page.</p>
-                <p>Vite compiles the <code>.fn</code> files to JavaScript. When I edit a file on the development server, I can see the change in the browser and set a breakpoint on the Foundation line in DevTools. I use the same source when I build the site for production.</p>
+                <h2 id="why">Why I wanted this on the web</h2>
+                <p>I started Foundation because I kept writing the same rules in different parts of an app. A shortcut and a button might both start the same workflow. Six months later I could change one path and forget the other. I wanted the legal steps together in the source, with the compiler checking that every transition named states that actually existed.</p>
+                <p>This site gave me a way to try that on the web. It already used Astro. I wanted to keep writing pages there and start moving behavior over a file at a time. The release search on the <a href="/news/">News page</a> is a small example. For the <a href="/javascript/#first-app">Sudoku</a>, Foundation checks moves and detects a solved board. The layout is still HTML and CSS. That mix was exactly what I wanted to be able to ship.</p>
+
+                <h2 id="captions">Editing a subtitle cue</h2>
+                <p>Say you're making a subtitle editor. Users can drag a cue, type its times, or import a caption file. All three paths can call the same function before saving. <code>CueDuration</code> returns a duration or an error the editor can show next to the cue. A Vite app can import it with <code>{"import { CueDuration } from './captions.fn'"}</code>. TypeScript sees a tagged result, so it can narrow to a number after checking for <code>Ok</code>.</p>
+                <CodeFrame as="figure" class="launch-example">
+                    <div class="code-frame-bar"><CodeFileMark name="captions.fn" /> captions.fn</div>
+                    <pre><code data-foundation>{captions.trim()}</code></pre>
+                    <form id="caption-demo" class="code-frame-output">
+                        <p>Edit a cue in a 12-second video.</p>
+                        <div class="demo-inputs">
+                            <label>Start (ms)<input name="start" type="number" step="1" value="1400"></label>
+                            <label>End (ms)<input name="end" type="number" step="1" value="3200"></label>
+                        </div>
+                        <output aria-live="polite"></output>
+                    </form>
+                </CodeFrame>
+
+                <h2 id="looper">Recording a loop</h2>
+                <p>In an audio looper, overdub means recording another layer onto a playing loop. If the editor has a MIDI controller, a keyboard shortcut, and an on-screen button, each can ask the same state machine before starting a recording. The sound engine can stay in Web Audio. Try <strong>Overdub</strong> before you record a take, then try it again after pressing <strong>Record</strong> and <strong>Play</strong>.</p>
+                <CodeFrame as="figure" class="launch-example">
+                    <div class="code-frame-bar"><CodeFileMark name="looper.fn" /> looper.fn</div>
+                    <pre><code data-foundation>{looper.trim()}</code></pre>
+                    <div id="looper-demo" class="code-frame-output">
+                        <div class="demo-inputs">
+                            <button type="button" class="action-link" value="record">Record</button>
+                            <button type="button" class="action-link" value="play">Play</button>
+                            <button type="button" class="action-link" value="overdub">Overdub</button>
+                        </div>
+                        <output aria-live="polite">Empty</output>
+                    </div>
+                </CodeFrame>
+
+                <h2 id="target">Why JavaScript</h2>
+                <p>What I wanted from the JS target was a module I could import in either direction. A TypeScript editor can call the caption rules directly. Foundation can call a named export in an existing JS or TS file, and Vite resolves it as part of the same bundle. That gives me a way to keep using the browser APIs and npm packages the app already depends on, including when those packages own the UI.</p>
+                <p>The compiler still checks the same Foundation source before generating the module. Ownership still governs moves, borrows, and when Foundation values are cleaned up. The JavaScript engine manages its own heap. For me, the day-to-day test was whether I could edit a <code>.fn</code> file, see the change in Vite, and set a breakpoint on the line I just wrote. The generated source map is what makes that last step work.</p>
 
                 <h2 id="vite">Your first <code>main.fn</code></h2>
                 <p>Install <a href={sdkPath('releases/tag')}>Foundation SDK {sdkVersion}</a> and <a href="/docs/javascript-web/#configure-the-sdk">set up the compiler</a>, then try the starter.</p>
@@ -43,19 +83,92 @@ npm install
 npm run dev`}</code></pre></figure>
                 <p>Pick Foundation in the starter and open <code>src/main.fn</code>. Edit the greeting, save it, and watch the page change. The project is a Vite app, so you can keep your npm packages and add a stylesheet or a framework when you need one.</p>
 
-                <h2 id="interop">One file in the app you already have</h2>
-                <p>If you've already got a Vite project, add <a href="https://www.npmjs.com/package/@foundation-lang/vite">the Foundation plugin</a> and import a <code>.fn</code> module from JavaScript or TypeScript. I'd start with a rule that's easy to describe and annoying to check in every caller. In the <a href="/javascript/#try-it">checkout demo</a>, the order can go from cart to paid once. TypeScript calls the Foundation module to make that decision, and Foundation calls back into TypeScript to format the total.</p>
-                <p>Foundation checks ownership inside the module and runs its cleanup when a value goes out of scope. The JavaScript engine still collects JavaScript objects. When you need to see why a call returned an error, you can step through the original <code>.fn</code> source with the generated source map.</p>
+                <p>For an existing app, add <a href="https://www.npmjs.com/package/@foundation-lang/vite">the Vite plugin</a> and pick one rule to move. I would start with a function that already has several callers, write down the accepted and rejected inputs, and put that file next to the code that uses it. You can make that first change without touching the rest of the app.</p>
                 <p class="article-links"><a href="/javascript/">Try Foundation for JavaScript</a><a href="/docs/javascript-web/">Read the JavaScript and Vite guide</a></p>
                 <p class="article-signature">Mirko</p>
             </div>
         </div>
     </article>
 </main>
+<script>
+    import { CueDuration } from '../news/javascript/captions.fn';
+    import { Step } from '../news/javascript/looper.fn';
+
+    const captionDemo = document.querySelector<HTMLFormElement>('#caption-demo')!;
+    const start = captionDemo.querySelector<HTMLInputElement>('[name="start"]')!;
+    const end = captionDemo.querySelector<HTMLInputElement>('[name="end"]')!;
+    const duration = captionDemo.querySelector<HTMLOutputElement>('output')!;
+    function showDuration() {
+        const times = [start.valueAsNumber, end.valueAsNumber];
+        if (!times.every(time => Number.isInteger(time) && time >= -2147483648 && time <= 2147483647)) {
+            duration.value = 'Enter two whole numbers in milliseconds.';
+            return;
+        }
+        const result = CueDuration(times[0], times[1], 12000);
+        duration.value = result.tag === 'Ok' ? `${result.value} ms` : result.value;
+    }
+    captionDemo.addEventListener('input', showDuration);
+    captionDemo.addEventListener('submit', event => event.preventDefault());
+    showDuration();
+
+    const looperDemo = document.querySelector<HTMLElement>('#looper-demo')!;
+    const status = looperDemo.querySelector<HTMLOutputElement>('output')!;
+    let mode = 'Empty';
+    for (const button of looperDemo.querySelectorAll<HTMLButtonElement>('button')) {
+        button.addEventListener('click', () => {
+            const result = Step(mode, button.value);
+            if (result.tag === 'Ok') {
+                mode = result.value;
+                status.value = mode;
+            } else {
+                status.value = `${mode}. ${result.value}`;
+            }
+        });
+    }
+</script>
 </Document>
 
 <style>
     .launch-mark {
         margin-block-end: 1.5rem;
+    }
+
+    .launch-example {
+        margin: 1.5rem 0;
+    }
+    .launch-example pre {
+        max-height: 23rem;
+    }
+    .launch-example .code-frame-output {
+        font-family: inherit;
+    }
+    .launch-example .code-frame-output p {
+        margin-block-start: 0;
+    }
+    .demo-inputs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .75rem;
+    }
+    .demo-inputs label {
+        display: grid;
+        gap: .25rem;
+        min-width: 0;
+    }
+    .demo-inputs input {
+        width: 7rem;
+        max-width: 100%;
+        box-sizing: border-box;
+        padding: .5rem;
+        border: 1px solid var(--rule);
+        border-radius: .4rem;
+        background: var(--page);
+        color: inherit;
+        font: inherit;
+    }
+    .launch-example output {
+        display: block;
+        margin-block-start: .75rem;
+        color: var(--accent);
     }
 </style>
