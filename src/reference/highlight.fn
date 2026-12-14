@@ -1,0 +1,143 @@
+package website.reference
+
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./highlight.js", name = "codeUnit")
+fn codeUnit(source String, index i32) i32 {
+    discard source
+    discard index
+    panic("codeUnit requires JavaScript")
+}
+
+@javascript.Import(module = "./highlight.js", name = "codeLength")
+fn codeLength(source String) i32 {
+    discard source
+    panic("codeLength requires JavaScript")
+}
+
+@javascript.Import(module = "./highlight.js", name = "segment")
+fn segment(source String, start i32, end i32) String {
+    discard source
+    discard start
+    discard end
+    panic("segment requires JavaScript")
+}
+
+@javascript.Import(module = "./highlight.js", name = "appendToken")
+fn appendToken(source String, start i32, end i32, kind String) void {
+    discard source
+    discard start
+    discard end
+    discard kind
+    panic("appendToken requires the browser")
+}
+
+fn digit(code i32) bool { code >= 48 && code <= 57 }
+
+fn letter(code i32) bool {
+    code >= 65 && code <= 90 || code >= 97 && code <= 122 || code == 95
+}
+
+fn word(code i32) bool { letter(code) || digit(code) }
+
+fn keywordKind(token String) String {
+    const word = " " + token + " "
+    const keywords = " action as attribute break capture case const continue contract ctor default delegate discard edit else enum export extends extern false fn for from if implements import in let match methods new next on own package pipeline print replace return saga select service spawn state state_machine step struct task timeout to true type unsafe var view while with workflow "
+    const types = " bool void i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 String Option Result "
+    if text.Contains(keywords, word) return "keyword"
+    if text.Contains(types, word) return "type"
+    ""
+}
+
+fn stringEnd(source String, start i32, count i32, quote i32) i32 {
+    var end = start + 1
+    while end < count {
+        const code = codeUnit(source, end)
+        if code == quote return end + 1
+        if code == 10 return end
+        if code == 92 && end + 1 < count && codeUnit(source, end + 1) != 10 {
+            end += 1
+        }
+        end += 1
+    }
+    end
+}
+
+fn commentEnd(source String, start i32, count i32, block bool) i32 {
+    var end = start + 2
+    while end < count {
+        const code = codeUnit(source, end)
+        if !block && code == 10 return end
+        if block && code == 42 && codeUnit(source, end + 1) == 47 return end + 2
+        end += 1
+    }
+    end
+}
+
+fn decimalEnd(source String, start i32, count i32) i32 {
+    var end = start
+    while end < count && (digit(codeUnit(source, end)) || codeUnit(source, end) == 95) {
+        end += 1
+    }
+    end
+}
+
+fn numberEnd(source String, start i32, count i32) i32 {
+    const prefix = codeUnit(source, start + 1)
+    if codeUnit(source, start) == 48 && (prefix == 120 || prefix == 98 || prefix == 111) {
+        var end = start + 2
+        while end < count && word(codeUnit(source, end)) { end += 1 }
+        return end
+    }
+    var end = decimalEnd(source, start, count)
+    if codeUnit(source, end) == 46 && digit(codeUnit(source, end + 1)) {
+        end = decimalEnd(source, end + 1, count)
+    }
+    const exponent = codeUnit(source, end)
+    if exponent == 101 || exponent == 69 {
+        const sign = codeUnit(source, end + 1)
+        const first = end + (2 if sign == 43 || sign == 45 else 1)
+        if digit(codeUnit(source, first)) {
+            end = decimalEnd(source, first, count)
+        }
+    }
+    end
+}
+
+fn Highlight(source String) void {
+    const count = codeLength(source)
+    var start i32 = 0
+    var plain i32 = 0
+    while start < count {
+        const code = codeUnit(source, start)
+        const next = codeUnit(source, start + 1)
+        var end = start + 1
+        var kind = ""
+        if code == 34 || code == 39 {
+            end = stringEnd(source, start, count, code)
+            kind = "string"
+        }
+        if code == 47 && (next == 47 || next == 42) {
+            end = commentEnd(source, start, count, next == 42)
+            kind = "comment"
+        }
+        if digit(code) {
+            end = numberEnd(source, start, count)
+            kind = "number"
+        }
+        if letter(code) || code == 64 && letter(next) {
+            while end < count && (word(codeUnit(source, end)) || code == 64 && codeUnit(source, end) == 46) {
+                end += 1
+            }
+            kind = "attribute" if code == 64 else keywordKind(segment(source, start, end))
+        }
+        if kind != "" {
+            appendToken(source, plain, start, "")
+            appendToken(source, start, end, kind)
+            plain = end
+        }
+        start = end
+    }
+    appendToken(source, plain, count, "")
+}

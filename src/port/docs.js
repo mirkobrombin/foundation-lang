@@ -1,3 +1,5 @@
+import { ActivateDoc, DocQuery, DocsUnavailable, ShowDocResults } from './docs.fn';
+
 const find = selector => document.querySelector(selector);
 const pages = new Map();
 const files = find('#files');
@@ -6,11 +8,16 @@ const tabs = find('#documents');
 const original = find('#original-tab');
 const browse = find('#docs-tab');
 
+function buttons() {
+    return Array.from(document.querySelectorAll('#docs-tab, #files [aria-pressed]'));
+}
+
 function activate(button, pane) {
-    for (const tab of [browse, ...files.querySelectorAll('[aria-pressed]')]) {
-        tab.setAttribute('aria-pressed', String(tab === button));
-    }
-    for (const item of tabs.children) item.hidden = item !== pane;
+    ActivateDoc(buttons().indexOf(button), Array.from(tabs.children).indexOf(pane));
+}
+
+export function scrollActiveTab(index) {
+    const button = buttons()[index];
     if (files.contains(button)) files.scrollLeft = button.offsetLeft - 8;
 }
 
@@ -90,37 +97,40 @@ const quick = [
 ];
 
 let index;
-async function results() {
-    const container = find('#results');
-    const term = search.value.toLowerCase().trim();
-    let items = quick;
-    if (term) {
-        try {
-            index ??= fetch('/docs/search.json').then(response => response.json());
-            const all = await index;
-            if (term !== search.value.toLowerCase().trim()) return;
-            items = [...quick, ...all].filter(([title]) => title.toLowerCase().includes(term)).slice(0, 60);
-        } catch {
-            index = null;
-            container.textContent = 'Search unavailable. Clear the query to browse syntax.';
-            return;
-        }
+let entries = quick;
+
+export function lookupValue() { return search.value; }
+export function docCount(quickOnly) { return quickOnly ? quick.length : entries.length; }
+export function docTitle(position) { return entries[position][0]; }
+
+export function appendResult(position) {
+    const [name, path] = entries[position];
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => openPage(path);
+    find('#results').append(button);
+}
+
+export async function fetchDocs(term) {
+    try {
+        index ??= fetch('/docs/search.json').then(response => {
+            if (!response.ok) throw new Error('Search index unavailable');
+            return response.json();
+        });
+        entries = [...quick, ...await index];
+        ShowDocResults(term);
+    } catch {
+        index = null;
+        DocsUnavailable(term);
     }
-    container.replaceChildren(...items.map(([name, path]) => {
-        const button = document.createElement('button');
-        button.textContent = name;
-        button.onclick = () => openPage(path);
-        return button;
-    }));
-    if (!items.length) container.textContent = 'No matching sections.';
 }
 
 find('#readme-tab').onclick = () => activate(find('#readme-tab'), find('#readme'));
 original.onclick = showOriginal;
 browse.onclick = () => {
     activate(browse, find('#browse'));
-    results();
+    DocQuery(search.value);
     search.focus();
 };
-search.oninput = results;
+search.oninput = () => DocQuery(search.value);
 find('#syntax').onclick = () => openPage(quick[2][1]);

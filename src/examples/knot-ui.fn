@@ -1,0 +1,111 @@
+package website.examples
+
+import foundation.browser
+import foundation.javascript
+
+@javascript.Import(module = "./knot.js", name = "project")
+fn project(u f64, v f64, elapsed f64, turn f64, tilt f64, axis i32) f64 {
+    discard u
+    discard v
+    discard elapsed
+    discard turn
+    discard tilt
+    discard axis
+    panic("project requires the browser")
+}
+
+@javascript.Import(module = "./knot.js", name = "point")
+fn point(index i32, x f64, y f64, z f64) void {
+    discard index
+    discard x
+    discard y
+    discard z
+    panic("point requires the browser")
+}
+
+@javascript.Import(module = "./knot.js", name = "ratio")
+fn ratio(numerator i32, denominator i32) f64 {
+    discard numerator
+    discard denominator
+    panic("ratio requires JavaScript")
+}
+
+@javascript.Import(module = "./knot.js", name = "sine")
+fn sine(angle f64) f64 {
+    discard angle
+    panic("sine requires JavaScript")
+}
+
+@javascript.Import(module = "./knot.js", name = "exponential")
+fn exponential(value f64) f64 {
+    discard value
+    panic("exponential requires JavaScript")
+}
+
+@javascript.Import(module = "./knot.js", name = "draw")
+fn draw(elapsed f64, scale f64, centerX f64, centerY f64) void {
+    discard elapsed
+    discard scale
+    discard centerX
+    discard centerY
+    panic("draw requires the browser")
+}
+
+@javascript.Import(module = "./knot.js", name = "schedule")
+fn schedule() void { panic("schedule requires the browser") }
+
+@javascript.Import(module = "./knot.js", name = "flipModel")
+fn flipModel() bool { panic("flipModel requires the browser") }
+
+@javascript.Import(module = "./knot.js", name = "ready")
+fn ready() bool { panic("ready requires the browser") }
+
+fn RenderModel(elapsed f64, offset f64, tilt f64) void {
+    const turn = 0.48 + elapsed * 0.18 + offset
+    const angle = 0.48 + 0.19 * sine(elapsed * 0.48) + tilt
+    const tau = 6.283185307179586
+    var left = 1.0e30
+    var top = 1.0e30
+    var right = -1.0e30
+    var bottom = -1.0e30
+    var index i32 = 0
+    while index < 1728 {
+        const u = tau * ratio(index / 16, 108)
+        const v = tau * ratio(index % 16, 16)
+        const x = project(u, v, elapsed, turn, angle, 0)
+        const y = project(u, v, elapsed, turn, angle, 1)
+        const z = project(u, v, elapsed, turn, angle, 2)
+        point(index, x, y, z)
+        if x < left { left = x }
+        if x > right { right = x }
+        if y < top { top = y }
+        if y > bottom { bottom = y }
+        index += 1
+    }
+    const width = 544.0 / (right - left)
+    const height = 422.0 / (bottom - top)
+    draw(elapsed, width if width < height else height, (right + left) / 2.0, (bottom + top) / 2.0)
+}
+
+fn FrameDelta(now f64, last f64) f64 {
+    if last == 0.0 return 0.0
+    const delta = (now - last) / 1000.0
+    delta if delta < 0.05 else 0.05
+}
+
+fn Interpolate(current f64, target f64, delta f64) f64 {
+    current + (target - current) * (1.0 - exponential(-delta * 5.0))
+}
+
+fn FlipKnot() void {
+    const flipped = flipModel()
+    browser.SetAttribute(".flip-model", 0, "aria-pressed", "true" if flipped else "false")
+    browser.SetText(".flip-model span", 0, "View model" if flipped else "View source")
+    if flipped {
+        browser.RemoveAttribute(".model-source", 0, "inert")
+    } else {
+        browser.SetAttribute(".model-source", 0, "inert", "")
+    }
+    browser.SetHidden(".play-model", 0, flipped || !ready())
+    schedule()
+}

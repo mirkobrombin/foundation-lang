@@ -1,0 +1,214 @@
+package website.port
+
+import foundation.browser
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./terminal.js", name = "terminalText")
+fn terminalText(id i32, field String) String {
+    discard id
+    discard field
+    panic("terminalText requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "setTerminalText")
+fn setTerminalText(id i32, field String, value String) void {
+    discard id
+    discard field
+    discard value
+    panic("setTerminalText requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "terminalIndex")
+fn terminalIndex(id i32, field String) i32 {
+    discard id
+    discard field
+    panic("terminalIndex requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "setTerminalIndex")
+fn setTerminalIndex(id i32, field String, value i32) void {
+    discard id
+    discard field
+    discard value
+    panic("setTerminalIndex requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "historySize")
+fn historySize(id i32) i32 {
+    discard id
+    panic("historySize requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "historyLine")
+fn historyLine(id i32, index i32) String {
+    discard id
+    discard index
+    panic("historyLine requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "saveHistory")
+fn saveHistory(id i32, line String) void {
+    discard id
+    discard line
+    panic("saveHistory requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "clearHistory")
+fn clearHistory(id i32) void {
+    discard id
+    panic("clearHistory requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "size")
+fn size(value String) i32 {
+    discard value
+    panic("size requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "slice")
+fn slice(value String, start i32, end i32) String {
+    discard value
+    discard start
+    discard end
+    panic("slice requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "startsWith")
+fn startsWith(value String, prefix String) bool {
+    discard value
+    discard prefix
+    panic("startsWith requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "drawTerminal")
+fn drawTerminal(id i32) void {
+    discard id
+    panic("drawTerminal requires the browser")
+}
+
+@javascript.Import(module = "./terminal.js", name = "sendTerminal")
+fn sendTerminal(id i32, command String) void {
+    discard id
+    discard command
+    panic("sendTerminal requires the browser")
+}
+
+fn fillLine(id i32, value String) void {
+    setTerminalText(id, "line", value)
+    setTerminalIndex(id, "position", size(value))
+}
+
+fn InsertText(id i32, value String) void {
+    const line = terminalText(id, "line")
+    const position = terminalIndex(id, "position")
+    const inserted = slice(value, 0, 512 - size(line))
+    const beginning = slice(line, 0, position)
+    const ending = slice(line, position, size(line))
+    setTerminalText(id, "line", beginning + inserted + ending)
+    setTerminalIndex(id, "position", position + size(inserted))
+    drawTerminal(id)
+}
+
+fn sendLine(id i32, line String) void {
+    const command = browser.Trim(line)
+    if command == "" return
+    if command == "erase" {
+        clearHistory(id)
+    } else {
+        const count = historySize(id)
+        if count == 0 || historyLine(id, count - 1) != command {
+            saveHistory(id, command)
+        }
+    }
+    setTerminalIndex(id, "index", historySize(id))
+    fillLine(id, "")
+    drawTerminal(id)
+    sendTerminal(id, command)
+}
+
+fn showHistory(id i32, direction i32) void {
+    const index = terminalIndex(id, "index")
+    const count = historySize(id)
+    if index == count {
+        setTerminalText(id, "scratch", terminalText(id, "line"))
+    }
+    var next = index + direction
+    if next < 0 { next = 0 }
+    if next > count { next = count }
+    setTerminalIndex(id, "index", next)
+    const value = terminalText(id, "scratch") if next == count else historyLine(id, next)
+    fillLine(id, value)
+}
+
+fn complete(id i32, line String) bool {
+    const commands = ["write", "list", "read", "edit", "publish", "help", "clear", "erase"]
+    var found = ""
+    var index usize = 0
+    while index < 8 {
+        const command = text.Copy(commands[index])
+        if startsWith(command, line) {
+            if found != "" return false
+            found = text.Copy(command)
+        }
+        index += 1
+    }
+    if found == "" return false
+    fillLine(id, found + " ")
+    true
+}
+
+fn handleKey(id i32, key String, line String, position i32, length i32) bool {
+    if key == "Enter" {
+        sendLine(id, line)
+        return true
+    }
+    if key == "ArrowLeft" || key == "ArrowRight" {
+        var next = position - 1 if key == "ArrowLeft" else position + 1
+        if next < 0 { next = 0 }
+        if next > length { next = length }
+        setTerminalIndex(id, "position", next)
+        return true
+    }
+    if key == "Home" || key == "Ctrl+a" || key == "End" || key == "Ctrl+e" {
+        const atStart = key == "Home" || key == "Ctrl+a"
+        setTerminalIndex(id, "position", 0 if atStart else length)
+        return true
+    }
+    if key == "Ctrl+c" || key == "Ctrl+u" {
+        fillLine(id, "")
+        return true
+    }
+    if key == "Ctrl+k" {
+        setTerminalText(id, "line", slice(line, 0, position))
+        return true
+    }
+    if key == "Ctrl+l" {
+        sendTerminal(id, "clear")
+        return true
+    }
+    if key == "Backspace" || key == "Delete" {
+        if key == "Backspace" && position == 0 return true
+        const first = position - 1 if key == "Backspace" else position
+        const result = slice(line, 0, first) + slice(line, first + 1, length)
+        setTerminalText(id, "line", result)
+        setTerminalIndex(id, "position", first)
+        return true
+    }
+    if key == "ArrowUp" || key == "ArrowDown" {
+        showHistory(id, -1 if key == "ArrowUp" else 1)
+        return true
+    }
+    if key == "Tab" return complete(id, line)
+    if size(key) != 1 return false
+    InsertText(id, key)
+    true
+}
+
+fn TerminalKey(id i32, key String) bool {
+    const line = terminalText(id, "line")
+    const position = terminalIndex(id, "position")
+    if !handleKey(id, key, line, position, size(line)) return false
+    drawTerminal(id)
+    true
+}

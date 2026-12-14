@@ -1,0 +1,31 @@
+package website.navigation
+
+import foundation.browser
+
+fn followSection() void {
+    const links = ".guide-index li a"
+    const count = browser.Count(links)
+    var selected i32 = 0
+    var index i32 = 0
+    while index < count {
+        const target = browser.Attribute(links, index, "href")
+        if browser.Count(target) > 0 && browser.Top(target, 0) <= 100.0 {
+            selected = index
+        }
+        index += 1
+    }
+    index = 0
+    while index < count {
+        if index == selected {
+            browser.SetAttribute(links, index, "aria-current", "location")
+        } else {
+            browser.RemoveAttribute(links, index, "aria-current")
+        }
+        index += 1
+    }
+}
+
+fn InstallGuide() void {
+    browser.OnWindowEvent("scroll", followSection)
+    followSection()
+}

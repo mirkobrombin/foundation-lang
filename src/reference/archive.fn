@@ -1,0 +1,48 @@
+package website.reference
+
+import foundation.browser
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./archive.js", name = "clearChapters")
+fn clearChapters(hideContents bool) void {
+    discard hideContents
+    panic("clearChapters requires the browser")
+}
+
+@javascript.Import(module = "./archive.js", name = "addChapter")
+fn addChapter(index i32) void {
+    discard index
+    panic("addChapter requires the browser")
+}
+
+@javascript.Import(module = "./archive.js", name = "jump")
+fn jump(value String) void {
+    discard value
+    panic("jump requires the browser")
+}
+
+fn ArchiveLabel(language String) String {
+    if language == "it" return "Cerca un capitolo"
+    if language == "es" return "Buscar capítulo"
+    "Find a chapter"
+}
+
+fn FindChapters(value String) void {
+    const query = browser.Trim(browser.Lower(value))
+    clearChapters(query != "")
+    if query == "" return
+    const headings = ".article-copy h3[id]"
+    const count = browser.Count(headings)
+    var index i32 = 0
+    while index < count {
+        if text.Contains(browser.Lower(browser.Text(headings, index)), query) {
+            addChapter(index)
+        }
+        index += 1
+    }
+}
+
+fn JumpToWorkload(value String) void {
+    if value != "" { jump(value) }
+}

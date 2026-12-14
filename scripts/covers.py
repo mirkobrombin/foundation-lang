@@ -50,6 +50,12 @@ with sync_playwright() as playwright:
         title = page.title().removesuffix(" | Foundation Lang")
         description = page.locator('meta[name="description"]').get_attribute("content")
         page.set_content(template.replace("LOGO", logo))
+        if name == "javascript.png":
+            vite = (root / "public/assets/vite.svg").read_text()
+            page.locator(".brand").evaluate(
+                "(el, logos) => el.innerHTML = logos[0] + '<span>+</span>' + logos[1]",
+                [vite, logo],
+            )
         if title == "Foundation Lang":
             page.locator(".brand span").evaluate("(el) => el.remove()")
         page.locator("h1").evaluate("(el, text) => el.textContent = text", title)

@@ -1,0 +1,105 @@
+package website.examples
+
+import foundation.browser
+import foundation.javascript
+import std.format
+
+@javascript.Import(module = "./examples.js", name = "workflowStatus")
+fn workflowStatus(failure i32, step i32) i32 {
+    discard failure
+    discard step
+    panic("workflowStatus requires the browser")
+}
+
+@javascript.Import(module = "./examples.js", name = "workflowLine")
+fn workflowLine(value String) void {
+    discard value
+    panic("workflowLine requires the browser")
+}
+
+@javascript.Import(module = "./examples.js", name = "queuedItems")
+fn queuedItems() i32 { panic("queuedItems requires the browser") }
+
+@javascript.Import(module = "./examples.js", name = "setQueue")
+fn setQueue(capacity i32, queued i32) void {
+    discard capacity
+    discard queued
+    panic("setQueue requires the browser")
+}
+
+@javascript.Import(module = "./examples.js", name = "channelStatus")
+fn channelStatus(queued i32, capacity i32, produced i32, wanted i32) i32 {
+    discard queued
+    discard capacity
+    discard produced
+    discard wanted
+    panic("channelStatus requires the browser")
+}
+
+@javascript.Import(module = "./examples.js", name = "httpStatus")
+fn httpStatus(method i32, route i32, quantity i32) i32 {
+    discard method
+    discard route
+    discard quantity
+    panic("httpStatus requires the browser")
+}
+
+fn RunWorkflow(failure i32) void {
+    browser.SetText("[data-output=workflow]", 0, "")
+    const steps = ["Reserve stock", "Charge payment", "Dispatch order"]
+    const undo = ["Release stock reservation", "Refund payment", "Cancel dispatch"]
+    var step usize = 0
+    var ordinal i32 = 0
+    while step < 3 {
+        const status = workflowStatus(failure, ordinal)
+        if status == 1 { workflowLine(steps[step] + " succeeded.") }
+        if status == -1 {
+            workflowLine(steps[step] + " failed.")
+            while step > 0 {
+                step -= 1
+                workflowLine("Compensate: " + undo[step] + ".")
+            }
+            return
+        }
+        ordinal += 1
+        step += 1
+    }
+}
+
+fn RunChannel(capacity i32, produced i32, wanted i32) void {
+    const output = "[data-output=channel]"
+    const queued = queuedItems()
+    if queued > capacity {
+        browser.SetText(output, 0,
+            "Drain the queued items or reset before lowering capacity below " + format.I32(queued) + ".")
+        return
+    }
+    const packed = channelStatus(queued, capacity, produced, wanted)
+    const remaining = packed % 100
+    const accepted = (packed / 100) % 100
+    const consumed = packed / 10000
+    setQueue(capacity, remaining)
+    browser.SetText(output, 0, "Queued " + format.I32(remaining) + "/" + format.I32(capacity) +
+        " · Accepted " + format.I32(accepted) + " · Consumed " + format.I32(consumed) +
+        " · Waiting " + format.I32(produced - accepted))
+}
+
+fn ResetChannel() void {
+    setQueue(0, 0)
+    browser.SetText("[data-output=channel]", 0, "Queue empty.")
+}
+
+fn httpReply(code i32, quantity i32) String {
+    if code == 200 return "OK\n{\n  \"status\": \"ok\"\n}"
+    if code == 201 return "Created\n{\n  \"id\": 1,\n  \"quantity\": " + format.I32(quantity) + "\n}"
+    if code == 404 return "Not Found\n{\n  \"error\": \"Route not found\"\n}"
+    if code == 405 return "Method Not Allowed\n{\n  \"error\": \"Method not allowed\"\n}"
+    "Unprocessable Content\n{\n  \"error\": \"Quantity must be between 1 and 10\"\n}"
+}
+
+fn RunHttp(method String, path String, quantity i32) void {
+    const route = 0 if path == "/health" else 1 if path == "/orders" else -1
+    const code = httpStatus(0 if method == "GET" else 1, route, quantity)
+    browser.SetText("[data-output=http]", 0,
+        method + " " + path + "\nHTTP " + format.I32(code) + " " + httpReply(code, quantity))
+}

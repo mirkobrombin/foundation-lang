@@ -1,0 +1,133 @@
+package website.reference
+
+import foundation.browser
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./render.js", name = "nextLine")
+fn nextLine() String { panic("nextLine requires the reference renderer") }
+
+@javascript.Import(module = "./render.js", name = "ahead")
+fn ahead(distance i32) String {
+    discard distance
+    panic("ahead requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "endOfReference")
+fn endOfReference() bool { panic("endOfReference requires the reference renderer") }
+
+@javascript.Import(module = "./render.js", name = "headingLevel")
+fn headingLevel(line String) i32 {
+    discard line
+    panic("headingLevel requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "fenceLanguage")
+fn fenceLanguage(line String) String {
+    discard line
+    panic("fenceLanguage requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "detailLine")
+fn detailLine(line String) bool {
+    discard line
+    panic("detailLine requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "paragraphText")
+fn paragraphText(line String) void {
+    discard line
+    panic("paragraphText requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "commitParagraph")
+fn commitParagraph() void { panic("commitParagraph requires the reference renderer") }
+
+@javascript.Import(module = "./render.js", name = "endList")
+fn endList() void { panic("endList requires the reference renderer") }
+
+@javascript.Import(module = "./render.js", name = "beginItem")
+fn beginItem(line String) void {
+    discard line
+    panic("beginItem requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "addDetail")
+fn addDetail(content String) void {
+    discard content
+    panic("addDetail requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "heading")
+fn heading(line String, level i32) void {
+    discard line
+    discard level
+    panic("heading requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "codeLine")
+fn codeLine(line String) void {
+    discard line
+    panic("codeLine requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "renderCode")
+fn renderCode(foundation bool) void {
+    discard foundation
+    panic("renderCode requires the reference renderer")
+}
+
+fn fencedBlock(language String) void {
+    while !endOfReference() {
+        const line = nextLine()
+        if browser.Trim(line) == "```" break
+        codeLine(line)
+    }
+    renderCode(language == "foundation" || language == "fn")
+}
+
+fn renderItem(line String) void {
+    beginItem(line)
+    while detailLine(ahead(0)) || ahead(0) == "" && detailLine(ahead(1)) {
+        if ahead(0) == "" { discard nextLine() }
+        var detail = browser.Trim(nextLine())
+        while detailLine(ahead(0)) {
+            detail += " " + browser.Trim(nextLine())
+        }
+        addDetail(detail)
+    }
+}
+
+fn RenderBlocks() void {
+    while !endOfReference() {
+        const line = nextLine()
+        const level = headingLevel(line)
+        if level > 0 {
+            commitParagraph()
+            endList()
+            if level > 1 { heading(line, level) }
+            continue
+        }
+        const language = fenceLanguage(line)
+        if language != "" {
+            commitParagraph()
+            endList()
+            fencedBlock(language)
+            continue
+        }
+        if text.StartsWith(line, "- ") && !text.Equal(line, "- ") {
+            commitParagraph()
+            renderItem(line)
+            continue
+        }
+        const trimmed = browser.Trim(line)
+        if trimmed == "" {
+            commitParagraph()
+            if !text.StartsWith(ahead(0), "- ") { endList() }
+            continue
+        }
+        endList()
+        paragraphText(trimmed)
+    }
+    commitParagraph()
+}

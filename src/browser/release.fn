@@ -1,0 +1,78 @@
+package website.browser
+
+import foundation.browser
+import foundation.javascript
+
+@javascript.Import(module = "./release.mjs", name = "fetchRelease")
+fn fetchRelease() void { panic("fetchRelease requires the browser") }
+
+@javascript.Import(module = "./release.mjs", name = "assetURL")
+fn assetURL(name String) String {
+    discard name
+    panic("assetURL requires the browser")
+}
+
+@javascript.Import(module = "./release.mjs", name = "stableTag")
+fn stableTag(tag String) bool {
+    discard tag
+    panic("stableTag requires the browser")
+}
+
+@javascript.Import(module = "./release.mjs", name = "versionOf")
+fn versionOf(tag String) String {
+    discard tag
+    panic("versionOf requires the browser")
+}
+
+@javascript.Import(module = "./release.mjs", name = "referenceURL")
+fn referenceURL(path String, tag String) String {
+    discard path
+    discard tag
+    panic("referenceURL requires the browser")
+}
+
+fn ApplyRelease(tag String, published bool, stable bool) void {
+    if !published || !stable || !stableTag(tag) return
+    const repository = "https://github.com/mirkobrombin/foundation-lang"
+    const version = versionOf(tag)
+    const assets = "[data-sdk-asset]"
+    const prefix = repository + "/releases/download/" + tag + "/"
+    var index i32 = 0
+    while index < browser.Count(assets) {
+        const name = "foundation-" + version + "-" + browser.Attribute(assets, index, "data-sdk-asset")
+        const url = prefix + name
+        if assetURL(name) != url || assetURL(name + ".sha256") != url + ".sha256" return
+        index += 1
+    }
+    index = 0
+    while index < browser.Count(assets) {
+        const name = "foundation-" + version + "-" + browser.Attribute(assets, index, "data-sdk-asset")
+        browser.SetAttribute(assets, index, "href", prefix + name)
+        index += 1
+    }
+    const versions = "[data-sdk-version]"
+    index = 0
+    while index < browser.Count(versions) {
+        browser.SetText(versions, index, version)
+        index += 1
+    }
+    const releases = "[data-sdk-release]"
+    index = 0
+    while index < browser.Count(releases) {
+        browser.SetAttribute(releases, index, "href", repository + "/releases/tag/" + tag)
+        index += 1
+    }
+    const references = "[data-sdk-ref]"
+    index = 0
+    while index < browser.Count(references) {
+        const path = browser.Attribute(references, index, "data-sdk-ref")
+        browser.SetAttribute(references, index, "href", repository + "/" + referenceURL(path, tag))
+        index += 1
+    }
+}
+
+fn InstallReleaseRefresh() void {
+    if browser.Count("[data-sdk-version], [data-sdk-ref]") > 0 {
+        fetchRelease()
+    }
+}

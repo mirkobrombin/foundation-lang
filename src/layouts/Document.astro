@@ -1,6 +1,7 @@
 ---
 import PortRibbon from '../components/PortRibbon.astro';
 import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
 import { absolute, author, bookAlternates, coverFor, origin, pages, repository } from '../site.mjs';
 
 const { title, path, bodyClass, showHeader = true } = Astro.props;
@@ -109,6 +110,11 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
 {!path.startsWith('/events/') && <PortRibbon />}
 {showHeader && <Header {path} />}
 <slot />
-<script is:inline src="/sdk-release.js?v=1" defer></script>
+{showHeader && <Footer assetCredit={path === "/"} />}
+<script>
+    import { InstallReleaseRefresh } from '../browser/release.fn';
+
+    InstallReleaseRefresh();
+</script>
 </body>
 </html>

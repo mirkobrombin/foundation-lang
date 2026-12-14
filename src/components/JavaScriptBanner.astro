@@ -1,0 +1,149 @@
+---
+import ViteFoundation from "./ViteFoundation.astro";
+import ReadingList from "./ReadingList.astro";
+import FrameworkShowcase from "./FrameworkShowcase.astro";
+---
+<section class="javascript-banner" aria-labelledby="javascript-banner-title">
+    <div class="page-width">
+        <div class="javascript-copy">
+            <div class="brand"><ViteFoundation /></div>
+            <p class="product-name">Foundation for JavaScript</p>
+            <h2 id="javascript-banner-title">Write the Web in Foundation</h2>
+            <p>Start a Vite app in <code>main.fn</code> or import a Foundation module into the app you already have. Keep your npm packages and let Foundation check the rules your app has to follow.</p>
+            <a class="action-link hero-action" href="/javascript/">Try Foundation for JavaScript <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="javascript-switch">
+            <input id="vite-preview-mode" type="checkbox" role="switch" aria-label="TypeScript integration"
+                aria-controls="vite-new-app vite-mixed-app">
+            <label for="vite-preview-mode">
+                <span>New Vite app</span>
+                <span class="switch-track" aria-hidden="true"></span>
+                <span>Add to a TypeScript app</span>
+            </label>
+        </div>
+        <div class="javascript-preview" id="vite-new-app"><ReadingList /></div>
+        <div class="javascript-preview" id="vite-mixed-app" hidden>
+        <figure aria-label="TypeScript importing a Foundation module">
+            <div class="pane">
+            <div class="file code-tab"><span class="ts">TS</span> app.ts</div>
+            <pre><code><span>import</span> &#123; Pay &#125; <span>from</span> <b>"./checkout.fn"</b>
+
+Pay(<strong>false</strong>, 2590)</code></pre>
+            </div>
+            <div class="pane">
+            <div class="file code-tab"><img src="/assets/foundation.svg" width="12" height="18" alt=""> checkout.fn</div>
+            <pre><code><span>state_machine</span> Checkout &#123;
+    <span>state</span> Cart
+    <span>state</span> Paid
+
+    <span>on</span> Pay <span>from</span> Cart <span>to</span> Paid
+&#125;</code></pre>
+            </div>
+        </figure>
+        </div>
+        <FrameworkShowcase />
+    </div>
+</section>
+<script>
+    import { InstallHomePreviews } from "../javascript/home-preview.fn";
+
+    InstallHomePreviews();
+</script>
+<style>
+    .javascript-banner {
+        padding: clamp(4rem, 8vw, 8rem) 0;
+        background: radial-gradient(ellipse at 75% 55%, #c34ddc20, transparent 64%);
+    }
+    .javascript-copy { display: grid; justify-items: center; text-align: center; }
+    .brand { margin-bottom: 1.65rem; }
+    .product-name { color: var(--accent); margin: 0 0 .55rem; }
+    h2 { font-size: clamp(2.5rem, 5vw, 4.65rem); line-height: .96; letter-spacing: -.065em; margin: 0; }
+    p:not(.product-name) { max-width: 58ch; margin-block: 1.15rem 1.4rem; }
+    .javascript-switch {
+        position: relative;
+        display: grid;
+        width: fit-content;
+        max-width: 100%;
+        margin: clamp(1.7rem, 5vw, 3rem) auto .9rem;
+    }
+    .javascript-switch input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+    .javascript-switch label {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        align-items: center;
+        gap: clamp(.55rem, 2vw, 1rem);
+        color: var(--muted);
+        font-size: clamp(.8rem, 2.5vw, .95rem);
+        line-height: 1.3;
+        cursor: pointer;
+    }
+    .javascript-switch label > span:first-child { text-align: end; }
+    .javascript-switch :not(:checked) + label > span:first-child,
+    .javascript-switch :checked + label > span:last-child { color: var(--heading); font-weight: 650; }
+    .switch-track {
+        display: block;
+        position: relative;
+        width: 3.2rem;
+        height: 1.75rem;
+        border: 1px solid var(--code-border);
+        border-radius: 2rem;
+        background: var(--code-block);
+        transition: background-color .25s ease, border-color .25s ease;
+    }
+    .switch-track::after {
+        content: "";
+        position: absolute;
+        inset: .2rem auto .2rem .2rem;
+        width: 1.25rem;
+        border-radius: 50%;
+        background: var(--accent);
+        transition: translate .35s cubic-bezier(.22,.85,.25,1.15);
+    }
+    :checked + label .switch-track { background: var(--tint); border-color: var(--accent); }
+    :checked + label .switch-track::after { translate: 1.5rem 0; }
+    :focus-visible + label .switch-track { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .javascript-preview { max-width: 66rem; margin-inline: auto; }
+    .javascript-preview:not([hidden]) { animation: preview-in .28s cubic-bezier(.2,.75,.3,1) both; }
+    @keyframes preview-in {
+        from { opacity: .35; translate: 0 .45rem; }
+        to { opacity: 1; translate: 0 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .switch-track, .switch-track::after { transition: none; }
+        .javascript-preview:not([hidden]) { animation: none; }
+    }
+    figure {
+        --file-header: 2.9rem;
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        margin: 0 auto;
+        max-width: 62rem;
+        border-radius: 1.05rem;
+        overflow: hidden;
+        background: #1d1822;
+        border: 1px solid #4f4057;
+        color: #f5eaf7;
+        box-shadow: 0 1.3rem 3rem #19092217;
+    }
+    figure::after {
+        content: "";
+        position: absolute;
+        inset: var(--file-header) 0 auto;
+        border-block-start: 1px solid #4f4057;
+        pointer-events: none;
+    }
+    .pane { min-width: 0; }
+    .pane + .pane { border-inline-start: 1px solid #4f4057; }
+    .file { box-sizing: border-box; block-size: var(--file-header); display: flex; align-items: center; gap: .6rem; padding: .8rem 1.3rem; background: #27212d; font: .85rem ui-monospace, monospace; }
+    .ts { color: #b7caff; font-weight: 700; }
+    pre { margin: 0; padding: 1.15rem 1.3rem; overflow: auto; font-size: .88rem; line-height: 1.65; }
+    pre span, pre strong { color: #ff84b5; font-weight: normal; }
+    pre b { color: #d7bcff; font-weight: normal; }
+    @media (max-width: 44rem) {
+        figure { grid-template-columns: minmax(0, 1fr); }
+        figure::after { display: none; }
+        .file { border-block-end: 1px solid #4f4057; }
+        .pane + .pane { border-inline-start: 0; border-block-start: 1px solid #4f4057; }
+    }
+</style>

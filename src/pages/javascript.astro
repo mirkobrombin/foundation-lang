@@ -1,0 +1,137 @@
+---
+import Document from '../layouts/Document.astro';
+import ViteFoundation from '../components/ViteFoundation.astro';
+import ReadingList from '../components/ReadingList.astro';
+import { sdkVersion } from '../site.mjs';
+import checkout from '../javascript/checkout.fn?raw';
+import app from '../javascript/app.ts?raw';
+import price from '../javascript/price.ts?raw';
+
+const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|discard|panic|state_machine|state|on|from|to|if|else|var|return|const|export|function|new)\b)/g;
+const files = [
+    { name: 'checkout.fn', language: 'Foundation', source: checkout },
+    { name: 'price.ts', language: 'TypeScript formatter', source: price },
+    { name: 'app.ts', language: 'TypeScript app', source: app },
+];
+---
+<Document title="Foundation for JavaScript | Foundation Lang" path="/javascript/">
+<Fragment slot="head">
+    <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+    <link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="javascript-page">
+    <section class="js-hero page-width" aria-labelledby="js-title">
+        <div>
+            <ViteFoundation />
+            <p class="product-name">Foundation for JavaScript</p>
+            <h1 id="js-title">Keep Vite.<br> Write Foundation.</h1>
+            <p>Write a Vite app in Foundation or move one piece of an existing app into a <code>.fn</code> module. Keep your npm packages and put rules like “an order can only be paid once” where the compiler can check them.</p>
+            <div class="actions">
+                <a class="action-link hero-action" href="#first-app">Try a Foundation app <span aria-hidden="true">↓</span></a>
+                <a class="action-link" href="#get-started">Start a project <span aria-hidden="true">↓</span></a>
+            </div>
+        </div>
+        <div class="entry" aria-label="Foundation Vite project">
+            <div class="entry-tab"><img src="/assets/foundation.svg" width="12" height="18" alt=""> src/main.fn</div>
+            <pre><code><i>import</i> foundation.browser
+
+<i>fn</i> <b>Main</b>() void &#123;
+    browser.SetText(<em>"#app"</em>, 0, <em>"Hello, Vite!"</em>)
+&#125;</code></pre>
+            <div class="entry-output"><span>$ npm run dev</span><strong>Hello, Vite!</strong></div>
+        </div>
+    </section>
+    <section class="page-width play" id="first-app" aria-labelledby="first-app-title">
+        <h2 id="first-app-title">A Vite app in Foundation</h2>
+        <p>Start with HTML, Tailwind CSS and <code>main.fn</code>. Add something to read, mark it as read, and open the source files to see how the whole app fits together.</p>
+        <ReadingList />
+    </section>
+    <section class="page-width play" id="try-it" aria-labelledby="try-title">
+        <h2 id="try-title">One Vite app, two languages</h2>
+        <p>TypeScript imports <code>Pay</code> from <code>checkout.fn</code>. Foundation calls the formatter in <code>price.ts</code>. Switch between the files to see both imports, then change the amount to try them together.</p>
+        <div class="workbench">
+            <div class="files">
+                <div class="file-list" aria-label="Checkout source">
+                    {files.map((file, index) => <button type="button" aria-controls={'source-' + index} aria-pressed={index === 0}>{file.name}</button>)}
+                </div>
+                {files.map((file, index) => <pre id={'source-' + index} hidden={index !== 0} aria-label={file.language}><code>{file.source.split(tokens).map((token, position) =>
+                    position % 2 === 0 ? token :
+                        <span class={token.startsWith('"') ? 'syntax-string' : 'syntax-keyword'}>{token}</span>
+                )}</code></pre>)}
+            </div>
+            <form aria-label="Checkout" class="checkout" id="js-checkout">
+                <div class="order-state" data-step="cart" id="js-state">Cart</div>
+                <label for="js-total">Order total in cents</label>
+                <input id="js-total" name="total" type="number" step="1" value="2590" min="0" max="2147483647" required>
+                <div class="actions">
+                    <button class="action-link hero-action" type="submit">Pay order</button>
+                    <button class="action-link" type="reset">Reset</button>
+                </div>
+                <output id="js-result" aria-live="polite">Ready for payment.</output>
+            </form>
+        </div>
+    </section>
+    <section class="page-width start" id="get-started" aria-labelledby="start-title">
+        <h2 id="start-title">Pick where you start</h2>
+        <p>Install <a href="/#download">Foundation SDK {sdkVersion}</a>, put <code>foundationc</code> on your <code>PATH</code>, and set <code>FOUNDATION_SDK_ROOT</code> to the SDK directory.</p>
+        <div class="paths">
+            <article>
+                <h3>A new Vite app</h3>
+                <p>Start with <code>src/main.fn</code>. Vite serves it during development, reloads it when you save, and bundles its JavaScript for production.</p>
+                <pre><code>npm create @foundation-lang/app@latest my-app
+cd my-app
+npm install
+npm run dev</code></pre>
+            </article>
+            <article>
+                <h3>The app you already have</h3>
+                <pre><code>npm install -D @foundation-lang/vite</code></pre>
+                <p>Import <code>foundation</code> from <code>@foundation-lang/vite</code> and add <code>foundation()</code> to Vite’s plugin list. With Astro, use <code>vite.plugins</code> in <code>astro.config.mjs</code>. Import the new module alongside your JavaScript and TypeScript.</p>
+                <pre><code><i>import</i> &#123; Pay &#125; <i>from</i> <em>"./checkout.fn"</em></code></pre>
+                <p>The compiler emits JavaScript modules, TypeScript declarations, and source maps for debugging back in <code>.fn</code>.</p>
+            </article>
+        </div>
+    </section>
+</main>
+<script>
+    import '../javascript/app.ts';
+</script>
+<style>
+    main.javascript-page { box-sizing: border-box; width: 100%; max-width: none; padding: 0; margin: 0; background: radial-gradient(ellipse 60rem 38rem at 70% 8rem, #ae48f322, transparent 75%); }
+    .js-hero { padding-block: clamp(4rem, 8vw, 8rem); display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(2.5rem, 5vw, 4.5rem); align-items: center; }
+    .product-name { margin: 1.4rem 0 .65rem; color: var(--accent); }
+    h1 { margin: 0; font-size: clamp(2.8rem, 5.2vw, 5.1rem); line-height: .96; letter-spacing: -.065em; overflow-wrap: normal; }
+    h2 { font-size: clamp(2rem, 4.5vw, 3.2rem); line-height: 1; letter-spacing: -.05em; margin: 0 0 1rem; }
+    .js-hero p:not(.product-name), .play > p { max-width: 55ch; margin-block: 1.35rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .55rem; }
+    .entry, .workbench { color: #f5eaf7; border-radius: 1.1rem; overflow: hidden; background: #1d1822; border: 1px solid #55435d; box-shadow: 0 1.1rem 2.8rem #1c0c221a; }
+    .entry-tab, .file-list { display: flex; align-items: center; gap: .6rem; padding: .8rem 1.4rem; background: #29222f; border-bottom: 1px solid #55435d; font: .9rem ui-monospace, monospace; }
+    pre { margin: 0; padding: 1.4rem; overflow: auto; font-size: .87rem; line-height: 1.65; }
+    code { color: inherit; }
+    i, em { font-style: normal; color: #ff84b5; }
+    em, .entry b { color: #d7bcff; }
+    .entry-output { display: grid; gap: .55rem; padding: 1.15rem 1.4rem; background: #17141b; border-top: 1px solid #55435d; font: .87rem ui-monospace, monospace; }
+    .entry-output span { color: #cfb8e3; }
+    .play, .start { padding-bottom: clamp(3.8rem, 7vw, 7rem); }
+    .workbench { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+    .syntax-keyword { color: #ff84b5; }
+    .syntax-string { color: #d7bcff; }
+    .files pre { max-height: 24rem; scrollbar-color: #725681 transparent; }
+    .file-list { gap: .15rem; padding: 0 .7rem; }
+    .file-list button { background: none; border: 0; border-bottom: 2px solid transparent; padding: .9rem .7rem; color: #dfcedc; cursor: pointer; }
+    .file-list button[aria-pressed=true] { border-color: #ff83b5; color: white; }
+    .checkout { display: grid; align-content: start; gap: .85rem; padding: clamp(1.2rem, 3vw, 2.5rem); background: #17141b; border-left: 1px solid #55435d; }
+    .checkout .action-link:not(.hero-action) { color: #f5eaf7; background: #26202c; border-color: #65566b; }
+    .order-state { justify-self: start; border: 1px solid #70528a; border-radius: 2rem; padding: .3rem .8rem; color: #e6c6ff; }
+    .order-state[data-step=paid] { border-color: #4a896d; color: #b7ebcb; }
+    input { width: 100%; color: #fff; background: #211a28; border: 1px solid #786182; border-radius: .45rem; padding: .7rem; font: inherit; }
+    output { font-family: ui-monospace, monospace; min-height: 2.4em; color: #e4caff; }
+    .paths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1.25rem, 5vw, 4rem); }
+    .paths pre { background: #1d1822; color: #f5eaf7; border-radius: .65rem; }
+    section[id] { scroll-margin-top: 2rem; }
+    @media (max-width: 53rem) {
+        .js-hero, .workbench, .paths { grid-template-columns: minmax(0, 1fr); }
+        .checkout { border-left: 0; border-top: 1px solid #55435d; }
+    }
+</style>
+</Document>

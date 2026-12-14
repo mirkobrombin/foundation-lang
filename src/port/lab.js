@@ -1,6 +1,7 @@
 import './lab.css';
 import './docs.js';
 import { attachTerminal } from './terminal.js';
+import { FindHint, FirstMismatch, RecordsChange } from './lab-policy.fn';
 import js from '../../examples/port/notes.js?raw';
 import ts from '../../examples/port/notes.ts?raw';
 import rs from '../../examples/port/notes.rs?raw';
@@ -27,6 +28,13 @@ const fixes = [
     ['item.status.Publish() else { return "Already published." }', 'item.status.Publish()\n', 'Publish can fail. Handle a repeated publish with else and return "Already published.".'],
     ['on Edit from Draft, Published to Draft', 'on Edit from Draft, Published to Published', 'Editing needs to return the note to Draft, even if it was previously published.'],
 ];
+export function hintPattern(index) { return fixes[index][1]; }
+export function hintCount() { return fixes.length; }
+let latestOutput;
+export function hasDifferentRow(index) {
+    return latestOutput[0][index] !== latestOutput[1][index];
+}
+
 const starter = () => fixes.reduce((text,[right,wrong]) => text.replace(right,wrong.trim()), solution);
 
 function paint(root, text) {
@@ -122,7 +130,7 @@ function save(name, value) {
 $('#download').onclick = () => save('notes.fn', 'import std.io\n' + editor.value + '\n' + main);
 
 $('#hint').onclick = () => {
-    const fix = fixes.find(([, wrong]) => editor.value.includes(wrong));
+    const fix = fixes[FindHint(editor.value)];
     help.hidden = false;
     $('#help span').textContent = fix?.[2] || 'Try write, publish and edit in the terminal. Check the state after each command.';
     $('#repair').hidden = !fix;
@@ -222,7 +230,7 @@ async function submit(line) {
     try {
         const [result] = line === 'help' ? [manual] : await execute([transcript]);
         append(reference, result);
-        if (/^(write|publish|edit) /.test(line) && result.startsWith('#')) {
+        if (RecordsChange(line, result)) {
             saved.push(line);
             localStorage.setItem('notes-journal', JSON.stringify(saved));
         }
@@ -294,7 +302,9 @@ run.onclick = async () => {
         if (stale()) return;
         compiled = bytes;
         fnPrompt.hidden = false;
-        const mismatch = cases.findIndex((_, i) => expected[i] !== actual[i]);
+        latestOutput = [expected, actual];
+        const mismatch = FirstMismatch(cases.length);
+        latestOutput = undefined;
         if (mismatch < 0) {
             status.textContent = 'Port complete';
             log.textContent = '10 checks passed · notes.fn\n$ list\n' + actual.at(-1) + '\n';

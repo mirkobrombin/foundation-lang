@@ -1,0 +1,27 @@
+package website.navigation
+
+import foundation.browser
+import std.format
+
+fn selectExample(selected i32) void {
+    const tabs = "#example .file-list button"
+    var index i32 = 0
+    while index < browser.Count(tabs) {
+        const active = selected == index
+        browser.SetAttribute(tabs, index, "aria-pressed", format.Bool(active))
+        const target = "#" + browser.Attribute(tabs, index, "aria-controls")
+        browser.SetHidden(target, 0, !active)
+        index += 1
+    }
+}
+
+fn copyExample(index i32) void {
+    browser.CopySelection("#example .source-code code", "#example .source-code .copy", index, "")
+}
+
+fn InstallHomeExamples() void {
+    const onSelect = fn(index i32) void { selectExample(index) }
+    const copy = fn(index i32) void { copyExample(index) }
+    browser.OnClickEach("#example .file-list button", $onSelect)
+    browser.OnClickEach("#example .source-code .copy", $copy)
+}

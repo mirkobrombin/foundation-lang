@@ -1,0 +1,162 @@
+package website.tour
+
+import foundation.browser
+import foundation.javascript
+
+@javascript.Import(module = "./tour.js", name = "readState")
+fn readState(name String) i32 {
+    discard name
+    panic("readState requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "writeState")
+fn writeState(name String, value i32) void {
+    discard name
+    discard value
+    panic("writeState requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "lessonCount")
+fn lessonCount() i32 { panic("lessonCount requires the browser") }
+
+@javascript.Import(module = "./tour.js", name = "lessonField")
+fn lessonField(index i32, field String) String {
+    discard index
+    discard field
+    panic("lessonField requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "browserLesson")
+fn browserLesson(index i32) bool {
+    discard index
+    panic("browserLesson requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "requestedLesson")
+fn requestedLesson() String { panic("requestedLesson requires the browser") }
+
+@javascript.Import(module = "./tour.js", name = "editorValue")
+fn editorValue() String { panic("editorValue requires the browser") }
+
+@javascript.Import(module = "./tour.js", name = "setEditor")
+fn setEditor(index i32) void {
+    discard index
+    panic("setEditor requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "saveEdit")
+fn saveEdit(index i32, value String) void {
+    discard index
+    discard value
+    panic("saveEdit requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "refreshSource")
+fn refreshSource(index i32) void {
+    discard index
+    panic("refreshSource requires the browser")
+}
+
+@javascript.Import(module = "./tour.js", name = "execute")
+fn execute(generation i32, index i32, source String) void {
+    discard generation
+    discard index
+    discard source
+    panic("execute requires the browser")
+}
+
+fn navigation(selector String, index i32, prefix String, suffix String) void {
+    const missing = index < 0 || index >= lessonCount()
+    browser.SetHidden(selector, 0, missing)
+    if missing return
+    browser.SetAttribute(selector, 0, "href", "#" + lessonField(index, "id"))
+    browser.SetText(selector, 0, prefix + lessonField(index, "title") + suffix)
+}
+
+fn refresh(index i32) void {
+    refreshSource(index)
+    browser.SetText("#tour-copy-status", 0, "")
+}
+
+fn setBusy(busy bool) void {
+    writeState("pending", 1 if busy else 0)
+    if busy {
+        browser.SetAttribute("#tour-run", 0, "disabled", "")
+    } else {
+        browser.RemoveAttribute("#tour-run", 0, "disabled")
+    }
+}
+
+fn lookupLesson() i32 {
+    const requested = requestedLesson()
+    var index i32 = 0
+    while index < lessonCount() {
+        if lessonField(index, "id") == requested return index
+        index += 1
+    }
+    0
+}
+
+fn SelectLesson() void {
+    const index = lookupLesson()
+    const id = lessonField(index, "id")
+    const filename = id + ".fn"
+    writeState("current", index)
+    writeState("revision", readState("revision") + 1)
+    browser.SetText("#tour-title", 0, lessonField(index, "title"))
+    browser.SetText("#tour-explanation", 0, lessonField(index, "explanation"))
+    browser.SetText("#tour-exercise", 0, lessonField(index, "exercise"))
+    browser.SetText("#tour-filename", 0, filename)
+    setEditor(index)
+    refresh(index)
+    const online = browserLesson(index)
+    browser.SetHidden("#tour-run", 0, !online)
+    setBusy(readState("pending") != 0)
+    browser.SetHidden("#tour-command", 0, online)
+    browser.SetText("#tour-command-text", 0, "foundationc " + lessonField(index, "command") + " " + filename)
+    browser.SetText("#tour-mode", 0, "Runs in the browser" if online else "Runs with the Foundation SDK")
+    const output = "Run the program to see its output." if online else lessonField(index, "expected")
+    browser.SetText("#tour-output", 0, output)
+    var link i32 = 0
+    while link < browser.Count("[data-lesson]") {
+        if browser.Attribute("[data-lesson]", link, "data-lesson") == id {
+            browser.SetAttribute("[data-lesson]", link, "aria-current", "step")
+        } else {
+            browser.RemoveAttribute("[data-lesson]", link, "aria-current")
+        }
+        link += 1
+    }
+    navigation("#tour-back", index - 1, "← ", "")
+    navigation("#tour-next", index + 1, "", " →")
+}
+
+fn Run() bool {
+    const index = readState("current")
+    if !browserLesson(index) return false
+    if readState("pending") != 0 return true
+    setBusy(true)
+    browser.SetText("#tour-mode", 0, "Compiling Foundation")
+    browser.SetText("#tour-output", 0, "")
+    execute(readState("revision"), index, editorValue())
+    true
+}
+
+fn Finish(generation i32, status String, output String) void {
+    setBusy(false)
+    if generation != readState("revision") return
+    const mode = "Output" if status == "output" else "Compiler diagnostics" if status == "diagnostic" else "Run failed"
+    browser.SetText("#tour-mode", 0, mode)
+    browser.SetText("#tour-output", 0, output)
+}
+
+fn Edit(value String) void {
+    const index = readState("current")
+    writeState("revision", readState("revision") + 1)
+    saveEdit(index, value)
+    if readState("pending") != 0 {
+        browser.SetText("#tour-mode", 0, "Source changed. Run again to check it.")
+    }
+    refresh(index)
+}
+
+fn InstallTour() void { SelectLesson() }

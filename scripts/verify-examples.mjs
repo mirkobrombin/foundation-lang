@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { holes, trace } from '../public/orbital-links.js';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+registerHooks({
+    load(url, context, next) {
+        if (!url.startsWith('file:') || !url.endsWith('.fn')) return next(url, context);
+        const directory = mkdtempSync(join(tmpdir(), 'foundation-example-'));
+        const output = join(directory, 'example.mjs');
+        try {
+            execFileSync(process.env.FOUNDATIONC || 'foundationc', [
+                'emit-js', fileURLToPath(url), '-o', output,
+            ]);
+            return { format: 'module', source: readFileSync(output, 'utf8'), shortCircuit: true };
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    },
+});
+
+const { holes, trace } = await import('../src/examples/orbital-links.js');
 
 const url = new URL('../dist/examples/runtime/examples.wasm', import.meta.url);
 const { instance: { exports: wasm } } = await WebAssembly.instantiate(await readFile(url));

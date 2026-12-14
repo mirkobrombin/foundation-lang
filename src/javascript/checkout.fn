@@ -1,0 +1,25 @@
+package website.checkout
+
+import foundation.javascript
+
+@javascript.Import(module = "./price.ts", name = "formatTotal")
+fn formatTotal(cents i32) String {
+    discard cents
+    panic("formatTotal requires JavaScript")
+}
+
+state_machine Checkout {
+    state Cart
+    state Paid
+
+    on Pay from Cart to Paid
+}
+
+fn Pay(paid bool, cents i32) String {
+    if cents <= 0 {
+        return "Add an amount before paying."
+    }
+    var order Checkout = .Paid if paid else .Cart
+    order.Pay() else { return "This order is already paid." }
+    "Paid " + formatTotal(cents)
+}

@@ -27,28 +27,7 @@ const clients = [
     ))}
 </div>
 <script>
-    for (const root of document.querySelectorAll('.clients')) {
-        const tabs = root.querySelectorAll('button[aria-pressed]');
-        const panels = root.querySelectorAll<HTMLElement>('.client-config');
-        tabs.forEach((tab, index) => {
-            tab.addEventListener('click', () => {
-                tabs.forEach((other, id) => {
-                    other.setAttribute('aria-pressed', String(index === id));
-                    panels[id].hidden = index !== id;
-                });
-            });
-            const button = panels[index].querySelector('button')!;
-            const code = panels[index].querySelector('code')!;
-            button.addEventListener('click', async () => {
-                try {
-                    await navigator.clipboard.writeText(code.textContent || '');
-                    button.textContent = 'Copied';
-                } catch {
-                    window.getSelection()?.selectAllChildren(code);
-                    button.textContent = 'Selected';
-                }
-                setTimeout(() => button.textContent = 'Copy', 1500);
-            });
-        });
-    }
+    import { InstallClients } from '../coding-agents/clients.fn';
+
+    InstallClients();
 </script>

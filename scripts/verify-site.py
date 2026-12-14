@@ -39,6 +39,7 @@ class Head(HTMLParser):
 
 
 indexed = set()
+metadata_pages = 0
 pages = sorted(root.rglob("index.html"))
 for path in pages:
     rel = path.relative_to(root).as_posix()
@@ -55,6 +56,12 @@ for path in pages:
         target = root / unquote(url.path.lstrip("/"))
         assert target.is_file() or (target / "index.html").is_file(), (rel, value)
         assert tag != "a" or not url.path.endswith(".html"), (rel, value)
+    if rel == "reading-list/index.html":
+        assert "noindex" in head.meta["robots"], rel
+        assert any(tag == "script" and value.endswith(".js") for tag, value in head.references), rel
+        assert any(tag == "link" and value.endswith(".css") for tag, value in head.references), rel
+        continue
+    metadata_pages += 1
     assert [link["href"] for link in head.links if link["rel"] == "canonical"] == [canonical], rel
     assert head.meta["description"] and head.meta["og:description"] == head.meta["description"], rel
     assert head.meta["og:url"] == canonical and head.meta["twitter:card"] == "summary_large_image", rel
@@ -79,4 +86,4 @@ assert {loc.text for loc in sitemap.findall("{*}url/{*}loc")} == indexed
 assert origin + "/sitemap.xml" in (root / "robots.txt").read_text()
 feed = ET.parse(root / "news/feed.xml")
 assert feed.findall("channel/item/guid") and feed.findtext("channel/link") == origin + "/news/"
-print(f"Verified SEO metadata and covers for {len(pages)} static pages, {len(indexed)} sitemap URLs, and the news feed.")
+print(f"Verified SEO metadata and covers for {metadata_pages} static pages, {len(indexed)} sitemap URLs, and the news feed.")

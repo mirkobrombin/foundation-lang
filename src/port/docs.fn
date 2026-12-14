@@ -1,0 +1,90 @@
+package website.port
+
+import foundation.browser
+import foundation.javascript
+import std.format
+import std.text
+
+@javascript.Import(module = "./docs.js", name = "lookupValue")
+fn lookupValue() String { panic("lookupValue requires the browser") }
+
+@javascript.Import(module = "./docs.js", name = "docTitle")
+fn docTitle(index i32) String {
+    discard index
+    panic("docTitle requires the browser")
+}
+
+@javascript.Import(module = "./docs.js", name = "docCount")
+fn docCount(quick bool) i32 {
+    discard quick
+    panic("docCount requires the browser")
+}
+
+@javascript.Import(module = "./docs.js", name = "appendResult")
+fn appendResult(index i32) void {
+    discard index
+    panic("appendResult requires the browser")
+}
+
+@javascript.Import(module = "./docs.js", name = "fetchDocs")
+fn fetchDocs(term String) void {
+    discard term
+    panic("fetchDocs requires the browser")
+}
+
+@javascript.Import(module = "./docs.js", name = "scrollActiveTab")
+fn scrollActiveTab(index i32) void {
+    discard index
+    panic("scrollActiveTab requires the browser")
+}
+
+fn ActivateDoc(button i32, pane i32) void {
+    const buttons = "#docs-tab, #files [aria-pressed]"
+    var index i32 = 0
+    while index < browser.Count(buttons) {
+        browser.SetAttribute(buttons, index, "aria-pressed", format.Bool(index == button))
+        index += 1
+    }
+    const panels = "#documents > *"
+    index = 0
+    while index < browser.Count(panels) {
+        browser.SetHidden(panels, index, index != pane)
+        index += 1
+    }
+    scrollActiveTab(button)
+}
+
+fn queryTerm(value String) String {
+    browser.Trim(browser.Lower(value))
+}
+
+fn ShowDocResults(term String) void {
+    if term != queryTerm(lookupValue()) return
+    browser.SetText("#results", 0, "")
+    const count = docCount(term == "")
+    var index i32 = 0
+    var matches i32 = 0
+    while index < count && matches < 60 {
+        if term == "" || text.Contains(browser.Lower(docTitle(index)), term) {
+            appendResult(index)
+            matches += 1
+        }
+        index += 1
+    }
+    if matches == 0 { browser.SetText("#results", 0, "No matching sections.") }
+}
+
+fn DocQuery(value String) void {
+    const term = queryTerm(value)
+    if term == "" {
+        ShowDocResults(term)
+    } else {
+        fetchDocs(term)
+    }
+}
+
+fn DocsUnavailable(term String) void {
+    if term == queryTerm(lookupValue()) {
+        browser.SetText("#results", 0, "Search unavailable. Clear the query to browse syntax.")
+    }
+}

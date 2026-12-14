@@ -1,0 +1,88 @@
+---
+import Document from '../../layouts/Document.astro';
+
+export function getStaticPaths() {
+    return import.meta.env.DEV ? [{ params: { tool: 'repl' } }] : [];
+}
+---
+<Document title="Foundation REPL | Foundation Lang" path="/dev/repl/" metadata={{ description: 'Run Foundation expressions in the browser during development.', index: false }}>
+<Fragment slot="head">
+    <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+    <link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <h1>Foundation REPL</h1>
+    <p>Enter an expression, define a function, or use <code>:reset</code> to clear the session.</p>
+    <div class="repl">
+        <pre id="repl-output" role="log" aria-live="polite"></pre>
+        <form id="repl-form">
+            <label for="repl-input">Foundation input</label>
+            <textarea id="repl-input" rows="3" placeholder="1 + 2" spellcheck="false" autocapitalize="off"></textarea>
+            <button type="submit">Run <kbd>Ctrl ↵</kbd></button>
+        </form>
+    </div>
+</main>
+<script>
+    import { createSession } from '../../repl/session.js';
+
+    const output = document.querySelector('#repl-output')!;
+    const form = document.querySelector<HTMLFormElement>('#repl-form')!;
+    const input = document.querySelector<HTMLTextAreaElement>('#repl-input')!;
+    const run = form.querySelector('button')!;
+    const session = createSession();
+
+    function write(value: string) {
+        output.append(value + '\n');
+        output.scrollTop = output.scrollHeight;
+    }
+
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const command = input.value.trim();
+        if (run.disabled || !command) return;
+        write('> ' + command);
+        run.disabled = true;
+        try {
+            const result = await session.evaluate(command);
+            for (const line of result.lines) write(line);
+            if (result.error) {
+                write(result.error);
+                return;
+            }
+            if (result.value !== undefined) write(String(result.value));
+            if (input.value.trim() === command) input.value = '';
+        } catch (error) {
+            write(error instanceof Error ? error.message : String(error));
+        } finally {
+            run.disabled = false;
+            input.focus();
+        }
+    });
+
+    input.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+        event.preventDefault();
+        form.requestSubmit();
+    });
+
+    Object.defineProperty(window, 'foundationRepl', {
+        configurable: true,
+        value: async (command: string) => {
+            const result = await session.evaluate(command);
+            for (const line of result.lines) console.log(line);
+            if (result.error) throw new Error(result.error);
+            return result.value;
+        },
+    });
+</script>
+<style>
+    main { padding-block: 3rem 5rem; }
+    h1 { margin: 0; font-size: clamp(2.5rem, 6vw, 4.5rem); letter-spacing: -.05em; }
+    .repl { max-width: 56rem; overflow: hidden; border: 1px solid var(--code-border); border-radius: 1rem; background: var(--code-block); }
+    pre { min-height: 12rem; max-height: 38vh; margin: 0; padding: 1rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    form { display: grid; gap: .55rem; padding: 1rem; border-top: 1px solid var(--code-border); }
+    textarea { box-sizing: border-box; width: 100%; padding: .65rem; resize: vertical; font: .9rem/1.5 monospace; color: var(--heading); background: var(--page); border: 1px solid var(--code-border); border-radius: .5rem; }
+    button { justify-self: end; padding: .5rem .85rem; border: 0; border-radius: .5rem; background: var(--accent); color: var(--action-text); font: inherit; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+</style>
+</Document>

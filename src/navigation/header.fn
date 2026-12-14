@@ -1,0 +1,31 @@
+package website.navigation
+
+import foundation.browser
+
+fn closeMenu() void {
+    browser.SetAttribute(".menu-toggle", 0, "aria-expanded", "false")
+}
+
+fn toggleMenu() void {
+    const open = browser.Attribute(".menu-toggle", 0, "aria-expanded") == "true"
+    browser.SetAttribute(".menu-toggle", 0, "aria-expanded", "false" if open else "true")
+}
+
+fn onKey(key String) void {
+    if key != "Escape" return
+    browser.RemoveAttribute("header details", 0, "open")
+    if browser.Attribute(".menu-toggle", 0, "aria-expanded") == "true" {
+        closeMenu()
+        browser.Focus(".menu-toggle")
+    }
+}
+
+fn InstallHeader() void {
+    browser.OnClick(".menu-toggle", toggleMenu)
+    browser.OnKey(onKey)
+    const close = fn(index i32) void {
+        discard index
+        closeMenu()
+    }
+    browser.OnClickEach("#primary a", $close)
+}

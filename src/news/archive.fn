@@ -1,0 +1,26 @@
+package website.news
+
+import foundation.browser
+import std.text
+
+fn filterReleases(input String) void {
+    const query = browser.Trim(browser.Lower(input))
+    const rows = ".news-archive .news-row"
+    const count = browser.Count(rows)
+    var index i32 = 0
+    var found = false
+    while index < count {
+        const content = browser.Lower(browser.Text(rows, index))
+        const visible = text.Contains(content, query)
+        browser.SetHidden(rows, index, !visible)
+        if visible {
+            found = true
+        }
+        index += 1
+    }
+    browser.SetHidden("#no-releases", 0, found)
+}
+
+fn InstallArchive() void {
+    browser.OnInput("#release-filter", filterReleases)
+}

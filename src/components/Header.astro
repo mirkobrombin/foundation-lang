@@ -10,6 +10,7 @@ const current = (target) => path === target ? 'page' :
         <ul id="primary">
             <li class="site-brand"><a href="/" aria-current={current("/")}><img class="mark" src="/assets/foundation.svg?v=4" width="24" height="24" alt="">Foundation Lang</a></li>
             <li><a href="/getting-started/" aria-current={current("/getting-started/")}>Getting started</a></li>
+            <li><a href="/tour/" aria-current={current("/tour/")}>Tour</a></li>
             <li><a href="/#download">Download</a></li>
             <li><a href="/fnsh/" aria-current={current("/fnsh/")}>fnsh</a></li>
             <li class="nav-docs">
@@ -17,12 +18,13 @@ const current = (target) => path === target ? 'page' :
                     <summary>Documentation <span aria-hidden="true">▾</span></summary>
                     <ul class="nav-menu">
                         <li><a href="/docs/">All documentation</a></li>
-                        <li><a href="/tour/" aria-current={current("/tour/")}>Foundation Tour</a></li>
+                        {import.meta.env.DEV && <li><a href="/dev/repl/" aria-current={current("/dev/repl/")}>Foundation REPL</a></li>}
                         <li><a href="/docs/language/">Language reference</a></li>
                         <li><a href="/docs/stdlib/">Standard library</a></li>
                         <li><a href="/docs/framework/">Application framework</a></li>
                         <li><a href="/examples/">Examples</a></li>
                         <li><a href="/compiler/" aria-current={current("/compiler/")}>Compiler and backends</a></li>
+                        <li><a href="/javascript/" aria-current={current("/javascript/")}>Foundation for JavaScript</a></li>
                         <li><a href="/docs/compatibility/">Compatibility</a></li>
                     </ul>
                 </details>
@@ -35,19 +37,7 @@ const current = (target) => path === target ? 'page' :
     </nav>
 </header>
 <script>
-    const menu = document.querySelector<HTMLButtonElement>('.menu-toggle');
-    menu?.addEventListener('click', () => {
-        menu.setAttribute('aria-expanded', String(menu.getAttribute('aria-expanded') !== 'true'));
-    });
-    document.querySelector('#primary')?.addEventListener('click', event => {
-        if (event.target instanceof Element && event.target.closest('a')) menu?.setAttribute('aria-expanded', 'false');
-    });
-    document.addEventListener('keydown', event => {
-        if (event.key !== 'Escape') return;
-        document.querySelector('header details')?.removeAttribute('open');
-        if (menu?.getAttribute('aria-expanded') === 'true') {
-            menu.setAttribute('aria-expanded', 'false');
-            menu.focus();
-        }
-    });
+    import { InstallHeader } from '../navigation/header.fn';
+
+    InstallHeader();
 </script>

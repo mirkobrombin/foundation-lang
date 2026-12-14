@@ -1,0 +1,138 @@
+package website.shell
+
+import foundation.browser
+import foundation.javascript
+import std.format
+
+@javascript.Import(module = "./playback.mjs", name = "previousTimer")
+fn previousTimer() i32 { panic("previousTimer requires the browser") }
+
+@javascript.Import(module = "./playback.mjs", name = "storeTimer")
+fn storeTimer(timer i32) void {
+    discard timer
+    panic("storeTimer requires the browser")
+}
+
+fn scenes() String { ".shell-scenes button" }
+fn pending() String { ".shell-example:not([hidden]) .shell-line[data-pending]" }
+fn replay() String { ".shell-replay" }
+
+fn clearPlayback() void {
+    browser.CancelTimeout(previousTimer())
+    const lines = ".shell-example .shell-line"
+    var index i32 = 0
+    const count = browser.Count(lines)
+    while index < count {
+        browser.RemoveAttribute(lines, index, "data-pending")
+        browser.RemoveAttribute(lines, index, "data-playing")
+        index += 1
+    }
+    const frames = ".shell-line [data-shell-frame]"
+    index = 0
+    while index < browser.Count(frames) {
+        const last = index == browser.Count(frames) - 1
+        browser.SetHidden(frames, index, !last)
+        index += 1
+    }
+    browser.SetText(replay(), 0, "Replay")
+}
+
+fn schedule(delay i32, handler fn() void) void {
+    storeTimer(browser.After(delay, handler))
+}
+
+fn advance(delay i32) void {
+    if browser.Count(pending()) == 0 {
+        clearPlayback()
+        return
+    }
+    schedule(delay, showLine)
+}
+
+fn nextFrame() void {
+    const active = ".shell-line[data-playing] [data-shell-frame]"
+    const count = browser.Count(active)
+    var current i32 = 0
+    while current < count {
+        if browser.Attribute(active, current, "data-current") == "true" break
+        current += 1
+    }
+    var index i32 = 0
+    while index < count {
+        const show = index == current + 1
+        browser.SetHidden(active, index, !show)
+        browser.SetAttribute(active, index, "data-current", format.Bool(show))
+        index += 1
+    }
+    if current + 2 < count {
+        schedule(720, nextFrame)
+        return
+    }
+    browser.RemoveAttribute(".shell-line[data-playing]", 0, "data-playing")
+    advance(450)
+}
+
+fn showLine() void {
+    browser.SetAttribute(pending(), 0, "data-playing", "")
+    browser.RemoveAttribute(pending(), 0, "data-pending")
+    const playing = ".shell-line[data-playing]"
+    const frames = playing + " [data-shell-frame]"
+    const count = browser.Count(frames)
+    if count > 0 {
+        var index i32 = 0
+        while index < count {
+            browser.SetHidden(frames, index, index != 0)
+            browser.SetAttribute(frames, index, "data-current", "true" if index == 0 else "false")
+            index += 1
+        }
+        if count > 1 {
+            schedule(720, nextFrame)
+            return
+        }
+    }
+    const wait = 380 if browser.Count(playing + ":is(.shell-command,.shell-external)") > 0 else 230
+    browser.RemoveAttribute(playing, 0, "data-playing")
+    advance(wait)
+}
+
+fn onReplay() void {
+    const playing = browser.Text(replay(), 0) == "Stop"
+    clearPlayback()
+    if playing return
+    const lines = ".shell-example:not([hidden]) .shell-line"
+    var index i32 = 0
+    const count = browser.Count(lines)
+    while index < count {
+        browser.SetAttribute(lines, index, "data-pending", "")
+        index += 1
+    }
+    if count == 0 return
+    browser.SetText(replay(), 0, "Stop")
+    showLine()
+}
+
+fn onScene(active i32) void {
+    clearPlayback()
+    const buttons = scenes()
+    var index i32 = 0
+    while index < browser.Count(buttons) {
+        const selected = index == active
+        browser.SetAttribute(buttons, index, "aria-pressed", format.Bool(selected))
+        const panel = "#" + browser.Attribute(buttons, index, "aria-controls")
+        browser.SetHidden(panel, 0, !selected)
+        index += 1
+    }
+}
+
+fn onMotion(reduced bool) void {
+    clearPlayback()
+    browser.SetHidden(replay(), 0, reduced)
+}
+
+fn InstallShellPlayback() void {
+    const choose = fn(index i32) void { onScene(index) }
+    browser.OnClickEach(scenes(), $choose)
+    browser.OnClick(replay(), onReplay)
+    browser.OnMedia("(prefers-reduced-motion: reduce)", onMotion)
+    browser.SetHidden(".shell-demo-controls", 0, false)
+}

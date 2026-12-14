@@ -1,0 +1,126 @@
+---
+import FrameworkMark from './FrameworkMark.astro';
+import { frameworks } from '../javascript/framework-examples.mjs';
+import { ReadingProgress } from '../javascript/framework-reading.fn';
+import reading from '../javascript/framework-reading.fn?raw';
+import styles from '../javascript/framework-reading.css?raw';
+import '../javascript/framework-reading.css';
+
+const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|var|const|while|export|from|default|function)\b)/g;
+---
+<section class="framework-showcase" id="frameworks" aria-labelledby="framework-title">
+    <h3 id="framework-title">Use Foundation with your favorite framework</h3>
+    <div id="framework-choices" class="framework-choices" role="group" aria-label="Framework examples">
+        {frameworks.map(({ id, name }) => (
+            <button type="button" aria-pressed={id === 'astro'} aria-controls={'framework-' + id}>
+                <FrameworkMark {id} />
+                <span>{name}</span>
+            </button>
+        ))}
+    </div>
+
+    {frameworks.map(({ id, name, file, source, config, configFile, books }) => {
+        const files = [
+            { name: file, source, icon: id },
+            { name: 'reading.fn', source: reading, icon: 'foundation' },
+            { name: 'reading.css', source: styles },
+            { name: configFile ?? 'vite.config.mjs', source: config },
+        ];
+        const read = books.filter(book => book.read).length;
+        return <div id={'framework-' + id} class="framework-workbench" hidden={id !== 'astro'}>
+            <div class="file-list" role="group" aria-label={name + ' example files'}>
+                {files.map((entry, index) => (
+                    <button type="button" data-framework={id} aria-controls={'framework-' + id + '-file-' + index} aria-pressed={index === 0}>
+                        {entry.icon === 'foundation' && <img src="/assets/foundation.svg" width="16" height="16" alt="">}
+                        {index === 0 && <span class="file-mark"><FrameworkMark id={id} size={id === "astro" ? 24 : 18} onDark /></span>}
+                        {entry.name}
+                    </button>
+                ))}
+            </div>
+            <div class="sample">
+                <div class="source-code">
+                    {files.map((entry, index) => (
+                        <pre id={'framework-' + id + '-file-' + index} aria-label={entry.name} hidden={index !== 0}><code>{entry.source.split(tokens).map((token, position) =>
+                            position % 2 === 0 ? token :
+                                <span class={token.startsWith('"') ? 'syntax-string' : 'syntax-keyword'}>{token}</span>
+                        )}</code></pre>
+                    ))}
+                </div>
+                <div class="sample-note">
+                    <div class="preview-label"><span class="file-mark"><FrameworkMark {id} size={id === "astro" ? 24 : 18} onDark /></span> {name} preview</div>
+                    <div class="reading-app" data-accent={id}>
+                        <h4 class="reading-title">Reading list</h4>
+                        <output class="reading-count" aria-live="polite">{ReadingProgress(books.length, read)}</output>
+                        <progress value={read} max={books.length} aria-label="Reading progress" />
+                        <ul class="reading-books">
+                            {books.map(book => <li>
+                                <label class="reading-book">
+                                    <input type="checkbox" data-framework={id} checked={book.read} />
+                                    <span>{book.title}</span>
+                                </label>
+                            </li>)}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>;
+    })}
+</section>
+<script>
+    import { InstallFrameworkShowcase } from '../javascript/frameworks.fn';
+
+    InstallFrameworkShowcase();
+</script>
+<style>
+    .framework-showcase {
+        max-width: 66rem;
+        margin: clamp(3.1rem, 7vw, 6.25rem) auto 0;
+    }
+    h3 { margin: 0; color: var(--heading); font-size: clamp(1.7rem, 3.5vw, 2.8rem); text-align: center; }
+    .framework-choices {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: clamp(.1rem, 2.5vw, 1.4rem);
+        margin: clamp(1.3rem, 4vw, 2.4rem) auto;
+        max-width: 37rem;
+    }
+    .framework-choices button {
+        display: grid;
+        justify-items: center;
+        align-content: center;
+        gap: .55rem;
+        min-width: 0;
+        min-height: 5.2rem;
+        padding: .5rem .1rem;
+        border: 1px solid transparent;
+        border-radius: .8rem;
+        background: transparent;
+        color: var(--muted);
+        font: 500 .9rem Outfit, sans-serif;
+        cursor: pointer;
+        opacity: .63;
+        transition: opacity .23s ease, translate .23s ease, border-color .23s ease, background .23s ease;
+    }
+    .framework-choices button:hover, .framework-choices button:focus-visible { opacity: 1; }
+    .framework-choices button[aria-pressed=true] {
+        color: var(--heading);
+        border-color: var(--code-border);
+        background: var(--tint);
+        opacity: 1;
+        translate: 0 -.16rem;
+    }
+    .framework-workbench { border: 1px solid var(--code-border); border-radius: 1rem; overflow: hidden; color: #ece5ed; }
+    .file-list { border-radius: 0; flex-wrap: wrap; }
+    .sample { border-radius: 0; }
+    .source-code pre { margin: 0; height: 23rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .syntax-keyword { color: #ff84b5; }
+    .syntax-string { color: #d7bcff; }
+    .file-mark { display: inline-flex; align-items: center; flex: none; }
+    .sample-note { background: #1d1822; }
+    .preview-label { color: #cabbcf; display: flex; align-items: center; gap: .55rem; margin-bottom: .85rem; font: .78rem var(--mono); }
+    @media (max-width: 30rem) {
+        .framework-choices button { font-size: .77rem; }
+        .source-code pre { height: 18rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { .framework-choices button { transition: none; } }
+</style>

@@ -1,0 +1,66 @@
+package website.navigation
+
+import foundation.browser
+import foundation.javascript
+
+@javascript.Import(module = "./announcements.js", name = "getTimer")
+fn getTimer() i32 { panic("getTimer requires the browser") }
+
+@javascript.Import(module = "./announcements.js", name = "setTimer")
+fn setTimer(value i32) void {
+    discard value
+    panic("setTimer requires the browser")
+}
+
+@javascript.Import(module = "./announcements.js", name = "announcementBlocked")
+fn announcementBlocked() bool { panic("announcementBlocked requires the browser") }
+
+fn control() String { ".toggle-announcements" }
+
+fn paused() bool {
+    browser.Attribute(control(), 0, "aria-label") == "Play announcements"
+}
+
+fn ScheduleAnnouncements() void {
+    browser.CancelTimeout(getTimer())
+    if !paused() && !announcementBlocked() {
+        setTimer(browser.After(5000, advance))
+    }
+}
+
+fn advance() void {
+    if paused() || announcementBlocked() return
+    const links = ".announcements a"
+    const count = browser.Count(links)
+    var old i32 = 0
+    var index i32 = 0
+    while index < count {
+        const slide = browser.Attribute(links, index, "data-slide")
+        if slide == "active" { old = index }
+        if slide == "leaving" { browser.RemoveAttribute(links, index, "data-slide") }
+        index += 1
+    }
+    const current = (old + 1) % count
+    browser.SetAttribute(links, old, "data-slide", "leaving")
+    browser.SetAttribute(links, old, "inert", "")
+    browser.SetAttribute(links, old, "aria-hidden", "true")
+    browser.SetAttribute(links, current, "data-slide", "active")
+    browser.RemoveAttribute(links, current, "inert")
+    browser.RemoveAttribute(links, current, "aria-hidden")
+    ScheduleAnnouncements()
+}
+
+fn MotionChanged(reduced bool) void {
+    browser.SetText(control(), 0, "▶" if reduced else "Ⅱ")
+    const label = "Play announcements" if reduced else "Pause announcements"
+    browser.SetAttribute(control(), 0, "aria-label", label)
+    ScheduleAnnouncements()
+}
+
+fn toggle() void { MotionChanged(!paused()) }
+
+fn InstallAnnouncements(reduced bool) void {
+    browser.OnClick(control(), toggle)
+    browser.SetHidden(control(), 0, false)
+    MotionChanged(reduced)
+}

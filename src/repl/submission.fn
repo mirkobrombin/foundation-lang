@@ -1,0 +1,37 @@
+package website.repl
+
+import foundation.javascript
+
+@javascript.Import(module = "./submission.js", name = "firstWord")
+fn firstWord(source String) String {
+    discard source
+    panic("firstWord requires JavaScript")
+}
+
+@javascript.Import(module = "./submission.js", name = "assignment")
+fn assignment(source String) bool {
+    discard source
+    panic("assignment requires JavaScript")
+}
+
+fn Classify(command String) i32 {
+    const word = firstWord(command)
+    if word == "import" return 1
+    if word == "fn" return 2
+    if word == "const" || word == "var" || word == "let" || word == "if" ||
+        word == "while" || word == "for" || assignment(command) { return 3 }
+    if word == "discard" return 4
+    0
+}
+
+fn BuildSubmission(imports String, functions String, statements String, command String,
+    marker String, kind i32) String {
+    var program = "package website.repl\n" + imports
+    if kind == 1 { program += command + "\n" }
+    program += functions
+    if kind == 2 { program += command + "\n" }
+    program += "fn Evaluate() void {\n" + statements + "print(\"" + marker + "\")\n"
+    if kind == 3 || kind == 4 { program += command + "\n" }
+    if kind == 0 { program += "discard (" + command + "\n)\n" }
+    program + "}"
+}

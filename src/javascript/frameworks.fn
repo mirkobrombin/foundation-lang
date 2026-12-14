@@ -1,0 +1,52 @@
+package website.javascript
+
+import foundation.browser
+import std.format
+
+fn chooseFramework(selected i32) void {
+    const choices = "#framework-choices button"
+    var index i32 = 0
+    while index < browser.Count(choices) {
+        const active = selected == index
+        browser.SetAttribute(choices, index, "aria-pressed", format.Bool(active))
+        const target = browser.Attribute(choices, index, "aria-controls")
+        browser.SetHidden("#" + target, 0, !active)
+        index += 1
+    }
+}
+
+fn chooseFile(selected i32) void {
+    const files = ".framework-workbench .file-list button"
+    const framework = browser.Attribute(files, selected, "data-framework")
+    var index i32 = 0
+    while index < browser.Count(files) {
+        if browser.Attribute(files, index, "data-framework") == framework {
+            const active = selected == index
+            browser.SetAttribute(files, index, "aria-pressed", format.Bool(active))
+            const target = browser.Attribute(files, index, "aria-controls")
+            browser.SetHidden("#" + target, 0, !active)
+        }
+        index += 1
+    }
+}
+
+fn updateReadingProgress(changed i32) void {
+    const inputs = ".framework-workbench .reading-book input"
+    const framework = browser.Attribute(inputs, changed, "data-framework")
+    const app = "#framework-" + framework
+    const books = app + " .reading-book input"
+    const total = browser.Count(books)
+    const read = browser.Count(books + ":checked")
+    const count = format.I32(read) + " of " + format.I32(total) + " read"
+    browser.SetText(app + " .reading-count", 0, count)
+    browser.SetAttribute(app + " progress", 0, "value", format.I32(read))
+}
+
+fn InstallFrameworkShowcase() void {
+    const framework = fn(index i32) void { chooseFramework(index) }
+    const file = fn(index i32) void { chooseFile(index) }
+    const book = fn(index i32) void { updateReadingProgress(index) }
+    browser.OnClickEach("#framework-choices button", $framework)
+    browser.OnClickEach(".framework-workbench .file-list button", $file)
+    browser.OnClickEach(".framework-workbench .reading-book input", $book)
+}

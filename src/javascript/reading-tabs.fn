@@ -1,0 +1,21 @@
+package website.javascript
+
+import foundation.browser
+import std.format
+
+fn showFile(selected i32) void {
+    const buttons = ".reading-workbench .file-list [aria-controls]"
+    var index i32 = 0
+    while index < browser.Count(buttons) {
+        const active = selected == index
+        browser.SetAttribute(buttons, index, "aria-pressed", format.Bool(active))
+        const panel = "#" + browser.Attribute(buttons, index, "aria-controls")
+        browser.SetHidden(panel, 0, !active)
+        index += 1
+    }
+}
+
+fn InstallReadingTabs() void {
+    const choose = fn(index i32) void { showFile(index) }
+    browser.OnClickEach(".reading-workbench .file-list [aria-controls]", $choose)
+}

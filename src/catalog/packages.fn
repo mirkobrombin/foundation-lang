@@ -1,0 +1,82 @@
+package website.catalog
+
+import foundation.javascript
+import std.format
+import std.text
+
+@javascript.Import(module = "./packages.js", name = "partCount")
+fn partCount(version String, prerelease bool) i32 {
+    discard version
+    discard prerelease
+    panic("partCount requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "comparePart")
+fn comparePart(left String, right String, prerelease bool, index i32) i32 {
+    discard left
+    discard right
+    discard prerelease
+    discard index
+    panic("comparePart requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "termCount")
+fn termCount(query String) i32 {
+    discard query
+    panic("termCount requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "termAt")
+fn termAt(query String, index i32) String {
+    discard query
+    discard index
+    panic("termAt requires the catalog")
+}
+
+fn CompareVersion(left String, right String) i32 {
+    var index i32 = 0
+    while index < 3 {
+        const order = comparePart(left, right, false, index)
+        if order != 0 return order
+        index += 1
+    }
+    const a = partCount(left, true)
+    const b = partCount(right, true)
+    if a == 0 && b == 0 return 0
+    if a == 0 return 1
+    if b == 0 return -1
+    index = 0
+    while index < a && index < b {
+        const order = comparePart(left, right, true, index)
+        if order != 0 return order
+        index += 1
+    }
+    a - b
+}
+
+fn Category(prefix String) String {
+    const word = " " + prefix + " "
+    if text.Contains(" sit sinty wayland vt xdg ", word) return "Desktop and UI"
+    if text.Contains(" cast download dtls mdns netkind rtp srtp stun upnp webrtc websocket wfd wpactl ", word) return "Networking"
+    if text.Contains(" crypto ed25519 fido2 pam recoverycode sandbox sealedlog sintytpm tpm2 ", word) return "Security"
+    if text.Contains(" compress dirwatch flate gofiles gojson gvdb gvariant keyfile protobuf sysfiles tar texts xml zip ", word) return "Data and files"
+    if text.Contains(" drm mpegts pixels pulse v4l2 vaapi ", word) return "Media"
+    if text.Contains(" flags foundation reals ", word) return "Tools"
+    "System"
+}
+
+fn SearchMatches(haystack String, query String) bool {
+    const count = termCount(query)
+    var index i32 = 0
+    while index < count {
+        if !text.Contains(haystack, termAt(query, index)) return false
+        index += 1
+    }
+    true
+}
+
+fn SearchStatus(total i32, matches i32) String {
+    if total == 0 return "No packages have been published yet."
+    if matches == 0 return "No packages match your search."
+    format.I32(matches) + (" package" if matches == 1 else " packages")
+}

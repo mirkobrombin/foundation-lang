@@ -1,0 +1,44 @@
+package website.port
+
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./lab.js", name = "hintPattern")
+fn hintPattern(index i32) String {
+    discard index
+    panic("hintPattern requires the editor")
+}
+
+@javascript.Import(module = "./lab.js", name = "hintCount")
+fn hintCount() i32 { panic("hintCount requires the editor") }
+
+@javascript.Import(module = "./lab.js", name = "hasDifferentRow")
+fn hasDifferentRow(index i32) bool {
+    discard index
+    panic("hasDifferentRow requires the editor")
+}
+
+fn FindHint(source String) i32 {
+    const count = hintCount()
+    var index i32 = 0
+    while index < count {
+        if text.Contains(source, hintPattern(index)) return index
+        index += 1
+    }
+    -1
+}
+
+fn RecordsChange(command String, result String) bool {
+    if !text.StartsWith(result, "#") return false
+    text.StartsWith(command, "write ") || text.StartsWith(command, "publish ") ||
+        text.StartsWith(command, "edit ")
+}
+
+fn FirstMismatch(fixtures i32) i32 {
+    var index i32 = 0
+    while index < fixtures {
+        if hasDifferentRow(index) return index
+        index += 1
+    }
+    -1
+}

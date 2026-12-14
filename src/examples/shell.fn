@@ -1,0 +1,162 @@
+package website.examples
+
+import foundation.browser
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./shell.js", name = "directory")
+fn directory() String { panic("directory requires the shell") }
+
+@javascript.Import(module = "./shell.js", name = "changeDirectory")
+fn changeDirectory(value String) void {
+    discard value
+    panic("changeDirectory requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "historySize")
+fn historySize() i32 { panic("historySize requires the shell") }
+
+@javascript.Import(module = "./shell.js", name = "historyCursor")
+fn historyCursor() i32 { panic("historyCursor requires the shell") }
+
+@javascript.Import(module = "./shell.js", name = "setHistoryCursor")
+fn setHistoryCursor(value i32) void {
+    discard value
+    panic("setHistoryCursor requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "historyAt")
+fn historyAt(index i32) String {
+    discard index
+    panic("historyAt requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "record")
+fn record(value String) void {
+    discard value
+    panic("record requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "invocation")
+fn invocation(value String, partial bool) String {
+    discard value
+    discard partial
+    panic("invocation requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "argument")
+fn argument(value String, partial bool) String {
+    discard value
+    discard partial
+    panic("argument requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "part")
+fn part(value String, index i32) String {
+    discard value
+    discard index
+    panic("part requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "partCount")
+fn partCount(value String) i32 {
+    discard value
+    panic("partCount requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "parent")
+fn parent(value String) String {
+    discard value
+    panic("parent requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "input")
+fn input(value String) void {
+    discard value
+    panic("input requires the shell")
+}
+
+@javascript.Import(module = "./shell.js", name = "append")
+fn append(command String, result String, cwd String) void {
+    discard command
+    discard result
+    discard cwd
+    panic("append requires the shell")
+}
+
+fn resolvePath(cwd String, value String) String {
+    var path = "" if cwd == "/" || text.StartsWith(value, "/") else text.Copy(cwd)
+    const count = partCount(value)
+    var index i32 = 0
+    while index < count {
+        const name = part(value, index)
+        if name == ".." {
+            path = parent(path)
+        } else {
+            if name != "." && name != "" { path = path + "/" + name }
+        }
+        index += 1
+    }
+    "/" if path == "" else path
+}
+
+fn reply(line String, cwd String) String {
+    if line == "pwd()" return text.Copy(cwd)
+    if line == "ls()" {
+        if cwd == "/work" return "examples/  README.md"
+        if cwd == "/work/examples" return "hello.fn"
+        return "work/"
+    }
+    const verb = invocation(line, false)
+    if verb == "" return "Try pwd(), ls(), cd(\"examples\"), cat(\"README.md\"), or clear()."
+    const path = resolvePath(cwd, argument(line, false))
+    if verb == "cd" && (path == "/" || path == "/work" || path == "/work/examples") {
+        changeDirectory(path)
+        return "true"
+    }
+    if verb == "cat" {
+        if path == "/work/README.md" return "Foundation examples workspace"
+        if path == "/work/examples/hello.fn" return "fn main() i32 {\n    print(\"Hello, Foundation!\")\n    0\n}"
+    }
+    "Path unavailable in the example workspace."
+}
+
+fn SubmitShell(value String) void {
+    const line = browser.Trim(value)
+    if line == "" return
+    record(line)
+    setHistoryCursor(historySize())
+    if line == "clear()" {
+        browser.SetText("[data-output=shell]", 0, "")
+    } else {
+        const cwd = directory()
+        append(line, reply(line, cwd), cwd)
+    }
+    input("")
+}
+
+fn MoveHistory(backwards bool) void {
+    const count = historySize()
+    var index = historyCursor() + (-1 if backwards else 1)
+    if index < 0 { index = 0 }
+    if index > count { index = count }
+    setHistoryCursor(index)
+    input(historyAt(index))
+}
+
+fn CompleteShell(value String) bool {
+    const verb = invocation(value, true)
+    if verb == "" return false
+    const cwd = directory()
+    var completion = ""
+    if verb == "cd" {
+        if cwd == "/" { completion = "work" }
+        if cwd == "/work" { completion = "examples" }
+    } else {
+        if cwd == "/work" { completion = "README.md" }
+        if cwd == "/work/examples" { completion = "hello.fn" }
+    }
+    if completion == "" || !text.StartsWith(completion, argument(value, true)) return false
+    input(verb + "(\"" + completion + "\")")
+    true
+}

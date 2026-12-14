@@ -1,0 +1,156 @@
+package website.port
+
+import foundation.browser
+import foundation.javascript
+
+@javascript.Import(module = "./intro.js", name = "readIndex")
+fn readIndex(name String) i32 {
+    discard name
+    panic("readIndex requires the browser")
+}
+
+@javascript.Import(module = "./intro.js", name = "writeIndex")
+fn writeIndex(name String, value i32) void {
+    discard name
+    discard value
+    panic("writeIndex requires the browser")
+}
+
+@javascript.Import(module = "./intro.js", name = "readFlag")
+fn readFlag(name String) bool {
+    discard name
+    panic("readFlag requires the browser")
+}
+
+@javascript.Import(module = "./intro.js", name = "writeFlag")
+fn writeFlag(name String, value bool) void {
+    discard name
+    discard value
+    panic("writeFlag requires the browser")
+}
+
+@javascript.Import(module = "./intro.js", name = "isDocumentHidden")
+fn isDocumentHidden() bool { panic("isDocumentHidden requires the browser") }
+
+@javascript.Import(module = "./intro.js", name = "reducedMotion")
+fn reducedMotion() bool { panic("reducedMotion requires the browser") }
+
+@javascript.Import(module = "./intro.js", name = "setProgress")
+fn setProgress(index i32, percent f64) void {
+    discard index
+    discard percent
+    panic("setProgress requires the browser")
+}
+
+@javascript.Import(module = "./intro.js", name = "setPaused")
+fn setPaused(paused bool) void {
+    discard paused
+    panic("setPaused requires the browser")
+}
+
+@javascript.Import(module = "./intro.js", name = "showReels")
+fn showReels(open bool) void {
+    discard open
+    panic("showReels requires the browser")
+}
+
+fn changeView(open bool) void {
+    if readFlag("changing") return
+    writeFlag("changing", true)
+    browser.CancelTimeout(readIndex("timer"))
+    showReels(open)
+}
+
+fn showStep(requested i32) void {
+    if readFlag("changing") return
+    const steps = "#lessons .reel-story section"
+    const buttons = "#lessons .reel-progress button"
+    const count = browser.Count(steps)
+    if requested >= count {
+        changeView(false)
+        return
+    }
+    const current = 0 if requested < 0 else requested
+    writeIndex("current", current)
+    writeIndex("elapsed", 0)
+    var index i32 = 0
+    while index < count {
+        browser.SetHidden(steps, index, index != current)
+        browser.SetAttribute(buttons, index, "aria-current", "step" if index == current else "false")
+        setProgress(index, 100.0 if index < current else 0.0)
+        index += 1
+    }
+    if current == 0 {
+        browser.SetAttribute("#previous-lesson", 0, "disabled", "")
+    } else {
+        browser.RemoveAttribute("#previous-lesson", 0, "disabled")
+    }
+    const label = "Open editor →" if current == count - 1 else "Next →"
+    browser.SetText("#next-lesson", 0, label)
+}
+
+fn play(paused bool) void {
+    writeFlag("paused", paused)
+    browser.SetText("#pause-lessons", 0, "Play" if paused else "Pause")
+    setPaused(paused)
+}
+
+fn tick() void {
+    if readFlag("changing") || !readFlag("open") return
+    if !isDocumentHidden() && !readFlag("paused") {
+        const elapsed = readIndex("elapsed") + 50
+        const current = readIndex("current")
+        writeIndex("elapsed", elapsed)
+        setElapsed(current, elapsed)
+        if elapsed >= 12000 { showStep(current + 1) }
+    }
+    if !readFlag("changing") {
+        writeIndex("timer", browser.After(50, tick))
+    }
+}
+
+@javascript.Import(module = "./intro.js", name = "setElapsed")
+fn setElapsed(index i32, elapsed i32) void {
+    discard index
+    discard elapsed
+    panic("setElapsed requires the browser")
+}
+
+fn Flipped(open bool) void {
+    writeFlag("changing", false)
+    writeFlag("open", open)
+    if open {
+        showStep(0)
+        play(reducedMotion())
+        writeIndex("timer", browser.After(50, tick))
+    }
+}
+
+fn nextStep() void { showStep(readIndex("current") + 1) }
+fn previousStep() void { showStep(readIndex("current") - 1) }
+fn togglePause() void { play(!readFlag("paused")) }
+fn openEditor() void { changeView(false) }
+fn replay() void { changeView(true) }
+
+fn ReelKey(key String) void {
+    if !readFlag("open") || readFlag("changing") return
+    if key == "ArrowRight" { nextStep() }
+    if key == "ArrowLeft" { previousStep() }
+    if key == "Escape" { openEditor() }
+}
+
+fn SlideBy(distance f64) void {
+    if distance > 60.0 { nextStep() }
+    if distance < -60.0 { previousStep() }
+}
+
+fn InstallReels() void {
+    const choose = fn(index i32) void { showStep(index) }
+    browser.OnClickEach("#lessons .reel-progress button", $choose)
+    browser.OnClick("#pause-lessons", togglePause)
+    browser.OnClick("#next-lesson", nextStep)
+    browser.OnClick("#previous-lesson", previousStep)
+    browser.OnClick("#skip-lessons", openEditor)
+    browser.OnClick("#intro-again", replay)
+    Flipped(true)
+}

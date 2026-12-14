@@ -1,0 +1,66 @@
+package website.reference
+
+import foundation.browser
+import foundation.javascript
+import std.text
+
+@javascript.Import(module = "./search.mjs", name = "search")
+fn search(term String) void {
+    discard term
+    panic("search requires the browser")
+}
+
+@javascript.Import(module = "./search.mjs", name = "queryValue")
+fn queryValue() String { panic("queryValue requires the browser") }
+
+@javascript.Import(module = "./search.mjs", name = "entriesCount")
+fn entriesCount() i32 { panic("entriesCount requires the browser") }
+
+@javascript.Import(module = "./search.mjs", name = "titleAt")
+fn titleAt(index i32) String {
+    discard index
+    panic("titleAt requires the browser")
+}
+
+@javascript.Import(module = "./search.mjs", name = "appendMatch")
+fn appendMatch(index i32) void {
+    discard index
+    panic("appendMatch requires the browser")
+}
+
+fn normalized(value String) String {
+    browser.Trim(browser.Lower(value))
+}
+
+fn ApplySearch(term String) void {
+    if term != normalized(queryValue()) return
+    browser.SetText(".docs-results", 0, "")
+    var index i32 = 0
+    var found i32 = 0
+    const count = entriesCount()
+    while index < count && found < 40 {
+        if text.Contains(browser.Lower(titleAt(index)), term) {
+            appendMatch(index)
+            found += 1
+        }
+        index += 1
+    }
+    if found == 0 { browser.SetText(".docs-results", 0, "No matching pages or sections.") }
+}
+
+fn SearchUnavailable(term String) void {
+    if term != normalized(queryValue()) return
+    browser.SetText(".docs-results", 0, "Search unavailable.")
+    browser.SetHidden(".docs-groups", 0, false)
+}
+
+fn onSearch(value String) void {
+    const term = normalized(value)
+    browser.SetHidden(".docs-groups", 0, term != "")
+    browser.SetHidden(".docs-results", 0, term == "")
+    if term != "" { search(term) }
+}
+
+fn InstallDocsSearch() void {
+    browser.OnInput("#docs-query", onSearch)
+}

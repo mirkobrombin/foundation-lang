@@ -1,0 +1,26 @@
+package website.codingAgents
+
+import foundation.browser
+import std.format
+
+fn selectClient(selected i32) void {
+    const tabs = ".client-picker button"
+    var index i32 = 0
+    while index < browser.Count(tabs) {
+        const active = index == selected
+        browser.SetAttribute(tabs, index, "aria-pressed", format.Bool(active))
+        browser.SetHidden(".client-config", index, !active)
+        index += 1
+    }
+}
+
+fn copyClient(index i32) void {
+    browser.CopySelection(".client-config code", ".client-config button", index, "Copy")
+}
+
+fn InstallClients() void {
+    const onSelect = fn(index i32) void { selectClient(index) }
+    const copy = fn(index i32) void { copyClient(index) }
+    browser.OnClickEach(".client-picker button", $onSelect)
+    browser.OnClickEach(".client-config button", $copy)
+}

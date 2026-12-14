@@ -63,18 +63,13 @@ const formatDate = (date) => new Date(date).toLocaleDateString('en-GB', {
         {sdkReleases.map(release => <ReleaseRow release={release} />)}
     </ol>
 </main>
-<footer lang="en"><p>Foundation is available under the MIT or Apache 2.0 license.</p></footer>
 <script>
-    const search = document.querySelector<HTMLInputElement>('#release-filter')!;
-    const releases = document.querySelectorAll<HTMLElement>('.news-archive .news-row');
-    search.addEventListener('input', () => {
-        let found = false;
-        for (const release of releases) {
-            release.hidden = !release.textContent?.toLowerCase().includes(search.value.toLowerCase().trim());
-            if (!release.hidden) found = true;
-        }
-        document.getElementById('no-releases')!.hidden = found;
-    });
+    import { InstallArchive } from '../news/archive.fn';
+
+    InstallArchive();
+    if (import.meta.hot) {
+        import.meta.hot.accept('../news/archive.fn', module => module?.InstallArchive());
+    }
 </script>
 </Document>
 

@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.4.14',
-  date: '2026-12-13',
-  description: 'The SDK ships the foundation CLI with package preparation. The compiler can reuse LLVM build artifacts, report phase timings, and drive Clang as cc or c++.',
+  version: '1.5.0',
+  date: '2026-12-14',
+  description: 'Build Vite apps in Foundation, use one module inside a JavaScript or TypeScript project, and debug .fn source in the browser. The SDK also adds shared ownership, one-shot closures, and improvements to native builds and package preparation.',
 };
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
@@ -26,6 +26,7 @@ export const pages = {
   '/': { description: 'Foundation is a compiled programming language with explicit ownership and compile-time checks for application rules. Download the SDK for Linux, macOS, and Windows.' },
   '/getting-started/': { description: 'Install the Foundation SDK and build and run your first Foundation program.' },
   '/compiler/': { description: 'How Foundation compiles native code with LLVM or C11 and how the SDK compiler bootstraps.' },
+  '/javascript/': { description: 'Build Vite apps in Foundation, use npm packages, and import Foundation from JavaScript and TypeScript.' },
   '/fnsh/': { description: 'Write Foundation at the terminal, run shebang scripts, and give coding agents independent fnsh sessions over MCP.', kind: 'TechArticle' },
   '/coding-agents/': { description: 'Connect coding agents to the Foundation SDK reference, project templates, compiler checks, and fnsh over MCP.', kind: 'TechArticle' },
   '/packages/': { description: 'Search the Foundation package registry and browse published versions.', kind: 'CollectionPage' },
@@ -69,7 +70,7 @@ export function bookAlternates(path) {
 }
 
 export function coverFor(path) {
-  if (path === '/404.html' || path === '/tour/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }

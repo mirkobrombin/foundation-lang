@@ -1,0 +1,128 @@
+package website.examples
+
+import foundation.javascript
+
+@javascript.Import(module = "./orbit-trace.js", name = "sin")
+fn sin(angle f64) f64 {
+    discard angle
+    panic("sin requires JavaScript")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "cos")
+fn cos(angle f64) f64 {
+    discard angle
+    panic("cos requires JavaScript")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "abs")
+fn abs(value f64) f64 {
+    discard value
+    panic("abs requires JavaScript")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "planetCount")
+fn planetCount() i32 { panic("planetCount requires the browser") }
+
+@javascript.Import(module = "./orbit-trace.js", name = "planetCoordinate")
+fn planetCoordinate(index i32, axis i32) f64 {
+    discard index
+    discard axis
+    panic("planetCoordinate requires the browser")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "planetMass")
+fn planetMass(index i32) f64 {
+    discard index
+    panic("planetMass requires the browser")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "planetRadius")
+fn planetRadius(index i32) f64 {
+    discard index
+    panic("planetRadius requires the browser")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "gate")
+fn gate(axis i32) f64 {
+    discard axis
+    panic("gate requires the browser")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "gravity")
+fn gravity(dx f64, dy f64, dz f64, mass f64) f64 {
+    discard dx
+    discard dy
+    discard dz
+    discard mass
+    panic("gravity requires the browser")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "contact")
+fn contact(dx f64, dy f64, dz f64, radius f64) bool {
+    discard dx
+    discard dy
+    discard dz
+    discard radius
+    panic("contact requires the browser")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "addPoint")
+fn addPoint(x f64, y f64, z f64) void {
+    discard x
+    discard y
+    discard z
+    panic("addPoint requires the browser")
+}
+
+fn impacted(x f64, y f64, z f64, count i32) bool {
+    var planet i32 = 0
+    while planet < count {
+        if contact(x - planetCoordinate(planet, 0), y - planetCoordinate(planet, 1),
+            z - planetCoordinate(planet, 2), planetRadius(planet)) { return true }
+        planet += 1
+    }
+    false
+}
+
+fn Trace(startX f64, startY f64, startZ f64, direction f64, elevation f64, power f64, mass f64) String {
+    const pi = 3.141592653589793
+    const aim = direction * pi / 180.0
+    const pitch = elevation * pi / 180.0
+    var vx = cos(aim) * cos(pitch) * power
+    var vy = sin(pitch) * power
+    var vz = sin(aim) * cos(pitch) * power
+    var x = startX
+    var y = startY
+    var z = startZ
+    const dt = 1.0 / 48.0
+    const count = planetCount()
+    addPoint(x, y, z)
+    var step i32 = 0
+    while step < 432 {
+        var planet i32 = 0
+        while planet < count {
+            const dx = planetCoordinate(planet, 0) - x
+            const dy = planetCoordinate(planet, 1) - y
+            const dz = planetCoordinate(planet, 2) - z
+            const force = gravity(dx, dy, dz, planetMass(planet) * mass / 100.0)
+            vx += dx * force * dt
+            vy += dy * force * dt
+            vz += dz * force * dt
+            planet += 1
+        }
+        x += vx * dt
+        y += vy * dt
+        z += vz * dt
+        addPoint(x, y, z)
+        if contact(x - gate(0), y - gate(1), z - gate(2), 1.10) return "Captured"
+        if impacted(x, y, z, count) return "Impact"
+        if abs(x) > 17.0 || abs(y) > 12.0 || abs(z) > 14.0 return "Out of bounds"
+        if step > 120 && step % 2 == 0 {
+            vx *= 0.985
+            vy *= 0.985
+            vz *= 0.985
+        }
+        step += 1
+    }
+    "Resting"
+}

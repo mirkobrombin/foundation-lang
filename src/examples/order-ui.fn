@@ -1,0 +1,68 @@
+package website.examples
+
+import foundation.browser
+
+fn orderPosition(value Order) i32 {
+    match value {
+        Draft: 0
+        Submitted: 1
+        Paid: 2
+        Cancelled: 3
+    }
+}
+
+fn orderName(value Order) String {
+    match value {
+        Draft: "Draft"
+        Submitted: "Submitted"
+        Paid: "Paid"
+        Cancelled: "Cancelled"
+    }
+}
+
+fn applyOrderAction(&order Order, selection i32) bool {
+    if selection == 0 {
+        order.Submit() else { return false }
+        return true
+    }
+    if selection == 1 {
+        order.Pay() else { return false }
+        return true
+    }
+    order.Cancel() else { return false }
+    true
+}
+
+fn showOrder(value Order) void {
+    const selector = "[data-order-state]"
+    const position = orderPosition(value)
+    var index i32 = 0
+    while index < browser.Count(selector) {
+        if index == position {
+            browser.SetAttribute(selector, index, "aria-current", "step")
+        } else {
+            browser.RemoveAttribute(selector, index, "aria-current")
+        }
+        index += 1
+    }
+    browser.SetText("[data-output=order]", 0, "State: " + orderName(value))
+}
+
+fn InstallOrder() void {
+    var order Order = .Draft
+    const buttons = "[data-demo=order] button"
+    const handleAction = fn(selection i32) void capture(var $order) {
+        if selection == 3 {
+            order = .Draft
+            showOrder(order)
+            return
+        }
+        if applyOrderAction(&order, selection) {
+            showOrder(order)
+            return
+        }
+        const label = browser.Trim(browser.Text("[data-demo=order] button", selection))
+        browser.SetText("[data-output=order]", 0, label + " is invalid in " + orderName(order) + ".")
+    }
+    browser.OnClickEach(buttons, $handleAction)
+}

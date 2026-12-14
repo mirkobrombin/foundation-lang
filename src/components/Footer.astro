@@ -1,0 +1,98 @@
+---
+import { author, repository } from '../site.mjs';
+
+const { assetCredit } = Astro.props;
+const groups = [
+    ['Learn', [
+        ['Getting started', '/getting-started/'],
+        ['Foundation Tour', '/tour/'],
+        ['Examples', '/examples/'],
+        ['The Foundation Book', '/book/'],
+    ]],
+    ['Build', [
+        ['Download the SDK', '/#download'],
+        ['Foundation for JavaScript', '/javascript/'],
+        ['fnsh', '/fnsh/'],
+        ['Coding agents', '/coding-agents/'],
+    ]],
+    ['Reference', [
+        ['Language reference', '/docs/language/'],
+        ['Standard library', '/docs/stdlib/'],
+        ['Compiler and backends', '/compiler/'],
+        ['Packages', '/packages/'],
+    ]],
+    ['Project', [
+        ['News', '/news/'],
+        ['Port Night', '/events/port-night/'],
+        ['Source on GitHub', repository],
+        ['RSS feed', '/news/feed.xml'],
+    ]],
+];
+---
+<footer class="site-footer">
+    <img class="footer-mark" src="/assets/foundation.svg?v=4" alt="" width="256" height="376">
+    <div class="page-width">
+        <div class="footer-top">
+            <div class="footer-identity">
+                <a class="footer-brand" href="/"><img src="/assets/foundation.svg?v=4" alt="" width="24" height="36"> Foundation Lang</a>
+                <p>A compiled language with explicit ownership and statically checked application contracts.</p>
+            </div>
+            <nav aria-label="Footer navigation">
+                {groups.map(([title, links]) => <section>
+                    <h2>{title}</h2>
+                    <ul>
+                        {links.map(([label, url]) => <li><a href={url}>{label}</a></li>)}
+                    </ul>
+                </section>)}
+            </nav>
+        </div>
+        <div class="footer-end">
+            <p>Created by <a href={author.url}>{author.name}</a>.</p>
+            <p>Licensed under <a href={repository + '/blob/main/LICENSE-MIT'}>MIT</a> or <a href={repository + '/blob/main/LICENSE-APACHE'}>Apache 2.0</a>.</p>
+            {assetCredit && <p class="asset-credit" id="gopher-credit" tabindex="-1">* <a href="https://go.dev/images/gophers/blue.svg">Go Gopher</a> by Renee French, recolored. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>}
+        </div>
+    </div>
+</footer>
+<style>
+    .site-footer {
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        max-width: none;
+        margin: 0;
+        padding: clamp(3.2rem, 7vw, 6.5rem) 0 1.75rem;
+        border-block-start: 1px solid var(--rule);
+        background:
+            radial-gradient(ellipse at 2% 100%, #f13b7820, transparent 52%),
+            linear-gradient(180deg, transparent, var(--tint));
+    }
+    .footer-mark {
+        position: absolute;
+        z-index: -1;
+        inset-inline-start: max(-3.75rem, calc((100% - var(--site-width)) / 2 - 7rem));
+        inset-block-end: -7.5rem;
+        width: clamp(11rem, 25vw, 24rem);
+        height: auto;
+        opacity: .1;
+        pointer-events: none;
+    }
+    .footer-top { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); gap: clamp(2rem, 6vw, 5rem); }
+    .footer-brand { display: inline-flex; align-items: center; gap: .55rem; margin-bottom: .35rem; color: var(--heading); font-size: 1.35rem; font-weight: 650; letter-spacing: -.05em; text-decoration: none; }
+    .footer-identity p { max-width: 24ch; margin-block: .7rem 0; }
+    nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.7rem 1rem; }
+    h2 { font-size: .99rem; font-weight: 650; letter-spacing: -.015em; margin: 0 0 .85rem; }
+    ul { list-style: none; display: grid; gap: .55rem; margin: 0; padding: 0; font-size: .93rem; }
+    li a, .footer-end a { color: inherit; text-decoration: none; }
+    a:hover, a:focus-visible { color: var(--accent); text-decoration: underline; }
+    .footer-end { display: flex; flex-wrap: wrap; gap: .45rem 1.5rem; border-block-start: 1px solid var(--rule); padding-block-start: 1.1rem; margin-block-start: clamp(2rem, 5vw, 4rem); font-size: .82rem; }
+    .footer-end p { margin: 0; }
+    .footer-end .asset-credit { margin-inline-start: auto; }
+    @media (max-width: 58rem) {
+        .footer-top { grid-template-columns: minmax(0, 1fr); }
+        .footer-identity p { max-width: 38ch; }
+    }
+    @media (max-width: 38rem) {
+        nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .footer-end .asset-credit { margin-inline-start: 0; }
+    }
+</style>
