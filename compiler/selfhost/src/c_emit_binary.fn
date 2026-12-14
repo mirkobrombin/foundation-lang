@@ -159,8 +159,13 @@ fn cEmitBinaryExpression(
             temporary + " = " + arithmetic + ";\n")
     } else {
         var leftType = cExpressionTypeAt(&function, binary.left)
-        const comparison = cComparisonValue(binary.operation,
-            leftType.kind.Matches("StringValue"), left.value, right.value)
+        const comparison = if leftType.kind.Matches("EnumValue") {
+            cComparisonValue(binary.operation, false, "(" + left.value + ").fdn_tag",
+                "(" + right.value + ").fdn_tag")
+        } else {
+            cComparisonValue(binary.operation,
+                leftType.kind.Matches("StringValue"), left.value, right.value)
+        }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = " + comparison + ";\n")
     }

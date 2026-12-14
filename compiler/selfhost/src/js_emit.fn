@@ -430,6 +430,12 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
             jsConditional(&state, &program, &function, &branch)
         }
         Binary(value): {
+            const leftType = cExpressionTypeAt(&function, value.left)
+            if leftType.kind.Matches("EnumValue") {
+                const leftTag = jsProjection(&state, &program, &function, value.left, "1", false, &kind)
+                const rightTag = jsProjection(&state, &program, &function, value.right, "1", false, &kind)
+                return jsArithmetic(&kind, value.operation, leftTag, rightTag)
+            }
             const left = jsExpression(&state, &program, &function, value.left)
             const right = jsExpression(&state, &program, &function, value.right)
             jsArithmetic(&kind, value.operation, left, right)

@@ -107,6 +107,7 @@ try {
             'channels', 'channel-operations', 'channel-sender-clone', 'channel-select',
             'channel-select-match', 'channel-else', 'channel-close-cancel',
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
+            'enum-equality', 'edit-scalar-read',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),

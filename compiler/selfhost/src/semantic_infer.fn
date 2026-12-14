@@ -445,12 +445,16 @@ fn requireSameSemanticType(
         var expectedTarget = semanticTypeArgument(&expected, 0)
         if expectedTarget.kind.Matches("Void") return
     }
-    analyzer.diagnostics.reportError(
-        "FDN2011",
-        context + " expects " + displaySemanticType(&analyzer, &source, &expected) +
-        ", got " + displaySemanticType(&analyzer, &source, &actual),
-        span
-    )
+    var message = context + " expects " + displaySemanticType(&analyzer, &source, &expected) +
+        ", got " + displaySemanticType(&analyzer, &source, &actual)
+    if expected.kind.Matches("StringValue") && actual.kind.Matches("View") &&
+        actual.arguments.len() == 1 {
+        const target = semanticTypeArgument(&actual, 0)
+        if target.kind.Matches("StringValue") {
+            message += ". Use std.text.Copy to return or store an owned String"
+        }
+    }
+    analyzer.diagnostics.reportError("FDN2011", $message, span)
 }
 
 fn inferSemanticType(

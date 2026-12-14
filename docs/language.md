@@ -804,6 +804,8 @@ match change {
 }
 ```
 
+Enums with no payloads support `==` and `!=` between values of the same type.
+
 Enums containing only copy payloads use copy semantics. An enum with a drop-requiring payload is
 move-only, and matching it moves that payload into the selected arm binding. Generic enums follow
 the same rules after type substitution. Matching an enum through a read or edit borrow does not
@@ -853,6 +855,7 @@ fields, payloads, or locals, and cannot be returned.
 Field reads through an owner or borrow do not consume the base. A place rooted in a mutable local
 or an `edit` parameter may update a field. Reading an owned field through a larger value does not
 move it; the compiler rejects attempts to consume that field independently.
+Inspecting a numeric or boolean edit parameter in an operation reads its current scalar value.
 
 `replace place with value` evaluates `value` first, then evaluates `place` once, moves the old value
 out, stores the replacement, and returns the old value. It works with mutable locals, fields behind

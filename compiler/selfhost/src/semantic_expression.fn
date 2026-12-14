@@ -492,11 +492,14 @@ fn semanticNameType(
                     }
                 }
             }
-            if readTarget && use.Matches("Inspect") &&
-                (type.kind.Matches("View") || type.kind.Matches("Edit")) &&
-                type.arguments.len() == 1 {
-                type = semanticTypeArgument(&type, 0)
-                setSemanticExpressionRead(&analyzer, expression, true)
+            if use.Matches("Inspect") && type.arguments.len() == 1 &&
+                (type.kind.Matches("View") || type.kind.Matches("Edit")) {
+                var target = semanticTypeArgument(&type, 0)
+                if readTarget || (type.kind.Matches("Edit") &&
+                    (isSemanticNumeric(&target) || target.kind.Matches("Bool"))) {
+                    type = target
+                    setSemanticExpressionRead(&analyzer, expression, true)
+                }
             }
             if semanticLoanAt(
                 &analyzer.state.loanStates, local).Matches("Edit") {
@@ -1449,7 +1452,8 @@ fn analyzeSemanticBinary(
     var left = analyzeSemanticExpression(
         &analyzer, &source, binary.left, $leftExpected, .Inspect)
     var rightExpected = absentSemanticType()
-    if isSemanticNumeric(&left) {
+    if isSemanticNumeric(&left) || (left.kind.Matches("EnumValue") &&
+        (binary.operation.Matches("Equal") || binary.operation.Matches("NotEqual"))) {
         rightExpected = expectedSemanticType(&left)
     }
     if !isSemanticNumeric(&left) &&
@@ -1537,7 +1541,8 @@ fn analyzeSemanticEquality(
 ) semanticType {
     if left.kind.Matches("Parameter") || right.kind.Matches("Parameter") ||
         left.kind.Matches("StructValue") || right.kind.Matches("StructValue") ||
-        left.kind.Matches("EnumValue") || right.kind.Matches("EnumValue") ||
+        (left.kind.Matches("EnumValue") && !semanticPayloadlessEnum(&analyzer, left.declaration)) ||
+        (right.kind.Matches("EnumValue") && !semanticPayloadlessEnum(&analyzer, right.declaration)) ||
         left.kind.Matches("Function") || right.kind.Matches("Function") ||
         left.kind.Matches("Task") || right.kind.Matches("Task") ||
         left.kind.Matches("Channel") || right.kind.Matches("Channel") ||

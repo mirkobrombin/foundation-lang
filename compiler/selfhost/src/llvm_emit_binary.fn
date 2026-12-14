@@ -90,6 +90,17 @@ fn llvmEmitComparison(
     left String,
     right String
 ) String {
+    if type.kind.Matches("EnumValue") {
+        const leftTag = llvmNextTemporary(&state)
+        const rightTag = llvmNextTemporary(&state)
+        const result = llvmNextTemporary(&state)
+        const enumType = llvmTypeName(&program, &type)
+        llvmInstruction(&builder, &state, leftTag + " = extractvalue " + enumType + " " + left + ", 0")
+        llvmInstruction(&builder, &state, rightTag + " = extractvalue " + enumType + " " + right + ", 0")
+        const predicate = match operation { Equal: "eq" NotEqual: "ne" _: panic("LLVM enum comparison is invalid") }
+        llvmInstruction(&builder, &state, result + " = icmp " + predicate + " i32 " + leftTag + ", " + rightTag)
+        return result
+    }
     if type.kind.Matches("StringValue") {
         var leftValue = llvmEmitted(
             left, copySemanticType(&type), false, false)

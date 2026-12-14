@@ -621,3 +621,28 @@ fn semanticEnumTypeParameterCount(
     analyzer.model.enums.restore(type, $declaration)
     result
 }
+
+fn semanticPayloadlessEnum(&analyzer semanticAnalyzer, id u64) bool {
+    var declaration = match analyzer.model.enums.take(id) {
+        None: panic("semantic enum slot is empty")
+        Some(found): found
+    }
+    var payloadless = true
+    var index u64 = 0
+    while payloadless && index < declaration.payloadTypes.len() {
+        const payload = match declaration.payloadTypes.take(index) {
+            None: panic("enum variant type slot is empty")
+            Some(found): found
+        }
+        match payload {
+            None: declaration.payloadTypes.restore(index, .None)
+            Some(value): {
+                declaration.payloadTypes.restore(index, .Some($value))
+                payloadless = false
+            }
+        }
+        index += 1
+    }
+    analyzer.model.enums.restore(id, $declaration)
+    payloadless
+}

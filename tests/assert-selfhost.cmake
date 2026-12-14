@@ -254,6 +254,14 @@ require_hello_output("C run" "${command_output}")
 foreach(backend IN ITEMS llvm c)
     run_checked("${backend} transferable native handle" "${COMPILER}" run
         "${ROOT}/tests/cases/accept/transferable-native-handle.fn" --backend "${backend}")
+    run_selfhost_script("${backend} scalar edit read" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/edit-scalar-read.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/edit-scalar-read.out"
+        "-DBACKEND=${backend}")
+    run_selfhost_script("${backend} enum equality" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/enum-equality.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/enum-equality.out"
+        "-DBACKEND=${backend}")
     run_checked("${backend} leading method chain" "${COMPILER}" run
         "${ROOT}/tests/cases/accept/leading-method-chain.fn" --backend "${backend}")
     run_checked("${backend} match tail statement" "${COMPILER}" run
@@ -300,7 +308,9 @@ endforeach()
 foreach(case IN ITEMS
         "unannotated-native-handle;FDN2185"
         "retaining-temporary-handle;FDN2560"
-        "match-arm-assignment;FDN1056")
+        "match-arm-assignment;FDN1056"
+        "enum-payload-equality;FDN2012"
+        "borrowed-string-return;FDN2011")
     list(GET case 0 name)
     list(GET case 1 code)
     run_selfhost_script("${name}" assert-reject.cmake
