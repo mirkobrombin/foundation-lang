@@ -267,11 +267,11 @@ foreach(backend IN ITEMS llvm c)
         "-DEXPECTED=${ROOT}/tests/cases/accept/enum-equality.out"
         "-DBACKEND=${backend}")
     run_checked("${backend} short-if continuation" "${COMPILER}" run
-        "${ROOT}/tests/cases/accept/short-if-continuation.fn" --backend "${backend}")
+        "${ROOT}/tests/cases/selfhost/short-if-continuation.fn" --backend "${backend}")
     run_checked("${backend} leading method chain" "${COMPILER}" run
         "${ROOT}/tests/cases/accept/leading-method-chain.fn" --backend "${backend}")
     run_checked("${backend} match tail statement" "${COMPILER}" run
-        "${ROOT}/tests/cases/accept/match-tail-statement.fn" --backend "${backend}")
+        "${ROOT}/tests/cases/selfhost/match-tail-statement.fn" --backend "${backend}")
     run_selfhost_script("${backend} nested call temporaries" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/nested-call-temporary.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/nested-call-temporary.out"
@@ -280,10 +280,16 @@ foreach(backend IN ITEMS llvm c)
         "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
     foreach(fixture IN ITEMS
             aggregate-call-temporary else-fallback channel-else-fallback numeric-literal-context
-            once-closure shared-owner transferable-once-closure)
+            shared-owner)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/accept/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/accept/${fixture}.out"
+            "-DBACKEND=${backend}")
+    endforeach()
+    foreach(fixture IN ITEMS once-closure transferable-once-closure)
+        run_selfhost_script("${backend} ${fixture}" assert-run.cmake
+            "-DSOURCE=${ROOT}/tests/cases/selfhost/${fixture}.fn"
+            "-DEXPECTED=${ROOT}/tests/cases/selfhost/${fixture}.out"
             "-DBACKEND=${backend}")
     endforeach()
     run_selfhost_script("${backend} Option let-else" assert-run.cmake

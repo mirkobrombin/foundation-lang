@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [compiler] = process.argv.slice(2);
@@ -108,15 +108,17 @@ try {
             'channel-select-match', 'channel-else', 'channel-close-cancel',
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
             'enum-equality', 'edit-scalar-read', 'collection-at', 'else-fallback', 'channel-else-fallback',
-            'numeric-literal-context', 'once-closure', 'shared-owner',
+            'numeric-literal-context', 'shared-owner',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),
         ]),
-    ];
+    ].map(([name, expected]) => ['accept/' + name, expected]);
+    cases.push(['selfhost/once-closure',
+        readFileSync(new URL('../cases/selfhost/once-closure.out', import.meta.url), 'utf8').trimEnd().split('\n')]);
     for (const [name, expected] of cases) {
-        const output = join(work, name + '.mjs');
-        const result = emit('../cases/accept/' + name, output);
+        const output = join(work, basename(name) + '.mjs');
+        const result = emit('../cases/' + name, output);
         assert.equal(result.status, 0, result.stderr || String(result.error));
         const fixture = await import(pathToFileURL(output));
         const captured = [];

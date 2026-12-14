@@ -1,0 +1,25 @@
+if(NOT DEFINED COMPILER OR NOT DEFINED SOURCE OR NOT DEFINED WORK)
+    message(FATAL_ERROR "formatter assertion requires COMPILER, SOURCE, and WORK")
+endif()
+
+file(MAKE_DIRECTORY "${WORK}")
+file(GLOB sources "${SOURCE}/*.fn")
+foreach(source IN LISTS sources)
+    get_filename_component(name "${source}" NAME)
+    set(formatted "${WORK}/${name}")
+    execute_process(COMMAND "${COMPILER}" format "${source}"
+        RESULT_VARIABLE status OUTPUT_FILE "${formatted}" ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "formatting ${name} failed: ${error}")
+    endif()
+    execute_process(COMMAND "${COMPILER}" format --check "${formatted}"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "formatting ${name} was not idempotent: ${error}")
+    endif()
+    execute_process(COMMAND "${COMPILER}" check "${formatted}"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "formatted ${name} failed to check: ${error}")
+    endif()
+endforeach()

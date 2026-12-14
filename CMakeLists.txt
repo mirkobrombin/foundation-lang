@@ -2301,6 +2301,14 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
     )
     add_test(
+        NAME tooling.formatter.selfhost-syntax
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/selfhost
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/formatter-selfhost
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format-selfhost.cmake
+    )
+    add_test(
         NAME tooling.imports.cli
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
