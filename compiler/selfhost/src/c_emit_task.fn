@@ -585,6 +585,7 @@ struct cChannelElse {
     local Option<u64>
     errorLocal u64
     elseBlock u64
+    fallback Option<u64>
 }
 
 fn cEmitChannelElse(
@@ -612,9 +613,23 @@ fn cEmitChannelElse(
         form.errorLocal, depth + 1)
     cWrite(&builder, cIndent(depth + 1) + "(void)" +
         cLocalValue(&function, form.errorLocal, true) + ";\n")
-    discard cEmitBlock(&builder, &program, &function, &state,
-        form.elseBlock, depth + 1)
-    cWrite(&builder, cIndent(depth) + "}\n")
+    const hasFallback = monomorphU64Present(form.fallback)
+    match form.fallback {
+        None: {
+            discard cEmitBlock(&builder, &program, &function, &state, form.elseBlock, depth + 1)
+            cWrite(&builder, cIndent(depth) + "}\n")
+        }
+        Some(expression): {
+            const local = match form.local {
+                None: panic("channel fallback requires a binding")
+                Some(local): local
+            }
+            const destination = cLocalValue(&function, local, true)
+            discard cEmitConditionalBranch(&builder, &program, &function, &state,
+                form.elseBlock, expression, destination, depth + 1)
+            cWrite(&builder, cIndent(depth) + "} else {\n")
+        }
+    }
     match form.local {
         None: {
             if owned {
@@ -625,12 +640,16 @@ fn cEmitChannelElse(
             cWrite(&builder, cIndent(depth) + "(void)" + storage + ";\n")
         }
         Some(local): {
-            cWrite(&builder, cIndent(depth) +
+            const successDepth = depth + 1 if hasFallback else depth
+            cWrite(&builder, cIndent(successDepth) +
                 cLocalValue(&function, local, true) + " = " + storage +
                 ".fdn_data." + cPayloadName(0) + ";\n")
             if owned {
-                cWrite(&builder, cIndent(depth) +
+                cWrite(&builder, cIndent(successDepth) +
                     cLocalActive(resultStorage) + " = false;\n")
+            }
+            if hasFallback {
+                cWrite(&builder, cIndent(depth) + "}\n")
             }
             cActivateLocal(&builder, &program, &function, &state,
                 local, depth)
@@ -668,12 +687,14 @@ fn cEmitSuspendingStatement(
                 local = .Some(binding.local)
                 errorLocal = binding.errorLocal
                 elseBlock = binding.elseBlock
+                fallback = binding.fallback
             }, depth)
         ResultElse(binding): cEmitSuspendingChannelElse(&builder, &program,
             &function, &state, binding.expression, cChannelElse {
                 local = .None
                 errorLocal = binding.errorLocal
                 elseBlock = binding.elseBlock
+                fallback = .None
             }, depth)
         _: false
     }

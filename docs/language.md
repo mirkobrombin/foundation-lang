@@ -892,6 +892,10 @@ Every `Result` is must-use. It must be matched, returned, passed, unwrapped with
 consumed with `discard`. The compiler rejects a dropped temporary, an unhandled binding, and an
 assignment that replaces an unhandled result. Result handling is checked across branches, loops,
 and exhaustive match arms. Option is not must-use.
+An Option or Result binding can use a fallback of the payload type, as in
+`const name = lookup() else { "anonymous" }`.
+Foundation evaluates the fallback only on `None` or `Err`. A Result may bind its error for use
+inside that block. The block may also exit the enclosing control flow.
 
 `panic(value String)` is fatal and never participates in Result handling. It terminates the
 current control path, so it may close a `const ... else` error block. Generated functions maintain a
@@ -908,8 +912,8 @@ targeted diagnostic.
 
 An `if` with blocks may be a statement or an expression. Expression branches are exhaustive and
 produce one common type. `value if condition else fallback` is the postfix expression form and
-always requires `else`. A braceless `if` is valid only as one physical-line guard whose body is
-`return`, `break`, or `continue`; it cannot have `else`. Every other control-flow body uses braces.
+always requires `else`. A braceless `if` ends with `return`, `break`, or `continue` on the
+last line of its condition. Every other control-flow body uses braces.
 
 The compiler executes both value forms and all three one-line guards. `break` and `continue` are valid
 only inside a loop. Before either jump, generated code drops every active owner introduced inside

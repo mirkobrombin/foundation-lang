@@ -159,6 +159,7 @@ methods parser {
         const initializer = self.parseExpression()
         var elseBinding Option<String> = .None
         var elseBlock Option<u64> = .None
+        var fallback Option<u64> = .None
         if self.matchToken(.Else) {
             if mutableBinding {
                 self.diagnostics.reportError(
@@ -175,7 +176,9 @@ methods parser {
                     self.currentSpan()
                 )
             }
-            elseBlock = .Some(self.parseBlock(false))
+            const branch = self.parseMatchArmBlock()
+            elseBlock = .Some(branch.block)
+            fallback = branch.value
         }
         self.addStatement(.Variable(variableStatement {
             mutableBinding = mutableBinding
@@ -184,6 +187,7 @@ methods parser {
             initializer = initializer
             elseBinding = elseBinding
             elseBlock = elseBlock
+            fallback = fallback
         }), start.span)
     }
 

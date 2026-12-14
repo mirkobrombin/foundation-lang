@@ -51,7 +51,8 @@ fn goStatementEscapes(&function firFunction, id u64, loopDepth u64) bool {
             loopDepth == 0
         }
         LetElse(binding): goExpressionEscapes(&function, binding.initializer, loopDepth) ||
-            goBlockEscapes(&function, binding.elseBlock, loopDepth)
+            goBlockEscapes(&function, binding.elseBlock, loopDepth) ||
+            goFallbackEscapes(&function, binding.fallback, loopDepth)
         ResultElse(binding): goExpressionEscapes(&function, binding.expression, loopDepth) ||
             goBlockEscapes(&function, binding.elseBlock, loopDepth)
         Variable(variable): goExpressionEscapes(&function, variable.initializer, loopDepth)
@@ -179,5 +180,12 @@ fn goAddressable(&function firFunction, id u64) bool {
         Index(indexed): goAddressable(&function, indexed.base)
         Ownership(ownership): goAddressable(&function, ownership.operand)
         _: false
+    }
+}
+
+fn goFallbackEscapes(&function firFunction, fallback Option<u64>, loopDepth u64) bool {
+    match fallback {
+        None: false
+        Some(value): goExpressionEscapes(&function, value, loopDepth)
     }
 }

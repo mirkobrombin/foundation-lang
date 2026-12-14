@@ -278,6 +278,12 @@ foreach(backend IN ITEMS llvm c)
         "-DBACKEND=${backend}")
     run_checked("${backend} short-circuit temporary cleanup" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
+    foreach(fixture IN ITEMS else-fallback channel-else-fallback)
+        run_selfhost_script("${backend} ${fixture}" assert-run.cmake
+            "-DSOURCE=${ROOT}/tests/cases/accept/${fixture}.fn"
+            "-DEXPECTED=${ROOT}/tests/cases/accept/${fixture}.out"
+            "-DBACKEND=${backend}")
+    endforeach()
     run_selfhost_script("${backend} Option let-else" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/option-let-else.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/option-let-else.out"
@@ -317,6 +323,7 @@ foreach(case IN ITEMS
         "match-arm-assignment;FDN1056"
         "short-if-statement;FDN1173"
         "enum-payload-equality;FDN2012"
+        "else-fallback-branch-move;FDN2066"
         "borrowed-string-return;FDN2011")
     list(GET case 0 name)
     list(GET case 1 code)

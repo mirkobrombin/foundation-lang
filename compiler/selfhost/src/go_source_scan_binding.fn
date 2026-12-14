@@ -12,6 +12,12 @@ fn goScanLetElse(
     }
     const initializer = goScanExpression(&emitter, &program, &function, binding.initializer)
     if !goScanBlock(&emitter, &program, &function, binding.elseBlock) || !initializer return false
+    match binding.fallback {
+        None: {}
+        Some(expression): {
+            if !goScanValue(&emitter, &program, &function, expression, true) return false
+        }
+    }
     var initializerType = cExpressionTypeAt(&function, binding.initializer)
     if !goBuiltinEnum(&program, &initializerType, "Result") &&
         !goBuiltinEnum(&program, &initializerType, "Option") {

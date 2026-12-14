@@ -314,19 +314,52 @@ fn analyzeSemanticVariable(
                     &analyzer.state.resultOutstanding, errorLocal, false)
             }
             setSemanticStatementElseLocal(&analyzer, statement, errorLocal)
-            const exits = analyzeSemanticBlock(
-                &analyzer, &source, elseBlock, false)
+            var exits = analyzeSemanticBlock(&analyzer, &source, elseBlock, false)
+            match variable.fallback {
+                None: {
+                    if !exits {
+                        analyzer.diagnostics.reportError(
+                            "FDN2054", "const else block must exit or provide a value", span)
+                    }
+                    exits = true
+                }
+                Some(fallback): {
+                    var valueType = analyzeSemanticExpression(&analyzer, &source, fallback,
+                        expectedSemanticType(&declared), .Consume)
+                    exits = exits || valueType.kind.Matches("Never")
+                    const fallbackSpan = semanticExpressionSpan(&source, fallback)
+                    requireSameSemanticType(&analyzer, &source, &declared, &valueType,
+                        fallbackSpan, "const else fallback")
+                    if semanticBoolAt(&analyzer.model.expressionBorrowedClosures, fallback) {
+                        analyzer.diagnostics.reportError(
+                            "FDN2127", "borrowed closure cannot escape", fallbackSpan)
+                    }
+                    const scope = analyzer.state.scopes.len() - 1
+                    const drops = semanticScopeDropsAt(&analyzer, &source, scope)
+                    setSemanticBlockDrops(&analyzer, elseBlock, $drops)
+                }
+            }
             const scopeIndex = analyzer.state.scopes.len() - 1
             reportSemanticScopeAt(&analyzer, scopeIndex)
             popSemanticScope(&analyzer.state)
+            if !exits {
+                var failureOutstanding = semanticBoolPrefix(
+                    &analyzer.state.resultOutstanding, outstandingCount)
+                var failureMoves = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
+                var failureLoans = semanticLoanPrefix(&analyzer.state.loanStates, loanCount)
+                successOutstanding = mergeSemanticOutstanding(
+                    &successOutstanding, false, &failureOutstanding, false)
+                var beforeMoves = semanticMovePrefix(&successMoves, moveCount)
+                var beforeLoans = semanticLoanPrefix(&successLoans, loanCount)
+                successMoves = mergeSemanticMoves(
+                    &beforeMoves, &successMoves, false, &failureMoves, false)
+                successLoans = mergeSemanticLoans(
+                    &beforeLoans, &successLoans, false, &failureLoans, false)
+            }
             restoreSemanticBools(
                 &analyzer.state.resultOutstanding, &successOutstanding)
             restoreSemanticMoves(&analyzer.state.moveStates, &successMoves)
             restoreSemanticLoans(&analyzer.state.loanStates, &successLoans)
-            if !exits {
-                analyzer.diagnostics.reportError(
-                    "FDN2054", "const else block must exit", span)
-            }
         }
     }
     if !hasElse && !hasDeclared {

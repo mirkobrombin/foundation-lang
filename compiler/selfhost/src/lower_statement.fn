@@ -107,13 +107,19 @@ fn lowerSemanticStatement(
                         None: panic("let else statement has no error local")
                         Some(local): local
                     }
+                    const elseBlock = lowerSemanticBlock(&source, &model, &function,
+                        &expressionMap, &statementMap, &blockMap, block)
+                    const fallback Option<u64> = match payload.fallback {
+                        None: .None
+                        Some(expression): .Some(lowerSemanticExpression(&source, &model,
+                            &function, &expressionMap, &statementMap, &blockMap, expression))
+                    }
                     loweredValue = .LetElse(firLetElseStatement {
                         local = local
                         initializer = initializer
                         errorLocal = errorLocal
-                        elseBlock = lowerSemanticBlock(
-                            &source, &model, &function, &expressionMap,
-                            &statementMap, &blockMap, block)
+                        elseBlock = elseBlock
+                        fallback = fallback
                     })
                 }
             }

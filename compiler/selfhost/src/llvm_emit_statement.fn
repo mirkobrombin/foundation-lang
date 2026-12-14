@@ -141,7 +141,8 @@ fn llvmEmitResultElse(
     expression u64,
     successLocal Option<u64>,
     errorLocal u64,
-    elseBlock u64
+    elseBlock u64,
+    fallback Option<u64>
 ) bool {
     var resultType = llvmExpressionTypeAt(&function, expression)
     const place = match state.ownerSlotInitializer {
@@ -159,7 +160,7 @@ fn llvmEmitResultElse(
     const result = llvmEnsureValue(&program, &builder, &state, &initializer)
     llvmEmitCleanups(&builder, &module, &program, &state, &initializer)
     llvmEmitResultElseValue(&builder, &module, &program, &function, &state,
-        result, &resultType, successLocal, errorLocal, elseBlock)
+        result, &resultType, successLocal, errorLocal, elseBlock, fallback)
 }
 
 // Branches on a Result value: binds the error and runs `elseBlock` when
@@ -175,7 +176,8 @@ fn llvmEmitResultElseValue(
     &resultType semanticType,
     successLocal Option<u64>,
     errorLocal u64,
-    elseBlock u64
+    elseBlock u64,
+    fallback Option<u64>
 ) bool {
     const option = goBuiltinEnum(&program, &resultType, "Option")
     const failureTag = "0" if option else "1"
@@ -200,10 +202,24 @@ fn llvmEmitResultElseValue(
         llvmStore(&program, &builder, &state, &errorType, errorValue, errorAddress)
         llvmActivateLocal(&builder, &program, &function, &state, errorLocal)
     }
-    const errorExits = llvmEmitBlock(&builder, &module, &program,
-        &function, &state, elseBlock)
-    if !errorExits {
-        llvmBranch(&builder, &state, mergeBlock)
+    match fallback {
+        None: {
+            const errorExits = llvmEmitBlock(&builder, &module, &program,
+                &function, &state, elseBlock)
+            if !errorExits {
+                llvmBranch(&builder, &state, mergeBlock)
+            }
+        }
+        Some(expression): {
+            const local = match successLocal {
+                None: panic("LLVM else fallback requires a binding")
+                Some(local): local
+            }
+            const address = llvmLocal(&state, local)
+            var type = llvmLocalTypeAt(&function, local)
+            discard llvmEmitConditionalBranchValue(&builder, &module, &program, &function,
+                &state, elseBlock, expression, address, &type, mergeBlock)
+        }
     }
     llvmBlock(&builder, &state, successBlock)
     match successLocal {
@@ -216,12 +232,19 @@ fn llvmEmitResultElseValue(
             const successAddress = llvmLocal(&state, local)
             llvmStore(&program, &builder, &state, &successType, success,
                 successAddress)
-            llvmActivateLocal(
-                &builder, &program, &function, &state, local)
+            if !monomorphU64Present(fallback) {
+                llvmActivateLocal(&builder, &program, &function, &state, local)
+            }
         }
     }
     llvmBranch(&builder, &state, mergeBlock)
     llvmBlock(&builder, &state, mergeBlock)
+    if monomorphU64Present(fallback) {
+        match successLocal {
+            None: panic("LLVM else fallback requires a binding")
+            Some(local): llvmActivateLocal(&builder, &program, &function, &state, local)
+        }
+    }
     false
 }
 
@@ -764,10 +787,10 @@ fn llvmEmitStatementValue(
             &program, &function, &state, variable)
         LetElse(binding): llvmEmitResultElse(&builder, &module, &program,
             &function, &state, binding.initializer, .Some(binding.local),
-            binding.errorLocal, binding.elseBlock)
+            binding.errorLocal, binding.elseBlock, binding.fallback)
         ResultElse(binding): llvmEmitResultElse(&builder, &module, &program,
             &function, &state, binding.expression, .None,
-            binding.errorLocal, binding.elseBlock)
+            binding.errorLocal, binding.elseBlock, .None)
         StructDestructure(destructure): {
             var selected = destructure
             llvmEmitStructDestructure(&builder, &module, &program,

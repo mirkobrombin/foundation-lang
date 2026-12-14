@@ -727,7 +727,7 @@ fn llvmFinishChannelElse(
         None: {
             discard llvmEmitResultElseValue(&builder, &module, &program,
                 &function, &state, result, &resultType, .None,
-                form.errorLocal, form.elseBlock)
+                form.errorLocal, form.elseBlock, form.fallback)
             llvmEmitLocalDrop(&builder, &module, &program,
                 &function, &state, resultStorage)
         }
@@ -745,7 +745,7 @@ fn llvmFinishChannelElse(
             }
             discard llvmEmitResultElseValue(&builder, &module, &program,
                 &function, &state, result, &resultType, .Some(local),
-                form.errorLocal, form.elseBlock)
+                form.errorLocal, form.elseBlock, form.fallback)
         }
     }
 }
@@ -1471,6 +1471,7 @@ fn llvmEmitSuspendingStatement(
                 local = .Some(binding.local)
                 errorLocal = binding.errorLocal
                 elseBlock = binding.elseBlock
+                fallback = binding.fallback
             })
         ResultElse(binding): llvmEmitSuspendingChannelElse(
             &builder, &module, &program, &function, &state,
@@ -1478,6 +1479,7 @@ fn llvmEmitSuspendingStatement(
                 local = .None
                 errorLocal = binding.errorLocal
                 elseBlock = binding.elseBlock
+                fallback = .None
             })
         _: false
     }

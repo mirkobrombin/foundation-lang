@@ -287,6 +287,7 @@ fn jsResultElse(
     errorLocal u64,
     elseBlock u64,
     success Option<u64>,
+    fallback Option<u64>,
     depth u64
 ) void {
     const indent = goIndent(depth)
@@ -301,6 +302,24 @@ fn jsResultElse(
         jsWrite(&state, indent + "\t" + jsLocal(errorLocal) + " = fdnPayload(" + result + ");\n")
     }
     jsWrite(&state, indent + "\tfdnDrop(" + result + ");\n")
+    match fallback {
+        None: {}
+        Some(expression): {
+            const local = match success {
+                None: panic("JavaScript else fallback requires a binding")
+                Some(local): local
+            }
+            var block = cBlockAt(&function, elseBlock)
+            jsBlockStatements(&state, &program, &function, &block.statements, depth + 1, false)
+            const selected = jsTransferExpression(&state, &program, &function, expression)
+            jsWrite(&state, indent + "\t" + jsLocal(local) + " = " + selected + ";\n")
+            jsDropLocals(&state, &program, &function, &block.drops, depth + 1)
+            jsWrite(&state, indent + "} else {\n" + indent + "\t" + jsLocal(local) +
+                " = fdnPayload(" + result + ");\n")
+            jsWrite(&state, indent + "\tfdnDrop(" + result + ");\n" + indent + "}\n")
+            return
+        }
+    }
     jsBlock(&state, &program, &function, elseBlock, depth + 1, false)
     if monomorphU64Present(success) {
         jsWrite(&state, indent + "\tthrow new Error('Foundation let-else continued');\n")

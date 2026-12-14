@@ -1,0 +1,50 @@
+import std.text
+
+struct Resource {
+    Label String
+
+    fn drop(&self) void {
+        print(self.Label)
+    }
+}
+
+fn lookup(present bool) Option<String> {
+    if present return .Some("cached")
+    .None
+}
+
+fn read(present bool) Result<String, String> {
+    if present return .Ok("read")
+    .Err("missing")
+}
+
+fn load(present bool) String {
+    const value = lookup(present) else {
+        const resource = own Resource { Label = "drop fallback" }
+        print("fallback")
+        text.Copy(resource.Label) + " value"
+    }
+    value
+}
+
+fn fromResult(present bool) String {
+    const value = read(present) else reason {
+        "default: " + reason
+    }
+    value
+}
+
+fn earlyExit() i32 {
+    const output = lookup(false) else { return 7 }
+    print(output)
+    1
+}
+
+fn main() i32 {
+    print(load(true))
+    print(load(false))
+    print(fromResult(true))
+    print(fromResult(false))
+    if earlyExit() != 7 return 1
+    0
+}

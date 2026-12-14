@@ -10,6 +10,8 @@ fn goRenderResultCheck(
     expression u64,
     errorLocal u64,
     elseBlock u64,
+    fallback Option<u64>,
+    destination String,
     depth u64
 ) Option<String> {
     const rendered = match goRenderExpression(&emitter, &program, &function, expression, depth) {
@@ -32,7 +34,16 @@ fn goRenderResultCheck(
             indentation + "\t_ = " + errorName + "\n")
     }
     goRenderBlock(&emitter, &program, &function, &output, elseBlock, depth + 1)
-    goWrite(&output, indentation + "}\n")
+    match fallback {
+        None: goWrite(&output, indentation + "}\n")
+        Some(expression): {
+            if !goBlockTerminates(&function, elseBlock) {
+                discard goRenderValueStatement(&emitter, &program, &function, &output,
+                    expression, .AssignValue, destination, depth + 1)
+            }
+            goWrite(&output, indentation + "} else {\n")
+        }
+    }
     .Some(temporary)
 }
 
@@ -44,20 +55,34 @@ fn goRenderLetElse(
     &binding firLetElseStatement,
     depth u64
 ) void {
+    const localName = goTextAt(&emitter.currentLocals, binding.local)
+    const indentation = goIndent(depth)
+    const hasFallback = monomorphU64Present(binding.fallback)
+    if hasFallback {
+        var type = cLocalTypeAt(&function, binding.local)
+        const rendered = match goSourceType(&emitter, &program, &type) {
+            None: { return }
+            Some(rendered): rendered
+        }
+        goWrite(&output, indentation + "var " + localName + " " + rendered + "\n")
+    }
     const temporary = match goRenderResultCheck(&emitter, &program, &function, &output,
-        binding.initializer, binding.errorLocal, binding.elseBlock, depth) {
+        binding.initializer, binding.errorLocal, binding.elseBlock, binding.fallback, localName, depth) {
         None: {
             return
         }
         Some(found): found
     }
     var resultType = cExpressionTypeAt(&function, binding.initializer)
-    const indentation = goIndent(depth)
     const success u64 = 1 if goBuiltinEnum(&program, &resultType, "Option") else 0
-    const localName = goTextAt(&emitter.currentLocals, binding.local)
-    goWrite(&output, indentation + localName + " := " +
-        goPayloadRead(&emitter, &program, &resultType, success, temporary) + "\n" +
-        indentation + "_ = " + localName + "\n")
+    const payload = goPayloadRead(&emitter, &program, &resultType, success, temporary)
+    if hasFallback {
+        goWrite(&output, indentation + "\t" + localName + " = " + payload + "\n" +
+            indentation + "}\n")
+    } else {
+        goWrite(&output, indentation + localName + " := " + payload + "\n")
+    }
+    goWrite(&output, indentation + "_ = " + localName + "\n")
 }
 
 fn goRenderDestructure(

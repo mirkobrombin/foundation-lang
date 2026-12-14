@@ -1,0 +1,20 @@
+task receive($receiver Receiver<String>) i32 {
+    const value = receiver.receive() else problem {
+        const message = match problem {
+            Closed: "closed"
+            Cancelled: "cancelled"
+            Timeout: "timeout"
+        }
+        message
+    }
+    if value != "closed" return 1
+    print("channel fallback")
+    0
+}
+
+fn main() i32 {
+    const Channel { sender receiver } = channel<String>(0)
+    discard sender
+    const worker = spawn receive($receiver)
+    $worker.wait()
+}
