@@ -88,6 +88,12 @@ module and the definitions it imports remain the same. Keep the cache directory 
 and use a directory writable only by trusted build processes. A build without this option uses
 the usual link-time optimization pipeline.
 
+On incremental LLVM builds, `--codegen-jobs <n>` sets the upper limit for LLD and ThinLTO
+workers. The default is four, capped to the host's available logical CPUs.
+`--codegen-memory-mib <mib>` also limits the worker count using a 512 MiB allowance per job.
+The allowance estimates codegen working memory. Peak process memory depends on the program,
+the runtime and the native link inputs.
+
 `foundationc cc` and `foundationc c++` run Clang in C and C++ driver mode, respectively. They
 accept Clang arguments and work outside Foundation projects. Set `CC="foundationc cc"` and
 `CXX="foundationc c++"` for build tools that accept compiler commands. Use `--target=<triple>`

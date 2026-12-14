@@ -40,7 +40,8 @@ fn compilerUsage() String {
         "  foundationc emit-openapi <source-or-project> -o <output.json> " +
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
-        "[--backend <llvm|c>] [--incremental-cache <directory>] [--native <input>] " +
+        "[--backend <llvm|c>] [--incremental-cache <directory>] " +
+        "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--native <input>] " +
         "[--native-link <library>]... [<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
         "--kind <static|shared> [--pic] [--backend <llvm|c>] [--native <input>]... " +
@@ -167,6 +168,22 @@ fn parseCompilerBuildArguments(
             index += 2
             continue
         }
+        if option == "--codegen-jobs" || option == "--codegen-memory-mib" {
+            const argument = compilerArgument(args, index + 1)
+            const limit = parse.U64(argument) else error {
+                discard error
+                return false
+            }
+            if option == "--codegen-jobs" {
+                if options.codegenJobs != 0 || limit == 0 return false
+                options.codegenJobs = limit
+            } else {
+                if options.codegenMemoryMiB != 0 || limit < 512 return false
+                options.codegenMemoryMiB = limit
+            }
+            index += 2
+            continue
+        }
         if option == "-o" {
             match output {
                 Some(value): {
@@ -187,6 +204,10 @@ fn parseCompilerBuildArguments(
             }
         }
         index += 2
+    }
+    if (options.codegenJobs != 0 || options.codegenMemoryMiB != 0) &&
+        !optionStringPresent(options.incrementalCache) {
+        return false
     }
     match output {
         None: false

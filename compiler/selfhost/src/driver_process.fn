@@ -5,6 +5,7 @@ import std.fs
 import std.io
 import std.path
 import std.process
+import std.system
 import std.text
 
 enum compilerBackend {
@@ -20,6 +21,8 @@ struct compilerNativeOptions {
     target compilerTargetOptions
     noRunOutput Option<String>
     incrementalCache Option<String> = .None
+    codegenJobs u64 = 0
+    codegenMemoryMiB u64 = 0
 }
 
 fn newCompilerNativeOptions() own compilerNativeOptions {
@@ -570,6 +573,24 @@ fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
     compilerExecutableRuntimeBitcode(relative)
 }
 
+fn compilerThinLtoJobs(&options compilerNativeOptions) u64 {
+    var available u64 = 1
+    match system.Snapshot() {
+        Err(error): { discard error }
+        Ok(info): {
+            if info.LogicalCPUs != 0 { available = info.LogicalCPUs }
+        }
+    }
+    const jobs u64 = 4 if options.codegenJobs == 0 else options.codegenJobs
+    if available > jobs { available = jobs }
+    if options.codegenMemoryMiB != 0 {
+        // Reserve half a GiB of working memory for each ThinLTO backend job.
+        const byMemory = options.codegenMemoryMiB / 512
+        if available > byMemory { available = byMemory }
+    }
+    available
+}
+
 // Links the program with the runtime through LLVM link-time optimization, so
 // the runtime's checked operations, strings, and allocation inline into the
 // program. The SDK's Clang drives the link with lld and hands the runtime
@@ -652,6 +673,13 @@ fn compileGeneratedLlvm(
         }
         if macos && (!compilerAddArgument(&command, "-Xlinker") ||
             !compilerAddArgument(&command, absolute)) {
+            return 1
+        }
+        const jobs = format.U64(compilerThinLtoJobs(&options))
+        if !compilerAddArgument(&command, "-Xlinker") ||
+            !compilerAddArgument(&command, "--threads=" + jobs) ||
+            !compilerAddArgument(&command, "-Xlinker") ||
+            !compilerAddArgument(&command, "--thinlto-jobs=" + jobs) {
             return 1
         }
         var index u64 = 1

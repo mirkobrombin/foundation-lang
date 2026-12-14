@@ -111,7 +111,8 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
 
     function(build_incremental expected)
         execute_process(COMMAND "${COMPILER}" build "${project}" -o "${executable}"
-            --incremental-cache "${cache}" COMMAND_ERROR_IS_FATAL ANY)
+            --incremental-cache "${cache}" --codegen-jobs 2 --codegen-memory-mib 512
+            COMMAND_ERROR_IS_FATAL ANY)
         execute_process(COMMAND "${executable}" RESULT_VARIABLE actual)
         if(NOT actual EQUAL expected)
             message(FATAL_ERROR "incremental executable returned ${actual}; expected ${expected}")
