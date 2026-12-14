@@ -723,6 +723,16 @@ fn linkCompilerProgram(
         Some(value): value
     }
     const ltoClang = compilerHostLtoClang(root, &target, options.backend)
+    if !optionStringPresent(options.incrementalCache) && !text.IsEmpty(ltoClang) &&
+        (sameTarget(target.platform, .Linux) || sameTarget(target.platform, .MacOS)) {
+        const cache = compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")
+        if !text.IsEmpty(cache) {
+            match fs.CreateDirectory(cache) {
+                Ok: { options.incrementalCache = .Some(text.Copy(cache)) }
+                Err(error): { discard error }
+            }
+        }
+    }
     if optionStringPresent(options.incrementalCache) &&
         (text.IsEmpty(ltoClang) || sameTarget(target.platform, .Windows)) {
         removeCompilerTempDirectory(temporary)

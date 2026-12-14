@@ -154,6 +154,15 @@ exec "$FOUNDATION_TEST_CLANG" "$@"
     if(edited_count EQUAL 0 OR edited_count GREATER_EQUAL cold_count)
         message(FATAL_ERROR "editing one source did not reuse LLVM cache entries")
     endif()
+
+    set(preferred_cache "${WORK}/preferred cache")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_LLVM_CACHE=${preferred_cache}"
+        "${COMPILER}" build "${project}" -o "${executable}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    file(GLOB preferred "${preferred_cache}/llvmcache-*")
+    if(NOT preferred)
+        message(FATAL_ERROR "a normal build did not use the preferred LLVM cache")
+    endif()
 endif()
 
 message(STATUS "the LLVM backend links with Clang and lld, without a system C compiler")
