@@ -203,6 +203,7 @@ fn analyzeSemanticNumericConversion(
     baseExpression u64,
     &member memberExpression,
     $targetValue semanticType,
+    &expected semanticExpected,
     span sourceSpan
 ) semanticType {
     var targetType = targetValue
@@ -245,12 +246,17 @@ fn analyzeSemanticNumericConversion(
             "FDN2010", "numeric conversion expects one argument", span)
         return invalidSemanticType()
     }
-    var sourceType = analyzeSemanticExpressionWithoutExpected(
-        &analyzer,
-        &source,
-        semanticArgumentID(&arguments, 0),
-        .Consume
-    )
+    const argument = semanticArgumentID(&arguments, 0)
+    var sourceExpected = absentSemanticType()
+    if expected.present && isSemanticInteger(&targetType) &&
+        sameSemanticType(&expected.type, &targetType) {
+        const literal = semanticIntegerAt(&source, argument)
+        if literal.matched {
+            sourceExpected = expectedSemanticType(&targetType)
+        }
+    }
+    var sourceType = analyzeSemanticExpression(
+        &analyzer, &source, argument, $sourceExpected, .Consume)
     if !isSemanticNumeric(&sourceType) {
         analyzer.diagnostics.reportError(
             "FDN2011", "numeric conversion requires a numeric value", span)
@@ -797,6 +803,7 @@ fn analyzeSemanticMember(
                     baseExpression,
                     &member,
                     $targetType,
+                    &expected,
                     span
                 )
             }

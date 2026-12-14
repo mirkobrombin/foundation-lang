@@ -884,6 +884,10 @@ owners and borrows as typed pointers; only owners release storage.
 `print(value String) void` writes the value followed by one newline. It lowers to the stable
 runtime operation `fdn_println`.
 
+When a binding or return expects an integer type, its `From` conversion can check an integer
+literal in that type at compile time. For example, `const value u8 = u8.From(255)` produces a
+`u8` directly. A literal outside the expected range is a compile-time error.
+
 `Option<T>` and `Result<T, E>` are predeclared generic value types. Option provides `None` and
 `Some(T)`. Result provides `Ok(T)` and `Err(E)`. Source cannot redeclare them or shadow them with a
 type parameter. Their inline tag-and-payload representation does not allocate.

@@ -108,6 +108,7 @@ try {
             'channel-select-match', 'channel-else', 'channel-close-cancel',
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
             'enum-equality', 'edit-scalar-read', 'collection-at', 'else-fallback', 'channel-else-fallback',
+            'numeric-literal-context',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),
