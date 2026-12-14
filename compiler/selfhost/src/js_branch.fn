@@ -293,8 +293,13 @@ fn jsResultElse(
     const evaluated = jsTransferExpression(&state, &program, &function, expression)
     const result = jsNextTemporary(&state)
     jsWrite(&state, indent + result + " = " + evaluated + ";\n")
-    jsWrite(&state, indent + "if (" + result + "[1] === 1) {\n")
-    jsWrite(&state, indent + "\t" + jsLocal(errorLocal) + " = fdnPayload(" + result + ");\n")
+    var resultType = cExpressionTypeAt(&function, expression)
+    const option = goBuiltinEnum(&program, &resultType, "Option")
+    const failure = "0" if option else "1"
+    jsWrite(&state, indent + "if (" + result + "[1] === " + failure + ") {\n")
+    if !option {
+        jsWrite(&state, indent + "\t" + jsLocal(errorLocal) + " = fdnPayload(" + result + ");\n")
+    }
     jsWrite(&state, indent + "\tfdnDrop(" + result + ");\n")
     jsBlock(&state, &program, &function, elseBlock, depth + 1, false)
     if monomorphU64Present(success) {

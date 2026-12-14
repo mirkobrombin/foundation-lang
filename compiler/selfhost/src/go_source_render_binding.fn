@@ -21,12 +21,16 @@ fn goRenderResultCheck(
     var resultType = cExpressionTypeAt(&function, expression)
     const indentation = goIndent(depth)
     const temporary = goTemporaryLocal(&emitter, "result")
-    const errorName = goTextAt(&emitter.currentLocals, errorLocal)
+    const option = goBuiltinEnum(&program, &resultType, "Option")
+    const failure = "0" if option else "1"
     goWrite(&output, indentation + temporary + " := " + rendered + "\n" +
-        indentation + "if " + temporary + ".tag == 1 {\n" +
-        indentation + "\t" + errorName + " := " +
-        goPayloadRead(&emitter, &program, &resultType, 1, temporary) + "\n" +
-        indentation + "\t_ = " + errorName + "\n")
+        indentation + "if " + temporary + ".tag == " + failure + " {\n")
+    if !option {
+        const errorName = goTextAt(&emitter.currentLocals, errorLocal)
+        goWrite(&output, indentation + "\t" + errorName + " := " +
+            goPayloadRead(&emitter, &program, &resultType, 1, temporary) + "\n" +
+            indentation + "\t_ = " + errorName + "\n")
+    }
     goRenderBlock(&emitter, &program, &function, &output, elseBlock, depth + 1)
     goWrite(&output, indentation + "}\n")
     .Some(temporary)
@@ -49,9 +53,10 @@ fn goRenderLetElse(
     }
     var resultType = cExpressionTypeAt(&function, binding.initializer)
     const indentation = goIndent(depth)
+    const success u64 = 1 if goBuiltinEnum(&program, &resultType, "Option") else 0
     const localName = goTextAt(&emitter.currentLocals, binding.local)
     goWrite(&output, indentation + localName + " := " +
-        goPayloadRead(&emitter, &program, &resultType, 0, temporary) + "\n" +
+        goPayloadRead(&emitter, &program, &resultType, success, temporary) + "\n" +
         indentation + "_ = " + localName + "\n")
 }
 

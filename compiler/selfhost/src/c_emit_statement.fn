@@ -158,20 +158,25 @@ fn cEmitLetElseStatement(
     if initializer.diverges return true
     cEmitCleanups(&builder, &program, &initializer, depth)
     var resultType = cExpressionTypeAt(&function, binding.initializer)
+    const option = goBuiltinEnum(&program, &resultType, "Option")
+    const failure u64 = 0 if option else 1
+    const success u64 = 1 if option else 0
     cWrite(&builder, cIndent(depth) + "if (" + initializer.value +
-        ".fdn_tag == " + cEnumTag(resultType.declaration, 1) + ") {\n")
-    var errorType = cLocalTypeAt(&function, binding.errorLocal)
-    cWrite(&builder, cIndent(depth + 1))
-    if !state.taskPoll {
-        cWrite(&builder, cTypeName(&errorType) + " ")
+        ".fdn_tag == " + cEnumTag(resultType.declaration, failure) + ") {\n")
+    if !option {
+        var errorType = cLocalTypeAt(&function, binding.errorLocal)
+        cWrite(&builder, cIndent(depth + 1))
+        if !state.taskPoll {
+            cWrite(&builder, cTypeName(&errorType) + " ")
+        }
+        const errorLocal = cLocalValue(
+            &function, binding.errorLocal, state.taskPoll)
+        cWrite(&builder, errorLocal + " = " + initializer.value + ".fdn_data." +
+            cPayloadName(1) + ";\n")
+        cActivateLocal(
+            &builder, &program, &function, &state, binding.errorLocal, depth + 1)
+        cWrite(&builder, cIndent(depth + 1) + "(void)" + errorLocal + ";\n")
     }
-    const errorLocal = cLocalValue(
-        &function, binding.errorLocal, state.taskPoll)
-    cWrite(&builder, errorLocal + " = " + initializer.value + ".fdn_data." +
-        cPayloadName(1) + ";\n")
-    cActivateLocal(
-        &builder, &program, &function, &state, binding.errorLocal, depth + 1)
-    cWrite(&builder, cIndent(depth + 1) + "(void)" + errorLocal + ";\n")
     discard cEmitBlock(&builder, &program, &function, &state,
         binding.elseBlock, depth + 1)
     cWrite(&builder, cIndent(depth) + "}\n")
@@ -182,7 +187,7 @@ fn cEmitLetElseStatement(
     }
     const successLocal = cLocalValue(&function, binding.local, state.taskPoll)
     cWrite(&builder, successLocal + " = " + initializer.value + ".fdn_data." +
-        cPayloadName(0) + ";\n")
+        cPayloadName(success) + ";\n")
     cActivateLocal(
         &builder, &program, &function, &state, binding.local, depth)
     cWrite(&builder, cIndent(depth) + "(void)" + successLocal + ";\n")

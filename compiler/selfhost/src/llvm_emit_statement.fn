@@ -177,24 +177,29 @@ fn llvmEmitResultElseValue(
     errorLocal u64,
     elseBlock u64
 ) bool {
+    const option = goBuiltinEnum(&program, &resultType, "Option")
+    const failureTag = "0" if option else "1"
+    const payloadMember = "2" if option else "1"
     const tag = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, tag + " = extractvalue " +
         llvmTypeName(&program, &resultType) + " " + result + ", 0")
     const failed = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, failed + " = icmp eq i32 " + tag + ", 1")
+    llvmInstruction(&builder, &state, failed + " = icmp eq i32 " + tag + ", " + failureTag)
     const errorBlock = llvmNextBlock(&state, "result.error")
     const successBlock = llvmNextBlock(&state, "result.success")
     const mergeBlock = llvmNextBlock(&state, "result.end")
     llvmConditionalBranch(
         &builder, &state, failed, errorBlock, successBlock)
     llvmBlock(&builder, &state, errorBlock)
-    var errorType = llvmLocalTypeAt(&function, errorLocal)
-    const errorValue = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, errorValue + " = extractvalue " +
-        llvmTypeName(&program, &resultType) + " " + result + ", 2")
-    const errorAddress = llvmLocal(&state, errorLocal)
-    llvmStore(&program, &builder, &state, &errorType, errorValue, errorAddress)
-    llvmActivateLocal(&builder, &program, &function, &state, errorLocal)
+    if !option {
+        var errorType = llvmLocalTypeAt(&function, errorLocal)
+        const errorValue = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, errorValue + " = extractvalue " +
+            llvmTypeName(&program, &resultType) + " " + result + ", 2")
+        const errorAddress = llvmLocal(&state, errorLocal)
+        llvmStore(&program, &builder, &state, &errorType, errorValue, errorAddress)
+        llvmActivateLocal(&builder, &program, &function, &state, errorLocal)
+    }
     const errorExits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, elseBlock)
     if !errorExits {
@@ -207,7 +212,7 @@ fn llvmEmitResultElseValue(
             var successType = llvmLocalTypeAt(&function, local)
             const success = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, success + " = extractvalue " +
-                llvmTypeName(&program, &resultType) + " " + result + ", 1")
+                llvmTypeName(&program, &resultType) + " " + result + ", " + payloadMember)
             const successAddress = llvmLocal(&state, local)
             llvmStore(&program, &builder, &state, &successType, success,
                 successAddress)

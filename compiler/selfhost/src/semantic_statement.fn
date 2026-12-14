@@ -254,14 +254,17 @@ fn analyzeSemanticVariable(
     analyzer.state.taskWaitRoot = previousRoot
     analyzer.state.channelElseRoot = previousChannelRoot
     if hasElse {
-        if !isSemanticResult(&source, &initializer) ||
-            initializer.arguments.len() != 2 {
+        const option = isSemanticOption(&source, &initializer)
+        const result = isSemanticResult(&source, &initializer)
+        if (!option || initializer.arguments.len() != 1) &&
+            (!result || initializer.arguments.len() != 2) {
             analyzer.diagnostics.reportError(
-                "FDN2053", "const else requires a Result initializer", span)
+                "FDN2053", "const else requires a Result or Option initializer", span)
             declared = invalidSemanticType()
         } else {
             var payload = semanticTypeArgument(&initializer, 0)
-            var errorType = semanticTypeArgument(&initializer, 1)
+            var errorType = boolSemanticType() if option else
+                semanticTypeArgument(&initializer, 1)
             if hasDeclared {
                 requireSameSemanticType(
                     &analyzer,
@@ -292,6 +295,10 @@ fn analyzeSemanticVariable(
                 Some(name): {
                     bindingName = name
                     explicitBinding = true
+                    if option {
+                        analyzer.diagnostics.reportError(
+                            "FDN2053", "Option else has no error value to bind", span)
+                    }
                 }
             }
             const errorLocal = addSemanticLocalToFunction(

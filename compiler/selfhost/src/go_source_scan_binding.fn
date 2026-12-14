@@ -13,8 +13,9 @@ fn goScanLetElse(
     const initializer = goScanExpression(&emitter, &program, &function, binding.initializer)
     if !goScanBlock(&emitter, &program, &function, binding.elseBlock) || !initializer return false
     var initializerType = cExpressionTypeAt(&function, binding.initializer)
-    if !goBuiltinEnum(&program, &initializerType, "Result") {
-        goSourceFail(&emitter, "go-source let-else requires Result", span)
+    if !goBuiltinEnum(&program, &initializerType, "Result") &&
+        !goBuiltinEnum(&program, &initializerType, "Option") {
+        goSourceFail(&emitter, "go-source let-else requires Result or Option", span)
         return false
     }
     true
