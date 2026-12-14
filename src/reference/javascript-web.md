@@ -10,7 +10,7 @@ Start with Foundation SDK 1.5.0 and Node.js 20.19 or later on the 20.x line, or 
 
 Extract the SDK, then set `FOUNDATION_SDK_ROOT` to the extracted directory. The directory contains `bin`, `std`, and `runtime`. Add its `bin` directory to your path.
 
-On Linux or macOS, using a POSIX shell:
+Use a POSIX shell on Linux or macOS.
 
 ```sh
 export FOUNDATION_SDK_ROOT="$HOME/tools/foundation"
@@ -18,7 +18,7 @@ export PATH="$FOUNDATION_SDK_ROOT/bin:$PATH"
 foundationc --version
 ```
 
-On Windows, using PowerShell:
+Use PowerShell on Windows.
 
 ```powershell
 $env:FOUNDATION_SDK_ROOT = "$HOME\tools\foundation"
@@ -30,7 +30,7 @@ You can set `FOUNDATIONC` to the path to a particular compiler executable. The p
 
 ## Start a Vite project
 
-Pick your package manager in the [copyable command tabs](/javascript/#get-started). With npm, run:
+Pick your package manager in the [copyable command tabs](/javascript/#get-started). Here is the npm setup.
 
 ```sh
 npm create @foundation-lang/app@latest my-app
@@ -41,7 +41,7 @@ npm run dev
 
 The interactive generator offers **Foundation** and **Foundation + TypeScript**. To select the TypeScript template in a script, run `npm create @foundation-lang/app@latest my-app -- --template foundation-ts`. Use `--template foundation` for the Foundation template.
 
-Open the address printed by Vite. Edit `src/main.fn` and save. Vite compiles the changed module, updates it in the browser, and calls the entry again. The starter's `index.html` loads it with:
+Open the address printed by Vite. Edit `src/main.fn` and save. Vite compiles the changed module, updates it in the browser, and calls the entry again. The starter's `index.html` loads it as a module.
 
 ```html
 <script type="module" src="/src/main.fn?foundation-entry"></script>
@@ -59,7 +59,7 @@ Install the plugin in the app you already have.
 npm install -D @foundation-lang/vite
 ```
 
-Add the plugin next to your existing plugins in `vite.config.mjs`:
+Add the plugin next to your existing plugins in `vite.config.mjs`.
 
 ```js
 import { defineConfig } from 'vite';
@@ -70,7 +70,7 @@ export default defineConfig({
 });
 ```
 
-Create `src/receipt.fn`:
+Create `src/receipt.fn`.
 
 ```foundation
 import std.format
@@ -80,7 +80,7 @@ fn Receipt(cents i32) String {
 }
 ```
 
-Call it from `src/main.ts` or `src/main.js`:
+Call it from `src/main.ts` or `src/main.js`.
 
 ```js
 import { Receipt } from './receipt.fn';
@@ -92,7 +92,7 @@ The same Vite plugin can be used alongside React, Vue, Svelte, or Solid. Import 
 
 ## Add Foundation to Astro
 
-Use `vite.plugins` in `astro.config.mjs`:
+Use `vite.plugins` in `astro.config.mjs`.
 
 ```js
 import { defineConfig } from 'astro/config';
@@ -103,7 +103,7 @@ export default defineConfig({
 });
 ```
 
-Import a pure Foundation function in Astro frontmatter to use it while generating HTML. From `src/pages/index.astro`, for example:
+Import a pure Foundation function in Astro frontmatter to use it while generating HTML. This example belongs in `src/pages/index.astro`.
 
 ```astro
 ---
@@ -142,7 +142,7 @@ Load the Foundation file using `?foundation-entry` or import `Main` and call it 
 
 ## Call JavaScript or TypeScript from Foundation
 
-Use `@javascript.Import` to give a named ECMAScript export a Foundation signature. In `src/receipt.fn`:
+Use `@javascript.Import` to give a named ECMAScript export a Foundation signature. Add it to `src/receipt.fn`.
 
 ```foundation
 import foundation.javascript
@@ -158,7 +158,7 @@ fn Receipt(cents i32) String {
 }
 ```
 
-In `src/money.ts`:
+Provide the export in `src/money.ts`.
 
 ```ts
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -172,14 +172,14 @@ Vite resolves both relative imports and npm package names. Keep a native impleme
 
 ## Type-check Foundation imports
 
-Vite transforms the files for execution. For TypeScript editor support and `tsc --noEmit`, generate a declaration alongside each `.fn` file imported by TypeScript:
+Vite transforms the files for execution. For TypeScript editor support and `tsc --noEmit`, generate a declaration alongside each `.fn` file imported by TypeScript.
 
 ```sh
 foundationc emit-js src/receipt.fn -o receipt.mjs \
   --source-map --declarations src/receipt.d.fn.ts
 ```
 
-Add these options to your existing `tsconfig.json`:
+Add these options to your existing `tsconfig.json`.
 
 ```json
 {
@@ -236,7 +236,7 @@ Enable `foundation({ repl: true })` in a local Vite configuration. The plugin ex
 
 Run your project's production command, such as `npm run build`. Vite writes a deployable app to `dist`. Astro writes the output for the mode and adapter you configured. Install the SDK on your CI runner before building the site. A static deployment only needs the generated files.
 
-To use the compiler without Vite, emit a module and import it in a JavaScript runtime:
+To use the compiler without Vite, emit a module and import it in a JavaScript runtime.
 
 ```sh
 foundationc emit-js src/receipt.fn -o receipt.mjs \
