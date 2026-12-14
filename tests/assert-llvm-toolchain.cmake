@@ -65,7 +65,7 @@ if(NOT status EQUAL 0)
 endif()
 require_hello("build without a C compiler on PATH" "${WORK}/hello${EXECUTABLE_SUFFIX}")
 
-if(CMAKE_HOST_APPLE)
+if(CMAKE_HOST_APPLE OR CMAKE_HOST_WIN32)
     set(repro "${WORK}/repro${EXECUTABLE_SUFFIX}")
     function(build_repro digest)
         execute_process(
@@ -79,7 +79,7 @@ if(CMAKE_HOST_APPLE)
     build_repro(first_digest)
     build_repro(second_digest)
     if(NOT first_digest STREQUAL second_digest)
-        message(FATAL_ERROR "identical macOS builds produced different executables")
+        message(FATAL_ERROR "identical builds produced different executables")
     endif()
 endif()
 

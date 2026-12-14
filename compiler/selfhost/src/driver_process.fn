@@ -361,7 +361,9 @@ fn compilerAddTargetPlatformLinks(
     }
     if sameTarget(target.platform, .Windows) {
         const stack = "-Wl,/STACK:16777216" if target.selection.coff else "-Wl,--stack,16777216"
+        const reproducible = "-Wl,/Brepro" if target.selection.coff else "-Wl,--no-insert-timestamp"
         return compilerAddArgument(&command, stack) &&
+            compilerAddArgument(&command, reproducible) &&
             compilerAddArgument(&command, "-lbcrypt") &&
             compilerAddArgument(&command, "-lgdi32") &&
             compilerAddArgument(&command, "-liphlpapi") &&
