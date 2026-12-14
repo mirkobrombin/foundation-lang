@@ -324,7 +324,9 @@ fn displaySemanticType(
         if !cFunction && isTransferableSemanticFunction(&type) {
             name = "transferable fn("
         }
-        if isOnceSemanticFunction(&type) { name = "once fn(" }
+        if isOnceSemanticFunction(&type) {
+            name = "transferable once fn(" if isTransferableSemanticFunction(&type) else "once fn("
+        }
         var index u64 = 1
         while index < type.arguments.len() {
             if index != 1 { name = name + ", " }
@@ -406,6 +408,13 @@ fn displaySemanticType(
     name + ">"
 }
 
+fn forgetsSemanticTransferability(&expected semanticType, &actual semanticType) bool {
+    expected.kind.Matches("Function") && !isCSemanticFunction(&expected) &&
+        !isTransferableSemanticFunction(&expected) && isTransferableSemanticFunction(&actual) &&
+        isOnceSemanticFunction(&expected) == isOnceSemanticFunction(&actual) &&
+        sameSemanticTypeArena(&expected.arguments, &actual.arguments)
+}
+
 fn requireSameSemanticType(
     &analyzer semanticAnalyzer,
     &source program,
@@ -422,9 +431,7 @@ fn requireSameSemanticType(
         sameSemanticTypeArena(&expected.arguments, &actual.arguments) {
         return
     }
-    if expected.kind.Matches("Function") && expected.declaration == 0 &&
-        isTransferableSemanticFunction(&actual) &&
-        sameSemanticTypeArena(&expected.arguments, &actual.arguments) {
+    if forgetsSemanticTransferability(&expected, &actual) {
         return
     }
     if (expected.kind.Matches("View") || expected.kind.Matches("Edit")) &&
@@ -433,9 +440,7 @@ fn requireSameSemanticType(
         expected.arguments.len() == 1 && actual.arguments.len() == 1 {
         var expectedTarget = semanticTypeArgument(&expected, 0)
         var actualTarget = semanticTypeArgument(&actual, 0)
-        if expectedTarget.kind.Matches("Function") && expectedTarget.declaration == 0 &&
-            isTransferableSemanticFunction(&actualTarget) &&
-            sameSemanticTypeArena(&expectedTarget.arguments, &actualTarget.arguments) {
+        if forgetsSemanticTransferability(&expectedTarget, &actualTarget) {
             return
         }
     }

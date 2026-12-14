@@ -367,6 +367,7 @@ Generic named functions take explicit type arguments or infer them from the expe
 type. A closure inside a generic function inherits that function's type parameters. Function
 values are called through a local binding with ordinary call syntax.
 
+A `transferable once fn(P) R` value can cross an executor boundary and is consumed by its call.
 An owned `once fn(P) R` value is consumed by its call. A closure in that context can pass
 owned captures on to other functions or return one to its caller. The compiler rejects borrowed
 captures and a second invocation. Each capture still held by the closure drops when the call

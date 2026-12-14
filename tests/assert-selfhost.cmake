@@ -279,7 +279,8 @@ foreach(backend IN ITEMS llvm c)
     run_checked("${backend} short-circuit temporary cleanup" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
     foreach(fixture IN ITEMS
-            else-fallback channel-else-fallback numeric-literal-context once-closure shared-owner)
+            aggregate-call-temporary else-fallback channel-else-fallback numeric-literal-context
+            once-closure shared-owner transferable-once-closure)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/accept/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/accept/${fixture}.out"
@@ -325,6 +326,7 @@ foreach(case IN ITEMS
         "short-if-statement;FDN1173"
         "enum-payload-equality;FDN2012"
         "once-closure-repeated;FDN2065"
+        "once-closure-reusable;FDN2011"
         "once-closure-borrowed;FDN2127"
         "numeric-literal-context-range;FDN2005"
         "else-fallback-branch-move;FDN2066"

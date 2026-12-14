@@ -1,0 +1,20 @@
+fn consume($message String) i32 {
+    print(message)
+    0
+}
+
+fn make($message String) transferable once fn() i32 {
+    fn() i32 capture($message) {
+        consume($message)
+    }
+}
+
+task invoke($operation transferable once fn() i32) i32 {
+    operation()
+}
+
+fn main() i32 {
+    const operation = make("one shot")
+    const worker = spawn invoke($operation)
+    $worker.wait()
+}
