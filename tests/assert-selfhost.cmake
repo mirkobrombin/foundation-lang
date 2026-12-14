@@ -252,6 +252,12 @@ run_checked("C run" "${COMPILER}" run "${hello}" --backend c)
 require_hello_output("C run" "${command_output}")
 
 foreach(backend IN ITEMS llvm c)
+    run_checked("${backend} transferable native handle" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/transferable-native-handle.fn" --backend "${backend}")
+    run_checked("${backend} leading method chain" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/leading-method-chain.fn" --backend "${backend}")
+    run_checked("${backend} match tail statement" "${COMPILER}" run
+        "${ROOT}/tests/cases/accept/match-tail-statement.fn" --backend "${backend}")
     run_selfhost_script("${backend} nested call temporaries" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/nested-call-temporary.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/nested-call-temporary.out"
@@ -290,6 +296,15 @@ foreach(backend IN ITEMS llvm c)
         "${ROOT}/tests/cases/accept/json-take-key-cleanup.fn" --backend "${backend}")
     run_checked("${backend} raw pointer cast test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/raw-pointer-cast.fn" --backend "${backend}")
+endforeach()
+foreach(case IN ITEMS
+        "unannotated-native-handle;FDN2185"
+        "retaining-temporary-handle;FDN2560"
+        "match-arm-assignment;FDN1056")
+    list(GET case 0 name)
+    list(GET case 1 code)
+    run_selfhost_script("${name}" assert-reject.cmake
+        "-DSOURCE=${ROOT}/tests/cases/reject/${name}.fn" "-DCODE=${code}")
 endforeach()
 require_rejected_parity("recursive raw pointee" 1 "FDN2214"
     check "${ROOT}/tests/cases/reject/raw-recursive-pointee.fn")

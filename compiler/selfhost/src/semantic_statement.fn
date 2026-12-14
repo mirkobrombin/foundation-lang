@@ -368,6 +368,10 @@ fn analyzeSemanticVariable(
         span
     )
     setSemanticStatementLocal(&analyzer, statement, local)
+    if !hasElse {
+        recordSemanticTemporaryHandle(
+            &analyzer, &source, local, variable.initializer, &initializer)
+    }
     const borrowedClosure = semanticBoolAt(
         &analyzer.model.expressionBorrowedClosures,
         variable.initializer
@@ -894,6 +898,8 @@ fn analyzeSemanticAssignment(
         }
         requireSameSemanticType(
             &analyzer, &source, &targetType, &value, span, "assignment")
+        recordSemanticTemporaryHandle(
+            &analyzer, &source, local, assignment.value, &value)
         if semanticBoolAt(
             &analyzer.model.expressionBorrowedClosures, assignment.value) {
             analyzer.diagnostics.reportError(

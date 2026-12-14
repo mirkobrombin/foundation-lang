@@ -10,6 +10,35 @@ struct semanticAttributeArgumentSnapshot {
     span sourceSpan
 }
 
+fn semanticHasResolvedAttribute(
+    &analyzer semanticAnalyzer,
+    &uses arena<firAttributeUse>,
+    name String
+) bool {
+    var index u64 = 0
+    var found = false
+    while !found && index < uses.len() {
+        var application = match uses.take(index) {
+            None: panic("attribute use slot is empty")
+            Some(application): application
+        }
+        if application.declaration < analyzer.model.attributeDeclarations.len() {
+            var declaration = match analyzer.model.attributeDeclarations.take(
+                application.declaration
+            ) {
+                None: panic("attribute declaration slot is empty")
+                Some(value): value
+            }
+            found = declaration.name == name
+            analyzer.model.attributeDeclarations.restore(
+                application.declaration, $declaration)
+        }
+        uses.restore(index, $application)
+        index += 1
+    }
+    found
+}
+
 fn semanticAttributeTargetName(target firAttributeTarget) String {
     match target {
         Function: "fn"

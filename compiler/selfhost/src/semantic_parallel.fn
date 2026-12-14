@@ -45,29 +45,36 @@ fn semanticParallelTransferOptIn(
         None: panic("semantic struct slot is empty")
         Some(structure): structure
     }
-    var result = false
-    var index u64 = 0
-    while !result && index < structure.attributes.len() {
-        var application = match structure.attributes.take(index) {
-            None: panic("struct attribute slot is empty")
-            Some(application): application
-        }
-        if application.declaration < analyzer.model.attributeDeclarations.len() {
-            var attributeDeclaration = match analyzer.model.attributeDeclarations.take(
-                application.declaration
-            ) {
-                None: panic("attribute declaration slot is empty")
-                Some(value): value
-            }
-            result = attributeDeclaration.name == "std.concurrent.Transferable"
-            analyzer.model.attributeDeclarations.restore(
-                application.declaration, $attributeDeclaration)
-        }
-        structure.attributes.restore(index, $application)
-        index += 1
-    }
+    const result = semanticHasResolvedAttribute(
+        &analyzer, &structure.attributes, "std.concurrent.Transferable")
     analyzer.model.structs.restore(declaration, $structure)
     result
+}
+
+fn semanticParallelHandleOptIn(
+    &analyzer semanticAnalyzer,
+    &source program,
+    declaration u64,
+    field u64
+) bool {
+    var structure = match analyzer.model.structs.take(declaration) {
+        None: panic("semantic struct slot is empty")
+        Some(structure): structure
+    }
+    var selected = false
+    if field < structure.fieldAttributes.len() {
+        var uses = match structure.fieldAttributes.take(field) {
+            None: panic("semantic field attribute slot is empty")
+            Some(found): found
+        }
+        selected = semanticHasResolvedAttribute(
+            &analyzer, &uses, "std.concurrent.TransferableHandle")
+        structure.fieldAttributes.restore(field, $uses)
+    }
+    analyzer.model.structs.restore(declaration, $structure)
+    if !selected return false
+    const info = semanticFieldInfoAt(&source, declaration, field)
+    info.present && !info.exported
 }
 
 fn parallelSemanticTransferSafe(
@@ -131,8 +138,9 @@ fn parallelSemanticTransferSafeActive(
                 None: {}
                 Some(function): { discard function hasDrop = true }
             }
-            if hasDrop && !semanticParallelTransferOptIn(
-                &analyzer, type.declaration) {
+            const transferableOwner = hasDrop && semanticParallelTransferOptIn(
+                &analyzer, type.declaration)
+            if hasDrop && !transferableOwner {
                 safe = false
             } else {
                 var structure = match analyzer.model.structs.take(type.declaration) {
@@ -149,8 +157,14 @@ fn parallelSemanticTransferSafeActive(
                     }
                     var resolved = substituteCheckedSemanticType(&analyzer, &source,
                         &field, &type.arguments)
-                    safe = parallelSemanticTransferSafeActive(
-                        &analyzer, &source, &resolved, &active)
+                    if transferableOwner && (resolved.kind.Matches("Raw") ||
+                        resolved.kind.Matches("RawConst")) {
+                        safe = semanticParallelHandleOptIn(
+                            &analyzer, &source, type.declaration, index)
+                    } else {
+                        safe = parallelSemanticTransferSafeActive(
+                            &analyzer, &source, &resolved, &active)
+                    }
                     fieldTypes.restore(index, $field)
                     index += 1
                 }

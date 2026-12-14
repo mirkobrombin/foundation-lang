@@ -376,6 +376,18 @@ When a generic function builds or transports such a closure, `T transferable` re
 concrete type argument to pass the same structural transfer check. The constraint is available on
 function type parameters; an unconstrained parameter is conservatively not transferable.
 
+A struct with a custom `drop` can opt in to transfer with `@concurrent.Transferable()`.
+A private raw pointer field in that struct can use `@concurrent.TransferableHandle()`
+when the native API permits using and releasing the handle on the destination executor.
+The wrapper author must establish that property for the pointer, its underlying object and
+the destructor. Raw pointer fields without this annotation still fail the structural check.
+
+Mark a raw pointer parameter with `@concurrent.Retaining()` when the callee can keep the
+pointer after it returns. A direct call to that function or method rejects an address
+taken from a local or a handle derived from a temporary owner, including through a raw
+pointer binding. The caller must keep the underlying object alive through its final use
+by the callee.
+
 ```foundation
 fn identity<T>(value T) T {
     value

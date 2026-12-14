@@ -1,0 +1,31 @@
+import std.concurrent
+
+struct Owner {
+    marker i32
+
+    fn Handle(self) *void {
+        // SAFETY: the fixture uses a null pointer to exercise source tracking.
+        unsafe {
+            return null<*void>()
+        }
+    }
+
+    fn drop(&self) void {
+        self.marker = 0
+    }
+}
+
+fn makeOwner() Owner {
+    Owner { marker = 1 }
+}
+
+fn retain(@concurrent.Retaining() handle *void) void {
+    discard handle
+}
+
+fn main() i32 {
+    retain(makeOwner().Handle())
+    const alias = makeOwner().Handle()
+    retain(alias)
+    0
+}

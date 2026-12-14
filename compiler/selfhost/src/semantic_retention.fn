@@ -1,0 +1,204 @@
+package foundation.compiler
+
+fn semanticRawHandle(&type semanticType) bool {
+    type.kind.Matches("Raw") || type.kind.Matches("RawConst")
+}
+
+fn semanticTemporaryHandleLocal(&analyzer semanticAnalyzer, local u64) bool {
+    const id = analyzer.state.currentFunction
+    var function = match analyzer.model.functions.take(id) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    const result = match function.locals.take(local) {
+        None: false
+        Some(value): {
+            const temporary = value.temporaryHandle
+            function.locals.restore(local, $value)
+            temporary
+        }
+    }
+    analyzer.model.functions.restore(id, $function)
+    result
+}
+
+fn recordSemanticTemporaryHandle(
+    &analyzer semanticAnalyzer,
+    &source program,
+    local u64,
+    expression u64,
+    &type semanticType
+) void {
+    if !semanticRawHandle(&type) ||
+        !semanticTemporaryHandleSource(&analyzer, &source, expression) {
+        return
+    }
+    const id = analyzer.state.currentFunction
+    var function = match analyzer.model.functions.take(id) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var value = match function.locals.take(local) {
+        None: panic("semantic local slot is empty")
+        Some(found): found
+    }
+    // A later assignment in one branch cannot clear the origin on other paths.
+    value.temporaryHandle = true
+    function.locals.restore(local, $value)
+    analyzer.model.functions.restore(id, $function)
+}
+
+fn semanticRetainingParameter(
+    &analyzer semanticAnalyzer,
+    id u64,
+    parameter u64
+) bool {
+    var function = match analyzer.model.functions.take(id) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var retained = false
+    if parameter < function.parameterAttributes.len() {
+        var attributes = match function.parameterAttributes.take(parameter) {
+            None: panic("semantic parameter attributes slot is empty")
+            Some(found): found
+        }
+        retained = semanticHasResolvedAttribute(
+            &analyzer, &attributes, "std.concurrent.Retaining")
+        function.parameterAttributes.restore(parameter, $attributes)
+    }
+    analyzer.model.functions.restore(id, $function)
+    retained
+}
+
+fn checkSemanticRetainingArgument(
+    &analyzer semanticAnalyzer,
+    &source program,
+    function u64,
+    parameter u64,
+    expression u64,
+    &type semanticType
+) void {
+    if !semanticRawHandle(&type) ||
+        !semanticRetainingParameter(&analyzer, function, parameter) ||
+        !semanticTemporaryHandleSource(&analyzer, &source, expression) {
+        return
+    }
+    analyzer.diagnostics.reportError(
+        "FDN2560", "retaining parameter cannot take a handle derived from a temporary or local address",
+        semanticExpressionSpan(&source, expression))
+}
+
+fn semanticHandleInput(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) bool {
+    var type = semanticExpressionType(&analyzer, expression)
+    if semanticRawHandle(&type) {
+        return semanticTemporaryHandleSource(&analyzer, &source, expression)
+    }
+    if containsSemanticBorrow(&type) && type.arguments.len() == 1 {
+        type = semanticTypeArgument(&type, 0)
+    }
+    !isSemanticPlaceExpression(&analyzer, &source, expression) &&
+        requiresSemanticDrop(&analyzer, &source, &type)
+}
+
+fn semanticHasTemporaryHandleInput(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &arguments arena<u64>,
+    addressOf bool
+) bool {
+    var index u64 = 0
+    while index < arguments.len() {
+        const expression = semanticArgumentID(&arguments, index)
+        if addressOf {
+            match semanticPlaceRootLocal(&analyzer, &source, expression) {
+                Some(local): { discard local return true }
+                None: {}
+            }
+        }
+        if semanticHandleInput(&analyzer, &source, expression) return true
+        index += 1
+    }
+    false
+}
+
+fn semanticTemporaryHandleSource(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) bool {
+    match semanticExpressionLocal(&analyzer, expression) {
+        None: {}
+        Some(local): { return semanticTemporaryHandleLocal(&analyzer, local) }
+    }
+    const node = match source.expressions.take(expression) {
+        None: panic("handle expression slot is empty")
+        Some(found): found
+    }
+    const expressionNode { value span } = node
+    var temporary = false
+    const restored = match value {
+        Call(payload): {
+            var call = payload
+            var arguments = semanticCallArgumentIDs(&call.arguments)
+            const addressOf = call.callee == "addressOf"
+            temporary = semanticHasTemporaryHandleInput(
+                &analyzer, &source, &arguments, addressOf)
+            expressionValue.Call(call)
+        }
+        Member(payload): {
+            var member = payload
+            match member.base {
+                None: {}
+                Some(base): {
+                    temporary = semanticHandleInput(&analyzer, &source, base)
+                }
+            }
+            if !temporary {
+                var arguments = semanticCallArgumentIDs(&member.arguments)
+                temporary = semanticHasTemporaryHandleInput(
+                    &analyzer, &source, &arguments, false)
+            }
+            expressionValue.Member(member)
+        }
+        Ownership(payload): {
+            temporary = semanticHandleInput(&analyzer, &source, payload.operand)
+            expressionValue.Ownership(payload)
+        }
+        Unary(payload): {
+            temporary = semanticHandleInput(&analyzer, &source, payload.operand)
+            expressionValue.Unary(payload)
+        }
+        Binary(payload): {
+            temporary = semanticHandleInput(&analyzer, &source, payload.left) ||
+                semanticHandleInput(&analyzer, &source, payload.right)
+            expressionValue.Binary(payload)
+        }
+        Conditional(payload): {
+            temporary = semanticHandleInput(&analyzer, &source, payload.thenValue) ||
+                semanticHandleInput(&analyzer, &source, payload.elseValue)
+            expressionValue.Conditional(payload)
+        }
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Array(payload): expressionValue.Array(payload)
+        Name(payload): expressionValue.Name(payload)
+        StructValue(payload): expressionValue.StructValue(payload)
+        Index(payload): {
+            temporary = semanticHandleInput(&analyzer, &source, payload.base)
+            expressionValue.Index(payload)
+        }
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode { value = restored span = span })
+    temporary
+}

@@ -1,0 +1,25 @@
+import std.concurrent
+
+@concurrent.Transferable()
+struct Handle {
+    @concurrent.TransferableHandle()
+    raw *void
+
+    fn drop(&self) void {}
+}
+
+fn sendHandle(pointer *void) transferable fn() void {
+    const owner = own Handle { raw = pointer }
+    fn() void capture($owner) {
+        discard owner.raw
+    }
+}
+
+fn main() i32 {
+    // SAFETY: the empty test handle is only passed as a value.
+    unsafe {
+        const operation = sendHandle(null<*void>())
+        operation()
+    }
+    0
+}

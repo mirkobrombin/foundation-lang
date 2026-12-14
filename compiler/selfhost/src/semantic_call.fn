@@ -764,15 +764,17 @@ fn analyzeSemanticCallInner(
             }
             expected = semanticExpected { present = true type = pattern }
         }
+        const argument = semanticArgumentID(&arguments, index)
         var analysis = semanticAnalyzeCallArgument(
             &analyzer,
             &source,
-            semanticArgumentID(&arguments, index),
+            argument,
             &expected,
             mode,
             span
         )
         var actual = replace analysis.type with invalidSemanticType()
+        checkSemanticRetainingArgument(&analyzer, &source, function, parameter, argument, &actual)
         var implicitBorrow = replace analysis.implicitBorrow with .None
         discard actualTypes.add(copySemanticType(&actual))
         discard argumentBorrows.add($implicitBorrow)
