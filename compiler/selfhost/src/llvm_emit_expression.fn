@@ -195,7 +195,9 @@ fn llvmEmitUnaryExpression(
     if cUnaryNegate(unary.operation) && !isSemanticFloating(&valueType) {
         const negated = llvmEmitCheckedNegate(
             &program, &builder, &module, &state, &valueType, value)
-        return llvmEmitted(negated, copySemanticType(&valueType), false, false)
+        var emitted = llvmEmitted(negated, copySemanticType(&valueType), false, false)
+        llvmMoveCleanups(&emitted, &operand)
+        return emitted
     }
     const result = llvmNextTemporary(&state)
     if cUnaryNegate(unary.operation) {
@@ -209,7 +211,9 @@ fn llvmEmitUnaryExpression(
             panic("LLVM unary operation is invalid")
         }
     }
-    llvmEmitted(result, copySemanticType(&valueType), false, false)
+    var emitted = llvmEmitted(result, copySemanticType(&valueType), false, false)
+    llvmMoveCleanups(&emitted, &operand)
+    emitted
 }
 
 fn llvmEmitOwnershipExpression(
