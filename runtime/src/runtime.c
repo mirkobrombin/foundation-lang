@@ -2296,18 +2296,14 @@ typedef struct fdn_windows_symbolic_link_reparse {
     WCHAR path[1];
 } fdn_windows_symbolic_link_reparse;
 
-static int32_t fdn_windows_read_symbolic_link(
-    const wchar_t *root, const fdn_string *relative_path,
-    uint64_t max_length, fdn_string *target, bool *directory) {
+static int32_t fdn_windows_read_symbolic_link_path(
+    const wchar_t *path, uint64_t max_length, fdn_string *target, bool *directory) {
     union {
         uint64_t alignment;
         unsigned char data[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
     } buffer;
     fdn_windows_symbolic_link_reparse *reparse =
         (fdn_windows_symbolic_link_reparse *)buffer.data;
-    wchar_t *path = fdn_windows_join_relative(root, relative_path);
-    HANDLE guards[129];
-    size_t guard_count = 0;
     HANDLE link;
     BY_HANDLE_FILE_INFORMATION info;
     DWORD returned = 0;
@@ -2316,7 +2312,6 @@ static int32_t fdn_windows_read_symbolic_link(
     const wchar_t *value;
     int32_t status;
     if (target == NULL || directory == NULL) {
-        fdn_dealloc(path);
         return 4;
     }
     fdn_string_drop(target);
@@ -2325,23 +2320,14 @@ static int32_t fdn_windows_read_symbolic_link(
     if (path == NULL) {
         return 3;
     }
-    status = fdn_windows_lock_relative_directories(
-        root, relative_path, 0, guards, &guard_count);
-    if (status != 0) {
-        fdn_dealloc(path);
-        return status;
-    }
     link = CreateFileW(path, 0,
                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                        NULL, OPEN_EXISTING,
                        FILE_FLAG_OPEN_REPARSE_POINT |
                            FILE_FLAG_BACKUP_SEMANTICS,
                        NULL);
-    fdn_dealloc(path);
     if (link == INVALID_HANDLE_VALUE) {
-        status = fdn_windows_fs_status(GetLastError());
-        fdn_windows_close_directory_guards(guards, guard_count);
-        return status;
+        return fdn_windows_fs_status(GetLastError());
     }
     if (GetFileInformationByHandle(link, &info) == 0) {
         status = fdn_windows_fs_status(GetLastError());
@@ -2387,7 +2373,26 @@ static int32_t fdn_windows_read_symbolic_link(
 
 cleanup:
     (void)CloseHandle(link);
-    fdn_windows_close_directory_guards(guards, guard_count);
+    return status;
+}
+
+static int32_t fdn_windows_read_symbolic_link(
+    const wchar_t *root, const fdn_string *relative_path,
+    uint64_t max_length, fdn_string *target, bool *directory) {
+    wchar_t *path = fdn_windows_join_relative(root, relative_path);
+    HANDLE guards[129];
+    size_t guard_count = 0;
+    int32_t status;
+    if (path == NULL) {
+        return 3;
+    }
+    status = fdn_windows_lock_relative_directories(
+        root, relative_path, 0, guards, &guard_count);
+    if (status == 0) {
+        status = fdn_windows_read_symbolic_link_path(path, max_length, target, directory);
+        fdn_windows_close_directory_guards(guards, guard_count);
+    }
+    fdn_dealloc(path);
     return status;
 }
 
@@ -3139,12 +3144,9 @@ static int32_t fdn_posix_open_root_parent(
     return 0;
 }
 
-static int32_t fdn_posix_read_symbolic_link(
-    int root, const fdn_string *relative_path, uint64_t max_length,
+static int32_t fdn_posix_read_symbolic_link_at(
+    int parent, const char *name, uint64_t max_length,
     fdn_string *target, bool *directory) {
-    int parent = -1;
-    char *copy = NULL;
-    char *name = NULL;
     struct stat info;
     size_t limit = max_length > SIZE_MAX - 1
                        ? SIZE_MAX - 1
@@ -3158,11 +3160,6 @@ static int32_t fdn_posix_read_symbolic_link(
     fdn_string_drop(target);
     *target = fdn_string_static("", 0);
     *directory = false;
-    status = fdn_posix_open_root_parent(root, relative_path, 0, &parent,
-                                        &copy, &name);
-    if (status != 0) {
-        return status;
-    }
     if (fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) != 0) {
         status = fdn_fs_status(errno);
         goto cleanup;
@@ -3211,6 +3208,21 @@ static int32_t fdn_posix_read_symbolic_link(
 
 cleanup:
     fdn_dealloc(buffer);
+    return status;
+}
+
+static int32_t fdn_posix_read_symbolic_link(
+    int root, const fdn_string *relative_path, uint64_t max_length,
+    fdn_string *target, bool *directory) {
+    int parent = -1;
+    char *copy = NULL;
+    char *name = NULL;
+    int32_t status = fdn_posix_open_root_parent(root, relative_path, 0, &parent,
+                                                &copy, &name);
+    if (status != 0) {
+        return status;
+    }
+    status = fdn_posix_read_symbolic_link_at(parent, name, max_length, target, directory);
     (void)close(parent);
     fdn_dealloc(copy);
     return status;
@@ -3850,6 +3862,30 @@ int32_t foundation_runtime_fs_tree_read(uint64_t handle,
         return status;
     }
 #endif
+}
+
+int32_t foundation_runtime_fs_read_link(const fdn_string *path,
+                                        uint64_t max_length,
+                                        fdn_string *target) {
+    bool directory = false;
+    int32_t status;
+#if defined(_WIN32)
+    wchar_t *native_path = fdn_windows_path(path);
+    if (native_path == NULL) {
+        return 3;
+    }
+    status = fdn_windows_read_symbolic_link_path(
+        native_path, max_length, target, &directory);
+#else
+    char *native_path = fdn_native_path(path);
+    if (native_path == NULL) {
+        return 3;
+    }
+    status = fdn_posix_read_symbolic_link_at(
+        AT_FDCWD, native_path, max_length, target, &directory);
+#endif
+    fdn_dealloc(native_path);
+    return status;
 }
 
 int32_t foundation_runtime_fs_tree_read_symbolic_link(

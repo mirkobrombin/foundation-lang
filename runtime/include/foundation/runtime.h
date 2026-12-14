@@ -302,6 +302,9 @@ int32_t foundation_runtime_fs_write_text_atomic(const fdn_string *path,
 int32_t foundation_runtime_fs_create_directory_tree(const fdn_string *path);
 int32_t foundation_runtime_fs_exists(const fdn_string *path, bool *result);
 int32_t foundation_runtime_fs_kind(const fdn_string *path, uint32_t *kind);
+int32_t foundation_runtime_fs_read_link(const fdn_string *path,
+                                        uint64_t max_length,
+                                        fdn_string *target);
 int32_t foundation_runtime_fs_canonicalize(const fdn_string *path,
                                            fdn_string *result);
 int32_t foundation_runtime_fs_rename(const fdn_string *source,

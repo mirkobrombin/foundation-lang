@@ -9,6 +9,7 @@ fn IsDirectory(path String) Result<bool, Error>
 fn Modified(path String) Result<u64, Error>
 fn OpenLines(path String) Result<own LineReader, Error>
 fn OpenDir(path String) Result<own DirReader, Error>
+fn ReadLink(path String) Result<String, HostError>
 fn OpenTree(path String, maxEntries u64, maxPathLength u64) Result<own TreeReader, Error>
 fn OpenRoot(path String) Result<own RootWriter, Error>
 task OpenFile($path String, mode FileMode) Result<own File, HostError>

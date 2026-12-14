@@ -259,12 +259,16 @@ static int run_test(int argc, char **argv) {
         fdn_string link_value = text(link_path);
         if (foundation_runtime_fs_kind(&link_value, &kind) != 0 || kind != 3 ||
             foundation_runtime_fs_canonicalize(&link_value, &contents) != 3 ||
+            foundation_runtime_fs_read_link(&link_value, 2, &contents) != 5 ||
+            foundation_runtime_fs_read_link(&link_value, 1048576, &contents) != 0 ||
+            !fdn_string_equal(contents, moved_value) ||
             foundation_runtime_fs_remove_file(&link_value) != 0) {
             fdn_string_drop(&contents);
             fdn_string_drop(&canonical);
             fdn_string_drop(&root);
             return 7;
         }
+        fdn_string_drop(&contents);
     }
 #endif
     if (foundation_runtime_fs_create_temp_file(&root, &prefix, &temporary_file) != 0 ||

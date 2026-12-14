@@ -76,6 +76,7 @@ extern c fn writeTextAtomicNative(path String, value String, limit u64) i32 as f
 extern c fn createDirectoryTreeNative(path String) i32 as foundation_runtime_fs_create_directory_tree
 extern c fn existsNative(path String, &result bool) i32 as foundation_runtime_fs_exists
 extern c fn kindNative(path String, &kind u32) i32 as foundation_runtime_fs_kind
+extern c fn readLinkNative(path String, limit u64, &target String) i32 as foundation_runtime_fs_read_link
 extern c fn canonicalizeNative(path String, &result String) i32 as foundation_runtime_fs_canonicalize
 extern c fn renameNative(source String, destination String) i32 as foundation_runtime_fs_rename
 extern c fn replaceNative(source String, destination String) i32 as foundation_runtime_fs_replace
@@ -246,6 +247,13 @@ fn Kind(path String) Result<EntryKind, HostError> {
 }
 
 // Resolves an existing path and rejects a symbolic final component.
+fn ReadLink(path String) Result<String, HostError> {
+    var target = ""
+    const status = readLinkNative(path, 1048576, &target)
+    if status != 0 return .Err(readHostErrorFor(status))
+    .Ok(target)
+}
+
 fn Canonicalize(path String) Result<String, HostError> {
     var result = ""
     const status = canonicalizeNative(path, &result)
