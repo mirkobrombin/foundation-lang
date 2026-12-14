@@ -8,6 +8,13 @@ const latestSdkNews = {
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
+export const javascriptLaunchPost = {
+  path: '/foundation-for-javascript/',
+  title: 'Foundation for JavaScript',
+  date: latestSdkNews.date,
+  description: 'I wanted to write this site in Foundation. Now you can start a Vite app in .fn or use Foundation for one part of a JavaScript or TypeScript project.',
+};
+
 export const sintyBuildPost = {
   path: '/sinty-build/',
   title: 'Why a Sinty desktop build took hours',
@@ -35,6 +42,7 @@ export const pages = {
   '/examples/': { description: 'Run Foundation examples for state machines, ownership, workflows, and play the Orbital Links 3D game.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [javascriptLaunchPost.path]: { description: javascriptLaunchPost.description, kind: 'BlogPosting', date: javascriptLaunchPost.date },
   [sintyTimingPost.path]: { description: sintyTimingPost.description, kind: 'BlogPosting', date: sintyTimingPost.date },
   [sintyBuildPost.path]: { description: sintyBuildPost.description, kind: 'BlogPosting', date: sintyBuildPost.date },
   '/introducing-foundation/': { description: 'Why Foundation grew out of Go Foundation and how it brings application rules into the language.', kind: 'BlogPosting', date: '2026-12-01' },
@@ -70,6 +78,7 @@ export function bookAlternates(path) {
 }
 
 export function coverFor(path) {
+  if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
   if (path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
@@ -107,6 +116,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...javascriptLaunchPost, url: absolute(javascriptLaunchPost.path) },
   { ...sintyTimingPost, url: absolute(sintyTimingPost.path) },
   { ...sintyBuildPost, url: absolute(sintyBuildPost.path) },
   ...sdkReleases,

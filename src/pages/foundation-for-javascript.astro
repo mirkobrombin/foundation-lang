@@ -1,0 +1,61 @@
+---
+import ViteFoundation from '../components/ViteFoundation.astro';
+import Document from '../layouts/Document.astro';
+import { javascriptLaunchPost as post, sdkPath, sdkVersion } from '../site.mjs';
+
+const date = new Date(post.date).toLocaleDateString('en-GB', {
+    dateStyle: 'long',
+    timeZone: 'UTC',
+});
+---
+<Document title={post.title + ' | Foundation Lang'} path={post.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="launch-mark"><ViteFoundation /></div>
+            <div class="news-meta"><time datetime={post.date}>{date}</time><span>Mirko Brombin</span></div>
+            <h1>{post.title}</h1>
+            <p class="news-deck">{post.description}</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#site">Starting with this site</a></li>
+                    <li><a href="#vite">Your first <code>main.fn</code></a></li>
+                    <li><a href="#interop">One file in the app you already have</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="site">Starting with this site</h2>
+                <p>This site uses Astro. I wanted to keep writing pages in Astro and use Foundation for the parts that have to do something in the browser. The release search on the <a href="/news/">News page</a> is one of them. The <a href="/javascript/#first-app">Sudoku demo</a> is a bigger example. The grid and controls are HTML and CSS. Foundation checks whether you can place a number, updates the board, and notices when you've solved it. You can play it and read the files on the same page.</p>
+                <p>Vite compiles the <code>.fn</code> files to JavaScript. When I edit a file on the development server, I can see the change in the browser and set a breakpoint on the Foundation line in DevTools. I use the same source when I build the site for production.</p>
+
+                <h2 id="vite">Your first <code>main.fn</code></h2>
+                <p>Install <a href={sdkPath('releases/tag')}>Foundation SDK {sdkVersion}</a> and <a href="/docs/javascript-web/#configure-the-sdk">set up the compiler</a>, then try the starter.</p>
+                <figure class="snippet"><pre><code>{`npm create @foundation-lang/app@latest my-app
+cd my-app
+npm install
+npm run dev`}</code></pre></figure>
+                <p>Pick Foundation in the starter and open <code>src/main.fn</code>. Edit the greeting, save it, and watch the page change. The project is a Vite app, so you can keep your npm packages and add a stylesheet or a framework when you need one.</p>
+
+                <h2 id="interop">One file in the app you already have</h2>
+                <p>If you've already got a Vite project, add <a href="https://www.npmjs.com/package/@foundation-lang/vite">the Foundation plugin</a> and import a <code>.fn</code> module from JavaScript or TypeScript. I'd start with a rule that's easy to describe and annoying to check in every caller. In the <a href="/javascript/#try-it">checkout demo</a>, the order can go from cart to paid once. TypeScript calls the Foundation module to make that decision, and Foundation calls back into TypeScript to format the total.</p>
+                <p>Foundation checks ownership inside the module and runs its cleanup when a value goes out of scope. The JavaScript engine still collects JavaScript objects. When you need to see why a call returned an error, you can step through the original <code>.fn</code> source with the generated source map.</p>
+                <p class="article-links"><a href="/javascript/">Try Foundation for JavaScript</a><a href="/docs/javascript-web/">Read the JavaScript and Vite guide</a></p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+
+<style>
+    .launch-mark {
+        margin-block-end: 1.5rem;
+    }
+</style>
