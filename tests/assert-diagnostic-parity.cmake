@@ -4,6 +4,7 @@ endif()
 
 set(differences "")
 set(compared 0)
+set(checked_updates 0)
 
 # Checks one input with both compilers and records any difference in status,
 # standard output, or standard error. Only line endings are normalized. A
@@ -46,11 +47,43 @@ function(compare_check label)
     set(differences "${differences}" PARENT_SCOPE)
 endfunction()
 
+# Intentional self-host diagnostic changes carry their own exact locations
+# and messages. Keep comparing all other fixtures to the historical compiler.
+file(STRINGS "${ROOT}/tests/fixtures/selfhost-reject-diagnostics.txt" updated_rejections)
+foreach(entry IN LISTS updated_rejections)
+    string(FIND "${entry}" "|" separator)
+    string(SUBSTRING "${entry}" 0 "${separator}" name)
+    math(EXPR start "${separator} + 1")
+    string(SUBSTRING "${entry}" "${start}" -1 diagnostic)
+    list(APPEND "updated_rejection_${name}" "${diagnostic}")
+endforeach()
+
+function(check_updated_rejection name source)
+    execute_process(
+        COMMAND "${COMPILER}" check "${source}"
+        RESULT_VARIABLE status
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE error
+    )
+    string(REGEX MATCHALL "[0-9]+:[0-9]+: error\\[FDN[0-9]+\\]: [^\r\n]+" diagnostics "${error}")
+    if(NOT status EQUAL 1 OR NOT output STREQUAL "" OR
+       NOT diagnostics STREQUAL "${updated_rejection_${name}}")
+        message(FATAL_ERROR
+            "${name} expected ${updated_rejection_${name}}, exited with ${status}:\n"
+            "${output}${error}")
+    endif()
+endfunction()
+
 file(GLOB rejected "${ROOT}/tests/cases/reject/*.fn")
 list(SORT rejected)
 foreach(source IN LISTS rejected)
     get_filename_component(name "${source}" NAME_WE)
-    compare_check("reject/${name}" "${source}")
+    if(DEFINED "updated_rejection_${name}")
+        check_updated_rejection("${name}" "${source}")
+        math(EXPR checked_updates "${checked_updates} + 1")
+    else()
+        compare_check("reject/${name}" "${source}")
+    endif()
 endforeach()
 
 file(GLOB freestanding "${ROOT}/tests/cases/freestanding-reject/*.fn")
@@ -75,3 +108,4 @@ if(NOT differences STREQUAL "")
     message(FATAL_ERROR "diagnostics differ from stage0:\n${differences}")
 endif()
 message(STATUS "diagnostics of ${compared} inputs match stage0 byte for byte")
+message(STATUS "diagnostics of ${checked_updates} updated inputs match their snapshots")

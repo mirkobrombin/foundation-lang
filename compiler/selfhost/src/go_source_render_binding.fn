@@ -35,15 +35,17 @@ fn goRenderResultCheck(
     }
     goRenderBlock(&emitter, &program, &function, &output, elseBlock, depth + 1)
     match fallback {
-        None: goWrite(&output, indentation + "}\n")
+        None: {}
         Some(expression): {
             if !goBlockTerminates(&function, elseBlock) {
+                const sink goSourceSink = .DiscardValue if text.IsEmpty(destination) else .AssignValue
                 discard goRenderValueStatement(&emitter, &program, &function, &output,
-                    expression, .AssignValue, destination, depth + 1)
+                    expression, sink, destination, depth + 1)
             }
-            goWrite(&output, indentation + "} else {\n")
         }
     }
+    const closing = "}\n" if text.IsEmpty(destination) else "} else {\n"
+    goWrite(&output, indentation + closing)
     .Some(temporary)
 }
 
@@ -57,7 +59,13 @@ fn goRenderLetElse(
 ) void {
     const localName = goTextAt(&emitter.currentLocals, binding.local)
     const indentation = goIndent(depth)
-    const hasFallback = monomorphU64Present(binding.fallback)
+    const hasFallback = match binding.fallback {
+        None: false
+        Some(expression): {
+            const type = cExpressionTypeAt(&function, expression)
+            !type.kind.Matches("Never") && !goBlockTerminates(&function, binding.elseBlock)
+        }
+    }
     if hasFallback {
         var type = cLocalTypeAt(&function, binding.local)
         const rendered = match goSourceType(&emitter, &program, &type) {
@@ -67,7 +75,8 @@ fn goRenderLetElse(
         goWrite(&output, indentation + "var " + localName + " " + rendered + "\n")
     }
     const temporary = match goRenderResultCheck(&emitter, &program, &function, &output,
-        binding.initializer, binding.errorLocal, binding.elseBlock, binding.fallback, localName, depth) {
+        binding.initializer, binding.errorLocal, binding.elseBlock, binding.fallback,
+        text.Copy(localName) if hasFallback else "", depth) {
         None: {
             return
         }
