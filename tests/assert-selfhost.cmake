@@ -279,7 +279,7 @@ foreach(backend IN ITEMS llvm c)
     run_checked("${backend} short-circuit temporary cleanup" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
     foreach(fixture IN ITEMS
-            else-fallback channel-else-fallback numeric-literal-context once-closure)
+            else-fallback channel-else-fallback numeric-literal-context once-closure shared-owner)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/accept/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/accept/${fixture}.out"

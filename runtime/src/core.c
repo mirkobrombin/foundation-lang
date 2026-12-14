@@ -665,6 +665,54 @@ void foundation_runtime_callback_box_destroy(void *data) {
     fdn_dealloc(box);
 }
 
+typedef struct fdn_shared {
+    fdn_handle_count references;
+    void *environment;
+    fdn_shared_call invoke;
+    void (*drop)(void *);
+} fdn_shared;
+
+uintptr_t fdn_shared_open(void *environment, fdn_shared_call invoke, void (*drop)(void *)) {
+    fdn_shared *shared = fdn_alloc(sizeof(*shared));
+#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+    shared->references = 1;
+#else
+    atomic_init(&shared->references, 1);
+#endif
+    shared->environment = environment;
+    shared->invoke = invoke;
+    shared->drop = drop;
+    return (uintptr_t)shared;
+}
+
+void *fdn_shared_environment(uintptr_t handle) {
+    const fdn_shared *shared = (const fdn_shared *)handle;
+    return shared->environment;
+}
+
+fdn_shared_call fdn_shared_invoke(uintptr_t handle) {
+    const fdn_shared *shared = (const fdn_shared *)handle;
+    return shared->invoke;
+}
+
+uintptr_t foundation_runtime_shared_retain(uintptr_t handle) {
+    fdn_shared *shared = (fdn_shared *)handle;
+    fdn_handle_count_add(&shared->references);
+    return handle;
+}
+
+void foundation_runtime_shared_release(uintptr_t handle) {
+    if (handle == 0) return;
+    fdn_shared *shared = (fdn_shared *)handle;
+#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+    if (InterlockedDecrement64(&shared->references) != 0) return;
+#else
+    if (atomic_fetch_sub_explicit(&shared->references, 1, memory_order_acq_rel) != 1) return;
+#endif
+    if (shared->drop != NULL) shared->drop(shared->environment);
+    fdn_dealloc(shared);
+}
+
 #if defined(FDN_BYTE_THREAD_CACHE)
 typedef struct fdn_byte_cache {
     void *slots[FDN_BYTE_CACHE_COUNT];

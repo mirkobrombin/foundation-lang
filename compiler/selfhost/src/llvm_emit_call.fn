@@ -524,6 +524,13 @@ fn llvmEmitDirectCall(
         panic("LLVM function call target is invalid")
     }
     var target = cFunctionAt(&program, call.function)
+    match sharedRuntimeOperation(target) {
+        None: {}
+        Some(open): {
+            return llvmEmitSharedCall(&builder, &module, &program, &state, &call,
+                &types, &values, &valueType, open)
+        }
+    }
     const structResult = llvmCImportResult(&program, &target, true)
     const indirect = llvmUsesExternalResultPointer(&target) || structResult.indirect
     const diverges = target.diverges
@@ -1085,4 +1092,44 @@ fn llvmEmitRawMemory(
     }
     llvmInstruction(&builder, &state, result + " = ptrtoint ptr " + first + " to " + size)
     result
+}
+
+fn llvmEmitSharedCall(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &types arena<semanticType>,
+    &values arena<String>,
+    &valueType semanticType,
+    open bool
+) llvmEmittedValue {
+    const first = llvmOrderedArgument(&call, &values, 0)
+    const width = llvmSizeType(&program)
+    if open {
+        llvmRequireExternal(&module, "fdn_shared_open",
+            width + " @fdn_shared_open(ptr, ptr, ptr)")
+        const environment = llvmNextTemporary(&state)
+        const invoke = llvmNextTemporary(&state)
+        const drop = llvmNextTemporary(&state)
+        const handle = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, environment + " = extractvalue %fdn.function " + first + ", 0")
+        llvmInstruction(&builder, &state, invoke + " = extractvalue %fdn.function " + first + ", 1")
+        llvmInstruction(&builder, &state, drop + " = extractvalue %fdn.function " + first + ", 2")
+        llvmInstruction(&builder, &state, handle + " = call " + width +
+            " @fdn_shared_open(ptr " + environment + ", ptr " + invoke + ", ptr " + drop + ")")
+        return llvmEmitted(handle, copySemanticType(&valueType), false, false)
+    }
+    llvmRequireExternal(&module, "fdn_shared_environment", "ptr @fdn_shared_environment(" + width + ")")
+    llvmRequireExternal(&module, "fdn_shared_invoke", "ptr @fdn_shared_invoke(" + width + ")")
+    const environment = llvmNextTemporary(&state)
+    const invoke = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, environment + " = call ptr @fdn_shared_environment(" + width + " " + first + ")")
+    llvmInstruction(&builder, &state, invoke + " = call ptr @fdn_shared_invoke(" + width + " " + first + ")")
+    const visitor = llvmOrderedArgument(&call, &values, 1)
+    var visitorType = semanticTypeArenaAt(&types, 1)
+    llvmInstruction(&builder, &state, "call void " + invoke + "(ptr " + environment +
+        ", " + llvmTypeName(&program, &visitorType) + " " + visitor + ")")
+    llvmVoidValue()
 }

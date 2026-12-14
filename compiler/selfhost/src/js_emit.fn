@@ -226,6 +226,28 @@ fn jsArithmetic(
 }
 
 fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
+    if value.packageName == "std.shared" {
+        match sharedRuntimeOperation(value) {
+            None: {}
+            Some(open): {
+                state.usesStorage = true
+                return "fdnSharedOpen" if open else "fdnSharedVisit"
+            }
+        }
+        match copyFirStringOption(value.cSymbol) {
+            None: {}
+            Some(symbol): {
+                if symbol == "foundation_runtime_shared_retain" {
+                    state.usesStorage = true
+                    return "fdnSharedRetain"
+                }
+                if symbol == "foundation_runtime_shared_release" {
+                    state.usesStorage = true
+                    return "fdnSharedRelease"
+                }
+            }
+        }
+    }
     if value.packageName == "foundation.browser" {
         const name = metadataShortName(value.name)
         if name == "Count" || name == "Text" || name == "SetHidden" ||
@@ -320,7 +342,7 @@ fn jsCall(
             var target = cFunctionAt(&program, value.function)
             const intrinsic = jsLibraryFunction(&state, &target)
             callee = text.Copy(intrinsic)
-            passesContext = intrinsic == "fdnCancellationRequested"
+            passesContext = intrinsic == "fdnCancellationRequested" || intrinsic == "fdnSharedVisit"
             if text.IsEmpty(intrinsic) {
                 if !jsFunctionSupported(&target) {
                     return jsFail(&state, "unsupported function " + target.name, span)

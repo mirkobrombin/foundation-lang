@@ -849,6 +849,11 @@ some continuing control paths, moving while borrowed, or leaving an outer owner 
 iteration is a compile-time error. Copy types keep copy semantics. A composite containing an owner
 or String is move-only and receives generated move and drop glue.
 
+`std.shared.Shared<T>` lets callbacks hold references to the same owned value within an executor.
+`shared.New($value)` transfers the value into shared storage. `Clone()` acquires another
+reference, and `With(visitor)` gives the visitor read access for one call. Dropping the last
+reference destroys the payload.
+
 `view T` is the compiler representation of a shared read-only borrow. `edit T` is the representation
 of an exclusive mutable borrow. A plain parameter requests read access, `&name T` requests edit
 access, and `$name T` requests transfer. Calls use the same plain, `&`, and `$` modes. Bindings,

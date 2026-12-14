@@ -121,6 +121,15 @@ fn jsStorageRuntime() String {
         "    const ref = contract.reference ? contract.data : fdnFieldRef(contract, 'data');\n" +
         "    return fdnContract(ref, table, true, false);\n" +
         "}\n" +
+        "function fdnSharedOpen(reader) { return { reader, references: 1 }; }\n" +
+        "function fdnSharedRetain(value) { value.references += 1; return value; }\n" +
+        "function fdnSharedRelease(value) {\n" +
+        "    if (!value || --value.references !== 0) return;\n" +
+        "    const reader = value.reader;\n" +
+        "    value.reader = undefined;\n" +
+        "    return fdnDrop(reader);\n" +
+        "}\n" +
+        "function fdnSharedVisit(value, visitor) { return value.reader.call(this, visitor); }\n" +
         "const fdnReceivers = [];\n" +
         "function fdnDrop(value) {\n" +
         "    if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return;\n" +

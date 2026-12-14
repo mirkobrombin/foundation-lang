@@ -927,13 +927,19 @@ fn cEmitEvaluatedCall(
     if !state.frameless {
         cEmitLocation(&builder, span, depth)
     }
-    const invocation = cCallInvocation(
-        &program, &function, &call, &arguments, state.taskPoll)
     var targetDiverges = false
     if cCallKindFunction(call.kind) && call.function < program.functions.len() {
         const target = cFunctionAt(&program, call.function)
+        match sharedRuntimeOperation(target) {
+            None: {}
+            Some(open): {
+                return cEmitSharedCall(&builder, &function, &state, &call, &arguments, open, depth)
+            }
+        }
         targetDiverges = target.diverges
     }
+    const invocation = cCallInvocation(
+        &program, &function, &call, &arguments, state.taskPoll)
     if cCallKindPanic(call.kind) || targetDiverges {
         cWrite(&builder, cIndent(depth) + invocation + ";\n")
         return cEmitted("", true)
@@ -956,4 +962,38 @@ fn cEmitEvaluatedCall(
         cWrite(&builder, cIndent(depth) + receiver + " = NULL;\n")
     }
     cEmitted($temporary, false)
+}
+
+fn sharedRuntimeOperation(function firFunction) Option<bool> {
+    if function.packageName != "std.shared" return .None
+    const name = metadataShortName(function.name)
+    if name == "open" return .Some(true)
+    if name == "visit" return .Some(false)
+    .None
+}
+
+fn cEmitSharedCall(
+    &builder text.Builder,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &call firCallExpression,
+    &arguments arena<String>,
+    open bool,
+    depth u64
+) cEmittedExpression {
+    const first = cOrderedArgument(&call, &arguments, 0)
+    const indent = cIndent(depth)
+    if open {
+        const handle = cNextTemporary(&state)
+        cWrite(&builder, indent + "uintptr_t " + handle + " = fdn_shared_open(" +
+            first + ".fdn_env, (fdn_shared_call)" + first + ".fdn_call, " +
+            first + ".fdn_drop);\n")
+        return cEmitted($handle, false)
+    }
+    var visitorType = cExpressionTypeAt(&function, cU64At(&call.arguments, 1))
+    const visitor = cOrderedArgument(&call, &arguments, 1)
+    cWrite(&builder, indent + "((void (*)(void *, " + cTypeName(&visitorType) +
+        "))fdn_shared_invoke(" + first + "))(fdn_shared_environment(" + first + "), " +
+        visitor + ");\n")
+    cEmitted("", false)
 }

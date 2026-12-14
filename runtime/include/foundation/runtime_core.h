@@ -161,6 +161,13 @@ fdn_callback_box *fdn_callback_box_new(void *environment, void (*invoke)(void),
                                         void (*drop)(void *));
 void foundation_runtime_callback_box_destroy(void *data);
 
+typedef void (*fdn_shared_call)(void);
+uintptr_t fdn_shared_open(void *environment, fdn_shared_call invoke, void (*drop)(void *));
+void *fdn_shared_environment(uintptr_t handle);
+fdn_shared_call fdn_shared_invoke(uintptr_t handle);
+uintptr_t foundation_runtime_shared_retain(uintptr_t handle);
+void foundation_runtime_shared_release(uintptr_t handle);
+
 bool fdn_utf8_valid(const char *value, size_t length);
 #ifdef __cplusplus
 [[noreturn]] void fdn_panic(fdn_string message);

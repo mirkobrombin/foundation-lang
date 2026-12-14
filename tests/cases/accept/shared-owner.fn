@@ -1,0 +1,33 @@
+import std.shared
+
+struct Message {
+    Text String
+
+    fn drop(&self) void {
+        print("drop " + self.Text)
+    }
+}
+
+fn display(value Message) void {
+    print(value.Text)
+}
+
+fn main() i32 {
+    const original = shared.New(Message { Text = "note" })
+    const first = original.Clone()
+    const second = original.Clone()
+    discard original
+    const left = fn() void capture($first) {
+        first.With(display)
+    }
+    const right = fn() void capture($second) {
+        second.With(display)
+    }
+    left()
+    discard left
+    print("first released")
+    right()
+    discard right
+    print("all released")
+    0
+}

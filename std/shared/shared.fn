@@ -1,0 +1,50 @@
+package std.shared
+
+extern c fn retain(handle usize) usize as foundation_runtime_shared_retain
+extern c fn release(handle usize) void as foundation_runtime_shared_release
+
+// Owns one reference to a value that other Shared instances may also hold.
+struct Shared<T> {
+    handle usize
+
+    // Acquires a reference to the same value.
+    fn Clone(self) Shared<T> {
+        Shared<T> { handle = retain(self.handle) }
+    }
+
+    // Runs visitor with read access to the shared value.
+    fn With(self, visitor fn(T) void) void {
+        visit<T>(self.handle, visitor)
+    }
+
+    fn drop(&self) void {
+        release(self.handle)
+        self.handle = 0
+    }
+}
+
+fn requireSharedRuntime() void {
+    const fail = fn() void {
+        panic("missing Shared runtime")
+    }
+    fail()
+}
+
+fn open<T>($reader fn(fn(T) void) void) usize {
+    discard reader
+    requireSharedRuntime()
+    0
+}
+
+fn visit<T>(handle usize, visitor fn(T) void) void {
+    discard handle
+    discard visitor
+    requireSharedRuntime()
+}
+
+fn New<T>($value T) Shared<T> {
+    const reader = fn(visitor fn(T) void) void capture($value) {
+        visitor(value)
+    }
+    Shared<T> { handle = open<T>($reader) }
+}
