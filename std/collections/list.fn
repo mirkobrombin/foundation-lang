@@ -20,6 +20,24 @@ struct List<T> {
         self.length == 0
     }
 
+    // Returns a copy of the value at index, with the head at index zero.
+    fn At(&self, index i32, clone fn(T) T) Option<T> {
+        if index < 0 || index >= self.length return .None
+        const head = replace self.head with .None
+        var traversal = listReverse<T> { current = head reversed = .None }
+        var remaining = index
+        while remaining > 0 {
+            if !traversal.step() {
+                panic("collection list length invariant failed")
+            }
+            remaining -= 1
+        }
+        const value = cloneHead(traversal.current, clone)
+        const listReverse { current reversed } = traversal
+        self.head = reverseNodes($reversed, $current)
+        value
+    }
+
     fn PushFront(&self, $value T) void {
         const previous = replace self.head with .None
         self.head = .Some(own listNode { value = value next = previous })
@@ -46,6 +64,13 @@ struct List<T> {
 
     fn drop(&self) void {
         self.clear()
+    }
+}
+
+fn cloneHead<T>(nodes Option<own listNode<T>>, clone fn(T) T) Option<T> {
+    match nodes {
+        None: .None
+        Some(node): .Some(clone(node.value))
     }
 }
 

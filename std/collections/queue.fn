@@ -12,6 +12,15 @@ struct Queue<T> {
         self.Len() == 0
     }
 
+    // Returns a copy of the value at index in dequeue order.
+    fn At(&self, index i32, clone fn(T) T) Option<T> {
+        if index < 0 return .None
+        const frontCount = self.front.Len()
+        if index < frontCount return self.front.At(index, clone)
+        const backIndex = self.back.Len() - 1 - (index - frontCount)
+        self.back.At(backIndex, clone)
+    }
+
     fn Enqueue(&self, $value T) void {
         self.back.PushFront($value)
     }

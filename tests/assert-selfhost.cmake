@@ -254,6 +254,10 @@ require_hello_output("C run" "${command_output}")
 foreach(backend IN ITEMS llvm c)
     run_checked("${backend} transferable native handle" "${COMPILER}" run
         "${ROOT}/tests/cases/accept/transferable-native-handle.fn" --backend "${backend}")
+    run_selfhost_script("${backend} collection index" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/collection-at.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/collection-at.out"
+        "-DBACKEND=${backend}")
     run_selfhost_script("${backend} scalar edit read" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/edit-scalar-read.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/edit-scalar-read.out"
