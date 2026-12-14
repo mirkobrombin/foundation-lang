@@ -164,10 +164,12 @@ fn runShellScript(input String, arguments [String]) i32 {
     const checkedProgram { loaded as project model } = checked
     var source = project
     var semantic = model
-    var program = lowerProgram(&source.program, &semantic)
+    const program = lowerProgram(&source.program, &semantic)
+    discard semantic
+    discard source
     if cache.Handle != 0 {
         const status = linkCompilerProgram(
-            sourcePath, cache.Temporary, sdk, &program, &target, &options)
+            sourcePath, cache.Temporary, sdk, $program, &target, &options)
         if status != 0 return status
         if standalone {
             const unchanged = match shellStandaloneKey(sourcePath, sdk) {
@@ -191,7 +193,7 @@ fn runShellScript(input String, arguments [String]) i32 {
     }
     const executable = compilerExecutablePath(directory, "script")
     var status = linkCompilerProgram(
-        sourcePath, executable, sdk, &program, &target, &options)
+        sourcePath, executable, sdk, $program, &target, &options)
     if status == 0 {
         status = callShellScript(executable, arguments, false)
     }

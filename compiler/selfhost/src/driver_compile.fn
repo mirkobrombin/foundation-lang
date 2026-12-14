@@ -697,18 +697,18 @@ fn runCompilerBuildWithOverlays(
     }
     const loweredProgram { loaded program } = lowered
     discard loaded
-    var loweredProgramValue = program
-    linkCompilerProgram(input, outputPath, root, &loweredProgramValue, &target, &options)
+    linkCompilerProgram(input, outputPath, root, $program, &target, &options)
 }
 
 fn linkCompilerProgram(
     input String,
     outputPath String,
     root String,
-    &program firProgram,
+    $program own firProgram,
     &target compilerBuildTarget,
     &options compilerNativeOptions
 ) i32 {
+    var emissionProgram = program
     const temporary = match createCompilerTempDirectory() {
         None: {
             return 1
@@ -732,9 +732,10 @@ fn linkCompilerProgram(
     const timings = compilerTimingEnabled()
     const emitting = compilerTimingStamp(timings)
     const written = writeCompilerGeneratedProgram(
-        input, &program, &target, &options, temporary, "program", .None,
+        input, &emissionProgram, &target, &options, temporary, "program", .None,
         !text.IsEmpty(ltoClang))
     compilerReportTime(emitting, "emit")
+    discard emissionProgram
     const generated = match written {
         None: {
             removeCompilerTempDirectory(temporary)
