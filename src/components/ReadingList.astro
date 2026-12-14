@@ -1,4 +1,5 @@
 ---
+import CodeFrame from './CodeFrame.astro';
 import CodeFileMark from './CodeFileMark.astro';
 import main from '../../examples/reading-list/src/main.fn?raw';
 import html from '../../examples/reading-list/index.html?raw';
@@ -15,8 +16,8 @@ const files = [
 ];
 const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|if|return|var|const|while|export|from)\b)/g;
 ---
-<div class="reading-workbench">
-    <div class="file-list" aria-label="App files">
+<CodeFrame class="reading-workbench">
+    <div class="file-list code-frame-bar" aria-label="App files">
         {files.map(([name], index) => (
             <button type="button" aria-controls={'reading-file-' + index} aria-pressed={index === 0}>
                 <CodeFileMark name={name} />
@@ -33,26 +34,18 @@ const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|if|return|var|const|wh
                 )}</code></pre>
             ))}
         </div>
-        <div class="sample-note">
+        <div class="sample-note code-frame-side">
             <iframe src="/reading-list/index.html" title="Live Foundation reading list" loading="lazy"></iframe>
         </div>
     </div>
-</div>
+</CodeFrame>
 <script>
     import { InstallReadingTabs } from '../javascript/reading-tabs.fn';
 
     InstallReadingTabs();
 </script>
 <style>
-    .reading-workbench {
-        border: 1px solid var(--code-border);
-        border-radius: 1rem;
-        overflow: hidden;
-        color: #ece5ed;
-        text-align: start;
-    }
-    .file-list { flex-wrap: wrap; border-radius: 0; }
-    .sample { border-radius: 0; }
+    .reading-workbench { text-align: start; }
     .source-code pre {
         box-sizing: border-box;
         height: 23rem;
@@ -61,10 +54,7 @@ const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|if|return|var|const|wh
         white-space: pre-wrap;
         overflow-wrap: anywhere;
     }
-    .sample-note { padding: 0; }
-    code { color: inherit; }
-    .syntax-keyword { color: #ff84b5; }
-    .syntax-string { color: #d7bcff; }
+    .reading-workbench .sample-note { padding: 0; }
     iframe { display: block; width: 100%; height: 23rem; border: 0; }
     @media (max-width: 48rem) {
         .source-code pre { height: 16rem; }

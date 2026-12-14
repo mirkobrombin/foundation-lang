@@ -1,4 +1,5 @@
 ---
+import CodeFrame from './CodeFrame.astro';
 import CodeFileMark from './CodeFileMark.astro';
 import FrameworkMark from './FrameworkMark.astro';
 import { frameworks } from '../javascript/framework-examples.mjs';
@@ -28,8 +29,8 @@ const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|v
             { name: configFile ?? 'vite.config.mjs', source: config },
         ];
         const read = books.filter(book => book.read).length;
-        return <div id={'framework-' + id} class="framework-workbench" hidden={id !== 'astro'}>
-            <div class="file-list" role="group" aria-label={name + ' example files'}>
+        return <CodeFrame id={'framework-' + id} class="framework-workbench" hidden={id !== 'astro'}>
+            <div class="file-list code-frame-bar" role="group" aria-label={name + ' example files'}>
                 {files.map((entry, index) => (
                     <button type="button" data-framework={id} aria-controls={'framework-' + id + '-file-' + index} aria-pressed={index === 0}>
                         <CodeFileMark name={entry.name} />
@@ -46,7 +47,7 @@ const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|v
                         )}</code></pre>
                     ))}
                 </div>
-                <div class="sample-note">
+                <div class="sample-note code-frame-side">
                     <div class="preview-label"><span class="file-mark"><FrameworkMark {id} size={id === "astro" ? 24 : 18} onDark /></span> {name} preview</div>
                     <div class="reading-app" data-accent={id}>
                         <h4 class="reading-title">Reading list</h4>
@@ -63,7 +64,7 @@ const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|v
                     </div>
                 </div>
             </div>
-        </div>;
+        </CodeFrame>;
     })}
 </section>
 <script>
@@ -109,14 +110,7 @@ const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|v
         opacity: 1;
         translate: 0 -.16rem;
     }
-    .framework-workbench { border: 1px solid var(--code-border); border-radius: 1rem; overflow: hidden; color: #ece5ed; }
-    .file-list { border-radius: 0; flex-wrap: wrap; }
-    .sample { border-radius: 0; }
     .source-code pre { margin: 0; height: 23rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .syntax-keyword { color: #ff84b5; }
-    .syntax-string { color: #d7bcff; }
-    .file-mark { display: inline-flex; align-items: center; flex: none; }
-    .sample-note { background: #1d1822; }
     .preview-label { color: #cabbcf; display: flex; align-items: center; gap: .55rem; margin-bottom: .85rem; font: .78rem var(--mono); }
     @media (max-width: 30rem) {
         .framework-choices button { font-size: .77rem; }

@@ -1,4 +1,5 @@
 ---
+import CodeFrame from "./CodeFrame.astro";
 import CodeFileMark from "./CodeFileMark.astro";
 import ViteFoundation from "./ViteFoundation.astro";
 import ReadingList from "./ReadingList.astro";
@@ -24,15 +25,15 @@ import FrameworkShowcase from "./FrameworkShowcase.astro";
         </div>
         <div class="javascript-preview" id="vite-new-app"><ReadingList /></div>
         <div class="javascript-preview" id="vite-mixed-app" hidden>
-        <figure aria-label="TypeScript importing a Foundation module">
+        <CodeFrame as="figure" class="mixed-frame" aria-label="TypeScript importing a Foundation module">
             <div class="pane">
-            <div class="file code-tab"><CodeFileMark name="app.ts" /> app.ts</div>
+            <div class="file code-tab code-frame-bar"><CodeFileMark name="app.ts" /> app.ts</div>
             <pre><code><span>import</span> &#123; Pay &#125; <span>from</span> <b>"./checkout.fn"</b>
 
 Pay(<strong>false</strong>, 2590)</code></pre>
             </div>
             <div class="pane">
-            <div class="file code-tab"><CodeFileMark name="checkout.fn" /> checkout.fn</div>
+            <div class="file code-tab code-frame-bar"><CodeFileMark name="checkout.fn" /> checkout.fn</div>
             <pre><code><span>state_machine</span> Checkout &#123;
     <span>state</span> Cart
     <span>state</span> Paid
@@ -40,7 +41,7 @@ Pay(<strong>false</strong>, 2590)</code></pre>
     <span>on</span> Pay <span>from</span> Cart <span>to</span> Paid
 &#125;</code></pre>
             </div>
-        </figure>
+        </CodeFrame>
         </div>
         <FrameworkShowcase />
     </div>
@@ -113,37 +114,19 @@ Pay(<strong>false</strong>, 2590)</code></pre>
         .switch-track, .switch-track::after { transition: none; }
         .javascript-preview:not([hidden]) { animation: none; }
     }
-    figure {
-        --file-header: 2.9rem;
-        position: relative;
+    .mixed-frame {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         margin: 0 auto;
         max-width: 62rem;
-        border-radius: 1.05rem;
-        overflow: hidden;
-        background: #1d1822;
-        border: 1px solid #4f4057;
-        color: #f5eaf7;
-        box-shadow: 0 1.3rem 3rem #19092217;
-    }
-    figure::after {
-        content: "";
-        position: absolute;
-        inset: var(--file-header) 0 auto;
-        border-block-start: 1px solid #4f4057;
-        pointer-events: none;
     }
     .pane { min-width: 0; }
-    .pane + .pane { border-inline-start: 1px solid #4f4057; }
-    .file { box-sizing: border-box; block-size: var(--file-header); display: flex; align-items: center; gap: .6rem; padding: .8rem 1.3rem; background: #27212d; font: .85rem ui-monospace, monospace; }
-    pre { margin: 0; padding: 1.15rem 1.3rem; overflow: auto; font-size: .88rem; line-height: 1.65; }
-    pre span, pre strong { color: #ff84b5; font-weight: normal; }
-    pre b { color: #d7bcff; font-weight: normal; }
+    .pane + .pane { border-inline-start: 1px solid var(--frame-border); }
+    .file { min-height: 2.65rem; box-sizing: border-box; }
+    pre span, pre strong { color: var(--frame-keyword); font-weight: normal; }
+    pre b { color: var(--frame-string); font-weight: normal; }
     @media (max-width: 44rem) {
-        figure { grid-template-columns: minmax(0, 1fr); }
-        figure::after { display: none; }
-        .file { border-block-end: 1px solid #4f4057; }
-        .pane + .pane { border-inline-start: 0; border-block-start: 1px solid #4f4057; }
+        .mixed-frame { grid-template-columns: minmax(0, 1fr); }
+        .pane + .pane { border-inline-start: 0; border-top: 1px solid var(--frame-border); }
     }
 </style>
