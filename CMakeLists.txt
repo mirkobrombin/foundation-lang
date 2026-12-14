@@ -8793,6 +8793,8 @@ if(BUILD_TESTING)
             "c-callback-ambiguous;FDN2512"
             "c-callback-edit-capture;FDN2513"
             "borrowed-literal-transfer;FDN2127"
+            "hex-integer-malformed;FDN1016"
+            "reserved-parameter-name;FDN1018"
             "c-callback-readonly;FDN2077"
             "c-variadic-string;FDN2510"
             "c-variadic-unsafe;FDN2213"

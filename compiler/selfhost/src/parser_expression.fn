@@ -76,7 +76,7 @@ methods parser {
 
     fn parseLogicalOr(&self) u64 {
         var value = self.parseLogicalAnd()
-        while self.continuesLine() && self.matchToken(.OrOr) {
+        while self.matchToken(.OrOr) {
             value = self.addBinary(value, .Or, self.parseLogicalAnd())
         }
         value
@@ -84,7 +84,7 @@ methods parser {
 
     fn parseLogicalAnd(&self) u64 {
         var value = self.parseBitwiseOr()
-        while self.continuesLine() && self.matchToken(.AndAnd) {
+        while self.matchToken(.AndAnd) {
             value = self.addBinary(value, .And, self.parseBitwiseOr())
         }
         value
@@ -335,8 +335,9 @@ methods parser {
             const value = self.previousToken()
             const parsedMagnitude = parseUnsigned(text.Copy(value.text))
             if !parsedMagnitude.valid {
-                self.diagnostics.reportError(
-                    "FDN1016", "integer is outside the supported range", value.span)
+                const message = "invalid hexadecimal integer literal" if parsedMagnitude.malformedHex else
+                    "integer is outside the supported range"
+                self.diagnostics.reportError("FDN1016", $message, value.span)
             }
             result = self.addExpression(.Integer(integerExpression {
                 magnitude = parsedMagnitude.value
@@ -655,6 +656,8 @@ methods parser {
         $code String,
         $message String
     ) parsedArguments {
+        const structLiteralsAllowed = self.structLiteralsAllowed
+        self.structLiteralsAllowed = true
         var values = collections.NewList<u64>()
         var names = collections.NewList<Option<String>>()
         var spans = collections.NewList<Option<sourceSpan>>()
@@ -673,6 +676,9 @@ methods parser {
                 names.PushFront($name)
                 spans.PushFront($span)
                 values.PushFront($self.parseExpression())
+                if self.matchToken(.Else) {
+                    self.rejectResultElse("call arguments cannot use else. Unwrap the value first.")
+                }
                 more = self.matchToken(.Comma)
                 if more && sameTokenKind(closing, .RightParen) &&
                     self.check(closing) {
@@ -686,6 +692,7 @@ methods parser {
             }
         }
         discard self.expectToken(closing, $code, $message)
+        self.structLiteralsAllowed = structLiteralsAllowed
         parsedArguments {
             values = reverseList($values)
             names = reverseList($names)

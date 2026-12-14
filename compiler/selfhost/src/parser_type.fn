@@ -468,9 +468,41 @@ methods parser {
 struct parsedUnsigned {
     value u64
     valid bool
+    malformedHex bool = false
+}
+
+fn parseHexUnsigned(value String) parsedUnsigned {
+    const length = text.ByteLen(value)
+    var result u64 = 0
+    var index u64 = 2
+    if length == index {
+        return parsedUnsigned { value = 0 valid = false malformedHex = true }
+    }
+    while index < length {
+        const byte = text.ByteAt(value, index) else error {
+            discard error
+            panic("integer literal byte offset is invalid")
+        }
+        var digit u64 = 16
+        if byte >= 48 && byte <= 57 { digit = byte - 48 }
+        if byte >= 65 && byte <= 70 { digit = byte - 55 }
+        if byte >= 97 && byte <= 102 { digit = byte - 87 }
+        if digit == 16 {
+            return parsedUnsigned { value = 0 valid = false malformedHex = true }
+        }
+        if result > (18446744073709551615 - digit) / 16 {
+            return parsedUnsigned { value = 0 valid = false }
+        }
+        result = result * 16 + digit
+        index += 1
+    }
+    parsedUnsigned { value = result valid = true }
 }
 
 fn parseUnsigned($value String) parsedUnsigned {
+    if text.StartsWith(value, "0x") || text.StartsWith(value, "0X") {
+        return parseHexUnsigned(value)
+    }
     const parsed = parse.U64(value) else error {
         discard error
         return parsedUnsigned { value = 0 valid = false }

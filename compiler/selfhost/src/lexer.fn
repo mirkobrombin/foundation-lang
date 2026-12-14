@@ -107,7 +107,7 @@ fn next(&state scanner) token {
             return identifier(&state, start)
         }
         if isDigit(value) {
-            return number(&state, start)
+            return number(&state, start, value)
         }
         if value == 34 {
             return stringToken(&state, start)
@@ -288,8 +288,21 @@ fn identifier(
 
 fn number(
     &state scanner,
-    start tokenStart
+    start tokenStart,
+    first u64
 ) token {
+    if first == 48 && (peek(state, 0) == 120 || peek(state, 0) == 88) {
+        discard advance(&state)
+        while isIdentifierPart(peek(state, 0)) {
+            discard advance(&state)
+        }
+        return token {
+            kind = .Integer
+            text = slice(state.source, start.offset, state.offset)
+            span = spanFrom(state, start.offset, start.line, start.column)
+            leadingSafetyProof = start.leadingSafetyProof
+        }
+    }
     while isDigit(peek(state, 0)) {
         discard advance(&state)
     }
@@ -446,9 +459,12 @@ fn skipLineComment(&state scanner) void {
     while !atEnd(state) && peek(state, 0) != 10 {
         discard advance(&state)
     }
-    if isSafetyComment(state, start) {
-        state.safetyCommentLine = .Some(line)
+    const continuation = match state.safetyCommentLine {
+        None: false
+        Some(previous): previous + 1 == line
     }
+    state.safetyCommentLine = .Some(line) if isSafetyComment(state, start) ||
+        continuation else .None
 }
 
 fn skipBlockComment(&state scanner) void {

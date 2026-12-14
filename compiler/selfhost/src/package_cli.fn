@@ -47,6 +47,8 @@ fn packageUsage() String {
         "  foundationc package check <project> [--target <platform>]\n" +
         "  foundationc package verify <project> [--cache <path>]\n" +
         "  foundationc package inspect <project>\n" +
+        "  foundationc package digest <directory>\n" +
+        "  foundationc package refresh-paths <project> [--cache <path>]\n" +
         "  foundationc package snapshot <project> -o <directory>\n" +
         "  foundationc package prune <project> [--cache <path>]\n" +
         "  foundationc package vendor <project> -o <directory> [--cache <path>] " +
@@ -589,7 +591,8 @@ fn staleLockedPackage(&locked packageLock, current lockedPackage) String {
     if previous.digest != current.digest {
         return "package lock is stale: " + current.name + " " +
             packageVersionString(current.version) +
-            " has a different digest than the lock; run package resolve"
+            " has a different digest than the lock (expected " + previous.digest +
+            ", found " + current.digest + "); run package resolve"
     }
     ""
 }
@@ -792,6 +795,56 @@ fn verifyPackageCommand(&options packageOptions) i32 {
         project.sources.restore(index, $source)
         index += 1
     }
+    0
+}
+
+fn refreshPackagePathsCommand(&options packageOptions) i32 {
+    if options.registries.len() != 0 { return 2 }
+    const manifestPath = packageManifestPath(options.project)
+    const lockPath = packageLockPath(options.project)
+    var parsed = readPackageLock(lockPath)
+    const lock = match replace parsed.value with .None {
+        None: { return printPackageErrors(&parsed.errors) }
+        Some(value): value
+    }
+    var errors = newPackageErrors()
+    const cache = packageCacheOption(&options, &errors)
+    if errors.len() != 0 { return printPackageErrors(&errors) }
+    const sdk = packageSDKVersion()
+    var refreshed = loadLockedPackageProjectWithPathRefresh(
+        manifestPath, sdk, lock.target, cache, true, true)
+    var project = match replace refreshed.value with .None {
+        None: { return printPackageErrors(&refreshed.errors) }
+        Some(value): value
+    }
+    var written = writePackageLockAtomically(lockPath, &project.lock)
+    if written.errors.len() != 0 { return printPackageErrors(&written.errors) }
+    if written.changed.len() == 0 {
+        discard io.WriteStdoutText("unchanged " + lockPath + "\n")
+    } else {
+        printPackageChanges(&written.changed)
+    }
+    0
+}
+
+fn digestPackageCommand(&arguments arena<String>) i32 {
+    if arguments.len() != 2 {
+        discard io.WriteStderrText(packageUsage())
+        return 2
+    }
+    const project = packageArgument(&arguments, 1)
+    const manifestPath = packageManifestPath(project)
+    var parsed = readPackageManifest(manifestPath)
+    var manifest = match replace parsed.value with .None {
+        None: { return printPackageErrors(&parsed.errors) }
+        Some(value): value
+    }
+    var inspected = inspectPackageSource(path.Parent(manifestPath), &manifest)
+    const snapshot = match replace inspected.value with .None {
+        None: { return printPackageErrors(&inspected.errors) }
+        Some(value): value
+    }
+    discard io.WriteStdoutText(snapshot.digest + "\n")
     0
 }
 
@@ -1102,6 +1155,7 @@ fn prunePackageCommand(&options packageOptions) i32 {
 
 // Runs the commands whose arguments are not a project followed by options.
 fn runPackageArgumentCommand(command String, &arguments arena<String>) Option<i32> {
+    if command == "digest" return .Some(digestPackageCommand(&arguments))
     if command == "select" return .Some(selectPackageVersionCommand(&arguments))
     if command == "snapshot" return .Some(runPackageSnapshotCommand(&arguments))
     if command == "export" return .Some(runPackageExportCommand(&arguments))
@@ -1146,6 +1200,7 @@ fn runPackageCommand(&arguments arena<String>) i32 {
     }
     if command == "vendor" return vendorPackageCommand(&options)
     if command == "resolve" return resolvePackageCommand(&options)
+    if command == "refresh-paths" return refreshPackagePathsCommand(&options)
     if command == "fetch" return fetchPackageCommand(&options)
     if command == "requirements" return packageRequirementsCommand(&options)
     if command == "locked" return packageLockedCommand(&options)

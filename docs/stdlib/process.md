@@ -7,6 +7,7 @@ its native configuration and accepts arguments, a working directory, and environ
 fn Open(program String, $options Options) Result<own Command, Error>
 fn Command.AddArgument(&self, argument String) Result<void, Error>
 fn Command.AddEnvironment(&self, entry String) Result<void, Error>
+fn Id() u64
 fn CurrentID() u64
 fn Executable() Result<String, Error>
 fn Run(

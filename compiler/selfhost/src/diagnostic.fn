@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.collections
+import std.parse
 
 struct sourceSpan {
     offset u64
@@ -26,6 +27,8 @@ struct diagnostics {
     values own collections.List<diagnostic>
     count i32
     errors i32
+    errorLimit i32
+    limited bool = false
 
     fn len(self) i32 {
         self.count
@@ -60,22 +63,22 @@ struct diagnostics {
         $message String,
         span sourceSpan
     ) void {
-        if self.count > 100 {
-            return
-        }
-        if self.count == 100 {
-            self.values.PushFront(diagnostic {
-                code = "FDN0000"
-                message = "too many diagnostics"
-                span = span
-                severity = severity
-            })
-            self.count += 1
-            if isErrorSeverity(severity) {
+        const error = isErrorSeverity(severity)
+        if error && self.errors >= self.errorLimit {
+            if !self.limited {
+                self.values.PushFront(diagnostic {
+                    code = "FDN0000"
+                    message = "too many diagnostics"
+                    span = span
+                    severity = .Error
+                })
+                self.count += 1
                 self.errors += 1
+                self.limited = true
             }
             return
         }
+        if !error && self.count - self.errors >= 100 return
         self.values.PushFront(diagnostic {
             code = code
             message = message
@@ -89,9 +92,11 @@ struct diagnostics {
     }
 
     fn takeAll($self) own collections.List<diagnostic> {
-        const diagnostics { values count errors } = self
+        const diagnostics { values count errors errorLimit limited } = self
         discard count
         discard errors
+        discard errorLimit
+        discard limited
         reverseDiagnostics($values)
     }
 }
@@ -103,11 +108,24 @@ fn isErrorSeverity(severity diagnosticSeverity) bool {
     }
 }
 
+fn diagnosticLimit() i32 {
+    const configured = match packageEnvironment("FOUNDATION_MAX_ERRORS") {
+        None: { return 100 }
+        Some(value): value
+    }
+    const limit = parse.I32(configured) else error {
+        discard error
+        return 100
+    }
+    limit if limit > 0 else 100
+}
+
 fn newDiagnostics() own diagnostics {
     own diagnostics {
         values = collections.NewList<diagnostic>()
         count = 0
         errors = 0
+        errorLimit = diagnosticLimit()
     }
 }
 

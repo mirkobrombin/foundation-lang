@@ -203,6 +203,24 @@ methods parser {
         current
     }
 
+    fn parseBindingName(
+        &self,
+        line u64,
+        $code String,
+        $message String
+    ) tokenSnapshot {
+        if self.currentCode >= tokenCode(.Package) &&
+            self.currentCode <= tokenCode(.False) &&
+            self.currentSpan().line == line {
+            const reserved = self.advance()
+            const description = "reserved word '" + reserved.text +
+                "' cannot be a binding name"
+            self.diagnostics.reportError("FDN1018", $description, reserved.span)
+            return reserved
+        }
+        self.expectToken(.Identifier, $code, $message)
+    }
+
     fn continuesLine(&self) bool {
         if self.current == 0 return false
         self.currentSnapshot.span.line == self.previousSnapshot.span.line

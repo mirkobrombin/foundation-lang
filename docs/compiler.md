@@ -1,3 +1,7 @@
+`foundationc check <source-or-project> --max-errors <count>` limits the errors reported by
+each diagnostic pass. The default is 100. `FOUNDATION_MAX_ERRORS` sets the default for
+compiler commands in the current environment.
+
 # Compiler implementation
 
 Status: current repository implementation for Foundation Language 1. Release state is
@@ -305,6 +309,11 @@ it. `package resolve` and `package update` are the only commands that select new
 `foundationc package update <project> <package-name>` resolves again while keeping every other
 locked release that the manifests still accept, so only the named package and the releases its
 new version requires change.
+
+`foundationc package digest <directory>` prints the digest used in package locks.
+`foundationc package refresh-paths <project>` refreshes path package digests against the locked
+graph. It uses local sources and cached registry content. Changes to package identity or
+dependency edges require normal resolution.
 
 `package fetch --offline` reads only the store and reports `FDN4130` for a locked digest that is
 missing from it. `foundationc package vendor <project> -o <directory>` copies the locked releases

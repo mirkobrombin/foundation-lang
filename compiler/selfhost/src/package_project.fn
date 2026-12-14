@@ -348,6 +348,18 @@ fn loadLockedPackageProject(
     cacheRoot Option<String>,
     includeTestDependencies bool
 ) own packageParseResult<own lockedPackageProject> {
+    loadLockedPackageProjectWithPathRefresh(
+        manifestPath, sdk, target, cacheRoot, includeTestDependencies, false)
+}
+
+fn loadLockedPackageProjectWithPathRefresh(
+    manifestPath String,
+    sdk packageVersion,
+    target targetPlatform,
+    cacheRoot Option<String>,
+    includeTestDependencies bool,
+    refreshPaths bool
+) own packageParseResult<own lockedPackageProject> {
     var result = own packageParseResult<own lockedPackageProject> {
         value = .None
         errors = newPackageErrors()
@@ -457,7 +469,7 @@ fn loadLockedPackageProject(
     var runtimePackages = runtimePackageNames(&lock)
     var packageIndex u64 = 0
     while packageIndex < lock.packages.len() {
-        const locked = match lock.packages.take(packageIndex) {
+        var locked = match lock.packages.take(packageIndex) {
             None: panic("locked package slot is empty")
             Some(value): value
         }
@@ -515,10 +527,15 @@ fn loadLockedPackageProject(
                 Some(value): value
             }
             if snapshot.digest != locked.digest {
-                addPackageError(&result.errors, packageRoot, 1, 1, "FDN4112",
-                    "locked package dependency digest does not match")
-                lock.packages.restore(packageIndex, $locked)
-                return result
+                if refreshPaths && isPathLocation(locked.kind) {
+                    locked.digest = text.Copy(snapshot.digest)
+                } else {
+                    addPackageError(&result.errors, packageRoot, 1, 1, "FDN4112",
+                        "locked package dependency digest does not match (expected " +
+                        locked.digest + ", found " + snapshot.digest + ")")
+                    lock.packages.restore(packageIndex, $locked)
+                    return result
+                }
             }
         }
         discard project.sources.add(lockedPackageSource {
@@ -536,6 +553,7 @@ fn loadLockedPackageProject(
     if !validateLockedPackageGraph(&project, includeTestDependencies, &result.errors) {
         return result
     }
+    if refreshPaths { project.lock = copyPackageLock(&lock) }
     result.value = .Some(project)
     result
 }

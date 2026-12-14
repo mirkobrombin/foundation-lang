@@ -402,3 +402,34 @@ endif()
 if(EXISTS "${EXISTING_PROJECT}/src")
     message(FATAL_ERROR "package init mutated a project after finding an existing manifest")
 endif()
+
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/projects/contract-constraint-package/"
+     DESTINATION "${WORK}/path-refresh")
+set(refresh_project "${WORK}/path-refresh/app")
+set(refresh_dependency "${WORK}/path-refresh/api")
+execute_process(COMMAND "${PROGRAM}" package resolve "${refresh_project}"
+    RESULT_VARIABLE refresh_resolve_result ERROR_VARIABLE refresh_resolve_error)
+if(NOT refresh_resolve_result EQUAL 0)
+    message(FATAL_ERROR "could not resolve path refresh fixture: ${refresh_resolve_error}")
+endif()
+file(APPEND "${refresh_dependency}/src/api.fn" "\n// Modify the locked source.\n")
+execute_process(COMMAND "${PROGRAM}" package digest "${refresh_dependency}"
+    RESULT_VARIABLE refresh_digest_result OUTPUT_VARIABLE refresh_digest
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT refresh_digest_result EQUAL 0 OR NOT refresh_digest MATCHES "^sha256:[0-9a-f]+$")
+    message(FATAL_ERROR "could not calculate path package digest: ${refresh_digest}")
+endif()
+execute_process(COMMAND "${PROGRAM}" package refresh-paths "${refresh_project}"
+    RESULT_VARIABLE refresh_result ERROR_VARIABLE refresh_error)
+file(READ "${refresh_project}/foundation.lock" refreshed_lock)
+if(NOT refresh_result EQUAL 0 OR NOT refreshed_lock MATCHES "${refresh_digest}")
+    message(FATAL_ERROR "path digest was not refreshed: ${refresh_error}")
+endif()
+file(APPEND "${refresh_dependency}/foundation.package"
+    "dependency test.missing 1.0.0 path ../missing\n")
+execute_process(COMMAND "${PROGRAM}" package refresh-paths "${refresh_project}"
+    RESULT_VARIABLE refresh_stale_result)
+file(READ "${refresh_project}/foundation.lock" lock_after_failed_refresh)
+if(refresh_stale_result EQUAL 0 OR NOT lock_after_failed_refresh STREQUAL refreshed_lock)
+    message(FATAL_ERROR "path refresh accepted a changed dependency graph")
+endif()

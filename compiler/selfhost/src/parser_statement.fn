@@ -152,18 +152,8 @@ methods parser {
         start tokenSnapshot,
         mutableBinding bool
     ) u64 {
-        const reservedName = self.currentCode >= tokenCode(.Package) &&
-            self.currentCode <= tokenCode(.False) &&
-            self.currentSpan().line == start.span.line
-        const name = if reservedName {
-            const reserved = self.advance()
-            const message = "reserved word '" + reserved.text +
-                "' cannot be a binding name"
-            self.diagnostics.reportError("FDN1018", $message, reserved.span)
-            reserved
-        } else {
-            self.expectToken(.Identifier, "FDN1018", "expected binding name")
-        }
+        const name = self.parseBindingName(
+            start.span.line, "FDN1018", "expected binding name")
         var type Option<typeSyntax> = .None
         if !self.check(.Equal) {
             type = .Some(self.parseTypeSyntax("FDN1019", "expected binding type"))

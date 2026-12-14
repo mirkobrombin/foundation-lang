@@ -989,7 +989,8 @@ returns `Target`. A conversion that can overflow, underflow, produce an invalid 
 information returns `Result<Target, NumberError>`. String parsing uses named Parse operations rather
 than `From`, and there are no unchecked implicit numeric conversions.
 
-Decimal integer literals are contextually typed and default to `i32`. Fractional and exponent
+Integer literals are contextually typed and default to `i32`. Use `0x` or `0X` for hexadecimal
+integers, such as `0x20` and `0xFF`. Fractional and exponent
 literals are contextually typed and default to `f64`. A literal outside its contextual type is a
 compile-time error. Arithmetic requires identical operand types. Integer addition, subtraction,
 multiplication, division, remainder, and signed negation trap on overflow; division by zero traps.
@@ -1093,7 +1094,8 @@ the call, and the compiler substitutes the number for the architecture the progr
 from the kernel UAPI tables; an unknown name is rejected with `FDN2530`, and a call that the
 architecture lacks fails the build for that architecture. Both backends emit the system call
 instruction inline, without the C library. Every unsafe block
-has an immediately preceding `// SAFETY: ...` proof. Safe references and slices cannot be forged
+has an immediately preceding `// SAFETY: ...` proof. The proof may continue on adjacent line
+comments. Safe references and slices cannot be forged
 from a pointer without proving alignment, lifetime, bounds, and exclusivity. Those guarantees resume
 at the boundary when a safe value leaves the block. `unsafe` does not disable type checking,
 ownership, Result must-use, or target checks.

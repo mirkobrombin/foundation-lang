@@ -1,6 +1,8 @@
 package foundation.compiler
 
+import std.env
 import std.io
+import std.parse
 import std.text
 
 fn compilerUsage() String {
@@ -8,7 +10,7 @@ fn compilerUsage() String {
         "  foundationc cc <clang-option>...\n" +
         "  foundationc c++ <clang-option>...\n" +
         "  foundationc check <source-or-project> " +
-        "[--target <platform>]\n" +
+        "[--target <platform>] [--max-errors <count>]\n" +
         "  foundationc lint <source-or-project> " +
         "[--profile <valid|standard|strict>] [--rule <FCSCODE=off|warning|error>]\n" +
         "  foundationc format <source>\n" +
@@ -50,7 +52,7 @@ fn compilerUsage() String {
         "[--backend <llvm|c>] [--native <input>] " +
         "[--native-link <library>]... [<target-option>]... [--no-run -o <directory>]\n" +
         "  foundationc package " +
-        "<init|resolve|fetch|requirements|locked|select|check|verify|inspect|snapshot|" +
+        "<init|resolve|fetch|requirements|locked|select|check|verify|inspect|digest|snapshot|" +
         "prune|export> " +
         "...\n" +
         "  foundationc version\n" +
@@ -287,6 +289,41 @@ fn compilerPackageArguments(args [String]) own arena<String> {
     result
 }
 
+fn parseCompilerCheckArguments(args [String]) Option<targetPlatform> {
+    var target = hostTargetPlatform()
+    var targetSeen = false
+    var limit = ""
+    var index usize = 2
+    while index < len(args) {
+        if index + 1 >= len(args) return .None
+        const option = compilerArgument(args, index)
+        const argument = compilerArgument(args, index + 1)
+        if option == "--target" && !targetSeen {
+            target = match parseCompilerTarget(argument) {
+                None: { return .None }
+                Some(value): value
+            }
+            targetSeen = true
+        } else {
+            if option != "--max-errors" || limit != "" return .None
+            const value = parse.I32(argument) else error {
+                discard error
+                return .None
+            }
+            if value <= 0 return .None
+            limit = text.Copy(argument)
+        }
+        index += 2
+    }
+    if limit != "" {
+        env.Set("FOUNDATION_MAX_ERRORS", limit) else error {
+            discard error
+            return .None
+        }
+    }
+    .Some(target)
+}
+
 fn runCompilerCommand(args [String]) Option<i32> {
     const command = compilerArgument(args, 0)
     if (command == "version" || command == "--version") && len(args) == 1 {
@@ -334,7 +371,7 @@ fn runCompilerCommand(args [String]) Option<i32> {
         }
     }
     if command == "check" && len(args) >= 2 {
-        const target = parseCompilerTargetArguments(args, 2)
+        const target = parseCompilerCheckArguments(args)
         match target {
             None: {
                 return .None
