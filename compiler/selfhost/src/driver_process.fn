@@ -667,7 +667,8 @@ fn compileGeneratedLlvm(
         !compilerAddArgument(&command, "-DFOUNDATION_VERIFY_ALLOCATIONS=1") {
         return 1
     }
-    if !text.IsEmpty(cache) && !compilerAddArgument(&command, "-Xlinker") return 1
+    // A Clang temporary object would make the Mach-O debug map nondeterministic.
+    if (macos || !text.IsEmpty(cache)) && !compilerAddArgument(&command, "-Xlinker") return 1
     if !compilerAddArgument(&command, generated) return 1
     if !text.IsEmpty(cache) {
         fs.CreateDirectory(cache) else {

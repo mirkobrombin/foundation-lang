@@ -65,6 +65,24 @@ if(NOT status EQUAL 0)
 endif()
 require_hello("build without a C compiler on PATH" "${WORK}/hello${EXECUTABLE_SUFFIX}")
 
+if(CMAKE_HOST_APPLE)
+    set(repro "${WORK}/repro${EXECUTABLE_SUFFIX}")
+    function(build_repro digest)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E env "PATH=${linker_path}" "FOUNDATION_CLANG=${CLANG}"
+                "${COMPILER}" build "${SOURCE}" -o "${repro}"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+        file(SHA256 "${repro}" hash)
+        set("${digest}" "${hash}" PARENT_SCOPE)
+    endfunction()
+    build_repro(first_digest)
+    build_repro(second_digest)
+    if(NOT first_digest STREQUAL second_digest)
+        message(FATAL_ERROR "identical macOS builds produced different executables")
+    endif()
+endif()
+
 get_filename_component(compiler_name "${COMPILER}" NAME)
 file(COPY "${COMPILER}" DESTINATION "${WORK}/isolated")
 set(isolated "${WORK}/isolated/${compiler_name}")
