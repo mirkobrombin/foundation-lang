@@ -20,9 +20,9 @@ form.addEventListener('reset', () => {
     state.dataset.step = 'cart';
     result.value = 'Ready for payment.';
 });
-for (const button of document.querySelectorAll<HTMLButtonElement>('.files button')) {
+for (const button of document.querySelectorAll<HTMLButtonElement>('.checkout-tabs button')) {
     button.addEventListener('click', () => {
-        for (const tab of document.querySelectorAll<HTMLButtonElement>('.files button')) {
+        for (const tab of document.querySelectorAll<HTMLButtonElement>('.checkout-tabs button')) {
             const active = tab === button;
             tab.setAttribute('aria-pressed', String(active));
             document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = !active;

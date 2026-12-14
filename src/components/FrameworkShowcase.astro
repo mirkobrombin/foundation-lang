@@ -1,4 +1,5 @@
 ---
+import CodeFileMark from './CodeFileMark.astro';
 import FrameworkMark from './FrameworkMark.astro';
 import { frameworks } from '../javascript/framework-examples.mjs';
 import { ReadingProgress } from '../javascript/framework-reading.fn';
@@ -21,8 +22,8 @@ const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|v
 
     {frameworks.map(({ id, name, file, source, config, configFile, books }) => {
         const files = [
-            { name: file, source, icon: id },
-            { name: 'reading.fn', source: reading, icon: 'foundation' },
+            { name: file, source },
+            { name: 'reading.fn', source: reading },
             { name: 'reading.css', source: styles },
             { name: configFile ?? 'vite.config.mjs', source: config },
         ];
@@ -31,8 +32,7 @@ const tokens = /("(?:[^"\\]|\\.)*"|<\/?[\w-]+|\b(?:package|import|fn|if|return|v
             <div class="file-list" role="group" aria-label={name + ' example files'}>
                 {files.map((entry, index) => (
                     <button type="button" data-framework={id} aria-controls={'framework-' + id + '-file-' + index} aria-pressed={index === 0}>
-                        {entry.icon === 'foundation' && <img src="/assets/foundation.svg" width="16" height="16" alt="">}
-                        {index === 0 && <span class="file-mark"><FrameworkMark id={id} size={id === "astro" ? 24 : 18} onDark /></span>}
+                        <CodeFileMark name={entry.name} />
                         {entry.name}
                     </button>
                 ))}

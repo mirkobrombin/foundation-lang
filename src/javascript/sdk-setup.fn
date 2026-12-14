@@ -1,0 +1,26 @@
+package website.javascript
+
+import foundation.browser
+import std.format
+
+fn selectPlatform(selected i32) void {
+    const tabs = ".sdk-tabs button"
+    var index i32 = 0
+    while index < browser.Count(tabs) {
+        const active = index == selected
+        browser.SetAttribute(tabs, index, "aria-pressed", format.Bool(active))
+        browser.SetHidden(".sdk-panel", index, !active)
+        index += 1
+    }
+}
+
+fn copySetup(index i32) void {
+    browser.CopySelection(".sdk-command code", ".sdk-command .copy", index, "Copy")
+}
+
+fn InstallSdkSetup() void {
+    const selectTab = fn(index i32) void { selectPlatform(index) }
+    const copy = fn(index i32) void { copySetup(index) }
+    browser.OnClickEach(".sdk-tabs button", $selectTab)
+    browser.OnClickEach(".sdk-command .copy", $copy)
+}

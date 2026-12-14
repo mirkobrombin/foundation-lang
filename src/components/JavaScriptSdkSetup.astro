@@ -1,0 +1,108 @@
+---
+import { sdkVersion, sdkPath } from '../site.mjs';
+
+const posix = `export FOUNDATION_SDK_ROOT="$HOME/tools/foundation"
+export PATH="$FOUNDATION_SDK_ROOT/bin:$PATH"
+foundationc --version`;
+const powerShell = `$env:FOUNDATION_SDK_ROOT = "$HOME\\tools\\foundation"
+$env:Path = "$env:FOUNDATION_SDK_ROOT\\bin;$env:Path"
+foundationc --version`;
+const fnsh = `const homeValue = getEnv("HOME") else { panic("cannot read HOME") }
+const home = match homeValue { Some(value): value None: panic("HOME is unset") }
+const sdk = home + "/tools/foundation"
+const pathValue = getEnv("PATH") else { panic("cannot read PATH") }
+const searchPath = match pathValue { Some(value): value None: "" }
+setEnv("FOUNDATION_SDK_ROOT", sdk) else { panic("cannot set SDK root") }
+setEnv("PATH", sdk + "/bin:" + searchPath) else { panic("cannot set PATH") }
+discard run("foundationc", ["--version"])`;
+const platforms = [
+    { name: 'Linux', id: 'linux', icon: 'linux.svg', shell: 'Bash / sh', commands: posix },
+    { name: 'Windows', id: 'windows', icon: 'windows11.svg', shell: 'PowerShell', commands: powerShell },
+    { name: 'macOS', id: 'macos', icon: 'apple.svg', shell: 'zsh / Bash', commands: posix },
+    { name: 'FreeBSD', id: 'freebsd', icon: 'freebsd.ico', shell: 'sh / Bash', commands: posix },
+];
+---
+<div class="sdk-setup">
+    <p>Install <a href="/#download">Foundation SDK {sdkVersion}</a>, put <code>foundationc</code> on your <code>PATH</code>, and set <code>FOUNDATION_SDK_ROOT</code> to the SDK directory.</p>
+    <details class="sdk-instructions">
+        <summary>Learn how <span aria-hidden="true">⌄</span></summary>
+        <div class="sdk-box">
+            <div class="file-list sdk-tabs" role="group" aria-label="Operating system">
+                {platforms.map(({ name, id, icon }, index) => (
+                    <button type="button" aria-controls={'sdk-' + id} aria-pressed={index === 0}>
+                        <img src={'/assets/platforms/' + icon} width="16" height="16" alt="">{name}
+                    </button>
+                ))}
+            </div>
+            {platforms.map(({ name, id, shell, commands }, index) => (
+                <div class="sdk-panel" id={'sdk-' + id} hidden={index !== 0}>
+                    <p>{id === 'freebsd' ?
+                        <><a href={sdkPath('tree') + '#quick-start'}>Build and install Foundation from source.</a> Set the path below to your install prefix.</> :
+                        <>Extract the SDK, then replace the path below with the directory you extracted.</>
+                    }</p>
+                    <div class="sdk-command">
+                        <span class="shell-name">{shell}</span>
+                        <pre><code>{commands}</code></pre>
+                        <button class="copy" type="button" aria-label={'Copy ' + name + ' SDK commands'}>Copy</button>
+                    </div>
+                    {id === 'linux' && (
+                        <details class="fnsh-setup">
+                            <summary>Use fnsh <span aria-hidden="true">⌄</span></summary>
+                            <div class="sdk-command">
+                                <span class="shell-name">fnsh</span>
+                                <pre><code>{fnsh}</code></pre>
+                                <button class="copy" type="button" aria-label="Copy fnsh SDK commands">Copy</button>
+                            </div>
+                        </details>
+                    )}
+                </div>
+            ))}
+        </div>
+    </details>
+</div>
+<script>
+    import { InstallSdkSetup } from '../javascript/sdk-setup.fn';
+
+    InstallSdkSetup();
+</script>
+<style>
+    .sdk-setup { margin-bottom: 1.2rem; }
+    .sdk-setup > p, .sdk-instructions { display: inline; }
+    summary {
+        display: inline-flex;
+        align-items: center;
+        gap: .3rem;
+        margin-inline-start: .45rem;
+        color: var(--accent);
+        cursor: pointer;
+        font-weight: 600;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary span { display: inline-block; font-size: 1.2em; line-height: 1; transition: transform .18s ease; }
+    details[open] > summary span { transform: rotate(180deg); }
+    .sdk-box {
+        margin-top: .9rem;
+        overflow: hidden;
+        border: 1px solid var(--code-border);
+        border-radius: 1rem;
+    }
+    .sdk-tabs button img { filter: none; }
+    .sdk-tabs button img[src$="/apple.svg"] { filter: invert(1); }
+    .sdk-panel { padding: clamp(.85rem, 3vw, 1.4rem); }
+    .sdk-panel p { margin: 0 0 .75rem; }
+    .sdk-command {
+        position: relative;
+        display: grid;
+        overflow: hidden;
+        border: 1px solid var(--code-border);
+        border-radius: .6rem;
+        background: var(--code-block);
+    }
+    .shell-name { padding: .6rem 1rem 0; color: var(--muted); font: .8rem var(--mono); }
+    .sdk-command pre { margin: 0; padding: .75rem 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .sdk-command code { padding: 0; background: none; }
+    .sdk-command .copy { top: .25rem; right: .35rem; }
+    .fnsh-setup { margin-top: .7rem; }
+    .fnsh-setup summary { margin: 0 0 .6rem; }
+    @media (prefers-reduced-motion: reduce) { summary span { transition: none; } }
+</style>

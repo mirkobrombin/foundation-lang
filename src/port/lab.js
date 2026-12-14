@@ -1,3 +1,4 @@
+import { fileIcon } from '../language-icons.mjs';
 import './lab.css';
 import './docs.js';
 import { attachTerminal } from './terminal.js';
@@ -180,7 +181,9 @@ async function switchLanguage() {
     const name = language.selectedOptions[0].textContent;
     language.disabled = true;
     localStorage.setItem('notes-language', key);
-    $('#original-tab').textContent = 'notes.' + key;
+    const filename = 'notes.' + key;
+    $('#original-tab span').textContent = filename;
+    $('#original-tab img').src = fileIcon(filename);
     $('#from-lang').textContent = name;
     $('#runtime-name').textContent = name;
     reference.parentElement.setAttribute('aria-label', name + ' terminal');
