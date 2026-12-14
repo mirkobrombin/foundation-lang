@@ -443,6 +443,12 @@ fn semanticAnalyzeCallArgument(
     if !mode.Matches("Read") {
         var actual = analyzeSemanticExpression(
             &analyzer, &source, expression, $expectedValue, .Consume)
+        if mode.Matches("Transfer") &&
+            semanticBoolAt(&analyzer.model.expressionBorrowedClosures, expression) {
+            analyzer.diagnostics.reportError(
+                "FDN2127", "borrowed closure cannot be passed by value",
+                semanticExpressionSpan(&source, expression))
+        }
         if mode.Matches("Transfer") && requiresSemanticDrop(&analyzer, &source, &actual) &&
             isSemanticPlaceExpression(&analyzer, &source, expression) &&
             (!ownership.matched || !ownership.operation.Matches("Transfer")) {

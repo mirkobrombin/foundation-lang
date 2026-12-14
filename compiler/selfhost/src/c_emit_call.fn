@@ -505,6 +505,29 @@ fn cEmitArgumentCleanups(
     }
 }
 
+fn cCollectArgumentCleanups(
+    &result cEmittedExpression,
+    &arguments arena<cEmittedExpression>
+) void {
+    var index u64 = 0
+    while index < arguments.len() {
+        var argument = match arguments.take(index) {
+            None: panic("C emitted argument slot is empty")
+            Some(found): found
+        }
+        var cleanupIndex u64 = 0
+        while cleanupIndex < argument.cleanups.len() {
+            match argument.cleanups.take(cleanupIndex) {
+                None: panic("C expression cleanup slot is empty")
+                Some(cleanup): { discard result.cleanups.add($cleanup) }
+            }
+            cleanupIndex += 1
+        }
+        arguments.restore(index, $argument)
+        index += 1
+    }
+}
+
 fn cEmitArgumentDrops(
     &builder text.Builder,
     &program firProgram,
@@ -683,6 +706,30 @@ fn cEmitCallExpression(
         index += 1
     }
 
+    var result = cEmitEvaluatedCall(&builder, &program, &function, &state,
+        &call, &valueType, &arguments, span, depth)
+    if !result.diverges {
+        if valueType.kind.Matches("Void") {
+            cEmitArgumentCleanups(&builder, &program, &emittedArguments, depth)
+            cEmitArgumentDrops(&builder, &program, &function, &call, &arguments, depth)
+        } else {
+            cCollectArgumentCleanups(&result, &emittedArguments)
+        }
+    }
+    result
+}
+
+fn cEmitEvaluatedCall(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &call firCallExpression,
+    &valueType semanticType,
+    &arguments arena<String>,
+    span sourceSpan,
+    depth u64
+) cEmittedExpression {
     if cCallKindCCallback(call.kind) {
         const closure = cOrderedArgument(&call, &arguments, 0)
         return cEmitCallbackValue(&builder, &program, &state, &call, &valueType,
@@ -901,10 +948,6 @@ fn cEmitCallExpression(
         const receiver = cStringAt(&arguments, 0)
         cWrite(&builder, cIndent(depth) + "fdn_dealloc(" + receiver + ");\n")
         cWrite(&builder, cIndent(depth) + receiver + " = NULL;\n")
-    }
-    cEmitArgumentCleanups(&builder, &program, &emittedArguments, depth)
-    if returnsVoid {
-        cEmitArgumentDrops(&builder, &program, &function, &call, &arguments, depth)
     }
     cEmitted($temporary, false)
 }

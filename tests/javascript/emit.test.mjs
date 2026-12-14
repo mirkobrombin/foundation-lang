@@ -106,7 +106,7 @@ try {
             'workflows', 'tasks', 'task-suspension', 'task-function-value', 'task-group',
             'channels', 'channel-operations', 'channel-sender-clone', 'channel-select',
             'channel-select-match', 'channel-else', 'channel-close-cancel',
-            'for-sequences', 'for-iterators', 'shift-operators',
+            'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),

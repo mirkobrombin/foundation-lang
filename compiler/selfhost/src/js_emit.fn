@@ -26,6 +26,8 @@ struct jsEmitter {
     contractViews own arena<String>
     contractViewTables own text.Builder
     temporaries u64 = 0
+    callCleanups own arena<String>
+    inCallArguments bool = false
     usesStorage bool = false
     browser bool = false
     hostAggregates bool = false
@@ -777,6 +779,7 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
         found = newDiagnostics()
         root = packageName
         reachable = newArena<u64>()
+        callCleanups = newArena<String>()
         layouts = newArena<semanticType>()
         contracts = newArena<String>()
         suspends = asyncFunctions
@@ -797,7 +800,7 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
         index += 1
     }
     jsRenderLayouts(&state, &compiled.program)
-    const jsEmitter { output imports declarations found root reachable layouts contracts contractTables contractViews contractViewTables suspends inAsync hasRetry inTask inlineDepth escapedReturn escapedLoop loopInlineDepth concurrent temporaries usesStorage
+    const jsEmitter { output imports declarations found root reachable layouts contracts contractTables contractViews contractViewTables suspends inAsync hasRetry inTask inlineDepth escapedReturn escapedLoop loopInlineDepth concurrent temporaries callCleanups inCallArguments usesStorage
         browser hostAggregates sourceMap repl mappings line } = state
     discard reachable
     discard contracts
@@ -810,6 +813,8 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
     discard escapedLoop
     discard loopInlineDepth
     discard temporaries
+    discard callCleanups
+    discard inCallArguments
     const hasStorage = usesStorage || concurrent || layouts.len() != 0
     discard layouts
     discard root

@@ -252,6 +252,10 @@ run_checked("C run" "${COMPILER}" run "${hello}" --backend c)
 require_hello_output("C run" "${command_output}")
 
 foreach(backend IN ITEMS llvm c)
+    run_selfhost_script("${backend} nested call temporaries" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/nested-call-temporary.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/nested-call-temporary.out"
+        "-DBACKEND=${backend}")
     run_selfhost_script("${backend} channel select match" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/channel-select-match.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/channel-select-match.out"

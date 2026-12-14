@@ -592,7 +592,8 @@ fn jsInvoke(
     waits bool
 ) String {
     var values = newArena<String>()
-    var cleanups = newArena<String>()
+    const outerCleanups = replace state.callCleanups with newArena<String>()
+    const inner = replace state.inCallArguments with true
     var prefix = ""
     var index u64 = 0
     var materialize = call.argumentParameters.len() != 0
@@ -616,7 +617,7 @@ fn jsInvoke(
                 firBoolAt(&call.argumentDrops, index)
             if jsCallDropsArgument(&program, &function, id, forced) ||
                 jsCallDropsContractReceiver(&program, &function, &call, index, id) {
-                discard cleanups.add(text.Copy(temporary))
+                discard state.callCleanups.add(text.Copy(temporary))
             }
         } else {
             discard values.add(text.Copy(rendered))
@@ -632,11 +633,28 @@ fn jsInvoke(
     }
     const callCode = callee + "(" + leading + arguments + ")"
     const invocation = "(await " + callCode + ")" if waits else callCode
-    if text.IsEmpty(prefix) return invocation
-    if cleanups.len() == 0 return "(" + prefix + invocation + ")"
+    var cleanups = replace state.callCleanups with outerCleanups
+    state.inCallArguments = inner
+    if inner {
+        index = 0
+        while index < cleanups.len() {
+            discard state.callCleanups.add(goTextAt(&cleanups, index))
+            index += 1
+        }
+    }
+    if inner || cleanups.len() == 0 {
+        if text.IsEmpty(prefix) return invocation
+        return "(" + prefix + invocation + ")"
+    }
     state.usesStorage = true
+    var reset = ""
+    index = 0
+    while index < cleanups.len() {
+        reset += goTextAt(&cleanups, index) + " = undefined, "
+        index += 1
+    }
     const result = jsNextTemporary(&state)
-    var code = "(" + prefix + result + " = " + invocation + ", "
+    var code = "(" + reset + prefix + result + " = " + invocation + ", "
     index = cleanups.len()
     while index > 0 {
         index -= 1

@@ -709,22 +709,26 @@ fn llvmEmitBuiltinCall(
     .None
 }
 
-fn llvmEmitArgumentCleanups(
-    &builder text.Builder,
-    &module llvmModuleEmission,
-    &program firProgram,
-    &state llvmFunctionEmission,
+fn llvmCollectArgumentCleanups(
+    &result llvmEmittedValue,
     &arguments arena<llvmEmittedValue>
 ) void {
-    var index = arguments.len()
-    while index != 0 {
-        index -= 1
+    var index u64 = 0
+    while index < arguments.len() {
         var argument = match arguments.take(index) {
             None: panic("LLVM emitted argument slot is empty")
             Some(found): found
         }
-        llvmEmitCleanups(&builder, &module, &program, &state, &argument)
+        var cleanupIndex u64 = 0
+        while cleanupIndex < argument.cleanups.len() {
+            match argument.cleanups.take(cleanupIndex) {
+                None: panic("LLVM expression cleanup slot is empty")
+                Some(cleanup): { discard result.cleanups.add($cleanup) }
+            }
+            cleanupIndex += 1
+        }
         arguments.restore(index, $argument)
+        index += 1
     }
 }
 
@@ -764,12 +768,16 @@ fn llvmFinishArgumentLifetimes(
     &function firFunction,
     &state llvmFunctionEmission,
     &call firCallExpression,
-    &arguments arena<llvmEmittedValue>
+    &arguments arena<llvmEmittedValue>,
+    &result llvmEmittedValue
 ) void {
     llvmEmitArgumentDrops(&builder, &module, &program,
         &function, &state, &call, &arguments)
-    llvmEmitArgumentCleanups(&builder, &module, &program,
-        &state, &arguments)
+    llvmCollectArgumentCleanups(&result, &arguments)
+    if result.type.kind.Matches("Void") {
+        llvmEmitCleanups(&builder, &module, &program, &state, &result)
+        result.cleanups = newArena<llvmCleanup>()
+    }
 }
 
 fn llvmEmitCallExpression(
@@ -856,7 +864,7 @@ fn llvmEmitCallExpression(
         var result = llvmEmitNumericConversion(&builder, &module, &program,
             &state, &call, &valueType, argument)
         llvmFinishArgumentLifetimes(&builder, &module, &program,
-            &function, &state, &call, &emittedArguments)
+            &function, &state, &call, &emittedArguments, &result)
         return result
     }
     match llvmEmitBuiltinCall(&builder, &module, &program, &function, &state,
@@ -865,7 +873,7 @@ fn llvmEmitCallExpression(
             var emitted = result
             if !emitted.diverges {
                 llvmFinishArgumentLifetimes(&builder, &module, &program,
-                    &function, &state, &call, &emittedArguments)
+                    &function, &state, &call, &emittedArguments, &emitted)
             }
             return emitted
         }
@@ -896,7 +904,7 @@ fn llvmEmitCallExpression(
             &types, &values, &valueType, ownerSlot, function.packageName)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
-                &function, &state, &call, &emittedArguments)
+                &function, &state, &call, &emittedArguments, &result)
             if parent != "" {
                 const frame = "" + state.deferredFrame.address
                 llvmEmitFramePop(&builder, &module, &state, frame, parent)
@@ -909,7 +917,7 @@ fn llvmEmitCallExpression(
             &call, &types, &values, &valueType)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
-                &function, &state, &call, &emittedArguments)
+                &function, &state, &call, &emittedArguments, &result)
         }
         return result
     }
@@ -919,7 +927,7 @@ fn llvmEmitCallExpression(
             contractReceiverAddress, &valueType)
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
-                &function, &state, &call, &emittedArguments)
+                &function, &state, &call, &emittedArguments, &result)
         }
         return result
     }

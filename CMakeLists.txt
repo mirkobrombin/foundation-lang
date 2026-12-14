@@ -8792,6 +8792,7 @@ if(BUILD_TESTING)
             "c-abi-unknown-abi;FDN1113"
             "c-callback-ambiguous;FDN2512"
             "c-callback-edit-capture;FDN2513"
+            "borrowed-literal-transfer;FDN2127"
             "c-callback-readonly;FDN2077"
             "c-variadic-string;FDN2510"
             "c-variadic-unsafe;FDN2213"

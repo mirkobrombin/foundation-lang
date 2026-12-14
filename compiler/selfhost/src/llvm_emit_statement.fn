@@ -60,10 +60,11 @@ fn llvmEmitDiscard(
                     if cOwnershipOwn(ownership.operation) {
                         const slot = llvmNextTemporary(&state)
                         llvmStackSlot(&state, slot, llvmTypeName(&program, &payload))
-                        const emitted = llvmEmitOwnerToSlot(&builder, &module,
+                        var emitted = llvmEmitOwnerToSlot(&builder, &module,
                             &program, &function, &state, ownership.operand, slot)
                         if emitted.diverges return true
                         llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+                        llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
                         return false
                     }
                 }
@@ -72,10 +73,11 @@ fn llvmEmitDiscard(
                         llvmCanReturnOwnerInSlot(&program, call.function) {
                         const slot = llvmNextTemporary(&state)
                         llvmStackSlot(&state, slot, llvmTypeName(&program, &payload))
-                        const emitted = llvmEmitOwnerCallInSlot(&builder, &module,
+                        var emitted = llvmEmitOwnerCallInSlot(&builder, &module,
                             &program, &function, &state, id, slot)
                         if emitted.diverges return true
                         llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+                        llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
                         return false
                     }
                 }
@@ -90,12 +92,14 @@ fn llvmEmitDiscard(
         var payload = semanticTypeArgument(&emitted.type, 0)
         const slot = llvmEnsureValue(&program, &builder, &state, &emitted)
         llvmEmitDropAddress(&builder, &module, &program, &state, &payload, slot)
+        llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
         return false
     }
     if llvmTypeRequiresDrop(&program, &emitted.type) {
         const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
         llvmEmitDropAddress(&builder, &module, &program, &state, &emitted.type, address)
     }
+    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
     false
 }
 
@@ -124,6 +128,7 @@ fn llvmEmitVariableStatement(
     llvmStore(&program, &builder, &state, &valueType, value, address)
     llvmActivateLocal(
         &builder, &program, &function, &state, variable.local)
+    llvmEmitCleanups(&builder, &module, &program, &state, &initializer)
     false
 }
 
@@ -152,6 +157,7 @@ fn llvmEmitResultElse(
     }
     if initializer.diverges return true
     const result = llvmEnsureValue(&program, &builder, &state, &initializer)
+    llvmEmitCleanups(&builder, &module, &program, &state, &initializer)
     llvmEmitResultElseValue(&builder, &module, &program, &function, &state,
         result, &resultType, successLocal, errorLocal, elseBlock)
 }
@@ -412,6 +418,8 @@ fn llvmEmitAssignment(
                 _: {}
             }
         }
+        llvmEmitCleanups(&builder, &module, &program, &state, &value)
+        llvmEmitCleanups(&builder, &module, &program, &state, &target)
         return false
     }
     const current = llvmLoad(&program, &builder, &state, &targetType, address)
@@ -436,6 +444,7 @@ fn llvmEmitAssignment(
     llvmStore(&program, &builder, &state, &targetType, replacement, address)
     llvmEmitDropInspectedTemporary(&builder, &module, &program,
         &function, &state, assignment.value, &value)
+    llvmEmitCleanups(&builder, &module, &program, &state, &target)
     false
 }
 
@@ -460,6 +469,7 @@ fn llvmEmitReturn(
                     &function, &state, expression)
                 if emitted.diverges return true
                 const result = llvmEnsureValue(&program, &builder, &state, &emitted)
+                llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
                 llvmEmitDrops(&builder, &module, &program,
                     &function, &state, &dropValues)
                 const functionID = state.function
@@ -491,6 +501,7 @@ fn llvmEmitReturn(
                 &function, &state, expression)
             if emitted.diverges return true
             const result = llvmEnsureValue(&program, &builder, &state, &emitted)
+            llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &dropValues)
             llvmEmitFrameLeave(&builder, &module, &state)
@@ -516,6 +527,7 @@ fn llvmEmitIf(
         &function, &state, condition)
     if emitted.diverges return true
     const conditionValue = llvmEnsureValue(&program, &builder, &state, &emitted)
+    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
     const thenName = llvmNextBlock(&state, "if.then")
     const elseName = llvmNextBlock(&state, "if.else")
     const mergeName = llvmNextBlock(&state, "if.end")
@@ -768,8 +780,11 @@ fn llvmEmitStatementValue(
                 return llvmEmitShellOutput(&builder, &module, &program, &function,
                     &state, expression.expression)
             }
-            const emitted = llvmEmitExpression(&builder, &module, &program,
+            var emitted = llvmEmitExpression(&builder, &module, &program,
                 &function, &state, expression.expression)
+            if !emitted.diverges {
+                llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
+            }
             emitted.diverges
         }
         Discard(discarded): llvmEmitDiscard(&builder, &module,

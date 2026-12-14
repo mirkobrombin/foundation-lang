@@ -24,6 +24,7 @@ fn llvmEmitWhileCondition(
                     &builder, &module, &program, &function, &state, binary.left)
                 if left.diverges return true
                 const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
+                llvmEmitCleanups(&builder, &module, &program, &state, &left)
                 const rightBlock = llvmNextBlock(&state, "while.right")
                 if conjunction {
                     llvmConditionalBranch(&builder, &state, leftValue, rightBlock, endBlock)
@@ -35,6 +36,7 @@ fn llvmEmitWhileCondition(
                     &builder, &module, &program, &function, &state, binary.right)
                 if !right.diverges {
                     const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
+                    llvmEmitCleanups(&builder, &module, &program, &state, &right)
                     llvmConditionalBranch(&builder, &state, rightValue, bodyBlock, endBlock)
                 }
                 return false
@@ -45,6 +47,7 @@ fn llvmEmitWhileCondition(
     var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, condition)
     if emitted.diverges return true
     const conditionValue = llvmEnsureValue(&program, &builder, &state, &emitted)
+    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
     llvmConditionalBranch(&builder, &state, conditionValue, bodyBlock, endBlock)
     false
 }
