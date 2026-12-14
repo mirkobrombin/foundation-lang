@@ -156,6 +156,7 @@ fn llvmEmitLogical(
         &builder, &module, &program, &function, &state, binary.left)
     if left.diverges return left
     const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
+    llvmEmitCleanups(&builder, &module, &program, &state, &left)
     const origin = "" + state.currentBlock
     const rightBlock = llvmNextBlock(&state, "logic.right")
     const mergeBlock = llvmNextBlock(&state, "logic.end")
@@ -177,6 +178,7 @@ fn llvmEmitLogical(
         return llvmEmitted(result, boolSemanticType(), false, false)
     }
     const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
+    llvmEmitCleanups(&builder, &module, &program, &state, &right)
     const rightOrigin = "" + state.currentBlock
     llvmBranch(&builder, &state, mergeBlock)
     llvmBlock(&builder, &state, mergeBlock)

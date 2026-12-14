@@ -1,7 +1,3 @@
-`foundationc check <source-or-project> --max-errors <count>` limits the errors reported by
-each diagnostic pass. The default is 100. `FOUNDATION_MAX_ERRORS` sets the default for
-compiler commands in the current environment.
-
 # Compiler implementation
 
 Status: current repository implementation for Foundation Language 1. Release state is
@@ -28,6 +24,10 @@ With `FOUNDATION_STAGE0_SOURCE` set, the LSP suite runs twice. `tooling.lsp.unit
 `tooling.lsp.selfhost` sets `FOUNDATION_LS_SERVER` to the built `foundation-ls`, runs every
 transcript through both servers, and fails when the responses, error output, or exit status
 differ by a single byte.
+
+`foundationc check <source-or-project> --max-errors <count>` limits the errors reported by
+each diagnostic pass. The default is 100. `FOUNDATION_MAX_ERRORS` sets the default for
+compiler commands in the current environment.
 
 ## Bootstrap
 

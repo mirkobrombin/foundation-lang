@@ -121,6 +121,7 @@ fn cEmitBinaryExpression(
         const temporary = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + "bool " + temporary + " = " +
             left.value + ";\n")
+        cEmitCleanups(&builder, &program, &left, depth)
         const condition = if cBinaryAnd(binary.operation) {
             "" + temporary
         } else {
@@ -132,6 +133,7 @@ fn cEmitBinaryExpression(
         if !right.diverges {
             cWrite(&builder, cIndent(depth + 1) + temporary + " = " +
                 right.value + ";\n")
+            cEmitCleanups(&builder, &program, &right, depth + 1)
         }
         cWrite(&builder, cIndent(depth) + "}\n")
         return cEmitted($temporary, false)

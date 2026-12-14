@@ -80,6 +80,7 @@ fn llvmEmitConditionalBranchValue(
         const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         llvmStore(&program, &builder, &state, &valueType, value, resultAddress)
     }
+    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
     llvmEmitDrops(&builder, &module, &program,
         &function, &state, &selected.drops)
     llvmBranch(&builder, &state, mergeBlock)
@@ -99,6 +100,7 @@ fn llvmEmitConditionalExpression(
         &function, &state, conditional.condition)
     if condition.diverges return condition
     const conditionValue = llvmEnsureValue(&program, &builder, &state, &condition)
+    llvmEmitCleanups(&builder, &module, &program, &state, &condition)
     var resultAddress = ""
     if !valueType.kind.Matches("Void") {
         resultAddress = llvmNextTemporary(&state)
@@ -246,6 +248,7 @@ fn llvmEmitMatchExpression(
                     &builder, &state, &payloadType, payload)
                 const matches = llvmEmitComparison(&program, &builder, &module, &state,
                     .Equal, &payloadType, payloadValue, patternValue)
+                llvmEmitCleanups(&builder, &module, &program, &state, &pattern)
                 const patternBlock = llvmNextBlock(&state, "match.pattern")
                 llvmConditionalBranch(&builder, &state,
                     matches, patternBlock, following)
@@ -266,6 +269,7 @@ fn llvmEmitMatchExpression(
                     &function, &state, guardExpression)
                 if guard.diverges return guard
                 const guardValue = llvmEnsureValue(&program, &builder, &state, &guard)
+                llvmEmitCleanups(&builder, &module, &program, &state, &guard)
                 const guardedBlock = llvmNextBlock(&state, "match.guard")
                 llvmConditionalBranch(&builder, &state,
                     guardValue, guardedBlock, following)
@@ -312,6 +316,7 @@ fn llvmEmitMatchExpression(
                             llvmStore(&program, &builder, &state, &valueType,
                                 value, resultAddress)
                         }
+                        llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
                     }
                     discard emitted
                 }
@@ -347,6 +352,7 @@ fn llvmEmitMatchExpression(
             "", copySemanticType(&valueType), false, true)
     }
     llvmBlock(&builder, &state, doneBlock)
+    llvmEmitCleanups(&builder, &module, &program, &state, &source)
     if valueType.kind.Matches("Void") return llvmVoidValue()
     llvmEmitted(resultAddress, copySemanticType(&valueType), true, false)
 }

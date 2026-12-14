@@ -256,6 +256,8 @@ foreach(backend IN ITEMS llvm c)
         "-DSOURCE=${ROOT}/tests/cases/accept/nested-call-temporary.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/nested-call-temporary.out"
         "-DBACKEND=${backend}")
+    run_checked("${backend} short-circuit temporary cleanup" "${COMPILER}" test
+        "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
     run_selfhost_script("${backend} channel select match" assert-run.cmake
         "-DSOURCE=${ROOT}/tests/cases/accept/channel-select-match.fn"
         "-DEXPECTED=${ROOT}/tests/cases/accept/channel-select-match.out"

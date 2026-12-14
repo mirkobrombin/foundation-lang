@@ -66,16 +66,17 @@ fn cEmitConditionalExpression(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
-    const condition = cEmitExpression(&builder, &program, &function,
+    var condition = cEmitExpression(&builder, &program, &function,
         &state, conditional.condition, depth)
     if condition.diverges return condition
+    const conditionValue = cFinishCondition(&builder, &program, &state, &condition, depth)
     var temporary = ""
     if !valueType.kind.Matches("Void") {
         temporary = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + ";\n")
     }
-    cWrite(&builder, cIndent(depth) + "if (" + condition.value + ") {\n")
+    cWrite(&builder, cIndent(depth) + "if (" + conditionValue + ") {\n")
     const thenExits = cEmitConditionalBranch(&builder, &program, &function,
         &state, conditional.thenBlock, conditional.thenValue,
         temporary, depth + 1)
