@@ -893,6 +893,36 @@ fn parseProjectInputs(
     }
 }
 
+fn appendProjectOptionPredicates(
+    &loaded loadedProject,
+    &files arena<own parsedProjectFile>,
+    target targetPlatform,
+    &diagnostics diagnostics
+) void {
+    const sourcePath = "std/prelude/option.fn"
+    const contents = "package std.prelude\n\n" +
+        "methods Option<T> {\n" +
+        "    fn IsNone(self) bool {\n" +
+        "        match self { None: true Some(value): false }\n" +
+        "    }\n\n" +
+        "    fn IsSome(self) bool {\n" +
+        "        !self.IsNone()\n" +
+        "    }\n" +
+        "}\n"
+    const scanResult { tokens diagnostics as scanned } = scan(text.Copy(contents), loaded.sources.len())
+    var parsed = parse($tokens, $scanned, false, target)
+    const parsedDiagnostics = replace parsed.diagnostics with newDiagnostics()
+    mergeProjectDiagnostics($parsedDiagnostics, &diagnostics)
+    discard loaded.sources.add(projectSource {
+        path = text.Copy(sourcePath) identity = text.Copy(sourcePath)
+        contents = text.Copy(contents) packageName = "std.prelude"
+    })
+    discard files.add(own parsedProjectFile {
+        program = replace parsed.program with newProgram()
+        sourcePath = text.Copy(sourcePath)
+    })
+}
+
 fn projectInputIsDirectoryOrPackage(input String) bool {
     match discoverPackageManifest(input) {
         Some(value): {
@@ -999,6 +1029,7 @@ fn loadProjectInternalLinked(
         &diagnostics
     )
     if diagnostics.hasErrors() return .Some(loaded)
+    appendProjectOptionPredicates(&loaded, &files, target, &diagnostics)
 
     var symbols = collectProjectSymbols(&files)
     rejectProjectCycles(&files, &diagnostics)
