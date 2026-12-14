@@ -1,0 +1,51 @@
+import std.text
+
+struct Owner {
+    label String
+
+    fn Label(self) String {
+        text.Copy(self.label)
+    }
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+struct Row {
+    Label String
+}
+
+fn make(label String) Owner {
+    Owner { label = text.Copy(label) }
+}
+
+fn row() own Row {
+    own Row { Label = make("field").Label() }
+}
+
+fn option() Option<String> {
+    .Some(make("option").Label())
+}
+
+fn labels() [1]String {
+    [make("array").Label()]
+}
+
+fn matches() bool {
+    match text.Find(make("match").Label(), "mat") {
+        Some(index): { return index == 0 }
+        None: { return false }
+    }
+}
+
+fn main() i32 {
+    const owned = row()
+    print(owned.Label)
+    const value = option() else { return 1 }
+    print(value)
+    discard labels()
+    if !matches() return 2
+    print("done")
+    0
+}

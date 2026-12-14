@@ -254,6 +254,18 @@ fn cEmitCleanups(
     }
 }
 
+fn cMoveCleanups(&target cEmittedExpression, &source cEmittedExpression) void {
+    var index u64 = 0
+    while index < source.cleanups.len() {
+        const cleanup = match source.cleanups.take(index) {
+            None: panic("C expression cleanup slot is empty")
+            Some(found): found
+        }
+        discard target.cleanups.add($cleanup)
+        index += 1
+    }
+}
+
 fn cEmitDiscardValue(
     &builder text.Builder,
     &expression cEmittedExpression,
@@ -342,6 +354,7 @@ fn cEmitArrayExpression(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
+    var result = cEmitted("", false)
     var values = newArena<String>()
     var index u64 = 0
     while index < array.elements.len() {
@@ -349,10 +362,11 @@ fn cEmitArrayExpression(
             None: panic("FIR array element slot is empty")
             Some(found): found
         }
-        const emitted = cEmitExpression(
+        var emitted = cEmitExpression(
             &builder, &program, &function, &state, element, depth)
         array.elements.restore(index, element)
         if emitted.diverges return emitted
+        cMoveCleanups(&result, &emitted)
         const cEmittedExpression { value diverges cleanups } = emitted
         discard diverges
         discard cleanups
@@ -373,7 +387,8 @@ fn cEmitArrayExpression(
         values.restore(index, $selected)
         index += 1
     }
-    cEmitted($temporary, false)
+    result.value = temporary
+    result
 }
 
 fn cEmitUnaryExpression(
@@ -390,7 +405,8 @@ fn cEmitUnaryExpression(
         &builder, &program, &function, &state, unary.operand, depth)
     if operand.diverges return operand
     if cUnaryDereference(unary.operation) {
-        return cEmitted("(*(" + operand.value + "))", false)
+        operand.value = "(*(" + operand.value + "))"
+        return operand
     }
     const temporary = cNextTemporary(&state)
     var result = ""
@@ -442,8 +458,10 @@ fn cEmitUnaryExpression(
     if cUnaryEmpty(unary.operation) {
         cEmitDropInspectedTemporary(&builder, &program, &function,
             unary.operand, &operand, depth)
+        return cEmitted($temporary, false)
     }
-    cEmitted($temporary, false)
+    operand.value = temporary
+    operand
 }
 
 fn cEmitOwnershipExpression(
@@ -467,7 +485,8 @@ fn cEmitOwnershipExpression(
             " = fdn_alloc(sizeof(*" + temporary + "));\n")
         cWrite(&builder, cIndent(depth) + "*" + temporary + " = " +
             operand.value + ";\n")
-        return cEmitted($temporary, false)
+        operand.value = temporary
+        return operand
     }
     if cOwnershipView(ownership.operation) &&
         !valueType.kind.Matches("View") {
@@ -605,6 +624,7 @@ fn cEmitStructExpression(
     &literal firStructExpression,
     depth u64
 ) cEmittedExpression {
+    var result = cEmitted("", false)
     var values = newArena<String>()
     var fields = newArena<u64>()
     var spans = newArena<sourceSpan>()
@@ -614,10 +634,11 @@ fn cEmitStructExpression(
             None: panic("FIR struct field value slot is empty")
             Some(found): found
         }
-        const emitted = cEmitExpression(
+        var emitted = cEmitExpression(
             &builder, &program, &function, &state, field.value, depth)
         literal.fields.restore(index, field)
         if emitted.diverges return emitted
+        cMoveCleanups(&result, &emitted)
         discard fields.add(field.field)
         const valueExpression = cExpressionAt(&function, field.value)
         discard spans.add(valueExpression.span)
@@ -672,7 +693,8 @@ fn cEmitStructExpression(
         values.restore(index, $selected)
         index += 1
     }
-    cEmitted($temporary, false)
+    result.value = temporary
+    result
 }
 
 fn cEmitEnumExpression(
@@ -683,13 +705,15 @@ fn cEmitEnumExpression(
     &constructor firEnumExpression,
     depth u64
 ) cEmittedExpression {
+    var result = cEmitted("", false)
     var payload = ""
     match constructor.payload {
         None: {}
         Some(expression): {
-            const emitted = cEmitExpression(
+            var emitted = cEmitExpression(
                 &builder, &program, &function, &state, expression, depth)
             if emitted.diverges return emitted
+            cMoveCleanups(&result, &emitted)
             payload = "" + emitted.value
         }
     }
@@ -702,7 +726,8 @@ fn cEmitEnumExpression(
     }
     cWrite(&builder, cIndent(depth) + temporary + ".fdn_tag = " +
         cEnumTag(constructor.type.declaration, constructor.variant) + ";\n")
-    cEmitted($temporary, false)
+    result.value = temporary
+    result
 }
 
 fn cEmitIndexExpression(

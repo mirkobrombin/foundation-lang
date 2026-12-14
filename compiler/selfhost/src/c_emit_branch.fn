@@ -186,6 +186,15 @@ fn cEmitMatchExpression(
     var emittedValue = cEmitExpression(&builder, &program, &function,
         &state, matchValue.value, depth)
     if emittedValue.diverges return emittedValue
+    var sourceType = cExpressionTypeAt(&function, matchValue.value)
+    const borrowed = sourceType.kind.Matches("View") || sourceType.kind.Matches("Edit")
+    if !borrowed && emittedValue.cleanups.len() != 0 {
+        const source = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + cTypeName(&sourceType) + " " + source +
+            " = " + emittedValue.value + ";\n")
+        cEmitCleanups(&builder, &program, &emittedValue, depth)
+        emittedValue.value = source
+    }
     const diverges = cMatchArmsDiverge(
         &program, &function, &state, &matchValue) ||
         valueType.kind.Matches("Never")
@@ -199,9 +208,8 @@ fn cEmitMatchExpression(
     const done = "fdn_match_done_" + matched
     var needsDone = false
     cWrite(&builder, cIndent(depth) + "bool " + matched + " = false;\n")
-    var sourceType = cExpressionTypeAt(&function, matchValue.value)
     const valueAccess = emittedValue.value +
-        if sourceType.kind.Matches("View") || sourceType.kind.Matches("Edit") {
+        if borrowed {
         "->"
     } else {
         "."
@@ -353,6 +361,7 @@ fn cEmitMatchExpression(
                 cWrite(&builder, cIndent(armDepth) + temporary + " = " +
                     armValue.value + ";\n")
             }
+            cEmitCleanups(&builder, &program, &armValue, armDepth)
             var dropValues = drops
             cEmitDrops(&builder, &program, &function,
                 &state, &dropValues, armDepth)
@@ -392,5 +401,8 @@ fn cEmitMatchExpression(
         cWrite(&builder, done + ":;\n")
     }
     if diverges return cEmitted("", true)
+    if borrowed {
+        cEmitCleanups(&builder, &program, &emittedValue, depth)
+    }
     cEmitted($temporary, false)
 }

@@ -3,6 +3,18 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn llvmMoveCleanups(&target llvmEmittedValue, &source llvmEmittedValue) void {
+    var index u64 = 0
+    while index < source.cleanups.len() {
+        const cleanup = match source.cleanups.take(index) {
+            None: panic("LLVM expression cleanup slot is empty")
+            Some(found): found
+        }
+        discard target.cleanups.add($cleanup)
+        index += 1
+    }
+}
+
 fn llvmEmitArrayExpression(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -13,6 +25,7 @@ fn llvmEmitArrayExpression(
     &valueType semanticType
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
+    var result = llvmEmitted(address, copySemanticType(&valueType), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &valueType))
     llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
     if valueType.arguments.len() != 1 {
@@ -29,13 +42,14 @@ fn llvmEmitArrayExpression(
             &function, &state, expression)
         array.elements.restore(index, expression)
         if emitted.diverges return emitted
+        llvmMoveCleanups(&result, &emitted)
         const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         const target = llvmArrayElementAddress(&builder, &program, &state, address,
             &valueType, format.U64(index))
         llvmStore(&program, &builder, &state, &elementType, value, target)
         index += 1
     }
-    llvmEmitted(address, copySemanticType(&valueType), true, false)
+    result
 }
 
 fn llvmEmitStructExpression(
@@ -47,6 +61,7 @@ fn llvmEmitStructExpression(
     &literal firStructExpression
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
+    var result = llvmEmitted(address, copySemanticType(&literal.type), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &literal.type))
     llvmStore(&program, &builder, &state, &literal.type, "zeroinitializer", address)
     if llvmStructHasDrop(&program, literal.type.declaration) {
@@ -67,6 +82,7 @@ fn llvmEmitStructExpression(
             &function, &state, field.value)
         literal.fields.restore(index, field)
         if emitted.diverges return emitted
+        llvmMoveCleanups(&result, &emitted)
         const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         const target = llvmStructFieldAddress(&builder, &program, &state,
             address, &literal.type, field.field)
@@ -79,7 +95,7 @@ fn llvmEmitStructExpression(
         }
         index += 1
     }
-    llvmEmitted(address, copySemanticType(&literal.type), true, false)
+    result
 }
 
 fn llvmEmitEnumExpression(
@@ -92,6 +108,7 @@ fn llvmEmitEnumExpression(
     ownerSlot String
 ) llvmEmittedValue {
     const address = llvmNextTemporary(&state)
+    var result = llvmEmitted(address, copySemanticType(&constructor.type), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &constructor.type))
     llvmStore(&program, &builder, &state, &constructor.type, "zeroinitializer", address)
     match constructor.payload {
@@ -109,6 +126,7 @@ fn llvmEmitEnumExpression(
                     &function, &state, expression)
             }
             if emitted.diverges return emitted
+            llvmMoveCleanups(&result, &emitted)
             const value = llvmEnsureValue(&program, &builder, &state, &emitted)
             const variant = constructor.variant
             const payload = llvmEnumPayloadAddress(&program, &builder, &state, address,
@@ -122,7 +140,7 @@ fn llvmEmitEnumExpression(
     var tagType = i32SemanticType()
     llvmStore(&program, &builder, &state, &tagType,
         format.U64(constructor.variant), tag)
-    llvmEmitted(address, copySemanticType(&constructor.type), true, false)
+    result
 }
 
 fn llvmEmitUnaryExpression(
@@ -139,8 +157,10 @@ fn llvmEmitUnaryExpression(
     if operand.diverges return operand
     if cUnaryDereference(unary.operation) {
         const pointer = llvmEnsureValue(&program, &builder, &state, &operand)
-        return llvmEmitted(
-            pointer, copySemanticType(&valueType), true, false)
+        operand.value = pointer
+        operand.type = copySemanticType(&valueType)
+        operand.address = true
+        return operand
     }
     const value = llvmEnsureValue(&program, &builder, &state, &operand)
     if cUnaryEmpty(unary.operation) {
@@ -211,8 +231,10 @@ fn llvmEmitOwnershipExpression(
             &program,
             &builder, &module, &state, &operandType)
         llvmStore(&program, &builder, &state, &operandType, value, storage)
-        return llvmEmitted(
-            storage, copySemanticType(&valueType), false, false)
+        operand.value = storage
+        operand.type = copySemanticType(&valueType)
+        operand.address = false
+        return operand
     }
     if cOwnershipView(ownership.operation) &&
         !valueType.kind.Matches("View") {

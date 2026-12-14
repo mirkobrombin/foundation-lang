@@ -189,9 +189,17 @@ fn llvmEmitMatchExpression(
         &function, &state, matchValue.value)
     if source.diverges return source
     var sourceType = llvmExpressionTypeAt(&function, matchValue.value)
-    const sourceAddress = llvmMatchSourceAddress(
-        &program,
-        &builder, &state, &source, &sourceType)
+    const borrowed = sourceType.kind.Matches("View") || sourceType.kind.Matches("Edit")
+    const sourceAddress = if !borrowed && source.cleanups.len() != 0 {
+        const value = llvmEnsureValue(&program, &builder, &state, &source)
+        const address = llvmNextTemporary(&state)
+        llvmStackSlot(&state, address, llvmTypeName(&program, &sourceType))
+        llvmStore(&program, &builder, &state, &sourceType, value, address)
+        llvmEmitCleanups(&builder, &module, &program, &state, &source)
+        address
+    } else {
+        llvmMatchSourceAddress(&program, &builder, &state, &source, &sourceType)
+    }
     var enumType = copySemanticType(&matchValue.type)
     const tagAddress = llvmEnumTagAddress(
         &program,
@@ -352,7 +360,9 @@ fn llvmEmitMatchExpression(
             "", copySemanticType(&valueType), false, true)
     }
     llvmBlock(&builder, &state, doneBlock)
-    llvmEmitCleanups(&builder, &module, &program, &state, &source)
+    if borrowed {
+        llvmEmitCleanups(&builder, &module, &program, &state, &source)
+    }
     if valueType.kind.Matches("Void") return llvmVoidValue()
     llvmEmitted(resultAddress, copySemanticType(&valueType), true, false)
 }

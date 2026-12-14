@@ -515,14 +515,7 @@ fn cCollectArgumentCleanups(
             None: panic("C emitted argument slot is empty")
             Some(found): found
         }
-        var cleanupIndex u64 = 0
-        while cleanupIndex < argument.cleanups.len() {
-            match argument.cleanups.take(cleanupIndex) {
-                None: panic("C expression cleanup slot is empty")
-                Some(cleanup): { discard result.cleanups.add($cleanup) }
-            }
-            cleanupIndex += 1
-        }
+        cMoveCleanups(&result, &argument)
         arguments.restore(index, $argument)
         index += 1
     }
