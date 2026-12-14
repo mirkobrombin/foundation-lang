@@ -1,0 +1,116 @@
+package sudoku
+
+import foundation.browser
+import std.format
+import std.text
+
+fn initialBoard() [81]i32 {
+    [
+        5, 3, 0, 0, 7, 0, 0, 0, 0,
+        6, 0, 0, 1, 9, 5, 0, 0, 0,
+        0, 9, 8, 0, 0, 0, 0, 6, 0,
+        8, 0, 0, 0, 6, 0, 0, 0, 3,
+        4, 0, 0, 8, 0, 3, 0, 0, 1,
+        7, 0, 0, 0, 2, 0, 0, 0, 6,
+        0, 6, 0, 0, 0, 0, 2, 8, 0,
+        0, 0, 0, 4, 1, 9, 0, 0, 5,
+        0, 0, 0, 0, 8, 0, 0, 7, 9
+    ]
+}
+
+fn shareGroup(left i32, right i32) bool {
+    left / 9 == right / 9 ||
+        left % 9 == right % 9 ||
+        (left / 27 == right / 27 && left % 9 / 3 == right % 9 / 3)
+}
+
+fn conflicts(index i32, digit String) bool {
+    var other i32 = 0
+    while other < 81 {
+        if other != index && shareGroup(index, other) &&
+            browser.Text(".sudoku-cell", other) == digit {
+            return true
+        }
+        other += 1
+    }
+    false
+}
+
+fn showProgress() void {
+    var remaining i32 = 0
+    var index i32 = 0
+    while index < 81 {
+        if browser.Text(".sudoku-cell", index) == "" { remaining += 1 }
+        index += 1
+    }
+    const message = if remaining == 0 { "Solved!" }
+        else { format.I32(remaining) + " cells left" }
+    browser.SetText("#sudoku-status", 0, message)
+}
+
+fn selectCell(index i32) void {
+    if browser.Attribute(".sudoku-cell", index, "data-given") == "true" return
+    var cell i32 = 0
+    while cell < 81 {
+        browser.SetAttribute(".sudoku-cell", cell, "aria-pressed", format.Bool(cell == index))
+        cell += 1
+    }
+    showProgress()
+}
+
+fn labelCell(index i32, value String) void {
+    const row = format.I32(index / 9 + 1)
+    const column = format.I32(index % 9 + 1)
+    const label = "Row " + row + ", column " + column
+    browser.SetAttribute(".sudoku-cell", index, "aria-label",
+        label + (", empty" if value == "" else ", " + value))
+}
+
+fn place(digit String) void {
+    var index i32 = 0
+    while index < 81 {
+        if browser.Attribute(".sudoku-cell", index, "aria-pressed") == "true" {
+            if digit != "" && conflicts(index, digit) {
+                browser.SetText("#sudoku-status", 0, "That number conflicts with another cell.")
+                return
+            }
+            browser.SetText(".sudoku-cell", index, digit)
+            labelCell(index, digit)
+            showProgress()
+            return
+        }
+        index += 1
+    }
+}
+
+fn reset() void {
+    const board = initialBoard()
+    var index i32 = 0
+    for given in board {
+        const value = "" if given == 0 else format.I32(given)
+        browser.SetText(".sudoku-cell", index, value)
+        browser.SetAttribute(".sudoku-cell", index, "data-given", format.Bool(given != 0))
+        labelCell(index, value)
+        index += 1
+    }
+    selectCell(2)
+}
+
+fn Main() void {
+    if browser.Count(".sudoku-cell") == 0 {
+        while browser.Count(".sudoku-cell") < 81 {
+            browser.CloneTemplate("#sudoku-cell", "#sudoku-board")
+        }
+        reset()
+    }
+    const choose = fn(index i32) void { selectCell(index) }
+    const enter = fn(index i32) void { place(format.I32(index + 1)) }
+    browser.OnClickEach(".sudoku-cell", $choose)
+    browser.OnClickEach(".sudoku-digit", $enter)
+    browser.OnClick("#sudoku-erase", fn() void { place("") })
+    browser.OnClick("#sudoku-reset", reset)
+    browser.OnKey(fn(key String) void {
+        if key == "Backspace" || key == "Delete" { place("") }
+        if text.ByteLen(key) == 1 && text.Contains("123456789", key) { place(key) }
+    })
+}

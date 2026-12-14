@@ -1,11 +1,11 @@
 ---
 import CodeFrame from './CodeFrame.astro';
 import CodeFileMark from './CodeFileMark.astro';
-import main from '../../examples/reading-list/src/main.fn?raw';
-import html from '../../examples/reading-list/index.html?raw';
-import config from '../../examples/reading-list/vite.config.mjs?raw';
-import style from '../../examples/reading-list/src/style.css?raw';
-import manifest from '../../examples/reading-list/package.json?raw';
+import main from '../../examples/sudoku/src/main.fn?raw';
+import html from '../../examples/sudoku/index.html?raw';
+import config from '../../examples/sudoku/vite.config.mjs?raw';
+import style from '../../examples/sudoku/src/style.css?raw';
+import manifest from '../../examples/sudoku/package.json?raw';
 
 const files = [
     ['main.fn', main],
@@ -16,10 +16,10 @@ const files = [
 ];
 const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|if|return|var|const|while|export|from)\b)/g;
 ---
-<CodeFrame class="reading-workbench">
+<CodeFrame class="vite-example">
     <div class="file-list code-frame-bar" aria-label="App files">
         {files.map(([name], index) => (
-            <button type="button" aria-controls={'reading-file-' + index} aria-pressed={index === 0}>
+            <button type="button" aria-controls={'vite-source-' + index} aria-pressed={index === 0}>
                 <CodeFileMark name={name} />
                 {name}
             </button>
@@ -28,24 +28,24 @@ const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|if|return|var|const|wh
     <div class="sample">
         <div class="source-code">
             {files.map(([name, text], index) => (
-                <pre id={'reading-file-' + index} aria-label={name} hidden={index !== 0}><code>{text.split(tokens).map((token, position) =>
+                <pre id={'vite-source-' + index} aria-label={name} hidden={index !== 0}><code data-foundation={name.endsWith('.fn') || undefined}>{text.split(tokens).map((token, position) =>
                     position % 2 === 0 ? token :
                         <span class={token.startsWith('"') ? 'syntax-string' : 'syntax-keyword'}>{token}</span>
                 )}</code></pre>
             ))}
         </div>
         <div class="sample-note code-frame-side">
-            <iframe src="/reading-list/index.html" title="Live Foundation reading list" loading="lazy"></iframe>
+            <iframe src="/sudoku/index.html" title="Live Foundation Sudoku" loading="lazy"></iframe>
         </div>
     </div>
 </CodeFrame>
 <script>
-    import { InstallReadingTabs } from '../javascript/reading-tabs.fn';
+    import { InstallExampleTabs } from '../javascript/example-tabs.fn';
 
-    InstallReadingTabs();
+    InstallExampleTabs();
 </script>
 <style>
-    .reading-workbench { text-align: start; }
+    .vite-example { text-align: start; }
     .source-code pre {
         box-sizing: border-box;
         height: 23rem;
@@ -54,7 +54,7 @@ const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|if|return|var|const|wh
         white-space: pre-wrap;
         overflow-wrap: anywhere;
     }
-    .reading-workbench .sample-note { padding: 0; }
+    .vite-example .sample-note { padding: 0; }
     iframe { display: block; width: 100%; height: 23rem; border: 0; }
     @media (max-width: 48rem) {
         .source-code pre { height: 16rem; }
