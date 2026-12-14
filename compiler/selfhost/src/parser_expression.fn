@@ -327,6 +327,7 @@ methods parser {
     }
 
     fn parsePrimary(&self) u64 {
+        const firstToken = self.current
         var result u64 = 0
         var found = false
         var qualifiedBase Option<qualifiedNameResult> = .None
@@ -469,7 +470,7 @@ methods parser {
             )
         }
         var suffix = true
-        while suffix && self.continuesLine() {
+        while suffix && (self.continuesLine() || self.continuesMethodChain(firstToken)) {
             if self.matchToken(.Dot) {
                 const parsedMember {
                     expression as memberExpressionID
@@ -536,6 +537,19 @@ methods parser {
         result
     }
 
+    fn continuesMethodChain(&self, firstToken u64) bool {
+        if !self.check(.Dot) || !self.peekIs(1, .Identifier) ||
+            (!self.peekIs(2, .LeftParen) && !self.peekIs(2, .Less)) {
+            return false
+        }
+        var anchor = firstToken
+        const line = self.tokens.span(anchor).line
+        while anchor != 0 && self.tokens.span(anchor - 1).line == line {
+            anchor -= 1
+        }
+        self.currentSpan().column > self.tokens.span(anchor).column
+    }
+
     fn parseReplaceExpression(&self, $start tokenSnapshot) u64 {
         const target = self.parsePrimary()
         discard self.expectToken(
@@ -570,6 +584,12 @@ methods parser {
         const span = type.span
         var fields = collections.NewList<structFieldInitializer>()
         while !self.check(.RightBrace) && !self.atEnd() {
+            if self.matchToken(.Comma) {
+                self.diagnostics.reportError(
+                    "FDN1038", "separate struct fields with whitespace, without a comma",
+                    self.previousToken().span)
+                continue
+            }
             if !self.check(.Identifier) {
                 self.diagnostics.reportError(
                     "FDN1038",
@@ -584,9 +604,13 @@ methods parser {
                     "FDN1039",
                     "expected = after struct literal field name"
                 )
+                const value = self.parseExpression()
+                if self.matchToken(.Else) {
+                    self.rejectResultElse("struct fields cannot use else. Unwrap the value first.")
+                }
                 fields.PushFront($structFieldInitializer {
                     name = text.Copy(field.text)
-                    value = self.parseExpression()
+                    value = value
                     span = field.span
                 })
             }
@@ -745,11 +769,7 @@ methods parser {
             }
             discard self.expectToken(
                 .Colon, "FDN1059", "expected : after match pattern")
-            const parsed = self.parseMatchArmBlock() if self.check(.LeftBrace) else
-            parsedOptionalValueBlock {
-                block = self.addBlock(collections.NewList<u64>(), variant.span)
-                value = .Some(self.parseExpression())
-            }
+            const parsed = self.parseMatchArm()
             arms.PushFront($matchArm {
                 wildcard = variant.text == "_"
                 variant = text.Copy(variant.text)
@@ -767,6 +787,35 @@ methods parser {
             value = value
             arms = reverseList($arms)
         }), start.span)
+    }
+
+    fn parseMatchArm(&self) parsedOptionalValueBlock {
+        if self.check(.LeftBrace) return self.parseMatchArmBlock()
+        const span = self.currentSpan()
+        var statements = collections.NewList<u64>()
+        if self.check(.Return) || self.check(.Discard) {
+            self.diagnostics.reportError(
+                "FDN1056", "wrap match arm statements in braces", span)
+            statements.PushFront($self.parseStatement())
+            return parsedOptionalValueBlock {
+                block = self.addBlock($statements, span)
+                value = .None
+            }
+        }
+        const value = self.parseExpression()
+        match self.parseAssignmentOperator() {
+            None: {}
+            Some(operator): {
+                discard operator
+                self.diagnostics.reportError(
+                    "FDN1056", "wrap match arm assignments in braces", self.previousToken().span)
+                discard self.parseExpression()
+            }
+        }
+        parsedOptionalValueBlock {
+            block = self.addBlock($statements, span)
+            value = .Some(value)
+        }
     }
 
     fn parseMatchArmBlock(&self) parsedOptionalValueBlock {
@@ -790,6 +839,63 @@ methods parser {
         parsedOptionalValueBlock {
             block = self.addBlock(reverseList($statements), start.span)
             value = value
+        }
+    }
+
+    fn parseTailConditional(&self, start tokenSnapshot) u64 {
+        const previous = replace self.structLiteralsAllowed with false
+        const condition = self.parseExpression()
+        self.structLiteralsAllowed = previous
+        const yes = self.parseMatchArmBlock()
+        discard self.expectToken(.Else, "FDN1175", "expected else after conditional branch")
+        const no = self.parseMatchArmBlock()
+        match yes.value {
+            None: {}
+            Some(thenValue): {
+                match no.value {
+                    None: {}
+                    Some(elseValue): {
+                        const expression = self.addExpression(.Conditional(conditionalExpression {
+                            condition = condition
+                            thenBlock = yes.block
+                            thenValue = thenValue
+                            elseBlock = no.block
+                            elseValue = elseValue
+                            postfix = false
+                        }), start.span)
+                        return self.addStatement(.Expression(
+                            expressionStatement { expression = expression }), start.span)
+                    }
+                }
+            }
+        }
+        self.restoreOptionalBlockTail(yes.block, yes.value)
+        self.restoreOptionalBlockTail(no.block, no.value)
+        self.addStatement(.IfValue(ifStatement {
+            condition = condition
+            thenBlock = yes.block
+            elseBlock = .Some(no.block)
+        }), start.span)
+    }
+
+    fn restoreOptionalBlockTail(&self, id u64, value Option<u64>) void {
+        match value {
+            None: {}
+            Some(expression): {
+                const selected = match self.program.blocks.take(id) {
+                    None: panic("conditional block slot is empty")
+                    Some(found): found
+                }
+                const blockNode { statements span } = selected
+                var reversed = reverseList($statements)
+                const statement = self.addStatement(.Expression(
+                    expressionStatement { expression = expression }), span)
+                reversed.PushFront(statement)
+                self.program.blocks.restore(id, $blockNode {
+                    statements = reverseList($reversed)
+                    span = span
+                })
+            }
         }
     }
 

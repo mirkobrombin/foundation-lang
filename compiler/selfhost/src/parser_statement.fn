@@ -11,7 +11,6 @@ struct inspectedStatement {
 struct tailBlockLookahead {
     matched bool
     next u64
-    hasValue bool
 }
 
 methods parser {
@@ -50,10 +49,7 @@ methods parser {
         while !self.check(.RightBrace) && !self.atEnd() {
             if tailResult && self.startsTailIfExpression() {
                 const conditionalStart = self.advance()
-                const conditionalSpan = conditionalStart.span
-                const value = self.parseIfExpression($conditionalStart)
-                statements.PushFront($self.addStatement(.Expression(
-                            expressionStatement { expression = value }), conditionalSpan))
+                statements.PushFront($self.parseTailConditional(conditionalStart))
                 continue
             }
             statements.PushFront($self.parseStatement())
@@ -509,42 +505,7 @@ methods parser {
     fn parseExpressionStatement(&self) u64 {
         const start = self.currentSpan()
         const value = self.parseExpression()
-        var assignment Option<assignmentOperator> = .None
-        var assigned = false
-        if self.matchToken(.Equal) {
-            assignment = .Some(.Assign)
-            assigned = true
-        }
-        if !assigned && self.matchToken(.PlusEqual) {
-            assignment = .Some(.Add)
-            assigned = true
-        }
-        if !assigned && self.matchToken(.MinusEqual) {
-            assignment = .Some(.Subtract)
-            assigned = true
-        }
-        if !assigned && self.matchToken(.StarEqual) {
-            assignment = .Some(.Multiply)
-            assigned = true
-        }
-        if !assigned && self.matchToken(.SlashEqual) {
-            assignment = .Some(.Divide)
-            assigned = true
-        }
-        if !assigned && self.matchToken(.PercentEqual) {
-            assignment = .Some(.Remainder)
-            assigned = true
-        }
-        if !assigned && self.matchShiftAssignment(.Less) {
-            assignment = .Some(.ShiftLeft)
-            assigned = true
-        }
-        if !assigned && self.matchShiftAssignment(.Greater) {
-            assignment = .Some(.ShiftRight)
-            assigned = true
-        }
-        discard assigned
-        match assignment {
+        match self.parseAssignmentOperator() {
             Some(operation): {
                 const initializer = self.parseExpression()
                 if self.matchToken(.Else) {
@@ -582,6 +543,18 @@ methods parser {
         self.addStatement(.Expression(expressionStatement {
             expression = value
         }), start)
+    }
+
+    fn parseAssignmentOperator(&self) Option<assignmentOperator> {
+        if self.matchToken(.Equal) return .Some(.Assign)
+        if self.matchToken(.PlusEqual) return .Some(.Add)
+        if self.matchToken(.MinusEqual) return .Some(.Subtract)
+        if self.matchToken(.StarEqual) return .Some(.Multiply)
+        if self.matchToken(.SlashEqual) return .Some(.Divide)
+        if self.matchToken(.PercentEqual) return .Some(.Remainder)
+        if self.matchShiftAssignment(.Less) return .Some(.ShiftLeft)
+        if self.matchShiftAssignment(.Greater) return .Some(.ShiftRight)
+        .None
     }
 
     fn matchShiftAssignment(&self, marker tokenKind) bool {
@@ -640,19 +613,29 @@ methods parser {
     fn startsTailIfExpression(&self) bool {
         if !self.check(.If) return false
         var position = self.current + 1
-        while position < self.tokens.len() &&
-            !self.tokens.kindIs(position, .LeftBrace) &&
-            !self.tokens.kindIs(position, .Eof) {
+        var delimiters u64 = 0
+        while position < self.tokens.len() && !self.tokens.kindIs(position, .Eof) {
+            if delimiters == 0 && self.tokens.kindIs(position, .LeftBrace) {
+                break
+            }
+            if self.tokens.kindIs(position, .LeftParen) ||
+                self.tokens.kindIs(position, .LeftBracket) {
+                delimiters += 1
+            }
+            if delimiters != 0 && (self.tokens.kindIs(position, .RightParen) ||
+                self.tokens.kindIs(position, .RightBracket)) {
+                delimiters -= 1
+            }
             position += 1
         }
         const thenBlock = self.scanTailBlock(position)
-        if !thenBlock.matched || !thenBlock.hasValue ||
+        if !thenBlock.matched ||
             thenBlock.next >= self.tokens.len() ||
             !self.tokens.kindIs(thenBlock.next, .Else) {
             return false
         }
         const elseBlock = self.scanTailBlock(thenBlock.next + 1)
-        elseBlock.matched && elseBlock.hasValue &&
+        elseBlock.matched &&
             elseBlock.next < self.tokens.len() &&
             self.tokens.kindIs(elseBlock.next, .RightBrace)
     }
@@ -661,7 +644,7 @@ methods parser {
         if position >= self.tokens.len() ||
             !self.tokens.kindIs(position, .LeftBrace) {
             return tailBlockLookahead {
-                matched = false next = position hasValue = false
+                matched = false next = position
             }
         }
         const contentStart = position + 1
@@ -676,25 +659,12 @@ methods parser {
             }
             current += 1
         }
-        if depth != 0 || current <= contentStart + 1 {
+        if depth != 0 {
             return tailBlockLookahead {
-                matched = false next = current hasValue = false
+                matched = false next = current
             }
         }
-        const closing = current - 1
-        var tailStart = closing - 1
-        const tailLine = self.tokens.span(tailStart).line
-        while tailStart > contentStart &&
-            self.tokens.span(tailStart - 1).line == tailLine {
-            tailStart -= 1
-        }
-        const hasValue = !self.tokens.kindIs(tailStart, .Let) &&
-            !self.tokens.kindIs(tailStart, .Const) && !self.tokens.kindIs(tailStart, .Var) &&
-            !self.tokens.kindIs(tailStart, .Return) && !self.tokens.kindIs(tailStart, .Discard) &&
-            !self.tokens.kindIs(tailStart, .While) && !self.tokens.kindIs(tailStart, .Select)
-        tailBlockLookahead {
-            matched = true next = current hasValue = hasValue
-        }
+        tailBlockLookahead { matched = true next = current }
     }
 
     fn convertTailStatement(
