@@ -1,0 +1,207 @@
+package foundation.compiler
+
+import std.text
+
+struct jsHostType {
+    schema String
+    typing String
+}
+
+fn jsHostShape(
+    &state jsEmitter,
+    &program firProgram,
+    &type semanticType,
+    span sourceSpan
+) jsHostType {
+    var value = jsValueType(&type)
+    if jsScalarType(&value) {
+        return jsHostType {
+            schema = applicationJSONString(value.kind.Name())
+            typing = jsTypeScriptType(&value)
+        }
+    }
+    if value.kind.Matches("Array") {
+        const layout = jsLayout(&state, &program, &value)
+        var element = semanticTypeArgument(&value, 0)
+        const shape = jsHostShape(&state, &program, &element, span)
+        return jsHostType {
+            schema = "[" + layout + ", 'array', " + shape.schema + "]"
+            typing = "ReadonlyArray<" + shape.typing + ">"
+        }
+    }
+    if value.kind.Matches("StructValue") {
+        const layout = jsLayout(&state, &program, &value)
+        var declaration = cStructAt(&program, value.declaration)
+        var members = "["
+        var fields = "{ "
+        var index u64 = 0
+        while index < declaration.fields.len() {
+            var field = match declaration.fields.take(index) {
+                None: panic("FIR field slot is empty")
+                Some(found): found
+            }
+            var member = copySemanticType(&field.type)
+            const shape = jsHostShape(&state, &program, &member, span)
+            const key = applicationJSONString(field.name)
+            members += "[" + key + ", " + shape.schema + "], "
+            fields += key + ": " + shape.typing + "; "
+            index += 1
+        }
+        return jsHostType { schema = "[" + layout + ", 'object', " + members + "]]" typing = fields + "}" }
+    }
+    if value.kind.Matches("EnumValue") {
+        const layout = jsLayout(&state, &program, &value)
+        var declaration = cEnumAt(&program, value.declaration)
+        var members = "["
+        var tags = ""
+        var index u64 = 0
+        while index < declaration.variants.len() {
+            const variant = match declaration.variants.take(index) {
+                None: panic("FIR enum variant slot is empty")
+                Some(found): found
+            }
+            var selected = variant
+            const tag = applicationJSONString(selected.name)
+            if index != 0 { tags += " | " }
+            tags += "{ tag: " + tag
+            match replace selected.payload with .None {
+                None: { members += "[" + tag + ", null], " }
+                Some(found): {
+                    var member = found
+                    const shape = jsHostShape(&state, &program, &member, span)
+                    members += "[" + tag + ", " + shape.schema + "], "
+                    if shape.typing != "void" { tags += "; value: " + shape.typing }
+                }
+            }
+            tags += " }"
+            index += 1
+        }
+        return jsHostType { schema = "[" + layout + ", 'enum', " + members + "]]" typing = tags }
+    }
+    discard jsFail(&state, "unsupported JavaScript boundary type " + value.kind.Name(), span)
+    jsHostType { schema = "null" typing = "never" }
+}
+
+fn jsBoundaryRuntime() String {
+    "function fdnCheckHost(shape, value) {\n" +
+        "    if (!Array.isArray(shape)) {\n" +
+        "        if (shape === 'Void') return;\n" +
+        "        if (shape === 'StringValue') { fdnScalar('string', value); return; }\n" +
+        "        if (shape === 'Bool') { fdnScalar('boolean', value); return; }\n" +
+        "        if (shape === 'F32' || shape === 'F64') { fdnScalar('number', value); return; }\n" +
+        "        fdnArgument(shape, value, shape === 'U64' || shape === 'I64' || shape === 'Usize' || shape === 'Isize');\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    const [layout, kind, members] = shape;\n" +
+        "    if (kind === 'array') {\n" +
+        "        if (!Array.isArray(value) || value.length !== fdnLayouts[layout].size) throw new TypeError('Expected a Foundation array');\n" +
+        "        for (const item of value) fdnCheckHost(members, item);\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    if (value === null || typeof value !== 'object') throw new TypeError('Expected a Foundation ' + kind);\n" +
+        "    if (kind === 'object') {\n" +
+        "        for (const [field, member] of members) fdnCheckHost(member, value[field]);\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    const variant = members.find(([tag]) => tag === value.tag);\n" +
+        "    if (!variant) throw new TypeError('Invalid Foundation enum tag');\n" +
+        "    if (variant[1]) fdnCheckHost(variant[1], value.value);\n" +
+        "}\n" +
+        "function fdnFromHost(shape, value) {\n" +
+        "    if (!Array.isArray(shape)) return shape === 'F32' ? Math.fround(value) : value;\n" +
+        "    const [layout, kind, members] = shape;\n" +
+        "    if (kind === 'array') return [layout, ...value.map(item => fdnFromHost(members, item))];\n" +
+        "    if (kind === 'object') return [layout, ...members.map(([field, member]) => fdnFromHost(member, value[field]))];\n" +
+        "    const index = members.findIndex(([tag]) => tag === value.tag);\n" +
+        "    const member = members[index][1];\n" +
+        "    return [layout, index, member ? fdnFromHost(member, value.value) : undefined];\n" +
+        "}\n" +
+        "function fdnToHost(shape, value) {\n" +
+        "    if (!Array.isArray(shape)) return value;\n" +
+        "    const [, kind, members] = shape;\n" +
+        "    if (kind === 'array') return value.slice(1).map(item => fdnToHost(members, item));\n" +
+        "    if (kind === 'object') return Object.fromEntries(members.map(([field, member], index) => [field, fdnToHost(member, value[index + 1])]));\n" +
+        "    const [tag, member] = members[value[1]];\n" +
+        "    return member && member !== 'Void' ? {tag, value: fdnToHost(member, value[2])} : {tag};\n" +
+        "}\n"
+}
+
+fn jsEmitAggregateExport(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    name String,
+    publicName String
+) String {
+    const prefix = "async " if state.inAsync else ""
+    const span = function.sourceSpan
+    var checks = ""
+    var conversions = ""
+    var borrowed = ""
+    var arguments = ""
+    var signature = ""
+    var parameters = ""
+    var index u64 = 0
+    while index < function.parameters.len() {
+        const local = goParameterAt(&function, index)
+        const argument = jsLocal(local)
+        var type = cLocalTypeAt(&function, local)
+        const shape = jsHostShape(&state, &program, &type, span)
+        if index != 0 {
+            arguments += ", "
+            parameters += ", "
+            signature += ", "
+        }
+        parameters += argument
+        signature += argument + ": " + shape.typing
+        var value = jsValueType(&type)
+        if jsScalarType(&value) {
+            arguments += jsBoundary(&value, argument)
+        } else {
+            const schema = name + argument + "Shape"
+            jsWrite(&state, "const " + schema + " = " + shape.schema + ";\n")
+            checks += "\tfdnCheckHost(" + schema + ", " + argument + ");\n"
+            const converted = argument + "Owned"
+            conversions += "\tconst " + converted + " = fdnFromHost(" + schema + ", " + argument + ");\n"
+            arguments += converted
+            if type.kind.Matches("View") {
+                borrowed = "\t\tfdnDrop(" + converted + ");\n" + borrowed
+            }
+        }
+        index += 1
+    }
+    var result = copySemanticType(&function.returnType)
+    const shape = jsHostShape(&state, &program, &result, span)
+    const schema = name + "ReturnShape"
+    const aggregate = !jsScalarType(&result)
+    if aggregate {
+        jsWrite(&state, "const " + schema + " = " + shape.schema + ";\n")
+    }
+    jsWrite(&state, "export " + prefix + "function " + publicName + "(" + parameters + ") {\n")
+    jsWrite(&state, checks)
+    jsWrite(&state, conversions)
+    const wait = "await " if state.inAsync else ""
+    var call = wait + name + "(" + arguments + ")"
+    if function.taskFunction {
+        const comma = ", " if arguments != "" else ""
+        call = wait + "fdnTaskWait(fdnTaskStart(" + name + comma + arguments + "))"
+        state.concurrent = true
+    }
+    var indentation = "\t"
+    if borrowed != "" {
+        jsWrite(&state, "\ttry {\n")
+        indentation += "\t"
+    }
+    if aggregate {
+        jsWrite(&state, indentation + "const value = " + call + ";\n")
+        jsWrite(&state, indentation + "try { return fdnToHost(" + schema + ", value); } finally { fdnDrop(value); }\n")
+    } else {
+        jsWrite(&state, indentation + "return " + call + ";\n")
+    }
+    if borrowed != "" {
+        jsWrite(&state, "\t} finally {\n" + borrowed + "\t}\n")
+    }
+    jsWrite(&state, "}\n")
+    const resultType = "Promise<" + shape.typing + ">" if state.inAsync else text.Copy(shape.typing)
+    "export function " + publicName + "(" + signature + "): " + resultType + ";\n"
+}

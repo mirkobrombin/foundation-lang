@@ -1,0 +1,128 @@
+package foundation.compiler
+
+import std.format
+
+fn jsTaskContext(&state jsEmitter) String {
+    "fdnContext" if state.inTask else "this"
+}
+
+fn jsSpawn(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    callID u64,
+    span sourceSpan
+) String {
+    const firExpression { value type span as callSpan } = cExpressionAt(&function, callID)
+    discard type
+    discard callSpan
+    var call = match value {
+        Call(found): found
+        _: { return jsFail(&state, "invalid spawn expression", span) }
+    }
+    const target = match call.kind {
+        Function: {
+            jsReach(&state, call.function)
+            jsFunctionName(call.function)
+        }
+        FunctionValue: jsLocalAccess(&function, call.local)
+        _: { return jsFail(&state, "unsupported task target", span) }
+    }
+    state.concurrent = true
+    const leading = target + (", " if call.arguments.len() != 0 else "")
+    jsInvoke(&state, &program, &function, &call, "fdnTaskStart", leading, false)
+}
+
+fn jsChannelOperation(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &resultType semanticType,
+    endpoint u64,
+    send bool,
+    payload Option<u64>
+) String {
+    state.concurrent = true
+    state.usesStorage = true
+    const layout = jsLayout(&state, &program, &resultType)
+    var error = cEnumPayloadType(&program, resultType.declaration, 1)
+    const errorLayout = jsLayout(&state, &program, &error)
+    const value = match payload {
+        None: "undefined"
+        Some(id): jsTransferExpression(&state, &program, &function, id)
+    }
+    const context = jsTaskContext(&state)
+    "(await fdnChannelResult(" + jsLocalAccess(&function, endpoint) +
+        ", " + applicationJSONBool(send) + ", " + value + ", " + context + ", " +
+        layout + ", " + errorLayout + "))"
+}
+
+fn jsSelect(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &selection firSelectStatement,
+    depth u64
+) void {
+    state.concurrent = true
+    state.usesStorage = true
+    const indent = goIndent(depth)
+    const outcome = jsNextTemporary(&state)
+    var inputs = "["
+    var index u64 = 0
+    while index < selection.operations.len() {
+        const arm = cSelectOperationAt(&selection, index)
+        const payload = match arm.value {
+            None: "undefined"
+            Some(id): jsTransferExpression(&state, &program, &function, id)
+        }
+        if index != 0 { inputs += ", " }
+        inputs += "[" + jsLocalAccess(&function, arm.endpoint) + ", " +
+            applicationJSONBool(arm.send) + ", " + payload + "]"
+        index += 1
+    }
+    var timeoutBody Option<u64> = .None
+    var duration = "null"
+    match copyFirSelectTimeoutOption(selection.timeoutArm) {
+        None: {}
+        Some(timeoutValue): {
+            timeoutBody = .Some(timeoutValue.body)
+            duration = match timeoutValue.duration {
+                None: format.U64(timeoutValue.nanoseconds) + "n"
+                Some(id): jsExpression(&state, &program, &function, id)
+            }
+        }
+    }
+    const context = jsTaskContext(&state)
+    jsWrite(&state, indent + outcome + " = await fdnChannelSelect(" + inputs + "], " + duration + ", " + context + ");\n")
+    match timeoutBody {
+        None: {}
+        Some(block): {
+            jsWrite(&state, indent + "if (" + outcome + ".status === 'timeout') {\n")
+            jsBlock(&state, &program, &function, block, depth + 1, false)
+            jsWrite(&state, indent + "} else ")
+        }
+    }
+    var error = cLocalTypeAt(&function, selection.errorLocal)
+    const layout = jsLayout(&state, &program, &error)
+    jsWrite(&state, indent + "if (" + outcome + ".status !== 'ready') {\n")
+    jsWrite(&state, goIndent(depth + 1) + jsLocal(selection.errorLocal) +
+        " = fdnChannelError(" + layout + ", " + outcome + ".status);\n")
+    jsBlock(&state, &program, &function, selection.errorBlock, depth + 1, false)
+    jsWrite(&state, indent + "}")
+    index = 0
+    while index < selection.operations.len() {
+        const arm = cSelectOperationAt(&selection, index)
+        jsWrite(&state, " else if (" + outcome + ".selected === " + format.U64(index) + ") {\n")
+        match arm.binding {
+            None: {}
+            Some(id): {
+                jsWrite(&state, goIndent(depth + 1) + jsLocal(id) + " = " + outcome + ".value;\n")
+            }
+        }
+        jsBlock(&state, &program, &function, arm.body, depth + 1, false)
+        jsWrite(&state, indent + "}")
+        index += 1
+    }
+    jsWrite(&state, "\n")
+}

@@ -1,0 +1,119 @@
+package foundation.compiler
+
+import std.text
+
+struct jsHostImport {
+    module String
+    name String
+}
+
+fn jsFindHostImport(&program firProgram, &function firFunction) Option<jsHostImport> {
+    var index u64 = 0
+    while index < function.attributes.len() {
+        var use = match function.attributes.take(index) {
+            None: panic("attribute use slot is empty")
+            Some(found): found
+        }
+        if metadataAttributeName(&program, use.declaration) == "foundation.javascript.Import" {
+            var binding = jsHostImport { module = "" name = "" }
+            var argumentIndex u64 = 0
+            while argumentIndex < use.arguments.len() {
+                const argument = match use.arguments.take(argumentIndex) {
+                    None: panic("attribute argument slot is empty")
+                    Some(found): found
+                }
+                if argument.name == "module" {
+                    binding.module = text.Copy(argument.value.text)
+                } else {
+                    binding.name = text.Copy(argument.value.text)
+                }
+                use.arguments.restore(argumentIndex, $argument)
+                argumentIndex += 1
+            }
+            function.attributes.restore(index, $use)
+            return .Some($binding)
+        }
+        function.attributes.restore(index, $use)
+        index += 1
+    }
+    .None
+}
+
+fn jsBoundary(&kind semanticType, value String) String {
+    if isSemanticInteger(&kind) {
+        return "fdnArgument(" + applicationJSONString(kind.kind.Name()) + ", " + value +
+            ", " + applicationJSONBool(jsWideInteger(&kind)) + ")"
+    }
+    if isSemanticFloating(&kind) {
+        return jsFloatValue(&kind, "fdnScalar(\"number\", " + value + ")")
+    }
+    if kind.kind.Matches("StringValue") || kind.kind.Matches("Bool") {
+        return "fdnScalar(" + applicationJSONString(jsTypeScriptType(&kind)) + ", " + value + ")"
+    }
+    text.Copy(value)
+}
+
+fn jsEmitHostImport(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    binding jsHostImport,
+    functionName String
+) void {
+    var result = jsValueType(&function.returnType)
+    const span = function.sourceSpan
+    if binding.module == "" || binding.name == "" || result.kind.Matches("Never") ||
+        function.variadic || function.method || function.generic || function.taskFunction {
+        discard jsFail(&state, "invalid JavaScript import signature", span)
+        return
+    }
+    const moduleName = "host_" + functionName
+    goWrite(&state.imports, "import * as " + moduleName + " from " +
+        applicationJSONString(binding.module) + ";\n")
+    var index u64 = 0
+    var arguments = ""
+    var drops = ""
+    while index < function.parameters.len() {
+        const local = goParameterAt(&function, index)
+        var type = cLocalTypeAt(&function, local)
+        if type.kind.Matches("Edit") {
+            discard jsFail(&state, "JavaScript imports cannot edit Foundation values", span)
+            return
+        }
+        const argument = jsLocal(local)
+        if index != 0 { arguments += ", " }
+        if jsScalarType(&type) {
+            arguments += argument
+        } else {
+            const shape = jsHostShape(&state, &program, &type, span)
+            arguments += "fdnToHost(" + shape.schema + ", " + argument + ")"
+            state.hostAggregates = true
+            if !jsBorrowed(&type) {
+                drops = "\t\tfdnDrop(" + argument + ");\n" + drops
+            }
+        }
+        index += 1
+    }
+    var indentation = "\t"
+    if drops != "" {
+        jsWrite(&state, "\ttry {\n")
+        indentation += "\t"
+    }
+    const call = "(0, " + moduleName + "[" + applicationJSONString(binding.name) + "])(" +
+        arguments + ")"
+    if result.kind.Matches("Void") {
+        jsWrite(&state, indentation + call + ";\n")
+    } else {
+        if jsScalarType(&result) {
+            jsWrite(&state, indentation + "return " + jsBoundary(&result, call) + ";\n")
+        } else {
+            state.hostAggregates = true
+            const shape = jsHostShape(&state, &program, &result, span)
+            jsWrite(&state, indentation + "const shape = " + shape.schema + ";\n")
+            jsWrite(&state, indentation + "const value = " + call + ";\n")
+            jsWrite(&state, indentation + "fdnCheckHost(shape, value);\n")
+            jsWrite(&state, indentation + "return fdnFromHost(shape, value);\n")
+        }
+    }
+    if drops != "" { jsWrite(&state, "\t} finally {\n" + drops + "\t}\n") }
+}

@@ -1,0 +1,21 @@
+package app
+
+import foundation.browser
+import foundation.javascript
+
+@javascript.Import(module = "./format.ts", name = "formatCount")
+fn formatCount(count i32) String {
+    discard count
+    panic("formatCount requires JavaScript")
+}
+
+fn Main() void {
+    var count i32 = 0
+    const increment = fn(index i32) void capture(var count) {
+        discard index
+        count += 1
+        browser.SetText("#count", 0, formatCount(count))
+    }
+    browser.SetText("#count", 0, formatCount(count))
+    browser.OnClickEach("#increment", $increment)
+}

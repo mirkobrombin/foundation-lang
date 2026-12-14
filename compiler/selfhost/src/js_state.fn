@@ -1,0 +1,120 @@
+package foundation.compiler
+
+import std.format
+
+fn jsStateCondition(receiver String, &variants arena<u64>) String {
+    if variants.len() == 0 return "false"
+    var conditions = ""
+    var index u64 = 0
+    while index < variants.len() {
+        if index != 0 { conditions += " || " }
+        conditions += receiver + "[1] === " + format.U64(goU64At(&variants, index))
+        index += 1
+    }
+    conditions
+}
+
+fn jsDropStateArguments(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    except Option<u64>,
+    depth u64
+) void {
+    var drops = newArena<u64>()
+    var index u64 = 1
+    while index < function.parameters.len() {
+        const parameter = goParameterAt(&function, index)
+        const kept = match copyFirU64Option(except) {
+            None: false
+            Some(id): id == parameter
+        }
+        if !kept && !firBoolAt(&function.readParameters, index) {
+            discard drops.add(parameter)
+        }
+        index += 1
+    }
+    jsDropLocals(&state, &program, &function, &drops, depth)
+}
+
+fn jsStateTransition(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &transition firStateTransitionFunction
+) void {
+    const local = goParameterAt(&function, 0)
+    const receiver = jsLocalAccess(&function, local)
+    const condition = jsStateCondition(receiver, &transition.sourceVariants)
+    const parameter = copyFirU64Option(transition.destinationParameter)
+    const payload = match copyFirU64Option(parameter) {
+        None: "undefined"
+        Some(id): jsMoveLocal(&state, &program, &function, id)
+    }
+    var result = copySemanticType(&function.returnType)
+    const resultLayout = jsLayout(&state, &program, &result)
+    var error = cEnumPayloadType(&program, result.declaration, 1)
+    const errorLayout = jsLayout(&state, &program, &error)
+    jsWrite(&state, "\tif (" + condition + ") {\n")
+    jsWrite(&state, "\t\tfdnReleasePayload(" + receiver + ");\n")
+    jsWrite(&state, "\t\t" + receiver + "[1] = " + format.U64(transition.destinationVariant) + ";\n")
+    jsWrite(&state, "\t\t" + receiver + "[2] = " + payload + ";\n")
+    jsDropStateArguments(&state, &program, &function, parameter, 2)
+    jsWrite(&state, "\t\treturn fdnEnum(" + resultLayout + ", 0, undefined);\n\t}\n")
+    jsDropStateArguments(&state, &program, &function, .None, 1)
+    jsWrite(&state, "\treturn fdnEnum(" + resultLayout + ", 1, fdnEnum(" +
+        errorLayout + ", 0, undefined));\n")
+}
+
+fn jsStateTimeout(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &timeoutValue firStateTimeoutFunction
+) void {
+    const local = goParameterAt(&function, 0)
+    const receiver = jsLocalAccess(&function, local)
+    const condition = jsStateCondition(receiver, &timeoutValue.sourceVariants)
+    var result = copySemanticType(&function.returnType)
+    const layout = jsLayout(&state, &program, &result)
+    jsWrite(&state, "\treturn " + condition + " ? fdnEnum(" + layout + ", 1, " +
+        format.U64(timeoutValue.nanoseconds) + "n) : fdnEnum(" + layout + ", 0, undefined);\n")
+}
+
+fn jsEmitSynthetic(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction
+) bool {
+    match replace function.stateTransition with .None {
+        None: {}
+        Some(value): {
+            var transition = value
+            jsStateTransition(&state, &program, &function, &transition)
+            function.stateTransition = .Some(transition)
+            return true
+        }
+    }
+    match replace function.stateTimeout with .None {
+        None: {}
+        Some(value): {
+            var timeoutValue = value
+            jsStateTimeout(&state, &program, &function, &timeoutValue)
+            function.stateTimeout = .Some(timeoutValue)
+            return true
+        }
+    }
+    match replace function.workflow with .None {
+        None: {}
+        Some(value): {
+            var workflow = value
+            match workflow.kind {
+                Pipeline: jsEmitPipeline(&state, &program, &function, &workflow)
+                Saga: jsEmitSaga(&state, &program, &function, &workflow)
+            }
+            function.workflow = .Some(workflow)
+            return true
+        }
+    }
+    false
+}

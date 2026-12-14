@@ -1,0 +1,121 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn jsContractIndex(&state jsEmitter, key String) u64 {
+    var index u64 = 0
+    while index < state.contracts.len() {
+        if goTextAt(&state.contracts, index) == key return index
+        index += 1
+    }
+    discard state.contracts.add(text.Copy(key))
+    index
+}
+
+fn jsContractDefaultTable(
+    &state jsEmitter,
+    &program firProgram,
+    &effective firContract,
+    table String,
+    effectiveID u64,
+    originID u64
+) String {
+    if effectiveID == originID return text.Copy(table)
+    const name = table + "Origin" + format.U64(originID)
+    var index u64 = 0
+    while index < state.contractViews.len() {
+        if goTextAt(&state.contractViews, index) == name return text.Copy(name)
+        index += 1
+    }
+    discard state.contractViews.add(text.Copy(name))
+    var declaration = cContractAt(&program, originID)
+    var indexes = "["
+    index = 0
+    while index < declaration.methodList.len() {
+        if index != 0 { indexes += ", " }
+        var item = cContractMethodAt(&declaration, index)
+        const effectiveIndex = cContractMethodIndex(&effective, item.name)
+        indexes += table + "[" + format.U64(effectiveIndex) + "]"
+        index += 1
+    }
+    goWrite(&state.contractViewTables, "const " + name + " = " + indexes + "];\n")
+    text.Copy(name)
+}
+
+fn jsContractAdapter(
+    &state jsEmitter,
+    &program firProgram,
+    &effective firContract,
+    &target firContractMethodTarget,
+    table String,
+    effectiveID u64,
+    &method firContractMethod
+) String {
+    jsReach(&state, target.function)
+    var implementation = cFunctionAt(&program, target.function)
+    const parameter = goParameterAt(&implementation, 0)
+    var receiverType = cLocalTypeAt(&implementation, parameter)
+    const consumes = cReceiverOwn(method.receiver)
+    var receiver = ""
+    if target.contractDefault {
+        const originID = target.defaultContract.declaration
+        const selected = jsContractDefaultTable(&state, &program, &effective,
+            table, effectiveID, originID)
+        receiver = "fdnContractAs(self, " + selected + ", " + applicationJSONBool(consumes) + ")"
+    } else {
+        var path = "["
+        var index u64 = 0
+        while index < target.delegatePath.len() {
+            if index != 0 { path += ", " }
+            path += format.U64(goU64At(&target.delegatePath, index) + 1)
+            index += 1
+        }
+        receiver = "fdnContractData(self, " + path + "], " +
+            applicationJSONBool(receiverType.kind.Matches("Edit")) + ", " +
+            applicationJSONBool(consumes) + ")"
+    }
+    if target.contractDefault && receiverType.kind.Matches("Edit") {
+        receiver = "({ value: " + receiver + " })"
+    }
+    "function (self, ...args) { return " + jsFunctionName(target.function) + ".call(this, " + receiver + ", ...args); }"
+}
+
+fn jsContractValue(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &conversion firContractExpression,
+    &resultType semanticType
+) String {
+    state.usesStorage = true
+    const key = semanticTypeKey(&conversion.contractType) + ":" +
+        semanticTypeKey(&conversion.concreteType)
+    const size = state.contracts.len()
+    const index = jsContractIndex(&state, key)
+    const table = "fdnContractTable" + format.U64(index)
+    if index == size {
+        var declaration = cContractAt(&program, conversion.contractType.declaration)
+        var adapters = ""
+        var methodIndex u64 = 0
+        while methodIndex < conversion.methodTargets.len() {
+            var target = match conversion.methodTargets.take(methodIndex) {
+                None: panic("contract method target slot is empty")
+                Some(found): found
+            }
+            var method = cContractMethodAt(&declaration, methodIndex)
+            const adapter = jsContractAdapter(&state, &program, &declaration, &target,
+                table, conversion.contractType.declaration, &method)
+            adapters += "    " + adapter + ",\n"
+            conversion.methodTargets.restore(methodIndex, $target)
+            methodIndex += 1
+        }
+        goWrite(&state.contractTables, "const " + table + " = [\n" + adapters + "];\n")
+    }
+    var operandType = cExpressionTypeAt(&function, conversion.value)
+    const owned = resultType.kind.Matches("Own")
+    const operand = jsExpression(&state, &program, &function, conversion.value)
+    "fdnContract(" + operand + ", " + table + ", " +
+        applicationJSONBool(operandType.kind.Matches("Edit")) + ", " +
+        applicationJSONBool(owned) + ")"
+}

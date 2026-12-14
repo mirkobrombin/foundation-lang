@@ -1,0 +1,146 @@
+package foundation.compiler
+
+import std.text
+
+struct jsLineMapping {
+    line u64
+    column u64
+    span sourceSpan
+}
+
+fn jsLineBreaks(value String) u64 {
+    var count u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(value)
+    while index < length {
+        if applicationByteAt(value, index) == 10 {
+            count += 1
+        }
+        index += 1
+    }
+    count
+}
+
+fn jsMapVLQ(current u64, previous u64) String {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var value = (current - previous) * 2 if current >= previous else (previous - current) * 2 + 1
+    var output = ""
+    while value >= 32 {
+        const digit = value % 32 + 32
+        output += applicationSlice(alphabet, digit, digit + 1)
+        value /= 32
+    }
+    output + applicationSlice(alphabet, value, value + 1)
+}
+
+fn jsMapColumn(contents String, span sourceSpan) u64 {
+    const limit = text.ByteLen(contents)
+    const end = span.offset if span.offset <= limit else limit
+    var start = end
+    while start > 0 && applicationByteAt(contents, start - 1) != 10 {
+        start -= 1
+    }
+    var column u64 = 0
+    while start < end {
+        const byte = applicationByteAt(contents, start)
+        if byte >= 240 {
+            column += 2
+        } else {
+            if byte < 128 || byte >= 192 {
+                column += 1
+            }
+        }
+        start += 1
+    }
+    column
+}
+
+fn jsMapIndex(&seen arena<u64>, source u64) u64 {
+    var index u64 = 0
+    while index < seen.len() {
+        if goU64At(&seen, index) == source return index
+        index += 1
+    }
+    discard seen.add(source)
+    index
+}
+
+fn jsWrite(&state jsEmitter, value String) void {
+    goWrite(&state.output, value)
+    if state.sourceMap {
+        state.line += jsLineBreaks(value)
+    }
+}
+
+fn jsMark(&state jsEmitter, span sourceSpan, column u64) void {
+    if !state.sourceMap || span.line == 0 return
+    discard state.mappings.add(jsLineMapping { line = state.line column = column span = span })
+}
+
+fn jsRenderMap(
+    &mappings arena<jsLineMapping>,
+    &sources arena<projectSource>,
+    prefixLines u64,
+    filename String
+) String {
+    var seen = newArena<u64>()
+    var encoded = text.NewBuilder()
+    var files = text.NewBuilder()
+    var contents = text.NewBuilder()
+    var line u64 = 0
+    var column u64 = 0
+    var previousSource u64 = 0
+    var previousLine u64 = 0
+    var previousColumn u64 = 0
+    var hasSegment = false
+    var index u64 = 0
+    while index < mappings.len() {
+        const entry = match mappings.take(index) {
+            None: panic("JavaScript source mapping slot is empty")
+            Some(value): value
+        }
+        const span = entry.span
+        if span.source < sources.len() {
+            const source = match sources.take(span.source) {
+                None: panic("JavaScript source slot is empty")
+                Some(value): value
+            }
+            const known = seen.len()
+            const sourceIndex = jsMapIndex(&seen, span.source)
+            if sourceIndex == known {
+                if sourceIndex > 0 {
+                    goWrite(&files, ",")
+                    goWrite(&contents, ",")
+                }
+                goWrite(&files, applicationJSONString(source.identity))
+                goWrite(&contents, applicationJSONString(source.contents))
+            }
+            const generatedLine = entry.line + prefixLines
+            while line < generatedLine {
+                goWrite(&encoded, ";")
+                line += 1
+                column = 0
+                hasSegment = false
+            }
+            if hasSegment {
+                goWrite(&encoded, ",")
+            }
+            const originalLine = span.line - 1
+            const originalColumn = jsMapColumn(source.contents, span)
+            goWrite(&encoded, jsMapVLQ(entry.column, column) +
+                jsMapVLQ(sourceIndex, previousSource) + jsMapVLQ(originalLine, previousLine) +
+                jsMapVLQ(originalColumn, previousColumn))
+            column = entry.column
+            previousSource = sourceIndex
+            previousLine = originalLine
+            previousColumn = originalColumn
+            hasSegment = true
+            sources.restore(span.source, $source)
+        }
+        mappings.restore(index, $entry)
+        index += 1
+    }
+    "{\"version\":3,\"file\":" + applicationJSONString(filename) + ",\"sources\":[" +
+        goFinish(&files) + "],\"sourcesContent\":[" + goFinish(&contents) + "],\"names\":[]," +
+        "\"mappings\":" + applicationJSONString(goFinish(&encoded)) + "}\n"
+}

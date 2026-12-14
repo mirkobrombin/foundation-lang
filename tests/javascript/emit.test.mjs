@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { SourceMap } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const [compiler] = process.argv.slice(2);
+const work = mkdtempSync(join(tmpdir(), 'foundation-emit-js-'));
+
+function emit(name, output, ...options) {
+    const source = fileURLToPath(new URL(name + '.fn', import.meta.url));
+    return spawnSync(compiler, ['emit-js', source, '-o', output, ...options], { encoding: 'utf8' });
+}
+
+try {
+    const output = join(work, 'module.mjs');
+    const declarations = join(work, 'module.d.mts');
+    const result = emit('module', output, '--declarations', declarations, '--source-map');
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+    const types = readFileSync(declarations, 'utf8');
+    assert.match(types, /export function Greeting\(v\d+: string, v\d+: number\): string;/);
+    assert.match(types, /export function Twice\(v\d+: bigint\): bigint;/);
+    const generated = readFileSync(output, 'utf8').split('\n');
+    const mapped = generated.findIndex(line => line.includes('return fdnChecked("I32"'));
+    const payload = JSON.parse(readFileSync(output + '.map', 'utf8'));
+    const position = new SourceMap(payload).findEntry(mapped, 1);
+    assert.ok(position.originalSource.endsWith('module.fn'));
+    assert.equal(payload.sourcesContent[0].split('\n')[position.originalLine].trim(), 'count + 1');
+    const { Greeting, Next, Twice, SumTo, Allowed, Round32, Scale64, CheckValue } = await import(pathToFileURL(output));
+    assert.equal(Greeting('Ada', 3), 'Hello, Ada 3 times');
+    assert.equal(Greeting('🌸', 0), 'Hello, 🌸 0 times');
+    assert.equal(Next(20), 21);
+    assert.throws(() => Next(2147483647), RangeError);
+    assert.equal(Twice(123456789012345678n), 246913578024691356n);
+    assert.throws(() => Twice(9223372036854775807n), RangeError);
+    assert.equal(SumTo(5), 15);
+    assert.equal(Allowed('Draft', 'Publish'), true);
+    assert.equal(Allowed('Published', 'Publish'), false);
+
+    assert.equal(Round32(0.00000001), 0);
+    assert.equal(Scale64(10.5), -1.3125);
+    assert.throws(() => Scale64('10.5'), /Expected a Foundation number/);
+    const limits = { Minimum: 2, Maximum: 5 };
+    assert.deepEqual(CheckValue(limits, 4), { tag: 'Accepted', value: 4 });
+    assert.deepEqual(CheckValue(limits, 7), { tag: 'Rejected' });
+    assert.deepEqual(limits, { Minimum: 2, Maximum: 5 });
+    assert.throws(() => CheckValue({ Minimum: 2 }, 3), /Expected a Foundation integer/);
+    assert.match(types, /CheckValue.*"Minimum": number.*"Maximum": number.*tag: "Accepted"; value: number/);
+
+    const session = join(work, 'session.mjs');
+    const interactive = emit('repl', session, '--repl', '--source-map');
+    assert.equal(interactive.status, 0, interactive.stderr || String(interactive.error));
+    assert.equal((await import(pathToFileURL(session))).Evaluate(), 84);
+
+    const ordinary = join(work, 'ordinary.mjs');
+    const ordinaryResult = emit('repl', ordinary);
+    assert.equal(ordinaryResult.status, 0, ordinaryResult.stderr || String(ordinaryResult.error));
+    assert.equal((await import(pathToFileURL(ordinary))).Evaluate(), undefined);
+
+    const owners = join(work, 'ownership.mjs');
+    const compiled = emit('ownership', owners);
+    assert.equal(compiled.status, 0, compiled.stderr || String(compiled.error));
+    const { main } = await import(pathToFileURL(owners));
+    const { Repeat } = await import(pathToFileURL(owners).href + '?cold');
+    const log = console.log;
+    const lines = [];
+    try {
+        console.log = value => lines.push(value);
+        assert.equal(main(), 0);
+    } finally {
+        console.log = log;
+    }
+    assert.deepEqual(lines, [
+        'early-second', 'early-first', 'early-first result', 'borrowed', 'borrowed read',
+        'previous', 'pair-second', 'pair-first', 'array-second', 'array-first', '6', 'current',
+    ]);
+
+    const array = globalThis.Array;
+    let allocations = 0;
+    try {
+        globalThis.Array = new Proxy(array, {
+            construct(target, argumentsList, receiver) {
+                allocations++;
+                return Reflect.construct(target, argumentsList, receiver);
+            },
+        });
+        assert.equal(Repeat(10000), 49995000);
+        assert.equal(allocations, 1, '10,000 sequential owners share one storage slot');
+        assert.equal(Repeat(10000), 49995000);
+        assert.equal(allocations, 1, 'the warmed ownership pool reuses its array storage');
+    } finally {
+        globalThis.Array = array;
+    }
+
+    const cases = [
+        ['state-machine', ['invalid transition', 'paid', 'cancelled']],
+        ['state-machine-timeout', ['state timeout ok']],
+        ['generic-state-machine', ['generic state machine ok']],
+        ['closures', ['value!']],
+        ['closure-var-capture', ['18', '10', 'log.0', 'log.0.1', 'log.0.1.2', '2']],
+        ['owned-places', ['marker', 'firstsecondinsidechangedleftupdatedoldtoken-newpayload']],
+        ...[
+            'contract-inheritance', 'contract-constraints', 'methods-contracts',
+            'workflows', 'tasks', 'task-suspension', 'task-function-value', 'task-group',
+            'channels', 'channel-operations', 'channel-sender-clone', 'channel-select',
+            'channel-select-match', 'channel-else', 'channel-close-cancel',
+            'for-sequences', 'for-iterators', 'shift-operators',
+        ].map(name => [
+            name,
+            readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),
+        ]),
+    ];
+    for (const [name, expected] of cases) {
+        const output = join(work, name + '.mjs');
+        const result = emit('../cases/accept/' + name, output);
+        assert.equal(result.status, 0, result.stderr || String(result.error));
+        const fixture = await import(pathToFileURL(output));
+        const captured = [];
+        try {
+            console.log = value => captured.push(String(value));
+            assert.equal(await fixture.main(), 0, name);
+        } finally {
+            console.log = log;
+        }
+        assert.deepEqual(captured, expected);
+    }
+
+    const interop = join(work, 'interop.mjs');
+    writeFileSync(join(work, 'host.mjs'), `
+        export const decorate = value => value === 'bad' ? 0 : '[' + value + ']';
+        export const adjust = ({ Base, Extra }) => Base === 0
+            ? { tag: 'Unknown' }
+            : Extra < 0 ? { tag: 'Err', value: 'extra' } : { tag: 'Ok', value: Base + Extra };
+    `);
+    const bridged = emit('interop', interop, '--source-map');
+    assert.equal(bridged.status, 0, bridged.stderr);
+    const { Caption, Adjust } = await import(pathToFileURL(interop));
+    assert.equal(Caption('Foundation'), '[Foundation]');
+    assert.throws(() => Caption(42), /Expected a Foundation string/);
+    assert.throws(() => Caption('bad'), /Expected a Foundation string/);
+    assert.deepEqual(Adjust(3, 5), { tag: 'Ok', value: 8 });
+    assert.deepEqual(Adjust(3, -1), { tag: 'Err', value: 'extra' });
+    assert.throws(() => Adjust(0, 1), /Invalid Foundation enum tag/);
+
+    const rejectedOutput = join(work, 'unsupported.mjs');
+    const rejected = emit('unsupported', rejectedOutput);
+    assert.equal(rejected.status, 1, rejected.stderr || String(rejected.error));
+    assert.match(rejected.stderr, /FDN4150.*unsupported/);
+    assert.equal(existsSync(rejectedOutput), false);
+} finally {
+    rmSync(work, { recursive: true, force: true });
+}

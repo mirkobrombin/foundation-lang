@@ -1,0 +1,873 @@
+package foundation.compiler
+
+import std.format
+import std.path
+import std.text
+
+struct jsEmitter {
+    output own text.Builder
+    imports own text.Builder
+    declarations own text.Builder
+    found own diagnostics
+    root String
+    reachable own arena<u64>
+    layouts own arena<semanticType>
+    contracts own arena<String>
+    suspends own arena<bool>
+    inAsync bool = false
+    hasRetry bool = false
+    concurrent bool = false
+    inTask bool = false
+    inlineDepth u64 = 0
+    escapedReturn bool = false
+    escapedLoop bool = false
+    loopInlineDepth Option<u64> = .None
+    contractTables own text.Builder
+    contractViews own arena<String>
+    contractViewTables own text.Builder
+    temporaries u64 = 0
+    usesStorage bool = false
+    browser bool = false
+    hostAggregates bool = false
+    sourceMap bool
+    repl bool
+    mappings own arena<jsLineMapping>
+    line u64 = 0
+}
+
+fn jsFail(&state jsEmitter, message String, span sourceSpan) String {
+    if !state.found.hasErrors() {
+        state.found.reportError("FDN4150", "JavaScript backend: " + message, span)
+    }
+    ""
+}
+
+fn jsLocal(id u64) String {
+    "v" + format.U64(id)
+}
+
+fn jsFunctionName(id u64) String {
+    "f" + format.U64(id)
+}
+
+fn jsValueType(&value semanticType) semanticType {
+    goOwnedValue(&value)
+}
+
+fn jsScalarType(&value semanticType) bool {
+    var scalar = jsValueType(&value)
+    match scalar.kind {
+        Void: true
+        Never: true
+        Bool: true
+        StringValue: true
+        _: isSemanticNumeric(&scalar)
+    }
+}
+
+fn jsWideInteger(&value semanticType) bool {
+    match value.kind {
+        I64: true
+        U64: true
+        Isize: true
+        Usize: true
+        _: false
+    }
+}
+
+fn jsTypeScriptType(&value semanticType) String {
+    var scalar = jsValueType(&value)
+    match scalar.kind {
+        Void: "void"
+        Never: "never"
+        Bool: "boolean"
+        StringValue: "string"
+        _: "bigint" if jsWideInteger(&scalar) else "number"
+    }
+}
+
+fn jsValueSupported(&value semanticType) bool {
+    var selected = jsValueType(&value)
+    jsScalarType(&selected) || jsAggregate(&selected) ||
+        selected.kind.Matches("Slice") || selected.kind.Matches("Function") ||
+        selected.kind.Matches("ContractValue") || jsResource(&selected)
+}
+
+fn jsFunctionSupported(&function firFunction) bool {
+    function.hasBody && function.typeParameterCount == 0 &&
+        !function.actionFunction &&
+        !optionStringPresent(function.cSymbol) && jsValueSupported(&function.returnType)
+}
+
+fn jsRuntime() String {
+    "class FdnReturn { constructor(value) { this.value = value; } }\n" +
+        "class FdnLoop { constructor(again) { this.again = again; } }\n" +
+        "const fdnRanges = {\n" +
+        "    I8: [-128n, 127n], I16: [-32768n, 32767n], I32: [-2147483648n, 2147483647n],\n" +
+        "    U8: [0n, 255n], U16: [0n, 65535n], U32: [0n, 4294967295n],\n" +
+        "    I64: [-9223372036854775808n, 9223372036854775807n],\n" +
+        "    U64: [0n, 18446744073709551615n],\n" +
+        "    Isize: [-9223372036854775808n, 9223372036854775807n],\n" +
+        "    Usize: [0n, 18446744073709551615n]\n" +
+        "};\n" +
+        "function fdnChecked(kind, value) {\n" +
+        "    const [min, max] = fdnRanges[kind];\n" +
+        "    if ((typeof value === 'number' && !Number.isInteger(value)) || value < min || value > max) {\n" +
+        "        throw new RangeError('Foundation integer overflow');\n" +
+        "    }\n" +
+        "    return value === 0 ? 0 : value;\n" +
+        "}\n" +
+        "function fdnShift(kind, left, right, width, leftShift) {\n" +
+        "    if (right < 0 || right >= width) throw new RangeError('Foundation shift count out of range');\n" +
+        "    const bits = leftShift ? BigInt(left) << BigInt(right) : BigInt(left) >> BigInt(right);\n" +
+        "    return fdnChecked(kind, typeof left === 'bigint' ? bits : Number(bits));\n" +
+        "}\n" +
+        "function fdnArgument(kind, value, wide) {\n" +
+        "    if (typeof value !== (wide ? 'bigint' : 'number')) throw new TypeError('Expected a Foundation integer');\n" +
+        "    return fdnChecked(kind, value);\n" +
+        "}\n" +
+        "function fdnScalar(kind, value) {\n" +
+        "    if (typeof value !== kind) throw new TypeError('Expected a Foundation ' + kind);\n" +
+        "    return value;\n" +
+        "}\n" +
+        "function fdnPanic(message) { throw new Error(message); }\n" +
+        "function fdnTextContains(value, part) { return value.includes(part); }\n" +
+        "function fdnTextIsEmpty(value) { return value.length === 0; }\n" +
+        "function fdnTextStartsWith(value, prefix) { return value.startsWith(prefix); }\n" +
+        "function fdnTextEndsWith(value, suffix) { return value.endsWith(suffix); }\n" +
+        "function fdnTextEqual(left, right) { return left === right; }\n" +
+        "function fdnLength(value) {\n" +
+        "    if (typeof value !== 'string') return BigInt(value.length - 1);\n" +
+        "    let bytes = 0;\n" +
+        "    for (let i = 0; i < value.length; ++i) {\n" +
+        "        const point = value.codePointAt(i);\n" +
+        "        if (point > 65535) { bytes += 4; ++i; }\n" +
+        "        else { bytes += point < 128 ? 1 : point < 2048 ? 2 : 3; }\n" +
+        "    }\n" +
+        "    return BigInt(bytes);\n" +
+        "}\n\n"
+}
+
+fn jsIntegerWidth(&kind semanticType) String {
+    match kind.kind {
+        I8: "8"
+        U8: "8"
+        I16: "16"
+        U16: "16"
+        I32: "32"
+        U32: "32"
+        _: "64"
+    }
+}
+
+fn jsBitwiseResult(&kind semanticType, bits String) String {
+    const conversion = "BigInt.asIntN" if isSignedSemanticInteger(&kind) else "BigInt.asUintN"
+    const value = conversion + "(" + jsIntegerWidth(&kind) + ", " + bits + ")"
+    value if jsWideInteger(&kind) else "Number(" + value + ")"
+}
+
+fn jsNumericConversion(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    &resultType semanticType
+) String {
+    const expression = goU64At(&call.arguments, 0)
+    const argument = jsExpression(&state, &program, &function, expression)
+    var source = semanticTypeArenaAt(&call.typeArguments, 0)
+    var target = semanticTypeArenaAt(&call.typeArguments, 1)
+    if sameSemanticType(&resultType, &target) {
+        if jsWideInteger(&target) return "BigInt(" + argument + ")"
+        return jsFloatValue(&target, "Number(" + argument + ")")
+    }
+    var error = cNumericConversionErrorType(&program, &resultType)
+    const layout = jsLayout(&state, &program, &resultType)
+    const errorLayout = jsLayout(&state, &program, &error)
+    "fdnConvert(" + argument + ", " +
+        applicationJSONBool(isSemanticInteger(&source)) + ", " +
+        applicationJSONString(target.kind.Name()) + ", " +
+        applicationJSONBool(jsWideInteger(&target)) + ", " +
+        layout + ", " + errorLayout + ")"
+}
+
+fn jsFloatValue(&kind semanticType, value String) String {
+    if kind.kind.Matches("F32") return "Math.fround(" + value + ")"
+    text.Copy(value)
+}
+
+fn jsArithmetic(
+    &kind semanticType,
+    operation firBinaryOperator,
+    left String,
+    right String
+) String {
+    const operator = goBinarySymbol(operation)
+    const operationName = goBinaryName(operation)
+    if goBitwiseArithmetic(operationName) {
+        return jsBitwiseResult(&kind, "BigInt(" + left + ") " + operator + " BigInt(" + right + ")")
+    }
+    if goShiftArithmetic(operationName) {
+        return "fdnShift(" + applicationJSONString(kind.kind.Name()) + ", " + left + ", " + right +
+            ", " + jsIntegerWidth(&kind) + ", " + applicationJSONBool(operator == "<<") + ")"
+    }
+    if isSemanticInteger(&kind) && goCheckedArithmetic(operationName) {
+        const tag = applicationJSONString(kind.kind.Name())
+        const arithmetic = "(" + left + " " + operator + " " + right + ")"
+        if !jsWideInteger(&kind) && operator == "/" {
+            return "fdnChecked(" + tag + ", Math.trunc" + arithmetic + ")"
+        }
+        return "fdnChecked(" + tag + ", " + arithmetic + ")"
+    }
+    const symbol = "===" if operator == "==" else "!==" if operator == "!=" else operator
+    jsFloatValue(&kind, "(" + left + " " + symbol + " " + right + ")")
+}
+
+fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
+    if value.packageName == "foundation.browser" {
+        const name = metadataShortName(value.name)
+        if name == "Count" || name == "Text" || name == "SetHidden" ||
+            name == "Lower" || name == "Trim" || name == "OnInput" || name == "SetText" ||
+            name == "CanCopy" || name == "CopyText" || name == "OnClick" ||
+            name == "OnClickEach" || name == "SetAttribute" || name == "RemoveAttribute" ||
+            name == "OnSubmit" || name == "Attribute" || name == "OnWindowEvent" ||
+            name == "OnKey" || name == "Top" || name == "After" || name == "CancelTimeout" ||
+            name == "OnMedia" || name == "CopySelection" || name == "CloneTemplate" ||
+            name == "SetInputValue" || name == "Focus" {
+            state.browser = true
+            return "fdnBrowser." + name
+        }
+        return ""
+    }
+    if value.packageName == "std.concurrent" {
+        const name = match copyFirStringOption(value.cSymbol) {
+            None: ""
+            Some(symbol): symbol
+        }
+        var intrinsic = ""
+        if name == "foundation_runtime_cancellation_open" { intrinsic = "fdnCancellationOpen" }
+        if name == "foundation_runtime_cancellation_retain" { intrinsic = "fdnCancellationRetain" }
+        if name == "foundation_runtime_cancellation_request" { intrinsic = "fdnCancellationRequest" }
+        if name == "foundation_runtime_cancellation_requested" { intrinsic = "fdnCancellationRequested" }
+        if name == "foundation_runtime_cancellation_release" { intrinsic = "fdnCancellationRelease" }
+        if !text.IsEmpty(intrinsic) { state.concurrent = true }
+        return text.Copy(intrinsic)
+    }
+    if value.packageName == "foundation.worker" {
+        const name = match copyFirStringOption(value.cSymbol) {
+            None: ""
+            Some(symbol): symbol
+        }
+        var intrinsic = ""
+        if name == "foundation_runtime_supervisor_open" { intrinsic = "fdnSupervisorOpen" }
+        if name == "foundation_runtime_supervisor_adopt" { intrinsic = "fdnSupervisorAdopt" }
+        if name == "foundation_runtime_supervisor_wait" { intrinsic = "fdnSupervisorWait" }
+        if name == "foundation_runtime_supervisor_cancel" { intrinsic = "fdnSupervisorCancel" }
+        if name == "foundation_runtime_supervisor_wait_task" { intrinsic = "fdnSupervisorWaitTask" }
+        if name == "foundation_runtime_supervisor_cancel_task" { intrinsic = "fdnSupervisorCancelTask" }
+        if name == "foundation_runtime_supervisor_release" { intrinsic = "fdnSupervisorRelease" }
+        if !text.IsEmpty(intrinsic) { state.concurrent = true }
+        return text.Copy(intrinsic)
+    }
+    if value.packageName == "std.text" {
+        const name = metadataShortName(value.name)
+        if name == "Contains" return "fdnTextContains"
+        if name == "Copy" return "String"
+        if name == "ByteLen" return "fdnLength"
+        if name == "IsEmpty" return "fdnTextIsEmpty"
+        if name == "StartsWith" return "fdnTextStartsWith"
+        if name == "EndsWith" return "fdnTextEndsWith"
+        if name == "Equal" return "fdnTextEqual"
+    }
+    if value.packageName != "std.format" return ""
+    const name = metadataShortName(value.name)
+    if name == "Bool" || name == "I8" || name == "I16" || name == "I32" ||
+        name == "I64" || name == "Isize" || name == "U8" || name == "U16" ||
+        name == "U32" || name == "U64" || name == "Usize" {
+        return "String"
+    }
+    ""
+}
+
+fn jsCall(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &value firCallExpression,
+    span sourceSpan
+) String {
+    var callee = ""
+    var passesContext = false
+    match value.kind {
+        Print: { callee = "console.log" }
+        Panic: { callee = "fdnPanic" }
+        Len: { callee = "fdnLength" }
+        FunctionValue: {
+            callee = jsLocalAccess(&function, value.local)
+            passesContext = true
+        }
+        ContractValue: {
+            state.usesStorage = true
+            const method = format.U64(value.method)
+            const suspending = state.inAsync
+            const context = jsTaskContext(&state)
+            return jsInvoke(&state, &program, &function, &value,
+                "fdnContractCall.call", context + ", " + method + ", ", suspending)
+        }
+        Function: {
+            var target = cFunctionAt(&program, value.function)
+            const intrinsic = jsLibraryFunction(&state, &target)
+            callee = text.Copy(intrinsic)
+            passesContext = intrinsic == "fdnCancellationRequested"
+            if text.IsEmpty(intrinsic) {
+                if !jsFunctionSupported(&target) {
+                    return jsFail(&state, "unsupported function " + target.name, span)
+                }
+                jsReach(&state, value.function)
+                callee = jsFunctionName(value.function)
+                passesContext = true
+            }
+        }
+        _: { return jsFail(&state, "unsupported call " + goCallKindName(value.kind), span) }
+    }
+    const waits = match value.kind {
+        Function: firBoolAt(&state.suspends, value.function)
+        FunctionValue: state.inAsync
+        _: false
+    }
+    if passesContext {
+        const context = jsTaskContext(&state)
+        const leading = context + (", " if value.arguments.len() != 0 else "")
+        return jsInvoke(&state, &program, &function, &value, callee + ".call", leading, waits)
+    }
+    jsInvoke(&state, &program, &function, &value, callee, "", waits)
+}
+
+fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id u64) String {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    var rawType = type
+    var kind = jsValueType(&rawType)
+    if !jsValueSupported(&rawType) {
+        return jsFail(&state, "unsupported value type " + kind.kind.Name(),
+            span)
+    }
+    match value {
+        Integer(value): {
+            const sign = "-" if value.negative else ""
+            const suffix = "n" if jsWideInteger(&kind) else ""
+            sign + format.U64(value.magnitude) + suffix
+        }
+        Floating(value): jsFloatValue(&kind, value.text)
+        Boolean(value): "true" if value.value else "false"
+        StringValue(value): applicationJSONString(value.value)
+        Local(value): jsLocalAccess(&function, value.local)
+        Read(value): jsLocalAccess(&function, value.local)
+        Move(value): jsMoveLocal(&state, &program, &function, value.local)
+        FunctionValue(value): {
+            var target = cFunctionAt(&program, value.function)
+            if !jsFunctionSupported(&target) {
+                return jsFail(&state, "unsupported function value " + target.name, span)
+            }
+            jsReach(&state, value.function)
+            jsFunctionName(value.function)
+        }
+        Closure(value): {
+            var closure = value
+            jsClosure(&state, &program, &function, &closure, span)
+        }
+        Spawn(value): jsSpawn(&state, &program, &function, value.call, span)
+        TaskWait(value): {
+            state.concurrent = true
+            const pending = jsTransferExpression(&state, &program, &function, value.taskValue)
+            const context = jsTaskContext(&state)
+            "(await fdnTaskWait.call(" + context + ", " + pending + "))"
+        }
+        ChannelValue(value): {
+            state.concurrent = true
+            const capacity = jsExpression(&state, &program, &function, value.capacity)
+            "fdnChannel(" + capacity + ")"
+        }
+        ChannelSenderClone(value): {
+            state.concurrent = true
+            const sender = jsExpression(&state, &program, &function, value.sender)
+            "fdnCloneSender(" + sender + ")"
+        }
+        ChannelSend(value): jsChannelOperation(&state, &program, &function, &kind,
+            value.sender, true, value.value)
+        ChannelReceive(value): jsChannelOperation(&state, &program, &function, &kind,
+            value.receiver, false, .None)
+        ContractValue(value): {
+            var conversion = value
+            jsContractValue(&state, &program, &function, &conversion, &rawType)
+        }
+        StructValue(value): {
+            var literal = value
+            jsStructLiteral(&state, &program, &function, &literal, span)
+        }
+        Array(value): {
+            var literal = value
+            jsArrayLiteral(&state, &program, &function, &literal.elements, &kind)
+        }
+        Field(value): jsProjection(&state, &program, &function, value.base,
+            format.U64(value.field + 1), false, &kind)
+        Index(value): {
+            const index = jsExpression(&state, &program, &function, value.index)
+            jsProjection(&state, &program, &function, value.base, index, true, &kind)
+        }
+        ReplaceValue(value): jsReplace(&state, &program, &function, value)
+        EnumValue(value): {
+            var literal = value
+            jsEnumLiteral(&state, &program, &function, &literal)
+        }
+        MatchValue(value): {
+            var cases = value
+            jsMatch(&state, &program, &function, &cases)
+        }
+        Conditional(value): {
+            var branch = value
+            jsConditional(&state, &program, &function, &branch)
+        }
+        Binary(value): {
+            const left = jsExpression(&state, &program, &function, value.left)
+            const right = jsExpression(&state, &program, &function, value.right)
+            jsArithmetic(&kind, value.operation, left, right)
+        }
+        Unary(value): {
+            const operand = jsExpression(&state, &program, &function, value.operand)
+            match value.operation {
+                Not: "(!" + operand + ")"
+                Empty: "(fdnLength(" + operand + ") === 0n)"
+                BitwiseNot: jsBitwiseResult(&kind, "~BigInt(" + operand + ")")
+                Negate: {
+                    if isSemanticFloating(&kind) return jsFloatValue(&kind, "-(" + operand + ")")
+                    "fdnChecked(" + applicationJSONString(kind.kind.Name()) +
+                        ", -(" + operand + "))"
+                }
+                _: jsFail(&state, "unsupported unary operator", span)
+            }
+        }
+        Ownership(value): {
+            match value.operation {
+                View: {
+                    var type = cExpressionTypeAt(&function, value.operand)
+                    if !cIsPlaceExpression(&function, value.operand) && jsDropsValue(&program, &type) {
+                        return jsFail(&state, "temporary borrow requires a call argument", span)
+                    }
+                    jsExpression(&state, &program, &function, value.operand)
+                }
+                Edit: jsEditReference(&state, &program, &function, value.operand)
+                Own: jsTransferExpression(&state, &program, &function, value.operand)
+            }
+        }
+        Call(value): {
+            var call = value
+            if cCallKindNumericConversion(call.kind) {
+                return jsNumericConversion(&state, &program, &function, &call, &kind)
+            }
+            jsCall(&state, &program, &function, &call, span)
+        }
+        _: jsFail(&state, "unsupported expression", span)
+    }
+}
+
+fn jsBlock(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    depth u64,
+    returnLastDiscard bool
+) void {
+    var block = cBlockAt(&function, id)
+    jsBlockStatements(&state, &program, &function, &block.statements, depth, returnLastDiscard)
+    jsDropLocals(&state, &program, &function, &block.drops, depth)
+}
+
+fn jsBlockStatements(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &statements arena<u64>,
+    depth u64,
+    returnLastDiscard bool
+) void {
+    var index u64 = 0
+    while index < statements.len() {
+        const statement = goU64At(&statements, index)
+        const result = returnLastDiscard && index + 1 == statements.len()
+        jsStatement(&state, &program, &function, statement, depth, result)
+        if state.found.hasErrors() return
+        index += 1
+    }
+}
+
+fn jsStatement(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    depth u64,
+    returnLastDiscard bool
+) void {
+    const firStatement { value span } = cStatementAt(&function, id)
+    const indent = goIndent(depth)
+    jsMark(&state, span, depth)
+    match value {
+        Variable(value): {
+            const initial = jsTransferExpression(&state, &program, &function, value.initializer)
+            jsWrite(&state, indent + jsLocal(value.local) + " = " + initial + ";\n")
+        }
+        LetElse(value): {
+            jsResultElse(&state, &program, &function, value.initializer, value.errorLocal,
+                value.elseBlock, .Some(value.local), depth)
+        }
+        ResultElse(value): {
+            jsResultElse(&state, &program, &function, value.expression, value.errorLocal,
+                value.elseBlock, .None, depth)
+        }
+        Assignment(value): { jsEmitAssignment(&state, &program, &function, value, depth) }
+        StructDestructure(value): {
+            var bindings = value
+            jsDestructure(&state, &program, &function, &bindings, depth)
+        }
+        Expression(value): {
+            const source = jsExpression(&state, &program, &function, value.expression)
+            jsWrite(&state, indent + source + ";\n")
+        }
+        Discard(value): {
+            const source = jsExpression(&state, &program, &function, value.expression)
+            var type = cExpressionTypeAt(&function, value.expression)
+            if returnLastDiscard && !jsScalarType(&type) {
+                discard jsFail(&state, "REPL result requires a scalar value", span)
+                return
+            }
+            var operation = "return (" if returnLastDiscard else "void ("
+            if !returnLastDiscard && jsDropsValue(&program, &type) {
+                operation = jsDropOperation(&state)
+            }
+            jsWrite(&state, indent + operation + source + ");\n")
+        }
+        ReturnValue(value): {
+            const firReturnStatement { value as returned drops } = value
+            var cleanups = drops
+            const escapes = state.inlineDepth != 0
+            if escapes { state.escapedReturn = true }
+            const prefix = "throw new FdnReturn(" if escapes else "return "
+            const suffix = ");\n" if escapes else ";\n"
+            match returned {
+                None: {
+                    jsDropLocals(&state, &program, &function, &cleanups, depth)
+                    jsWrite(&state, indent + prefix + "undefined" + suffix)
+                }
+                Some(expression): {
+                    const source = jsTransferExpression(&state, &program, &function, expression)
+                    if cleanups.len() != 0 {
+                        const result = jsNextTemporary(&state)
+                        jsWrite(&state, indent + result + " = " + source + ";\n")
+                        jsDropLocals(&state, &program, &function, &cleanups, depth)
+                        jsWrite(&state, indent + prefix + result + suffix)
+                    } else {
+                        jsWrite(&state, indent + prefix + source + suffix)
+                    }
+                }
+            }
+        }
+        IfValue(value): {
+            const condition = jsExpression(&state, &program, &function, value.condition)
+            jsWrite(&state, indent + "if (" + condition + ") {\n")
+            jsBlock(&state, &program, &function, value.thenBlock, depth + 1, false)
+            match value.elseBlock {
+                None: {}
+                Some(other): {
+                    jsWrite(&state, indent + "} else {\n")
+                    jsBlock(&state, &program, &function, other, depth + 1, false)
+                }
+            }
+            jsWrite(&state, indent + "}\n")
+        }
+        WhileValue(value): {
+            const condition = jsExpression(&state, &program, &function, value.condition)
+            jsWrite(&state, indent + "while (" + condition + ") {\n")
+            jsLoopBody(&state, &program, &function, value.body, depth + 1)
+            jsWrite(&state, indent + "}\n")
+        }
+        ForValue(value): jsFor(&state, &program, &function, $value, depth)
+        SelectValue(value): {
+            var selection = value
+            jsSelect(&state, &program, &function, &selection, depth)
+        }
+        BreakValue(value): {
+            const firBreakStatement { drops } = value
+            var cleanups = drops
+            jsDropLocals(&state, &program, &function, &cleanups, depth)
+            if jsSameLoopDepth(&state) {
+                jsWrite(&state, indent + "break;\n")
+            } else {
+                state.escapedLoop = true
+                jsWrite(&state, indent + "throw new FdnLoop(false);\n")
+            }
+        }
+        ContinueValue(value): {
+            const firContinueStatement { drops } = value
+            var cleanups = drops
+            jsDropLocals(&state, &program, &function, &cleanups, depth)
+            if jsSameLoopDepth(&state) {
+                jsWrite(&state, indent + "continue;\n")
+            } else {
+                state.escapedLoop = true
+                jsWrite(&state, indent + "throw new FdnLoop(true);\n")
+            }
+        }
+        _: { discard jsFail(&state, "unsupported statement", span) }
+    }
+}
+
+fn jsEmitFunctionBody(&state jsEmitter, &program firProgram, &function firFunction,
+    interactive bool) void {
+    const body = function.body
+    const guarded = firChangesCaptures(&function)
+    if guarded {
+        jsWrite(&state, "\tif (fdnEnv[0]) throw new Error('Foundation closure re-entry');\n")
+        jsWrite(&state, "\tfdnEnv[0] = true;\n\ttry {\n")
+    }
+    if !jsEmitSynthetic(&state, &program, &function) {
+        if body >= function.blocks.len() {
+            discard jsFail(&state, "unsupported synthetic function", function.sourceSpan)
+            return
+        }
+        jsBlock(&state, &program, &function, body, 2 if guarded else 1, interactive)
+    }
+    if guarded {
+        jsWrite(&state, "\t} finally { fdnEnv[0] = false; }\n")
+    }
+}
+
+fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, id u64) void {
+    if !jsFunctionSupported(&function) {
+        discard jsFail(&state, "unsupported function " + function.name, function.sourceSpan)
+        return
+    }
+    const name = jsFunctionName(id)
+    const publicName = metadataShortName(function.name)
+    const exported = function.packageName == state.root && !function.method &&
+        !function.closure && !function.generic && (function.exported || publicName == "main")
+    var aggregateBoundary = exported && !jsScalarType(&function.returnType)
+    state.temporaries = 0
+    state.inAsync = firBoolAt(&state.suspends, id)
+    state.inTask = function.taskFunction
+    state.escapedReturn = false
+    var parameters = "fdnEnv" if function.closure else "fdnContext" if function.taskFunction else ""
+    var signature = ""
+    var checkedArguments = ""
+    var index u64 = 0
+    while index < function.parameters.len() {
+        const local = goParameterAt(&function, index)
+        var localType = cLocalTypeAt(&function, local)
+        var kind = jsValueType(&localType)
+        if !jsValueSupported(&localType) || (exported && localType.kind.Matches("Edit")) {
+            discard jsFail(&state, "unsupported parameter type " + kind.kind.Name(),
+                function.sourceSpan)
+            return
+        }
+        if index != 0 || function.closure || function.taskFunction {
+            parameters += ", "
+        }
+        if index != 0 {
+            signature += ", "
+        }
+        const argument = jsLocal(local)
+        parameters = parameters + argument
+        if exported {
+            if jsScalarType(&kind) {
+                signature += argument + ": " + jsTypeScriptType(&kind)
+                const checked = jsBoundary(&kind, argument)
+                if checked != argument {
+                    checkedArguments += "\t" + argument + " = " + checked + ";\n"
+                }
+            } else {
+                aggregateBoundary = true
+            }
+        }
+        index += 1
+    }
+    jsMark(&state, function.sourceSpan, 0)
+    const asyncPrefix = "async " if state.inAsync else ""
+    jsWrite(&state, asyncPrefix + "function " + name + "(" + parameters + ") {\n")
+    jsWrite(&state, checkedArguments)
+    const interactive = state.repl && publicName == "Evaluate"
+    const saved = replace state.output with text.NewBuilder()
+    const firstLine = state.line
+    match jsFindHostImport(&program, &function) {
+        Some(binding): jsEmitHostImport(&state, &program, &function, binding, name)
+        None: jsEmitFunctionBody(&state, &program, &function, interactive)
+    }
+    var body = replace state.output with saved
+    if state.escapedReturn {
+        // Keep the first statement on its original source-map line.
+        goWrite(&state.output, "\ttry { ")
+    }
+    goWrite(&state.output, goFinish(&body))
+    if state.escapedReturn {
+        if state.line == firstLine { jsWrite(&state, "\n") }
+        jsWrite(&state, "\t} catch (error) { if (error instanceof FdnReturn) return error.value; throw error; }\n")
+    }
+    var local u64 = 0
+    var names = ""
+    while local < function.locals.len() {
+        const declaration = cLocalAt(&function, local)
+        if !declaration.captured {
+            if names != "" { names += ", " }
+            names += jsLocal(local)
+        }
+        local += 1
+    }
+    local = 0
+    while local < state.temporaries {
+        if names != "" { names += ", " }
+        names += "t" + format.U64(local)
+        local += 1
+    }
+    if names != "" { jsWrite(&state, "\tvar " + names + ";\n") }
+    jsWrite(&state, "}\n")
+    if function.closure {
+        jsEmitClosureDrop(&state, &program, &function, id)
+    }
+    if aggregateBoundary {
+        state.hostAggregates = true
+        const declaration = jsEmitAggregateExport(&state, &program, &function, name, publicName)
+        goWrite(&state.declarations, declaration)
+    } else {
+        if exported {
+            var result = copySemanticType(&function.returnType)
+            if function.taskFunction {
+                state.concurrent = true
+                jsWrite(&state, "export function " + publicName + "(...args) {\n" +
+                    "    return fdnTaskWait(fdnTaskStart(" + name + ", ...args));\n}\n")
+            } else {
+                jsWrite(&state, "export { " + name + " as " + publicName + " };\n")
+            }
+            const resultType = jsTypeScriptType(&result)
+            const outputType = "Promise<" + resultType + ">" if state.inAsync else resultType
+            goWrite(&state.declarations, "export function " + publicName + "(" + signature +
+                "): " + outputType + ";\n")
+        }
+    }
+    jsWrite(&state, "\n")
+}
+
+struct jsOutputOptions {
+    declarations String = ""
+    sourceMap bool = false
+    repl bool = false
+}
+
+fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i32 {
+    const selected = loadLoweredProgram(input, false, .Production, hostTargetPlatform())
+    var lowered = match selected {
+        None: { return 1 }
+        Some(value): value
+    }
+    const packageName = compilerRootPackage(&lowered.loaded.sources)
+    var compiled = jsSpecializedProgram(&lowered.program, packageName)
+    var asyncFunctions = jsSuspendingFunctions(&compiled.program)
+    var state = jsEmitter {
+        output = text.NewBuilder()
+        imports = text.NewBuilder()
+        declarations = text.NewBuilder()
+        found = newDiagnostics()
+        root = packageName
+        reachable = newArena<u64>()
+        layouts = newArena<semanticType>()
+        contracts = newArena<String>()
+        suspends = asyncFunctions
+        contractTables = text.NewBuilder()
+        contractViews = newArena<String>()
+        contractViewTables = text.NewBuilder()
+        sourceMap = options.sourceMap
+        repl = options.repl
+        mappings = newArena<jsLineMapping>()
+    }
+    state.reachable = copyFirU64Arena(&compiled.roots)
+    var index u64 = 0
+    while index < state.reachable.len() {
+        const id = goU64At(&state.reachable, index)
+        var function = cFunctionAt(&compiled.program, id)
+        jsEmitFunction(&state, &compiled.program, &function, id)
+        if state.found.hasErrors() break
+        index += 1
+    }
+    jsRenderLayouts(&state, &compiled.program)
+    const jsEmitter { output imports declarations found root reachable layouts contracts contractTables contractViews contractViewTables suspends inAsync hasRetry inTask inlineDepth escapedReturn escapedLoop loopInlineDepth concurrent temporaries usesStorage
+        browser hostAggregates sourceMap repl mappings line } = state
+    discard reachable
+    discard contracts
+    discard contractViews
+    discard suspends
+    discard inAsync
+    discard inTask
+    discard inlineDepth
+    discard escapedReturn
+    discard escapedLoop
+    discard loopInlineDepth
+    discard temporaries
+    const hasStorage = usesStorage || concurrent || layouts.len() != 0
+    discard layouts
+    discard root
+    discard sourceMap
+    discard repl
+    discard line
+    if found.hasErrors() {
+        writeCompilerDiagnostics($found, &lowered.loaded.sources, input)
+        return 1
+    }
+    discard found
+    var builder = output
+    var types = declarations
+    const browserImport = "import * as fdnBrowser from \"@foundation/browser\";\n\n" if browser else ""
+    const storage = jsStorageRuntime() if hasStorage else ""
+    var hostImports = imports
+    var tables = contractTables
+    var views = contractViewTables
+    const retry = jsRetryRuntime() if hasRetry else ""
+    const tasks = jsTaskRuntime() if concurrent else ""
+    const boundary = jsBoundaryRuntime() if hostAggregates else ""
+    const prelude = goFinish(&hostImports) + browserImport + jsRuntime() + storage + retry + tasks + boundary +
+        goFinish(&tables) + goFinish(&views)
+    var suffix = ""
+    if options.sourceMap {
+        var entries = mappings
+        const filename = path.FileName(outputPath)
+        const map = jsRenderMap(&entries, &lowered.loaded.sources, jsLineBreaks(prelude), filename)
+        const written = writeCompilerOutput(outputPath + ".map", map)
+        if written != 0 return written
+        suffix = "//# sourceMappingURL=" + filename + ".map\n"
+    }
+    const code = writeCompilerOutput(outputPath, prelude + goFinish(&builder) + suffix)
+    if code != 0 || text.IsEmpty(options.declarations) return code
+    writeCompilerOutput(options.declarations, goFinish(&types))
+}
+
+struct jsCompiledProgram {
+    program own firProgram
+    roots own arena<u64>
+}
+
+fn jsSpecializedProgram(&source firProgram, packageName String) own jsCompiledProgram {
+    var state = newMonomorphizer()
+    copyMonomorphSourceAttributes(&state, &source)
+    var roots = newArena<u64>()
+    var index u64 = 0
+    while index < source.functions.len() {
+        var function = cFunctionAt(&source, index)
+        if function.packageName == packageName && !function.method && function.hasBody &&
+            function.typeParameterCount == 0 &&
+            (function.exported || metadataShortName(function.name) == "main") {
+            var arguments = newArena<semanticType>()
+            discard roots.add(instantiateMonomorphFunction(&state, &source, index, &arguments))
+        }
+        index += 1
+    }
+    var program = finishMonomorphizer($state)
+    markFirDivergingFunctions(&program)
+    own jsCompiledProgram { program = program roots = roots }
+}

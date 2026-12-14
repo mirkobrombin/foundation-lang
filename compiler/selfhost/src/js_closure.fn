@@ -1,0 +1,120 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn jsCaptureSlot(local u64) String {
+    "fdnEnv[" + format.U64(local + 1) + "]"
+}
+
+fn jsLocalAccess(&function firFunction, local u64) String {
+    const declaration = cLocalAt(&function, local)
+    if declaration.captured {
+        const slot = jsCaptureSlot(local)
+        if cCaptureModeEdit(declaration.captureMode) return slot + ".value"
+        return slot
+    }
+    const slot = jsLocal(local)
+    if declaration.type.kind.Matches("Edit") return slot + ".value"
+    slot
+}
+
+fn jsClosure(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &closure firClosureExpression,
+    span sourceSpan
+) String {
+    var target = cFunctionAt(&program, closure.function)
+    if !jsFunctionSupported(&target) {
+        return jsFail(&state, "unsupported closure signature", span)
+    }
+    state.usesStorage = true
+    jsReach(&state, closure.function)
+    const environment = jsNextTemporary(&state)
+    var code = "(" + environment + " = [], "
+    var local u64 = 0
+    var index u64 = 0
+    while local < target.locals.len() {
+        const captureLocal = cLocalAt(&target, local)
+        if captureLocal.captured {
+            const captured = goCaptureAt(&closure.captures, index)
+            var outerType = cLocalTypeAt(&function, captured.local)
+            var underlying = jsValueType(&outerType)
+            const place = jsLocalAccess(&function, captured.local)
+            const value = match captured.mode {
+                Own: jsMoveLocal(&state, &program, &function, captured.local)
+                Copy: "fdnClone(" + place + ")" if jsAggregate(&underlying) else text.Copy(place)
+                View: text.Copy(place)
+                Edit: jsLocalReference(&function, captured.local)
+            }
+            code += environment + "[" + format.U64(local + 1) + "] = " + value + ", "
+            index += 1
+        }
+        local += 1
+    }
+    code + "fdnClosure(" + jsFunctionName(closure.function) + ", " + environment +
+        ", " + jsFunctionName(closure.function) + "Drop))"
+}
+
+fn jsEmitClosureDrop(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) void {
+    jsWrite(&state, "function " + jsFunctionName(id) + "Drop(fdnEnv) {\n")
+    var index = function.locals.len()
+    while index != 0 {
+        index -= 1
+        const local = cLocalAt(&function, index)
+        if local.captured {
+            var type = cLocalTypeAt(&function, index)
+            const access = jsCaptureSlot(index)
+            if !goCaptureModeLoan(local.captureMode) && jsDropsValue(&program, &type) {
+                jsWrite(&state, "\tfdnDrop(" + access + ");\n")
+            }
+            jsWrite(&state, "\t" + access + " = undefined;\n")
+        }
+    }
+    jsWrite(&state, "}\n")
+}
+
+
+fn jsLocalReference(&function firFunction, id u64) String {
+    const local = cLocalAt(&function, id)
+    if local.captured && cCaptureModeEdit(local.captureMode) return jsCaptureSlot(id)
+    if !local.captured && local.type.kind.Matches("Edit") return jsLocal(id)
+    jsReference(jsPlace { prefix = "" access = jsLocalAccess(&function, id) })
+}
+
+fn jsReference(place jsPlace) String {
+    "({ get value() { return " + place.access +
+        "; }, set value(fdnAssigned) { " + place.access + " = fdnAssigned; } })"
+}
+
+fn jsEditReference(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) String {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    state.usesStorage = true
+    match value {
+        Local(value): jsLocalReference(&function, value.local)
+        Read(value): jsLocalReference(&function, value.local)
+        Field(value): {
+            const base = jsExpression(&state, &program, &function, value.base)
+            "fdnFieldRef(" + base + ", " + format.U64(value.field + 1) + ")"
+        }
+        Index(value): {
+            const base = jsExpression(&state, &program, &function, value.base)
+            const position = jsExpression(&state, &program, &function, value.index)
+            "fdnIndexRef(" + base + ", " + position + ")"
+        }
+        _: jsFail(&state, "unsupported editing borrow", span)
+    }
+}

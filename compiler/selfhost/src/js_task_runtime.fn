@@ -1,0 +1,198 @@
+package foundation.compiler
+
+fn jsTaskRuntime() String {
+    "const fdnTaskContext = Symbol('Foundation task context');\n" +
+        "const fdnCancellations = new Map();\n" +
+        "let fdnCancellationID = 0n;\n" +
+        "function fdnCancellationOpen() {\n" +
+        "    const id = ++fdnCancellationID;\n" +
+        "    fdnCancellations.set(id, { references: 1, requested: false });\n" +
+        "    return id;\n" +
+        "}\n" +
+        "function fdnCancellationRetain(id) { fdnCancellations.get(id).references++; return id; }\n" +
+        "function fdnCancellationRequest(id) { fdnCancellations.get(id).requested = true; }\n" +
+        "function fdnCancellationRequested(id) {\n" +
+        "    return fdnCancellations.get(id).requested || (this?.[fdnTaskContext] && this.cancelled) || false;\n" +
+        "}\n" +
+        "function fdnCancellationRelease(id) {\n" +
+        "    if (id !== 0n && --fdnCancellations.get(id).references === 0) fdnCancellations.delete(id);\n" +
+        "}\n" +
+        "function fdnTaskStart(run, ...args) {\n" +
+        "    const context = { [fdnTaskContext]: true, cancelled: false, pending: new Set() };\n" +
+        "    const task = { context, taken: false, result: Promise.resolve().then(() => run(context, ...args)) };\n" +
+        "    task.result.catch(() => {});\n" +
+        "    task[fdnResourceDrop] = () => fdnDiscardTask(task);\n" +
+        "    return task;\n" +
+        "}\n" +
+        "function fdnTaskWait(task) {\n" +
+        "    task.taken = true;\n" +
+        "    if (!this?.[fdnTaskContext]) return task.result;\n" +
+        "    const cancel = () => fdnCancelTask(task);\n" +
+        "    if (this.cancelled) cancel();\n" +
+        "    this.pending.add(cancel);\n" +
+        "    return task.result.finally(() => this.pending.delete(cancel));\n" +
+        "}\n" +
+        "async function fdnDiscardTask(task) {\n" +
+        "    if (!task || task.taken) return;\n" +
+        "    task.taken = true;\n" +
+        "    fdnCancelTask(task);\n" +
+        "    await fdnDrop(await task.result);\n" +
+        "}\n" +
+        "function fdnCancelTask(task) {\n" +
+        "    if (task.context.cancelled) return;\n" +
+        "    task.context.cancelled = true;\n" +
+        "    for (const cancel of task.context.pending) cancel();\n" +
+        "}\n" +
+        "const fdnSupervisors = new Map();\n" +
+        "let fdnSupervisorID = 0n;\n" +
+        "function fdnSupervisorOpen() {\n" +
+        "    const id = ++fdnSupervisorID;\n" +
+        "    fdnSupervisors.set(id, { tasks: new Set(), joined: undefined });\n" +
+        "    return id;\n" +
+        "}\n" +
+        "function fdnSupervisorAdopt(id, task) {\n" +
+        "    const supervisor = fdnSupervisors.get(id);\n" +
+        "    if (supervisor.joined || task.taken) throw new Error('Invalid supervised task');\n" +
+        "    task.taken = true;\n" +
+        "    supervisor.tasks.add(task);\n" +
+        "}\n" +
+        "function fdnSupervisorJoin(id, cancel) {\n" +
+        "    const supervisor = fdnSupervisors.get(id);\n" +
+        "    if (cancel) for (const task of supervisor.tasks) fdnCancelTask(task);\n" +
+        "    supervisor.joined ||= Promise.allSettled(Array.from(supervisor.tasks, async task => { await fdnDrop(await task.result); }));\n" +
+        "    return supervisor.joined.then(results => {\n" +
+        "        supervisor.tasks.clear();\n" +
+        "        for (const result of results) if (result.status === 'rejected') throw result.reason;\n" +
+        "    });\n" +
+        "}\n" +
+        "function fdnSupervisorWait(id) { return fdnSupervisorJoin(id, false); }\n" +
+        "function fdnSupervisorCancel(id) { return fdnSupervisorJoin(id, true); }\n" +
+        "function fdnSupervisorRelease(id) { fdnSupervisors.delete(id); }\n" +
+        "function fdnSupervisorJoinTask(id, cancel) {\n" +
+        "    return fdnTaskStart(async context => {\n" +
+        "        const request = () => { fdnSupervisorCancel(id).catch(() => {}); };\n" +
+        "        context.pending.add(request);\n" +
+        "        try { await fdnSupervisorJoin(id, cancel || context.cancelled); }\n" +
+        "        finally { context.pending.delete(request); fdnSupervisorRelease(id); }\n" +
+        "    });\n" +
+        "}\n" +
+        "function fdnSupervisorWaitTask(id) { return fdnSupervisorJoinTask(id, false); }\n" +
+        "function fdnSupervisorCancelTask(id) { return fdnSupervisorJoinTask(id, true); }\n" +
+        "function fdnEndpoint(channel, send) {\n" +
+        "    const endpoint = { channel, send, open: true };\n" +
+        "    endpoint[fdnResourceDrop] = () => {\n" +
+        "        if (!endpoint.open) return;\n" +
+        "        endpoint.open = false;\n" +
+        "        if (send) channel.senders--;\n" +
+        "        else {\n" +
+        "            channel.receiver = false;\n" +
+        "            for (const value of channel.queue) fdnDrop(value);\n" +
+        "            channel.queue.length = 0;\n" +
+        "        }\n" +
+        "        fdnChannelChanged(channel);\n" +
+        "        fdnChannelPump();\n" +
+        "    };\n" +
+        "    return endpoint;\n" +
+        "}\n" +
+        "function fdnChannel(capacity) {\n" +
+        "    const channel = { capacity, queue: [], senders: 1, receiver: true, operations: [] };\n" +
+        "    const pair = [undefined, fdnEndpoint(channel, true), fdnEndpoint(channel, false)];\n" +
+        "    pair[fdnResourceDrop] = () => { fdnDrop(pair[1]); fdnDrop(pair[2]); };\n" +
+        "    return pair;\n" +
+        "}\n" +
+        "function fdnCloneSender(sender) {\n" +
+        "    sender.channel.senders++;\n" +
+        "    return fdnEndpoint(sender.channel, true);\n" +
+        "}\n" +
+        "const fdnChannelReady = new Set();\n" +
+        "let fdnChannelPumping = false;\n" +
+        "function fdnChannelChanged(channel) {\n" +
+        "    for (const operation of channel.operations) fdnChannelReady.add(operation.group);\n" +
+        "}\n" +
+        "function fdnChannelSettle(group, status, selected, value) {\n" +
+        "    group.settled = true;\n" +
+        "    clearTimeout(group.timer);\n" +
+        "    if (group.context) group.context.pending.delete(group.cancel);\n" +
+        "    for (const operation of group.operations) {\n" +
+        "        const channel = operation.endpoint.channel;\n" +
+        "        const offset = channel.operations.indexOf(operation);\n" +
+        "        if (offset >= 0) channel.operations.splice(offset, 1);\n" +
+        "        if (operation.send && (status !== 'ready' || selected !== operation.index)) fdnDrop(operation.value);\n" +
+        "        fdnChannelChanged(channel);\n" +
+        "    }\n" +
+        "    group.resolve({status, selected, value});\n" +
+        "}\n" +
+        "function fdnChannelTry(operation) {\n" +
+        "    const { endpoint, group, index, send, value } = operation;\n" +
+        "    const channel = endpoint.channel;\n" +
+        "    if (!endpoint.open || (send && !channel.receiver)) {\n" +
+        "        fdnChannelSettle(group, 'closed', index);\n" +
+        "        return true;\n" +
+        "    }\n" +
+        "    const other = channel.operations.find(peer => peer.group !== group && peer.send !== send && peer.endpoint.open);\n" +
+        "    if (!send && channel.queue.length) {\n" +
+        "        fdnChannelSettle(group, 'ready', index, channel.queue.shift());\n" +
+        "        return true;\n" +
+        "    }\n" +
+        "    if (other) {\n" +
+        "        const received = send ? value : other.value;\n" +
+        "        fdnChannelSettle(other.group, 'ready', other.index, send ? received : undefined);\n" +
+        "        fdnChannelSettle(group, 'ready', index, send ? undefined : received);\n" +
+        "        return true;\n" +
+        "    }\n" +
+        "    if (send && channel.queue.length < channel.capacity) {\n" +
+        "        channel.queue.push(value);\n" +
+        "        fdnChannelSettle(group, 'ready', index);\n" +
+        "        return true;\n" +
+        "    }\n" +
+        "    if (!send && channel.senders === 0) {\n" +
+        "        fdnChannelSettle(group, 'closed', index);\n" +
+        "        return true;\n" +
+        "    }\n" +
+        "    return false;\n" +
+        "}\n" +
+        "function fdnChannelPump() {\n" +
+        "    if (fdnChannelPumping) return;\n" +
+        "    fdnChannelPumping = true;\n" +
+        "    try {\n" +
+        "        for (const group of fdnChannelReady) {\n" +
+        "            fdnChannelReady.delete(group);\n" +
+        "            if (!group.settled) group.operations.some(fdnChannelTry);\n" +
+        "        }\n" +
+        "    } finally { fdnChannelPumping = false; }\n" +
+        "}\n" +
+        "function fdnChannelSelect(cases, nanoseconds, context) {\n" +
+        "    if (!context?.[fdnTaskContext]) context = undefined;\n" +
+        "    return new Promise(resolve => {\n" +
+        "        const group = { resolve, context, settled: false };\n" +
+        "        group.operations = cases.map(([endpoint, send, value], index) => ({endpoint, send, value, index, group}));\n" +
+        "        const finish = status => {\n" +
+        "            if (group.settled) return;\n" +
+        "            fdnChannelSettle(group, status, -1);\n" +
+        "            fdnChannelPump();\n" +
+        "        };\n" +
+        "        group.cancel = () => finish('cancelled');\n" +
+        "        if (context?.cancelled) { group.cancel(); return; }\n" +
+        "        if (context) context.pending.add(group.cancel);\n" +
+        "        for (const operation of group.operations) operation.endpoint.channel.operations.push(operation);\n" +
+        "        fdnChannelReady.add(group);\n" +
+        "        fdnChannelPump();\n" +
+        "        if (group.settled || nanoseconds === null) return;\n" +
+        "        const deadline = performance.now() + Number(nanoseconds) / 1e6;\n" +
+        "        const wake = () => {\n" +
+        "            const remaining = deadline - performance.now();\n" +
+        "            if (remaining <= 0) finish('timeout');\n" +
+        "            else group.timer = setTimeout(wake, Math.min(remaining, 2147483647));\n" +
+        "        };\n" +
+        "        wake();\n" +
+        "    });\n" +
+        "}\n" +
+        "function fdnChannelError(layout, status) {\n" +
+        "    return fdnEnum(layout, status === 'closed' ? 0 : status === 'cancelled' ? 1 : 2, undefined);\n" +
+        "}\n" +
+        "async function fdnChannelResult(endpoint, send, value, context, layout, errorLayout) {\n" +
+        "    const result = await fdnChannelSelect([[endpoint, send, value]], null, context);\n" +
+        "    if (result.status === 'ready') return fdnEnum(layout, 0, result.value);\n" +
+        "    return fdnEnum(layout, 1, fdnChannelError(errorLayout, result.status));\n" +
+        "}\n"
+}

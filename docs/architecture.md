@@ -48,6 +48,27 @@ reachable generic code before translating the accepted value and control-flow su
 ownership, ABI, or runtime forms fail with `FDN4120`; the exact accepted and rejected surface is
 defined in the [language specification](language.md#c-abi).
 
+The experimental `foundationc emit-js <source-or-project> -o <module.mjs>`
+command emits an ECMAScript module from checked FIR. The module exports public
+functions and includes helpers for checked integer arithmetic. Pass
+`--declarations <module.d.mts>` to generate TypeScript declarations. It uses numbers
+for integers through 32 bits and BigInt for 64-bit and pointer-sized integers.
+The backend specializes reachable Foundation code and lowers ownership from
+FIR. A move clears the source slot. Scope exits, discarded values and
+temporary borrows run the corresponding cleanup and custom `drop` code.
+Arrays and aggregates reuse a bounded pool of cleared storage slots within
+each generated module. Exported functions currently use a scalar JavaScript
+boundary so pooled owners stay inside Foundation. Unsupported FIR forms
+report `FDN4150` before an output file is written.
+`--source-map` writes an adjacent version 3 map with the original Foundation
+source and mappings for function and statement boundaries.
+
+Modules that call `foundation.browser` import `@foundation/browser`. A bundler
+can resolve that specifier to `runtime/js/browser.mjs` in the SDK. It supplies
+DOM text, visibility, and input events. The generated module and browser
+runtime run as JavaScript. A development server can compile a changed `.fn`
+module on request and reload it through its normal module graph.
+
 Each phase owns a typed input and output. Diagnostics retain source spans across lowering. Native
 backends consume Foundation IR and cannot inspect parser nodes.
 

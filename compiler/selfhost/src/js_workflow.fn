@@ -1,0 +1,124 @@
+package foundation.compiler
+
+import std.format
+
+fn jsRetryRuntime() String {
+    "async function fdnRetry(step, input, attempts) {\n" +
+        "    for (let attempt = 0;; ++attempt) {\n" +
+        "        const result = await step(input);\n" +
+        "        if (result[1] === 0 || attempt + 1 >= attempts) return result;\n" +
+        "        fdnDrop(result);\n" +
+        "        await new Promise(resolve => setTimeout(resolve, 2 ** Math.min(attempt, 10)));\n" +
+        "    }\n" +
+        "}\n"
+}
+
+fn jsWorkflowCall(
+    &state jsEmitter,
+    id u64,
+    argument String,
+    attempts u64
+) String {
+    jsReach(&state, id)
+    const name = jsFunctionName(id)
+    const context = jsTaskContext(&state)
+    if attempts > 1 {
+        state.hasRetry = true
+        return "await fdnRetry(" + name + ".bind(" + context + "), " + argument + ", " + format.U64(attempts) + ")"
+    }
+    const wait = "await " if firBoolAt(&state.suspends, id) else ""
+    wait + name + ".call(" + context + ", " + argument + ")"
+}
+
+fn jsEmitPipeline(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &workflow firWorkflowFunction
+) void {
+    var resultType = copySemanticType(&function.returnType)
+    const output = jsLayout(&state, &program, &resultType)
+    const parameter = goParameterAt(&function, 0)
+    const argument = jsLocalAccess(&function, parameter)
+    jsWrite(&state, "\tlet fdnInput = " + argument + ";\n\tlet fdnResult;\n")
+    var index u64 = 0
+    var dispose = false
+    while index < workflow.steps.len() {
+        var step = cWorkflowStepAt(&workflow, index)
+        var target = cFunctionAt(&program, step.function)
+        const call = jsWorkflowCall(&state, step.function, "fdnInput", step.attempts)
+        jsWrite(&state, "\tfdnResult = " + call + ";\n")
+        if dispose { jsWrite(&state, "\tfdnDrop(fdnInput);\n") }
+        jsWrite(&state, "\tif (fdnResult[1] === 1) return fdnWorkflowResult(" + output + ", fdnResult);\n")
+        if index + 1 < workflow.steps.len() {
+            jsWrite(&state, "\tfdnInput = fdnPayload(fdnResult);\n\tfdnDrop(fdnResult);\n")
+            var success = cEnumPayloadType(&program, target.returnType.declaration, 0)
+            dispose = jsStorageField(&success)
+        }
+        index += 1
+    }
+    jsWrite(&state, "\treturn fdnWorkflowResult(" + output + ", fdnResult);\n")
+}
+
+fn jsEmitSagaFailure(
+    &state jsEmitter,
+    &program firProgram,
+    &workflow firWorkflowFunction,
+    failed u64,
+    output String,
+    argument String
+) void {
+    const failureLayout = jsLayout(&state, &program, &workflow.failureType)
+    const detailsLayout = jsLayout(&state, &program, &workflow.failureDetailsType)
+    var details = cStructAt(&program, workflow.failureDetailsType.declaration)
+    var errors = goStructFieldType(&details, 2)
+    const errorsLayout = jsLayout(&state, &program, &errors)
+    jsWrite(&state, "\t\tconst original = fdnPayload(fdnResult);\n\t\tfdnDrop(fdnResult);\n")
+    jsWrite(&state, "\t\tconst errors = fdnAcquire(" + errorsLayout + ");\n")
+    jsWrite(&state, "\t\tlet count = 0;\n")
+    var index = failed
+    while index > 0 {
+        index -= 1
+        var step = cWorkflowStepAt(&workflow, index)
+        match step.compensation {
+            None: {}
+            Some(id): {
+                const call = jsWorkflowCall(&state, id, argument, 1)
+                jsWrite(&state, "\t\tfdnResult = " + call + ";\n")
+                jsWrite(&state, "\t\tif (fdnResult[1] === 1) errors[++count] = fdnPayload(fdnResult);\n")
+                jsWrite(&state, "\t\tfdnDrop(fdnResult);\n")
+            }
+        }
+    }
+    jsWrite(&state, "\t\tif (count === 0) {\n\t\t\tfdnDrop(errors);\n")
+    jsWrite(&state, "\t\t\treturn fdnEnum(" + output + ", 1, fdnEnum(" + failureLayout + ", 0, original));\n\t\t}\n")
+    jsWrite(&state, "\t\tconst details = fdnAcquire(" + detailsLayout + ");\n")
+    jsWrite(&state, "\t\tdetails[1] = original;\n\t\tdetails[2] = BigInt(count);\n\t\tdetails[3] = errors;\n")
+    jsWrite(&state, "\t\treturn fdnEnum(" + output + ", 1, fdnEnum(" + failureLayout + ", 1, details));\n")
+}
+
+fn jsEmitSaga(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &workflow firWorkflowFunction
+) void {
+    var resultType = copySemanticType(&function.returnType)
+    const output = jsLayout(&state, &program, &resultType)
+    const parameter = goParameterAt(&function, 0)
+    const argument = jsLocalAccess(&function, parameter)
+    jsWrite(&state, "\tlet fdnResult;\n")
+    var index u64 = 0
+    while index < workflow.steps.len() {
+        var step = cWorkflowStepAt(&workflow, index)
+        const call = jsWorkflowCall(&state, step.function, argument, step.attempts)
+        jsWrite(&state, "\tfdnResult = " + call + ";\n\tif (fdnResult[1] === 1) {\n")
+        jsEmitSagaFailure(&state, &program, &workflow, index, output, argument)
+        jsWrite(&state, "\t}\n")
+        if index + 1 < workflow.steps.len() {
+            jsWrite(&state, "\tfdnDrop(fdnResult);\n")
+        }
+        index += 1
+    }
+    jsWrite(&state, "\treturn fdnWorkflowResult(" + output + ", fdnResult);\n")
+}

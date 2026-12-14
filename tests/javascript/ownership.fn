@@ -1,0 +1,65 @@
+package jsOwnership
+
+import std.format
+
+struct Tracked {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+struct Pair {
+    first own Tracked
+    second own Tracked
+}
+
+struct Cell {
+    value i32
+}
+
+fn read(value Tracked) String {
+    value.label + " read"
+}
+
+fn transfer($value own Tracked) own Tracked {
+    value
+}
+
+fn early() String {
+    const first = own Tracked { label = "early-first" }
+    const second = own Tracked { label = "early-second" }
+    return first.label + " result"
+}
+
+fn Repeat(count i32) i32 {
+    var index = 0
+    var total = 0
+    while index < count {
+        const cell = own Cell { value = index }
+        total += cell.value
+        index += 1
+    }
+    total
+}
+
+fn main() i32 {
+    const result = early()
+    print(result)
+    const borrowed = read(own Tracked { label = "borrowed" })
+    print(borrowed)
+    var current = own Tracked { label = "previous" }
+    const previous = replace current with own Tracked { label = "current" }
+    const moved = transfer($previous)
+    discard moved
+    const pair = Pair {
+        first = own Tracked { label = "pair-first" }
+        second = own Tracked { label = "pair-second" }
+    }
+    discard pair
+    const values = [own Tracked { label = "array-first" }, own Tracked { label = "array-second" }]
+    discard values
+    print(format.I32(Repeat(4)))
+    0
+}

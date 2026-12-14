@@ -1,0 +1,150 @@
+package foundation.compiler
+
+fn jsWorkflowSuspends(&workflow firWorkflowFunction, &flags arena<bool>) bool {
+    var index u64 = 0
+    while index < workflow.steps.len() {
+        var step = cWorkflowStepAt(&workflow, index)
+        if step.attempts > 1 || firBoolAt(&flags, step.function) return true
+        match step.compensation {
+            None: {}
+            Some(id): { if firBoolAt(&flags, id) return true }
+        }
+        index += 1
+    }
+    false
+}
+
+fn jsAsyncDropType(&program firProgram, &kind semanticType, &flags arena<bool>) bool {
+    if jsBorrowed(&kind) return false
+    var value = jsValueType(&kind)
+    if value.kind.Matches("Task") return true
+    if value.kind.Matches("Array") {
+        var item = semanticTypeArgument(&value, 0)
+        return jsAsyncDropType(&program, &item, &flags)
+    }
+    if value.kind.Matches("StructValue") {
+        var declaration = cStructAt(&program, value.declaration)
+        match replace declaration.dropFunction with .None {
+            None: {}
+            Some(id): { if firBoolAt(&flags, id) return true }
+        }
+        var index u64 = 0
+        while index < declaration.fields.len() {
+            var field = match declaration.fields.take(index) {
+                None: panic("FIR field slot is empty")
+                Some(found): found
+            }
+            if jsAsyncDropType(&program, &field.type, &flags) return true
+            index += 1
+        }
+    }
+    if value.kind.Matches("EnumValue") {
+        const count = goEnumVariantCount(&program, value.declaration)
+        var index u64 = 0
+        while index < count {
+            var payload = cEnumPayloadType(&program, value.declaration, index)
+            if jsAsyncDropType(&program, &payload, &flags) return true
+            index += 1
+        }
+    }
+    false
+}
+
+fn jsSuspendsFunction(&program firProgram, &function firFunction, &flags arena<bool>, indirect bool) bool {
+    if function.taskFunction return true
+    match copyFirStringOption(function.cSymbol) {
+        None: {}
+        Some(symbol): {
+            if symbol == "foundation_runtime_supervisor_wait" ||
+                symbol == "foundation_runtime_supervisor_cancel" {
+                return true
+            }
+        }
+    }
+    match replace function.workflow with .None {
+        None: {}
+        Some(value): {
+            var workflow = value
+            const suspends = jsWorkflowSuspends(&workflow, &flags)
+            function.workflow = .Some(workflow)
+            if suspends return true
+        }
+    }
+    var index u64 = 0
+    while index < function.expressions.len() {
+        const expression = cExpressionAt(&function, index)
+        const firExpression { value type span } = expression
+        discard type
+        discard span
+        match value {
+            Spawn(payload): { discard payload return true }
+            TaskWait(payload): { discard payload return true }
+            ChannelSend(payload): { discard payload return true }
+            ChannelReceive(payload): { discard payload return true }
+            BlockingCall(payload): { discard payload return true }
+            CallbackCall(payload): { discard payload return true }
+            Call(payload): {
+                match payload.kind {
+                    Function: { if firBoolAt(&flags, payload.function) return true }
+                    FunctionValue: { if indirect return true }
+                    ContractValue: { if indirect return true }
+                    _: {}
+                }
+            }
+            _: {}
+        }
+        index += 1
+    }
+    index = 0
+    while index < function.statements.len() {
+        const firStatement { value as selected span as statementSpan } = cStatementAt(&function, index)
+        discard statementSpan
+        match selected {
+            SelectValue(payload): { discard payload return true }
+            _: {}
+        }
+        index += 1
+    }
+    if indirect {
+        index = 0
+        while index < function.locals.len() {
+            var kind = cLocalTypeAt(&function, index)
+            if jsAsyncDropType(&program, &kind, &flags) return true
+            index += 1
+        }
+    }
+    false
+}
+
+fn jsSuspendingFunctions(&program firProgram) own arena<bool> {
+    var flags = newArena<bool>()
+    var index u64 = 0
+    while index < program.functions.len() {
+        discard flags.add(false)
+        index += 1
+    }
+    var changed = true
+    var indirect = false
+    while changed {
+        changed = false
+        index = 0
+        while index < program.functions.len() {
+            if !firBoolAt(&flags, index) {
+                var function = match program.functions.take(index) {
+                    None: panic("FIR function slot is empty")
+                    Some(value): value
+                }
+                const suspends = jsSuspendsFunction(&program, &function, &flags, indirect)
+                program.functions.restore(index, $function)
+                if suspends {
+                    discard flags.take(index)
+                    flags.restore(index, true)
+                    indirect = true
+                    changed = true
+                }
+            }
+            index += 1
+        }
+    }
+    flags
+}

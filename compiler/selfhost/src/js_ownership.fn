@@ -1,0 +1,646 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+struct jsPlace {
+    prefix String
+    access String
+}
+
+fn jsAggregate(&value semanticType) bool {
+    value.kind.Matches("StructValue") || value.kind.Matches("Array") || value.kind.Matches("EnumValue")
+}
+
+fn jsBorrowed(&value semanticType) bool {
+    value.kind.Matches("View") || value.kind.Matches("Edit") || value.kind.Matches("Slice")
+}
+
+fn jsResource(&value semanticType) bool {
+    value.kind.Matches("Task") || value.kind.Matches("Channel") ||
+        value.kind.Matches("Sender") || value.kind.Matches("Receiver")
+}
+
+fn jsDropOperation(&state jsEmitter) String {
+    "await fdnDrop(" if state.inAsync else "fdnDrop("
+}
+
+fn jsDropsValue(&program firProgram, &value semanticType) bool {
+    if jsBorrowed(&value) return false
+    var underlying = jsValueType(&value)
+    (jsAggregate(&underlying) || underlying.kind.Matches("Function") || underlying.kind.Matches("ContractValue") || jsResource(&underlying)) &&
+        cTypeRequiresDrop(&program, &value)
+}
+
+fn jsNextTemporary(&state jsEmitter) String {
+    const name = "t" + format.U64(state.temporaries)
+    state.temporaries += 1
+    name
+}
+
+fn jsReach(&state jsEmitter, id u64) void {
+    if !cU64ArenaContains(&state.reachable, id) {
+        discard state.reachable.add(id)
+    }
+}
+
+fn jsLayout(&state jsEmitter, &program firProgram, &type semanticType) String {
+    const key = semanticTypeKey(&type)
+    var index u64 = 0
+    while index < state.layouts.len() {
+        var existing = semanticTypeArgumentOf(&state.layouts, index)
+        if semanticTypeKey(&existing) == key return format.U64(index)
+        index += 1
+    }
+    discard state.layouts.add(copySemanticType(&type))
+    if type.kind.Matches("StructValue") {
+        var declaration = cStructAt(&program, type.declaration)
+        match replace declaration.dropFunction with .None {
+            None: {}
+            Some(id): { jsReach(&state, id) }
+        }
+    }
+    format.U64(index)
+}
+
+fn jsStorageRuntime() String {
+    "function fdnAcquire(layout) {\n" +
+        "    const descriptor = fdnLayouts[layout];\n" +
+        "    const value = descriptor.pool.pop() ?? new Array(descriptor.size + 1);\n" +
+        "    value[0] = layout;\n" +
+        "    return value;\n" +
+        "}\n" +
+        "function fdnConvert(value, sourceInteger, target, wide, layout, errorLayout) {\n" +
+        "    const failure = tag => fdnEnum(layout, 1, fdnEnum(errorLayout, tag, undefined));\n" +
+        "    if (!sourceInteger && !Number.isFinite(value)) return failure(1);\n" +
+        "    const range = fdnRanges[target];\n" +
+        "    let converted;\n" +
+        "    if (range) {\n" +
+        "        if (value < range[0] || value >= range[1] + 1n) return failure(0);\n" +
+        "        if (!sourceInteger && !Number.isInteger(value)) return failure(2);\n" +
+        "        converted = wide ? BigInt(value) : Number(value);\n" +
+        "    } else {\n" +
+        "        converted = target === 'F32' ? Math.fround(Number(value)) : Number(value);\n" +
+        "        if (!Number.isFinite(converted)) return failure(0);\n" +
+        "        if (sourceInteger ? BigInt(converted) !== BigInt(value) : converted !== value) return failure(2);\n" +
+        "    }\n" +
+        "    return fdnEnum(layout, 0, converted);\n" +
+        "}\n" +
+        "const fdnClosureDrop = Symbol.for('foundation.drop');\n" +
+        "const fdnResourceDrop = Symbol('Foundation resource');\n" +
+        "function fdnClosure(call, environment, drop) {\n" +
+        "    const bound = function (...args) { return call.call(this, environment, ...args); };\n" +
+        "    Object.defineProperty(bound, fdnClosureDrop, { value: () => drop(environment) });\n" +
+        "    return bound;\n" +
+        "}\n" +
+        "const fdnContractTag = Symbol('Foundation contract');\n" +
+        "function fdnContract(data, table, reference, owned) {\n" +
+        "    return { [fdnContractTag]: true, data, table, reference, owned };\n" +
+        "}\n" +
+        "function fdnContractCall(method, receiver, ...args) {\n" +
+        "    const contract = receiver[fdnContractTag] ? receiver : receiver.value;\n" +
+        "    return contract.table[method].call(this, contract, ...args);\n" +
+        "}\n" +
+        "function fdnContractData(contract, path, edit, take) {\n" +
+        "    const ref = contract.reference ? contract.data : fdnFieldRef(contract, 'data');\n" +
+        "    if (!path.length && edit) return ref;\n" +
+        "    const root = ref.value;\n" +
+        "    let holder = root;\n" +
+        "    for (let i = 0; i + 1 < path.length; ++i) holder = holder[path[i]];\n" +
+        "    const field = path[path.length - 1];\n" +
+        "    if (edit) return fdnFieldRef(holder, field);\n" +
+        "    const value = path.length ? holder[field] : root;\n" +
+        "    if (take) {\n" +
+        "        ref.value = undefined;\n" +
+        "        if (path.length) { holder[field] = undefined; fdnDrop(root); }\n" +
+        "    }\n" +
+        "    return value;\n" +
+        "}\n" +
+        "function fdnContractAs(contract, table, take) {\n" +
+        "    if (take) return fdnContract(fdnContractData(contract, [], false, true), table, false, true);\n" +
+        "    const ref = contract.reference ? contract.data : fdnFieldRef(contract, 'data');\n" +
+        "    return fdnContract(ref, table, true, false);\n" +
+        "}\n" +
+        "const fdnReceivers = [];\n" +
+        "function fdnDrop(value) {\n" +
+        "    if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return;\n" +
+        "    if (typeof value === 'function') return value[fdnClosureDrop]?.();\n" +
+        "    if (value[fdnResourceDrop]) return value[fdnResourceDrop]();\n" +
+        "    if (value[fdnContractTag]) {\n" +
+        "        if (value.owned) return fdnDrop(fdnContractData(value, [], false, true));\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    const descriptor = fdnLayouts[value[0]];\n" +
+        "    if (!descriptor) return;\n" +
+        "    value[0] = undefined;\n" +
+        "    if (descriptor.drop) {\n" +
+        "        const receiver = fdnReceivers.pop() ?? { value: undefined };\n" +
+        "        receiver.value = value;\n" +
+        "        const done = descriptor.drop(receiver);\n" +
+        "        const finish = () => {\n" +
+        "            const replacement = receiver.value;\n" +
+        "            receiver.value = undefined;\n" +
+        "            if (fdnReceivers.length < 32) fdnReceivers.push(receiver);\n" +
+        "            return fdnReleaseStorage(replacement, replacement === value ? descriptor : fdnLayouts[replacement[0]]);\n" +
+        "        };\n" +
+        "        return done?.then ? done.then(finish) : finish();\n" +
+        "    }\n" +
+        "    return fdnReleaseStorage(value, descriptor);\n" +
+        "}\n" +
+        "function fdnReleaseStorage(value, descriptor) {\n" +
+        "    value[0] = undefined;\n" +
+        "    let pending;\n" +
+        "    const drop = index => {\n" +
+        "        if (pending) pending = pending.then(() => fdnDrop(value[index]));\n" +
+        "        else pending = fdnDrop(value[index]);\n" +
+        "    };\n" +
+        "    if (descriptor.variants) {\n" +
+        "        if (descriptor.variants[value[1]]) drop(2);\n" +
+        "    } else if (descriptor.arrayItems) {\n" +
+        "        for (let i = value.length - 1; i > 0; --i) drop(i);\n" +
+        "    } else {\n" +
+        "        for (const field of descriptor.fields) drop(field);\n" +
+        "    }\n" +
+        "    const release = () => {\n" +
+        "        value.fill(undefined);\n" +
+        "        if (descriptor.pool.length < 32) descriptor.pool.push(value);\n" +
+        "    };\n" +
+        "    if (pending) return pending.then(release);\n" +
+        "    release();\n" +
+        "}\n" +
+        "function fdnEnum(layout, tag, payload) {\n" +
+        "    const value = fdnAcquire(layout);\n" +
+        "    value[1] = tag;\n" +
+        "    value[2] = payload;\n" +
+        "    return value;\n" +
+        "}\n" +
+        "function fdnWorkflowResult(layout, result) {\n" +
+        "    const output = fdnEnum(layout, result[1], fdnPayload(result));\n" +
+        "    fdnDrop(result);\n" +
+        "    return output;\n" +
+        "}\n" +
+        "function fdnReleasePayload(value) {\n" +
+        "    if (fdnLayouts[value[0]].variants[value[1]]) fdnDrop(value[2]);\n" +
+        "    value[2] = undefined;\n" +
+        "}\n" +
+        "function fdnPayload(value) {\n" +
+        "    const payload = value[2];\n" +
+        "    value[2] = undefined;\n" +
+        "    return payload;\n" +
+        "}\n" +
+        "function fdnClone(value) {\n" +
+        "    const copy = fdnAcquire(value[0]);\n" +
+        "    for (let i = 1; i < value.length; ++i) {\n" +
+        "        const field = value[i];\n" +
+        "        copy[i] = Array.isArray(field) ? fdnClone(field) : field;\n" +
+        "    }\n" +
+        "    return copy;\n" +
+        "}\n" +
+        "function fdnFieldRef(value, index) {\n" +
+        "    return { get value() { return value[index]; }, set value(next) { value[index] = next; } };\n" +
+        "}\n" +
+        "function fdnIndexRef(value, index) { return fdnFieldRef(value, fdnIndex(value, index)); }\n" +
+        "function fdnIndex(value, index) {\n" +
+        "    if (index < 0 || index >= value.length - 1) throw new RangeError('Foundation index out of bounds');\n" +
+        "    return Number(index) + 1;\n" +
+        "}\n\n"
+}
+
+fn jsStorageField(&value semanticType) bool {
+    if jsBorrowed(&value) return false
+    var selected = jsValueType(&value)
+    jsAggregate(&selected) || selected.kind.Matches("Function") || selected.kind.Matches("ContractValue") || jsResource(&selected)
+}
+
+fn jsRenderLayout(&program firProgram, &type semanticType) String {
+    var size = type.declaration
+    var drop = "null"
+    var fields = ""
+    var arrayItems = false
+    var variants = "null"
+    if type.kind.Matches("StructValue") {
+        var declaration = cStructAt(&program, type.declaration)
+        size = declaration.fields.len()
+        drop = match replace declaration.dropFunction with .None {
+            None: "null"
+            Some(function): jsFunctionName(function)
+        }
+        var index = size
+        while index > 0 {
+            index -= 1
+            var field = match declaration.fields.take(index) {
+                None: panic("FIR field slot is empty")
+                Some(found): found
+            }
+            if jsStorageField(&field.type) {
+                fields += format.U64(index + 1) + ", "
+            }
+            declaration.fields.restore(index, $field)
+        }
+    }
+    if type.kind.Matches("EnumValue") {
+        size = 2
+        variants = "["
+        var index u64 = 0
+        while index < goEnumVariantCount(&program, type.declaration) {
+            var payload = cEnumPayloadType(&program, type.declaration, index)
+            variants += applicationJSONBool(jsStorageField(&payload)) + ", "
+            index += 1
+        }
+        variants += "]"
+    }
+    if type.kind.Matches("Array") {
+        var element = semanticTypeArgument(&type, 0)
+        arrayItems = jsStorageField(&element)
+    }
+    "    { size: " + format.U64(size) + ", drop: " + drop + ", fields: [" +
+        fields + "], arrayItems: " + applicationJSONBool(arrayItems) +
+        ", variants: " + variants + ", pool: [] },\n"
+}
+
+fn jsRenderLayouts(&state jsEmitter, &program firProgram) void {
+    jsWrite(&state, "const fdnLayouts = [\n")
+    var index u64 = 0
+    while index < state.layouts.len() {
+        var type = semanticTypeArgumentOf(&state.layouts, index)
+        jsWrite(&state, jsRenderLayout(&program, &type))
+        index += 1
+    }
+    jsWrite(&state, "];\n")
+}
+
+fn jsMoveLocal(&state jsEmitter, &program firProgram, &function firFunction, id u64) String {
+    const local = jsLocalAccess(&function, id)
+    var type = cLocalTypeAt(&function, id)
+    if !jsDropsValue(&program, &type) && !type.kind.Matches("StringValue") return local
+    const temporary = jsNextTemporary(&state)
+    "(" + temporary + " = " + local + ", " + local + " = undefined, " + temporary + ")"
+}
+
+fn jsDropLocals(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &drops arena<u64>,
+    depth u64
+) void {
+    const indentation = goIndent(depth)
+    var index u64 = 0
+    while index < drops.len() {
+        const id = goU64At(&drops, index)
+        var type = cLocalTypeAt(&function, id)
+        if jsDropsValue(&program, &type) {
+            state.usesStorage = true
+            const local = jsLocalAccess(&function, id)
+            const drop = jsDropOperation(&state)
+            jsWrite(&state, indentation + drop + local + ");\n")
+            jsWrite(&state, indentation + local + " = undefined;\n")
+        }
+        index += 1
+    }
+}
+
+fn jsTransferExpression(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) String {
+    const rendered = jsExpression(&state, &program, &function, id)
+    if !cIsPlaceExpression(&function, id) return rendered
+    var type = cExpressionTypeAt(&function, id)
+    var concrete = jsValueType(&type)
+    if jsAggregate(&concrete) && !jsBorrowed(&type) && !jsDropsValue(&program, &type) {
+        return "fdnClone(" + rendered + ")"
+    }
+    rendered
+}
+
+fn jsPlaceExpression(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) jsPlace {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    match value {
+        Local(value): jsPlace { prefix = "" access = jsLocalAccess(&function, value.local) }
+        Read(value): jsPlace { prefix = "" access = jsLocalAccess(&function, value.local) }
+        Field(value): {
+            const base = jsExpression(&state, &program, &function, value.base)
+            const item = jsNextTemporary(&state)
+            jsPlace {
+                prefix = item + " = " + base + ", "
+                access = item + "[" + format.U64(value.field + 1) + "]"
+            }
+        }
+        Index(value): {
+            const base = jsExpression(&state, &program, &function, value.base)
+            const position = jsExpression(&state, &program, &function, value.index)
+            const item = jsNextTemporary(&state)
+            const index = jsNextTemporary(&state)
+            jsPlace {
+                prefix = item + " = " + base + ", " + index + " = fdnIndex(" +
+                    item + ", " + position + "), "
+                access = item + "[" + index + "]"
+            }
+        }
+        _: {
+            const error = jsFail(&state, "unsupported assignment place", span)
+            jsPlace { prefix = "" access = error }
+        }
+    }
+}
+
+fn jsStructLiteral(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &literal firStructExpression,
+    span sourceSpan
+) String {
+    var type = copySemanticType(&literal.type)
+    var declaration = cStructAt(&program, type.declaration)
+    if declaration.cLayout || declaration.cUnion || !sameSemanticTypeKind(type.kind, .StructValue) {
+        return jsFail(&state, "unsupported native layout", span)
+    }
+    const layout = jsLayout(&state, &program, &type)
+    const result = jsNextTemporary(&state)
+    var code = "(" + result + " = fdnAcquire(" + layout + "), "
+    var index u64 = 0
+    while index < literal.fields.len() {
+        const field = goFieldValueAt(&literal.fields, index)
+        const rendered = jsTransferExpression(&state, &program, &function, field.value)
+        code += result + "[" + format.U64(field.field + 1) + "] = " + rendered + ", "
+        index += 1
+    }
+    code + result + ")"
+}
+
+fn jsArrayLiteral(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &values arena<u64>,
+    &type semanticType
+) String {
+    const layout = jsLayout(&state, &program, &type)
+    const result = jsNextTemporary(&state)
+    var code = "(" + result + " = fdnAcquire(" + layout + "), "
+    var index u64 = 0
+    while index < values.len() {
+        const rendered = jsTransferExpression(&state, &program, &function, goU64At(&values, index))
+        code += result + "[" + format.U64(index + 1) + "] = " + rendered + ", "
+        index += 1
+    }
+    code + result + ")"
+}
+
+fn jsProjection(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    base u64,
+    field String,
+    indexed bool,
+    &resultType semanticType
+) String {
+    const rendered = jsExpression(&state, &program, &function, base)
+    var type = cExpressionTypeAt(&function, base)
+    if !indexed && (cIsPlaceExpression(&function, base) || !jsDropsValue(&program, &type)) {
+        return "(" + rendered + ")[" + field + "]"
+    }
+    const owner = jsNextTemporary(&state)
+    const result = jsNextTemporary(&state)
+    const index = "fdnIndex(" + owner + ", " + field + ")" if indexed else text.Copy(field)
+    const position = jsNextTemporary(&state)
+    var code = "(" + owner + " = " + rendered + ", " + position + " = " + index +
+        ", " + result + " = " + owner + "[" + position + "], "
+    if !cIsPlaceExpression(&function, base) && jsDropsValue(&program, &type) {
+        if jsStorageField(&resultType) {
+            code += owner + "[" + position + "] = undefined, "
+        }
+        code += jsDropOperation(&state) + owner + "), "
+    }
+    code + result + ")"
+}
+
+fn jsEmitAssignment(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    assignment firAssignmentStatement,
+    depth u64
+) void {
+    const target = jsPlaceExpression(&state, &program, &function, assignment.target)
+    var type = cExpressionTypeAt(&function, assignment.target)
+    const source = jsTransferExpression(&state, &program, &function, assignment.value)
+    const temporary = jsNextTemporary(&state)
+    var code = goIndent(depth) + "("
+    if cAssignmentIsAssign(assignment.operation) {
+        code += temporary + " = " + source + ", " + target.prefix
+        if jsDropsValue(&program, &type) {
+            code += jsDropOperation(&state) + target.access + "), "
+        }
+        code += target.access + " = " + temporary
+    } else {
+        const operation = cAssignmentBinary(assignment.operation)
+        const arithmetic = jsArithmetic(&type, operation, target.access, temporary)
+        code += target.prefix + temporary + " = " + source + ", " + target.access + " = " + arithmetic
+    }
+    jsWrite(&state, code + ");\n")
+}
+
+fn jsReplace(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    replacement firReplaceExpression
+) String {
+    const source = jsTransferExpression(&state, &program, &function, replacement.value)
+    const target = jsPlaceExpression(&state, &program, &function, replacement.target)
+    const incoming = jsNextTemporary(&state)
+    const previous = jsNextTemporary(&state)
+    "(" + incoming + " = " + source + ", " + target.prefix + previous + " = " +
+        target.access + ", " + target.access + " = " + incoming + ", " + previous + ")"
+}
+
+fn jsDestructure(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &value firStructDestructureStatement,
+    depth u64
+) void {
+    const indent = goIndent(depth)
+    const source = jsTransferExpression(&state, &program, &function, value.initializer)
+    const temporary = jsNextTemporary(&state)
+    jsWrite(&state, indent + temporary + " = " + source + ";\n")
+    var index u64 = 0
+    while index < value.bindings.len() {
+        const binding = goStructBindingAt(&value.bindings, index)
+        const field = temporary + "[" + format.U64(binding.field + 1) + "]"
+        jsWrite(&state, indent + jsLocal(binding.local) + " = " + field + ";\n")
+        jsWrite(&state, indent + field + " = undefined;\n")
+        index += 1
+    }
+    const drop = jsDropOperation(&state)
+    jsWrite(&state, indent + drop + temporary + ");\n")
+}
+
+fn jsCallParameterIsEdit(&program firProgram, &call firCallExpression, index u64) bool {
+    if !cCallKindFunction(call.kind) || call.function >= program.functions.len() return false
+    const parameter = goU64At(&call.argumentParameters, index) if call.argumentParameters.len() != 0 else index
+    var target = match program.functions.take(call.function) {
+        None: panic("FIR function slot is empty")
+        Some(value): value
+    }
+    var editing = false
+    if parameter < target.parameters.len() {
+        const local = goParameterAt(&target, parameter)
+        var type = cLocalTypeAt(&target, local)
+        editing = type.kind.Matches("Edit")
+    }
+    program.functions.restore(call.function, $target)
+    editing
+}
+
+fn jsCallArgument(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    editing bool
+) String {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    if editing {
+        match value {
+            Ownership(payload): {
+                const isEdit = match payload.operation { Edit: true _: false }
+                if isEdit {
+                    return jsEditReference(&state, &program, &function, payload.operand)
+                }
+                return jsEditReference(&state, &program, &function, id)
+            }
+            ContractValue(payload): {
+                discard payload
+                return "({ value: " + jsExpression(&state, &program, &function, id) + " })"
+            }
+            _: { return jsEditReference(&state, &program, &function, id) }
+        }
+    }
+    match value {
+        Ownership(value): {
+            match value.operation {
+                View: { return jsExpression(&state, &program, &function, value.operand) }
+                _: {}
+            }
+        }
+        _: {}
+    }
+    jsTransferExpression(&state, &program, &function, id)
+}
+
+fn jsCallDropsArgument(
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    forced bool
+) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard span
+    var valueType = type
+    match value {
+        Ownership(value): {
+            match value.operation {
+                View: {
+                    var underlying = cExpressionTypeAt(&function, value.operand)
+                    return !cIsPlaceExpression(&function, value.operand) &&
+                        jsDropsValue(&program, &underlying)
+                }
+                _: {}
+            }
+        }
+        _: {}
+    }
+    forced && jsDropsValue(&program, &valueType)
+}
+
+fn jsCallDropsContractReceiver(
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    index u64,
+    id u64
+) bool {
+    if index != 0 || !cCallKindContract(call.kind) ||
+        cContractCallConsumesReceiver(&program, &call) || cIsPlaceExpression(&function, id) { return false }
+    var type = cExpressionTypeAt(&function, id)
+    type.kind.Matches("Own")
+}
+
+fn jsInvoke(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    callee String,
+    leading String,
+    waits bool
+) String {
+    var values = newArena<String>()
+    var cleanups = newArena<String>()
+    var prefix = ""
+    var index u64 = 0
+    var materialize = call.argumentParameters.len() != 0
+    while !materialize && index < call.arguments.len() {
+        const id = goU64At(&call.arguments, index)
+        const forced = index < call.argumentDrops.len() && firBoolAt(&call.argumentDrops, index)
+        materialize = jsCallDropsArgument(&program, &function, id, forced) ||
+            jsCallDropsContractReceiver(&program, &function, &call, index, id)
+        index += 1
+    }
+    index = 0
+    while index < call.arguments.len() {
+        const id = goU64At(&call.arguments, index)
+        const editing = jsCallParameterIsEdit(&program, &call, index)
+        const rendered = jsCallArgument(&state, &program, &function, id, editing)
+        if materialize {
+            const temporary = jsNextTemporary(&state)
+            prefix += temporary + " = " + rendered + ", "
+            discard values.add(text.Copy(temporary))
+            const forced = index < call.argumentDrops.len() &&
+                firBoolAt(&call.argumentDrops, index)
+            if jsCallDropsArgument(&program, &function, id, forced) ||
+                jsCallDropsContractReceiver(&program, &function, &call, index, id) {
+                discard cleanups.add(text.Copy(temporary))
+            }
+        } else {
+            discard values.add(text.Copy(rendered))
+        }
+        index += 1
+    }
+    var arguments = ""
+    index = 0
+    while index < values.len() {
+        if index != 0 { arguments += ", " }
+        arguments += cOrderedArgument(&call, &values, index)
+        index += 1
+    }
+    const callCode = callee + "(" + leading + arguments + ")"
+    const invocation = "(await " + callCode + ")" if waits else callCode
+    if text.IsEmpty(prefix) return invocation
+    if cleanups.len() == 0 return "(" + prefix + invocation + ")"
+    state.usesStorage = true
+    const result = jsNextTemporary(&state)
+    var code = "(" + prefix + result + " = " + invocation + ", "
+    index = cleanups.len()
+    while index > 0 {
+        index -= 1
+        code += jsDropOperation(&state) + goTextAt(&cleanups, index) + "), "
+    }
+    code + result + ")"
+}

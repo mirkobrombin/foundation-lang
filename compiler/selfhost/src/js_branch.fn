@@ -1,0 +1,314 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn jsEnumLiteral(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &literal firEnumExpression
+) String {
+    var type = copySemanticType(&literal.type)
+    const layout = jsLayout(&state, &program, &type)
+    const payload = match copyFirU64Option(literal.payload) {
+        None: "undefined"
+        Some(id): jsTransferExpression(&state, &program, &function, id)
+    }
+    "fdnEnum(" + layout + ", " + format.U64(literal.variant) + ", " + payload + ")"
+}
+
+fn jsBranchValue(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    block u64,
+    expression Option<u64>,
+    &drops arena<u64>,
+    depth u64,
+    cleanup String
+) void {
+    var statements = cBlockAt(&function, block)
+    state.inlineDepth += 1
+    jsBlockStatements(&state, &program, &function, &statements.statements, depth, false)
+    state.inlineDepth -= 1
+    const value = match expression {
+        None: "undefined"
+        Some(id): jsTransferExpression(&state, &program, &function, id)
+    }
+    const result = jsNextTemporary(&state)
+    const indent = goIndent(depth)
+    jsWrite(&state, indent + result + " = " + value + ";\n")
+    jsDropLocals(&state, &program, &function, &drops, depth)
+    if cleanup != "" {
+        jsWrite(&state, indent + cleanup + ";\n")
+    }
+    jsWrite(&state, indent + "return " + result + ";\n")
+}
+
+fn jsInlineCode(&output text.Builder) String {
+    // Keep an expression on its enclosing source-map line.
+    const code = goFinish(&output)
+    var inline = text.NewBuilder()
+    var start u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(code)
+    while index < length {
+        if applicationByteAt(code, index) == 10 {
+            goWrite(&inline, applicationSlice(code, start, index) + " ")
+            start = index + 1
+        }
+        index += 1
+    }
+    goWrite(&inline, applicationSlice(code, start, length))
+    goFinish(&inline)
+}
+
+fn jsConditional(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &branch firConditionalExpression
+) String {
+    var yes = cBlockAt(&function, branch.thenBlock)
+    var no = cBlockAt(&function, branch.elseBlock)
+    const condition = jsExpression(&state, &program, &function, branch.condition)
+    if yes.statements.len() == 0 && no.statements.len() == 0 &&
+        yes.drops.len() == 0 && no.drops.len() == 0 {
+        const whenTrue = jsTransferExpression(&state, &program, &function, branch.thenValue)
+        const whenFalse = jsTransferExpression(&state, &program, &function, branch.elseValue)
+        return "(" + condition + " ? " + whenTrue + " : " + whenFalse + ")"
+    }
+    const saved = replace state.output with text.NewBuilder()
+    const sourceMap = state.sourceMap
+    state.sourceMap = false
+    const opening = "(await (async () => {" if state.inAsync else "(() => {"
+    jsWrite(&state, opening + " if (" + condition + ") {\n")
+    jsBranchValue(&state, &program, &function, branch.thenBlock,
+        .Some(branch.thenValue), &yes.drops, 1, "")
+    jsWrite(&state, "} else {\n")
+    jsBranchValue(&state, &program, &function, branch.elseBlock,
+        .Some(branch.elseValue), &no.drops, 1, "")
+    const closing = "} })())" if state.inAsync else "} })()"
+    jsWrite(&state, closing)
+    var inner = replace state.output with saved
+    state.sourceMap = sourceMap
+    jsInlineCode(&inner)
+}
+
+fn jsMatchArm(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &arm firMatchArm,
+    inspected String,
+    owned bool
+) void {
+    var condition = "true"
+    if !arm.wildcard {
+        condition = inspected + "[1] === " + format.U64(arm.variant)
+    }
+    match copyFirU64Option(arm.pattern) {
+        None: {}
+        Some(id): {
+            const pattern = jsExpression(&state, &program, &function, id)
+            condition += " && " + inspected + "[2] === " + pattern
+        }
+    }
+    jsWrite(&state, "if (" + condition + ") {\n")
+    match copyFirU64Option(arm.guardBinding) {
+        None: {}
+        Some(id): {
+            jsWrite(&state, jsLocal(id) + " = " + inspected + "[2];\n")
+        }
+    }
+    var guard = false
+    match copyFirU64Option(arm.guard) {
+        None: {}
+        Some(id): {
+            const condition = jsExpression(&state, &program, &function, id)
+            jsWrite(&state, "if (" + condition + ") {\n")
+            guard = true
+        }
+    }
+    match copyFirU64Option(arm.binding) {
+        None: {}
+        Some(id): {
+            var type = cLocalTypeAt(&function, id)
+            var assigned = inspected + "[2]"
+            if owned && !jsBorrowed(&type) {
+                assigned = "fdnPayload(" + inspected + ")"
+            }
+            jsWrite(&state, jsLocal(id) + " = " + assigned + ";\n")
+        }
+    }
+    var cleanup = "fdnDrop(" + inspected + ")" if owned else ""
+    match copyFirU64Option(arm.valueStorage) {
+        None: {}
+        Some(id): {
+            jsWrite(&state, jsLocal(id) + " = " + inspected + ";\n")
+            cleanup = ""
+        }
+    }
+    jsBranchValue(&state, &program, &function, arm.block,
+        copyFirU64Option(arm.expression), &arm.drops, 1, cleanup)
+    if guard { jsWrite(&state, "}\n") }
+    jsWrite(&state, "}\n")
+}
+
+fn jsMatch(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &matchValue firMatchExpression
+) String {
+    const source = jsTransferExpression(&state, &program, &function, matchValue.value)
+    var type = cExpressionTypeAt(&function, matchValue.value)
+    const owned = !jsBorrowed(&type) && !cIsPlaceExpression(&function, matchValue.value) ||
+        jsDropsValue(&program, &type)
+    const inspected = jsNextTemporary(&state)
+    const saved = replace state.output with text.NewBuilder()
+    const sourceMap = state.sourceMap
+    state.sourceMap = false
+    const opening = "(await (async () => {" if state.inAsync else "(() => {"
+    jsWrite(&state, opening + " " + inspected + " = " + source + ";\n")
+    var index u64 = 0
+    while index < matchValue.arms.len() {
+        var arm = cMatchArmAt(&matchValue.arms, index)
+        jsMatchArm(&state, &program, &function, &arm, inspected, owned)
+        index += 1
+    }
+    const closing = "})())" if state.inAsync else "})()"
+    jsWrite(&state, "throw new Error('Invalid Foundation enum tag'); " + closing)
+    var inner = replace state.output with saved
+    state.sourceMap = sourceMap
+    jsInlineCode(&inner)
+}
+
+fn jsSameLoopDepth(&state jsEmitter) bool {
+    const current = state.inlineDepth
+    match state.loopInlineDepth {
+        None: false
+        Some(depth): depth == current
+    }
+}
+
+fn jsLoopBody(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    block u64,
+    depth u64
+) void {
+    const current = state.inlineDepth
+    const saved = replace state.loopInlineDepth with .Some(current)
+    const previous = replace state.escapedLoop with false
+    const outer = replace state.output with text.NewBuilder()
+    jsBlock(&state, &program, &function, block, depth, false)
+    var inner = replace state.output with outer
+    const escaped = replace state.escapedLoop with previous
+    const indent = goIndent(depth)
+    if escaped { goWrite(&state.output, indent + "try { ") }
+    goWrite(&state.output, goFinish(&inner))
+    if escaped {
+        jsWrite(&state, indent + "} catch (error) {\n" +
+            indent + "\tif (!(error instanceof FdnLoop)) throw error;\n" +
+            indent + "\tif (error.again) continue;\n" +
+            indent + "\tbreak;\n" + indent + "}\n")
+    }
+    state.loopInlineDepth = saved
+}
+
+fn jsFor(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    $loop firForStatement,
+    depth u64
+) void {
+    const firForStatement { sequence sequenceStorage index value body next ownsSequence } = loop
+    var itemSource = sequence
+    const indexed = match next { None: true Some(value): false }
+    const firExpression { value as sequenceValue type as sequenceType span as sequenceSpan } = cExpressionAt(&function, sequence)
+    discard sequenceType
+    discard sequenceSpan
+    match sequenceValue {
+        Ownership(wrapper): {
+            if cOwnershipView(wrapper.operation) || (indexed && goOwnershipEdits(wrapper.operation)) {
+                itemSource = wrapper.operand
+            }
+        }
+        _: {}
+    }
+    const source = jsExpression(&state, &program, &function, itemSource)
+    const storage = jsLocal(sequenceStorage)
+    const indexName = jsLocal(index)
+    const local = jsLocal(value)
+    const indent = goIndent(depth)
+    const inner = goIndent(depth + 1)
+    jsWrite(&state, indent + storage + " = " + source + ";\n")
+    jsWrite(&state, indent + indexName + " = 0n;\n")
+    match next {
+        None: {
+            jsWrite(&state, indent + "for (; " + indexName + " < " + storage +
+                ".length - 1; ++" + indexName + ") {\n")
+            var type = cLocalTypeAt(&function, value)
+            const item = "fdnIndexRef(" + storage + ", " + indexName + ")" if type.kind.Matches("Edit")
+                else storage + "[Number(" + indexName + ") + 1]"
+            jsWrite(&state, inner + local + " = " + item + ";\n")
+        }
+        Some(expression): {
+            jsWrite(&state, indent + "for (;; " + indexName + " = fdnChecked('Usize', " + indexName + " + 1n)) {\n")
+            const rendered = jsExpression(&state, &program, &function, expression)
+            const option = jsNextTemporary(&state)
+            jsWrite(&state, inner + option + " = " + rendered + ";\n")
+            jsWrite(&state, inner + "if (" + option + "[1] === 0) { fdnDrop(" + option + "); break; }\n")
+            jsWrite(&state, inner + "if (" + option + "[1] !== 1) throw new Error('Invalid Foundation enum tag');\n")
+            jsWrite(&state, inner + local + " = fdnPayload(" + option + ");\n")
+            jsWrite(&state, inner + "fdnDrop(" + option + ");\n")
+        }
+    }
+    jsLoopBody(&state, &program, &function, body, depth + 1)
+    jsWrite(&state, indent + "}\n")
+    if ownsSequence || !cIsPlaceExpression(&function, itemSource) {
+        var type = cExpressionTypeAt(&function, itemSource)
+        if jsDropsValue(&program, &type) {
+            const drop = jsDropOperation(&state)
+            jsWrite(&state, indent + drop + storage + ");\n")
+        }
+    }
+}
+
+fn jsResultElse(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    expression u64,
+    errorLocal u64,
+    elseBlock u64,
+    success Option<u64>,
+    depth u64
+) void {
+    const indent = goIndent(depth)
+    const evaluated = jsTransferExpression(&state, &program, &function, expression)
+    const result = jsNextTemporary(&state)
+    jsWrite(&state, indent + result + " = " + evaluated + ";\n")
+    jsWrite(&state, indent + "if (" + result + "[1] === 1) {\n")
+    jsWrite(&state, indent + "\t" + jsLocal(errorLocal) + " = fdnPayload(" + result + ");\n")
+    jsWrite(&state, indent + "\tfdnDrop(" + result + ");\n")
+    jsBlock(&state, &program, &function, elseBlock, depth + 1, false)
+    if monomorphU64Present(success) {
+        jsWrite(&state, indent + "\tthrow new Error('Foundation let-else continued');\n")
+    } else {
+        jsWrite(&state, indent + "} else {\n")
+        jsWrite(&state, indent + "\tfdnDrop(" + result + ");\n")
+    }
+    jsWrite(&state, indent + "}\n")
+    match success {
+        None: {}
+        Some(id): {
+            jsWrite(&state, indent + jsLocal(id) + " = fdnPayload(" + result + ");\n")
+            jsWrite(&state, indent + "fdnDrop(" + result + ");\n")
+        }
+    }
+}

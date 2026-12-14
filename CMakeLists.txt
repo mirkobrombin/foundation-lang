@@ -898,6 +898,7 @@ if(TARGET foundation_wamr_provider)
     )
 endif()
 install(DIRECTORY runtime/include/ DESTINATION runtime/include FILES_MATCHING PATTERN "*.h")
+install(DIRECTORY runtime/js/ DESTINATION runtime/js FILES_MATCHING PATTERN "*.mjs")
 install(DIRECTORY runtime/src/ DESTINATION runtime/src
         FILES_MATCHING PATTERN "*.c" PATTERN "*.h")
 install(DIRECTORY std/ DESTINATION std FILES_MATCHING PATTERN "*.fn")
@@ -916,6 +917,8 @@ install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
         DESTINATION share/foundation/mcp)
 install(DIRECTORY tools/mcp/templates/ DESTINATION share/foundation/mcp/templates)
+install(DIRECTORY tools/vite/ DESTINATION share/foundation/vite
+        USE_SOURCE_PERMISSIONS PATTERN "node_modules" EXCLUDE)
 install(FILES tools/fnsh/src/prelude.fn DESTINATION share/foundation/fnsh)
 
 install(DIRECTORY examples/ DESTINATION examples
@@ -10650,6 +10653,15 @@ if(BUILD_TESTING)
     )
     find_program(FOUNDATION_NODE_EXECUTABLE NAMES node node.exe)
     if(FOUNDATION_NODE_EXECUTABLE)
+        add_test(
+            NAME compiler.emit.js
+            COMMAND ${FOUNDATION_NODE_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/javascript/emit.test.mjs
+                $<TARGET_FILE:foundationc>
+        )
+        set_tests_properties(compiler.emit.js PROPERTIES
+            ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        )
         add_test(
             NAME tools.vscode
             COMMAND ${FOUNDATION_NODE_EXECUTABLE} --test test/extension.test.js

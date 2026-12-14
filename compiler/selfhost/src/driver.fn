@@ -17,6 +17,7 @@ fn compilerUsage() String {
         "  foundationc imports <source>\n" +
         "  foundationc imports --check <source-or-project>\n" +
         "  foundationc imports --write <source-or-project>\n" +
+        "  foundationc emit-js <source-or-project> -o <output.mjs> [--declarations <output.d.mts>] [--source-map]\n" +
         "  foundationc emit-c <source-or-project> -o <output.c> " +
         "[--target <platform>]\n" +
         "  foundationc emit-c-header <source-or-project> -o <output.h> " +
@@ -343,6 +344,32 @@ fn runCompilerCommand(args [String]) Option<i32> {
                         compilerArgument(args, 1), value))
             }
         }
+    }
+    if command == "emit-js" && len(args) >= 4 && compilerArgument(args, 2) == "-o" {
+        var options = jsOutputOptions {}
+        var index usize = 4
+        while index < len(args) {
+            const option = compilerArgument(args, index)
+            if option == "--repl" && !options.repl {
+                options.repl = true
+                index += 1
+                continue
+            }
+            if option == "--source-map" && !options.sourceMap {
+                options.sourceMap = true
+                index += 1
+                continue
+            }
+            if option == "--declarations" && text.IsEmpty(options.declarations) &&
+                index + 1 < len(args) {
+                options.declarations = compilerArgument(args, index + 1)
+                index += 2
+                continue
+            }
+            return .None
+        }
+        return .Some(runCompilerEmitJS(compilerArgument(args, 1),
+            compilerArgument(args, 3), options))
     }
     if command == "emit-c" && len(args) >= 4 {
         const target = parseCompilerOutputTarget(args)
