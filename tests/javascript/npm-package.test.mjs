@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -90,9 +90,9 @@ fn Total() i32 {
   assert.deepEqual(wrapper.map.sources, []);
   const compiledApp = await plugin.transform.call(context, code, entry);
   assert.ok(compiledApp.map.sources.includes(entry));
-  assert.ok(compiledApp.map.sources.includes(join(installedReceipt, 'src', 'library.fn')));
-  assert.ok(compiledApp.map.sources.includes(join(installedMeasure, 'src', 'library.fn')));
-  assert.ok(watched.includes(join(installedMeasure, 'src', 'library.fn')));
+  assert.ok(compiledApp.map.sources.includes(await realpath(join(installedReceipt, 'src', 'library.fn'))));
+  assert.ok(compiledApp.map.sources.includes(await realpath(join(installedMeasure, 'src', 'library.fn'))));
+  assert.ok(watched.includes(await realpath(join(installedMeasure, 'src', 'library.fn'))));
   const output = join(app, 'linked.mjs');
   await writeFile(output, compiledApp.code);
   assert.equal((await import(pathToFileURL(output))).Total(), 42);
