@@ -171,6 +171,22 @@ try {
     assert.equal(rejected.status, 1, rejected.stderr || String(rejected.error));
     assert.match(rejected.stderr, /FDN4150.*unsupported/);
     assert.equal(existsSync(rejectedOutput), false);
+    for (const [fixture, message] of [
+        ['local-variable-reentrant', /Count is already being accessed/],
+        ['local-variable-initializer', /Count was accessed during its own initialization/],
+    ]) {
+        const path = join(work, fixture + '.mjs');
+        const result = emit('../cases/reject/' + fixture, path);
+        assert.equal(result.status, 0, result.stderr);
+        const program = await import(pathToFileURL(path));
+        await assert.rejects(program.main(), message);
+    }
+
+    const crossed = join(work, 'local-cross.mjs');
+    const crossResult = emit('local-cross', crossed);
+    assert.equal(crossResult.status, 0, crossResult.stderr);
+    assert.equal(await (await import(pathToFileURL(crossed))).main(), 6);
+
     const dropOutput = join(work, 'local-drop.mjs');
     const dropResult = emit('local-drop', dropOutput);
     assert.equal(dropResult.status, 0, dropResult.stderr);

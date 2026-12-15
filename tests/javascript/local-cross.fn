@@ -1,0 +1,25 @@
+@threadlocal
+var A i32 = 1
+
+@threadlocal
+var B i32 = 2
+
+task ab() i32 {
+    A.With(fn(a i32) i32 {
+        a + B.With(fn(b i32) i32 { b })
+    })
+}
+
+task ba() i32 {
+    B.With(fn(b i32) i32 {
+        b + A.With(fn(a i32) i32 { a })
+    })
+}
+
+fn main() i32 {
+    const x = spawn ab()
+    const y = spawn ba()
+    const left = $x.wait()
+    const right = $y.wait()
+    left + right
+}

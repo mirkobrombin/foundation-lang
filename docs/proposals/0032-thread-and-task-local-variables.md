@@ -126,8 +126,10 @@ access after the value dropped.
 - Runtime: one cell type for both kinds, keyed by the initializer's code address. Thread tables
   drop through a thread-exit key, and after `main` returns on the main thread. Task tables hang
   from the task and drop when its poll returns ready.
-- LLVM, C, and JavaScript lower the `find`, `install`, and `visit` operations. JavaScript keeps
-  one table per module instance and one per task context, and the exported `main` drops the realm's values.
+- LLVM and C lower the `find`, `install`, and `visit` operations. JavaScript lowers the four
+  visitor entry points directly so a synchronous visitor runs without an intervening microtask.
+  It keeps one table per module instance and one per task context. The exported `main` awaits
+  cleanup on both success and failure.
 
 ## Tests
 

@@ -131,63 +131,55 @@ fn jsStorageRuntime() String {
         "    return fdnDrop(reader);\n" +
         "}\n" +
         "function fdnSharedVisit(value, visitor) { return value.reader.call(this, visitor); }\n" +
-        "const fdnLocalThread = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
-        "const fdnLocalRootTask = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
-        "const fdnLocalActive = new Map();\n" +
-        "async function fdnLocalRun(access, initializer, name, visitor) {\n" +
-        "    const owner = this?.[fdnTaskContext] ? this : fdnLocalRootTask;\n" +
-        "    while (fdnLocalActive.has(initializer)) {\n" +
-        "        const active = fdnLocalActive.get(initializer);\n" +
-        "        if (active.owner === owner) return access.call(this, initializer, name, visitor);\n" +
-        "        await active.done;\n" +
+        "function fdnLocalTable() { return { cells: new Map(), order: [], closed: false }; }\n" +
+        "const fdnLocalThread = fdnLocalTable();\n" +
+        "const fdnLocalRootTask = fdnLocalTable();\n" +
+        "function fdnLocalAccess(task, edit, init, name, visitor) {\n" +
+        "    const table = !task ? fdnLocalThread : this?.[fdnTaskContext]\n" +
+        "        ? (this.locals || (this.locals = fdnLocalTable())) : fdnLocalRootTask;\n" +
+        "    const visit = cell => {\n" +
+        "        if (cell.borrows < 0 || (edit && cell.borrows)) {\n" +
+        "            throw new Error(name + (edit ? ' is already being accessed' : ' is being edited'));\n" +
+        "        }\n" +
+        "        cell.borrows = edit ? -1 : cell.borrows + 1;\n" +
+        "        const leave = () => { cell.borrows = edit ? 0 : cell.borrows - 1; };\n" +
+        "        let result;\n" +
+        "        try { result = visitor.call(this, edit ? cell : cell.value); }\n" +
+        "        catch (error) { leave(); throw error; }\n" +
+        "        if (result?.then) return result.finally(leave);\n" +
+        "        leave();\n" +
+        "        return result;\n" +
+        "    };\n" +
+        "    if (table.cells.has(init)) {\n" +
+        "        const cell = table.cells.get(init);\n" +
+        "        if (!cell) throw new Error(name + ' was accessed during its own initialization');\n" +
+        "        return visit(cell);\n" +
         "    }\n" +
-        "    let release;\n" +
-        "    const done = new Promise(resolve => { release = resolve; });\n" +
-        "    fdnLocalActive.set(initializer, { owner, done });\n" +
-        "    try { return await access.call(this, initializer, name, visitor); }\n" +
-        "    finally {\n" +
-        "        fdnLocalThread.pending.delete(initializer);\n" +
-        "        fdnLocalActive.delete(initializer);\n" +
-        "        release();\n" +
-        "    }\n" +
+        "    if (table.closed) throw new Error(name + ' was accessed after its value was dropped');\n" +
+        "    table.cells.set(init, null);\n" +
+        "    const install = value => {\n" +
+        "        const cell = { initializer: init, value, borrows: 0 };\n" +
+        "        table.cells.set(init, cell);\n" +
+        "        table.order.push(cell);\n" +
+        "        return visit(cell);\n" +
+        "    };\n" +
+        "    const fail = error => { table.cells.delete(init); throw error; };\n" +
+        "    let value;\n" +
+        "    try { value = init.call(this); } catch (error) { return fail(error); }\n" +
+        "    return value?.then ? value.then(install, fail) : install(value);\n" +
         "}\n" +
-        "function fdnLocalTable(context, taskLocal) {\n" +
-        "    if (!taskLocal) return fdnLocalThread;\n" +
-        "    if (!context?.[fdnTaskContext]) return fdnLocalRootTask;\n" +
-        "    if (!context.locals) context.locals = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
-        "    return context.locals;\n" +
+        "function fdnLocalWith(init, name, visitor) {\n" +
+        "    return fdnLocalAccess.call(this, false, false, init, name, visitor);\n" +
         "}\n" +
-        "function fdnLocalFind(initializer, taskLocal) {\n" +
-        "    const table = fdnLocalTable(this, taskLocal);\n" +
-        "    const cell = table.cells.get(initializer);\n" +
-        "    if (cell) return cell;\n" +
-        "    if (table.closed) return 2n;\n" +
-        "    if (table.pending.has(initializer)) return 1n;\n" +
-        "    table.pending.add(initializer);\n" +
-        "    return 0n;\n" +
+        "function fdnLocalEdit(init, name, visitor) {\n" +
+        "    return fdnLocalAccess.call(this, false, true, init, name, visitor);\n" +
         "}\n" +
-        "function fdnLocalInstall(initializer, taskLocal, store) {\n" +
-        "    const table = fdnLocalTable(this, taskLocal);\n" +
-        "    table.pending.delete(initializer);\n" +
-        "    const cell = { initializer, store, borrows: 0 };\n" +
-        "    table.cells.set(initializer, cell);\n" +
-        "    table.order.push(cell);\n" +
-        "    return cell;\n" +
+        "function fdnLocalTaskWith(init, name, visitor) {\n" +
+        "    return fdnLocalAccess.call(this, true, false, init, name, visitor);\n" +
         "}\n" +
-        "function fdnLocalVisit(cell, visitor) {\n" +
-        "    const fail = error => { fdnLocalLeave(cell, cell.borrows < 0); throw error; };\n" +
-        "    try {\n" +
-        "        const result = cell.store.call(this, visitor);\n" +
-        "        return result?.then ? result.catch(fail) : result;\n" +
-        "    } catch (error) { return fail(error); }\n" +
+        "function fdnLocalTaskEdit(init, name, visitor) {\n" +
+        "    return fdnLocalAccess.call(this, true, true, init, name, visitor);\n" +
         "}\n" +
-        "function fdnLocalEnter(cell, exclusive) {\n" +
-        "    if (exclusive) { if (cell.borrows !== 0) return false; cell.borrows = -1; return true; }\n" +
-        "    if (cell.borrows < 0) return false;\n" +
-        "    cell.borrows += 1;\n" +
-        "    return true;\n" +
-        "}\n" +
-        "function fdnLocalLeave(cell, exclusive) { cell.borrows = exclusive ? 0 : cell.borrows - 1; }\n" +
         "async function fdnLocalCloseRealm() {\n" +
         "    try { await fdnLocalClose(fdnLocalRootTask); }\n" +
         "    finally { await fdnLocalClose(fdnLocalThread); }\n" +
@@ -199,7 +191,7 @@ fn jsStorageRuntime() String {
         "        const cell = table.order.pop();\n" +
         "        if (cell.borrows !== 0) throw new Error('thread-local or task-local value dropped while borrowed');\n" +
         "        table.cells.delete(cell.initializer);\n" +
-        "        await fdnDrop.call(this, cell.store);\n" +
+        "        await fdnDrop.call(this, cell.value);\n" +
         "    }\n" +
         "}\n" +
         "const fdnReceivers = [];\n" +

@@ -281,23 +281,10 @@ fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
         }
     }
     if value.packageName == "std.local" {
-        const operation = localRuntimeOperation(value)
-        if operation != 0 {
+        const name = metadataShortName(value.name)
+        if name == "With" || name == "Edit" || name == "TaskWith" || name == "TaskEdit" {
             state.usesStorage = true
-            return "fdnLocalFind" if operation == 1 else "fdnLocalInstall" if operation == 2
-                else "fdnLocalVisit"
-        }
-        const symbol = match copyFirStringOption(value.cSymbol) {
-            None: ""
-            Some(found): found
-        }
-        if symbol == "foundation_runtime_local_enter" {
-            state.usesStorage = true
-            return "fdnLocalEnter"
-        }
-        if symbol == "foundation_runtime_local_leave" {
-            state.usesStorage = true
-            return "fdnLocalLeave"
+            return "fdnLocal" + name
         }
     }
     if value.packageName == "foundation.browser" {
@@ -402,8 +389,7 @@ fn jsCall(
             const intrinsic = jsLibraryFunction(&state, &target)
             callee = text.Copy(intrinsic)
             passesContext = intrinsic == "fdnCancellationRequested" || intrinsic == "fdnSharedVisit" ||
-                intrinsic == "fdnLocalFind" || intrinsic == "fdnLocalInstall" ||
-                intrinsic == "fdnLocalVisit"
+                target.packageName == "std.local"
             if text.IsEmpty(intrinsic) {
                 if !jsFunctionSupported(&target) {
                     return jsFail(&state, "unsupported function " + target.name, span)
@@ -799,14 +785,7 @@ fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, 
     }
     jsMark(&state, function.sourceSpan, 0)
     const asyncPrefix = "async " if state.inAsync else ""
-    var implementation = text.Copy(name)
-    if state.inAsync && function.packageName == "std.local" &&
-        (publicName == "With" || publicName == "Edit") {
-        implementation += "Access"
-        jsWrite(&state, "function " + name + "(...args) { return fdnLocalRun.call(this, " +
-            implementation + ", ...args); }\n")
-    }
-    jsWrite(&state, asyncPrefix + "function " + implementation + "(" + parameters + ") {\n")
+    jsWrite(&state, asyncPrefix + "function " + name + "(" + parameters + ") {\n")
     jsWrite(&state, checkedArguments)
     const interactive = state.repl && publicName == "Evaluate"
     const saved = replace state.output with text.NewBuilder()
