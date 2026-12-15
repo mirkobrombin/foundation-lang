@@ -1,6 +1,6 @@
 # Build for JavaScript with Foundation
 
-Start with Foundation SDK 1.5.0 and Node.js 20.19 or later on the 20.x line, or Node.js 22.12 or later. A project can require a newer Node version through its own Vite or Astro dependencies. The SDK supplies the compiler and browser runtime. The npm packages supply the project generator and Vite plugin.
+Start with Foundation SDK 1.5.1 and Node.js 20.19 or later on the 20.x line, or Node.js 22.12 or later. A project can require a newer Node version through its own Vite or Astro dependencies. The SDK supplies the compiler and browser runtime. The npm packages supply the project generator and Vite plugin.
 
 - [@foundation-lang/create-app](https://www.npmjs.com/package/@foundation-lang/create-app) generates a Vite project from either template.
 - [@foundation-lang/vite](https://www.npmjs.com/package/@foundation-lang/vite) lets Vite import `.fn` files and bundle the compiled modules.
@@ -327,6 +327,20 @@ foundationc emit-js src/receipt.fn -o receipt.mjs \
 ```
 
 Use a pure Foundation file for standalone Node usage. If the file imports TypeScript or browser helpers, use a bundler that resolves those imports and the browser runtime.
+
+## State across requests and workers
+
+Use `@tasklocal` for a request counter that follows a Foundation task across waits. Each
+`spawn` starts with fresh state. Calling an ordinary exported function twice from JavaScript
+uses the same root task. For a separate context per request, export a `task` and await it
+once per request.
+
+Use `@threadlocal` for a cache shared by tasks in one module instance. A web worker loads
+its own instance. In programs that use local state, call `await main()` to let the SDK finish
+cleanup before the host continues.
+
+Try the [counter example](/docs/stdlib/concurrent/#thread-local-and-task-local-counters)
+and read the [lifetime rules](/docs/language/#thread-local-and-task-local-variables).
 
 ## Choose a native target when you need native APIs
 
