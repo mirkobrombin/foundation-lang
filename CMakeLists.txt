@@ -898,6 +898,7 @@ if(TARGET foundation_wamr_provider)
     )
 endif()
 install(DIRECTORY runtime/include/ DESTINATION runtime/include FILES_MATCHING PATTERN "*.h")
+install(FILES runtime/local/local.fn DESTINATION runtime/local)
 install(DIRECTORY runtime/js/ DESTINATION runtime/js FILES_MATCHING PATTERN "*.mjs")
 install(DIRECTORY runtime/src/ DESTINATION runtime/src
         FILES_MATCHING PATTERN "*.c" PATTERN "*.h")

@@ -534,9 +534,9 @@ fn appendProjectSdkImports(
     &diagnostics diagnostics
 ) bool {
     if text.IsEmpty(sdkRoot) return true
-    if declaresLocals && !sameTarget(target, .Freestanding) &&
-        !appendProjectSdkPackage(&inputs, &seen, sdkRoot, "std.local", &diagnostics) {
-        return false
+    if declaresLocals && !sameTarget(target, .Freestanding) {
+        const support = "runtime/local/local.fn"
+        addProjectInputFile(&inputs, &seen, path.Join(sdkRoot, support), support)
     }
     var index u64 = 0
     while index < imports.len() {

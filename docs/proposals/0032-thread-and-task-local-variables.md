@@ -93,7 +93,7 @@ driven by the host event loop and drop when that task settles.
 ## Compatibility
 
 New syntax only: package-scope `var` was rejected before. Existing `@threadlocal` C data symbols
-keep their meaning. `std.local` is a new standard package whose functions are used only by the
+keep their meaning. `std.local` is an internal runtime package whose functions are used only by the
 compiler.
 
 ## Diagnostics

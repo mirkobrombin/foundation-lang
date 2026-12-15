@@ -46,7 +46,17 @@ grep -q "\"serverInfo\":{\"name\":\"foundation-ls\",\"version\":\"$version\"}" "
 
 stage="C and LLVM builds"
 cd "$work"
-printf 'fn main() i32 {\n    print("hello from foundation")\n    0\n}\n' > hello.fn
+cat > hello.fn <<'EOF'
+@threadlocal
+var Greeting String = "hello from foundation"
+
+fn main() i32 {
+    Greeting.With(fn(message String) void {
+        print(message)
+    })
+    0
+}
+EOF
 for backend in llvm c; do
     "$root/bin/foundationc$suffix" build hello.fn -o "hello-$backend$suffix" --backend "$backend"
     actual=$("./hello-$backend$suffix")
