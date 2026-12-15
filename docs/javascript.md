@@ -135,4 +135,6 @@ and native parallel worker pools require a native target.
 Each JavaScript realm, the page or main module and every worker, holds its own thread-local
 values, so workers never share them. Task-local values live in the Foundation task and drop when
 the task settles. A realm's thread-local and root task values drop after the exported `main`
-returns; a module without `main` keeps them for the life of the realm.
+returns; a module without `main` keeps them for the life of the realm. `With` and `Edit` call
+their visitor as a function value, so in a module that also runs tasks an export that reaches them
+returns a `Promise`.
