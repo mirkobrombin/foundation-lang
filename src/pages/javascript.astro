@@ -9,8 +9,11 @@ import JavaScriptSdkSetup from '../components/JavaScriptSdkSetup.astro';
 import checkout from '../javascript/checkout.fn?raw';
 import app from '../javascript/app.ts?raw';
 import price from '../javascript/price.ts?raw';
+import trimSource from '../../examples/breakpoint/src/trim.fn?raw';
 
 const tokens = /("(?:[^"\\]|\\.)*"|\b(?:package|import|fn|discard|panic|state_machine|state|on|from|to|if|else|var|return|const|export|function|new)\b)/g;
+const trimLines = trimSource.trimEnd().split('\n');
+const breakpointLine = trimLines.findIndex(line => line.includes('const duration')) + 1;
 const files = [
     { name: 'checkout.fn', language: 'Foundation', source: checkout },
     { name: 'price.ts', language: 'TypeScript formatter', source: price },
@@ -78,6 +81,24 @@ const files = [
             </form>
         </CodeFrame>
     </section>
+    <section class="page-width play" id="debugging" aria-labelledby="debug-title">
+        <h2 id="debug-title">Still debuggable</h2>
+        <p>Set a breakpoint on the Foundation line you wrote. Source maps take DevTools back to the original <code>.fn</code> file, so you can pause on a calculation, inspect its local values, and step through the code.</p>
+        <CodeFrame class="workbench debug-workbench" aria-label="Foundation breakpoint example">
+            <div class="code-frame-bar checkout-tabs"><CodeFileMark name="trim.fn" /> trim.fn</div>
+            <pre class="debug-source" aria-label="trim.fn with the breakpoint line marked">{trimLines.map((line, index) => (
+                <span class:list={['debug-line', { 'debug-breakpoint': index + 1 === breakpointLine }]}><span class="debug-gutter" aria-hidden="true">{index + 1}</span><code data-foundation>{line || ' '}</code></span>
+            ))}</pre>
+            <div class="code-frame-side debug-steps">
+                <ol>
+                    <li>Open DevTools → <strong>Sources</strong> and find <code>trim.fn</code>. Enable JavaScript source maps if it’s missing.</li>
+                    <li>Click line <strong>{breakpointLine}</strong> to set a breakpoint, then select <strong>Preview trim</strong> below.</li>
+                    <li>Check the values <strong>1400</strong> and <strong>5200</strong> in <strong>Scope</strong>. Step over the subtraction, then resume to see <strong>3800 ms</strong>.</li>
+                </ol>
+                <iframe src="/breakpoint/" title="Live Foundation breakpoint example" loading="lazy"></iframe>
+            </div>
+        </CodeFrame>
+    </section>
     <section class="page-width start" id="get-started" aria-labelledby="start-title">
         <h2 id="start-title">Pick where you start</h2>
         <JavaScriptSdkSetup />
@@ -110,6 +131,15 @@ const files = [
     .order-state[data-step=paid] { border-color: #4a896d; color: #b7ebcb; }
     input { box-sizing: border-box; min-width: 0; width: 100%; color: #fff; background: #211a28; border: 1px solid #786182; border-radius: .45rem; padding: .7rem; font: inherit; }
     output { font-family: ui-monospace, monospace; min-height: 2.4em; color: #e4caff; }
+    .debug-workbench { grid-template-columns: minmax(0, 1.17fr) minmax(0, 1fr); }
+    .debug-source .debug-line { display: block; min-width: max-content; }
+    .debug-gutter { position: relative; display: inline-block; width: 3ch; margin-inline-end: 1.6ch; text-align: end; color: var(--color-muted, #aaa1ac); user-select: none; }
+    .debug-breakpoint { background: #ff579323; }
+    .debug-breakpoint .debug-gutter::before { content: ''; position: absolute; inset: .56em auto auto 0; width: .56em; height: .56em; border-radius: 50%; background: #ff5793; }
+    .debug-steps { display: grid; align-content: center; gap: 1rem; }
+    .debug-steps ol { margin: 0; padding-inline-start: 1.3rem; }
+    .debug-steps li + li { margin-block-start: .65rem; }
+    .debug-steps iframe { display: block; width: 100%; height: 6rem; border: 0; }
     .install-guide { margin-top: 1.2rem; }
     section[id] { scroll-margin-top: 2rem; }
     @media (max-width: 48rem) {

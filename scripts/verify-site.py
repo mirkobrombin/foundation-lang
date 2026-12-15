@@ -56,7 +56,7 @@ for path in pages:
         target = root / unquote(url.path.lstrip("/"))
         assert target.is_file() or (target / "index.html").is_file(), (rel, value)
         assert tag != "a" or not url.path.endswith(".html"), (rel, value)
-    if rel == "sudoku/index.html":
+    if rel in {"sudoku/index.html", "breakpoint/index.html"}:
         assert "noindex" in head.meta["robots"], rel
         assert any(tag == "script" and value.endswith(".js") for tag, value in head.references), rel
         assert any(tag == "link" and value.endswith(".css") for tag, value in head.references), rel
