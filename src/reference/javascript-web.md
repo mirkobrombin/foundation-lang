@@ -172,75 +172,86 @@ Vite resolves both relative imports and npm package names. Keep a native impleme
 
 ## Publish a Foundation library to npm
 
-Use npm when the consumers are Astro, Vite, Node.js, or other JavaScript and
-TypeScript projects. Compile the Foundation library before publishing it.
+[Foundation for Vite 0.2.0](https://www.npmjs.com/package/@foundation-lang/vite/v/0.2.0) includes `foundation-pack`. It prepares one npm package with the Foundation sources, compiled JavaScript, a source map, and TypeScript declarations. The project keeps its original files.
 
-```sh
-foundationc emit-js src/receipt.fn -o dist/index.mjs \
-  --source-map --declarations dist/index.d.mts
-```
-
-Point the package exports at the compiled module and its declarations.
+Put a `package.json` and a `foundation.package` next to each other. Use the same version in both. The npm name and the Foundation package name can differ.
 
 ```json
 {
-    "name": "@your-scope/receipt",
-    "version": "0.1.0",
-    "type": "module",
-    "exports": {
-        "types": "./dist/index.d.mts",
-        "import": "./dist/index.mjs"
-    },
-    "files": ["dist"]
+    "name": "@shop/receipt",
+    "version": "0.1.0"
 }
 ```
 
-Run `npm pack` to test the package contents locally. Publish a scoped public
-package with `npm publish --access public`. An Astro app installs and imports
-it like any other ESM package.
-
-```sh
-npm install @your-scope/receipt
+```text
+format foundation.package/v1
+name shop.receipt
+version 0.1.0
+language 1
+source src
 ```
 
-```astro
----
-import { Receipt } from '@your-scope/receipt';
----
-<p>{Receipt(2590)}</p>
-```
-
-Consumers of a self-contained JavaScript module can use it without the
-Foundation SDK. If your library uses browser bindings, bundle the browser
-adapter or keep it available through the Foundation Vite plugin. Keep browser
-code in a client script when it needs the DOM.
-
-### Use the npm library from Foundation
-
-Install the npm package in the Vite app, then declare the exports your
-Foundation code uses.
+Add `src/receipt.fn`.
 
 ```foundation
-import foundation.javascript
+package shop.receipt
 
-@javascript.Import(module = "@your-scope/receipt", name = "Receipt")
-fn receipt(cents i32) String {
-    discard cents
-    panic("Receipt requires JavaScript")
+struct Quote {
+    Cents i32
+}
+
+fn Receipt(cents i32) Quote {
+    Quote { Cents = cents }
 }
 ```
 
-The Vite plugin resolves the npm module name. The Foundation declaration
-gives the function a type for callers in `.fn` files. For object arguments
-or return values, declare a Foundation struct with the same field names
-and compatible types. The compiler does not import type declarations from
-`.d.mts` files.
+Install the Vite tooling and prepare the package in a new directory. Inspect its contents before publishing.
 
-Publish a source package to the Foundation Registry when consumers need to
-import the original Foundation types and methods. They can add it to
-`foundation.package` and use the normal Foundation `import` in a Foundation
-project. The Vite plugin compiles local `.fn` modules and accepts explicitly
-linked companion sources.
+```sh
+npm install -D @foundation-lang/vite
+npx foundation-pack . ./npm-package
+npm pack ./npm-package
+npm publish ./npm-package --access public
+```
+
+For extra assets or JavaScript adapters, list the literal files or directories under `files` in the author's `package.json`.
+
+## Import an npm package from Foundation
+
+Install the library in your Vite or Astro app.
+
+```sh
+npm install @shop/receipt
+```
+
+With the Foundation Vite plugin configured, use the library's Foundation name. The compiler checks the original types and methods with the rest of the app.
+
+```foundation
+package app
+
+import shop.receipt
+
+fn Total() i32 {
+    const quote receipt.Quote = receipt.Receipt(4200)
+    quote.Cents
+}
+```
+
+In JavaScript, TypeScript, or the frontmatter of an Astro component, use the npm name.
+
+```ts
+import { Receipt } from '@shop/receipt';
+
+const quote = Receipt(4200);
+```
+
+For a library that depends on another Foundation library distributed on npm, declare the npm dependency in `package.json` and add a Foundation dependency to `foundation.package`.
+
+```text
+dependency shop.measure 1.0.0 registry npm
+```
+
+Vite uses the packages your npm package manager installed. One Foundation build uses one installed version of each Foundation package. If the graph contains incompatible copies, align the versions in the app. For libraries written in JavaScript or TypeScript, use [`@javascript.Import`](#call-javascript-or-typescript-from-foundation).
 
 ## Type-check Foundation imports
 
