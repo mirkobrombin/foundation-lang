@@ -176,7 +176,7 @@ try {
         ['local-variable-initializer', /Count was accessed during its own initialization/],
     ]) {
         const path = join(work, fixture + '.mjs');
-        const result = emit('../cases/reject/' + fixture, path);
+        const result = emit('../cases/panic/' + fixture, path);
         assert.equal(result.status, 0, result.stderr);
         const program = await import(pathToFileURL(path));
         await assert.rejects(program.main(), message);

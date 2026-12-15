@@ -8899,7 +8899,7 @@ if(BUILD_TESTING)
                 NAME compiler.run.${local_variable_name}-${backend}
                 COMMAND ${CMAKE_COMMAND}
                     -DCOMPILER=$<TARGET_FILE:foundationc>
-                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/${local_variable_name}.fn
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/${local_variable_name}.fn
                     -DPATTERN=${local_variable_pattern}
                     -DBACKEND=${backend}
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-fail.cmake
