@@ -38,7 +38,6 @@ typedef struct fdn_local_table {
     size_t pending_count;
     size_t pending_capacity;
     bool closed;
-    bool registered;
 } fdn_local_table;
 
 static void fdn_local_table_close(fdn_local_table *table);
@@ -1072,8 +1071,13 @@ uint64_t foundation_runtime_supervisor_live_count(void) {
     return (uint64_t)fdn_supervisor_count;
 }
 
-static FDN_THREAD_LOCAL fdn_local_table fdn_local_thread;
-static FDN_THREAD_LOCAL fdn_local_table fdn_local_root_task;
+typedef struct fdn_local_context {
+    fdn_local_table thread;
+    fdn_local_table root_task;
+} fdn_local_context;
+
+static FDN_THREAD_LOCAL fdn_local_context *fdn_locals;
+static FDN_THREAD_LOCAL bool fdn_locals_closed;
 
 static void fdn_local_table_close(fdn_local_table *table) {
     table->closed = true;
@@ -1092,9 +1096,14 @@ static void fdn_local_table_close(fdn_local_table *table) {
     table->pending_capacity = 0;
 }
 
-static void fdn_local_thread_teardown(void) {
-    fdn_local_table_close(&fdn_local_root_task);
-    fdn_local_table_close(&fdn_local_thread);
+static void fdn_local_thread_teardown(fdn_local_context *context) {
+    // The OS may have cleared language TLS before invoking its key destructor.
+    fdn_locals = context;
+    fdn_locals_closed = true;
+    fdn_local_table_close(&context->root_task);
+    fdn_local_table_close(&context->thread);
+    fdn_locals = NULL;
+    fdn_dealloc(context);
 }
 
 #if defined(_WIN32)
@@ -1102,7 +1111,7 @@ static INIT_ONCE fdn_local_once = INIT_ONCE_STATIC_INIT;
 static DWORD fdn_local_key = FLS_OUT_OF_INDEXES;
 
 static void WINAPI fdn_local_destroy(void *context) {
-    if (context != NULL) fdn_local_thread_teardown();
+    if (context != NULL) fdn_local_thread_teardown(context);
 }
 
 static BOOL CALLBACK fdn_local_init(PINIT_ONCE once, void *parameter, void **context) {
@@ -1113,13 +1122,12 @@ static BOOL CALLBACK fdn_local_init(PINIT_ONCE once, void *parameter, void **con
     return fdn_local_key != FLS_OUT_OF_INDEXES;
 }
 
-static void fdn_local_register(fdn_local_table *table) {
-    if (table->registered) return;
+static void fdn_local_register(fdn_local_context *context) {
     if (!InitOnceExecuteOnce(&fdn_local_once, fdn_local_init, NULL, NULL) ||
-        !FlsSetValue(fdn_local_key, &fdn_local_thread)) {
+        !FlsSetValue(fdn_local_key, context)) {
+        fdn_dealloc(context);
         fdn_panic_cstr("cannot register thread-local cleanup");
     }
-    table->registered = true;
 }
 #else
 static pthread_once_t fdn_local_once = PTHREAD_ONCE_INIT;
@@ -1127,31 +1135,32 @@ static pthread_key_t fdn_local_key;
 static bool fdn_local_key_ready;
 
 static void fdn_local_destroy(void *context) {
-    if (context != NULL) fdn_local_thread_teardown();
+    if (context != NULL) fdn_local_thread_teardown(context);
 }
 
 static void fdn_local_init(void) {
     fdn_local_key_ready = pthread_key_create(&fdn_local_key, fdn_local_destroy) == 0;
 }
 
-static void fdn_local_register(fdn_local_table *table) {
-    if (table->registered) return;
+static void fdn_local_register(fdn_local_context *context) {
     if (pthread_once(&fdn_local_once, fdn_local_init) != 0 || !fdn_local_key_ready ||
-        pthread_setspecific(fdn_local_key, &fdn_local_thread) != 0) {
+        pthread_setspecific(fdn_local_key, context) != 0) {
+        fdn_dealloc(context);
         fdn_panic_cstr("cannot register thread-local cleanup");
     }
-    table->registered = true;
 }
 #endif
 
 static fdn_local_table *fdn_local_select(bool task_local) {
-    if (!task_local) {
-        fdn_local_register(&fdn_local_thread);
-        return &fdn_local_thread;
-    }
-    if (fdn_task_current == NULL) {
-        fdn_local_register(&fdn_local_thread);
-        return &fdn_local_root_task;
+    if (!task_local || fdn_task_current == NULL) {
+        if (fdn_locals == NULL) {
+            if (fdn_locals_closed) return NULL;
+            fdn_local_context *context = fdn_alloc(sizeof(*context));
+            *context = (fdn_local_context){0};
+            fdn_local_register(context);
+            fdn_locals = context;
+        }
+        return task_local ? &fdn_locals->root_task : &fdn_locals->thread;
     }
     if (fdn_task_current->locals == NULL) {
         fdn_task_current->locals = fdn_alloc(sizeof(*fdn_task_current->locals));
@@ -1162,6 +1171,7 @@ static fdn_local_table *fdn_local_select(bool task_local) {
 
 uintptr_t fdn_local_find(uintptr_t key, bool task_local) {
     fdn_local_table *table = fdn_local_select(task_local);
+    if (table == NULL) return 2;
     for (fdn_local_cell *cell = table->cells; cell != NULL; cell = cell->next) {
         if (cell->key == key) return (uintptr_t)cell;
     }
@@ -1183,6 +1193,9 @@ uintptr_t fdn_local_find(uintptr_t key, bool task_local) {
 uintptr_t fdn_local_install(uintptr_t key, bool task_local, void *environment,
                             fdn_shared_call invoke, void (*drop)(void *)) {
     fdn_local_table *table = fdn_local_select(task_local);
+    if (table == NULL || table->closed) {
+        fdn_panic_cstr("thread-local or task-local value installed after teardown");
+    }
     size_t index = 0;
     while (index < table->pending_count && table->pending[index] != key) ++index;
     if (index == table->pending_count) {
@@ -1225,14 +1238,17 @@ void foundation_runtime_local_leave(uintptr_t handle, bool exclusive) {
 }
 
 void fdn_local_thread_exit(void) {
-    if (fdn_local_thread.registered) {
-#if defined(_WIN32)
-        if (!FlsSetValue(fdn_local_key, NULL)) {
-#else
-        if (pthread_setspecific(fdn_local_key, NULL) != 0) {
-#endif
-            fdn_panic_cstr("cannot unregister thread-local cleanup");
-        }
+    if (fdn_locals_closed) return;
+    if (fdn_locals == NULL) {
+        fdn_locals_closed = true;
+        return;
     }
-    fdn_local_thread_teardown();
+#if defined(_WIN32)
+    if (!FlsSetValue(fdn_local_key, NULL)) {
+#else
+    if (pthread_setspecific(fdn_local_key, NULL) != 0) {
+#endif
+        fdn_panic_cstr("cannot unregister thread-local cleanup");
+    }
+    fdn_local_thread_teardown(fdn_locals);
 }

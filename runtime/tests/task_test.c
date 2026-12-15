@@ -364,6 +364,14 @@ int main(void) {
     assert(nested_child_cancellation_seen);
     assert(foundation_runtime_supervisor_live_count() == 0);
     assert(fdn_task_live_count() == 0);
+    local_trace root = {0};
+    check_local(&root, false, true);
+    check_local(&root, true, true);
+    fdn_local_thread_exit();
+    fdn_local_thread_exit();
+    assert(root.drops == 2);
+    assert(fdn_local_find(1, false) == 2);
+    assert(fdn_local_find(1, true) == 2);
     assert(fdn_live_allocations() == 0);
     return 0;
 }
