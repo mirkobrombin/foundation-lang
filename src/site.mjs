@@ -2,7 +2,7 @@ export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
   version: '1.5.1',
-  date: '2026-12-15',
+  date: '2026-12-16',
   description: 'Keep a cache per thread or track a request across waits with @threadlocal and @tasklocal. Use With to read a value and Edit to update it. The SDK also adds browser and UTF-8 text operations for JavaScript.',
 };
 export const sdkVersion = latestSdkNews.version;
@@ -11,7 +11,7 @@ export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://
 export const javascriptLaunchPost = {
   path: '/foundation-for-javascript/',
   title: 'Foundation for JavaScript',
-  date: latestSdkNews.date,
+  date: '2026-12-14',
   description: 'I wanted to write this site in Foundation. Now you can start a Vite app in .fn or use Foundation for one part of a JavaScript or TypeScript project.',
 };
 
