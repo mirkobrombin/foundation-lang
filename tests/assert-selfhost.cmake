@@ -280,13 +280,14 @@ foreach(backend IN ITEMS llvm c)
         "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
     foreach(fixture IN ITEMS
             aggregate-call-temporary else-fallback channel-else-fallback numeric-literal-context
-            shared-owner local-counters thread-local-variable task-local-variable)
+            shared-owner)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/accept/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/accept/${fixture}.out"
             "-DBACKEND=${backend}")
     endforeach()
-    foreach(fixture IN ITEMS once-closure transferable-once-closure)
+    foreach(fixture IN ITEMS once-closure transferable-once-closure
+            local-counters thread-local-variable task-local-variable)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/selfhost/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/selfhost/${fixture}.out"
@@ -843,6 +844,11 @@ require_command_parity("imports clean check" imports --check "${imports_expected
 require_write_parity("imports-write" imports "${imports_source}" "${imports_expected}")
 require_rejected_parity("imports mode" 2 "imports --check <source-or-project>"
     imports --bogus "${imports_source}")
+
+foreach(fixture IN ITEMS local-counters thread-local-variable task-local-variable)
+    run_checked("format ${fixture}" "${COMPILER}" format --check
+        "${ROOT}/tests/cases/selfhost/${fixture}.fn")
+endforeach()
 
 set(format_source "${ROOT}/tests/formatter/messy.fn")
 set(format_expected "${ROOT}/tests/formatter/expected.fn")

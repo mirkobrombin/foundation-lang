@@ -116,14 +116,16 @@ try {
             'channel-select-match', 'channel-else', 'channel-close-cancel',
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
             'enum-equality', 'edit-scalar-read', 'collection-at', 'else-fallback', 'channel-else-fallback',
-            'numeric-literal-context', 'shared-owner', 'local-counters', 'thread-local-variable', 'task-local-variable',
+            'numeric-literal-context', 'shared-owner',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),
         ]),
     ].map(([name, expected]) => ['accept/' + name, expected]);
-    cases.push(['selfhost/once-closure',
-        readFileSync(new URL('../cases/selfhost/once-closure.out', import.meta.url), 'utf8').trimEnd().split('\n')]);
+    for (const name of ['once-closure', 'local-counters', 'thread-local-variable', 'task-local-variable']) {
+        const output = new URL('../cases/selfhost/' + name + '.out', import.meta.url);
+        cases.push(['selfhost/' + name, readFileSync(output, 'utf8').trimEnd().split('\n')]);
+    }
     for (const [name, expected] of cases) {
         const output = join(work, basename(name) + '.mjs');
         const result = emit('../cases/' + name, output);
@@ -136,7 +138,7 @@ try {
         } finally {
             console.log = log;
         }
-        if (name === 'accept/task-local-variable') {
+        if (name === 'selfhost/task-local-variable') {
             assert.deepEqual([...captured].sort(), [...expected].sort());
             for (const id of ['a', 'b']) {
                 const drop = captured.indexOf('drop request ' + id);
