@@ -138,6 +138,37 @@ fn jsRuntime() String {
         "function fdnTextStartsWith(value, prefix) { return value.startsWith(prefix); }\n" +
         "function fdnTextEndsWith(value, suffix) { return value.endsWith(suffix); }\n" +
         "function fdnTextEqual(left, right) { return left === right; }\n" +
+        "const fdnTextEncoder = new TextEncoder();\n" +
+        "const fdnTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });\n" +
+        "let fdnLastText, fdnLastBytes;\n" +
+        "function fdnTextBytes(value) {\n" +
+        "    if (fdnLastText !== value) {\n" +
+        "        fdnLastBytes = fdnTextEncoder.encode(value);\n" +
+        "        fdnLastText = value;\n" +
+        "    }\n" +
+        "    return fdnLastBytes;\n" +
+        "}\n" +
+        "function fdnTextByteAt(value, index, result) {\n" +
+        "    const byte = fdnTextBytes(value)[Number(index)];\n" +
+        "    result.value = BigInt(byte ?? 0);\n" +
+        "    return byte === undefined ? 1 : 0;\n" +
+        "}\n" +
+        "function fdnTextSlice(value, start, end, result) {\n" +
+        "    const bytes = fdnTextBytes(value);\n" +
+        "    result.value = '';\n" +
+        "    if (start > end || end > BigInt(bytes.length)) return 1;\n" +
+        "    const a = Number(start), b = Number(end);\n" +
+        "    if ((bytes[a] & 192) === 128 || (bytes[b] & 192) === 128) return 2;\n" +
+        "    result.value = fdnTextDecoder.decode(bytes.subarray(a, b));\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "function fdnTextCompare(left, right) {\n" +
+        "    const a = fdnTextBytes(left), b = fdnTextBytes(right);\n" +
+        "    for (let i = 0; i < Math.min(a.length, b.length); ++i) {\n" +
+        "        if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;\n" +
+        "    }\n" +
+        "    return Math.sign(a.length - b.length);\n" +
+        "}\n" +
         "function fdnLength(value) {\n" +
         "    if (typeof value !== 'string') return BigInt(value.length - 1);\n" +
         "    let bytes = 0;\n" +
@@ -277,7 +308,11 @@ fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
             name == "OnSubmit" || name == "Attribute" || name == "OnWindowEvent" ||
             name == "OnKey" || name == "Top" || name == "After" || name == "CancelTimeout" ||
             name == "OnMedia" || name == "CopySelection" || name == "CloneTemplate" ||
-            name == "SetInputValue" || name == "Focus" {
+            name == "SetInputValue" || name == "Focus" || name == "Clear" ||
+            name == "SetHash" || name == "MoveRelative" || name == "MediaMatches" ||
+            name == "ValueAsNumber" || name == "SetStyle" || name == "ScrollToTop" || name == "OnSwipe" || name == "AnimateTransform" ||
+            name == "Matches" || name == "PageHidden" || name == "OnDocumentEvent" ||
+            name == "OnElementEvent" || name == "ScheduleTimeout" || name == "CancelScheduledTimeout" {
             state.browser = true
             return "fdnBrowser." + name
         }
@@ -322,6 +357,9 @@ fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
         if name == "StartsWith" return "fdnTextStartsWith"
         if name == "EndsWith" return "fdnTextEndsWith"
         if name == "Equal" return "fdnTextEqual"
+        if name == "sliceNative" return "fdnTextSlice"
+        if name == "byteAtNative" return "fdnTextByteAt"
+        if name == "compareNative" return "fdnTextCompare"
     }
     if value.packageName != "std.format" return ""
     const name = metadataShortName(value.name)

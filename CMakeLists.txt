@@ -10711,6 +10711,15 @@ if(BUILD_TESTING)
             ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         )
         add_test(
+            NAME tools.vite.npm-package
+            COMMAND ${FOUNDATION_NODE_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/javascript/npm-package.test.mjs
+                $<TARGET_FILE:foundationc>
+        )
+        set_tests_properties(tools.vite.npm-package PROPERTIES
+            ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        add_test(
             NAME tools.vscode
             COMMAND ${FOUNDATION_NODE_EXECUTABLE} --test test/extension.test.js
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools/vscode

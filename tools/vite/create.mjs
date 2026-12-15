@@ -59,7 +59,7 @@ async function create(directory, registry, template) {
   if (!registry) {
     const plugin = join(directory, 'tooling', 'foundation-vite');
     await mkdir(plugin, { recursive: true });
-    for (const file of ['package.json', 'index.mjs', 'repl.mjs', 'create.mjs']) {
+    for (const file of ['package.json', 'index.mjs', 'repl.mjs', 'create.mjs', 'npm-packages.mjs', 'pack.mjs']) {
       await cp(join(source, file), join(plugin, file));
     }
     for (const name of ['template', 'template-typescript']) {
