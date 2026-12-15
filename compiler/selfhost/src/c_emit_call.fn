@@ -929,6 +929,11 @@ fn cEmitEvaluatedCall(
                 return cEmitSharedCall(&builder, &function, &state, &call, &arguments, open, depth)
             }
         }
+        const localOperation = localRuntimeOperation(target)
+        if localOperation != 0 {
+            return cEmitLocalCall(&builder, &function, &state, &call, &arguments, localOperation,
+                depth)
+        }
         targetDiverges = target.diverges
     }
     const invocation = cCallInvocation(
@@ -987,6 +992,55 @@ fn cEmitSharedCall(
     const visitor = cOrderedArgument(&call, &arguments, 1)
     cWrite(&builder, indent + "((void (*)(void *, " + cTypeName(&visitorType) +
         "))fdn_shared_invoke(" + first + "))(fdn_shared_environment(" + first + "), " +
+        visitor + ");\n")
+    cEmitted("", false)
+}
+
+/// Names the std.local operation a call lowers to: 1 find, 2 install, 3 visit, 0 none.
+fn localRuntimeOperation(function firFunction) u8 {
+    if function.packageName != "std.local" return 0
+    const name = metadataShortName(function.name)
+    if name == "find" return 1
+    if name == "install" return 2
+    if name == "visit" return 3
+    0
+}
+
+fn cEmitLocalCall(
+    &builder text.Builder,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &call firCallExpression,
+    &arguments arena<String>,
+    operation u8,
+    depth u64
+) cEmittedExpression {
+    const first = cOrderedArgument(&call, &arguments, 0)
+    const indent = cIndent(depth)
+    if operation == 1 || operation == 2 {
+        var initializerType = cExpressionTypeAt(&function, cU64At(&call.arguments, 0))
+        const access = if initializerType.kind.Matches("View") || initializerType.kind.Matches("Edit") {
+            "->"
+        } else {
+            "."
+        }
+        const scope = cOrderedArgument(&call, &arguments, 1)
+        const handle = cNextTemporary(&state)
+        if operation == 1 {
+            cWrite(&builder, indent + "uintptr_t " + handle + " = fdn_local_find((uintptr_t)(" +
+                first + ")" + access + "fdn_call, " + scope + ");\n")
+            return cEmitted($handle, false)
+        }
+        const store = cOrderedArgument(&call, &arguments, 2)
+        cWrite(&builder, indent + "uintptr_t " + handle + " = fdn_local_install((uintptr_t)(" +
+            first + ")" + access + "fdn_call, " + scope + ", " + store + ".fdn_env, (fdn_shared_call)" + store +
+            ".fdn_call, " + store + ".fdn_drop);\n")
+        return cEmitted($handle, false)
+    }
+    var visitorType = cExpressionTypeAt(&function, cU64At(&call.arguments, 1))
+    const visitor = cOrderedArgument(&call, &arguments, 1)
+    cWrite(&builder, indent + "((void (*)(void *, " + cTypeName(&visitorType) +
+        "))fdn_local_invoke(" + first + "))(fdn_local_environment(" + first + "), " +
         visitor + ");\n")
     cEmitted("", false)
 }

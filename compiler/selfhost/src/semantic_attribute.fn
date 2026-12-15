@@ -564,6 +564,16 @@ fn resolveSemanticAttributeApplication(
         }
         return .None
     }
+    if application.name == "threadlocal" || application.name == "tasklocal" {
+        if !target.Matches("Function") {
+            analyzer.diagnostics.reportError(
+                "FDN2516",
+                "@" + application.name + " requires a package var or a C data symbol",
+                application.span
+            )
+        }
+        return .None
+    }
     if application.name == "blocking" || application.name == "callback" {
         if !target.Matches("Function") {
             analyzer.diagnostics.reportError(

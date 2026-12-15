@@ -1,0 +1,50 @@
+import std.concurrent
+import std.text
+
+@concurrent.Transferable()
+struct Request {
+    Id String
+
+    fn drop(&self) void {
+        print("drop request " + self.Id)
+    }
+}
+
+fn unset() Request {
+    Request { Id = "unset" }
+}
+
+@tasklocal
+var Current Request = unset()
+
+fn currentId() String {
+    Current.With(fn(request Request) String { text.Copy(request.Id) })
+}
+
+task inner() String {
+    currentId()
+}
+
+task serve($id String) String {
+    Current.Edit(fn(&request Request) void capture(id) {
+        request.Id = text.Copy(id)
+    })
+    const child = spawn inner()
+    const seen = $child.wait()
+    print(id + " child saw " + seen)
+    currentId()
+}
+
+fn main() i32 {
+    Current.Edit(fn(&request Request) void {
+        request.Id = "root"
+    })
+    const first = spawn serve("a")
+    const second = spawn serve("b")
+    const a = $first.wait()
+    const b = $second.wait()
+    print(a)
+    print(b)
+    print(currentId())
+    0
+}

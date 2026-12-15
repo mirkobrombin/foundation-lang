@@ -659,6 +659,65 @@ methods parser {
         }
     }
 
+    fn parseLocalVariable(&self, storage u8) functionDeclaration {
+        const start = self.advance()
+        const name = self.expectToken(
+            .Identifier, "FDN1003", "expected variable name")
+        var returnType = namedType("void", start.span)
+        if self.check(.Equal) {
+            self.diagnostics.reportError(
+                "FDN2570", "thread-local and task-local variables need a declared type",
+                start.span)
+        } else {
+            returnType = self.parseTypeSyntax("FDN1007", "expected variable type")
+        }
+        var statements = collections.NewList<u64>()
+        if self.matchToken(.Equal) {
+            const initializer = self.parseExpression()
+            statements.PushFront(self.addStatement(.ReturnValue(returnStatement {
+                value = .Some(initializer)
+                tail = true
+            }), start.span))
+        } else {
+            self.diagnostics.reportError(
+                "FDN2570", "thread-local and task-local variables need an initializer",
+                start.span)
+        }
+        const body = self.addBlock($statements, start.span)
+        functionDeclaration {
+            name = text.Copy(name.text) + ("$tasklocal" if storage == 2 else "$threadlocal")
+            typeParameters = collections.NewList<String>()
+            parameters = collections.NewList<parameter>()
+            returnType = returnType
+            body = body
+            exported = isExportedName(name.text)
+            span = name.span
+            packageName = ""
+            sourcePath = ""
+            receiver = .None
+            ownerType = ""
+            cSymbol = .None
+            hasBody = true
+            closure = false
+            captures = collections.NewList<closureCapture>()
+            attributes = collections.NewList<attributeApplication>()
+            taskFunction = false
+            blocking = false
+            callback = false
+            testName = .None
+            testNameSpan = .None
+            actionFunction = false
+            stateTransition = .None
+            workflow = .None
+            inferredReturn = false
+            transferableTypeParameters = collections.NewList<bool>()
+            stateTimeout = .None
+            constructor = false
+            typeParameterConstraints = collections.NewList<Option<typeSyntax>>()
+            localStorage = storage
+        }
+    }
+
     fn atEllipsis(&self) bool {
         const second = self.peekToken(1)
         const third = self.peekToken(2)

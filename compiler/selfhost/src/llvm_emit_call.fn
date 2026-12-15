@@ -531,6 +531,11 @@ fn llvmEmitDirectCall(
                 &types, &values, &valueType, open)
         }
     }
+    const localOperation = localRuntimeOperation(target)
+    if localOperation != 0 {
+        return llvmEmitLocalCall(&builder, &module, &program, &state, &call,
+            &types, &values, &valueType, localOperation)
+    }
     const structResult = llvmCImportResult(&program, &target, true)
     const indirect = llvmUsesExternalResultPointer(&target) || structResult.indirect
     const diverges = target.diverges
@@ -1120,6 +1125,66 @@ fn llvmEmitSharedCall(
     const invoke = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, environment + " = call ptr @fdn_shared_environment(" + width + " " + first + ")")
     llvmInstruction(&builder, &state, invoke + " = call ptr @fdn_shared_invoke(" + width + " " + first + ")")
+    const visitor = llvmOrderedArgument(&call, &values, 1)
+    var visitorType = semanticTypeArenaAt(&types, 1)
+    llvmInstruction(&builder, &state, "call void " + invoke + "(ptr " + environment +
+        ", " + llvmTypeName(&program, &visitorType) + " " + visitor + ")")
+    llvmVoidValue()
+}
+
+fn llvmEmitLocalCall(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &types arena<semanticType>,
+    &values arena<String>,
+    &valueType semanticType,
+    operation u8
+) llvmEmittedValue {
+    const first = llvmOrderedArgument(&call, &values, 0)
+    const width = llvmSizeType(&program)
+    if operation == 1 || operation == 2 {
+        const scope = llvmOrderedArgument(&call, &values, 1)
+        const key = llvmNextTemporary(&state)
+        const keyValue = llvmNextTemporary(&state)
+        const handle = llvmNextTemporary(&state)
+        var initializerType = semanticTypeArenaAt(&types, 0)
+        var initializer = "" + first
+        if initializerType.kind.Matches("View") || initializerType.kind.Matches("Edit") {
+            initializer = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, initializer + " = load %fdn.function, ptr " + first)
+        }
+        llvmInstruction(&builder, &state, key + " = extractvalue %fdn.function " + initializer + ", 1")
+        llvmInstruction(&builder, &state, keyValue + " = ptrtoint ptr " + key + " to " + width)
+        if operation == 1 {
+            llvmRequireExternal(&module, "fdn_local_find",
+                width + " @fdn_local_find(" + width + ", i1)")
+            llvmInstruction(&builder, &state, handle + " = call " + width + " @fdn_local_find(" +
+                width + " " + keyValue + ", i1 " + scope + ")")
+            return llvmEmitted(handle, copySemanticType(&valueType), false, false)
+        }
+        llvmRequireExternal(&module, "fdn_local_install",
+            width + " @fdn_local_install(" + width + ", i1, ptr, ptr, ptr)")
+        const store = llvmOrderedArgument(&call, &values, 2)
+        const environment = llvmNextTemporary(&state)
+        const invoke = llvmNextTemporary(&state)
+        const drop = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, environment + " = extractvalue %fdn.function " + store + ", 0")
+        llvmInstruction(&builder, &state, invoke + " = extractvalue %fdn.function " + store + ", 1")
+        llvmInstruction(&builder, &state, drop + " = extractvalue %fdn.function " + store + ", 2")
+        llvmInstruction(&builder, &state, handle + " = call " + width + " @fdn_local_install(" +
+            width + " " + keyValue + ", i1 " + scope + ", ptr " + environment + ", ptr " + invoke +
+            ", ptr " + drop + ")")
+        return llvmEmitted(handle, copySemanticType(&valueType), false, false)
+    }
+    llvmRequireExternal(&module, "fdn_local_environment", "ptr @fdn_local_environment(" + width + ")")
+    llvmRequireExternal(&module, "fdn_local_invoke", "ptr @fdn_local_invoke(" + width + ")")
+    const environment = llvmNextTemporary(&state)
+    const invoke = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, environment + " = call ptr @fdn_local_environment(" + width + " " + first + ")")
+    llvmInstruction(&builder, &state, invoke + " = call ptr @fdn_local_invoke(" + width + " " + first + ")")
     const visitor = llvmOrderedArgument(&call, &values, 1)
     var visitorType = semanticTypeArenaAt(&types, 1)
     llvmInstruction(&builder, &state, "call void " + invoke + "(ptr " + environment +

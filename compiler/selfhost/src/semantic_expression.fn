@@ -599,7 +599,17 @@ fn semanticNameType(
             span
         )
         None: {
-            discard findSemanticLocal(&analyzer, name.name, span)
+            const variable = semanticLocalVariableNamed(&analyzer, &source, name.name)
+            if text.IsEmpty(variable) {
+                discard findSemanticLocal(&analyzer, name.name, span)
+            } else {
+                analyzer.diagnostics.reportError(
+                    "FDN2571",
+                    semanticLocalVariableSourceName(variable) +
+                    " is reached only through With or Edit",
+                    span
+                )
+            }
             invalidSemanticType()
         }
     }
@@ -1152,16 +1162,34 @@ fn analyzeSemanticExpression(
         }
         Member(payload): {
             var current = payload
-            type = analyzeSemanticMember(
-                &analyzer,
-                &source,
-                expression,
-                &current,
-                &expected,
-                use,
-                span
-            )
-            expressionValue.Member(current)
+            const variable = semanticLocalVariableName(&analyzer, &source, &current)
+            if text.IsEmpty(variable) {
+                type = analyzeSemanticMember(
+                    &analyzer,
+                    &source,
+                    expression,
+                    &current,
+                    &expected,
+                    use,
+                    span
+                )
+                expressionValue.Member(current)
+            } else {
+                if current.invoked && (current.member == "With" || current.member == "Edit") {
+                    var call = lowerSemanticLocalAccess(
+                        &analyzer, &source, $current, variable, span)
+                    type = analyzeSemanticCall(&analyzer, &source, expression, &call, span)
+                    expressionValue.Call(call)
+                } else {
+                    analyzer.diagnostics.reportError(
+                        "FDN2571",
+                        semanticLocalVariableSourceName(variable) +
+                        " is reached only through With or Edit",
+                        span
+                    )
+                    expressionValue.Member(current)
+                }
+            }
         }
         Index(payload): {
             var current = payload
@@ -1580,4 +1608,108 @@ fn semanticIntegerOperandName(operation binaryOperator) String {
     if operation.Matches("ShiftLeft") || operation.Matches("ShiftRight") return "shift"
     if operation.Matches("Remainder") return "remainder"
     "bitwise"
+}
+
+fn semanticLocalVariableName(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &member memberExpression
+) String {
+    const base = match member.base {
+        None: { return "" }
+        Some(value): value
+    }
+    const probe = semanticNameAt(&source, base)
+    if !probe.matched || semanticOptionIDPresent(lookupSemanticLocal(&analyzer.state, probe.name)) {
+        return ""
+    }
+    semanticLocalVariableNamed(&analyzer, &source, probe.name)
+}
+
+fn semanticLocalVariableNamed(
+    &analyzer semanticAnalyzer,
+    &source program,
+    name String
+) String {
+    var qualified = text.Copy(name)
+    if !text.Contains(qualified, ".") {
+        const packageName = currentSemanticPackage(&analyzer, &source)
+        if !text.IsEmpty(packageName) {
+            qualified = packageName + "." + qualified
+        }
+    }
+    if semanticOptionIDPresent(findSemanticTableSymbol(
+        &analyzer.state.functions, qualified + "$threadlocal")) {
+        return qualified + "$threadlocal"
+    }
+    if semanticOptionIDPresent(findSemanticTableSymbol(
+        &analyzer.state.functions, qualified + "$tasklocal")) {
+        return qualified + "$tasklocal"
+    }
+    ""
+}
+
+fn lowerSemanticLocalAccess(
+    &analyzer semanticAnalyzer,
+    &source program,
+    $member memberExpression,
+    variable String,
+    span sourceSpan
+) callExpression {
+    var updated = member
+    const taskLocal = text.EndsWith(variable, "$tasklocal")
+    const sourceName = semanticLocalVariableSourceName(variable)
+    if listLength(&updated.typeArguments) != 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2571", sourceName + "." + updated.member + " takes no type arguments", span)
+    }
+    const base = match updated.base {
+        None: panic("local variable access has no base")
+        Some(value): value
+    }
+    var node = match source.expressions.take(base) {
+        None: panic("expression slot is empty")
+        Some(value): value
+    }
+    node.value = .Name(nameExpression {
+        name = text.Copy(variable)
+        typeArguments = collections.NewList<typeSyntax>()
+    })
+    source.expressions.restore(base, $node)
+    const label = source.expressions.add($expressionNode {
+        value = .StringValue(stringExpression { value = text.Copy(sourceName) }) span = span
+    })
+    extendSemanticModel(&analyzer.model, &source)
+    var arguments = replace updated.arguments with collections.NewList<u64>()
+    var argumentNames = replace updated.argumentNames with collections.NewList<Option<String>>()
+    var argumentNameSpans = replace updated.argumentNameSpans with
+        collections.NewList<Option<sourceSpan>>()
+    arguments.PushFront(label)
+    arguments.PushFront(base)
+    argumentNames.PushFront(.None)
+    argumentNames.PushFront(.None)
+    argumentNameSpans.PushFront(.None)
+    argumentNameSpans.PushFront(.None)
+    var operation = "Edit" if updated.member == "Edit" else "With"
+    if taskLocal {
+        operation = "Task" + operation
+    }
+    callExpression {
+        callee = "std.local." + operation
+        typeArguments = collections.NewList<typeSyntax>()
+        arguments = arguments
+        argumentNames = argumentNames
+        argumentNameSpans = argumentNameSpans
+    }
+}
+
+fn semanticLocalVariableSourceName(variable String) String {
+    const suffix = "$tasklocal" if text.EndsWith(variable, "$tasklocal") else "$threadlocal"
+    const end = text.ByteLen(variable) - text.ByteLen(suffix)
+    var start u64 = 0
+    match projectLastDot(projectSlice(variable, 0, end)) {
+        None: {}
+        Some(separator): { start = separator + 1 }
+    }
+    projectSlice(variable, start, end)
 }

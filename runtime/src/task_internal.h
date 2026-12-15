@@ -31,6 +31,7 @@ struct fdn_task {
     fdn_task_poll_fn poll;
     fdn_task_move_result_fn move_result;
     fdn_task_drop_frame_fn drop_frame;
+    struct fdn_local_table *locals;
     bool cancellation_requested;
     bool wake_ready;
     bool queued;

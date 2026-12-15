@@ -280,7 +280,7 @@ foreach(backend IN ITEMS llvm c)
         "${ROOT}/tests/cases/accept/nested-call-temporary.fn" --backend "${backend}")
     foreach(fixture IN ITEMS
             aggregate-call-temporary else-fallback channel-else-fallback numeric-literal-context
-            shared-owner)
+            shared-owner thread-local-variable task-local-variable)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/accept/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/accept/${fixture}.out"

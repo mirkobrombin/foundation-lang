@@ -19,7 +19,10 @@ fn jsTaskRuntime() String {
         "}\n" +
         "function fdnTaskStart(run, ...args) {\n" +
         "    const context = { [fdnTaskContext]: true, cancelled: false, pending: new Set() };\n" +
-        "    const task = { context, taken: false, result: Promise.resolve().then(() => run(context, ...args)) };\n" +
+        "    const finish = async () => { if (context.locals) await fdnLocalClose(context.locals); };\n" +
+        "    const result = Promise.resolve().then(() => run(context, ...args))\n" +
+        "        .then(async value => { await finish(); return value; }, async error => { await finish(); throw error; });\n" +
+        "    const task = { context, taken: false, result };\n" +
         "    task.result.catch(() => {});\n" +
         "    task[fdnResourceDrop] = () => fdnDiscardTask(task);\n" +
         "    return task;\n" +

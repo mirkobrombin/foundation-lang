@@ -26,6 +26,8 @@ fn llvmLoad(
     &type semanticType,
     address String
 ) String {
+    const typeName = llvmTypeName(&program, &type)
+    if typeName == "void" return ""
     const result = llvmNextTemporary(&state)
     const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, result + " = load " +
@@ -41,6 +43,7 @@ fn llvmStore(
     value String,
     address String
 ) void {
+    if llvmTypeName(&program, &type) == "void" return
     const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, "store " + llvmTypeName(&program, &type) +
         " " + value + ", ptr " + address + alignment)

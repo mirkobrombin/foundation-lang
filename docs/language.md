@@ -32,7 +32,9 @@ attribute-application = "@" qualified-name "(" attribute-arguments? ")" ;
 attribute-arguments = attribute-argument ("," attribute-argument)* ;
 attribute-argument = (identifier "=")? expression ;
 declaration      = struct | service | methods | enum | contract | attribute-declaration | function
-                 | task | c-abi-function | state-machine | workflow | test-declaration ;
+                 | task | c-abi-function | state-machine | workflow | test-declaration
+                 | local-variable ;
+local-variable   = "var" identifier type "=" expression ;
 attribute-declaration = "attribute" identifier "(" parameters? ")"
                         "targets" "(" attribute-target ("," attribute-target)* ")"
                         "repeatable"? ;
@@ -1338,6 +1340,58 @@ The compiler and runtime implement endpoint construction and ownership, bounded 
 buffers, zero-capacity rendezvous, sender cloning, endpoint reference counts, send and receive suspension, close
 wakeups, structured cancellation wakeups, payload drop callbacks, deterministic selection, and
 monotonic timeout wakeups.
+
+## Thread-local and task-local variables
+
+A package-scope `var` declares state that belongs to a thread or to a task. It needs one of two
+attributes, a declared type, and an initializer:
+
+```foundation
+@threadlocal
+var Store UiStore = NewUiStore()
+
+@tasklocal
+var Request RequestContext = RequestContext {}
+```
+
+`@threadlocal` gives every operating-system thread its own value. The value never leaves its
+thread, so its type need not be transferable. A task that moves to another thread sees that
+thread's value.
+
+`@tasklocal` gives every task its own value. The value lives in the task, survives each
+suspension, and follows the task to whichever thread runs it. A spawned task starts without
+values: it neither inherits nor shares its parent's. Code that runs outside any spawned task,
+such as `main`, uses its thread's root task. The type must be transferable (`FDN2185`).
+
+There are no executor-local variables. An executor may run one thread or a pool, so state that
+must follow an operation belongs in a task-local variable.
+
+The variable is not a value. It is reached only through two visitors:
+
+```foundation
+const count = Store.With(fn(store UiStore) i32 { store.Count })
+
+Store.Edit(fn(&store UiStore) void {
+    store.Count = store.Count + 1
+})
+```
+
+`With(visitor fn(T) R) R` lends a read borrow and `Edit(visitor fn(&T) R) R` an edit borrow. `R`
+comes from the visitor's declared result type. The borrow ends when the visitor returns, and the
+ordinary rules keep it from escaping through the result or a capture. Reads nest. An `Edit`
+during any access to the same variable in the same thread or task, or a `With` during an `Edit`,
+panics with the variable's name.
+
+The initializer runs on the first access in the current thread or task. An access to the same
+variable while its initializer runs panics. Values drop in reverse order of initialization:
+thread-local values when their thread ends, or after `main` returns on the main thread, and
+task-local values when the task completes or finishes its cancellation, before its result reaches
+the waiter. A drop that reaches a variable of the same thread or task that has already dropped
+panics. A process that exits before `main` returns skips these drops.
+
+`FDN2570` rejects a declaration without a type or initializer, or with both attributes. `FDN2572`
+rejects a package-scope `var` without either attribute. `FDN2571` rejects any other use of the
+variable's name, and `FDN2516` rejects either attribute on a function.
 
 ## Application declarations
 

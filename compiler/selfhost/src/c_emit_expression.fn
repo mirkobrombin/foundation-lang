@@ -110,7 +110,7 @@ fn cFunctionAt(&program firProgram, id u64) firFunction {
 
 /// Reports whether a closure owns a capture it may change, which needs a reentry guard.
 fn firChangesCaptures(&function firFunction) bool {
-    if !function.closure return false
+    if !function.closure || function.packageName == "std.local" return false
     var local u64 = 0
     while local < function.locals.len() {
         const declaration = cLocalAt(&function, local)
@@ -320,6 +320,7 @@ fn cEmitMoveValue(
     source String,
     depth u64
 ) cEmittedExpression {
+    if valueType.kind.Matches("Void") return cEmitted("", false)
     const temporary = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
         ";\n")

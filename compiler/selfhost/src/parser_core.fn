@@ -413,6 +413,34 @@ methods parser {
                 }
                 continue
             }
+            if self.check(.Var) {
+                const threadLocal = hasNamedAttribute(&declarationAttributes, "threadlocal")
+                const taskLocal = hasNamedAttribute(&declarationAttributes, "tasklocal")
+                if threadLocal && taskLocal {
+                    self.diagnostics.reportError(
+                        "FDN2570", "a variable cannot be both thread-local and task-local",
+                        self.currentSpan())
+                }
+                if !threadLocal && !taskLocal {
+                    self.diagnostics.reportError(
+                        "FDN2572", "package variables need @threadlocal or @tasklocal",
+                        self.currentSpan())
+                }
+                var storage u8 = 1
+                if taskLocal {
+                    storage = 2
+                }
+                var declaration = self.parseLocalVariable(storage)
+                declaration.attributes = declarationAttributes
+                if declarationSelected {
+                    discard self.program.functions.add($declaration)
+                } else {
+                    discard declaration
+                    self.restoreProgram(
+                        expressionCount, statementCount, blockCount, functionCount)
+                }
+                continue
+            }
             if self.atDataSymbol() {
                 var declaration = self.parseDataSymbol()
                 declaration.attributes = declarationAttributes

@@ -299,7 +299,11 @@ fn cEmitMatchExpression(
         var payloadType = cEnumPayloadType(
             &program, matchValue.type.declaration, variant)
         var movedPayload = false
-        match binding {
+        var bindingLocal = binding
+        if cMatchBindingIsVoid(&function, binding) {
+            bindingLocal = .None
+        }
+        match bindingLocal {
             None: {}
             Some(local): {
                 var localType = cLocalTypeAt(&function, local)
@@ -405,4 +409,11 @@ fn cEmitMatchExpression(
         cEmitCleanups(&builder, &program, &emittedValue, depth)
     }
     cEmitted($temporary, false)
+}
+
+fn cMatchBindingIsVoid(&function firFunction, binding Option<u64>) bool {
+    match binding {
+        None: false
+        Some(local): cLocalTypeAt(&function, local).kind.Matches("Void")
+    }
 }

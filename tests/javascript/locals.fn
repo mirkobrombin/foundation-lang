@@ -1,0 +1,31 @@
+struct Tally {
+    Count i32
+}
+
+@threadlocal
+var Calls Tally = Tally { Count = 0 }
+
+@tasklocal
+var Scope Tally = Tally { Count = 100 }
+
+fn Bump() i32 {
+    Calls.Edit(fn(&tally Tally) i32 {
+        tally.Count = tally.Count + 1
+        tally.Count
+    })
+}
+
+task scoped(step i32) i32 {
+    Scope.Edit(fn(&tally Tally) void capture(step) {
+        tally.Count = tally.Count + step
+    })
+    Scope.With(fn(tally Tally) i32 { tally.Count })
+}
+
+task Scoped() i32 {
+    const first = spawn scoped(1)
+    const second = spawn scoped(2)
+    const left = $first.wait()
+    const right = $second.wait()
+    left * 1000 + right
+}

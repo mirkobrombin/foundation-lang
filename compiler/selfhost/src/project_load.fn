@@ -530,9 +530,14 @@ fn appendProjectSdkImports(
     sdkRoot String,
     target targetPlatform,
     &imports arena<importDeclaration>,
+    declaresLocals bool,
     &diagnostics diagnostics
 ) bool {
     if text.IsEmpty(sdkRoot) return true
+    if declaresLocals && !sameTarget(target, .Freestanding) &&
+        !appendProjectSdkPackage(&inputs, &seen, sdkRoot, "std.local", &diagnostics) {
+        return false
+    }
     var index u64 = 0
     while index < imports.len() {
         const declaration = match imports.take(index) {
@@ -870,12 +875,14 @@ fn parseProjectInputs(
             index += 1
             continue
         }
+        const declaresLocals = programDeclaresLocalVariables(&source)
         if !appendProjectSdkImports(
             &inputs,
             &seen,
             sdkRoot,
             target,
             &source.imports,
+            declaresLocals,
             &diagnostics
         ) {
             return
@@ -1195,4 +1202,19 @@ fn sortProjectGeneratedInput(&inputs arena<projectInputFile>, sdkRoot String) vo
         inputs.restore(index, $value)
         index += 1
     }
+}
+
+fn programDeclaresLocalVariables(&source program) bool {
+    var found = false
+    var index u64 = 0
+    while index < source.functions.len() {
+        const declaration = match source.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(value): value
+        }
+        found = found || declaration.localStorage != 0
+        source.functions.restore(index, $declaration)
+        index += 1
+    }
+    found
 }

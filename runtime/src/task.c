@@ -23,6 +23,26 @@
 #define FDN_THREAD_LOCAL _Thread_local
 #endif
 
+typedef struct fdn_local_cell {
+    struct fdn_local_cell *next;
+    uintptr_t key;
+    void *environment;
+    fdn_shared_call invoke;
+    void (*drop)(void *);
+    intptr_t borrows;
+} fdn_local_cell;
+
+typedef struct fdn_local_table {
+    fdn_local_cell *cells;
+    uintptr_t *pending;
+    size_t pending_count;
+    size_t pending_capacity;
+    bool closed;
+    bool registered;
+} fdn_local_table;
+
+static void fdn_local_table_close(fdn_local_table *table);
+
 static FDN_THREAD_LOCAL fdn_task *fdn_task_queue_head;
 static FDN_THREAD_LOCAL fdn_task *fdn_task_queue_tail;
 static FDN_THREAD_LOCAL size_t fdn_task_count;
@@ -464,6 +484,13 @@ static void fdn_task_run_one(void) {
         if (task->waiting_on != NULL) {
             fdn_panic_cstr("ready task still waits on a child");
         }
+        if (task->locals != NULL) {
+            fdn_task_current = task;
+            fdn_local_table_close(task->locals);
+            fdn_dealloc(task->locals);
+            task->locals = NULL;
+            fdn_task_current = previous;
+        }
         task->ready = true;
         fdn_task_wake_waiter(task);
         return;
@@ -525,6 +552,7 @@ fdn_task *fdn_task_spawn(void *frame, fdn_task_poll_fn poll,
     task->poll = poll;
     task->move_result = move_result;
     task->drop_frame = drop_frame;
+    task->locals = NULL;
     task->cancellation_requested = false;
     task->wake_ready = false;
     task->queued = false;
@@ -1042,4 +1070,157 @@ void foundation_runtime_supervisor_release(uint64_t handle) {
 
 uint64_t foundation_runtime_supervisor_live_count(void) {
     return (uint64_t)fdn_supervisor_count;
+}
+
+static FDN_THREAD_LOCAL fdn_local_table fdn_local_thread;
+static FDN_THREAD_LOCAL fdn_local_table fdn_local_root_task;
+
+static void fdn_local_table_close(fdn_local_table *table) {
+    table->closed = true;
+    while (table->cells != NULL) {
+        fdn_local_cell *cell = table->cells;
+        if (cell->borrows != 0) {
+            fdn_panic_cstr("thread-local or task-local value dropped while borrowed");
+        }
+        table->cells = cell->next;
+        if (cell->drop != NULL) cell->drop(cell->environment);
+        fdn_dealloc(cell);
+    }
+    free(table->pending);
+    table->pending = NULL;
+    table->pending_count = 0;
+    table->pending_capacity = 0;
+}
+
+static void fdn_local_thread_teardown(void) {
+    fdn_local_table_close(&fdn_local_root_task);
+    fdn_local_table_close(&fdn_local_thread);
+}
+
+#if defined(_WIN32)
+static INIT_ONCE fdn_local_once = INIT_ONCE_STATIC_INIT;
+static DWORD fdn_local_key = FLS_OUT_OF_INDEXES;
+
+static void WINAPI fdn_local_destroy(void *context) {
+    if (context != NULL) fdn_local_thread_teardown();
+}
+
+static BOOL CALLBACK fdn_local_init(PINIT_ONCE once, void *parameter, void **context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    fdn_local_key = FlsAlloc(fdn_local_destroy);
+    return TRUE;
+}
+
+static void fdn_local_register(fdn_local_table *table) {
+    if (table->registered) return;
+    table->registered = true;
+    InitOnceExecuteOnce(&fdn_local_once, fdn_local_init, NULL, NULL);
+    if (fdn_local_key != FLS_OUT_OF_INDEXES) FlsSetValue(fdn_local_key, &fdn_local_thread);
+}
+#else
+static pthread_once_t fdn_local_once = PTHREAD_ONCE_INIT;
+static pthread_key_t fdn_local_key;
+static bool fdn_local_key_ready;
+
+static void fdn_local_destroy(void *context) {
+    if (context != NULL) fdn_local_thread_teardown();
+}
+
+static void fdn_local_init(void) {
+    fdn_local_key_ready = pthread_key_create(&fdn_local_key, fdn_local_destroy) == 0;
+}
+
+static void fdn_local_register(fdn_local_table *table) {
+    if (table->registered) return;
+    table->registered = true;
+    if (pthread_once(&fdn_local_once, fdn_local_init) == 0 && fdn_local_key_ready) {
+        pthread_setspecific(fdn_local_key, &fdn_local_thread);
+    }
+}
+#endif
+
+static fdn_local_table *fdn_local_select(bool task_local) {
+    if (!task_local) {
+        fdn_local_register(&fdn_local_thread);
+        return &fdn_local_thread;
+    }
+    if (fdn_task_current == NULL) {
+        fdn_local_register(&fdn_local_thread);
+        return &fdn_local_root_task;
+    }
+    if (fdn_task_current->locals == NULL) {
+        fdn_task_current->locals = fdn_alloc(sizeof(*fdn_task_current->locals));
+        *fdn_task_current->locals = (fdn_local_table){0};
+    }
+    return fdn_task_current->locals;
+}
+
+uintptr_t fdn_local_find(uintptr_t key, bool task_local) {
+    fdn_local_table *table = fdn_local_select(task_local);
+    for (fdn_local_cell *cell = table->cells; cell != NULL; cell = cell->next) {
+        if (cell->key == key) return (uintptr_t)cell;
+    }
+    if (table->closed) return 2;
+    for (size_t index = 0; index < table->pending_count; ++index) {
+        if (table->pending[index] == key) return 1;
+    }
+    if (table->pending_count == table->pending_capacity) {
+        const size_t capacity = table->pending_capacity == 0 ? 4 : table->pending_capacity * 2;
+        uintptr_t *pending = realloc(table->pending, capacity * sizeof(*pending));
+        if (pending == NULL) fdn_panic_cstr("out of memory");
+        table->pending = pending;
+        table->pending_capacity = capacity;
+    }
+    table->pending[table->pending_count++] = key;
+    return 0;
+}
+
+uintptr_t fdn_local_install(uintptr_t key, bool task_local, void *environment,
+                            fdn_shared_call invoke, void (*drop)(void *)) {
+    fdn_local_table *table = fdn_local_select(task_local);
+    size_t index = 0;
+    while (index < table->pending_count && table->pending[index] != key) ++index;
+    if (index == table->pending_count) {
+        fdn_panic_cstr("thread-local or task-local value installed twice");
+    }
+    table->pending[index] = table->pending[--table->pending_count];
+    fdn_local_cell *cell = fdn_alloc(sizeof(*cell));
+    *cell = (fdn_local_cell){table->cells, key, environment, invoke, drop, 0};
+    table->cells = cell;
+    return (uintptr_t)cell;
+}
+
+void *fdn_local_environment(uintptr_t handle) {
+    return ((const fdn_local_cell *)handle)->environment;
+}
+
+fdn_shared_call fdn_local_invoke(uintptr_t handle) {
+    return ((const fdn_local_cell *)handle)->invoke;
+}
+
+bool foundation_runtime_local_enter(uintptr_t handle, bool exclusive) {
+    fdn_local_cell *cell = (fdn_local_cell *)handle;
+    if (exclusive) {
+        if (cell->borrows != 0) return false;
+        cell->borrows = -1;
+        return true;
+    }
+    if (cell->borrows < 0) return false;
+    ++cell->borrows;
+    return true;
+}
+
+void foundation_runtime_local_leave(uintptr_t handle, bool exclusive) {
+    fdn_local_cell *cell = (fdn_local_cell *)handle;
+    if (exclusive) {
+        cell->borrows = 0;
+        return;
+    }
+    --cell->borrows;
+}
+
+void fdn_local_thread_exit(void) {
+    fdn_local_thread_teardown();
 }

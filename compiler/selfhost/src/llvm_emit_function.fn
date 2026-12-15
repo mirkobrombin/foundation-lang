@@ -961,6 +961,7 @@ fn llvmEmitMainWrapper(
         llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
         llvmInstruction(&builder, &state,
             "call void @fdn_dealloc(ptr " + values + ")")
+        llvmEmitLocalTeardown(&program, &builder, &module, &state)
         llvmEmitAllocationCheck(&program,
             &builder, &module, &state, "live allocations after main")
         llvmInstruction(&builder, &state, "ret i32 " + result)
@@ -968,6 +969,7 @@ fn llvmEmitMainWrapper(
         call = call + ")"
         const result = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, result + " = " + call)
+        llvmEmitLocalTeardown(&program, &builder, &module, &state)
         llvmEmitAllocationCheck(&program,
             &builder, &module, &state, "live allocations after main")
         llvmInstruction(&builder, &state, "ret i32 " + result)
@@ -987,9 +989,21 @@ fn llvmEmitTestMainWrapper(
     llvmBlock(&builder, &state, "entry")
     llvmInstruction(&builder, &state, "call void @" +
         llvmFunctionName(&program, mainFunction) + "()")
+    llvmEmitLocalTeardown(&program, &builder, &module, &state)
     llvmEmitAllocationCheck(&program,
         &builder, &module, &state, "live allocations after test")
     llvmInstruction(&builder, &state, "ret i32 0")
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+fn llvmEmitLocalTeardown(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission
+) void {
+    if !firProgramUsesLocals(&program) return
+    llvmRequireExternal(&module, "fdn_local_thread_exit", "void @fdn_local_thread_exit()")
+    llvmInstruction(&builder, &state, "call void @fdn_local_thread_exit()")
 }

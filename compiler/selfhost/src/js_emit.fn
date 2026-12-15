@@ -248,6 +248,26 @@ fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
             }
         }
     }
+    if value.packageName == "std.local" {
+        const operation = localRuntimeOperation(value)
+        if operation != 0 {
+            state.usesStorage = true
+            return "fdnLocalFind" if operation == 1 else "fdnLocalInstall" if operation == 2
+                else "fdnLocalVisit"
+        }
+        const symbol = match copyFirStringOption(value.cSymbol) {
+            None: ""
+            Some(found): found
+        }
+        if symbol == "foundation_runtime_local_enter" {
+            state.usesStorage = true
+            return "fdnLocalEnter"
+        }
+        if symbol == "foundation_runtime_local_leave" {
+            state.usesStorage = true
+            return "fdnLocalLeave"
+        }
+    }
     if value.packageName == "foundation.browser" {
         const name = metadataShortName(value.name)
         if name == "Count" || name == "Text" || name == "SetHidden" ||
@@ -342,7 +362,9 @@ fn jsCall(
             var target = cFunctionAt(&program, value.function)
             const intrinsic = jsLibraryFunction(&state, &target)
             callee = text.Copy(intrinsic)
-            passesContext = intrinsic == "fdnCancellationRequested" || intrinsic == "fdnSharedVisit"
+            passesContext = intrinsic == "fdnCancellationRequested" || intrinsic == "fdnSharedVisit" ||
+                intrinsic == "fdnLocalFind" || intrinsic == "fdnLocalInstall" ||
+                intrinsic == "fdnLocalVisit"
             if text.IsEmpty(intrinsic) {
                 if !jsFunctionSupported(&target) {
                     return jsFail(&state, "unsupported function " + target.name, span)
@@ -779,12 +801,24 @@ fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, 
     } else {
         if exported {
             var result = copySemanticType(&function.returnType)
+            const closesLocals = publicName == "main" && firProgramUsesLocals(&program)
+            if closesLocals {
+                state.usesStorage = true
+            }
             if function.taskFunction {
                 state.concurrent = true
+                const close = ".then(async value => { await fdnLocalCloseRealm(); return value; })" if
+                    closesLocals else ""
                 jsWrite(&state, "export function " + publicName + "(...args) {\n" +
-                    "    return fdnTaskWait(fdnTaskStart(" + name + ", ...args));\n}\n")
+                    "    return fdnTaskWait(fdnTaskStart(" + name + ", ...args))" + close + ";\n}\n")
             } else {
-                jsWrite(&state, "export { " + name + " as " + publicName + " };\n")
+                if closesLocals {
+                    jsWrite(&state, "export function " + publicName + "(...args) {\n" +
+                        "    const value = " + name + "(...args);\n" +
+                        "    fdnLocalCloseRealm();\n    return value;\n}\n")
+                } else {
+                    jsWrite(&state, "export { " + name + " as " + publicName + " };\n")
+                }
             }
             const resultType = jsTypeScriptType(&result)
             const outputType = "Promise<" + resultType + ">" if state.inAsync else resultType

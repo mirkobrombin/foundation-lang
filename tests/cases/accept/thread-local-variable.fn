@@ -1,0 +1,49 @@
+struct Counter {
+    Label String
+    Count i32
+
+    fn drop(&self) void {
+        print("drop " + self.Label)
+    }
+}
+
+fn newCounter() Counter {
+    print("init counter")
+    Counter { Label = "counter" Count = 0 }
+}
+
+fn newLog() Counter {
+    print("init log")
+    const seen = Counts.With(fn(counter Counter) i32 { counter.Count })
+    Counter { Label = "log" Count = seen }
+}
+
+@threadlocal
+var Counts Counter = newCounter()
+
+@threadlocal
+var Log Counter = newLog()
+
+fn bump() i32 {
+    Counts.Edit(fn(&counter Counter) i32 {
+        counter.Count = counter.Count + 1
+        counter.Count
+    })
+}
+
+fn main() i32 {
+    print("start")
+    discard bump()
+    if bump() != 2 return 1
+    const nested = Counts.With(fn(outer Counter) i32 {
+        outer.Count + Counts.With(fn(inner Counter) i32 { inner.Count })
+    })
+    if nested != 4 return 2
+    const logged = Log.With(fn(log Counter) i32 { log.Count })
+    if logged != 2 return 3
+    Log.Edit(fn(&log Counter) void {
+        log.Label = "log edited"
+    })
+    print("end")
+    0
+}

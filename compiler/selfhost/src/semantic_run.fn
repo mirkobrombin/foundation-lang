@@ -180,6 +180,26 @@ fn analyzeSemanticFunction(
         analyzer.diagnostics.reportError(
             "FDN2008", "function does not return on every path", body.span)
     }
+    if semanticFunctionLocalStorage(&source, function) == 2 &&
+        !parallelSemanticTransferSafe(&analyzer, &source, &returnType) {
+        analyzer.diagnostics.reportError(
+            "FDN2185",
+            "@tasklocal value is not safe to transfer between threads: " +
+            displaySemanticType(&analyzer, &source, &returnType),
+            body.span
+        )
+    }
+}
+
+fn semanticFunctionLocalStorage(&source program, function u64) u8 {
+    if function >= source.functions.len() return 0
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(declaration): declaration
+    }
+    const storage = declaration.localStorage
+    source.functions.restore(function, $declaration)
+    storage
 }
 
 fn analyzeSemanticFunctions(

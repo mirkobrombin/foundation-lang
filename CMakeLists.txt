@@ -8866,6 +8866,43 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
         )
     endforeach()
+    foreach(local_variable_case IN ITEMS
+            "local-variable-untyped;FDN2570"
+            "local-variable-both;FDN2570"
+            "local-variable-plain;FDN2572"
+            "local-variable-value;FDN2571"
+            "local-variable-member;FDN2571"
+            "local-variable-transfer;FDN2185"
+            "local-variable-attribute;FDN2516")
+        list(GET local_variable_case 0 local_variable_name)
+        list(GET local_variable_case 1 local_variable_code)
+        add_test(
+            NAME compiler.check.${local_variable_name}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/${local_variable_name}.fn
+                -DCODE=${local_variable_code}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+        )
+    endforeach()
+    foreach(local_variable_panic IN ITEMS
+            "local-variable-reentrant:Count.is.already.being.accessed"
+            "local-variable-initializer:Count.was.accessed.during.its.own.initialization")
+        string(REPLACE ":" ";" local_variable_parts ${local_variable_panic})
+        list(GET local_variable_parts 0 local_variable_name)
+        list(GET local_variable_parts 1 local_variable_pattern)
+        foreach(backend IN ITEMS llvm c)
+            add_test(
+                NAME compiler.run.${local_variable_name}-${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/${local_variable_name}.fn
+                    -DPATTERN=${local_variable_pattern}
+                    -DBACKEND=${backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-fail.cmake
+            )
+        endforeach()
+    endforeach()
     add_test(
         NAME compiler.emit-c.c-layout-plain-fields
         COMMAND ${CMAKE_COMMAND}

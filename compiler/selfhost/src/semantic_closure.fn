@@ -446,6 +446,14 @@ fn analyzeSemanticClosure(
         )
         return invalidSemanticType()
     }
+    if needsInference && semanticClosureInferenceHole(&contextual, &info) {
+        analyzer.diagnostics.reportError(
+            "FDN2184",
+            "anonymous function needs a declared signature to infer the call's type arguments",
+            span
+        )
+        return invalidSemanticType()
+    }
     if needsInference && contextual.arguments.len() !=
         info.parameters.len() + 1 {
         analyzer.diagnostics.reportError(
@@ -537,6 +545,9 @@ fn analyzeSemanticClosure(
         arguments = parts
     }
     if hasContextual {
+        if containsSemanticInferenceHole(&contextual) {
+            contextual = fillSemanticInferenceHoles(&contextual, &closureType)
+        }
         requireSameSemanticType(
             &analyzer,
             &source,
@@ -597,7 +608,7 @@ fn analyzeSemanticClosure(
         }
         var mode = captureInfo.mode
         if semanticCaptureModeMatches(mode, "Copy") &&
-            requiresSemanticDrop(&analyzer, &source, &type) {
+            (requiresSemanticDrop(&analyzer, &source, &type) || type.kind.Matches("View")) {
             mode = .View
         }
         if captureInfo.mutableBinding &&
@@ -752,4 +763,22 @@ fn analyzeSemanticClosure(
         )
     }
     closureType
+}
+
+fn semanticClosureInferenceHole(&contextual semanticType, &info semanticClosureInfo) bool {
+    if !contextual.kind.Matches("Function") return false
+    var found = false
+    var index u64 = 0
+    while index < contextual.arguments.len() {
+        var argument = semanticTypeArgument(&contextual, index)
+        if index == 0 {
+            found = found || info.inferredReturn && containsSemanticInferenceHole(&argument)
+        } else {
+            const inferred = index - 1 < info.parameters.len() &&
+                semanticClosureParameterAt(&info.parameters, index - 1).inferred
+            found = found || inferred && containsSemanticInferenceHole(&argument)
+        }
+        index += 1
+    }
+    found
 }

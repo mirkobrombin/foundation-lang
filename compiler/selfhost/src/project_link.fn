@@ -878,6 +878,21 @@ fn linkProjectMemberExpression(
                                 collections.NewList<typeSyntax>()
                             })
                         }
+                        const localName = projectLocalVariableName(
+                            &symbols, imported.packageName, updated.member)
+                        if !text.IsEmpty(localName) && !updated.invoked {
+                            const variable = findProjectDeclaration(
+                                &symbols, imported.packageName, localName, true, false)
+                            if !variable.exported {
+                                reportProjectPrivate(
+                                    &diagnostics, imported.packageName, updated.member, span)
+                            }
+                            return expressionValue.Name(nameExpression {
+                                name = projectInternalName(imported.packageName, updated.member)
+                                typeArguments = replace updated.typeArguments with
+                                collections.NewList<typeSyntax>()
+                            })
+                        }
                         const declaration = findProjectDeclaration(
                             &symbols, imported.packageName, updated.member, false, false)
                         if declaration.found && !updated.invoked {
@@ -1141,3 +1156,18 @@ fn linkProjectSelectStatement(
         &typeParameters, &diagnostics)
     updated
 }
+
+fn projectLocalVariableName(
+    &symbols projectSymbolTable,
+    packageName String,
+    name String
+) String {
+    if findProjectDeclaration(&symbols, packageName, name + "$threadlocal", true, false).found {
+        return name + "$threadlocal"
+    }
+    if findProjectDeclaration(&symbols, packageName, name + "$tasklocal", true, false).found {
+        return name + "$tasklocal"
+    }
+    ""
+}
+

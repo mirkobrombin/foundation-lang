@@ -153,6 +153,24 @@ try {
     assert.equal(rejected.status, 1, rejected.stderr || String(rejected.error));
     assert.match(rejected.stderr, /FDN4150.*unsupported/);
     assert.equal(existsSync(rejectedOutput), false);
+    const localsOutput = join(work, 'locals.mjs');
+    const localsResult = emit('locals', localsOutput);
+    assert.equal(localsResult.status, 0, localsResult.stderr || String(localsResult.error));
+    const locals = await import(pathToFileURL(localsOutput));
+    assert.equal(locals.Bump(), 1);
+    assert.equal(locals.Bump(), 2);
+    assert.equal(await locals.Scoped(), 101102);
+    const { Worker } = await import('node:worker_threads');
+    const isolated = await new Promise((resolve, reject) => {
+        const code = `import { parentPort } from 'node:worker_threads';\n` +
+            `import { Bump } from ${JSON.stringify(pathToFileURL(localsOutput).href)};\n` +
+            `parentPort.postMessage(Bump());\n`;
+        const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(code)));
+        worker.once('message', resolve);
+        worker.once('error', reject);
+    });
+    assert.equal(isolated, 1);
+    assert.equal(locals.Bump(), 3);
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

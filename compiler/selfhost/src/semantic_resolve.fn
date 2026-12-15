@@ -3138,6 +3138,14 @@ fn declareSemanticFunctionsFrom(
                 None: panic("function attribute list invariant failed")
                 Some(application): application
             }
+            if (application.name == "threadlocal" || application.name == "tasklocal") &&
+                function.localStorage == 0 {
+                analyzer.diagnostics.reportError(
+                    "FDN2516",
+                    "@" + application.name + " requires a package var or a C data symbol",
+                    application.span
+                )
+            }
             if application.name == "blocking" {
                 blockingCount += 1
                 if application.parenthesized ||

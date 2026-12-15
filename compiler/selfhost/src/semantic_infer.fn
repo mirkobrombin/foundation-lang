@@ -724,3 +724,80 @@ fn completeSemanticInference(
     }
     result
 }
+
+fn semanticInferenceHoleBase() u64 {
+    281474976710656
+}
+
+fn semanticInferenceHoles(
+    &inferred arena<Option<semanticType>>
+) own arena<semanticType> {
+    var arguments = semanticInferredArguments(&inferred)
+    var index u64 = 0
+    while index < arguments.len() {
+        var argument = match arguments.take(index) {
+            None: panic("semantic inference slot is empty")
+            Some(value): value
+        }
+        var slot = match inferred.take(index) {
+            None: panic("semantic inference slot is empty")
+            Some(value): value
+        }
+        var missing = true
+        match replace slot with .None {
+            None: {}
+            Some(value): {
+                missing = false
+                slot = .Some(value)
+            }
+        }
+        inferred.restore(index, $slot)
+        if missing {
+            argument = declaredSemanticType(.Parameter, semanticInferenceHoleBase() + index)
+        }
+        arguments.restore(index, $argument)
+        index += 1
+    }
+    arguments
+}
+
+fn containsSemanticInferenceHole(&value semanticType) bool {
+    if value.kind.Matches("Parameter") && value.declaration >= semanticInferenceHoleBase() {
+        return true
+    }
+    var found = false
+    var index u64 = 0
+    while index < value.arguments.len() {
+        var argument = match value.arguments.take(index) {
+            None: panic("semantic type argument slot is empty")
+            Some(argument): argument
+        }
+        found = found || containsSemanticInferenceHole(&argument)
+        value.arguments.restore(index, $argument)
+        index += 1
+    }
+    found
+}
+
+fn fillSemanticInferenceHoles(&expected semanticType, &actual semanticType) semanticType {
+    if expected.kind.Matches("Parameter") && expected.declaration >= semanticInferenceHoleBase() {
+        return copySemanticType(&actual)
+    }
+    if !sameSemanticTypeKind(expected.kind, actual.kind) ||
+        expected.arguments.len() != actual.arguments.len() {
+        return copySemanticType(&expected)
+    }
+    var arguments = newArena<semanticType>()
+    var index u64 = 0
+    while index < expected.arguments.len() {
+        var left = semanticTypeArgument(&expected, index)
+        var right = semanticTypeArgument(&actual, index)
+        discard arguments.add(fillSemanticInferenceHoles(&left, &right))
+        index += 1
+    }
+    semanticType {
+        kind = expected.kind
+        declaration = expected.declaration
+        arguments = arguments
+    }
+}

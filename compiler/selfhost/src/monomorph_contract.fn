@@ -131,15 +131,40 @@ fn monomorphReplaceReadWithLocal(
     const firExpression { value as inspectedValue type span } = snapshot
     discard type
     discard span
+    var reborrowed = false
     const local = match inspectedValue {
         Read(payload): payload.local
+        Local(payload): {
+            reborrowed = true
+            payload.local
+        }
         _: { return }
     }
-    const binding = match function.locals.take(local) {
+    var binding = match function.locals.take(local) {
         None: panic("read local slot is empty")
         Some(found): found
     }
-    const borrowed = binding.type.kind.Matches("View") || binding.type.kind.Matches("Edit")
+    const borrowed = (binding.type.kind.Matches("View") || binding.type.kind.Matches("Edit")) &&
+        binding.type.arguments.len() == 1
+    if reborrowed {
+        if !borrowed {
+            function.locals.restore(local, $binding)
+            return
+        }
+        var target = semanticTypeArgument(&binding.type, 0)
+        function.locals.restore(local, $binding)
+        var reread = match function.expressions.take(expression) {
+            None: panic("FIR expression slot is empty")
+            Some(found): found
+        }
+        discard replace reread.value with .Integer(firIntegerExpression {
+            magnitude = 0 negative = false
+        })
+        reread.value = .Read(firReadExpression { local = local })
+        reread.type = target
+        function.expressions.restore(expression, $reread)
+        return
+    }
     function.locals.restore(local, $binding)
     if borrowed return
 

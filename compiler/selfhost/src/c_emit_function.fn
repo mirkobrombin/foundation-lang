@@ -75,16 +75,8 @@ fn cEmitClosureEnvironmentDefinition(
         if local.captured {
             var localType = cLocalTypeAt(&function, localID)
             cWrite(&builder, "    ")
-            if cCaptureModeView(local.captureMode) {
-                cWrite(&builder, "const ")
-            }
             cWrite(&builder, cTypeName(&localType))
-            if cCaptureModeView(local.captureMode) ||
-                cCaptureModeEdit(local.captureMode) {
-                cWrite(&builder, " *")
-            } else {
-                cWrite(&builder, " ")
-            }
+            cWrite(&builder, cCaptureFieldSuffix(local.captureMode))
             cWrite(&builder, "fdn_capture_" + format.U64(localID) + ";\n")
         }
         localID += 1
@@ -522,6 +514,7 @@ fn cEmitMainWrapper(
             " fdn_arguments = {fdn_argument_values, fdn_argument_count};\n")
         cWrite(&builder, "    const int32_t fdn_result = " +
             cFunctionName(&program, mainFunction) + "(fdn_arguments);\n")
+        cEmitLocalTeardown(&builder, &program)
         cWrite(&builder, "    fdn_dealloc(fdn_argument_values);\n")
         cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
         cWrite(&builder, "    if (fdn_live_allocations() != 0) {\n")
@@ -530,16 +523,15 @@ fn cEmitMainWrapper(
         cWrite(&builder, "    }\n#endif\n")
         cWrite(&builder, "    return (int)fdn_result;\n")
     } else {
-        cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
         cWrite(&builder, "    const int32_t fdn_result = " +
             cFunctionName(&program, mainFunction) + "();\n")
+        cEmitLocalTeardown(&builder, &program)
+        cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
         cWrite(&builder, "    if (fdn_live_allocations() != 0) {\n")
         cWrite(&builder, "        fdn_panic_cstr(" +
             "\"live allocations after main\");\n")
-        cWrite(&builder, "    }\n")
-        cWrite(&builder, "    return (int)fdn_result;\n#else\n")
-        cWrite(&builder, "    return (int)" +
-            cFunctionName(&program, mainFunction) + "();\n#endif\n")
+        cWrite(&builder, "    }\n#endif\n")
+        cWrite(&builder, "    return (int)fdn_result;\n")
     }
     cWrite(&builder, "}\n")
 }
@@ -551,6 +543,7 @@ fn cEmitTestMainWrapper(
     const testFunction = program.main
     cWrite(&builder, "\nint main(void) {\n")
     cWrite(&builder, "    " + cFunctionName(&program, testFunction) + "();\n")
+    cEmitLocalTeardown(&builder, &program)
     cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
     cWrite(&builder, "    if (fdn_live_allocations() != 0) {\n")
     cWrite(&builder,
@@ -597,4 +590,26 @@ fn cEmitFunctions(
 fn cReleaseCaptures(&builder text.Builder, &function firFunction, depth u64) void {
     if !firChangesCaptures(&function) return
     cWrite(&builder, cIndent(depth) + "fdn_env_data->fdn_capture_guard = 0;\n")
+}
+
+fn firProgramUsesLocals(&program firProgram) bool {
+    var index u64 = 0
+    while index < program.functions.len() {
+        const function = cFunctionAt(&program, index)
+        if function.packageName == "std.local" return true
+        index += 1
+    }
+    false
+}
+
+fn cEmitLocalTeardown(&builder text.Builder, &program firProgram) void {
+    if firProgramUsesLocals(&program) {
+        cWrite(&builder, "    fdn_local_thread_exit();\n")
+    }
+}
+
+fn cCaptureFieldSuffix(mode firCaptureMode) String {
+    if cCaptureModeView(mode) return " const *"
+    if cCaptureModeEdit(mode) return " *"
+    " "
 }

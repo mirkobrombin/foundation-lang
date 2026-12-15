@@ -131,3 +131,8 @@ same Foundation intermediate representation as the native backends. A
 Foundation export that can suspend returns a JavaScript `Promise`. Tasks
 and channels use the host event loop. Native C imports, raw memory operations
 and native parallel worker pools require a native target.
+
+Each JavaScript realm, the page or main module and every worker, holds its own thread-local
+values, so workers never share them. Task-local values live in the Foundation task and drop when
+the task settles. A realm's thread-local and root task values drop after the exported `main`
+returns; a module without `main` keeps them for the life of the realm.

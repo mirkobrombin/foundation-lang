@@ -1,0 +1,110 @@
+package std.local
+
+extern c fn enter(handle usize, exclusive bool) bool as foundation_runtime_local_enter
+extern c fn leave(handle usize, exclusive bool) void as foundation_runtime_local_leave
+
+fn requireLocalRuntime() void {
+    const fail = fn() void {
+        panic("missing thread-local and task-local runtime")
+    }
+    fail()
+}
+
+fn find<T>(initializer fn() T, taskLocal bool) usize {
+    discard initializer
+    discard taskLocal
+    requireLocalRuntime()
+    0
+}
+
+fn install<T>(initializer fn() T, taskLocal bool, $store fn(fn(&T) void) void) usize {
+    discard initializer
+    discard taskLocal
+    discard store
+    requireLocalRuntime()
+    0
+}
+
+fn visit<T>(handle usize, visitor fn(&T) void) void {
+    discard handle
+    discard visitor
+    requireLocalRuntime()
+}
+
+fn cell<T>(initializer fn() T, taskLocal bool, name String) usize {
+    const handle = find<T>(initializer, taskLocal)
+    if handle == 1 {
+        panic(name + " was accessed during its own initialization")
+    }
+    if handle == 2 {
+        panic(name + " was accessed after its value was dropped")
+    }
+    if handle != 0 return handle
+    const value = initializer()
+    const store = fn(visitor fn(&T) void) void capture(var $value) {
+        visitor(&value)
+    }
+    install<T>(initializer, taskLocal, $store)
+}
+
+fn readInto<T, R>(handle usize, visitor fn(T) R, &result Option<R>) void {
+    const reader = fn(&value T) void capture(visitor, &result) {
+        result = .Some(visitor(value))
+    }
+    visit<T>(handle, reader)
+}
+
+fn editInto<T, R>(handle usize, visitor fn(&T) R, &result Option<R>) void {
+    const editor = fn(&value T) void capture(visitor, &result) {
+        result = .Some(visitor(&value))
+    }
+    visit<T>(handle, editor)
+}
+
+fn read<T, R>(initializer fn() T, taskLocal bool, name String, visitor fn(T) R) R {
+    const handle = cell<T>(initializer, taskLocal, name)
+    if !enter(handle, false) {
+        panic(name + " is being edited")
+    }
+    var result Option<R> = .None
+    readInto<T, R>(handle, visitor, &result)
+    leave(handle, false)
+    match result {
+        None: panic(name + " visitor did not return")
+        Some(value): value
+    }
+}
+
+fn modify<T, R>(initializer fn() T, taskLocal bool, name String, visitor fn(&T) R) R {
+    const handle = cell<T>(initializer, taskLocal, name)
+    if !enter(handle, true) {
+        panic(name + " is already being accessed")
+    }
+    var result Option<R> = .None
+    editInto<T, R>(handle, visitor, &result)
+    leave(handle, true)
+    match result {
+        None: panic(name + " visitor did not return")
+        Some(value): value
+    }
+}
+
+/// Lends the current thread's value to visitor for reading.
+fn With<T, R>(initializer fn() T, name String, visitor fn(T) R) R {
+    read<T, R>(initializer, false, name, visitor)
+}
+
+/// Lends the current thread's value to visitor for editing.
+fn Edit<T, R>(initializer fn() T, name String, visitor fn(&T) R) R {
+    modify<T, R>(initializer, false, name, visitor)
+}
+
+/// Lends the current task's value to visitor for reading.
+fn TaskWith<T transferable, R>(initializer fn() T, name String, visitor fn(T) R) R {
+    read<T, R>(initializer, true, name, visitor)
+}
+
+/// Lends the current task's value to visitor for editing.
+fn TaskEdit<T transferable, R>(initializer fn() T, name String, visitor fn(&T) R) R {
+    modify<T, R>(initializer, true, name, visitor)
+}

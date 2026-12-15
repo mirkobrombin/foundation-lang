@@ -165,6 +165,14 @@ typedef void (*fdn_shared_call)(void);
 uintptr_t fdn_shared_open(void *environment, fdn_shared_call invoke, void (*drop)(void *));
 void *fdn_shared_environment(uintptr_t handle);
 fdn_shared_call fdn_shared_invoke(uintptr_t handle);
+uintptr_t fdn_local_find(uintptr_t key, bool task_local);
+uintptr_t fdn_local_install(uintptr_t key, bool task_local, void *environment,
+                            fdn_shared_call invoke, void (*drop)(void *));
+void *fdn_local_environment(uintptr_t handle);
+fdn_shared_call fdn_local_invoke(uintptr_t handle);
+bool foundation_runtime_local_enter(uintptr_t handle, bool exclusive);
+void foundation_runtime_local_leave(uintptr_t handle, bool exclusive);
+void fdn_local_thread_exit(void);
 uintptr_t foundation_runtime_shared_retain(uintptr_t handle);
 void foundation_runtime_shared_release(uintptr_t handle);
 

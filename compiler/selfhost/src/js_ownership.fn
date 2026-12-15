@@ -130,6 +130,53 @@ fn jsStorageRuntime() String {
         "    return fdnDrop(reader);\n" +
         "}\n" +
         "function fdnSharedVisit(value, visitor) { return value.reader.call(this, visitor); }\n" +
+        "const fdnLocalThread = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
+        "const fdnLocalRootTask = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
+        "function fdnLocalTable(context, taskLocal) {\n" +
+        "    if (!taskLocal) return fdnLocalThread;\n" +
+        "    if (!context || typeof context !== 'object' || !('pending' in context)) return fdnLocalRootTask;\n" +
+        "    if (!context.locals) context.locals = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
+        "    return context.locals;\n" +
+        "}\n" +
+        "function fdnLocalFind(initializer, taskLocal) {\n" +
+        "    const table = fdnLocalTable(this, taskLocal);\n" +
+        "    const cell = table.cells.get(initializer);\n" +
+        "    if (cell) return cell;\n" +
+        "    if (table.closed) return 2n;\n" +
+        "    if (table.pending.has(initializer)) return 1n;\n" +
+        "    table.pending.add(initializer);\n" +
+        "    return 0n;\n" +
+        "}\n" +
+        "function fdnLocalInstall(initializer, taskLocal, store) {\n" +
+        "    const table = fdnLocalTable(this, taskLocal);\n" +
+        "    table.pending.delete(initializer);\n" +
+        "    const cell = { initializer, store, borrows: 0 };\n" +
+        "    table.cells.set(initializer, cell);\n" +
+        "    table.order.push(cell);\n" +
+        "    return cell;\n" +
+        "}\n" +
+        "function fdnLocalVisit(cell, visitor) { return cell.store.call(this, visitor); }\n" +
+        "function fdnLocalEnter(cell, exclusive) {\n" +
+        "    if (exclusive) { if (cell.borrows !== 0) return false; cell.borrows = -1; return true; }\n" +
+        "    if (cell.borrows < 0) return false;\n" +
+        "    cell.borrows += 1;\n" +
+        "    return true;\n" +
+        "}\n" +
+        "function fdnLocalLeave(cell, exclusive) { cell.borrows = exclusive ? 0 : cell.borrows - 1; }\n" +
+        "async function fdnLocalCloseRealm() {\n" +
+        "    await fdnLocalClose(fdnLocalRootTask);\n" +
+        "    await fdnLocalClose(fdnLocalThread);\n" +
+        "}\n" +
+        "async function fdnLocalClose(table) {\n" +
+        "    if (!table) return;\n" +
+        "    table.closed = true;\n" +
+        "    while (table.order.length) {\n" +
+        "        const cell = table.order.pop();\n" +
+        "        if (cell.borrows !== 0) throw new Error('thread-local or task-local value dropped while borrowed');\n" +
+        "        table.cells.delete(cell.initializer);\n" +
+        "        await fdnDrop(cell.store);\n" +
+        "    }\n" +
+        "}\n" +
         "const fdnReceivers = [];\n" +
         "function fdnDrop(value) {\n" +
         "    if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return;\n" +
