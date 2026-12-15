@@ -1,15 +1,22 @@
 const listeners = new WeakMap();
 
-function listen(element, type, listener) {
+function listen(element, type, listener, ownedHandler) {
     let events = listeners.get(element);
     if (!events) {
         events = new Map();
         listeners.set(element, events);
     }
     const previous = events.get(type);
-    if (previous) element.removeEventListener(type, previous);
-    events.set(type, listener);
+    if (previous) {
+        element.removeEventListener(type, previous.listener);
+        dropHandler(previous.ownedHandler);
+    }
+    events.set(type, { listener, ownedHandler });
     element.addEventListener(type, listener);
+}
+
+function dropHandler(handler) {
+    handler?.[Symbol.for('foundation.drop')]?.();
 }
 
 function elementAt(selector, index) {
@@ -176,4 +183,106 @@ export function SetInputValue(selector, value) {
 
 export function Focus(selector) {
     elementAt(selector, 0).focus();
+}
+
+export function Matches(selector, index, condition) {
+    return elementAt(selector, index).matches(condition);
+}
+
+export function PageHidden() {
+    return document.hidden;
+}
+
+export function OnDocumentEvent(event, handler) {
+    listen(document, event, () => handler(), handler);
+}
+
+export function OnElementEvent(selector, event, handler) {
+    const element = elementAt(selector, 0);
+    const listener = () => queueMicrotask(() => {
+        if (listeners.get(element)?.get(event)?.listener === listener) handler();
+    });
+    listen(element, event, listener, handler);
+}
+
+const scheduledTimeouts = new Map();
+
+export function CancelScheduledTimeout(key) {
+    const pending = scheduledTimeouts.get(key);
+    if (!pending) return;
+    scheduledTimeouts.delete(key);
+    window.clearTimeout(pending.timer);
+    dropHandler(pending.handler);
+}
+
+export function ScheduleTimeout(key, milliseconds, handler) {
+    CancelScheduledTimeout(key);
+    const timer = window.setTimeout(() => {
+        scheduledTimeouts.delete(key);
+        try {
+            handler();
+        } finally {
+            dropHandler(handler);
+        }
+    }, milliseconds);
+    scheduledTimeouts.set(key, { timer, handler });
+}
+
+export function Clear(selector, index) {
+    elementAt(selector, index).replaceChildren();
+}
+
+export function SetHash(value) {
+    window.location.hash = value;
+}
+
+export function MoveRelative(selector, target, position) {
+    const element = elementAt(selector, 0);
+    const anchor = elementAt(target, 0);
+    anchor.insertAdjacentElement(position, element);
+}
+
+export function MediaMatches(query) {
+    return window.matchMedia(query).matches;
+}
+
+export function SetStyle(selector, index, name, value) {
+    elementAt(selector, index).style.setProperty(name, value);
+}
+
+export function ScrollToTop() {
+    window.scrollTo(0, 0);
+}
+
+export function OnSwipe(selector, handler) {
+    const element = elementAt(selector, 0);
+    let start;
+    listen(element, 'touchstart', event => { start = event.touches[0]?.clientX; });
+    listen(element, 'touchend', event => {
+        const end = event.changedTouches[0]?.clientX;
+        if (start !== undefined && end !== undefined) handler(end - start);
+        start = undefined;
+    }, handler);
+}
+
+export function AnimateTransform(selector, from, to, milliseconds, easing, handler) {
+    let animation;
+    try {
+        animation = elementAt(selector, 0).animate({ transform: [from, to] }, { duration: milliseconds, easing });
+    } catch (error) {
+        dropHandler(handler);
+        throw error;
+    }
+    const finish = () => {
+        try {
+            handler();
+        } finally {
+            dropHandler(handler);
+        }
+    };
+    animation.finished.then(finish, finish);
+}
+
+export function ValueAsNumber(selector, index) {
+    return elementAt(selector, index).valueAsNumber;
 }
