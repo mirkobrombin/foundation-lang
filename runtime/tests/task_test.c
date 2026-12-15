@@ -3,6 +3,13 @@
 #include <assert.h>
 #include <stdint.h>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
 typedef struct test_frame {
     int32_t input;
     int32_t result;
@@ -170,7 +177,97 @@ static fdn_task *spawn_supervisor_task(uint64_t supervisor,
                           drop_supervisor_task_frame);
 }
 
+typedef struct local_trace {
+    int drops;
+    int polls;
+    bool cancelled;
+} local_trace;
+
+static void record_drop(void *raw) {
+    local_trace *trace = raw;
+    ++trace->drops;
+}
+
+static void check_local(local_trace *trace, bool task, bool fresh) {
+    uintptr_t cell = fdn_local_find(1, task);
+    if (fresh) {
+        assert(cell == 0);
+        assert(fdn_local_find(1, task) == 1);
+        cell = fdn_local_install(1, task, trace, NULL, record_drop);
+    }
+    assert(cell > 2);
+    assert(fdn_local_environment(cell) == trace);
+    assert(fdn_local_find(1, task) == cell);
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI local_worker(void *raw) {
+#else
+static void *local_worker(void *raw) {
+#endif
+    local_trace *trace = raw;
+    check_local(trace, false, true);
+    check_local(trace, true, true);
+    check_local(trace, false, false);
+    assert(trace->drops == 0);
+    return 0;
+}
+
+static fdn_task_poll poll_local(void *raw, bool cancelled) {
+    local_trace *trace = raw;
+    check_local(trace, true, trace->polls == 0);
+    assert(trace->drops == 0);
+    trace->cancelled = cancelled;
+    return ++trace->polls == 1 ? FDN_TASK_PENDING : FDN_TASK_READY;
+}
+
+static void move_local(void *raw, void *output) {
+    local_trace *trace = raw;
+    assert(trace->drops == 1);
+    *(int *)output = trace->polls;
+}
+
+static void finish_local(void *raw) {
+    local_trace *trace = raw;
+    assert(trace->drops == 1);
+}
+
+static void test_locals(void) {
+    local_trace workers[2] = {0};
+    local_trace first = {0};
+    local_trace second = {0};
+    int polls = 0;
+#if defined(_WIN32)
+    HANDLE threads[2];
+    for (int i = 0; i < 2; ++i) {
+        threads[i] = CreateThread(NULL, 0, local_worker, &workers[i], 0, NULL);
+        assert(threads[i] != NULL);
+    }
+    for (int i = 0; i < 2; ++i) {
+        assert(WaitForSingleObject(threads[i], INFINITE) == WAIT_OBJECT_0);
+        assert(CloseHandle(threads[i]));
+    }
+#else
+    pthread_t threads[2];
+    for (int i = 0; i < 2; ++i) {
+        assert(pthread_create(&threads[i], NULL, local_worker, &workers[i]) == 0);
+    }
+    for (int i = 0; i < 2; ++i) {
+        assert(pthread_join(threads[i], NULL) == 0);
+    }
+#endif
+    assert(workers[0].drops == 2 && workers[1].drops == 2);
+    fdn_task *a = fdn_task_spawn(&first, poll_local, move_local, finish_local);
+    fdn_task *b = fdn_task_spawn(&second, poll_local, move_local, finish_local);
+    fdn_task_wait(&a, &polls);
+    assert(polls == 2 && first.drops == 1 && !first.cancelled);
+    assert(second.polls == 1 && second.drops == 0);
+    fdn_task_drop(&b);
+    assert(second.polls == 2 && second.cancelled && second.drops == 1);
+}
+
 int main(void) {
+    test_locals();
     int polls = 0;
     int32_t result = 0;
     bool cancellation_seen = false;

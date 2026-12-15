@@ -1,0 +1,43 @@
+import std.concurrent
+
+@concurrent.Transferable()
+struct Entry {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+@threadlocal
+var ThreadEntry Entry = Entry { label = "thread" }
+
+@tasklocal
+var Request Entry = Entry { label = "root" }
+
+fn Fail() void {
+    Request.Edit(fn(&item Entry) void {
+        item.label = "failed"
+    })
+}
+
+task child() i32 {
+    Request.Edit(fn(&item Entry) void {
+        item.label = "child"
+    })
+    42
+}
+
+fn main() i32 {
+    ThreadEntry.With(fn(item Entry) void { print(item.label + " open") })
+    Request.With(fn(item Entry) void {
+        if item.label == "failed" {
+            panic("visitor failed")
+        }
+        print(item.label + " open")
+    })
+    const pending = spawn child()
+    const result = $pending.wait()
+    Request.With(fn(item Entry) void { print(item.label + " resumed") })
+    result
+}

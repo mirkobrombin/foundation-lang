@@ -1110,14 +1110,16 @@ static BOOL CALLBACK fdn_local_init(PINIT_ONCE once, void *parameter, void **con
     (void)parameter;
     (void)context;
     fdn_local_key = FlsAlloc(fdn_local_destroy);
-    return TRUE;
+    return fdn_local_key != FLS_OUT_OF_INDEXES;
 }
 
 static void fdn_local_register(fdn_local_table *table) {
     if (table->registered) return;
+    if (!InitOnceExecuteOnce(&fdn_local_once, fdn_local_init, NULL, NULL) ||
+        !FlsSetValue(fdn_local_key, &fdn_local_thread)) {
+        fdn_panic_cstr("cannot register thread-local cleanup");
+    }
     table->registered = true;
-    InitOnceExecuteOnce(&fdn_local_once, fdn_local_init, NULL, NULL);
-    if (fdn_local_key != FLS_OUT_OF_INDEXES) FlsSetValue(fdn_local_key, &fdn_local_thread);
 }
 #else
 static pthread_once_t fdn_local_once = PTHREAD_ONCE_INIT;
@@ -1134,10 +1136,11 @@ static void fdn_local_init(void) {
 
 static void fdn_local_register(fdn_local_table *table) {
     if (table->registered) return;
-    table->registered = true;
-    if (pthread_once(&fdn_local_once, fdn_local_init) == 0 && fdn_local_key_ready) {
-        pthread_setspecific(fdn_local_key, &fdn_local_thread);
+    if (pthread_once(&fdn_local_once, fdn_local_init) != 0 || !fdn_local_key_ready ||
+        pthread_setspecific(fdn_local_key, &fdn_local_thread) != 0) {
+        fdn_panic_cstr("cannot register thread-local cleanup");
     }
+    table->registered = true;
 }
 #endif
 
@@ -1222,5 +1225,14 @@ void foundation_runtime_local_leave(uintptr_t handle, bool exclusive) {
 }
 
 void fdn_local_thread_exit(void) {
+    if (fdn_local_thread.registered) {
+#if defined(_WIN32)
+        if (!FlsSetValue(fdn_local_key, NULL)) {
+#else
+        if (pthread_setspecific(fdn_local_key, NULL) != 0) {
+#endif
+            fdn_panic_cstr("cannot unregister thread-local cleanup");
+        }
+    }
     fdn_local_thread_teardown();
 }

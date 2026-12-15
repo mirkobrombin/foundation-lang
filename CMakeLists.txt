@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.5.0 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.5.1 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -8873,6 +8873,8 @@ if(BUILD_TESTING)
             "local-variable-value;FDN2571"
             "local-variable-member;FDN2571"
             "local-variable-transfer;FDN2185"
+            "local-variable-escape;FDN2127"
+            "local-variable-return;FDN2011"
             "local-variable-attribute;FDN2516")
         list(GET local_variable_case 0 local_variable_name)
         list(GET local_variable_case 1 local_variable_code)

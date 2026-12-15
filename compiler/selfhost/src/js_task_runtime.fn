@@ -1,8 +1,7 @@
 package foundation.compiler
 
 fn jsTaskRuntime() String {
-    "const fdnTaskContext = Symbol('Foundation task context');\n" +
-        "const fdnCancellations = new Map();\n" +
+    "const fdnCancellations = new Map();\n" +
         "let fdnCancellationID = 0n;\n" +
         "function fdnCancellationOpen() {\n" +
         "    const id = ++fdnCancellationID;\n" +
@@ -19,7 +18,7 @@ fn jsTaskRuntime() String {
         "}\n" +
         "function fdnTaskStart(run, ...args) {\n" +
         "    const context = { [fdnTaskContext]: true, cancelled: false, pending: new Set() };\n" +
-        "    const finish = async () => { if (context.locals) await fdnLocalClose(context.locals); };\n" +
+        "    const finish = async () => { if (context.locals) await fdnLocalClose.call(context, context.locals); };\n" +
         "    const result = Promise.resolve().then(() => run(context, ...args))\n" +
         "        .then(async value => { await finish(); return value; }, async error => { await finish(); throw error; });\n" +
         "    const task = { context, taken: false, result };\n" +

@@ -40,6 +40,51 @@ token; APIs do not need a second cancellation mechanism for structured shutdown.
 The shared request flag uses release/acquire synchronization. Its native representation is an
 opaque `u64` handle private to the standard library and is not a public package ABI.
 
+## Thread-local and task-local counters
+
+Use `@tasklocal` for the number of attempts made by one request. Use `@threadlocal` for
+a counter shared by requests on the same thread. Here both tasks run on the calling thread's
+cooperative executor. Each sees its own first attempt, and the thread sees two completions.
+
+```foundation
+@threadlocal
+var Completed i32 = 0
+
+@tasklocal
+var Attempts i32 = 0
+
+fn nextAttempt() i32 {
+    Attempts.Edit(fn(&count i32) i32 {
+        const next = count + 1
+        count = next
+        next
+    })
+}
+
+task request() i32 {
+    const attempt = nextAttempt()
+    Completed.Edit(fn(&count i32) void {
+        count = count + 1
+    })
+    attempt
+}
+
+fn main() i32 {
+    const first = spawn request()
+    const second = spawn request()
+    const a = $first.wait()
+    const b = $second.wait()
+    const total = Completed.With(fn(count i32) i32 { count })
+    if a != 1 || b != 1 || total != 2 return 1
+    print("Two requests, one attempt each")
+    0
+}
+```
+
+A worker pool would have a separate completion count on each thread. To count across
+workers, send each completion to a collector over a channel. A spawned task starts with
+fresh values even if the caller initialized its own counter before spawning.
+
 ## Executor transfer
 
 `@concurrent.Transferable()` opts an owned custom-drop struct into the compiler's structural

@@ -116,7 +116,7 @@ try {
             'channel-select-match', 'channel-else', 'channel-close-cancel',
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
             'enum-equality', 'edit-scalar-read', 'collection-at', 'else-fallback', 'channel-else-fallback',
-            'numeric-literal-context', 'shared-owner',
+            'numeric-literal-context', 'shared-owner', 'local-counters', 'thread-local-variable', 'task-local-variable',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),
@@ -136,7 +136,17 @@ try {
         } finally {
             console.log = log;
         }
-        assert.deepEqual(captured, expected);
+        if (name === 'accept/task-local-variable') {
+            assert.deepEqual([...captured].sort(), [...expected].sort());
+            for (const id of ['a', 'b']) {
+                const drop = captured.indexOf('drop request ' + id);
+                assert.ok(captured.indexOf(id + ' child saw unset') < drop);
+                assert.ok(drop < captured.indexOf(id));
+            }
+            assert.deepEqual(captured.slice(-4), ['a', 'b', 'root', 'drop request root']);
+        } else {
+            assert.deepEqual(captured, expected);
+        }
     }
 
     const interop = join(work, 'interop.mjs');
@@ -161,6 +171,42 @@ try {
     assert.equal(rejected.status, 1, rejected.stderr || String(rejected.error));
     assert.match(rejected.stderr, /FDN4150.*unsupported/);
     assert.equal(existsSync(rejectedOutput), false);
+    const dropOutput = join(work, 'local-drop.mjs');
+    const dropResult = emit('local-drop', dropOutput);
+    assert.equal(dropResult.status, 0, dropResult.stderr);
+    const dropping = await import(pathToFileURL(dropOutput));
+    assert.deepEqual(Object.keys(dropping), ['main']);
+    lines.length = 0;
+    try {
+        console.log = value => lines.push(value);
+        assert.equal(await dropping.main(), 42);
+        assert.deepEqual(lines, ['child dropped', 'joined']);
+    } finally {
+        console.log = log;
+    }
+
+    const entry = join(work, 'local-main.mjs');
+    const entryTypes = join(work, 'local-main.d.mts');
+    const entryResult = emit('local-main', entry, '--declarations', entryTypes);
+    assert.equal(entryResult.status, 0, entryResult.stderr || String(entryResult.error));
+    assert.match(readFileSync(entryTypes, 'utf8'), /main\(\): Promise<number>/);
+    const success = await import(pathToFileURL(entry));
+    const failure = await import(pathToFileURL(entry).href + '?failure');
+    lines.length = 0;
+    try {
+        console.log = value => lines.push(value);
+        assert.equal(await success.main(), 42);
+        assert.deepEqual(lines, ['thread open', 'root open', 'child', 'root resumed', 'root', 'thread']);
+        lines.length = 0;
+        const receiver = { pending: new Set() };
+        await failure.Fail.call(receiver);
+        assert.equal(receiver.locals, undefined);
+        await assert.rejects(failure.main(), /visitor failed/);
+        assert.deepEqual(lines, ['thread open', 'failed', 'thread']);
+    } finally {
+        console.log = log;
+    }
+
     const localsOutput = join(work, 'locals.mjs');
     const localsResult = emit('locals', localsOutput);
     assert.equal(localsResult.status, 0, localsResult.stderr || String(localsResult.error));

@@ -132,9 +132,18 @@ Foundation export that can suspend returns a JavaScript `Promise`. Tasks
 and channels use the host event loop. Native C imports, raw memory operations
 and native parallel worker pools require a native target.
 
-Each JavaScript realm, the page or main module and every worker, holds its own thread-local
-values, so workers never share them. Task-local values live in the Foundation task and drop when
-the task settles. A realm's thread-local and root task values drop after the exported `main`
-returns; a module without `main` keeps them for the life of the realm. `With` and `Edit` call
-their visitor as a function value, so in a module that also runs tasks an export that reaches them
-returns a `Promise`.
+## Thread-local and task-local state
+
+Each compiled module instance keeps its own thread-local values. Workers load separate
+instances. A spawned task starts with an empty task-local table and keeps it across waits.
+Outside a spawned task, calls share the module's root task. A module without a `main`
+keeps root and thread state for the lifetime of that instance.
+
+When a program uses local storage, its exported `main` returns a promise. Use `await main()`
+to wait for the result and for cleanup, including when the program throws. Task-local
+destructors run before the waiter resumes. Root task values drop before thread values.
+Call the entry point once. The tables are closed after cleanup.
+
+`With` and `Edit` invoke a function value. In a module with tasks, an export that calls
+either visitor can return a promise. The generated TypeScript declarations show which
+exports to await.

@@ -64,7 +64,8 @@ fn jsEmitClosureDrop(
     &function firFunction,
     id u64
 ) void {
-    jsWrite(&state, "function " + jsFunctionName(id) + "Drop(fdnEnv) {\n")
+    const prefix = "async " if state.inAsync else ""
+    jsWrite(&state, prefix + "function " + jsFunctionName(id) + "Drop(fdnEnv) {\n")
     var index = function.locals.len()
     while index != 0 {
         index -= 1
@@ -73,7 +74,8 @@ fn jsEmitClosureDrop(
             var type = cLocalTypeAt(&function, index)
             const access = jsCaptureSlot(index)
             if !goCaptureModeLoan(local.captureMode) && jsDropsValue(&program, &type) {
-                jsWrite(&state, "\tfdnDrop(" + access + ");\n")
+                const drop = jsDropOperation(&state)
+                jsWrite(&state, "\t" + drop + access + ");\n")
             }
             jsWrite(&state, "\t" + access + " = undefined;\n")
         }

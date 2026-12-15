@@ -22,7 +22,8 @@ fn jsResource(&value semanticType) bool {
 }
 
 fn jsDropOperation(&state jsEmitter) String {
-    "await fdnDrop(" if state.inAsync else "fdnDrop("
+    const prefix = "await " if state.inAsync else ""
+    prefix + "fdnDrop.call(" + jsTaskContext(&state) + ", "
 }
 
 fn jsDropsValue(&program firProgram, &value semanticType) bool {
@@ -90,7 +91,7 @@ fn jsStorageRuntime() String {
         "const fdnResourceDrop = Symbol('Foundation resource');\n" +
         "function fdnClosure(call, environment, drop) {\n" +
         "    const bound = function (...args) { return call.call(this, environment, ...args); };\n" +
-        "    Object.defineProperty(bound, fdnClosureDrop, { value: () => drop(environment) });\n" +
+        "    Object.defineProperty(bound, fdnClosureDrop, { value: context => drop.call(context, environment) });\n" +
         "    return bound;\n" +
         "}\n" +
         "const fdnContractTag = Symbol('Foundation contract');\n" +
@@ -132,9 +133,27 @@ fn jsStorageRuntime() String {
         "function fdnSharedVisit(value, visitor) { return value.reader.call(this, visitor); }\n" +
         "const fdnLocalThread = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
         "const fdnLocalRootTask = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
+        "const fdnLocalActive = new Map();\n" +
+        "async function fdnLocalRun(access, initializer, name, visitor) {\n" +
+        "    const owner = this?.[fdnTaskContext] ? this : fdnLocalRootTask;\n" +
+        "    while (fdnLocalActive.has(initializer)) {\n" +
+        "        const active = fdnLocalActive.get(initializer);\n" +
+        "        if (active.owner === owner) return access.call(this, initializer, name, visitor);\n" +
+        "        await active.done;\n" +
+        "    }\n" +
+        "    let release;\n" +
+        "    const done = new Promise(resolve => { release = resolve; });\n" +
+        "    fdnLocalActive.set(initializer, { owner, done });\n" +
+        "    try { return await access.call(this, initializer, name, visitor); }\n" +
+        "    finally {\n" +
+        "        fdnLocalThread.pending.delete(initializer);\n" +
+        "        fdnLocalActive.delete(initializer);\n" +
+        "        release();\n" +
+        "    }\n" +
+        "}\n" +
         "function fdnLocalTable(context, taskLocal) {\n" +
         "    if (!taskLocal) return fdnLocalThread;\n" +
-        "    if (!context || typeof context !== 'object' || !('pending' in context)) return fdnLocalRootTask;\n" +
+        "    if (!context?.[fdnTaskContext]) return fdnLocalRootTask;\n" +
         "    if (!context.locals) context.locals = { cells: new Map(), order: [], pending: new Set(), closed: false };\n" +
         "    return context.locals;\n" +
         "}\n" +
@@ -155,7 +174,13 @@ fn jsStorageRuntime() String {
         "    table.order.push(cell);\n" +
         "    return cell;\n" +
         "}\n" +
-        "function fdnLocalVisit(cell, visitor) { return cell.store.call(this, visitor); }\n" +
+        "function fdnLocalVisit(cell, visitor) {\n" +
+        "    const fail = error => { fdnLocalLeave(cell, cell.borrows < 0); throw error; };\n" +
+        "    try {\n" +
+        "        const result = cell.store.call(this, visitor);\n" +
+        "        return result?.then ? result.catch(fail) : result;\n" +
+        "    } catch (error) { return fail(error); }\n" +
+        "}\n" +
         "function fdnLocalEnter(cell, exclusive) {\n" +
         "    if (exclusive) { if (cell.borrows !== 0) return false; cell.borrows = -1; return true; }\n" +
         "    if (cell.borrows < 0) return false;\n" +
@@ -164,8 +189,8 @@ fn jsStorageRuntime() String {
         "}\n" +
         "function fdnLocalLeave(cell, exclusive) { cell.borrows = exclusive ? 0 : cell.borrows - 1; }\n" +
         "async function fdnLocalCloseRealm() {\n" +
-        "    await fdnLocalClose(fdnLocalRootTask);\n" +
-        "    await fdnLocalClose(fdnLocalThread);\n" +
+        "    try { await fdnLocalClose(fdnLocalRootTask); }\n" +
+        "    finally { await fdnLocalClose(fdnLocalThread); }\n" +
         "}\n" +
         "async function fdnLocalClose(table) {\n" +
         "    if (!table) return;\n" +
@@ -174,16 +199,16 @@ fn jsStorageRuntime() String {
         "        const cell = table.order.pop();\n" +
         "        if (cell.borrows !== 0) throw new Error('thread-local or task-local value dropped while borrowed');\n" +
         "        table.cells.delete(cell.initializer);\n" +
-        "        await fdnDrop(cell.store);\n" +
+        "        await fdnDrop.call(this, cell.store);\n" +
         "    }\n" +
         "}\n" +
         "const fdnReceivers = [];\n" +
         "function fdnDrop(value) {\n" +
         "    if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return;\n" +
-        "    if (typeof value === 'function') return value[fdnClosureDrop]?.();\n" +
+        "    if (typeof value === 'function') return value[fdnClosureDrop]?.(this);\n" +
         "    if (value[fdnResourceDrop]) return value[fdnResourceDrop]();\n" +
         "    if (value[fdnContractTag]) {\n" +
-        "        if (value.owned) return fdnDrop(fdnContractData(value, [], false, true));\n" +
+        "        if (value.owned) return fdnDrop.call(this, fdnContractData(value, [], false, true));\n" +
         "        return;\n" +
         "    }\n" +
         "    const descriptor = fdnLayouts[value[0]];\n" +
@@ -192,23 +217,23 @@ fn jsStorageRuntime() String {
         "    if (descriptor.drop) {\n" +
         "        const receiver = fdnReceivers.pop() ?? { value: undefined };\n" +
         "        receiver.value = value;\n" +
-        "        const done = descriptor.drop(receiver);\n" +
+        "        const done = descriptor.drop.call(this, receiver);\n" +
         "        const finish = () => {\n" +
         "            const replacement = receiver.value;\n" +
         "            receiver.value = undefined;\n" +
         "            if (fdnReceivers.length < 32) fdnReceivers.push(receiver);\n" +
-        "            return fdnReleaseStorage(replacement, replacement === value ? descriptor : fdnLayouts[replacement[0]]);\n" +
+        "            return fdnReleaseStorage.call(this, replacement, replacement === value ? descriptor : fdnLayouts[replacement[0]]);\n" +
         "        };\n" +
         "        return done?.then ? done.then(finish) : finish();\n" +
         "    }\n" +
-        "    return fdnReleaseStorage(value, descriptor);\n" +
+        "    return fdnReleaseStorage.call(this, value, descriptor);\n" +
         "}\n" +
         "function fdnReleaseStorage(value, descriptor) {\n" +
         "    value[0] = undefined;\n" +
         "    let pending;\n" +
         "    const drop = index => {\n" +
-        "        if (pending) pending = pending.then(() => fdnDrop(value[index]));\n" +
-        "        else pending = fdnDrop(value[index]);\n" +
+        "        if (pending) pending = pending.then(() => fdnDrop.call(this, value[index]));\n" +
+        "        else pending = fdnDrop.call(this, value[index]);\n" +
         "    };\n" +
         "    if (descriptor.variants) {\n" +
         "        if (descriptor.variants[value[1]]) drop(2);\n" +

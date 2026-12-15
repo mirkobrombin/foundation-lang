@@ -1,6 +1,6 @@
 # 0032: Thread-local and task-local variables
 
-Status: proposed
+Status: accepted
 
 ## User problem
 
@@ -127,13 +127,13 @@ access after the value dropped.
   drop through a thread-exit key, and after `main` returns on the main thread. Task tables hang
   from the task and drop when its poll returns ready.
 - LLVM, C, and JavaScript lower the `find`, `install`, and `visit` operations. JavaScript keeps
-  one table per realm and one per task context, and the exported `main` drops the realm's values.
+  one table per module instance and one per task context, and the exported `main` drops the realm's values.
 
 ## Tests
 
 Accepted programs cover lazy initialization, read and edit visitors, nested reads, drop order at
-thread exit and at task completion and cancellation, isolation between spawned tasks, a task that
-moves between pool workers, and worker isolation in JavaScript. Rejected programs cover each new
+thread exit and at task completion and cancellation, isolation between spawned tasks, suspension and resumption,
+and worker isolation in JavaScript. Rejected programs cover each new
 diagnostic, a non-transferable task-local type, and a visitor that tries to return or capture
 the borrow. Panic tests cover reentrant edits and access during initialization.
 

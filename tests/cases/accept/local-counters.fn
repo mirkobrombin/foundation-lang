@@ -1,0 +1,32 @@
+@threadlocal
+var Completed i32 = 0
+
+@tasklocal
+var Attempts i32 = 0
+
+fn nextAttempt() i32 {
+    Attempts.Edit(fn(&count i32) i32 {
+        const next = count + 1
+        count = next
+        next
+    })
+}
+
+task request() i32 {
+    const attempt = nextAttempt()
+    Completed.Edit(fn(&count i32) void {
+        count = count + 1
+    })
+    attempt
+}
+
+fn main() i32 {
+    const first = spawn request()
+    const second = spawn request()
+    const a = $first.wait()
+    const b = $second.wait()
+    const total = Completed.With(fn(count i32) i32 { count })
+    if a != 1 || b != 1 || total != 2 return 1
+    print("Two requests, one attempt each")
+    0
+}

@@ -1,0 +1,32 @@
+import std.concurrent
+
+@tasklocal
+var Stamp i32 = 0
+
+@concurrent.Transferable()
+struct Tracked {
+    id i32
+
+    fn drop(&self) void {
+        const stamp = Stamp.With(fn(value i32) i32 { value })
+        if stamp != self.id {
+            panic("drop used the wrong task")
+        }
+        print("child dropped")
+    }
+}
+
+@tasklocal
+var Resource Tracked = Tracked { id = 42 }
+
+task work() i32 {
+    Stamp.Edit(fn(&value i32) void { value = 42 })
+    Resource.With(fn(item Tracked) i32 { item.id })
+}
+
+fn main() i32 {
+    const pending = spawn work()
+    const result = $pending.wait()
+    print("joined")
+    result
+}

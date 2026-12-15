@@ -102,7 +102,8 @@ fn jsFunctionSupported(&function firFunction) bool {
 }
 
 fn jsRuntime() String {
-    "class FdnReturn { constructor(value) { this.value = value; } }\n" +
+    "const fdnTaskContext = Symbol('Foundation task context');\n" +
+        "class FdnReturn { constructor(value) { this.value = value; } }\n" +
         "class FdnLoop { constructor(again) { this.again = again; } }\n" +
         "const fdnRanges = {\n" +
         "    I8: [-128n, 127n], I16: [-32768n, 32767n], I32: [-2147483648n, 2147483647n],\n" +
@@ -742,6 +743,12 @@ fn jsEmitFunctionBody(&state jsEmitter, &program firProgram, &function firFuncti
     }
 }
 
+fn jsPublicFunction(function firFunction) bool {
+    const name = metadataShortName(function.name)
+    if text.EndsWith(name, "$tasklocal") || text.EndsWith(name, "$threadlocal") return false
+    function.exported || name == "main"
+}
+
 fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, id u64) void {
     if !jsFunctionSupported(&function) {
         discard jsFail(&state, "unsupported function " + function.name, function.sourceSpan)
@@ -750,7 +757,7 @@ fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, 
     const name = jsFunctionName(id)
     const publicName = metadataShortName(function.name)
     const exported = function.packageName == state.root && !function.method &&
-        !function.closure && !function.generic && (function.exported || publicName == "main")
+        !function.closure && !function.generic && jsPublicFunction(function)
     var aggregateBoundary = exported && !jsScalarType(&function.returnType)
     state.temporaries = 0
     state.inAsync = firBoolAt(&state.suspends, id)
@@ -792,7 +799,14 @@ fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, 
     }
     jsMark(&state, function.sourceSpan, 0)
     const asyncPrefix = "async " if state.inAsync else ""
-    jsWrite(&state, asyncPrefix + "function " + name + "(" + parameters + ") {\n")
+    var implementation = text.Copy(name)
+    if state.inAsync && function.packageName == "std.local" &&
+        (publicName == "With" || publicName == "Edit") {
+        implementation += "Access"
+        jsWrite(&state, "function " + name + "(...args) { return fdnLocalRun.call(this, " +
+            implementation + ", ...args); }\n")
+    }
+    jsWrite(&state, asyncPrefix + "function " + implementation + "(" + parameters + ") {\n")
     jsWrite(&state, checkedArguments)
     const interactive = state.repl && publicName == "Evaluate"
     const saved = replace state.output with text.NewBuilder()
@@ -845,21 +859,23 @@ fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, 
             }
             if function.taskFunction {
                 state.concurrent = true
-                const close = ".then(async value => { await fdnLocalCloseRealm(); return value; })" if
-                    closesLocals else ""
-                jsWrite(&state, "export function " + publicName + "(...args) {\n" +
-                    "    return fdnTaskWait(fdnTaskStart(" + name + ", ...args))" + close + ";\n}\n")
+            }
+            if closesLocals {
+                const run = "fdnTaskWait(fdnTaskStart(" + name + ", ...args))" if
+                    function.taskFunction else name + "(...args)"
+                jsWrite(&state, "export async function " + publicName + "(...args) {\n" +
+                    "    try { return await " + run + "; }\n" +
+                    "    finally { await fdnLocalCloseRealm(); }\n}\n")
             } else {
-                if closesLocals {
+                if function.taskFunction {
                     jsWrite(&state, "export function " + publicName + "(...args) {\n" +
-                        "    const value = " + name + "(...args);\n" +
-                        "    fdnLocalCloseRealm();\n    return value;\n}\n")
+                        "    return fdnTaskWait(fdnTaskStart(" + name + ", ...args));\n}\n")
                 } else {
                     jsWrite(&state, "export { " + name + " as " + publicName + " };\n")
                 }
             }
             const resultType = jsTypeScriptType(&result)
-            const outputType = "Promise<" + resultType + ">" if state.inAsync else resultType
+            const outputType = "Promise<" + resultType + ">" if state.inAsync || closesLocals else resultType
             goWrite(&state.declarations, "export function " + publicName + "(" + signature +
                 "): " + outputType + ";\n")
         }
@@ -976,7 +992,7 @@ fn jsSpecializedProgram(&source firProgram, packageName String) own jsCompiledPr
         var function = cFunctionAt(&source, index)
         if function.packageName == packageName && !function.method && function.hasBody &&
             function.typeParameterCount == 0 &&
-            (function.exported || metadataShortName(function.name) == "main") {
+            jsPublicFunction(function) {
             var arguments = newArena<semanticType>()
             discard roots.add(instantiateMonomorphFunction(&state, &source, index, &arguments))
         }
