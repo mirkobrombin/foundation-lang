@@ -1,57 +1,66 @@
 package website.port
 
 import foundation.browser
-import foundation.javascript
+import std.format
+import std.text
 
-@javascript.Import(module = "./intro.js", name = "readIndex")
 fn readIndex(name String) i32 {
-    discard name
-    panic("readIndex requires the browser")
+    const value = browser.Attribute("#lessons", 0, "data-" + name)
+    const length = text.ByteLen(value)
+    var index u64 = 0
+    var number i32 = 0
+    while index < length {
+        const byte = match text.ByteAt(value, index) {
+            Ok(byte): byte
+            Err(_): 0
+        }
+        if byte < 48 || byte > 57 return 0
+        const digit = i32.From(byte - 48) else { return 0 }
+        number = number * 10 + digit
+        index += 1
+    }
+    number
 }
 
-@javascript.Import(module = "./intro.js", name = "writeIndex")
 fn writeIndex(name String, value i32) void {
-    discard name
-    discard value
-    panic("writeIndex requires the browser")
+    browser.SetAttribute("#lessons", 0, "data-" + name, format.I32(value))
 }
 
-@javascript.Import(module = "./intro.js", name = "readFlag")
 fn readFlag(name String) bool {
-    discard name
-    panic("readFlag requires the browser")
+    browser.Attribute("#lessons", 0, "data-" + name) == "true"
 }
 
-@javascript.Import(module = "./intro.js", name = "writeFlag")
 fn writeFlag(name String, value bool) void {
-    discard name
-    discard value
-    panic("writeFlag requires the browser")
+    browser.SetAttribute("#lessons", 0, "data-" + name, "true" if value else "false")
 }
 
-@javascript.Import(module = "./intro.js", name = "isDocumentHidden")
-fn isDocumentHidden() bool { panic("isDocumentHidden requires the browser") }
+fn reducedMotion() bool { browser.MediaMatches("(prefers-reduced-motion: reduce)") }
 
-@javascript.Import(module = "./intro.js", name = "reducedMotion")
-fn reducedMotion() bool { panic("reducedMotion requires the browser") }
-
-@javascript.Import(module = "./intro.js", name = "setProgress")
-fn setProgress(index i32, percent f64) void {
-    discard index
-    discard percent
-    panic("setProgress requires the browser")
+fn setProgress(index i32, percent String) void {
+    browser.SetStyle("#lessons .reel-progress button", index, "--played", percent + "%")
 }
 
-@javascript.Import(module = "./intro.js", name = "setPaused")
-fn setPaused(paused bool) void {
-    discard paused
-    panic("setPaused requires the browser")
-}
-
-@javascript.Import(module = "./intro.js", name = "showReels")
 fn showReels(open bool) void {
-    discard open
-    panic("showReels requires the browser")
+    const source = ".lab" if open else "#lessons"
+    const flat = "perspective(1400px) rotateY(0deg)"
+    const exit = "perspective(1400px) rotateY(90deg)" if open else "perspective(1400px) rotateY(-90deg)"
+    const duration = 0 if reducedMotion() else 240
+    browser.SetAttribute(source, 0, "inert", "")
+    browser.ScrollToTop()
+    const reveal = fn() void capture(var open, var duration) {
+        const source = ".lab" if open else "#lessons"
+        const target = "#lessons" if open else ".lab"
+        const entry = "perspective(1400px) rotateY(-90deg)" if open else "perspective(1400px) rotateY(90deg)"
+        browser.SetHidden(source, 0, true)
+        browser.SetHidden(target, 0, false)
+        browser.RemoveAttribute(target, 0, "inert")
+        const finish = fn() void capture(var open) {
+            Flipped(open)
+            browser.Focus("#pause-lessons" if open else "#readme-tab")
+        }
+        browser.AnimateTransform(target, entry, "perspective(1400px) rotateY(0deg)", duration, "ease-out", $finish)
+    }
+    browser.AnimateTransform(source, flat, exit, duration, "ease-in", $reveal)
 }
 
 fn changeView(open bool) void {
@@ -77,7 +86,7 @@ fn showStep(requested i32) void {
     while index < count {
         browser.SetHidden(steps, index, index != current)
         browser.SetAttribute(buttons, index, "aria-current", "step" if index == current else "false")
-        setProgress(index, 100.0 if index < current else 0.0)
+        setProgress(index, "100" if index < current else "0")
         index += 1
     }
     if current == 0 {
@@ -92,28 +101,21 @@ fn showStep(requested i32) void {
 fn play(paused bool) void {
     writeFlag("paused", paused)
     browser.SetText("#pause-lessons", 0, "Play" if paused else "Pause")
-    setPaused(paused)
+
 }
 
 fn tick() void {
     if readFlag("changing") || !readFlag("open") return
-    if !isDocumentHidden() && !readFlag("paused") {
+    if !browser.PageHidden() && !readFlag("paused") {
         const elapsed = readIndex("elapsed") + 50
         const current = readIndex("current")
         writeIndex("elapsed", elapsed)
-        setElapsed(current, elapsed)
+        setProgress(current, format.I32(elapsed / 120))
         if elapsed >= 12000 { showStep(current + 1) }
     }
     if !readFlag("changing") {
         writeIndex("timer", browser.After(50, tick))
     }
-}
-
-@javascript.Import(module = "./intro.js", name = "setElapsed")
-fn setElapsed(index i32, elapsed i32) void {
-    discard index
-    discard elapsed
-    panic("setElapsed requires the browser")
 }
 
 fn Flipped(open bool) void {
@@ -152,5 +154,7 @@ fn InstallReels() void {
     browser.OnClick("#previous-lesson", previousStep)
     browser.OnClick("#skip-lessons", openEditor)
     browser.OnClick("#intro-again", replay)
+    browser.OnKey(ReelKey)
+    browser.OnSwipe("#lessons", SlideBy)
     Flipped(true)
 }

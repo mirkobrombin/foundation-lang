@@ -1,4 +1,4 @@
-import { InsertText, TerminalKey } from './terminal.fn';
+import { InsertText, SplitTerminalLine, TerminalKey } from './terminal.fn';
 
 const terminals = [];
 
@@ -34,25 +34,13 @@ export function clearHistory(id) {
     terminals[id].history.length = 0;
 }
 
-export function size(text) {
-    return Array.from(text).length;
-}
-
-export function slice(text, start, end) {
-    return Array.from(text).slice(start, end).join('');
-}
-
-export function startsWith(text, prefix) {
-    return text.startsWith(prefix);
-}
-
 export function drawTerminal(id) {
     const { screen, prompt, line, position } = terminals[id];
-    const characters = Array.from(line);
+    const parts = SplitTerminalLine(line, position);
     const caret = document.createElement('span');
     caret.className = 'block-cursor';
-    caret.textContent = characters[position] || ' ';
-    prompt.replaceChildren(characters.slice(0, position).join(''), caret, characters.slice(position + 1).join(''));
+    caret.textContent = parts.Caret;
+    prompt.replaceChildren(parts.Before, caret, parts.After);
     screen.scrollTop = screen.scrollHeight;
 }
 

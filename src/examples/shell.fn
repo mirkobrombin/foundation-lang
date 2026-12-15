@@ -37,37 +37,51 @@ fn record(value String) void {
     panic("record requires the shell")
 }
 
-@javascript.Import(module = "./shell.js", name = "invocation")
+fn shellByte(value String, index u64) u64 {
+    match text.ByteAt(value, index) {
+        Ok(byte): byte
+        Err(_): 0
+    }
+}
+
+fn shellSlice(value String, start u64, end u64) String {
+    match text.Slice(value, start, end) {
+        Ok(part): part
+        Err(_): ""
+    }
+}
+
 fn invocation(value String, partial bool) String {
-    discard value
-    discard partial
-    panic("invocation requires the shell")
+    const verb = "cd" if text.StartsWith(value, "cd(\"") else "cat"
+    if verb == "cat" && !text.StartsWith(value, "cat(\"") return ""
+    const prefix = text.ByteLen(verb) + 2
+    const length = text.ByteLen(value)
+    var end = length
+    if !partial {
+        if length < prefix + 2 || !text.EndsWith(value, "\")") return ""
+        end -= 2
+    }
+    var index = prefix
+    while index < end {
+        if shellByte(value, index) == 34 return ""
+        index += 1
+    }
+    text.Copy(verb)
 }
 
-@javascript.Import(module = "./shell.js", name = "argument")
 fn argument(value String, partial bool) String {
-    discard value
-    discard partial
-    panic("argument requires the shell")
+    const start u64 = 4 if text.StartsWith(value, "cd") else 5
+    const length = text.ByteLen(value)
+    shellSlice(value, start, length if partial else length - 2)
 }
 
-@javascript.Import(module = "./shell.js", name = "part")
-fn part(value String, index i32) String {
-    discard value
-    discard index
-    panic("part requires the shell")
-}
-
-@javascript.Import(module = "./shell.js", name = "partCount")
-fn partCount(value String) i32 {
-    discard value
-    panic("partCount requires the shell")
-}
-
-@javascript.Import(module = "./shell.js", name = "parent")
 fn parent(value String) String {
-    discard value
-    panic("parent requires the shell")
+    var index = text.ByteLen(value)
+    while index > 0 {
+        index -= 1
+        if shellByte(value, index) == 47 return shellSlice(value, 0, index)
+    }
+    ""
 }
 
 @javascript.Import(module = "./shell.js", name = "input")
@@ -86,14 +100,18 @@ fn append(command String, result String, cwd String) void {
 
 fn resolvePath(cwd String, value String) String {
     var path = "" if cwd == "/" || text.StartsWith(value, "/") else text.Copy(cwd)
-    const count = partCount(value)
-    var index i32 = 0
-    while index < count {
-        const name = part(value, index)
-        if name == ".." {
-            path = parent(path)
-        } else {
-            if name != "." && name != "" { path = path + "/" + name }
+    const length = text.ByteLen(value)
+    var start u64 = 0
+    var index u64 = 0
+    while index <= length {
+        if index == length || shellByte(value, index) == 47 {
+            const name = shellSlice(value, start, index)
+            if name == ".." {
+                path = parent(path)
+            } else {
+                if name != "." && name != "" { path = path + "/" + name }
+            }
+            start = index + 1
         }
         index += 1
     }

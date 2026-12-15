@@ -1,17 +1,49 @@
 package website.repl
 
-import foundation.javascript
+import std.text
 
-@javascript.Import(module = "./submission.js", name = "firstWord")
-fn firstWord(source String) String {
-    discard source
-    panic("firstWord requires JavaScript")
+fn byteAt(source String, index u64) u64 {
+    match text.ByteAt(source, index) {
+        Ok(value): value
+        Err(_): 0
+    }
 }
 
-@javascript.Import(module = "./submission.js", name = "assignment")
+fn nameStart(byte u64) bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+fn wordEnd(source String) u64 {
+    const length = text.ByteLen(source)
+    var index u64 = 0
+    while index < length {
+        const byte = byteAt(source, index)
+        if !(nameStart(byte) || (byte >= 48 && byte <= 57)) return index
+        index += 1
+    }
+    index
+}
+
+fn firstWord(source String) String {
+    match text.Slice(source, 0, wordEnd(source)) {
+        Ok(value): value
+        Err(_): ""
+    }
+}
+
 fn assignment(source String) bool {
-    discard source
-    panic("assignment requires JavaScript")
+    if !nameStart(byteAt(source, 0)) return false
+    const length = text.ByteLen(source)
+    var index = wordEnd(source)
+    while index < length {
+        const byte = byteAt(source, index)
+        if byte != 32 && (byte < 9 || byte > 13) break
+        index += 1
+    }
+    const operator = byteAt(source, index)
+    const next = byteAt(source, index + 1)
+    if operator == 61 return next != 61
+    next == 61 && (operator == 43 || operator == 45 || operator == 42 || operator == 47 || operator == 37)
 }
 
 fn Classify(command String) i32 {
@@ -34,4 +66,27 @@ fn BuildSubmission(imports String, functions String, statements String, command 
     if kind == 3 || kind == 4 { program += command + "\n" }
     if kind == 0 { program += "discard (" + command + "\n)\n" }
     program + "}"
+}
+
+struct Session {
+    Imports String
+    Functions String
+    Statements String
+}
+
+fn NewSession() Session {
+    Session { Imports = "" Functions = "" Statements = "" }
+}
+
+fn PrepareSubmission(session Session, command String, marker String, kind i32) String {
+    BuildSubmission(session.Imports, session.Functions, session.Statements, command, marker, kind)
+}
+
+fn RecordSubmission(session Session, command String, kind i32) Session {
+    const line = command + "\n"
+    Session {
+        Imports = session.Imports + line if kind == 1 else text.Copy(session.Imports)
+        Functions = session.Functions + line if kind == 2 else text.Copy(session.Functions)
+        Statements = session.Statements + line if kind == 3 else text.Copy(session.Statements)
+    }
 }

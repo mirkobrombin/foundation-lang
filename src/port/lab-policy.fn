@@ -1,6 +1,7 @@
 package website.port
 
 import foundation.javascript
+import std.format
 import std.text
 
 @javascript.Import(module = "./lab.js", name = "hintPattern")
@@ -41,4 +42,140 @@ fn FirstMismatch(fixtures i32) i32 {
         index += 1
     }
     -1
+}
+
+@javascript.Import(module = "./lab.js", name = "appendDiagnostic")
+fn appendDiagnostic(line i32, column i32, message String) void {
+    discard line
+    discard column
+    discard message
+    panic("appendDiagnostic requires the editor")
+}
+
+struct DiagnosticNumber {
+    Value i32
+    End u64
+    Valid bool
+}
+
+fn diagnosticByte(source String, offset u64) u64 {
+    const value = text.ByteAt(source, offset) else { return 0 }
+    value
+}
+
+fn diagnosticSlice(source String, start u64, end u64) String {
+    const value = text.Slice(source, start, end) else { return "" }
+    value
+}
+
+fn diagnosticNumber(source String, offset u64, limit u64) DiagnosticNumber {
+    var position = offset
+    var value i32 = 0
+    while position < limit {
+        const byte = diagnosticByte(source, position)
+        if byte < 48 || byte > 57 break
+        const digit = i32.From(byte - 48) else { break }
+        if value > 214748364 || (value == 214748364 && digit > 7) {
+            return DiagnosticNumber { Value = 0 End = position Valid = false }
+        }
+        value = value * 10 + digit
+        position += 1
+    }
+    DiagnosticNumber { Value = value End = position Valid = offset != position }
+}
+
+fn displayDiagnostic(source String, start u64, end u64) bool {
+    var position = start
+    while position + 9 < end {
+        if diagnosticByte(source, position) == 110 &&
+            diagnosticSlice(source, position, position + 9) == "notes.fn:" {
+            const row = diagnosticNumber(source, position + 9, end)
+            if row.Valid && diagnosticByte(source, row.End) == 58 {
+                const column = diagnosticNumber(source, row.End + 1, end)
+                if column.Valid && column.End + 2 < end &&
+                    diagnosticByte(source, column.End) == 58 && diagnosticByte(source, column.End + 1) == 32 {
+                    const line = 1 if row.Value == 0 else row.Value
+                    appendDiagnostic(line, column.Value, diagnosticSlice(source, column.End + 2, end))
+                    return true
+                }
+            }
+        }
+        position += 1
+    }
+    false
+}
+
+fn PublishDiagnostics(source String) String {
+    const size = text.ByteLen(source)
+    var start u64 = 0
+    var position u64 = 0
+    var found = false
+    while position <= size {
+        if position == size || diagnosticByte(source, position) == 10 {
+            if displayDiagnostic(source, start, position) { found = true }
+            start = position + 1
+        }
+        position += 1
+    }
+    if found return ""
+    if text.Contains(source, "bridge.fn") {
+        return "Check the entry point. Expected fn command(&notes collections.Queue<Note>, line String) String.\n" + source
+    }
+    text.Copy(source)
+}
+
+fn CompareOutput(command String, actual String, expected String) String {
+    "$ " + command + "\n" + actual + "\nExpected: " + expected + "\n"
+}
+
+fn editorWidth(byte u64) i32 {
+    if byte >= 128 && byte < 192 return 0
+    2 if byte >= 240 else 1
+}
+
+fn EditorCursor(prefix String) String {
+    const length = text.ByteLen(prefix)
+    var line i32 = 1
+    var column i32 = 1
+    var index u64 = 0
+    while index < length {
+        const byte = diagnosticByte(prefix, index)
+        if byte == 10 {
+            line += 1
+            column = 1
+        } else {
+            column += editorWidth(byte)
+        }
+        index += 1
+    }
+    "Ln " + format.I32(line) + ", Col " + format.I32(column)
+}
+
+fn EditorOffset(source String, targetLine i32, targetColumn i32) i32 {
+    const length = text.ByteLen(source)
+    var line i32 = 1
+    var index u64 = 0
+    var offset i32 = 0
+    while index < length && line < targetLine {
+        const byte = diagnosticByte(source, index)
+        if byte == 10 { line += 1 }
+        offset += editorWidth(byte)
+        index += 1
+    }
+    offset + targetColumn - 1
+}
+
+fn EditorLines(source String) String {
+    const length = text.ByteLen(source)
+    var line i32 = 1
+    var output = "1"
+    var index u64 = 0
+    while index < length {
+        if diagnosticByte(source, index) == 10 {
+            line += 1
+            output += "\n" + format.I32(line)
+        }
+        index += 1
+    }
+    output
 }

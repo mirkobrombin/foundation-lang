@@ -1,45 +1,35 @@
 package website.reference
 
+import foundation.browser
 import foundation.javascript
 import std.text
 
-@javascript.Import(module = "./highlight.js", name = "codeUnit")
-fn codeUnit(source String, index i32) i32 {
-    discard source
-    discard index
-    panic("codeUnit requires JavaScript")
+fn codeUnit(source String, index u64) u64 {
+    match text.ByteAt(source, index) {
+        Ok(value): value
+        Err(_): 0
+    }
 }
 
-@javascript.Import(module = "./highlight.js", name = "codeLength")
-fn codeLength(source String) i32 {
-    discard source
-    panic("codeLength requires JavaScript")
-}
-
-@javascript.Import(module = "./highlight.js", name = "segment")
-fn segment(source String, start i32, end i32) String {
-    discard source
-    discard start
-    discard end
-    panic("segment requires JavaScript")
+fn segment(source String, start u64, end u64) String {
+    const value = text.Slice(source, start, end) else { return "" }
+    value
 }
 
 @javascript.Import(module = "./highlight.js", name = "appendToken")
-fn appendToken(source String, start i32, end i32, kind String) void {
-    discard source
-    discard start
-    discard end
+fn appendToken(value String, kind String) void {
+    discard value
     discard kind
     panic("appendToken requires the browser")
 }
 
-fn digit(code i32) bool { code >= 48 && code <= 57 }
+fn digit(code u64) bool { code >= 48 && code <= 57 }
 
-fn letter(code i32) bool {
+fn letter(code u64) bool {
     code >= 65 && code <= 90 || code >= 97 && code <= 122 || code == 95
 }
 
-fn word(code i32) bool { letter(code) || digit(code) }
+fn word(code u64) bool { letter(code) || digit(code) }
 
 fn keywordKind(token String) String {
     const word = " " + token + " "
@@ -50,7 +40,7 @@ fn keywordKind(token String) String {
     ""
 }
 
-fn stringEnd(source String, start i32, count i32, quote i32) i32 {
+fn stringEnd(source String, start u64, count u64, quote u64) u64 {
     var end = start + 1
     while end < count {
         const code = codeUnit(source, end)
@@ -64,7 +54,7 @@ fn stringEnd(source String, start i32, count i32, quote i32) i32 {
     end
 }
 
-fn commentEnd(source String, start i32, count i32, block bool) i32 {
+fn commentEnd(source String, start u64, count u64, block bool) u64 {
     var end = start + 2
     while end < count {
         const code = codeUnit(source, end)
@@ -75,7 +65,7 @@ fn commentEnd(source String, start i32, count i32, block bool) i32 {
     end
 }
 
-fn decimalEnd(source String, start i32, count i32) i32 {
+fn decimalEnd(source String, start u64, count u64) u64 {
     var end = start
     while end < count && (digit(codeUnit(source, end)) || codeUnit(source, end) == 95) {
         end += 1
@@ -83,7 +73,7 @@ fn decimalEnd(source String, start i32, count i32) i32 {
     end
 }
 
-fn numberEnd(source String, start i32, count i32) i32 {
+fn numberEnd(source String, start u64, count u64) u64 {
     const prefix = codeUnit(source, start + 1)
     if codeUnit(source, start) == 48 && (prefix == 120 || prefix == 98 || prefix == 111) {
         var end = start + 2
@@ -106,9 +96,9 @@ fn numberEnd(source String, start i32, count i32) i32 {
 }
 
 fn Highlight(source String) void {
-    const count = codeLength(source)
-    var start i32 = 0
-    var plain i32 = 0
+    const count = text.ByteLen(source)
+    var start u64 = 0
+    var plain u64 = 0
     while start < count {
         const code = codeUnit(source, start)
         const next = codeUnit(source, start + 1)
@@ -133,11 +123,100 @@ fn Highlight(source String) void {
             kind = "attribute" if code == 64 else keywordKind(segment(source, start, end))
         }
         if kind != "" {
-            appendToken(source, plain, start, "")
-            appendToken(source, start, end, kind)
+            appendToken(segment(source, plain, start), "")
+            appendToken(segment(source, start, end), kind)
             plain = end
         }
         start = end
     }
-    appendToken(source, plain, count, "")
+    appendToken(segment(source, plain, count), "")
+}
+
+@javascript.Import(module = "./highlight.js", name = "paintCode")
+fn paintCode(selector String, index i32, source String) void {
+    discard selector
+    discard index
+    discard source
+    panic("paintCode requires the browser")
+}
+
+fn tokenEnd(source String, start u64) u64 {
+    const length = text.ByteLen(source)
+    var end = start
+    while end < length && word(codeUnit(source, end)) {
+        end += 1
+    }
+    end
+}
+
+fn inlineFoundation(source String) bool {
+    const first = codeUnit(source, 0)
+    if first == 64 return letter(codeUnit(source, 1))
+    if first == 38 || first == 36 {
+        if !letter(codeUnit(source, 1)) return false
+        const end = tokenEnd(source, 1)
+        const rest = browser.Trim(segment(source, end, text.ByteLen(source)))
+        return letter(codeUnit(rest, 0))
+    }
+    const end = tokenEnd(source, 0)
+    const token = segment(source, 0, end)
+    const following = codeUnit(source, end)
+    if keywordKind(token) == "type" || token == "Shared" {
+        return following == 0 || following == 60 || following == 40 || following == 91
+    }
+    if following != 0 && following != 32 && (following < 9 || following > 13) return false
+    const inlineKeywords = " fn state_machine contract methods struct enum task pipeline saga unsafe const var view own discard match select spawn else extern "
+    text.Contains(inlineKeywords, " " + token + " ")
+}
+
+fn declarationLine(source String) bool {
+    var line = browser.Trim(source)
+    const first = codeUnit(line, 0)
+    if first == 64 && letter(codeUnit(line, 1)) {
+        return text.Contains(line, "(")
+    }
+    const initial = tokenEnd(line, 0)
+    if segment(line, 0, initial) == "pub" {
+        line = browser.Trim(segment(line, initial, text.ByteLen(line)))
+    }
+    const end = tokenEnd(line, 0)
+    const token = segment(line, 0, end)
+    const name = browser.Trim(segment(line, end, text.ByteLen(line)))
+    if token == "print" || token == "discard" return text.StartsWith(name, "(")
+    if !letter(codeUnit(name, 0)) return false
+    const declarations = " fn state_machine contract methods struct enum task pipeline saga service "
+    text.Contains(declarations, " " + token + " ")
+}
+
+fn blockFoundation(source String) bool {
+    const end = text.ByteLen(source)
+    var index u64 = 0
+    var start u64 = 0
+    while index <= end {
+        if index == end || codeUnit(source, index) == 10 {
+            if declarationLine(segment(source, start, index)) return true
+            start = index + 1
+        }
+        index += 1
+    }
+    false
+}
+
+fn InstallHighlighting() void {
+    const selector = "main code, article code"
+    const count = browser.Count(selector)
+    var index i32 = 0
+    while index < count {
+        if !browser.Matches(selector, index, "[data-foundation-highlight]") {
+            const explicit = browser.Matches(selector, index, "[data-foundation], .language-foundation, .language-fn")
+            const other = browser.Matches(selector, index, "[class*='language-']:not(.language-foundation,.language-fn)")
+            const source = browser.Text(selector, index)
+            const block = browser.Matches(selector, index, "pre code")
+            if explicit || !other && (blockFoundation(source) if block else inlineFoundation(source)) {
+                paintCode(selector, index, source)
+                browser.SetAttribute(selector, index, "data-foundation-highlight", "")
+            }
+        }
+        index += 1
+    }
 }

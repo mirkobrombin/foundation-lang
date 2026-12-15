@@ -4,54 +4,184 @@ import foundation.javascript
 import std.format
 import std.text
 
-@javascript.Import(module = "./packages.js", name = "partCount")
-fn partCount(version String, prerelease bool) i32 {
-    discard version
-    discard prerelease
-    panic("partCount requires the catalog")
+fn byteAt(value String, index u64) u64 {
+    const byte = text.ByteAt(value, index) else { return 0 }
+    byte
 }
 
-@javascript.Import(module = "./packages.js", name = "comparePart")
-fn comparePart(left String, right String, prerelease bool, index i32) i32 {
-    discard left
-    discard right
-    discard prerelease
-    discard index
-    panic("comparePart requires the catalog")
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
 }
 
-@javascript.Import(module = "./packages.js", name = "termCount")
-fn termCount(query String) i32 {
-    discard query
-    panic("termCount requires the catalog")
+fn separator(value String, delimiter u64) Option<u64> {
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        if byteAt(value, index) == delimiter return .Some(index)
+        index += 1
+    }
+    .None
 }
 
-@javascript.Import(module = "./packages.js", name = "termAt")
-fn termAt(query String, index i32) String {
-    discard query
-    discard index
-    panic("termAt requires the catalog")
+fn before(value String, delimiter u64) String {
+    const end = separator(value, delimiter) else { return text.Copy(value) }
+    slice(value, 0, end)
+}
+
+fn digits(value String) bool {
+    const end = text.ByteLen(value)
+    if end == 0 return false
+    var index u64 = 0
+    while index < end {
+        const byte = byteAt(value, index)
+        if byte < 48 || byte > 57 return false
+        index += 1
+    }
+    true
+}
+
+fn significantDigits(value String) String {
+    const end = text.ByteLen(value)
+    var start u64 = 0
+    while start < end && byteAt(value, start) == 48 {
+        start += 1
+    }
+    slice(value, start, end)
+}
+
+fn compareIdentifier(left String, right String) i32 {
+    const leftNumeric = digits(left)
+    const rightNumeric = digits(right)
+    if leftNumeric && rightNumeric {
+        const a = significantDigits(left)
+        const b = significantDigits(right)
+        if text.ByteLen(a) < text.ByteLen(b) return -1
+        if text.ByteLen(a) > text.ByteLen(b) return 1
+        return text.Compare(a, b)
+    }
+    if leftNumeric != rightNumeric return -1 if leftNumeric else 1
+    text.Compare(left, right)
+}
+
+fn compareParts(left String, right String) i32 {
+    var a = text.Copy(left)
+    var b = text.Copy(right)
+    while true {
+        const order = compareIdentifier(before(a, 46), before(b, 46))
+        if order != 0 return order
+        const aDot = separator(a, 46) else {
+            if text.Contains(b, ".") return -1
+            return 0
+        }
+        const bDot = separator(b, 46) else { return 1 }
+        a = slice(a, aDot + 1, text.ByteLen(a))
+        b = slice(b, bDot + 1, text.ByteLen(b))
+    }
+    0
+}
+
+fn prerelease(version String) String {
+    const separator = separator(version, 45) else { return "" }
+    slice(version, separator + 1, text.ByteLen(version))
 }
 
 fn CompareVersion(left String, right String) i32 {
-    var index i32 = 0
-    while index < 3 {
-        const order = comparePart(left, right, false, index)
-        if order != 0 return order
+    const a = before(left, 43)
+    const b = before(right, 43)
+    const order = compareParts(before(a, 45), before(b, 45))
+    if order != 0 return order
+    const aPre = prerelease(a)
+    const bPre = prerelease(b)
+    if text.IsEmpty(aPre) && text.IsEmpty(bPre) return 0
+    if text.IsEmpty(aPre) return 1
+    if text.IsEmpty(bPre) return -1
+    compareParts(aPre, bPre)
+}
+
+fn asciiWord(byte u64) bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) ||
+        (byte >= 97 && byte <= 122) || byte == 95
+}
+
+fn validComponent(value String) bool {
+    if text.IsEmpty(value) || value == "." || value == ".." return false
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        const byte = byteAt(value, index)
+        if !asciiWord(byte) && byte != 45 && byte != 46 return false
         index += 1
     }
-    const a = partCount(left, true)
-    const b = partCount(right, true)
-    if a == 0 && b == 0 return 0
-    if a == 0 return 1
-    if b == 0 return -1
-    index = 0
-    while index < a && index < b {
-        const order = comparePart(left, right, true, index)
-        if order != 0 return order
+    true
+}
+
+fn validDirectory(value String) bool {
+    if value == "." return true
+    var path = text.Copy(value)
+    while true {
+        if !validComponent(before(path, 47)) return false
+        const partEnd = separator(path, 47) else { return true }
+        path = slice(path, partEnd + 1, text.ByteLen(path))
+    }
+    false
+}
+
+fn validCommit(value String) bool {
+    if text.ByteLen(value) != 40 return false
+    var index u64 = 0
+    while index < 40 {
+        const byte = byteAt(value, index)
+        if (byte < 48 || byte > 57) && (byte < 97 || byte > 102) return false
         index += 1
     }
-    a - b
+    true
+}
+
+fn validCore(version String) bool {
+    const first = separator(version, 46) else { return false }
+    if !digits(slice(version, 0, first)) return false
+    const rest = slice(version, first + 1, text.ByteLen(version))
+    const second = separator(rest, 46) else { return false }
+    digits(slice(rest, 0, second)) && digits(slice(rest, second + 1, text.ByteLen(rest)))
+}
+
+fn validSuffix(value String) bool {
+    var previousDot = true
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        const byte = byteAt(value, index)
+        if byte == 46 {
+            if previousDot return false
+            previousDot = true
+        } else {
+            if !asciiWord(byte) && byte != 45 return false
+            previousDot = false
+        }
+        index += 1
+    }
+    !previousDot
+}
+
+fn validVersion(version String) bool {
+    const withoutBuild = before(version, 43)
+    match separator(version, 43) {
+        Some(plus): {
+            if !validSuffix(slice(version, plus + 1, text.ByteLen(version))) return false
+        }
+        None: {}
+    }
+    if !validCore(before(withoutBuild, 45)) return false
+    match separator(withoutBuild, 45) {
+        Some(dash): validSuffix(slice(withoutBuild, dash + 1, text.ByteLen(withoutBuild)))
+        None: true
+    }
+}
+
+fn ValidRelease(name String, version String, repository String, commit String, directory String) bool {
+    const slash = separator(repository, 47) else { return false }
+    validComponent(name) && validVersion(version) &&
+        validComponent(slice(repository, 0, slash)) &&
+        validComponent(slice(repository, slash + 1, text.ByteLen(repository))) &&
+        validCommit(commit) && validDirectory(directory)
 }
 
 fn Category(prefix String) String {
@@ -65,18 +195,188 @@ fn Category(prefix String) String {
     "System"
 }
 
-fn SearchMatches(haystack String, query String) bool {
-    const count = termCount(query)
-    var index i32 = 0
-    while index < count {
-        if !text.Contains(haystack, termAt(query, index)) return false
-        index += 1
+// Recognizes ECMAScript whitespace by its UTF-8 bytes.
+fn whitespace(value String, index u64) u64 {
+    const first = byteAt(value, index)
+    if first == 32 || (first >= 9 && first <= 13) return 1
+    const second = byteAt(value, index + 1)
+    if first == 194 && second == 160 return 2
+    const third = byteAt(value, index + 2)
+    if first == 225 && second == 154 && third == 128 return 3
+    if first == 226 && second == 128 {
+        if third >= 128 && third <= 138 return 3
+        if third == 168 || third == 169 || third == 175 return 3
     }
-    true
+    if first == 226 && second == 129 && third == 159 return 3
+    if first == 227 && second == 128 && third == 128 return 3
+    if first == 239 && second == 187 && third == 191 return 3
+    0
+}
+
+fn SearchMatches(haystack String, query String) bool {
+    const end = text.ByteLen(query)
+    var index u64 = 0
+    var start u64 = 0
+    while index < end {
+        const width = whitespace(query, index)
+        if width == 0 {
+            index += 1
+            continue
+        }
+        if start < index && !text.Contains(haystack, slice(query, start, index)) return false
+        index += width
+        start = index
+    }
+    start == end || text.Contains(haystack, slice(query, start, end))
 }
 
 fn SearchStatus(total i32, matches i32) String {
     if total == 0 return "No packages have been published yet."
     if matches == 0 return "No packages match your search."
     format.I32(matches) + (" package" if matches == 1 else " packages")
+}
+
+fn CategoryName(index i32) String {
+    if index == 1 return "Desktop and UI"
+    if index == 2 return "Networking"
+    if index == 3 return "Security"
+    if index == 4 return "Data and files"
+    if index == 5 return "Media"
+    if index == 6 return "Tools"
+    if index == 7 return "System"
+    "All packages"
+}
+
+fn CategoryIndex(name String) i32 {
+    const category = Category(before(name, 46))
+    var index i32 = 1
+    while index < 8 {
+        if CategoryName(index) == category return index
+        index += 1
+    }
+    0
+}
+
+fn CatalogMatches(haystack String, query String, linux bool, macos bool, windows bool,
+    requireLinux bool, requireMacOS bool, requireWindows bool) bool {
+    if requireLinux && !linux || requireMacOS && !macos || requireWindows && !windows return false
+    SearchMatches(haystack, query)
+}
+
+fn CompareCatalogOrder(leftVersions i32, rightVersions i32, nameOrder i32, order String) i32 {
+    if order == "reverse" return -nameOrder
+    if order == "versions" && leftVersions != rightVersions {
+        return -1 if leftVersions > rightVersions else 1
+    }
+    nameOrder
+}
+
+struct ReleaseLinks {
+    Documentation String
+    Source String
+    Markdown String
+}
+
+fn LinksForRelease(name String, version String, repository String, commit String, directory String) ReleaseLinks {
+    const encoded = match separator(version, 43) {
+        Some(plus): slice(version, 0, plus) + "%2B" + slice(version, plus + 1, text.ByteLen(version))
+        None: text.Copy(version)
+    }
+    const root = "https://github.com/mirkobrombin/foundation-registry/blob/catalog/packages/"
+    ReleaseLinks {
+        Documentation = "/package/?name=" + name + "&version=" + encoded
+        Source = "https://github.com/" + repository + "/tree/" + commit + ("" if directory == "." else "/" + directory)
+        Markdown = root + name + "/" + encoded + "/documentation.md"
+    }
+}
+
+fn VersionDetails(count i32, license String) String {
+    if count == 0 return text.Copy(license)
+    format.I32(count) + (" version" if count == 1 else " versions") + " · " + license
+}
+
+fn CatalogTotal(packages i32, releases i32) String {
+    format.I32(packages) + " packages · " + format.I32(releases) + " releases"
+}
+
+@javascript.Import(module = "./packages.js", name = "catalogEntryCount")
+fn catalogEntryCount() i32 { panic("catalogEntryCount requires the catalog") }
+
+@javascript.Import(module = "./packages.js", name = "catalogEntryName")
+fn catalogEntryName(index i32) String {
+    discard index
+    panic("catalogEntryName requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "catalogEntryText")
+fn catalogEntryText(index i32) String {
+    discard index
+    panic("catalogEntryText requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "catalogEntryHasTarget")
+fn catalogEntryHasTarget(index i32, target String) bool {
+    discard index
+    discard target
+    panic("catalogEntryHasTarget requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "addCatalogRow")
+fn addCatalogRow(index i32) void {
+    discard index
+    panic("addCatalogRow requires the catalog")
+}
+
+@javascript.Import(module = "./packages.js", name = "setCategoryTotal")
+fn setCategoryTotal(index i32, count i32, selected bool) void {
+    discard index
+    discard count
+    discard selected
+    panic("setCategoryTotal requires the catalog")
+}
+
+fn RenderCatalog(query String, selected i32, linux bool, macos bool, windows bool) String {
+    const total = catalogEntryCount()
+    var counts [8]i32 = [0, 0, 0, 0, 0, 0, 0, 0]
+    var matches i32 = 0
+    var index i32 = 0
+    while index < total {
+        if CatalogMatches(catalogEntryText(index), query, catalogEntryHasTarget(index, "linux"),
+            catalogEntryHasTarget(index, "macos"), catalogEntryHasTarget(index, "windows"), linux, macos, windows) {
+            const category = CategoryIndex(catalogEntryName(index))
+            counts[0] += 1
+            if category != 0 {
+                const slot = usize.From(category) else { panic("Invalid catalog category") }
+                counts[slot] += 1
+            }
+            if selected == 0 || category == selected {
+                addCatalogRow(index)
+                matches += 1
+            }
+        }
+        index += 1
+    }
+    var group usize = 0
+    while group < 8 {
+        const numeric = i32.From(group) else { panic("Invalid catalog category") }
+        setCategoryTotal(numeric, counts[group], numeric == selected)
+        group += 1
+    }
+    SearchStatus(total, matches)
+}
+
+fn ReleasePriority(version String, requested String, yanked bool) i32 {
+    if version == requested return 2
+    0 if yanked else 1
+}
+
+fn VersionLabel(version String, latest bool, yanked bool) String {
+    if latest return version + " (latest)"
+    if yanked return version + " (withdrawn)"
+    text.Copy(version)
+}
+
+fn CatalogOrder(value String) String {
+    if value == "reverse" || value == "versions" return text.Copy(value)
+    "name"
 }

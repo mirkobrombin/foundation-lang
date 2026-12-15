@@ -1,0 +1,49 @@
+package website.news
+
+import foundation.browser
+import std.format
+import std.text
+
+fn showDuration(value String) void {
+    discard value
+    const target = "#caption-demo output"
+    const problem = "Enter two whole numbers in milliseconds."
+    const start = i32.From(browser.ValueAsNumber("#caption-demo input[name=start]", 0)) else {
+        browser.SetText(target, 0, problem)
+        return
+    }
+    const last = i32.From(browser.ValueAsNumber("#caption-demo input[name=end]", 0)) else {
+        browser.SetText(target, 0, problem)
+        return
+    }
+    const display = match CueDuration(start, last, 12000) {
+        Ok(duration): format.I32(duration) + " ms"
+        Err(message): text.Copy(message)
+    }
+    browser.SetText(target, 0, display)
+}
+
+fn ignoreSubmit(value String) void { discard value }
+
+fn selectLoopAction(index i32) void {
+    const target = "#looper-demo output"
+    const mode = browser.Attribute(target, 0, "data-mode")
+    const command = browser.Attribute("#looper-demo button", index, "value")
+    match Step(mode, command) {
+        Ok(next): {
+            browser.SetAttribute(target, 0, "data-mode", next)
+            browser.SetText(target, 0, next)
+        }
+        Err(message): {
+            browser.SetText(target, 0, mode + ". " + message)
+        }
+    }
+}
+
+fn InstallArticleDemos() void {
+    browser.OnInput("#caption-demo input[name=start]", showDuration)
+    browser.OnInput("#caption-demo input[name=end]", showDuration)
+    browser.OnSubmit("#caption-demo", "start", ignoreSubmit)
+    browser.SetAttribute("#looper-demo output", 0, "data-mode", "Empty")
+    browser.OnClickEach("#looper-demo button", selectLoopAction)
+}

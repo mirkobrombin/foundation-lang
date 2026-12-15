@@ -170,6 +170,78 @@ export function formatTotal(cents: number): string {
 
 Vite resolves both relative imports and npm package names. Keep a native implementation in the annotated function if the same source also needs to run on a native backend.
 
+## Publish a Foundation library to npm
+
+Use npm when the consumers are Astro, Vite, Node.js, or other JavaScript and
+TypeScript projects. Compile the Foundation library before publishing it.
+
+```sh
+foundationc emit-js src/receipt.fn -o dist/index.mjs \
+  --source-map --declarations dist/index.d.mts
+```
+
+Point the package exports at the compiled module and its declarations.
+
+```json
+{
+    "name": "@your-scope/receipt",
+    "version": "0.1.0",
+    "type": "module",
+    "exports": {
+        "types": "./dist/index.d.mts",
+        "import": "./dist/index.mjs"
+    },
+    "files": ["dist"]
+}
+```
+
+Run `npm pack` to test the package contents locally. Publish a scoped public
+package with `npm publish --access public`. An Astro app installs and imports
+it like any other ESM package.
+
+```sh
+npm install @your-scope/receipt
+```
+
+```astro
+---
+import { Receipt } from '@your-scope/receipt';
+---
+<p>{Receipt(2590)}</p>
+```
+
+Consumers of a self-contained JavaScript module can use it without the
+Foundation SDK. If your library uses browser bindings, bundle the browser
+adapter or keep it available through the Foundation Vite plugin. Keep browser
+code in a client script when it needs the DOM.
+
+### Use the npm library from Foundation
+
+Install the npm package in the Vite app, then declare the exports your
+Foundation code uses.
+
+```foundation
+import foundation.javascript
+
+@javascript.Import(module = "@your-scope/receipt", name = "Receipt")
+fn receipt(cents i32) String {
+    discard cents
+    panic("Receipt requires JavaScript")
+}
+```
+
+The Vite plugin resolves the npm module name. The Foundation declaration
+gives the function a type for callers in `.fn` files. For object arguments
+or return values, declare a Foundation struct with the same field names
+and compatible types. The compiler does not import type declarations from
+`.d.mts` files.
+
+Publish a source package to the Foundation Registry when consumers need to
+import the original Foundation types and methods. They can add it to
+`foundation.package` and use the normal Foundation `import` in a Foundation
+project. The Vite plugin compiles local `.fn` modules and accepts explicitly
+linked companion sources.
+
 ## Type-check Foundation imports
 
 Vite transforms the files for execution. For TypeScript editor support and `tsc --noEmit`, generate a declaration alongside each `.fn` file imported by TypeScript.

@@ -1,0 +1,121 @@
+package website.examples
+
+import foundation.javascript
+import std.format
+
+@javascript.Import(module = "./orbit-trace.js", name = "sin")
+fn sin(angle f64) f64 {
+    discard angle
+    panic("sin requires the JavaScript math runtime")
+}
+
+@javascript.Import(module = "./orbit-trace.js", name = "cos")
+fn cos(angle f64) f64 {
+    discard angle
+    panic("cos requires the JavaScript math runtime")
+}
+
+struct Camera {
+    Width f64
+    Height f64
+    Cosine f64
+    Sine f64
+    Focal f64
+}
+
+struct ProjectedPoint {
+    X f64
+    Y f64
+    Scale f64
+}
+
+fn CameraAt(width f64, height f64, angle f64) Camera {
+    const horizontal = width * 1.12
+    const vertical = height * 1.7
+    Camera {
+        Width = width
+        Height = height
+        Cosine = cos(angle)
+        Sine = sin(angle)
+        Focal = horizontal if horizontal < vertical else vertical
+    }
+}
+
+fn Project(camera Camera, x f64, y f64, z f64) ProjectedPoint {
+    const tiltCosine = cos(0.72)
+    const tiltSine = sin(0.72)
+    const lateral = x * camera.Cosine - z * camera.Sine
+    const depth = x * camera.Sine + z * camera.Cosine
+    const scale = camera.Focal / (28.0 + depth * tiltCosine + y * tiltSine)
+    ProjectedPoint {
+        X = camera.Width / 2.0 + lateral * scale
+        Y = camera.Height * 0.48 + (depth * tiltSine - y * tiltCosine) * scale
+        Scale = scale
+    }
+}
+
+struct FlightOutcome {
+    Landing bool
+    Move bool
+    ResetPosition bool
+    Total i32
+    Message String
+}
+
+fn FlightResult(result String, replay bool, lastHole bool, strokes i32, total i32, score i32) FlightOutcome {
+    if replay return FlightOutcome { Landing = false Move = false ResetPosition = false Total = total Message = "Replay ended." }
+    if result == "Captured" {
+        const updated = total + strokes
+        const scoreLabel = "Par." if score == 0 else ("Under par." if score < 0 else "Over par.")
+        const message = "Course complete in " + format.I32(updated) + " strokes." if lastHole else "Gate captured. " + scoreLabel
+        return FlightOutcome { Landing = true Move = true ResetPosition = false Total = updated Message = message }
+    }
+    if result == "Resting" {
+        return FlightOutcome { Landing = false Move = true ResetPosition = false Total = total Message = "Probe at rest. Take the next shot here." }
+    }
+    FlightOutcome { Landing = false Move = false ResetPosition = true Total = total Message = result + ". Back to the last launch point." }
+}
+
+struct OrbitState {
+    Hole i32
+    Strokes i32
+    Total i32
+    Landed bool
+    Active bool
+}
+
+fn NewOrbit(hole i32, total i32) OrbitState {
+    OrbitState { Hole = hole Strokes = 0 Total = total Landed = false Active = false }
+}
+
+fn BeginFlight(state OrbitState, replay bool) OrbitState {
+    OrbitState {
+        Hole = state.Hole
+        Strokes = state.Strokes + (0 if replay else 1)
+        Total = state.Total
+        Landed = state.Landed
+        Active = true
+    }
+}
+
+fn CompleteFlight(state OrbitState, outcome FlightOutcome) OrbitState {
+    OrbitState {
+        Hole = state.Hole Strokes = state.Strokes Total = outcome.Total
+        Landed = state.Landed || outcome.Landing Active = false
+    }
+}
+
+fn ResetOrbit(state OrbitState, next bool) OrbitState {
+    if next return NewOrbit(state.Hole + 1, state.Total)
+    NewOrbit(state.Hole, state.Total - (state.Strokes if state.Landed else 0))
+}
+
+fn CanLaunch(state OrbitState) bool { !state.Active && !state.Landed }
+
+fn CanAdvance(state OrbitState, holes i32) bool { state.Landed && state.Hole + 1 < holes }
+
+fn DescribeHole(state OrbitState, holes i32, name String, par i32, message String) String {
+    const status = "Hole " + format.I32(state.Hole + 1) + "/" + format.I32(holes) + " · " + name +
+        " · Par " + format.I32(par) + " · Strokes " + format.I32(state.Strokes)
+    status + ("" if message == "" else " · " + message)
+}

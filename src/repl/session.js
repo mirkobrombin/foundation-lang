@@ -1,9 +1,7 @@
-import { BuildSubmission, Classify } from './submission.fn';
+import { Classify, NewSession, PrepareSubmission, RecordSubmission } from './submission.fn';
 
 export function createSession() {
-    const imports = [];
-    const functions = [];
-    const statements = [];
+    let session = NewSession();
     let busy = false;
 
     async function evaluate(input) {
@@ -11,15 +9,12 @@ export function createSession() {
         const command = input.trim();
         if (!command) return { lines: [] };
         if (command === ':reset') {
-            imports.length = 0;
-            functions.length = 0;
-            statements.length = 0;
+            session = NewSession();
             return { lines: ['Session reset.'] };
         }
         const kind = Classify(command);
         const marker = 'foundation-repl-' + crypto.randomUUID();
-        const lines = values => values.length ? values.join('\n') + '\n' : '';
-        const program = BuildSubmission(lines(imports), lines(functions), lines(statements), command, marker, kind);
+        const program = PrepareSubmission(session, command, marker, kind);
         busy = true;
         try {
             const response = await fetch('/__foundation/repl', {
@@ -30,10 +25,8 @@ export function createSession() {
             const result = await response.json();
             if (!response.ok) throw new Error(result.error);
             const execution = await run(result.code, marker);
-            if (!execution.error) {
-                if (kind === 1) imports.push(command);
-                else if (kind === 2) functions.push(command);
-                else if (kind === 3) statements.push(command);
+            if (!execution.error && kind >= 1 && kind <= 3) {
+                session = RecordSubmission(session, command, kind);
             }
             return execution;
         } finally {

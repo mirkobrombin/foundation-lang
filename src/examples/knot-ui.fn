@@ -109,3 +109,43 @@ fn FlipKnot() void {
     browser.SetHidden(".play-model", 0, flipped || !ready())
     schedule()
 }
+
+struct KnotFace {
+    B i32
+    C i32
+    D i32
+}
+
+fn FaceVertices(index i32, sides i32, points i32) KnotFace {
+    const next = index - sides + 1 if index % sides == sides - 1 else index + 1
+    KnotFace { B = (index + sides) % points C = (next + sides) % points D = next }
+}
+
+struct FaceStyle {
+    Sketch bool
+    Surface f64
+    Lightness f64
+    StrokeOpacity f64
+}
+
+fn classifyOpacity(value f64) f64 {
+    if value < 0.0 return 0.0
+    if value > 1.0 return 1.0
+    value
+}
+
+fn StyleFace(elapsed f64, depth f64, index i32, sides i32, points i32, dark bool) FaceStyle {
+    const phase = elapsed * 1.2 - ratio(index, points)
+    const shade = classifyOpacity((depth + 1.8) / 3.6)
+    const surface = classifyOpacity(phase - 0.55)
+    FaceStyle {
+        Sketch = phase < 0.0
+        Surface = surface
+        Lightness = 16.0 + 44.0 * shade + 6.0 * sine(6.283185307179586 * ratio(index % sides, sides))
+        StrokeOpacity = (0.2 + shade * 0.54) if dark else (0.26 + shade * 0.56)
+    }
+}
+
+fn CopyKnot() void {
+    browser.CopySelection(".model pre code", ".model .copy-model", 0, "Copy")
+}

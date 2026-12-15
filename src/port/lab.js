@@ -1,8 +1,9 @@
 import { fileIcon } from '../language-icons.mjs';
 import './lab.css';
 import './docs.js';
+import { paint as paintFoundation } from '../reference/highlight.js';
 import { attachTerminal } from './terminal.js';
-import { FindHint, FirstMismatch, RecordsChange } from './lab-policy.fn';
+import { CompareOutput, EditorCursor, EditorLines, EditorOffset, FindHint, FirstMismatch, PublishDiagnostics, RecordsChange } from './lab-policy.fn';
 import js from '../../examples/port/notes.js?raw';
 import ts from '../../examples/port/notes.ts?raw';
 import rs from '../../examples/port/notes.rs?raw';
@@ -38,9 +39,14 @@ export function hasDifferentRow(index) {
 
 const starter = () => fixes.reduce((text,[right,wrong]) => text.replace(right,wrong.trim()), solution);
 
-function paint(root, text) {
+function paint(root, text, foundation = false) {
     const pre = root.querySelector('.source');
     const lines = root.querySelector('.lines');
+    lines.textContent = EditorLines(text);
+    if (foundation) {
+        pre.replaceChildren(paintFoundation(text, true));
+        return;
+    }
     const pattern = /\/\/[^\n]*|"(?:\\.|[^"\\])*"|\b(?:function|class|async|await|struct|def|from|in|pub|impl|use|elif|for|True|False|not|None|self|mut|str|string|number|boolean|interface|state_machine|state|on|from|to|match|enum|case|ref|default|switch|type|mut|break|fn|func|if|else|while|return|const|var|let|static|int|i32|bool|Note|Publication|true|false|command|apply|show|String|struct|import|Some|None|while)\b|\b\d+\b/g;
     pre.replaceChildren();
     let start = 0;
@@ -54,7 +60,6 @@ function paint(root, text) {
         start = match.index + match[0].length;
     }
     pre.append(text.slice(start) + '\n');
-    lines.textContent = text.split('\n').map((_, i) => i + 1).join('\n');
 }
 
 function syncScroll() {
@@ -62,19 +67,17 @@ function syncScroll() {
     $('#editor .lines').style.transform = 'translateY(' + -editor.scrollTop + 'px)';
 }
 function cursor() {
-    const lines = editor.value.slice(0, editor.selectionStart).split('\n');
-    $('#cursor').textContent = 'Ln ' + lines.length + ', Col ' + (lines.at(-1).length + 1);
+    $('#cursor').textContent = EditorCursor(editor.value.slice(0, editor.selectionStart));
 }
 function jump(line, col) {
-    const lines = editor.value.split('\n');
-    const start = lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0) + col - 1;
+    const start = EditorOffset(editor.value, line, col);
     editor.focus();
     editor.setSelectionRange(start, start);
     editor.scrollTop = Math.max(0, (line - 4) * 21);
     cursor();
 }
 function edit() {
-    paint($('#editor'), editor.value);
+    paint($('#editor'), editor.value, true);
     localStorage.setItem('notes-draft', editor.value);
     cursor();
     syncScroll();
@@ -247,20 +250,18 @@ async function submit(line) {
 }
 for (const screen of document.querySelectorAll('.console')) attachTerminal(screen, submit);
 
+export function appendDiagnostic(line, column, message) {
+    const button = document.createElement('button');
+    button.textContent = 'notes.fn:' + line + ':' + column + '  ' + message;
+    button.onclick = () => jump(line, column);
+    log.append(button);
+}
+
 function diagnostics(text) {
     status.textContent = 'Build failed';
-    const rows = text.split('\n').map(line => line.match(/notes\.fn:(\d+):(\d+): (.+)/)).filter(Boolean);
-    if (!rows.length) {
-        log.textContent = text.includes('bridge.fn') ? 'Check the entry point. Expected fn command(&notes collections.Queue<Note>, line String) String.\n' + text : text;
-        return;
-    }
-    log.replaceChildren(...rows.map(([,row,col,message]) => {
-        const button = document.createElement('button');
-        const line = Math.max(1, Number(row));
-        button.textContent = 'notes.fn:' + line + ':' + col + '  ' + message;
-        button.onclick = () => jump(line, Number(col));
-        return button;
-    }));
+    log.replaceChildren();
+    const fallback = PublishDiagnostics(text);
+    if (fallback) log.textContent = fallback;
 }
 
 let compilerWorker;
@@ -313,7 +314,7 @@ run.onclick = async () => {
             log.textContent = '10 checks passed · notes.fn\n$ list\n' + actual.at(-1) + '\n';
         } else {
             status.textContent = 'Output differs';
-            log.textContent = '$ ' + fixtures[mismatch] + '\n' + actual[mismatch] + '\nExpected: ' + expected[mismatch] + '\n';
+            log.textContent = CompareOutput(fixtures[mismatch], actual[mismatch], expected[mismatch]);
         }
     } catch (error) {
         if (!stale()) {

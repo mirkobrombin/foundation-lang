@@ -1,3 +1,7 @@
+import {
+    BeginFlight, CameraAt, CanAdvance, CanLaunch, CompleteFlight, DescribeHole,
+    FlightResult, NewOrbit, Project, ResetOrbit,
+} from './orbital-links.fn';
 import { trace } from './orbit-trace.js';
 
 export const holes = [
@@ -20,17 +24,10 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 export { trace };
 
 function camera(width, height, rotation) {
-    const ca = Math.cos(rotation);
-    const sa = Math.sin(rotation);
-    const tilt = .72;
-    const ct = Math.cos(tilt);
-    const st = Math.sin(tilt);
-    const focal = Math.min(width * 1.12, height * 1.7);
+    const view = CameraAt(width, height, rotation);
     return ([x, y, z]) => {
-        const lateral = x * ca - z * sa;
-        const depth = x * sa + z * ca;
-        const scale = focal / (28 + depth * ct + y * st);
-        return [width / 2 + lateral * scale, height * .48 + (depth * st - y * ct) * scale, scale];
+        const point = Project(view, x, y, z);
+        return [point.X, point.Y, point.Scale];
     };
 }
 
@@ -107,24 +104,19 @@ export function play(section, wasm) {
         (Math.sin((i + 1) * 55.318) * 10000 % 1 + 1) % 1,
         (Math.sin((i + 1) * 99.271) * 10000 % 1 + 1) % 1, i % 17 === 0,
     ]);
-    let current = 0;
-    let strokes = 0;
-    let total = 0;
-    let landed = false;
+    let state = NewOrbit(0, 0);
     let tilt = .09;
     let flight;
     let preview;
-    let position = holes[current].tee;
+    let position = holes[state.Hole].tee;
     let index = 0;
     let raf = 0;
-    let active = false;
     let start;
     let drag;
     const selected = () => inputs.map(input => Number(input.value));
     const message = text => {
-        const hole = holes[current];
-        status.textContent = 'Hole ' + (current + 1) + '/3 · ' + hole.name + ' · Par ' + hole.par +
-            ' · Strokes ' + strokes + (text ? ' · ' + text : '');
+        const hole = holes[state.Hole];
+        status.textContent = DescribeHole(state, holes.length, hole.name, hole.par, text);
     };
 
     function draw() {
@@ -149,17 +141,17 @@ export function play(section, wasm) {
         }
 
         const project = camera(width, height, tilt);
-        const hole = holes[current];
+        const hole = holes[state.Hole];
         for (let line = -12; line <= 12; line += 3) {
             drawPath(ctx, project, [[-14, -3, line], [14, -3, line]], '#9a88d226');
             if (line % 3 === 0) drawPath(ctx, project, [[line, -3, -12], [line, -3, 12]], '#9a88d226');
         }
         marker(ctx, project(hole.tee), '#8fbaff', .42);
-        marker(ctx, project(hole.gate), landed ? '#d9ffbc' : '#81fac5', .92);
+        marker(ctx, project(hole.gate), state.Landed ? '#d9ffbc' : '#81fac5', .92);
         marker(ctx, project(hole.gate), '#81fac560', 1.24);
         if (flight && index > 1) drawPath(ctx, project, flight.points.slice(0, index + 1), '#fbe5ff');
-        if (preview && !active && !landed) drawPath(ctx, project, preview.points.slice(0, 47), '#c3e1ffb0', true);
-        const probe = active ? flight.points[index] : position;
+        if (preview && !state.Active && !state.Landed) drawPath(ctx, project, preview.points.slice(0, 47), '#c3e1ffb0', true);
+        const probe = state.Active ? flight.points[index] : position;
         const objects = hole.planets.map(planet => ({ pos: project(planet.at), planet }));
         objects.push({ pos: project(probe) });
         objects.sort((a, b) => a.pos[2] - b.pos[2]);
@@ -174,19 +166,19 @@ export function play(section, wasm) {
             const unit = input.id.endsWith('gravity') ? '%' : input.id.endsWith('power') ? '' : '°';
             input.previousElementSibling.value = input.value + unit;
         }
-        preview = active || landed ? null : trace(holes[current], position, selected(), wasm);
+        preview = !CanLaunch(state) ? null : trace(holes[state.Hole], position, selected(), wasm);
         draw();
     }
 
     function updateButtons() {
-        element('shoot').disabled = active || landed;
-        element('replay').disabled = active || !flight;
-        element('next').hidden = !landed || current === holes.length - 1;
+        element('shoot').disabled = !CanLaunch(state);
+        element('replay').disabled = state.Active || !flight;
+        element('next').hidden = !CanAdvance(state, holes.length);
     }
 
     function animate(replay) {
         let began;
-        active = true;
+        state = BeginFlight(state, replay);
         index = 0;
         updateButtons();
         function frame(now) {
@@ -198,23 +190,12 @@ export function play(section, wasm) {
                 raf = requestAnimationFrame(frame);
                 return;
             }
-            active = false;
-            if (replay) {
-                message('Replay ended.');
-            } else if (flight.result === 'Captured') {
-                position = flight.points[index];
-                landed = true;
-                const score = wasm.orbit_score(strokes, holes[current].par);
-                total += strokes;
-                message(current === holes.length - 1 ? 'Course complete in ' + total + ' strokes.' :
-                    'Gate captured. ' + (score === 0 ? 'Par.' : score < 0 ? 'Under par.' : 'Over par.'));
-            } else if (flight.result === 'Resting') {
-                position = flight.points[index];
-                message('Probe at rest. Take the next shot here.');
-            } else {
-                position = start;
-                message(flight.result + '. Back to the last launch point.');
-            }
+            const score = wasm.orbit_score(state.Strokes, holes[state.Hole].par);
+            const outcome = FlightResult(flight.result, replay, state.Hole === holes.length - 1, state.Strokes, state.Total, score);
+            if (outcome.Move) position = flight.points[index];
+            if (outcome.ResetPosition) position = start;
+            state = CompleteFlight(state, outcome);
+            message(outcome.Message);
             updateButtons();
             aim();
         }
@@ -222,22 +203,18 @@ export function play(section, wasm) {
     }
 
     function shoot() {
-        if (active || landed) return;
-        strokes++;
+        if (!CanLaunch(state)) return;
         start = position;
-        flight = trace(holes[current], position, selected(), wasm);
-        message('Probe in flight.');
+        flight = trace(holes[state.Hole], position, selected(), wasm);
         animate(false);
+        message('Probe in flight.');
     }
 
-    function reset() {
+    function reset(next = false) {
         cancelAnimationFrame(raf);
-        if (landed) total -= strokes;
-        active = false;
-        landed = false;
+        state = ResetOrbit(state, next);
         flight = null;
-        strokes = 0;
-        position = holes[current].tee;
+        position = holes[state.Hole].tee;
         for (const input of inputs) input.value = input.defaultValue;
         updateButtons();
         message('Aim for the green gate.');
@@ -246,17 +223,14 @@ export function play(section, wasm) {
 
     for (const input of inputs) input.addEventListener('input', aim);
     element('shoot').addEventListener('click', shoot);
-    element('replay').addEventListener('click', () => { if (flight && !active) animate(true); });
+    element('replay').addEventListener('click', () => { if (flight && !state.Active) animate(true); });
     element('camera').addEventListener('click', () => { tilt += .42; draw(); });
-    element('reset').addEventListener('click', reset);
+    element('reset').addEventListener('click', () => reset());
     element('next').addEventListener('click', () => {
-        if (!landed || current >= holes.length - 1) return;
-        current++;
-        landed = false;
-        reset();
+        if (CanAdvance(state, holes.length)) reset(true);
     });
     canvas.addEventListener('pointerdown', event => {
-        if (active || landed || event.button !== 0) return;
+        if (!CanLaunch(state) || event.button !== 0) return;
         drag = [event.clientX, event.clientY, Number(inputs[0].value), Number(inputs[1].value)];
         canvas.setPointerCapture(event.pointerId);
     });

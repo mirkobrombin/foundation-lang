@@ -1,3 +1,5 @@
+import { PrepareCompileSource, ProgramFits, TourBridge } from './compile-policy.fn';
+
 const root = new URL('/port-runtime/', self.location.origin);
 
 async function asset(name) {
@@ -40,17 +42,9 @@ async function loadFoundation() {
         if (tour) {
             compiler.FS.unlink('/app/src/list.fn');
             compiler.FS.unlink('/app/src/queue.fn');
-            compiler.FS.writeFile('/app/src/bridge.fn', `package website.examples
-
-extern c fn Render(input String) String as render_note {
-    discard input
-    Lesson()
-}
-`);
+            compiler.FS.writeFile('/app/src/bridge.fn', TourBridge());
         }
-        const program = tour ? source : source.replace(/^import std\.(collections|format)[ \t]*$/gm, '')
-            .replaceAll('collections.Queue', 'Queue').replaceAll('format.I32', 'decimal');
-        compiler.FS.writeFile('/app/src/' + file, 'package website.examples\n\n' + program);
+        compiler.FS.writeFile('/app/src/' + file, PrepareCompileSource(source, tour));
         compiler.FS.chdir('/app');
         if (compiler.callMain(['.', 'out.c']) !== 0) return null;
         return compiler.FS.readFile('/app/out.c');
@@ -97,7 +91,7 @@ self.onmessage = async ({ data }) => {
     try {
         const tour = data?.mode === 'tour';
         const source = tour ? data.source : data;
-        if (typeof source !== 'string' || new TextEncoder().encode(source).length > 16384) {
+        if (typeof source !== 'string' || !ProgramFits(source)) {
             throw new Error('Keep the program under 16 KiB.');
         }
         const diagnostics = [];

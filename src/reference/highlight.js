@@ -2,21 +2,8 @@ import { Highlight } from './highlight.fn';
 
 let target;
 
-export function codeUnit(source, index) {
-    return source.charCodeAt(index) || 0;
-}
-
-export function codeLength(source) {
-    return source.length;
-}
-
-export function segment(source, start, end) {
-    return source.slice(start, end);
-}
-
-export function appendToken(source, start, end, kind) {
-    if (start === end) return;
-    const value = source.slice(start, end);
+export function appendToken(value, kind) {
+    if (!value) return;
     if (!kind) {
         target.append(value);
         return;
@@ -37,4 +24,8 @@ export function paint(source, newline = false) {
     }
     if (newline) fragment.append('\n');
     return fragment;
+}
+
+export function paintCode(selector, index, source) {
+    document.querySelectorAll(selector)[index].replaceChildren(paint(source));
 }

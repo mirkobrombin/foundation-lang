@@ -60,25 +60,56 @@ fn clearHistory(id i32) void {
     panic("clearHistory requires the browser")
 }
 
-@javascript.Import(module = "./terminal.js", name = "size")
+fn nextCharacter(value String, offset u64) u64 {
+    const byte = text.ByteAt(value, offset) else { return offset + 1 }
+    if byte < 128 return offset + 1
+    if byte < 224 return offset + 2
+    if byte < 240 return offset + 3
+    offset + 4
+}
+
 fn size(value String) i32 {
-    discard value
-    panic("size requires the browser")
+    const length = text.ByteLen(value)
+    var offset u64 = 0
+    var count i32 = 0
+    while offset < length {
+        offset = nextCharacter(value, offset)
+        count += 1
+    }
+    count
 }
 
-@javascript.Import(module = "./terminal.js", name = "slice")
+fn offsetAt(value String, position i32) u64 {
+    const length = text.ByteLen(value)
+    var offset u64 = 0
+    var index i32 = 0
+    while offset < length && index < position {
+        offset = nextCharacter(value, offset)
+        index += 1
+    }
+    offset
+}
+
 fn slice(value String, start i32, end i32) String {
-    discard value
-    discard start
-    discard end
-    panic("slice requires the browser")
+    const first = offsetAt(value, start)
+    const last = offsetAt(value, end)
+    const selected = text.Slice(value, first, last) else { return "" }
+    selected
 }
 
-@javascript.Import(module = "./terminal.js", name = "startsWith")
-fn startsWith(value String, prefix String) bool {
-    discard value
-    discard prefix
-    panic("startsWith requires the browser")
+struct TerminalParts {
+    Before String
+    Caret String
+    After String
+}
+
+fn SplitTerminalLine(line String, position i32) TerminalParts {
+    const letter = slice(line, position, position + 1)
+    TerminalParts {
+        Before = slice(line, 0, position)
+        Caret = " " if letter == "" else text.Copy(letter)
+        After = slice(line, position + 1, size(line))
+    }
 }
 
 @javascript.Import(module = "./terminal.js", name = "drawTerminal")
@@ -147,7 +178,7 @@ fn complete(id i32, line String) bool {
     var index usize = 0
     while index < 8 {
         const command = text.Copy(commands[index])
-        if startsWith(command, line) {
+        if text.StartsWith(command, line) {
             if found != "" return false
             found = text.Copy(command)
         }

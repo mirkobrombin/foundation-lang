@@ -1,18 +1,10 @@
 import { absolute, news } from '../../site.mjs';
-import { escapeXml, xml } from '../../xml.mjs';
+import { Rss, RssItem } from '../../feed.fn';
 
 export function GET() {
-  const items = news.map(({ title, url, date, description }) => {
-    const link = escapeXml(url);
-    const pubDate = date ? '<pubDate>' + new Date(date).toUTCString() + '</pubDate>' : '';
-    return `<item><title>${escapeXml(title)}</title><link>${link}</link><guid>${link}</guid><description>${escapeXml(description)}</description>${pubDate}</item>`;
+  const items = news.map(({ title, url, date, description }) =>
+    RssItem(title, url, date ? new Date(date).toUTCString() : '', description));
+  return new Response(Rss(absolute('/news/'), absolute('/news/feed.xml'), items.join('\n')), {
+    headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' },
   });
-  return xml(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>
-<title>Foundation news</title>
-<link>${absolute('/news/')}</link>
-<description>Foundation language and SDK releases</description>
-<language>en</language>
-<atom:link href="${absolute('/news/feed.xml')}" rel="self" type="application/rss+xml"/>
-${items.join('\n')}
-</channel></rss>`, 'application/rss+xml');
 }

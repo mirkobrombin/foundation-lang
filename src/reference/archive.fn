@@ -1,48 +1,62 @@
 package website.reference
 
 import foundation.browser
-import foundation.javascript
 import std.text
 
-@javascript.Import(module = "./archive.js", name = "clearChapters")
-fn clearChapters(hideContents bool) void {
-    discard hideContents
-    panic("clearChapters requires the browser")
-}
-
-@javascript.Import(module = "./archive.js", name = "addChapter")
-fn addChapter(index i32) void {
-    discard index
-    panic("addChapter requires the browser")
-}
-
-@javascript.Import(module = "./archive.js", name = "jump")
-fn jump(value String) void {
-    discard value
-    panic("jump requires the browser")
-}
-
-fn ArchiveLabel(language String) String {
+fn archiveLabel(language String) String {
     if language == "it" return "Cerca un capitolo"
     if language == "es" return "Buscar capítulo"
     "Find a chapter"
 }
 
-fn FindChapters(value String) void {
+fn findChapters(value String) void {
     const query = browser.Trim(browser.Lower(value))
-    clearChapters(query != "")
+    browser.SetHidden(".article-outline > ul:not(#archive-matches)", 0, query != "")
+    browser.Clear("#archive-matches", 0)
     if query == "" return
     const headings = ".article-copy h3[id]"
     const count = browser.Count(headings)
     var index i32 = 0
+    var matches i32 = 0
     while index < count {
-        if text.Contains(browser.Lower(browser.Text(headings, index)), query) {
-            addChapter(index)
+        const title = browser.Text(headings, index)
+        if text.Contains(browser.Lower(title), query) {
+            browser.CloneTemplate("#archive-chapter-template", "#archive-matches")
+            browser.SetAttribute("#archive-matches a", matches, "href", "#" + browser.Attribute(headings, index, "id"))
+            browser.SetText("#archive-matches a", matches, title)
+            matches += 1
         }
         index += 1
     }
 }
 
-fn JumpToWorkload(value String) void {
-    if value != "" { jump(value) }
+fn jumpToWorkload(value String) void {
+    if value != "" { browser.SetHash(value) }
+}
+
+fn InstallArchive() void {
+    if browser.Count(".article-copy h3[id]") > 0 && browser.Count(".article-outline > ul") > 0 {
+        const label = archiveLabel(browser.Attribute("html", 0, "lang"))
+        browser.SetAttribute("#archive-chapter-search", 0, "placeholder", label)
+        browser.SetAttribute("#archive-chapter-search", 0, "aria-label", label)
+        browser.MoveRelative("#archive-matches", ".article-outline", "afterbegin")
+        browser.MoveRelative("#archive-chapter-search", ".article-outline", "afterbegin")
+        browser.SetHidden("#archive-chapter-search", 0, false)
+        browser.OnInput("#archive-chapter-search", findChapters)
+    }
+    const count = browser.Count(".workload")
+    if count > 0 {
+        var index i32 = 0
+        while index < count {
+            const id = browser.Attribute(".workload", index, "id")
+            const title = browser.Text(".workload h2", index)
+            browser.CloneTemplate("#archive-workload-template", "#archive-workload-picker")
+            browser.SetAttribute("#archive-workload-picker option", index + 1, "value", id)
+            browser.SetText("#archive-workload-picker option", index + 1, if title == "" { id } else { title })
+            index += 1
+        }
+        browser.MoveRelative("#archive-workload-picker", ".benchmark-archive", "afterend")
+        browser.SetHidden("#archive-workload-picker", 0, false)
+        browser.OnInput("#archive-workload-picker", jumpToWorkload)
+    }
 }

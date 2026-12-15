@@ -16,22 +16,44 @@ fn ahead(distance i32) String {
 @javascript.Import(module = "./render.js", name = "endOfReference")
 fn endOfReference() bool { panic("endOfReference requires the reference renderer") }
 
-@javascript.Import(module = "./render.js", name = "headingLevel")
+fn renderByte(line String, index u64) u64 {
+    match text.ByteAt(line, index) {
+        Ok(value): value
+        Err(_): 0
+    }
+}
+
 fn headingLevel(line String) i32 {
-    discard line
-    panic("headingLevel requires the reference renderer")
+    const length = text.ByteLen(line)
+    var index u64 = 0
+    var level i32 = 0
+    while index < length && level < 6 && renderByte(line, index) == 35 {
+        level += 1
+        index += 1
+    }
+    level if index + 1 < length && renderByte(line, index) == 32 else 0
 }
 
-@javascript.Import(module = "./render.js", name = "fenceLanguage")
 fn fenceLanguage(line String) String {
-    discard line
-    panic("fenceLanguage requires the reference renderer")
+    const trimmed = browser.Trim(line)
+    if !text.StartsWith(trimmed, "```") return ""
+    const length = text.ByteLen(trimmed)
+    if length == 3 return "foundation"
+    var index u64 = 3
+    while index < length {
+        const byte = renderByte(trimmed, index)
+        if !(byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte == 95) return ""
+        index += 1
+    }
+    const language = text.Slice(trimmed, 3, length) else { return "" }
+    language
 }
 
-@javascript.Import(module = "./render.js", name = "detailLine")
 fn detailLine(line String) bool {
-    discard line
-    panic("detailLine requires the reference renderer")
+    if !text.StartsWith(line, "  ") return false
+    const trimmed = browser.Trim(line)
+    if trimmed == "" return false
+    text.StartsWith(line, "  " + trimmed)
 }
 
 @javascript.Import(module = "./render.js", name = "paragraphText")
@@ -130,4 +152,123 @@ fn RenderBlocks() void {
         paragraphText(trimmed)
     }
     commitParagraph()
+}
+
+@javascript.Import(module = "./render.js", name = "appendInlineText")
+fn appendInlineText(value String) void {
+    discard value
+    panic("appendInlineText requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "appendInlineCode")
+fn appendInlineCode(value String) void {
+    discard value
+    panic("appendInlineCode requires the reference renderer")
+}
+
+@javascript.Import(module = "./render.js", name = "appendInlineLink")
+fn appendInlineLink(value String, url String) void {
+    discard value
+    discard url
+    panic("appendInlineLink requires the reference renderer")
+}
+
+fn renderSlice(source String, start u64, end u64) String {
+    const value = text.Slice(source, start, end) else { return "" }
+    value
+}
+
+fn nextMarker(source String, start u64, end u64, marker u64) u64 {
+    var index = start
+    while index < end && renderByte(source, index) != marker {
+        index += 1
+    }
+    index
+}
+
+fn referenceLink(url String) bool {
+    if text.StartsWith(url, "http://") || text.StartsWith(url, "https://") return true
+    if !text.StartsWith(url, "#") return false
+    const first = renderByte(url, 1)
+    first == 45 || first == 95 || first >= 48 && first <= 57 ||
+        first >= 65 && first <= 90 || first >= 97 && first <= 122
+}
+
+fn RenderInline(source String) void {
+    const length = text.ByteLen(source)
+    var start u64 = 0
+    var index u64 = 0
+    while index < length {
+        const byte = renderByte(source, index)
+        if byte == 96 {
+            const end = nextMarker(source, index + 1, length, 96)
+            if end > index + 1 && end < length {
+                appendInlineText(renderSlice(source, start, index))
+                appendInlineCode(renderSlice(source, index + 1, end))
+                index = end + 1
+                start = index
+                continue
+            }
+        }
+        if byte == 91 {
+            const labelEnd = nextMarker(source, index + 1, length, 93)
+            if labelEnd > index + 1 && labelEnd + 2 < length && renderByte(source, labelEnd + 1) == 40 {
+                const urlStart = labelEnd + 2
+                var urlEnd = urlStart
+                while urlEnd < length && renderByte(source, urlEnd) != 41 && renderByte(source, urlEnd) != 32 {
+                    urlEnd += 1
+                }
+                if urlEnd > urlStart && renderByte(source, urlEnd) == 41 {
+                    appendInlineText(renderSlice(source, start, index))
+                    const label = renderSlice(source, index + 1, labelEnd)
+                    const url = renderSlice(source, urlStart, urlEnd)
+                    if referenceLink(url) {
+                        appendInlineLink(label, url)
+                    } else {
+                        appendInlineText(label)
+                    }
+                    index = urlEnd + 1
+                    start = index
+                    continue
+                }
+            }
+        }
+        index += 1
+    }
+    appendInlineText(renderSlice(source, start, length))
+}
+
+struct ReferenceHeading {
+    Label String
+    Slug String
+}
+
+fn GetReferenceHeading(source String) ReferenceHeading {
+    const length = text.ByteLen(source)
+    var label = ""
+    var start u64 = 0
+    var tick = nextMarker(source, start, length, 96)
+    while tick < length {
+        label += renderSlice(source, start, tick)
+        start = tick + 1
+        tick = nextMarker(source, start, length, 96)
+    }
+    label += renderSlice(source, start, length)
+    const lower = browser.Lower(label)
+    const end = text.ByteLen(lower)
+    var slug = ""
+    var separator = false
+    var index u64 = 0
+    while index < end {
+        const byte = renderByte(lower, index)
+        if byte >= 48 && byte <= 57 || byte >= 97 && byte <= 122 {
+            if separator && slug != "" { slug += "-" }
+            slug += renderSlice(lower, index, index + 1)
+            separator = false
+        } else {
+            separator = true
+        }
+        index += 1
+    }
+    ReferenceHeading { Label = label Slug = "section" if slug == "" else text.Copy(slug) }
 }

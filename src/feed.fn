@@ -1,0 +1,70 @@
+package website.feed
+
+import std.text
+
+fn segment(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}
+
+fn entity(byte u64) String {
+    if byte == 38 return "&amp;"
+    if byte == 60 return "&lt;"
+    if byte == 62 return "&gt;"
+    if byte == 34 return "&quot;"
+    if byte == 39 return "&apos;"
+    ""
+}
+
+fn EscapeXml(value String) String {
+    const end = text.ByteLen(value)
+    var escaped = ""
+    var start u64 = 0
+    var index u64 = 0
+    while index < end {
+        const byte = text.ByteAt(value, index) else { return text.Copy(value) }
+        const replacement = entity(byte)
+        if !text.IsEmpty(replacement) {
+            escaped = escaped + segment(value, start, index) + replacement
+            start = index + 1
+        }
+        index += 1
+    }
+    escaped + segment(value, start, end)
+}
+
+fn XmlDocument(body String) String {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + body + "\n"
+}
+
+fn RssItem(title String, url String, date String, description String) String {
+    const link = EscapeXml(url)
+    const published = "" if text.IsEmpty(date) else "<pubDate>" + EscapeXml(date) + "</pubDate>"
+    "<item><title>" + EscapeXml(title) + "</title><link>" + link +
+        "</link><guid>" + link + "</guid><description>" + EscapeXml(description) +
+        "</description>" + published + "</item>"
+}
+
+fn Rss(url String, feed String, items String) String {
+    XmlDocument("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\"><channel>\n" +
+        "<title>Foundation news</title>\n<link>" + EscapeXml(url) + "</link>\n" +
+        "<description>Foundation language and SDK releases</description>\n<language>en</language>\n" +
+        "<atom:link href=\"" + EscapeXml(feed) + "\" rel=\"self\" type=\"application/rss+xml\"/>\n" +
+        items + "\n</channel></rss>")
+}
+
+fn Alternate(language String, url String) String {
+    "<xhtml:link rel=\"alternate\" hreflang=\"" + EscapeXml(language) +
+        "\" href=\"" + EscapeXml(url) + "\"/>"
+}
+
+fn SitemapEntry(url String, image String, alternates String) String {
+    "<url><loc>" + EscapeXml(url) + "</loc><image:image><image:loc>" + EscapeXml(image) +
+        "</image:loc></image:image>" + alternates + "</url>"
+}
+
+fn Sitemap(entries String) String {
+    XmlDocument("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" " +
+        "xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\" " +
+        "xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n" + entries + "\n</urlset>")
+}

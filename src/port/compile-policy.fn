@@ -1,0 +1,88 @@
+package website.port
+
+import std.text
+
+fn compileByte(source String, index u64) u64 {
+    const value = text.ByteAt(source, index) else { return 0 }
+    value
+}
+
+fn compileSlice(source String, start u64, end u64) String {
+    const value = text.Slice(source, start, end) else { return "" }
+    value
+}
+
+fn lineBreakWidth(source String, index u64) u64 {
+    const byte = compileByte(source, index)
+    if byte == 10 || byte == 13 return 1
+    if byte == 226 && compileByte(source, index + 1) == 128 {
+        const last = compileByte(source, index + 2)
+        if last == 168 || last == 169 return 3
+    }
+    0
+}
+
+fn stripShimImports(source String) String {
+    var output = ""
+    var start u64 = 0
+    var index u64 = 0
+    const end = text.ByteLen(source)
+    while index <= end {
+        const width = lineBreakWidth(source, index)
+        if index == end || width != 0 {
+            var limit = index
+            while limit > start {
+                const byte = compileByte(source, limit - 1)
+                if byte != 32 && byte != 9 break
+                limit -= 1
+            }
+            const directive = compileSlice(source, start, limit)
+            if directive != "import std.collections" && directive != "import std.format" {
+                output += compileSlice(source, start, index)
+            }
+            if width > 0 {
+                output += compileSlice(source, index, index + width)
+                index += width
+                start = index
+                continue
+            }
+        }
+        index += 1
+    }
+    output
+}
+
+fn applyShims(source String) String {
+    const length = text.ByteLen(source)
+    var output = ""
+    var start u64 = 0
+    var index u64 = 0
+    while index < length {
+        const byte = compileByte(source, index)
+        if byte == 99 && index + 17 <= length && compileSlice(source, index, index + 17) == "collections.Queue" {
+            output += compileSlice(source, start, index) + "Queue"
+            index += 17
+            start = index
+            continue
+        }
+        if byte == 102 && index + 10 <= length && compileSlice(source, index, index + 10) == "format.I32" {
+            output += compileSlice(source, start, index) + "decimal"
+            index += 10
+            start = index
+            continue
+        }
+        index += 1
+    }
+    output + compileSlice(source, start, length)
+}
+
+fn PrepareCompileSource(source String, tour bool) String {
+    const body = text.Copy(source) if tour else applyShims(stripShimImports(source))
+    "package website.examples\n\n" + body
+}
+
+fn ProgramFits(source String) bool { text.ByteLen(source) <= 16384 }
+
+fn TourBridge() String {
+    "package website.examples\n\nextern c fn Render(input String) String as render_note {\n    discard input\n    Lesson()\n}\n"
+}

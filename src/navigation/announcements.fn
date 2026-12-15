@@ -1,19 +1,9 @@
 package website.navigation
 
 import foundation.browser
-import foundation.javascript
-
-@javascript.Import(module = "./announcements.js", name = "getTimer")
-fn getTimer() i32 { panic("getTimer requires the browser") }
-
-@javascript.Import(module = "./announcements.js", name = "setTimer")
-fn setTimer(value i32) void {
-    discard value
-    panic("setTimer requires the browser")
+fn announcementBlocked() bool {
+    browser.PageHidden() || browser.Matches(".announcements", 0, ":hover, :focus-within")
 }
-
-@javascript.Import(module = "./announcements.js", name = "announcementBlocked")
-fn announcementBlocked() bool { panic("announcementBlocked requires the browser") }
 
 fn control() String { ".toggle-announcements" }
 
@@ -22,9 +12,9 @@ fn paused() bool {
 }
 
 fn ScheduleAnnouncements() void {
-    browser.CancelTimeout(getTimer())
+    browser.CancelScheduledTimeout("announcements")
     if !paused() && !announcementBlocked() {
-        setTimer(browser.After(5000, advance))
+        browser.ScheduleTimeout("announcements", 5000, advance)
     }
 }
 
@@ -59,8 +49,14 @@ fn MotionChanged(reduced bool) void {
 
 fn toggle() void { MotionChanged(!paused()) }
 
-fn InstallAnnouncements(reduced bool) void {
+fn InstallAnnouncements() void {
+    const ribbon = ".announcements"
+    browser.OnDocumentEvent("visibilitychange", ScheduleAnnouncements)
+    browser.OnElementEvent(ribbon, "pointerenter", ScheduleAnnouncements)
+    browser.OnElementEvent(ribbon, "pointerleave", ScheduleAnnouncements)
+    browser.OnElementEvent(ribbon, "focusin", ScheduleAnnouncements)
+    browser.OnElementEvent(ribbon, "focusout", ScheduleAnnouncements)
     browser.OnClick(control(), toggle)
     browser.SetHidden(control(), 0, false)
-    MotionChanged(reduced)
+    browser.OnMedia("(prefers-reduced-motion: reduce)", MotionChanged)
 }

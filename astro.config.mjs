@@ -8,7 +8,12 @@ export default defineConfig({
   build: { format: 'directory' },
   devToolbar: { enabled: false },
   vite: {
+    worker: { plugins: () => [foundation()] },
     plugins: [foundation({ repl: true, linked: {
+      './src/news/javascript/demos.fn': {
+        package: 'website.news',
+        sources: ['./src/news/javascript/captions.fn', './src/news/javascript/looper.fn'],
+      },
       './src/examples/greeting-ui.fn': {
         package: 'website.examples',
         sources: ['./examples/website/src/greeting.fn'],

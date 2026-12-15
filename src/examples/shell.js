@@ -15,20 +15,6 @@ export function setHistoryCursor(value) { cursor = value; }
 export function historyAt(index) { return history[index] ?? ''; }
 export function record(value) { history.push(value); }
 
-export function invocation(line, partial) {
-    const pattern = partial ? /^(cd|cat)\("([^"]*)$/ : /^(cd|cat)\("([^"]*)"\)$/;
-    const match = pattern.exec(line);
-    if (!match) return '';
-    return match[1];
-}
-
-export function argument(line, partial) {
-    return line.slice(line.indexOf('"') + 1, partial ? line.length : -2);
-}
-
-export function part(value, index) { return value.split('/')[index] ?? ''; }
-export function partCount(value) { return value.split('/').length; }
-export function parent(value) { return value.slice(0, value.lastIndexOf('/')); }
 export function input(value) { command.value = value; }
 
 export function append(command, result, cwd) {

@@ -1,5 +1,5 @@
 import { paint } from './highlight.js';
-import { RenderBlocks } from './render.fn';
+import { GetReferenceHeading, RenderBlocks, RenderInline } from './render.fn';
 
 export function highlight(code, source, foundation = true) {
     if (!foundation) {
@@ -9,25 +9,32 @@ export function highlight(code, source, foundation = true) {
     code.replaceChildren(paint(source));
 }
 
+let inlineTarget;
+
+export function appendInlineText(value) {
+    if (value) inlineTarget.append(value);
+}
+
+export function appendInlineCode(value) {
+    const code = document.createElement('code');
+    code.textContent = value;
+    inlineTarget.append(code);
+}
+
+export function appendInlineLink(value, url) {
+    const link = document.createElement('a');
+    link.textContent = value;
+    link.href = url;
+    inlineTarget.append(link);
+}
+
 function inline(node, source) {
-    let offset = 0;
-    for (const token of source.matchAll(/\x60([^\x60]+)\x60|\[([^\]]+)\]\(([^ )]+)\)/g)) {
-        node.append(source.slice(offset, token.index));
-        if (token[1]) {
-            const code = document.createElement('code');
-            code.textContent = token[1];
-            node.append(code);
-        } else if (/^(?:https?:\/\/|#[\w-]+)/.test(token[3])) {
-            const link = document.createElement('a');
-            link.textContent = token[2];
-            link.href = token[3];
-            node.append(link);
-        } else {
-            node.append(token[2]);
-        }
-        offset = token.index + token[0].length;
+    inlineTarget = node;
+    try {
+        RenderInline(source);
+    } finally {
+        inlineTarget = undefined;
     }
-    node.append(source.slice(offset));
 }
 
 let current;
@@ -42,20 +49,6 @@ export function ahead(distance) {
 
 export function endOfReference() {
     return current.position >= current.lines.length;
-}
-
-export function headingLevel(line) {
-    return /^(#{1,6}) (.+)$/.exec(line)?.[1].length ?? 0;
-}
-
-export function fenceLanguage(line) {
-    const fence = /^\s*\x60\x60\x60(\w+)?\s*$/.exec(line);
-    if (!fence) return '';
-    return fence[1] || 'foundation';
-}
-
-export function detailLine(line) {
-    return /^ {2}\S/.test(line);
 }
 
 export function paragraphText(line) {
@@ -93,8 +86,7 @@ export function addDetail(content) {
 
 export function heading(line, level) {
     const text = line.slice(level + 1);
-    const label = text.replaceAll('\x60', '');
-    const part = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
+    const { Label: label, Slug: part } = GetReferenceHeading(text);
     let id = 'ref-' + part;
     let number = 2;
     while (current.used.has(id)) id = 'ref-' + part + '-' + number++;
