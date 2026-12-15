@@ -1,43 +1,63 @@
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { installRepl } from './repl.mjs';
+import { findNpmProject, withNpmDependencies } from './npm-packages.mjs';
 
 const exec = promisify(execFile);
 
-async function compile(source, id, project, compiler, repl = false) {
+async function compile(source, id, project, compiler, repl = false, watch = () => {}) {
   const directory = await mkdtemp(join(tmpdir(), 'foundation-vite-'));
   try {
     let input = id ?? join(directory, 'session.fn');
     const paths = new Map();
-    if (project) {
+    const files = id ? [[id, source]] : [];
+    for (const file of project?.sources ?? []) files.push([file, await readFile(file, 'utf8')]);
+    const npm = id && await findNpmProject(id, files.map(([, text]) => text));
+    const track = (staged, original) => {
+      paths.set(relative(directory, staged).split(sep).join('/'), original);
+      watch(original);
+    };
+    const limits = { timeout: 10000, maxBuffer: 256 * 1024 };
+    if (npm || project) {
       input = directory;
+      const name = project?.package ?? source.match(/^[\t ]*package[\t ]+([\w.]+)/m)?.[1];
+      if (!name) throw new Error('Declare a package at the top of ' + id + ' to import Foundation packages from npm.');
       const root = join(directory, 'src');
       await mkdir(root);
-      await writeFile(join(directory, 'foundation.package'),
-        'format foundation.package/v1\nname ' + project.package +
-        '\nversion 0.1.0\nlanguage 1\nsource src\n');
-      for (const file of [id, ...project.sources]) {
-        const name = basename(file);
-        if (paths.has(name)) throw new Error('Duplicate Foundation source filename: ' + name);
-        paths.set(name, file);
-        await writeFile(join(root, name), file === id ? source : await readFile(file));
+      for (const [file, contents] of files) {
+        const staged = join(root, basename(file));
+        if (paths.has('src/' + basename(file))) throw new Error('Duplicate Foundation source filename: ' + basename(file));
+        track(staged, file);
+        await writeFile(staged, contents);
       }
+      const manifest = [
+        'format foundation.package/v1', 'name ' + name, 'version 0.1.0', 'language 1', 'source src',
+      ];
+      if (npm) {
+        watch(join(npm.root, 'package.json'));
+        manifest.push(...await withNpmDependencies(directory, npm.root, npm.manifest, npm.names, null, track, watch));
+      }
+      await writeFile(join(directory, 'foundation.package'), manifest.join('\n') + '\n');
+      await exec(compiler, ['package', 'resolve', input], limits);
     } else if (!id) {
       await writeFile(input, source);
     }
     const output = join(directory, 'module.mjs');
-    const limits = { timeout: 10000, maxBuffer: 256 * 1024 };
-    if (project) await exec(compiler, ['package', 'resolve', input], limits);
     const args = ['emit-js', input, '-o', output, '--source-map'];
     if (repl) args.push('--repl');
     await exec(compiler, args, limits);
     const text = await readFile(output, 'utf8');
     const map = JSON.parse(await readFile(output + '.map', 'utf8'));
-    if (project) {
-      map.sources = map.sources.map(file => paths.get(basename(file.replaceAll('\\', '/'))) ?? file);
+    if (npm || project) {
+      const prefix = '/' + basename(directory) + '/';
+      map.sources = map.sources.map(file => {
+        const normalized = file.replaceAll('\\', '/');
+        const index = normalized.lastIndexOf(prefix);
+        return (index < 0 ? paths.get(normalized) : paths.get(normalized.slice(index + prefix.length))) ?? file;
+      });
     } else if (map.sources.length === 1) {
       map.sources[0] = id ?? 'foundation-repl.fn';
     }
@@ -52,6 +72,7 @@ async function compile(source, id, project, compiler, repl = false) {
 export function foundation({ compiler = process.env.FOUNDATIONC || 'foundationc',
     sdkRoot = process.env.FOUNDATION_SDK_ROOT, linked = {}, repl = false } = {}) {
   const projects = new Map();
+  const watchedSources = new Map();
   return {
     name: 'foundation-modules',
     enforce: 'pre',
@@ -67,8 +88,8 @@ export function foundation({ compiler = process.env.FOUNDATIONC || 'foundationc'
         const query = module.url.split('?', 2)[1];
         if (new URLSearchParams(query).has('foundation-entry')) affected.delete(module);
       }
-      for (const [entry, project] of projects) {
-        if (!project.sources.includes(file)) continue;
+      for (const [entry, files] of watchedSources) {
+        if (!files.has(file)) continue;
         for (const module of server.moduleGraph.getModulesByFile(entry) ?? []) {
           affected.add(module);
         }
@@ -109,16 +130,20 @@ export function foundation({ compiler = process.env.FOUNDATIONC || 'foundationc'
             '}\nstart(app);\n' +
             'if (import.meta.hot) import.meta.hot.accept(' + dependency +
             ', module => { if (module) start(module); });\n',
-          map: null,
+          map: { version: 3, names: [], sources: [], mappings: '' },
         };
       }
       if (query && query !== 'import') return null;
       try {
-        const project = projects.get(filename);
-        if (project) {
-          for (const file of project.sources) this.addWatchFile(file);
-        }
-        return await compile(source, filename, project, compiler);
+        const watched = new Set();
+        const result = await compile(source, filename, projects.get(filename), compiler, false, file => {
+          if (file !== filename) {
+            watched.add(file);
+            this.addWatchFile(file);
+          }
+        });
+        watchedSources.set(filename, watched);
+        return result;
       } catch (error) {
         this.error(error.message);
       }
