@@ -512,26 +512,33 @@ fn cEmitMainWrapper(
         cWrite(&builder, "        }\n    }\n")
         cWrite(&builder, "    const " + cTypeName(&parameterType) +
             " fdn_arguments = {fdn_argument_values, fdn_argument_count};\n")
-        cWrite(&builder, "    const int32_t fdn_result = " +
-            cFunctionName(&program, mainFunction) + "(fdn_arguments);\n")
-        cEmitLocalTeardown(&builder, &program)
+    }
+    const locals = firProgramUsesLocals(&program)
+    const direct = !acceptsArguments && !locals
+    const arguments = "fdn_arguments" if acceptsArguments else ""
+    const call = cFunctionName(&program, mainFunction) + "(" + arguments + ")"
+    if direct {
+        cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
+    }
+    cWrite(&builder, "    const int32_t fdn_result = " + call + ";\n")
+    if locals {
+        cWrite(&builder, "    fdn_local_thread_exit();\n")
+    }
+    if acceptsArguments {
         cWrite(&builder, "    fdn_dealloc(fdn_argument_values);\n")
+    }
+    if !direct {
         cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
-        cWrite(&builder, "    if (fdn_live_allocations() != 0) {\n")
-        cWrite(&builder, "        fdn_panic_cstr(" +
-            "\"live allocations after main\");\n")
-        cWrite(&builder, "    }\n#endif\n")
-        cWrite(&builder, "    return (int)fdn_result;\n")
-    } else {
-        cWrite(&builder, "    const int32_t fdn_result = " +
-            cFunctionName(&program, mainFunction) + "();\n")
-        cEmitLocalTeardown(&builder, &program)
-        cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")
-        cWrite(&builder, "    if (fdn_live_allocations() != 0) {\n")
-        cWrite(&builder, "        fdn_panic_cstr(" +
-            "\"live allocations after main\");\n")
-        cWrite(&builder, "    }\n#endif\n")
-        cWrite(&builder, "    return (int)fdn_result;\n")
+    }
+    cWrite(&builder, "    if (fdn_live_allocations() != 0) {\n")
+    cWrite(&builder, "        fdn_panic_cstr(\"live allocations after main\");\n")
+    cWrite(&builder, "    }\n")
+    if !direct {
+        cWrite(&builder, "#endif\n")
+    }
+    cWrite(&builder, "    return (int)fdn_result;\n")
+    if direct {
+        cWrite(&builder, "#else\n    return (int)" + call + ";\n#endif\n")
     }
     cWrite(&builder, "}\n")
 }
