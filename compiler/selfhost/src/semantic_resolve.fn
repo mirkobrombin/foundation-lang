@@ -1228,6 +1228,50 @@ fn substituteSemanticContractMethod(
     result
 }
 
+// Contract signatures resolve before struct fields and enum payloads; give read parameters their view once types are complete.
+fn refreshSemanticContractReadParameters(
+    &analyzer semanticAnalyzer,
+    &source program
+) void {
+    var index u64 = 0
+    while index < analyzer.model.contracts.len() {
+        var semantic = match analyzer.model.contracts.take(index) {
+            None: panic("semantic contract slot is empty")
+            Some(semantic): semantic
+        }
+        var method u64 = 0
+        while method < semantic.methodList.len() {
+            var target = match semantic.methodList.take(method) {
+                None: panic("semantic contract method slot is empty")
+                Some(target): target
+            }
+            var parameter u64 = 0
+            while parameter < target.parameterTypes.len() {
+                const mode = match target.parameterModes.take(parameter) {
+                    None: panic("contract parameter mode slot is empty")
+                    Some(mode): mode
+                }
+                target.parameterModes.restore(parameter, mode)
+                var type = match target.parameterTypes.take(parameter) {
+                    None: panic("contract parameter slot is empty")
+                    Some(type): type
+                }
+                if mode.Matches("Read") && !type.kind.Matches("View") &&
+                    !type.kind.Matches("Void") &&
+                    !isCopySemanticParameterType(&analyzer, &source, &type) {
+                    type = unarySemanticType(.View, $type)
+                }
+                target.parameterTypes.restore(parameter, $type)
+                parameter += 1
+            }
+            semantic.methodList.restore(method, $target)
+            method += 1
+        }
+        analyzer.model.contracts.restore(index, $semantic)
+        index += 1
+    }
+}
+
 fn resolveSemanticContracts(
     &analyzer semanticAnalyzer,
     &source program

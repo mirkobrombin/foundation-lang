@@ -1,0 +1,78 @@
+import std.format
+import std.text
+
+struct Label {
+    name String
+}
+
+enum Value {
+    Text(String)
+    Number(i32)
+}
+
+fn describeValue(value Value) String {
+    match value {
+        Text(given): "text " + text.Copy(given)
+        Number(given): "number " + format.I32(given)
+    }
+}
+
+contract Board {
+    fn Tag(self) i32
+
+    fn Mark(self, markup Option<String>) String {
+        match markup {
+            None: "mark none"
+            Some(given): "mark " + text.Copy(given)
+        }
+    }
+
+    fn Change(self, value Value) String {
+        describeValue(value)
+    }
+
+    fn Activate(self, value Option<Value>) String {
+        match value {
+            None: "activate none"
+            Some(given): "activate " + describeValue(given)
+        }
+    }
+
+    fn Name(self, label Label) String {
+        "name " + text.Copy(label.name)
+    }
+
+    fn Required(self, markup Option<String>) String
+}
+
+struct Panel implements Board {
+    tag i32
+
+    fn Tag(self) i32 {
+        self.tag
+    }
+
+    fn Required(self, markup Option<String>) String {
+        match markup {
+            None: "required none"
+            Some(given): "required " + text.Copy(given)
+        }
+    }
+}
+
+fn throughContract(board Board) String {
+    board.Mark(.Some("dynamic"))
+}
+
+fn main() i32 {
+    const panel = Panel { tag = 1 }
+    print(panel.Mark(.Some("0")))
+    print(panel.Mark(.None))
+    print(panel.Change(.Text("c")))
+    print(panel.Activate(.Some(.Number(7))))
+    print(panel.Activate(.None))
+    print(panel.Name(Label { name = "n" }))
+    print(panel.Required(.Some("r")))
+    print(throughContract(panel))
+    0
+}
