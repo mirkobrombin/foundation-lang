@@ -722,7 +722,9 @@ fn linkCompilerProgram(
         }
         Some(value): value
     }
-    const ltoClang = compilerHostLtoClang(root, &target, options.backend)
+    const ltoClang = compilerHostLtoClang(root, &target, options.backend,
+        optionStringPresent(options.incrementalCache) ||
+        !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")))
     if !optionStringPresent(options.incrementalCache) && !text.IsEmpty(ltoClang) &&
         (sameTarget(target.platform, .Linux) || sameTarget(target.platform, .MacOS)) {
         const cache = compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")
@@ -890,7 +892,8 @@ fn runCompilerTests(
             return 1
         }
     }
-    const ltoClang = compilerHostLtoClang(root, &target, options.backend)
+    const ltoClang = compilerHostLtoClang(root, &target, options.backend,
+        optionStringPresent(options.incrementalCache))
     var passed u64 = 0
     var tests u64 = 0
     var function u64 = 0

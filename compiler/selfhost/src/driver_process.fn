@@ -509,17 +509,23 @@ fn compilerToolLine(program String, argument String) Option<String> {
 fn compilerHostLtoClang(
     sdkRoot String,
     &target compilerBuildTarget,
-    backend compilerBackend
+    backend compilerBackend,
+    incremental bool
 ) String {
-    if target.toolchain return ""
+    if sameTarget(target.platform, .Freestanding) return ""
+    if target.toolchain && !incremental return ""
     match backend {
         C: {
             return ""
         }
         Llvm: {}
     }
-    const clang = compilerToolchainClang(sdkRoot)
-    if !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_CLANG", "")) return clang
+    const configured = copyFirStringOption(target.compiler)
+    const clang = match configured {
+        None: compilerToolchainClang(sdkRoot)
+        Some(value): value
+    }
+    if !target.toolchain && !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_CLANG", "")) return clang
     const version = match compilerToolLine(clang, "-dumpversion") {
         None: {
             return ""
@@ -618,7 +624,7 @@ fn compileGeneratedLlvm(
         Some(value): value
     }
     const macos = sameTarget(target.platform, .MacOS)
-    const triple = text.Copy(target.selection.triple) if macos else clangTriple
+    const triple = text.Copy(target.selection.triple) if macos || target.toolchain else clangTriple
     const processOptions = process.Options {
         WorkingDirectory = .None
         InheritEnvironment = true
@@ -647,6 +653,7 @@ fn compileGeneratedLlvm(
         Some(value): value
     }
     const lto = "-flto=full" if text.IsEmpty(cache) else "-flto=thin"
+    if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
     if !compilerAddArgument(&command, lto) ||
         !compilerAddArgument(&command, "-O2") ||
         !compilerAddArgument(&command, "-fuse-ld=lld") ||

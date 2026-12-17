@@ -181,6 +181,19 @@ exec "$FOUNDATION_TEST_CLANG" "$@"
     if(NOT preferred)
         message(FATAL_ERROR "a normal build did not use the preferred LLVM cache")
     endif()
+
+    set(toolchain_cache "${WORK}/toolchain cache")
+    execute_process(COMMAND "${COMPILER}" build "${project}" -o "${executable}"
+        --cc "${CLANG}" --incremental-cache "${toolchain_cache}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${executable}" RESULT_VARIABLE actual)
+    if(NOT actual EQUAL 16)
+        message(FATAL_ERROR "toolchain incremental executable returned ${actual}; expected 16")
+    endif()
+    file(GLOB toolchain_entries "${toolchain_cache}/llvmcache-*")
+    if(NOT toolchain_entries)
+        message(FATAL_ERROR "a toolchain build with an incremental cache did not link through ThinLTO")
+    endif()
 endif()
 
 message(STATUS "the LLVM backend links with Clang and lld, without a system C compiler")
