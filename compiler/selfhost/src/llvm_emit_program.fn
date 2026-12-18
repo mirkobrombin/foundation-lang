@@ -247,7 +247,8 @@ fn emitSelfHostedLlvmImpl(
     testEntry Option<u64>,
     library Option<String>,
     target llvmEmissionTarget,
-    sharedPackageLibrary bool
+    sharedPackageLibrary bool,
+    &roots arena<String>
 ) String {
     const libraryBuild = optionStringPresent(library)
     var program = if sharedPackageLibrary && libraryBuild {
@@ -256,7 +257,7 @@ fn emitSelfHostedLlvmImpl(
             Some(found): text.Copy(found)
         }
         monomorphizeSharedPackageProgram(
-            &source, packageName, target.firstLibraryRoot, target.smallLibraryModule)
+            &source, packageName, target.firstLibraryRoot, target.smallLibraryModule, &roots)
     } else {
         cBackendProgram(
             &source, testEntry, library, target.firstLibraryRoot, target.smallLibraryModule)
@@ -329,7 +330,8 @@ fn emitSelfHostedLlvm(
     &source firProgram,
     sourcePath String
 ) String {
-    emitSelfHostedLlvmImpl(&source, sourcePath, .None, .None, hostLlvmEmissionTarget(), false)
+    var roots = newArena<String>()
+    emitSelfHostedLlvmImpl(&source, sourcePath, .None, .None, hostLlvmEmissionTarget(), false, &roots)
 }
 
 // Emits the LLVM module of a program, of one test, or of a native library for a selected target.
@@ -340,7 +342,8 @@ fn emitSelfHostedTargetLlvm(
     library Option<String>,
     target llvmEmissionTarget
 ) String {
-    emitSelfHostedLlvmImpl(&source, sourcePath, testEntry, library, target, false)
+    var roots = newArena<String>()
+    emitSelfHostedLlvmImpl(&source, sourcePath, testEntry, library, target, false, &roots)
 }
 
 fn emitSelfHostedTestLlvm(
@@ -348,17 +351,19 @@ fn emitSelfHostedTestLlvm(
     test u64,
     sourcePath String
 ) String {
-    emitSelfHostedLlvmImpl(&source, sourcePath, .Some(test), .None, hostLlvmEmissionTarget(), false)
+    var roots = newArena<String>()
+    emitSelfHostedLlvmImpl(&source, sourcePath, .Some(test), .None, hostLlvmEmissionTarget(), false, &roots)
 }
 
 fn emitSelfHostedSharedLibraryLlvm(
     &source firProgram,
     sourcePath String,
     packageName String,
-    target llvmEmissionTarget
+    target llvmEmissionTarget,
+    &roots arena<String>
 ) String {
     emitSelfHostedLlvmImpl(
-        &source, sourcePath, .None, .Some(text.Copy(packageName)), target, true)
+        &source, sourcePath, .None, .Some(text.Copy(packageName)), target, true, &roots)
 }
 
 // Emits the LLVM module of a native library: the C exports of one package
@@ -368,7 +373,8 @@ fn emitSelfHostedLibraryLlvm(
     packageName String,
     sourcePath String
 ) String {
+    var roots = newArena<String>()
     emitSelfHostedLlvmImpl(
         &source, sourcePath, .None, .Some(text.Copy(packageName)),
-        hostLlvmEmissionTarget(), false)
+        hostLlvmEmissionTarget(), false, &roots)
 }

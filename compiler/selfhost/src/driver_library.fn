@@ -71,6 +71,18 @@ fn parseCompilerLibraryArguments(
             }
             continue
         }
+        if option == "--native-link" && compilerNativeLinkValid(value) {
+            if !arenaContainsString(&options.links, value) {
+                discard options.links.add($value)
+            }
+            continue
+        }
+        if option == "--fn-root" && !text.IsEmpty(value) {
+            if !arenaContainsString(&options.fnRoots, value) {
+                discard options.fnRoots.add($value)
+            }
+            continue
+        }
         if option == "--abi" && !abiSeen {
             if value != "c" && value != "fn" return .None
             abiFn = value == "fn"
@@ -354,10 +366,13 @@ fn compileCompilerLibraryUnit(
         C: false
     }
     if llvmBackend {
-        const emission = compilerEmissionTarget(&target)
+        var emission = compilerEmissionTarget(&target)
+        if build.fnPackageLibrary {
+            emission.debugMetadata = false
+        }
         const module = if build.fnPackageLibrary {
             emitSelfHostedSharedLibraryLlvm(
-                &lowered.program, identity, packageName, emission)
+                &lowered.program, identity, packageName, emission, &options.fnRoots)
         } else {
             emitSelfHostedTargetLlvm(
                 &lowered.program, identity, .None, .Some(text.Copy(packageName)), emission)

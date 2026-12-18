@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 fn finishMonomorphizer(
     $state own monomorphizer
 ) own firProgram {
@@ -55,11 +57,27 @@ fn monomorphizeProgram(
     monomorphizeProgramEntry(&source, mainFunction)
 }
 
+fn monomorphizeFunctionRootSelected(&roots arena<String>, name String) bool {
+    var index u64 = 0
+    while index < roots.len() {
+        const wanted = match roots.take(index) {
+            None: panic("function root slot is empty")
+            Some(found): found
+        }
+        const selected = name == wanted || text.EndsWith(name, "." + wanted)
+        roots.restore(index, $wanted)
+        if selected return true
+        index += 1
+    }
+    false
+}
+
 fn monomorphizeSharedPackageProgram(
     &source firProgram,
     packageName String,
     firstRoot u64,
-    smallModule bool
+    smallModule bool,
+    &roots arena<String>
 ) own firProgram {
     var state = newMonomorphizerWithBuckets(64 if smallModule else 4096)
     instantiateMonomorphDataSymbols(&state, &source, true, packageName)
@@ -70,9 +88,12 @@ fn monomorphizeSharedPackageProgram(
             Some(found): found
         }
         const testFunction = optionStringPresent(copyFirStringOption(function.testName))
-        const root = function.hasBody && !function.generic && !function.closure &&
-            !function.taskFunction && !testFunction &&
+        var root = function.hasBody && !function.generic && !function.closure &&
+            !function.taskFunction && !testFunction && function.exported &&
             function.packageName == packageName
+        if root && roots.len() != 0 {
+            root = monomorphizeFunctionRootSelected(&roots, function.name)
+        }
         source.functions.restore(index, $function)
         if root {
             var arguments = newArena<semanticType>()

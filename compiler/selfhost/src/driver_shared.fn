@@ -213,7 +213,10 @@ fn prepareCompilerSharedProgram(
     }
     index = 0
     while index < program.dataSymbols.len() {
-        var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        var symbol = match program.dataSymbols.take(index) {
+            None: panic("FIR data symbol slot is empty")
+            Some(found): found
+        }
         if !symbol.kind.Matches("Import") &&
             compilerSharedPackageKnown(&options.sharedPackages, symbol.packageName) {
             symbol.kind = .Import
@@ -241,21 +244,27 @@ fn compilerFnLibraryExportSymbols(
         }
         const exported = function.sharedExport && function.packageName == packageName
         const symbol = text.Copy(function.stableSymbol)
+        const cExport = function.exported && optionStringPresent(copyFirStringOption(function.cSymbol))
+        const cSymbol = match copyFirStringOption(function.cSymbol) {
+            None: ""
+            Some(found): text.Copy(found)
+        }
         program.functions.restore(index, $function)
         if exported && !text.IsEmpty(symbol) {
             result += prefix + symbol + suffix
             result += prefix + symbol + ".callable" + suffix
         }
+        if cExport && !text.IsEmpty(cSymbol) {
+            result += prefix + cSymbol + suffix
+        }
         index += 1
     }
     index = 0
     while index < program.dataSymbols.len() {
-        var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        const symbol = firDataSymbolAt(&program.dataSymbols, index)
         const exported = !symbol.kind.Matches("Import") && symbol.packageName == packageName
-        const name = text.Copy(symbol.cSymbol)
-        program.dataSymbols.restore(index, $symbol)
         if exported {
-            result += prefix + name + suffix
+            result += prefix + symbol.cSymbol + suffix
         }
         index += 1
     }
@@ -269,12 +278,15 @@ fn compilerFnLibraryControl(
 ) String {
     if sameTarget(platform, .Windows) {
         return "LIBRARY " + packageName + "\nEXPORTS\n" +
-            compilerFnLibraryExportSymbols(&program, packageName, "    ", "\n")
+            compilerFnLibraryExportSymbols(&program, packageName, "    ", "\n") +
+            compilerLibraryRuntimeSymbols("    ", "\n")
     }
     if sameTarget(platform, .MacOS) {
-        return compilerFnLibraryExportSymbols(&program, packageName, "_", "\n")
+        return compilerFnLibraryExportSymbols(&program, packageName, "_", "\n") +
+            compilerLibraryRuntimeSymbols("_", "\n")
     }
     "FOUNDATION_PACKAGE_1 {\n    global:\n" +
         compilerFnLibraryExportSymbols(&program, packageName, "        ", ";\n") +
+        compilerLibraryRuntimeSymbols("        ", ";\n") +
         "    local:\n        *;\n};\n"
 }
