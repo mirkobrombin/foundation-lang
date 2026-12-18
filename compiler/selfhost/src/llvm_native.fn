@@ -353,6 +353,7 @@ struct llvmObjectRequest {
     positionIndependent bool
     freestanding bool
     incremental bool = false
+    optimize bool = true
 }
 
 // Marks every defined function so that the optimizer never introduces C library calls.
@@ -441,17 +442,19 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
         if request.freestanding {
             llvmForbidLibraryCalls(context, module)
         }
-        const passOptions = llvmCreatePassOptions()
-        const passError = llvmRunPasses(module, cString("default<O2>"), machine.handle, passOptions)
-        llvmDisposePassOptions(passOptions)
-        if !isNull(passError) {
-            const raw = llvmErrorMessage(passError)
-            const message = llvmReadText(raw)
-            llvmDisposeErrorMessage(raw)
-            llvmDisposeModule(module)
-            llvmContextDispose(context)
-            llvmDisposeMachine(machine)
-            return llvmObjectFailure("FDN8004", "LLVM optimization failed: " + message)
+        if request.optimize {
+            const passOptions = llvmCreatePassOptions()
+            const passError = llvmRunPasses(module, cString("default<O2>"), machine.handle, passOptions)
+            llvmDisposePassOptions(passOptions)
+            if !isNull(passError) {
+                const raw = llvmErrorMessage(passError)
+                const message = llvmReadText(raw)
+                llvmDisposeErrorMessage(raw)
+                llvmDisposeModule(module)
+                llvmContextDispose(context)
+                llvmDisposeMachine(machine)
+                return llvmObjectFailure("FDN8004", "LLVM optimization failed: " + message)
+            }
         }
         const output = llvmCopyText(request.output)
         const emitSlot = llvmNewMessageSlot()
