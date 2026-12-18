@@ -18,6 +18,26 @@ fn llvmFunctionValueAdapterName(
     llvmFunctionName(&program, function) + ".callable"
 }
 
+fn llvmFunctionValueAdapterSignature(
+    &program firProgram,
+    &function firFunction,
+    symbol String
+) String {
+    var builder = text.NewBuilder()
+    llvmWrite(&builder, if function.diverges { "void" } else {
+        llvmTypeName(&program, &function.returnType)
+    } + " @" + symbol + "(ptr")
+    var parameter u64 = 0
+    while parameter < function.parameters.len() {
+        const local = cU64At(&function.parameters, parameter)
+        var valueType = llvmLocalTypeAt(&function, local)
+        llvmWrite(&builder, ", " + llvmTypeName(&program, &valueType))
+        parameter += 1
+    }
+    llvmWrite(&builder, ")")
+    llvmFinish(&builder)
+}
+
 fn llvmClosureDropName(
     &program firProgram,
     function u64

@@ -71,6 +71,7 @@ fn copyPackageDependency(dependency packageDependency) packageDependency {
         location = text.Copy(dependency.location)
         target = copyTargetOption(dependency.target)
         scope = dependency.scope
+        shared = dependency.shared
     }
 }
 
@@ -1025,7 +1026,7 @@ fn parseManifestDependency(
     filePath String,
     line u64
 ) void {
-    if tokens.len() != 5 && tokens.len() != 7 && tokens.len() != 9 {
+    if tokens.len() != 5 && tokens.len() != 7 && tokens.len() != 9 && tokens.len() != 11 {
         addPackageError(&errors, filePath, line, 1, "FDN4009",
             "dependency requires name, version, source kind, and location")
         return
@@ -1036,8 +1037,10 @@ fn parseManifestDependency(
     const location = packageToken(&tokens, 4)
     var dependencyTarget Option<targetSelector> = .None
     var dependencyScope packageDependencyScope = .Runtime
+    var dependencyShared = false
     var validQualifiers = true
     var scopeSeen = false
+    var linkSeen = false
     var index u64 = 5
     while index < tokens.len() {
         const qualifier = packageToken(&tokens, index)
@@ -1069,7 +1072,13 @@ fn parseManifestDependency(
                     dependencyScope = .Generator
                     scopeSeen = true
                 } else {
-                    validQualifiers = false
+                    if qualifier == "link" && !linkSeen &&
+                        (value == "shared" || value == "static") {
+                        dependencyShared = value == "shared"
+                        linkSeen = true
+                    } else {
+                        validQualifiers = false
+                    }
                 }
             }
         }
@@ -1128,6 +1137,7 @@ fn parseManifestDependency(
         location = location
         target = dependencyTarget
         scope = dependencyScope
+        shared = dependencyShared
     })
 }
 
@@ -1400,6 +1410,9 @@ fn renderPackageManifest(&source packageManifest) String {
             Some(target): {
                 line = line + " target " + targetSelectorName(target)
             }
+        }
+        if value.shared {
+            line = line + " link shared"
         }
         if !isRuntimeScope(value.scope) {
             line = line + " scope " + packageScopeName(value.scope)

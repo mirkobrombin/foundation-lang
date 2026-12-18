@@ -1,0 +1,280 @@
+package foundation.compiler
+
+import std.format
+import std.path
+import std.text
+
+struct compilerSharedPackage {
+    name String
+    soname String
+    file String
+}
+
+fn compilerSharedDigestHex(value String) String {
+    if text.StartsWith(value, "sha256:") {
+        return projectSlice(value, 7, text.ByteLen(value))
+    }
+    text.Copy(value)
+}
+
+fn compilerSharedSoname(name String, digest String) String {
+    "lib" + name + ".so." + compilerSharedDigestHex(digest)
+}
+
+fn compilerSharedLinkName(name String) String {
+    "lib" + name + ".so"
+}
+
+fn compilerStableSymbolHash(value String) u64 {
+    var hash u64 = 1
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        hash = (hash * 31 + packageByteAt(value, index) + 1) % 290000000000000003
+        index += 1
+    }
+    hash
+}
+
+fn compilerStableFnSymbol(name String) String {
+    "fdn_fn_" + llvmSafeName(name) + "_" + format.U64(compilerStableSymbolHash(name))
+}
+
+fn compilerSharedPackageKnown(&values arena<compilerSharedPackage>, name String) bool {
+    var index u64 = 0
+    while index < values.len() {
+        var entry = match values.take(index) {
+            None: panic("shared package slot is empty")
+            Some(found): found
+        }
+        const matches = entry.name == name
+        values.restore(index, $entry)
+        if matches return true
+        index += 1
+    }
+    false
+}
+
+fn compilerFindSharedLibrary(&paths arena<String>, soname String) String {
+    var index u64 = 0
+    while index < paths.len() {
+        var entry = match paths.take(index) {
+            None: panic("shared library path slot is empty")
+            Some(found): found
+        }
+        const direct = path.Join(entry, soname)
+        const nested = path.Join(path.Join(entry, "lib"), soname)
+        var selected = ""
+        if isRegularFile(direct) {
+            selected = projectSourceIdentity(direct)
+        } else {
+            if isRegularFile(nested) {
+                selected = projectSourceIdentity(nested)
+            }
+        }
+        paths.restore(index, $entry)
+        if !text.IsEmpty(selected) return selected
+        index += 1
+    }
+    ""
+}
+
+fn compilerAddSharedPackage(
+    &values arena<compilerSharedPackage>,
+    name String,
+    digest String
+) void {
+    if compilerSharedPackageKnown(&values, name) return
+    discard values.add(compilerSharedPackage {
+        name = text.Copy(name)
+        soname = compilerSharedSoname(name, digest)
+        file = ""
+    })
+}
+
+fn collectCompilerSharedPackages(
+    &project lockedPackageProject,
+    target targetPlatform,
+    &options compilerNativeOptions
+) bool {
+    var wanted = newArena<String>()
+    var sourceIndex u64 = 0
+    while sourceIndex < project.sources.len() {
+        var source = match project.sources.take(sourceIndex) {
+            None: panic("locked package source slot is empty")
+            Some(found): found
+        }
+        var dependencyIndex u64 = 0
+        while dependencyIndex < source.manifest.dependencies.len() {
+            var dependency = match source.manifest.dependencies.take(dependencyIndex) {
+                None: panic("package dependency slot is empty")
+                Some(found): found
+            }
+            const active = dependency.shared &&
+                compilerNativeTargetActive(dependency.target, target) &&
+                isRuntimeScope(dependency.scope)
+            const name = text.Copy(dependency.name)
+            source.manifest.dependencies.restore(dependencyIndex, $dependency)
+            if active && !arenaContainsString(&wanted, name) {
+                discard wanted.add($name)
+            } else {
+                discard name
+            }
+            dependencyIndex += 1
+        }
+        project.sources.restore(sourceIndex, $source)
+        sourceIndex += 1
+    }
+    var index u64 = 0
+    while index < wanted.len() {
+        var rawName = match wanted.take(index) {
+            None: panic("shared package name slot is empty")
+            Some(found): found
+        }
+        const name = text.Copy(rawName)
+        wanted.restore(index, $rawName)
+        var digest = ""
+        var found = false
+        var lookup u64 = 0
+        while lookup < project.sources.len() {
+            var source = match project.sources.take(lookup) {
+                None: panic("locked package source slot is empty")
+                Some(entry): entry
+            }
+            const matches = source.name == name
+            if matches {
+                digest = text.Copy(source.digest)
+                found = true
+            }
+            project.sources.restore(lookup, $source)
+            if matches break
+            lookup += 1
+        }
+        if !found || text.IsEmpty(digest) {
+            compilerProcessFailure("shared package dependency " + name + " is not in the lock")
+            return false
+        }
+        compilerAddSharedPackage(&options.sharedPackages, name, digest)
+        index += 1
+    }
+    index = 0
+    while index < options.sharedPackages.len() {
+        var entry = match options.sharedPackages.take(index) {
+            None: panic("shared package slot is empty")
+            Some(found): found
+        }
+        const soname = text.Copy(entry.soname)
+        const resolved = compilerFindSharedLibrary(&options.libraryPaths, soname)
+        entry.file = text.Copy(resolved)
+        options.sharedPackages.restore(index, $entry)
+        if text.IsEmpty(resolved) {
+            compilerProcessFailure(
+                "cannot find shared package library " + soname +
+                "; pass --library-path <directory>")
+            return false
+        }
+        index += 1
+    }
+    true
+}
+
+fn prepareCompilerSharedProgram(
+    &program firProgram,
+    &options compilerNativeOptions,
+    producer String
+) bool {
+    const hasWork = !text.IsEmpty(producer) || options.sharedPackages.len() != 0
+    if !hasWork return true
+    markFirDivergingFunctions(&program)
+    var index u64 = 0
+    while index < program.functions.len() {
+        var function = match program.functions.take(index) {
+            None: panic("FIR function slot is empty")
+            Some(found): found
+        }
+        const testFunction = optionStringPresent(copyFirStringOption(function.testName))
+        if !text.IsEmpty(producer) && function.packageName == producer {
+            if function.hasBody && !function.generic && !function.closure &&
+                !function.taskFunction && !testFunction {
+                function.stableSymbol = compilerStableFnSymbol(function.name)
+                function.sharedExport = true
+            }
+        } else {
+            if compilerSharedPackageKnown(&options.sharedPackages, function.packageName) {
+                if function.hasBody && !function.generic && !function.closure &&
+                    !function.taskFunction && !testFunction && !function.sharedImport {
+                    function.stableSymbol = compilerStableFnSymbol(function.name)
+                    function.sharedImport = true
+                    function.hasBody = false
+                }
+            }
+        }
+        program.functions.restore(index, $function)
+        index += 1
+    }
+    index = 0
+    while index < program.dataSymbols.len() {
+        var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        if !symbol.kind.Matches("Import") &&
+            compilerSharedPackageKnown(&options.sharedPackages, symbol.packageName) {
+            symbol.kind = .Import
+            symbol.initializer = .None
+            symbol.section = .None
+        }
+        program.dataSymbols.restore(index, $symbol)
+        index += 1
+    }
+    true
+}
+
+fn compilerFnLibraryExportSymbols(
+    &program firProgram,
+    packageName String,
+    prefix String,
+    suffix String
+) String {
+    var result = ""
+    var index u64 = 0
+    while index < program.functions.len() {
+        var function = match program.functions.take(index) {
+            None: panic("FIR function slot is empty")
+            Some(found): found
+        }
+        const exported = function.sharedExport && function.packageName == packageName
+        const symbol = text.Copy(function.stableSymbol)
+        program.functions.restore(index, $function)
+        if exported && !text.IsEmpty(symbol) {
+            result += prefix + symbol + suffix
+            result += prefix + symbol + ".callable" + suffix
+        }
+        index += 1
+    }
+    index = 0
+    while index < program.dataSymbols.len() {
+        var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        const exported = !symbol.kind.Matches("Import") && symbol.packageName == packageName
+        const name = text.Copy(symbol.cSymbol)
+        program.dataSymbols.restore(index, $symbol)
+        if exported {
+            result += prefix + name + suffix
+        }
+        index += 1
+    }
+    result
+}
+
+fn compilerFnLibraryControl(
+    platform targetPlatform,
+    &program firProgram,
+    packageName String
+) String {
+    if sameTarget(platform, .Windows) {
+        return "LIBRARY " + packageName + "\nEXPORTS\n" +
+            compilerFnLibraryExportSymbols(&program, packageName, "    ", "\n")
+    }
+    if sameTarget(platform, .MacOS) {
+        return compilerFnLibraryExportSymbols(&program, packageName, "_", "\n")
+    }
+    "FOUNDATION_PACKAGE_1 {\n    global:\n" +
+        compilerFnLibraryExportSymbols(&program, packageName, "        ", ";\n") +
+        "    local:\n        *;\n};\n"
+}

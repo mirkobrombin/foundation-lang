@@ -157,6 +157,38 @@ OpenSSL and WAMR are optional builds. OpenSSL supplies TLS and asymmetric authen
 supplies WebAssembly guest execution through the engine-neutral plugin ABI. Neither provider
 changes Foundation IR or the base runtime dependency set.
 
+### Shared package libraries
+
+A package dependency can be linked as one shared library instead of being compiled into each
+image. The dependency line selects the linkage:
+
+```text
+dependency probestate 0.1.0 path ../state link shared
+```
+
+Without `link shared` the dependency is compiled into the image as before; `link static` states
+the same default explicitly.
+
+`foundationc build-library <project> --kind shared --abi fn -o <directory>` builds a package as
+`lib/lib<name>.so.<digest>` and publishes a `lib/lib<name>.so` symbolic link beside it. The exported
+symbols are the package's Foundation functions and package variables, including the generated
+storage functions for `@threadlocal` and `@tasklocal`, under their `fdn_fn_<package>_<name>_<hash>`
+names, together with their function value adapters. The default `--abi c` build is the existing
+native library C ABI build and is unchanged.
+
+`build`, `run`, `test`, and `build-library` accept repeatable `--library-path <directory>` options
+for shared package dependencies. The compiler resolves `lib<name>.so.<digest>` from the directory
+(or its `lib` subdirectory), where the digest is the locked package digest, links that exact file,
+and records its SONAME. Consumers emit declarations and calls for the shared package's functions
+instead of compiling its bodies or data definitions. Generic functions are instantiated in the
+consumer and call the shared package's exported symbols. Shared package dependencies require the
+LLVM backend.
+
+The SONAME is `lib<name>.so.<digest>`, so the runtime loader accepts only a library built from the
+same package manifest and sources as the consumer. The consumer and every module it loads resolve
+the same SONAME. Runtime library lookup follows the platform loader rules, such as an install path
+or `LD_LIBRARY_PATH`; the compiler does not embed a runtime search path.
+
 ## Front end and Foundation IR
 
 The compiler discovers project sources in stable path order, parses each file, links the package

@@ -112,6 +112,20 @@ If Foundation needs an incompatible native boundary, it receives a new ABI major
 ABI major 1 remains available to future toolchains so an existing precompiled library does not
 need rebuilding merely because the compiler changed.
 
+## Package shared library ABI 1
+
+`foundationc build-library --kind shared --abi fn` publishes a Foundation package as
+`lib<name>.so.<digest>`, where `<digest>` is the package digest with the `sha256:` prefix removed.
+That file name is also the SONAME. A consumer that declares `link shared` for the dependency links
+the file computed from the same lock and records the SONAME as a needed library. The loader
+therefore accepts only a library built from the same manifest and source digest: any source or
+version change produces a different SONAME and is rejected at link or load time. A module and its
+package libraries must come from the same package version, with the digest as the exact identifier.
+
+The exported Foundation symbols keep the `fdn_fn_<package>_<name>_<hash>` shape and are not part of
+the C ABI 1 contract. The C ABI build (`--abi c`, the default) and its headers, Package Interface IR,
+and export lists are unchanged.
+
 ## Plugin ABI 1
 
 Native plugins negotiate `FDN_PLUGIN_ABI_MAJOR` and `FDN_PLUGIN_ABI_MINOR`. The host accepts ABI

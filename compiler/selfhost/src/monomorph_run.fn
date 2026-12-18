@@ -55,6 +55,38 @@ fn monomorphizeProgram(
     monomorphizeProgramEntry(&source, mainFunction)
 }
 
+fn monomorphizeSharedPackageProgram(
+    &source firProgram,
+    packageName String,
+    firstRoot u64,
+    smallModule bool
+) own firProgram {
+    var state = newMonomorphizerWithBuckets(64 if smallModule else 4096)
+    instantiateMonomorphDataSymbols(&state, &source, true, packageName)
+    var index = firstRoot
+    while index < source.functions.len() {
+        var function = match source.functions.take(index) {
+            None: panic("source function slot is empty")
+            Some(found): found
+        }
+        const testFunction = optionStringPresent(copyFirStringOption(function.testName))
+        const root = function.hasBody && !function.generic && !function.closure &&
+            !function.taskFunction && !testFunction &&
+            function.packageName == packageName
+        source.functions.restore(index, $function)
+        if root {
+            var arguments = newArena<semanticType>()
+            discard instantiateMonomorphFunction(
+                &state, &source, index, &arguments)
+        }
+        index += 1
+    }
+    var result = finishMonomorphizer($state)
+    result.main = result.functions.len()
+    markFirDivergingFunctions(&result)
+    result
+}
+
 // Library emission has no entry point, so main lies past the last function.
 fn monomorphizeLibraryProgram(
     &source firProgram,

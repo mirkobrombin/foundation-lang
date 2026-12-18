@@ -443,12 +443,14 @@ fn loadLockedPackageProjectWithPathRefresh(
         inspectedRoot.testSource = .None
     }
     var rootSnapshot = inspectPackageSource(projectRoot, &inspectedRoot)
+    var rootDigest = ""
     match replace rootSnapshot.value with .None {
         None: {
             movePackageErrors(&result.errors, &rootSnapshot.errors)
             return result
         }
         Some(value): {
+            rootDigest = text.Copy(value.digest)
             discard value
         }
     }
@@ -465,6 +467,7 @@ fn loadLockedPackageProjectWithPathRefresh(
         sourceRoot = path.Join(projectRoot, manifest.source)
         manifest = copyPackageManifest(&manifest)
         scope = .Runtime
+        digest = text.Copy(rootDigest)
     })
     var runtimePackages = runtimePackageNames(&lock)
     var packageIndex u64 = 0
@@ -546,6 +549,7 @@ fn loadLockedPackageProjectWithPathRefresh(
             scope = if arenaContainsString(&runtimePackages, locked.name) {
                 .Runtime
             } else {.Test }
+            digest = text.Copy(locked.digest)
         })
         lock.packages.restore(packageIndex, $locked)
         packageIndex += 1

@@ -18,6 +18,8 @@ struct compilerNativeOptions {
     backendSeen bool
     inputs own arena<String>
     links own arena<String>
+    libraryPaths own arena<String>
+    sharedPackages own arena<compilerSharedPackage>
     target compilerTargetOptions
     noRunOutput Option<String>
     incrementalCache Option<String> = .None
@@ -31,6 +33,8 @@ fn newCompilerNativeOptions() own compilerNativeOptions {
         backendSeen = false
         inputs = newArena<String>()
         links = newArena<String>()
+        libraryPaths = newArena<String>()
+        sharedPackages = newArena<compilerSharedPackage>()
         target = newCompilerTargetOptions()
         noRunOutput = .None
     }
@@ -308,6 +312,24 @@ fn compilerAddArenaArguments(
     true
 }
 
+fn compilerAddSharedLibraryArguments(
+    &command process.Command,
+    &options compilerNativeOptions
+) bool {
+    var index u64 = 0
+    while index < options.sharedPackages.len() {
+        var entry = match options.sharedPackages.take(index) {
+            None: panic("shared package slot is empty")
+            Some(found): found
+        }
+        const file = text.Copy(entry.file)
+        options.sharedPackages.restore(index, $entry)
+        if !compilerAddArgument(&command, file) return false
+        index += 1
+    }
+    true
+}
+
 fn compilerAddNativeInputs(
     &command process.Command,
     generated String,
@@ -462,6 +484,9 @@ fn compileGeneratedProgram(
         options.links.restore(linkIndex, $link)
         if !added return 1
         linkIndex += 1
+    }
+    if !compilerAddSharedLibraryArguments(&command, &options) {
+        return 1
     }
     if !compilerAddArgument(&command, "-o") ||
         !compilerAddArgument(&command, outputPath) {
@@ -753,6 +778,9 @@ fn compileGeneratedLlvm(
         options.links.restore(linkIndex, $link)
         if !added return 1
         linkIndex += 1
+    }
+    if !compilerAddSharedLibraryArguments(&command, &options) {
+        return 1
     }
     if !compilerAddArgument(&command, "-o") ||
         !compilerAddArgument(&command, outputPath) {

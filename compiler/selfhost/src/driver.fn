@@ -42,16 +42,20 @@ fn compilerUsage() String {
         "  foundationc build <source-or-project> -o <executable> " +
         "[--backend <llvm|c>] [--incremental-cache <directory>] " +
         "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--native <input>] " +
-        "[--native-link <library>]... [<target-option>]...\n" +
+        "[--native-link <library>]... [--library-path <directory>]... " +
+        "[<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
-        "--kind <static|shared> [--pic] [--backend <llvm|c>] [--native <input>]... " +
+        "--kind <static|shared> [--abi <c|fn>] [--pic] [--backend <llvm|c>] " +
+        "[--native <input>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc run <source-or-project> " +
         "[--backend <llvm|c>] [--native <input>] " +
-        "[--native-link <library>]... [<target-option>]... [-- <argument>...]\n" +
+        "[--native-link <library>]... [--library-path <directory>]... " +
+        "[<target-option>]... [-- <argument>...]\n" +
         "  foundationc test <source-or-project> " +
         "[--backend <llvm|c>] [--native <input>] " +
-        "[--native-link <library>]... [<target-option>]... [--no-run -o <directory>]\n" +
+        "[--native-link <library>]... [--library-path <directory>]... " +
+        "[<target-option>]... [--no-run -o <directory>]\n" +
         "  foundationc package " +
         "<init|resolve|fetch|requirements|locked|select|check|verify|inspect|digest|snapshot|" +
         "prune|export> " +
@@ -134,6 +138,12 @@ fn parseCompilerNativeOption(
     }
     if option == "--native-link" && compilerNativeLinkValid(value) {
         discard options.links.add($value)
+        return true
+    }
+    if option == "--library-path" && !text.IsEmpty(value) {
+        if !arenaContainsString(&options.libraryPaths, value) {
+            discard options.libraryPaths.add($value)
+        }
         return true
     }
     if option == "--backend" && !options.backendSeen {
@@ -590,6 +600,12 @@ fn runCompilerCommand(args [String]) Option<i32> {
                 return .None
             }
             Some(found): found
+        }
+        if request.fnLibrary {
+            return .Some(runCompilerBuildFnLibrary(
+                    compilerArgument(args, 1),
+                    request.output,
+                    &options))
         }
         return .Some(runCompilerBuildLibrary(
                 compilerArgument(args, 1),

@@ -10,6 +10,7 @@ struct compilerLibraryRequest {
     output String
     shared bool
     positionIndependent bool
+    fnLibrary bool = false
 }
 
 // Parses the options that follow the library project. --pic applies to a static library only; a
@@ -22,6 +23,8 @@ fn parseCompilerLibraryArguments(
     var output Option<String> = .None
     var shared Option<bool> = .None
     var positionIndependent = false
+    var abiFn = false
+    var abiSeen = false
     var index usize = 2
     while index < len(args) {
         const option = compilerArgument(args, index)
@@ -62,6 +65,18 @@ fn parseCompilerLibraryArguments(
             addCompilerNativeInput(&options.inputs, $value)
             continue
         }
+        if option == "--library-path" && !text.IsEmpty(value) {
+            if !arenaContainsString(&options.libraryPaths, value) {
+                discard options.libraryPaths.add($value)
+            }
+            continue
+        }
+        if option == "--abi" && !abiSeen {
+            if value != "c" && value != "fn" return .None
+            abiFn = value == "fn"
+            abiSeen = true
+            continue
+        }
         if option != "--backend" || options.backendSeen return .None
         match parseCompilerBackend(value) {
             None: {
@@ -93,10 +108,12 @@ fn parseCompilerLibraryArguments(
         return .None
     }
     if positionIndependent && sharedKind && !freestanding return .None
+    if abiFn && !sharedKind return .None
     .Some(compilerLibraryRequest {
         output = outputPath
         shared = sharedKind
         positionIndependent = positionIndependent
+        fnLibrary = abiFn
     })
 }
 
@@ -271,6 +288,7 @@ struct compilerLibraryBuild {
     temporary String
     positionIndependent bool
     tlsDescriptors bool
+    fnPackageLibrary bool = false
 }
 
 fn compileCompilerLibrarySource(
@@ -336,9 +354,14 @@ fn compileCompilerLibraryUnit(
         C: false
     }
     if llvmBackend {
-        const module = emitSelfHostedTargetLlvm(
-            &lowered.program, identity, .None, .Some(text.Copy(packageName)),
-            compilerEmissionTarget(&target))
+        const emission = compilerEmissionTarget(&target)
+        const module = if build.fnPackageLibrary {
+            emitSelfHostedSharedLibraryLlvm(
+                &lowered.program, identity, packageName, emission)
+        } else {
+            emitSelfHostedTargetLlvm(
+                &lowered.program, identity, .None, .Some(text.Copy(packageName)), emission)
+        }
         // Windows library objects must link into images at the default 64-bit load address.
         const pic = build.positionIndependent || sameTarget(target.platform, .Windows)
         return writeCompilerObject(input, &target, $module, object, pic, false, false)
@@ -464,7 +487,7 @@ fn buildCompilerLibraryIn(
         }
         const linked = linkCompilerSharedLibrary(
             compiler, &target, artifactPath, &objects, &described, control, importLibrary,
-            msvc, &options.links)
+            msvc, &options)
         if linked != 0 return 1
     } else {
         const archived = if target.toolchain {
@@ -488,6 +511,215 @@ fn buildCompilerLibraryIn(
             platform = target.platform
         }
     )
+}
+
+fn publishCompilerFnLibrary(
+    outputDirectory String,
+    artifactPath String,
+    soname String,
+    linkName String
+) i32 {
+    if compilerPathIsSymbolicLink(outputDirectory) {
+        compilerProcessFailure("refusing symbolic-link output directory")
+        return 1
+    }
+    const libraryDirectory = path.Join(outputDirectory, "lib")
+    fs.CreateDirectory(libraryDirectory) else error {
+        discard error
+        compilerProcessFailure("cannot create library output directories")
+        return 1
+    }
+    const publishedArtifact = path.Join(libraryDirectory, soname)
+    if !publishCompilerFile(artifactPath, publishedArtifact) return 1
+    if linkName != soname &&
+        !publishCompilerLibraryLink(libraryDirectory, linkName, soname) {
+        return 1
+    }
+    discard io.WriteStdoutText("library " + publishedArtifact + "\n")
+    0
+}
+
+fn linkCompilerFnSharedLibrary(
+    compiler String,
+    &target compilerBuildTarget,
+    output String,
+    &objects arena<String>,
+    control String,
+    importLibrary String,
+    msvc bool,
+    &options compilerNativeOptions
+) i32 {
+    var command = match openCompilerProcess(compiler) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    const artifactName = path.FileName(output)
+    if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
+    if !compilerAddArgument(&command, "-shared") ||
+        !compilerAddArenaArguments(&command, &objects) ||
+        !addCompilerSharedLinkOptions(
+        &command, target.platform, artifactName, control, importLibrary, msvc) {
+        return 1
+    }
+    var linked = newArena<String>()
+    var index u64 = 0
+    while index < options.links.len() {
+        const link = match options.links.take(index) {
+            None: panic("native link slot is empty")
+            Some(found): found
+        }
+        const name = text.Copy(link)
+        options.links.restore(index, $link)
+        if !arenaContainsString(&linked, name) {
+            if !compilerAddArgument(&command, "-l" + name) return 1
+            discard linked.add($name)
+        }
+        index += 1
+    }
+    if !compilerAddSharedLibraryArguments(&command, &options) return 1
+    if !compilerAddArgument(&command, "-o") || !compilerAddArgument(&command, output) return 1
+    compilerRunCommand($command, false)
+}
+
+fn buildCompilerFnLibraryIn(
+    input String,
+    temporary String,
+    sdkRoot String,
+    outputDirectory String,
+    &target compilerBuildTarget,
+    &lowered loweredProgram,
+    packageName String,
+    soname String,
+    &options compilerNativeOptions,
+    identity String
+) i32 {
+    const msvc = match compilerLibraryMsvcNames(&target) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    const pic = target.toolchain || !msvc
+    const compiler = match selectCompilerLinker(input, &target, sdkRoot, pic, temporary) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    const tlsDescriptors = !target.toolchain && pic && compilerLibraryTlsDescriptors(temporary)
+    var build = compilerLibraryBuild {
+        compiler = text.Copy(compiler)
+        sdkRoot = text.Copy(sdkRoot)
+        temporary = text.Copy(temporary)
+        positionIndependent = pic
+        tlsDescriptors = tlsDescriptors
+        fnPackageLibrary = true
+    }
+    var objects = newArena<String>()
+    if !compileCompilerLibraryObjects(
+        input, &build, &target, &lowered, packageName, identity, &options, &objects) {
+        return 1
+    }
+    const artifactPath = path.Join(temporary, soname)
+    const importLibrary = path.Join(temporary, packageName + ".lib")
+    const control = path.Join(temporary, compilerLibraryControlName(target.platform))
+    if writeCompilerOutput(
+        control,
+        compilerFnLibraryControl(target.platform, &lowered.program, packageName)) != 0 {
+        return 1
+    }
+    const linked = linkCompilerFnSharedLibrary(
+        compiler, &target, artifactPath, &objects, control, importLibrary, msvc, &options)
+    if linked != 0 return 1
+    publishCompilerFnLibrary(
+        outputDirectory, artifactPath, soname, compilerSharedLinkName(packageName))
+}
+
+fn runCompilerBuildFnLibrary(
+    input String,
+    outputDirectory String,
+    &options compilerNativeOptions
+) i32 {
+    var target = match resolveCompilerBuildTarget(input, options.target) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    if sameTarget(target.platform, .Freestanding) {
+        compilerProcessFailure("a freestanding library is static")
+        return 2
+    }
+    if !sameTarget(target.platform, .Linux) && !sameTarget(target.platform, .FreeBSD) {
+        compilerProcessFailure("package shared libraries require an ELF target")
+        return 2
+    }
+    match options.backend {
+        C: {
+            compilerProcessFailure("package shared libraries require the LLVM backend")
+            return 2
+        }
+        Llvm: {}
+    }
+    var status i32 = 0
+    var project = match readCompilerNativeProject(
+        input, "build-library", false, false, false, &status) {
+        None: {
+            return status
+        }
+        Some(found): found
+    }
+    if !sameTarget(project.lock.target, target.platform) {
+        compilerProcessFailure("build-library requires a lock for the host target")
+        return 2
+    }
+    const manifestPath = match discoverPackageManifest(input) {
+        None: {
+            compilerProcessFailure("build-library requires a package project")
+            return 2
+        }
+        Some(found): found
+    }
+    var manifestCopy = copyPackageManifest(&project.manifest)
+    var inspected = inspectPackageSource(path.Parent(manifestPath), &manifestCopy)
+    const snapshot = match replace inspected.value with .None {
+        None: {
+            reportCompilerPackageErrors(&inspected.errors)
+            return 1
+        }
+        Some(found): found
+    }
+    const digest = text.Copy(snapshot.digest)
+    const packageName = text.Copy(project.manifest.name)
+    const soname = compilerSharedSoname(packageName, digest)
+    if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
+    const selected = loadLoweredProgram(input, false, .Production, target.platform)
+    var lowered = match selected {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    if !prepareCompilerSharedProgram(&lowered.program, &options, packageName) return 1
+    const root = match compilerSDKRoot(input) {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    const temporary = match createCompilerTempDirectory() {
+        None: {
+            return 1
+        }
+        Some(found): found
+    }
+    const result = buildCompilerFnLibraryIn(
+        input, temporary, root, outputDirectory, &target, &lowered,
+        packageName, soname, &options, path.FileName(manifestPath))
+    removeCompilerTempDirectory(temporary)
+    result
 }
 
 // Builds the native library that one package exports: its C ABI objects, the runtime, and its
@@ -525,6 +757,15 @@ fn runCompilerBuildLibrary(
         return 2
     }
     if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
+    if options.sharedPackages.len() != 0 {
+        match options.backend {
+            C: {
+                compilerProcessFailure("shared package dependencies require the LLVM backend")
+                return 2
+            }
+            Llvm: {}
+        }
+    }
     const selected = loadLoweredProgram(input, false, .Production, target.platform)
     var lowered = match selected {
         None: {
@@ -568,6 +809,7 @@ fn runCompilerBuildLibrary(
     } else {
         "foundation.package"
     }
+    if !prepareCompilerSharedProgram(&lowered.program, &options, "") return 1
     const result = buildCompilerLibraryIn(
         input,
         temporary,

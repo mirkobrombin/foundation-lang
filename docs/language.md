@@ -538,6 +538,11 @@ own test tree and test dependencies never enter the consuming graph. The lock re
 edges with `scope test`; runtime is the implicit default. Package digests cover both declared source
 trees, so changing a test source invalidates immutable cached content.
 
+A runtime dependency line can add `link shared` to link the dependency as one shared Foundation
+library instead of compiling its source into the image; `link static` is the default. The library
+build and compatibility rules are described in [compiler.md](compiler.md) and
+[compatibility.md](compatibility.md).
+
 `dependency example.generator.python 1.0.0 path ../python-generator scope generator` declares a
 binding generator for `package export`. A generator dependency needs a path source and no target
 selector. It stays outside the package graph, the lock, and the digest. A package declares the

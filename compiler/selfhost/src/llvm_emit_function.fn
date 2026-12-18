@@ -776,9 +776,22 @@ fn llvmEmitFunctions(
     var uses = cCollectFunctionValueUses(&program)
     var use u64 = 0
     while use < uses.len() {
-        llvmEmitFunctionValueAdapter(
-            &module, &program, cU64At(&uses, use))
+        const selected = cU64At(&uses, use)
+        const function = cFunctionAt(&program, selected)
+        if !function.sharedImport {
+            llvmEmitFunctionValueAdapter(&module, &program, selected)
+        }
         use += 1
+    }
+    var exported u64 = 0
+    while exported < program.functions.len() {
+        const function = cFunctionAt(&program, exported)
+        const needed = function.sharedExport && !function.closure &&
+            !cU64ArenaContains(&uses, exported)
+        if needed {
+            llvmEmitFunctionValueAdapter(&module, &program, exported)
+        }
+        exported += 1
     }
     var function u64 = 0
     while function < program.functions.len() {

@@ -583,7 +583,7 @@ fn addCompilerPackageNativeOptions(
         project.sources.restore(packageIndex, $sourcePackage)
         packageIndex += 1
     }
-    true
+    collectCompilerSharedPackages(&project, target, &options)
 }
 
 // Writes the generated program for the backend: C source, or an object file that LLVM emits for
@@ -678,17 +678,27 @@ fn runCompilerBuildWithOverlays(
         return 2
     }
     if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
+    if options.sharedPackages.len() != 0 {
+        match options.backend {
+            C: {
+                compilerProcessFailure("shared package dependencies require the LLVM backend")
+                return 2
+            }
+            Llvm: {}
+        }
+    }
     const checking = compilerTimingStamp(compilerTimingEnabled())
     const selected = loadLoweredProjectWithOverlays(
         input, true, .Production, target.platform, false, &overlays
     )
     compilerReportTime(checking, "load/check/lower")
-    const lowered = match selected {
+    var lowered = match selected {
         None: {
             return 1
         }
         Some(value): value
     }
+    if !prepareCompilerSharedProgram(&lowered.program, &options, "") return 1
     const root = match compilerSDKRoot(input) {
         None: {
             return 1
@@ -849,6 +859,15 @@ fn runCompilerTests(
         return 2
     }
     if !addCompilerPackageNativeOptions(input, .Test, target.platform, &options) return 1
+    if options.sharedPackages.len() != 0 {
+        match options.backend {
+            C: {
+                compilerProcessFailure("shared package dependencies require the LLVM backend")
+                return 2
+            }
+            Llvm: {}
+        }
+    }
     const selected = loadLoweredProgram(
         input,
         false,
@@ -861,6 +880,7 @@ fn runCompilerTests(
         }
         Some(value): value
     }
+    if !prepareCompilerSharedProgram(&lowered.program, &options, "") return 1
     const root = match compilerSDKRoot(input) {
         None: {
             return 1
