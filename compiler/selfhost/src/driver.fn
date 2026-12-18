@@ -41,7 +41,7 @@ fn compilerUsage() String {
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
         "[--backend <llvm|c>] [--incremental-cache <directory>] " +
-        "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--native <input>] " +
+        "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--max-errors <count>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
@@ -161,15 +161,38 @@ fn parseCompilerNativeOption(
     }
 }
 
+fn parseCompilerMaxErrors(argument String) Option<String> {
+    if argument == "0" || argument == "all" || argument == "unlimited" {
+        return .Some("0")
+    }
+    const value = parse.I32(argument) else error {
+        discard error
+        return .None
+    }
+    if value < 0 return .None
+    .Some(text.Copy(argument))
+}
+
 fn parseCompilerBuildArguments(
     args [String],
     &options compilerNativeOptions,
     &output Option<String>
 ) bool {
+    var maxErrors = ""
     var index usize = 2
     while index < len(args) {
         if index + 1 >= len(args) return false
         const option = compilerArgument(args, index)
+        if option == "--max-errors" {
+            if maxErrors != "" return false
+            const parsed = parseCompilerMaxErrors(compilerArgument(args, index + 1))
+            match parsed {
+                None: { return false }
+                Some(value): { maxErrors = value }
+            }
+            index += 2
+            continue
+        }
         if option == "--incremental-cache" {
             if optionStringPresent(options.incrementalCache) return false
             const cache = compilerArgument(args, index + 1)
@@ -221,6 +244,12 @@ fn parseCompilerBuildArguments(
     if (options.codegenJobs != 0 || options.codegenMemoryMiB != 0) &&
         !optionStringPresent(options.incrementalCache) {
         return false
+    }
+    if maxErrors != "" {
+        env.Set("FOUNDATION_MAX_ERRORS", maxErrors) else error {
+            discard error
+            return false
+        }
     }
     match output {
         None: false
@@ -340,12 +369,11 @@ fn parseCompilerCheckArguments(args [String]) Option<targetPlatform> {
             targetSeen = true
         } else {
             if option != "--max-errors" || limit != "" return .None
-            const value = parse.I32(argument) else error {
-                discard error
-                return .None
+            const parsed = parseCompilerMaxErrors(argument)
+            match parsed {
+                None: { return .None }
+                Some(value): { limit = value }
             }
-            if value <= 0 return .None
-            limit = text.Copy(argument)
         }
         index += 2
     }

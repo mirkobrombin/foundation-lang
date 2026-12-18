@@ -64,7 +64,7 @@ struct diagnostics {
         span sourceSpan
     ) void {
         const error = isErrorSeverity(severity)
-        if error && self.errors >= self.errorLimit {
+        if error && self.errorLimit > 0 && self.errors >= self.errorLimit {
             if !self.limited {
                 self.values.PushFront(diagnostic {
                     code = "FDN0000"
@@ -78,7 +78,7 @@ struct diagnostics {
             }
             return
         }
-        if !error && self.count - self.errors >= 100 return
+        if !error && self.errorLimit > 0 && self.count - self.errors >= 100 return
         self.values.PushFront(diagnostic {
             code = code
             message = message
@@ -113,11 +113,15 @@ fn diagnosticLimit() i32 {
         None: { return 100 }
         Some(value): value
     }
+    if configured == "0" || configured == "all" || configured == "unlimited" {
+        return 0
+    }
     const limit = parse.I32(configured) else error {
         discard error
         return 100
     }
-    limit if limit > 0 else 100
+    if limit >= 0 { return limit }
+    100
 }
 
 fn newDiagnostics() own diagnostics {
