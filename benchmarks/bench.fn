@@ -1,0 +1,289 @@
+import std.env
+import std.format
+import std.fs
+import std.path
+import std.process
+import std.text
+import std.time
+
+fn programSource() String {
+    "package bench.program\n\nfn sumTo(limit i32) i32 {\n    var index i32 = 0\n    var total i32 = 0\n    while index < limit {\n        total = total + index\n        index = index + 1\n    }\n    total\n}\n\nfn main() i32 {\n    const result = sumTo(1000)\n    if result != 499500 return 1\n    print(\"ok\")\n    0\n}\n"
+}
+
+fn optionString($value Option<String>) String {
+    match value {
+        None: ""
+        Some(found): text.Copy(found)
+    }
+}
+
+struct measurement {
+    code i32
+    seconds f64
+}
+
+fn elapsedSeconds(before time.MonotonicInstant) f64 {
+    const after = time.MonotonicNow()
+    if after.Nanoseconds() < before.Nanoseconds() return 0.0
+    const nanos = after.Nanoseconds() - before.Nanoseconds()
+    const converted = f64.From(nanos) else error {
+        return 0.0
+    }
+    converted / 1000000000.0
+}
+
+fn runMeasured(
+    program String,
+    arguments [String],
+    directory String
+) measurement {
+    const before = time.MonotonicNow()
+    const output = process.Run(
+        program,
+        arguments,
+        [],
+        process.Options {
+            WorkingDirectory = .Some(text.Copy(directory))
+            InheritEnvironment = true
+            OutputLimit = 16777216
+        }
+    ) else error {
+        return measurement { code = -1 seconds = 0.0 }
+    }
+    measurement {
+        code = output.ExitCode
+        seconds = elapsedSeconds(before)
+    }
+}
+
+fn fail($message String) i32 {
+    print(message)
+    1
+}
+
+fn jsonEntry(name String, value String) String {
+    "    \"" + name + "\": " + value
+}
+
+fn renderJSON(
+    smoke bool,
+    checkSeconds f64,
+    emitJsSeconds f64,
+    emitJsBytes u64,
+    cBuildSeconds f64,
+    cBinaryBytes u64,
+    cRunSeconds f64,
+    llvmBuildSeconds f64,
+    llvmBinaryBytes u64,
+    incrementalColdSeconds f64,
+    incrementalWarmSeconds f64
+) String {
+    var output = "{\n  \"metrics\": {\n"
+    output += jsonEntry("c_binary_bytes", format.U64(cBinaryBytes))
+    output += ",\n" + jsonEntry("c_build_seconds", format.F64(cBuildSeconds))
+    output += ",\n" + jsonEntry("c_run_seconds", format.F64(cRunSeconds))
+    output += ",\n" + jsonEntry("check_seconds", format.F64(checkSeconds))
+    output += ",\n" + jsonEntry("emit_js_bytes", format.U64(emitJsBytes))
+    output += ",\n" + jsonEntry("emit_js_seconds", format.F64(emitJsSeconds))
+    if !smoke {
+        output += ",\n" + jsonEntry("incremental_cold_seconds",
+            format.F64(incrementalColdSeconds))
+        output += ",\n" + jsonEntry("incremental_warm_seconds",
+            format.F64(incrementalWarmSeconds))
+        output += ",\n" + jsonEntry("llvm_binary_bytes",
+            format.U64(llvmBinaryBytes))
+        output += ",\n" + jsonEntry("llvm_build_seconds",
+            format.F64(llvmBuildSeconds))
+    }
+    output += "\n  },\n  \"schema\": \"foundation.benchmarks/v1\"\n}\n"
+    output
+}
+
+fn main(args [String]) i32 {
+    var smoke = false
+    var full = false
+    var compiler = "foundationc"
+    var jsonOutput = ""
+    var index usize = 0
+    while index < len(args) {
+        const argument = text.Copy(args[index])
+        if argument == "--smoke" {
+            smoke = true
+        } else {
+            if argument == "--full" {
+                full = true
+            } else {
+                if argument == "--compiler" && index + 1 < len(args) {
+                    index += 1
+                    compiler = text.Copy(args[index])
+                } else {
+                    if argument == "--json" && index + 1 < len(args) {
+                        index += 1
+                        jsonOutput = text.Copy(args[index])
+                    } else {
+                        return fail("unknown benchmark option: " + argument)
+                    }
+                }
+            }
+        }
+        index += 1
+    }
+    if !smoke && !full {
+        smoke = true
+    }
+    const cwd = process.WorkingDirectory() else error {
+        return fail("cannot read working directory")
+    }
+    var compilerPath = text.Copy(compiler)
+    if !path.IsAbsolute(compilerPath) {
+        compilerPath = path.Join(cwd, compilerPath)
+    }
+    const resolvedCompiler = fs.Canonicalize(compilerPath) else error {
+        return fail("cannot resolve compiler: " + compiler)
+    }
+    const configuredSdk = env.Get("FOUNDATION_SDK_ROOT") else error {
+        return fail("cannot read FOUNDATION_SDK_ROOT")
+    }
+    var sdkRoot = optionString($configuredSdk)
+    if text.IsEmpty(sdkRoot) {
+        sdkRoot = path.Parent(path.Parent(resolvedCompiler))
+    }
+    env.Set("FOUNDATION_SDK_ROOT", sdkRoot) else error {
+        return fail("cannot configure FOUNDATION_SDK_ROOT")
+    }
+    env.Set("FOUNDATIONC", resolvedCompiler) else error {
+        return fail("cannot configure FOUNDATIONC")
+    }
+    const configuredTemp = env.Get("TMPDIR") else error {
+        return fail("cannot read TMPDIR")
+    }
+    var tempParent = optionString($configuredTemp)
+    if text.IsEmpty(tempParent) {
+        tempParent = "."
+    }
+    const work = fs.CreateTempDirectory(tempParent, "foundation-bench-") else error {
+        return fail("cannot create benchmark directory")
+    }
+    const source = path.Join(work, "program.fn")
+    fs.WriteTextAtomic(source, programSource(), 1048576) else error {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("cannot write benchmark program")
+    }
+    var checkSeconds = 0.0
+    var emitJsSeconds = 0.0
+    var emitJsBytes u64 = 0
+    var cBuildSeconds = 0.0
+    var cBinaryBytes u64 = 0
+    var cRunSeconds = 0.0
+    var llvmBuildSeconds = 0.0
+    var llvmBinaryBytes u64 = 0
+    var incrementalColdSeconds = 0.0
+    var incrementalWarmSeconds = 0.0
+    var result = runMeasured(resolvedCompiler, ["check", text.Copy(source)], work)
+    if result.code != 0 {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("compiler check failed")
+    }
+    checkSeconds = result.seconds
+    result = runMeasured(
+        resolvedCompiler,
+        ["emit-js", text.Copy(source), "-o", "program.mjs"],
+        work)
+    if result.code != 0 {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("emit-js failed")
+    }
+    emitJsSeconds = result.seconds
+    const jsSize = fs.Size(path.Join(work, "program.mjs")) else error {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("cannot measure JavaScript output")
+    }
+    emitJsBytes = jsSize
+    const cBinary = path.Join(work, "program-c")
+    result = runMeasured(
+        resolvedCompiler,
+        ["build", text.Copy(source), "-o", text.Copy(cBinary), "--backend", "c"],
+        work)
+    if result.code != 0 {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("C backend build failed")
+    }
+    cBuildSeconds = result.seconds
+    const cSize = fs.Size(text.Copy(cBinary)) else error {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("cannot measure C binary")
+    }
+    cBinaryBytes = cSize
+    result = runMeasured(text.Copy(cBinary), [], work)
+    if result.code != 0 {
+        discard fs.RemoveTree(work, 1024, 32)
+        return fail("C binary run failed")
+    }
+    cRunSeconds = result.seconds
+    if full {
+        const llvmBinary = path.Join(work, "program-llvm")
+        result = runMeasured(
+            resolvedCompiler,
+            ["build", text.Copy(source), "-o", text.Copy(llvmBinary), "--backend", "llvm"],
+            work)
+        if result.code != 0 {
+            discard fs.RemoveTree(work, 1024, 32)
+            return fail("LLVM backend build failed")
+        }
+        llvmBuildSeconds = result.seconds
+        const llvmSize = fs.Size(text.Copy(llvmBinary)) else error {
+            discard fs.RemoveTree(work, 1024, 32)
+            return fail("cannot measure LLVM binary")
+        }
+        llvmBinaryBytes = llvmSize
+        const cache = path.Join(work, "cache")
+        result = runMeasured(
+            resolvedCompiler,
+            ["build", text.Copy(source), "-o", text.Copy(llvmBinary), "--backend", "llvm",
+             "--incremental-cache", text.Copy(cache)],
+            work)
+        if result.code != 0 {
+            discard fs.RemoveTree(work, 1024, 32)
+            return fail("incremental cold build failed")
+        }
+        incrementalColdSeconds = result.seconds
+        const original = fs.ReadTextSync(text.Copy(source), 1048576) else error {
+            discard fs.RemoveTree(work, 1024, 32)
+            return fail("cannot read benchmark program")
+        }
+        fs.WriteTextAtomic(text.Copy(source), original + "\n", 1048576) else error {
+            discard fs.RemoveTree(work, 1024, 32)
+            return fail("cannot update benchmark program")
+        }
+        result = runMeasured(
+            resolvedCompiler,
+            ["build", text.Copy(source), "-o", text.Copy(llvmBinary), "--backend", "llvm",
+             "--incremental-cache", text.Copy(cache)],
+            work)
+        if result.code != 0 {
+            discard fs.RemoveTree(work, 1024, 32)
+            return fail("incremental warm build failed")
+        }
+        incrementalWarmSeconds = result.seconds
+    }
+    discard fs.RemoveTree(work, 1024, 32)
+    const rendered = renderJSON(
+        smoke,
+        checkSeconds,
+        emitJsSeconds,
+        emitJsBytes,
+        cBuildSeconds,
+        cBinaryBytes,
+        cRunSeconds,
+        llvmBuildSeconds,
+        llvmBinaryBytes,
+        incrementalColdSeconds,
+        incrementalWarmSeconds)
+    print(rendered)
+    if !text.IsEmpty(jsonOutput) {
+        fs.WriteTextAtomic(jsonOutput, rendered, 1048576) else error {
+            return fail("cannot write benchmark JSON")
+        }
+    }
+    0
+}

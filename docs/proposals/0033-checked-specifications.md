@@ -380,7 +380,7 @@ The following deliverables support the same goal and do not change the language:
   obligation, and build loop, with the current kernel 1 specification surface. It requires that an agent never weaken a `requires` or `ensures`
   clause, add an `assume`, lower the FCS profile, or remove `@proved` to get a green build. If an
   obligation cannot be proved, the agent must report the open goal and the facts it has.
-- `benchmarks/bench.py` and `docs/benchmarks.md`: reproducible scripts and raw JSON output for
+- `benchmarks/bench.fn` and `docs/benchmarks.md`: a Foundation benchmark script and raw JSON output for
   check time, JavaScript emission, C11 and LLVM build time, binary size, execution time, and
   incremental cache measurements. `--smoke` is the CI smoke profile; `--full` requests LLVM and
   incremental measurements. Measurements carry the toolchain and must record target, compiler
@@ -505,8 +505,9 @@ The following deliverables support the same goal and do not change the language:
   status labels.
 - Add a differential backend job to CI: the same FIR fixtures compiled by LLVM, C11, and
   JavaScript, comparing stdout, exit status, and panic behavior.
-- Add a benchmark job with fixed inputs and published raw output, and a release provenance job
-  that rebuilds the bootstrap stages from the published seed and emits the release manifest.
+- Add a Foundation benchmark script run through the shell with fixed inputs and published raw
+  output, and a release provenance job that rebuilds the bootstrap stages from the published seed
+  and emits the release manifest.
 
 ### Delivery phases
 

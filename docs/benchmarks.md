@@ -1,14 +1,18 @@
 # Benchmarks
 
-`benchmarks/bench.py` records reproducible build and size measurements for the current
-toolchain. It does not publish comparative claims; a result is a measurement with the
-toolchain, target, and compiler path recorded alongside it.
+`benchmarks/bench.fn` records reproducible build and size measurements for the current
+toolchain. It is a Foundation script that runs with the SDK shell or `fnsh` and uses
+`std.process`, `std.time`, `std.fs`, and `std.path`; it does not depend on Python. It does not
+publish comparative claims; a result is a measurement with the toolchain, target, and compiler
+path recorded alongside it.
 
 ## Run
 
 ```sh
-python3 benchmarks/bench.py --smoke --compiler build/dev/foundationc
-python3 benchmarks/bench.py --full --compiler build/dev/foundationc --json bench.json
+fnsh benchmarks/bench.fn --smoke --compiler build/dev/foundationc
+fnsh benchmarks/bench.fn --full --compiler build/dev/foundationc --json bench.json
+# or, from a build tree without an installed fnsh next to foundationc:
+build/dev/foundationc shell-run benchmarks/bench.fn --smoke --compiler build/dev/foundationc
 ```
 
 `--smoke` measures `check`, `emit-js`, C11 build and execution of a small deterministic
