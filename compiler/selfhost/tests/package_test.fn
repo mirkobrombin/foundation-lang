@@ -84,12 +84,34 @@ test "package manifest selects one compatibility level" {
         "sdk ^0.1.0\n" +
         "source src\n")
 
+    var levelTwo = parsePackageManifest(
+        "foundation.package",
+        "format foundation.package/v1\n" +
+        "name sample.language_two\n" +
+        "version 1.0.0\n" +
+        "language 2\n" +
+        "source src\n"
+    )
+    expect(levelTwo.errors.len() == 0)
+    var levelTwoManifest = match replace levelTwo.value with .None {
+        None: panic("expected language 2 package manifest")
+        Some(value): value
+    }
+    expect(levelTwoManifest.language == 2)
+    expect(levelTwoManifest.languageExplicit)
+    expect(renderPackageManifest(&levelTwoManifest) ==
+        "format foundation.package/v1\n" +
+        "name sample.language_two\n" +
+        "version 1.0.0\n" +
+        "language 2\n" +
+        "source src\n")
+
     var unsupported = parsePackageManifest(
         "foundation.package",
         "format foundation.package/v1\n" +
         "name sample.future\n" +
         "version 1.0.0\n" +
-        "language 2\n" +
+        "language 3\n" +
         "source src\n"
     )
     expect(packageErrorsContain(&unsupported.errors, "FDN4007"))
