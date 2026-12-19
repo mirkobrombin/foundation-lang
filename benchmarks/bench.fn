@@ -43,10 +43,10 @@ fn runMeasured(
         arguments,
         [],
         process.Options {
-            WorkingDirectory = .Some(text.Copy(directory))
-            InheritEnvironment = true
-            OutputLimit = 16777216
-        }
+        WorkingDirectory = .Some(text.Copy(directory))
+        InheritEnvironment = true
+        OutputLimit = 16777216
+    }
     ) else error {
         return measurement { code = -1 seconds = 0.0 }
     }
@@ -159,7 +159,11 @@ fn main(args [String]) i32 {
     }
     var tempParent = optionString($configuredTemp)
     if text.IsEmpty(tempParent) {
-        tempParent = "."
+        tempParent = text.Copy(cwd)
+    } else {
+        if !path.IsAbsolute(tempParent) {
+            tempParent = path.Join(text.Copy(cwd), text.Copy(tempParent))
+        }
     }
     const work = fs.CreateTempDirectory(tempParent, "foundation-bench-") else error {
         return fail("cannot create benchmark directory")
@@ -240,7 +244,7 @@ fn main(args [String]) i32 {
         result = runMeasured(
             resolvedCompiler,
             ["build", text.Copy(source), "-o", text.Copy(llvmBinary), "--backend", "llvm",
-             "--incremental-cache", text.Copy(cache)],
+                "--incremental-cache", text.Copy(cache)],
             work)
         if result.code != 0 {
             discard fs.RemoveTree(work, 1024, 32)
@@ -258,7 +262,7 @@ fn main(args [String]) i32 {
         result = runMeasured(
             resolvedCompiler,
             ["build", text.Copy(source), "-o", text.Copy(llvmBinary), "--backend", "llvm",
-             "--incremental-cache", text.Copy(cache)],
+                "--incremental-cache", text.Copy(cache)],
             work)
         if result.code != 0 {
             discard fs.RemoveTree(work, 1024, 32)
