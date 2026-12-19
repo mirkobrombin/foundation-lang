@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.5.1',
-  date: '2026-12-16',
-  description: 'Keep a cache per thread or track a request across waits with @threadlocal and @tasklocal. Use With to read a value and Edit to update it. The SDK also adds browser and UTF-8 text operations for JavaScript.',
+  version: '1.5.3',
+  date: '2026-12-19',
+  description: 'Link Foundation package dependencies as shared libraries, link toolchain targets through ThinLTO for incremental builds, and pass --max-errors unlimited to check and build.',
 };
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
@@ -92,6 +92,8 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.5.2', url: repository + '/releases/tag/v1.5.2', date: '2026-12-17', description: 'Contract read parameters receive a view once types are resolved.' },
+  { title: 'Foundation SDK 1.5.1', url: repository + '/releases/tag/v1.5.1', date: '2026-12-16', description: 'Keep a cache per thread or track a request across waits with @threadlocal and @tasklocal. Use With to read a value and Edit to update it. The SDK also adds browser and UTF-8 text operations for JavaScript.' },
   { title: 'Foundation SDK 1.5.0', url: repository + '/releases/tag/v1.5.0', date: '2026-12-14', description: 'Build Vite apps in Foundation, use one module inside a JavaScript or TypeScript project, and debug .fn source in the browser. The SDK also adds shared ownership, one-shot closures, and improvements to native builds and package preparation.' },
   { title: 'Foundation SDK 1.4.11', url: repository + '/releases/tag/v1.4.11', date: '2026-12-13', description: 'The self-hosted compiler shares contract dispatch tables. The Windows SDK restores timeouts for MCP project commands.' },
   { title: 'Foundation SDK 1.4.9', url: repository + '/releases/tag/v1.4.9', date: '2026-12-12', description: 'The bootstrap compiler now frees the previous value when a closure replaces an owned capture in LLVM builds.' },

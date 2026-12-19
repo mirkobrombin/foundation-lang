@@ -1,6 +1,6 @@
 # Build for JavaScript with Foundation
 
-Start with Foundation SDK 1.5.1 and Node.js 20.19 or later on the 20.x line, or Node.js 22.12 or later. A project can require a newer Node version through its own Vite or Astro dependencies. The SDK supplies the compiler and browser runtime. The npm packages supply the project generator and Vite plugin.
+Start with Foundation SDK 1.5.3 and Node.js 20.19 or later on the 20.x line, or Node.js 22.12 or later. A project can require a newer Node version through its own Vite or Astro dependencies. The SDK supplies the compiler and browser runtime. The npm packages supply the project generator and Vite plugin.
 
 - [@foundation-lang/create-app](https://www.npmjs.com/package/@foundation-lang/create-app) generates a Vite project from either template.
 - [@foundation-lang/vite](https://www.npmjs.com/package/@foundation-lang/vite) lets Vite import `.fn` files and bundle the compiled modules.
