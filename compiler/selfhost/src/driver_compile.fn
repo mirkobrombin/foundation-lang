@@ -172,10 +172,17 @@ fn checkCompilerProject(
     $loaded own loadedProject
 ) Option<own checkedProgram> {
     var project = loaded
-    const model = match checkLoadedCompilerProject(input, requireMain, target, &project) {
+    var model = match checkLoadedCompilerProject(input, requireMain, target, &project) {
         None: { return .None }
         Some(value): value
     }
+    var verification = newDiagnostics()
+    verifyLanguageTwo(&project, &model, &verification, target)
+    const verificationFailed = verification.hasErrors()
+    if verification.len() != 0 {
+        writeCompilerDiagnostics($verification, &project.sources, input)
+    }
+    if verificationFailed return .None
     .Some(own checkedProgram { loaded = project model = model })
 }
 

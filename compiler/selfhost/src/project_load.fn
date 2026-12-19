@@ -659,7 +659,8 @@ fn collectProjectInputs(
     target targetPlatform,
     completeSdk bool,
     &overlays arena<projectOverlay>,
-    &diagnostics diagnostics
+    &diagnostics diagnostics,
+    &languageLevel u32
 ) Option<own arena<projectInputFile>> {
     const kindResult = fs.Kind(input)
     const kind = match kindResult {
@@ -702,6 +703,7 @@ fn collectProjectInputs(
                 }
                 Some(value): value
             }
+            languageLevel = project.manifest.language
             if !collectLockedProjectInputs(
                 &inputs, &seen, &project, mode, &overlays, &diagnostics) {
                 return .None
@@ -975,8 +977,10 @@ fn loadProjectInternalLinked(
         program = newProgram()
         sources = newArena<projectSource>()
     }
+    var languageLevel u32 = 1
     const selected = collectProjectInputs(
-        input, mode, target, completeSdk, &overlays, &diagnostics)
+        input, mode, target, completeSdk, &overlays, &diagnostics, &languageLevel)
+    loaded.languageLevel = languageLevel
     var inputs = match selected {
         None: {
             return .None

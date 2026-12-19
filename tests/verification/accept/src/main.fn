@@ -1,0 +1,76 @@
+package verification.accept
+
+spec fn inBounds(index usize, values [i32]) bool {
+    index < len(values)
+}
+
+@proved
+fn clamp(value i32, low i32, high i32) i32
+    requires low <= high
+    ensures result >= low && result <= high
+{
+    prove low <= high
+    if value < low {
+        return low
+    }
+    if value > high {
+        return high
+    }
+    value
+}
+
+@proved
+fn get(values [i32], index usize) i32
+    requires inBounds(index, values)
+    ensures result == values[index]
+{
+    values[index]
+}
+
+@total
+fn find(values [i32], key i32) usize
+    ensures result >= len(values) || values[result] == key
+{
+    var index usize = 0
+    while index < len(values)
+        invariant index <= len(values)
+        decreases len(values) - index
+    {
+        if values[index] == key {
+            return index
+        }
+        index += 1
+    }
+    len(values)
+}
+
+@proved
+fn trust(pointer *const i32, values [i32]) void
+    requires len(values) > 0
+{
+    var first i32 = values[0]
+    assume len(values) > 0
+    // SAFETY: bounds: the requires clause proves that values[0] exists.
+    unsafe {
+        discard first
+    }
+}
+
+@proved
+fn bump(value i32) i32
+    requires value >= 0 && value < 1000
+    ensures result == old(value) + 1
+{
+    value + 1
+}
+
+@proved
+fn main() i32 {
+    const values = [1, 2, 3]
+    const found = find(values, 2)
+    if found != 2 return 1
+    if clamp(9, 0, 5) != 5 return 2
+    if get(values, 1) != 2 return 3
+    if bump(4) != 5 return 4
+    0
+}

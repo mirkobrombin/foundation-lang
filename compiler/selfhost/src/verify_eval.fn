@@ -1,0 +1,2015 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+struct vEnvEntry {
+    name String
+    value u64
+    mutableBinding bool
+}
+
+struct vEnv {
+    entries own arena<vEnvEntry>
+}
+
+fn newVEnv() own vEnv {
+    own vEnv { entries = newArena<vEnvEntry>() }
+}
+
+fn vEnvCopy(&env vEnv) own vEnv {
+    var result = newArena<vEnvEntry>()
+    var index u64 = 0
+    while index < env.entries.len() {
+        var entry = match env.entries.take(index) {
+            None: panic("verification environment slot is empty")
+            Some(found): found
+        }
+        discard result.add(vEnvEntry {
+            name = text.Copy(entry.name)
+            value = entry.value
+            mutableBinding = entry.mutableBinding
+        })
+        env.entries.restore(index, $entry)
+        index += 1
+    }
+    own vEnv { entries = result }
+}
+
+fn vEnvLookup(&env vEnv, name String) Option<u64> {
+    var index u64 = env.entries.len()
+    while index > 0 {
+        index -= 1
+        var entry = match env.entries.take(index) {
+            None: panic("verification environment slot is empty")
+            Some(found): found
+        }
+        const same = entry.name == name
+        const value = entry.value
+        env.entries.restore(index, $entry)
+        if same return .Some(value)
+    }
+    .None
+}
+
+fn vEnvBind(
+    &env vEnv,
+    name String,
+    value u64,
+    mutableBinding bool
+) void {
+    discard env.entries.add(vEnvEntry {
+        name = text.Copy(name)
+        value = value
+        mutableBinding = mutableBinding
+    })
+}
+
+fn vEnvUpdate(&env vEnv, name String, value u64) bool {
+    var index u64 = env.entries.len()
+    while index > 0 {
+        index -= 1
+        var entry = match env.entries.take(index) {
+            None: panic("verification environment slot is empty")
+            Some(found): found
+        }
+        if entry.name == name {
+            if !entry.mutableBinding {
+                env.entries.restore(index, $entry)
+                return false
+            }
+            entry.value = value
+            env.entries.restore(index, $entry)
+            return true
+        }
+        env.entries.restore(index, $entry)
+    }
+    false
+}
+
+fn vEnvTruncate(&env vEnv, length u64) void {
+    env.entries.truncate(length)
+}
+
+struct vFunctionReport {
+    name String
+    packageName String
+    proved bool
+    total bool
+    discharged u64
+    open u64
+}
+
+struct vProofRecord {
+    code String
+    kind String
+    message String
+    span sourceSpan
+}
+
+struct vAssumptionRecord {
+    functionName String
+    kind String
+    expression String
+    safety String
+    span sourceSpan
+}
+
+struct vUnsafeRecord {
+    functionName String
+    safety bool
+    verified bool
+    span sourceSpan
+}
+
+struct vReport {
+    languageLevel u32
+    functions own arena<vFunctionReport>
+    openRecords own arena<vProofRecord>
+    assumptions own arena<vAssumptionRecord>
+    unsafeRecords own arena<vUnsafeRecord>
+    proves u64
+    elided u64
+    retained u64
+    kernelFailures u64
+    verified bool
+    target String
+}
+
+fn newVReport(languageLevel u32, target String) own vReport {
+    own vReport {
+        languageLevel = languageLevel
+        functions = newArena<vFunctionReport>()
+        openRecords = newArena<vProofRecord>()
+        assumptions = newArena<vAssumptionRecord>()
+        unsafeRecords = newArena<vUnsafeRecord>()
+        proves = 0
+        elided = 0
+        retained = 0
+        kernelFailures = 0
+        verified = false
+        target = text.Copy(target)
+    }
+}
+
+fn vReportAddFunction(
+    &report vReport,
+    name String,
+    packageName String,
+    proved bool,
+    total bool
+) u64 {
+    report.functions.add(vFunctionReport {
+        name = text.Copy(name)
+        packageName = text.Copy(packageName)
+        proved = proved
+        total = total
+        discharged = 0
+        open = 0
+    })
+}
+
+fn vReportFunctionCount(&report vReport, index u64, discharged bool) void {
+    if index >= report.functions.len() return
+    var entry = match report.functions.take(index) {
+        None: panic("function report slot is empty")
+        Some(found): found
+    }
+    if discharged {
+        entry.discharged += 1
+    } else {
+        entry.open += 1
+    }
+    report.functions.restore(index, $entry)
+}
+
+fn vObligation(
+    &ctx vCtx,
+    &facts arena<u64>,
+    &path arena<u64>,
+    goal u64,
+    kind String,
+    span sourceSpan,
+    strict bool,
+    functionIndex u64,
+    functionName String,
+    &report vReport,
+    &diagnostics diagnostics
+) bool {
+    var context = newArena<u64>()
+    var index u64 = 0
+    while index < facts.len() {
+        discard context.add(vContextAt(&facts, index))
+        index += 1
+    }
+    index = 0
+    while index < path.len() {
+        discard context.add(vContextAt(&path, index))
+        index += 1
+    }
+    if ctx.fault {
+        report.kernelFailures += 1
+        diagnostics.reportError(
+            "FDN2612",
+            "proof engine cannot represent this obligation for " + functionName,
+            span)
+        vReportFunctionCount(&report, functionIndex, false)
+        return false
+    }
+    const proofOption = vProve(&ctx, &context, goal, 32)
+    var proven = false
+    match proofOption {
+        None: {}
+        Some(proof): {
+            if vCheckProof(&ctx, proof, &context, goal) {
+                proven = true
+            } else {
+                report.kernelFailures += 1
+                diagnostics.reportError(
+                    "FDN2612",
+                    "proof kernel rejected a generated proof term for " +
+                        functionName + " (" + kind + ")",
+                    span)
+            }
+            discard 0
+        }
+    }
+    if proven {
+        vReportFunctionCount(&report, functionIndex, true)
+        return true
+    }
+    if ctx.fault {
+        report.kernelFailures += 1
+        diagnostics.reportError(
+            "FDN2612",
+            "proof engine cannot represent this obligation for " + functionName,
+            span)
+        vReportFunctionCount(&report, functionIndex, false)
+        return false
+    }
+    discard report.openRecords.add(vProofRecord {
+        code = if strict { "FDN2605" } else { "FDN2606" }
+        kind = text.Copy(kind)
+        message = "open proof obligation in " + functionName + " (" + kind + ")"
+        span = span
+    })
+    if strict {
+        diagnostics.reportError(
+            "FDN2605",
+            "open proof obligation in " + functionName + ": " + kind,
+            span)
+    } else {
+        diagnostics.reportWarning(
+            "FDN2606",
+            "open proof obligation in " + functionName + ": " + kind,
+            span)
+    }
+    vReportFunctionCount(&report, functionIndex, false)
+    false
+}
+
+struct vEvalConfig {
+    strict bool
+    bodyMode bool
+    specMode bool
+    total bool = false
+    functionIndex u64
+    functionName String
+    currentFunction u64
+    currentDecreases Option<u64> = .None
+}
+
+fn vSemanticSetProofSafe(
+    &model semanticModel,
+    expression u64,
+    value bool
+) void {
+    if expression >= model.proofSafe.len() return
+    setArenaValue<bool>(&model.proofSafe, expression, value)
+}
+
+fn vSemanticCallInfo(&model semanticModel, expression u64) vCallInfo {
+    if expression >= model.callTargets.len() return vCallInfo {
+        found = false
+        kind = .Function
+        function = 0
+    }
+    var target = match model.callTargets.take(expression) {
+        None: panic("call target slot is empty")
+        Some(optional): optional
+    }
+    var result = vCallInfo { found = false kind = .Function function = 0 }
+    var restored Option<callTarget> = .None
+    match target {
+        None: {}
+        Some(found): {
+            result = vCallInfo {
+                found = true
+                kind = found.kind
+                function = found.function
+            }
+            restored = .Some(found)
+        }
+    }
+    model.callTargets.restore(expression, $restored)
+    result
+}
+
+struct vCallInfo {
+    found bool
+    kind callTargetKind
+    function u64
+}
+
+fn vExpressionTypeInfo(
+    &model semanticModel,
+    expression u64
+) vTypeInfo {
+    if expression >= model.expressionTypes.len() return vTypeInfo {
+        tag = .VOther bits = 0 decl = 0
+    }
+    var value = lowerExpressionType(&model, expression)
+    const info = vTypeInfoFromSemantic(&value)
+    info
+}
+
+fn vTypeDefaultInt() vTypeInfo {
+    vTypeInfo { tag = .VSigned bits = 32 decl = 0 }
+}
+
+fn vFreshSymbolValue(
+    &ctx vCtx,
+    &facts arena<u64>,
+    name String,
+    type vTypeInfo
+) u64 {
+    if type.tag.Matches("VSigned") || type.tag.Matches("VUnsigned") {
+        const symbol = vNewSymbol(&ctx, name)
+        vAddSymbolRangeFacts(&ctx, &facts, symbol, type)
+        return vIntValue(&ctx, vSymbolLinear(symbol), type)
+    }
+    if type.tag.Matches("VBool") {
+        const symbol = vNewSymbol(&ctx, name)
+        const linear = vSymbolLinear(symbol)
+        discard facts.add(vFormLe(&ctx, vEmptyLinear(), linear))
+        discard facts.add(vFormLe(&ctx, linear, vConstLinear(1)))
+        const truth = vFormLe(&ctx, vConstLinear(1), linear)
+        return vBoolValue(&ctx, truth)
+    }
+    if type.tag.Matches("VSlice") || type.tag.Matches("VArray") ||
+        type.tag.Matches("VString") {
+        const base = vNewSymbol(&ctx, name)
+        const length = vNewSymbol(&ctx, name + ":len")
+        const lengthLinear = vSymbolLinear(length)
+        discard facts.add(vFormLe(&ctx, vEmptyLinear(), lengthLinear))
+        if type.tag.Matches("VArray") {
+            const fixed = vConstLinear(castI64(type.decl))
+            discard facts.add(vFormLe(&ctx, fixed, lengthLinear))
+            discard facts.add(vFormLe(&ctx, lengthLinear, fixed))
+        }
+        return vAddValue(&ctx, vValue {
+            kind = .VSeq(vSeqValue { base = base length = length })
+            type = type
+        })
+    }
+    if type.tag.Matches("VUnit") return vUnitValue(&ctx)
+    const symbol = vNewSymbol(&ctx, name)
+    vAddValue(&ctx, vValue {
+        kind = .VOpaque(symbol)
+        type = type
+    })
+}
+
+fn castI64(value u64) i64 {
+    if value > 4000000000000000000 return 4000000000000000000
+    match i64.From(value) {
+        Ok(found): found
+        Err(error): {
+            discard error
+            0
+        }
+    }
+}
+
+fn vBoolFormulaOf(&ctx vCtx, value u64) Option<u64> {
+    const item = vValueAt(&ctx, value)
+    match item.kind {
+        VBool(formula): .Some(formula)
+        _: .None
+    }
+}
+
+fn vIntLinearOf(&ctx vCtx, value u64) Option<vLinear> {
+    const item = vValueAt(&ctx, value)
+    match item.kind {
+        VInt(linear): .Some(linear)
+        _: .None
+    }
+}
+
+fn vFunctionRequiresCopy(
+    &source program,
+    function u64
+) own arena<u64> {
+    var result = newArena<u64>()
+    if function >= source.functions.len() return result
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    var pending = collections.NewList<u64>()
+    while !declaration.requires.IsEmpty() {
+        const expression = match declaration.requires.PopFront() {
+            None: panic("function requires list invariant failed")
+            Some(found): found
+        }
+        discard result.add(expression)
+        pending.PushFront(expression)
+    }
+    while !pending.IsEmpty() {
+        const expression = match pending.PopFront() {
+            None: panic("function requires restore invariant failed")
+            Some(found): found
+        }
+        declaration.requires.PushFront(expression)
+    }
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionEnsuresCopy(
+    &source program,
+    function u64
+) own arena<u64> {
+    var result = newArena<u64>()
+    if function >= source.functions.len() return result
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    var pending = collections.NewList<u64>()
+    while !declaration.ensures.IsEmpty() {
+        const expression = match declaration.ensures.PopFront() {
+            None: panic("function ensures list invariant failed")
+            Some(found): found
+        }
+        discard result.add(expression)
+        pending.PushFront(expression)
+    }
+    while !pending.IsEmpty() {
+        const expression = match pending.PopFront() {
+            None: panic("function ensures restore invariant failed")
+            Some(found): found
+        }
+        declaration.ensures.PushFront(expression)
+    }
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionDecreases(&source program, function u64) Option<u64> {
+    if function >= source.functions.len() return .None
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = declaration.decreases
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionIsSpec(&source program, function u64) bool {
+    if function >= source.functions.len() return false
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = declaration.specFunction
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionIsProved(&source program, function u64) bool {
+    if function >= source.functions.len() return false
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const named = hasNamedAttribute(&declaration.attributes, "proved") ||
+        hasNamedAttribute(&declaration.attributes, "total")
+    const result = declaration.proved || declaration.total || named
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionIsTotal(&source program, function u64) bool {
+    if function >= source.functions.len() return false
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const named = hasNamedAttribute(&declaration.attributes, "total")
+    const result = declaration.total || named
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionParameterNames(
+    &source program,
+    function u64
+) own arena<String> {
+    var result = newArena<String>()
+    if function >= source.functions.len() return result
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    var pending = collections.NewList<parameter>()
+    while !declaration.parameters.IsEmpty() {
+        var entry = match declaration.parameters.PopFront() {
+            None: panic("function parameter list invariant failed")
+            Some(found): found
+        }
+        discard result.add(text.Copy(entry.name))
+        pending.PushFront($entry)
+    }
+    while !pending.IsEmpty() {
+        const entry = match pending.PopFront() {
+            None: panic("function parameter restore invariant failed")
+            Some(found): found
+        }
+        declaration.parameters.PushFront($entry)
+    }
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionBodyBlock(&source program, function u64) u64 {
+    if function >= source.functions.len() return 0
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = declaration.body
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionNameAt(&source program, function u64) String {
+    if function >= source.functions.len() return ""
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(declaration.name)
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionPackageAt(&source program, function u64) String {
+    if function >= source.functions.len() return ""
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = text.Copy(declaration.packageName)
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vFunctionDeclarationIndex(
+    &source program,
+    name String,
+    currentPackage String
+) Option<u64> {
+    var index u64 = 0
+    var fallback Option<u64> = .None
+    while index < source.functions.len() {
+        var declaration = match source.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        var matches = false
+        if declaration.specFunction {
+            if declaration.name == name {
+                matches = true
+            } else {
+                if text.EndsWith(declaration.name, "." + name) {
+                    matches = true
+                } else {
+                    if text.EndsWith(name, "." + declaration.name) {
+                        matches = true
+                    }
+                }
+            }
+        }
+        const owner = text.Copy(declaration.packageName)
+        source.functions.restore(index, $declaration)
+        if matches {
+            if owner == currentPackage return .Some(index)
+            if !optionU64Present(fallback) {
+                fallback = .Some(index)
+            }
+        }
+        index += 1
+    }
+    fallback
+}
+
+fn vFunctionReturnTypeInfo(
+    &model semanticModel,
+    function u64
+) vTypeInfo {
+    if function >= model.functions.len() return vTypeInfo {
+        tag = .VOther bits = 0 decl = 0
+    }
+    var entry = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var value = copySemanticType(&entry.returnType)
+    model.functions.restore(function, $entry)
+    vTypeInfoFromSemantic(&value)
+}
+
+fn vSpecFunctionBodyExpression(
+    &source program,
+    function u64
+) Option<u64> {
+    const blockID = vFunctionBodyBlock(&source, function)
+    if blockID >= source.blocks.len() return .None
+    var block = match source.blocks.take(blockID) {
+        None: panic("block slot is empty")
+        Some(found): found
+    }
+    var found Option<u64> = .None
+    if block.statements.Len() == 1 {
+        const statementID = match block.statements.PopFront() {
+            None: panic("block statement list invariant failed")
+            Some(value): value
+        }
+        block.statements.PushFront(statementID)
+        if statementID < source.statements.len() {
+            var statement = match source.statements.take(statementID) {
+                None: panic("statement slot is empty")
+                Some(value): value
+            }
+            const statementNode { value as content, span as contentSpan } = statement
+            const restored = match content {
+                ReturnValue(payload): {
+                    match payload.value {
+                        Some(expression): { found = .Some(expression) }
+                        None: {}
+                    }
+                    statementValue.ReturnValue(payload)
+                }
+                Variable(payload): statementValue.Variable(payload)
+                StructDestructure(payload): statementValue.StructDestructure(payload)
+                Assignment(payload): statementValue.Assignment(payload)
+                Expression(payload): statementValue.Expression(payload)
+                ResultElse(payload): statementValue.ResultElse(payload)
+                DiscardValue(payload): statementValue.DiscardValue(payload)
+                IfValue(payload): statementValue.IfValue(payload)
+                WhileValue(payload): statementValue.WhileValue(payload)
+                ForValue(payload): statementValue.ForValue(payload)
+                BreakValue: statementValue.BreakValue
+                ContinueValue: statementValue.ContinueValue
+                SelectValue(payload): statementValue.SelectValue(payload)
+                UnsafeValue(payload): statementValue.UnsafeValue(payload)
+                AssumeValue(payload): statementValue.AssumeValue(payload)
+                ProveValue(payload): statementValue.ProveValue(payload)
+            }
+            source.statements.restore(statementID, $statementNode {
+                value = restored
+                span = contentSpan
+            })
+        }
+    }
+    source.blocks.restore(blockID, $block)
+    found
+}
+
+fn vEvalSpecFormula(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    depth u64
+) Option<u64> {
+    const beforeErrors = diagnostics.errors
+    const value = match vEvalExpression(
+        &ctx, &source, &model, &env, &oldEnv, expression,
+        &facts, &path, &cfg, &report, &diagnostics, depth) {
+        None: {
+            if diagnostics.errors == beforeErrors {
+                diagnostics.reportError(
+                    "FDN2612",
+                    "specification expression could not be evaluated",
+                    semanticExpressionSpan(&source, expression))
+            }
+            return .None
+        }
+        Some(found): found
+    }
+    match vBoolFormulaOf(&ctx, value) {
+        None: {
+            diagnostics.reportError(
+                "FDN2604", "specification expression must have type bool",
+                semanticExpressionSpan(&source, expression))
+            .None
+        }
+        Some(formula): .Some(formula)
+    }
+}
+
+fn vEvalExpression(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    depth u64
+) Option<u64> {
+    if depth == 0 {
+        diagnostics.reportError(
+            "FDN2612", "specification expression nesting is too deep",
+            semanticExpressionSpan(&source, expression))
+        return .None
+    }
+    const selected = source.expressions.take(expression)
+    const node = match selected {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    const expressionNode { value span } = node
+    var result Option<u64> = .None
+    const restored = match value {
+        Integer(payload): {
+            if payload.magnitude > 4000000000000000000 {
+                diagnostics.reportError(
+                    "FDN2612", "integer constant is outside proof range", span)
+            } else {
+                var signed = castI64(payload.magnitude)
+                if payload.negative {
+                    signed = -signed
+                }
+                var type = vExpressionTypeInfo(&model, expression)
+                if type.tag.Matches("VOther") {
+                    type = vTypeDefaultInt()
+                }
+                result = .Some(vIntValue(
+                    &ctx, vConstLinear(signed), type))
+            }
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): {
+            diagnostics.reportError(
+                "FDN2612",
+                "floating-point expressions are outside kernel 1",
+                span)
+            expressionValue.Floating(payload)
+        }
+        Boolean(payload): {
+            const formula = if payload.value {
+                ctx.formTrue
+            } else {
+                ctx.formFalse
+            }
+            result = .Some(vBoolValue(&ctx, formula))
+            expressionValue.Boolean(payload)
+        }
+        StringValue(payload): {
+            const base = vNewSymbol(&ctx, "string")
+            const length = vNewSymbol(&ctx, "string:len")
+            const lengthLinear = vSymbolLinear(length)
+            discard facts.add(vFormLe(&ctx, vEmptyLinear(), lengthLinear))
+            const fixed = vConstLinear(castI64(text.ByteLen(payload.value)))
+            discard facts.add(vFormLe(&ctx, fixed, lengthLinear))
+            discard facts.add(vFormLe(&ctx, lengthLinear, fixed))
+            var type = vExpressionTypeInfo(&model, expression)
+            if !type.tag.Matches("VString") {
+                type = vTypeInfo { tag = .VString bits = 0 decl = 0 }
+            }
+            result = .Some(vAddValue(&ctx, vValue {
+                kind = .VSeq(vSeqValue { base = base length = length })
+                type = type
+            }))
+            expressionValue.StringValue(payload)
+        }
+        Array(payload): {
+            var current = payload
+            var values = newArena<u64>()
+            var pendingElements = collections.NewList<u64>()
+            var valid = true
+            while !current.elements.IsEmpty() {
+                const element = match current.elements.PopFront() {
+                    None: panic("array element list invariant failed")
+                    Some(found): found
+                }
+                const evaluated = vEvalExpression(
+                    &ctx, &source, &model, &env, &oldEnv, element,
+                    &facts, &path, &cfg, &report, &diagnostics, depth - 1)
+                match evaluated {
+                    None: { valid = false }
+                    Some(value): { discard values.add(value) }
+                }
+                pendingElements.PushFront(element)
+            }
+            while !pendingElements.IsEmpty() {
+                const element = match pendingElements.PopFront() {
+                    None: panic("array element restore invariant failed")
+                    Some(found): found
+                }
+                current.elements.PushFront(element)
+            }
+            if valid {
+                const base = vNewSymbol(&ctx, "array")
+                const length = vNewSymbol(&ctx, "array:len")
+                const lengthLinear = vSymbolLinear(length)
+                discard facts.add(vFormLe(&ctx, vEmptyLinear(), lengthLinear))
+                const fixed = vConstLinear(castI64(values.len()))
+                discard facts.add(vFormLe(&ctx, fixed, lengthLinear))
+                discard facts.add(vFormLe(&ctx, lengthLinear, fixed))
+                var type = vExpressionTypeInfo(&model, expression)
+                if !type.tag.Matches("VArray") {
+                    type = vTypeInfo { tag = .VArray bits = 0 decl = 0 }
+                }
+                result = .Some(vAddValue(&ctx, vValue {
+                    kind = .VSeq(vSeqValue { base = base length = length })
+                    type = type
+                }))
+            }
+            expressionValue.Array(current)
+        }
+        Name(payload): {
+            match vEnvLookup(&env, payload.name) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "unknown name " + payload.name + " in verification",
+                        span)
+                }
+                Some(found): { result = .Some(found) }
+            }
+            expressionValue.Name(payload)
+        }
+        Unary(payload): {
+            const operand = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.operand,
+                &facts, &path, &cfg, &report, &diagnostics, depth - 1)
+            match operand {
+                None: {}
+                Some(operandValue): {
+                    match payload.operation {
+                        Not: {
+                            match vBoolFormulaOf(&ctx, operandValue) {
+                                None: {
+                                    diagnostics.reportError(
+                                        "FDN2612", "! expects a bool operand", span)
+                                }
+                                Some(formula): {
+                                    const negated = vFormNot(&ctx, formula)
+                                    result = .Some(vBoolValue(&ctx, negated))
+                                }
+                            }
+                        }
+                        Negate: {
+                            match vIntLinearOf(&ctx, operandValue) {
+                                None: {
+                                    diagnostics.reportError(
+                                        "FDN2612", "- expects an integer operand", span)
+                                }
+                                Some(linear): {
+                                    const type = vExpressionTypeInfo(
+                                        &model, expression)
+                                    const negated = vLinearScale(&ctx, linear, -1)
+                                    var safe = false
+                                    if cfg.bodyMode && cfg.strict &&
+                                        vArithmeticProvedType(type) {
+                                        const minimum = vSignedMin(type.bits)
+                                        const bound = vLinearConstAdd(
+                                            &ctx, vConstLinear(minimum), 1)
+                                        const obligation = vFormLe(
+                                            &ctx, bound, linear)
+                                        safe = vObligation(
+                                            &ctx, &facts, &path, obligation,
+                                            "negation overflow", span, cfg.strict,
+                                            cfg.functionIndex, cfg.functionName,
+                                            &report, &diagnostics)
+                                        if safe {
+                                            vSemanticSetProofSafe(
+                                                &model, expression, true)
+                                            report.elided += 1
+                                        } else {
+                                            report.retained += 1
+                                        }
+                                    }
+                                    result = .Some(vIntValue(
+                                        &ctx, negated, type))
+                                }
+                            }
+                        }
+                        _: {
+                            diagnostics.reportError(
+                                "FDN2612",
+                                "unary operator is outside kernel 1", span)
+                        }
+                    }
+                }
+            }
+            expressionValue.Unary(payload)
+        }
+        Ownership(payload): {
+            const operand = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.operand,
+                &facts, &path, &cfg, &report, &diagnostics, depth - 1)
+            result = operand
+            expressionValue.Ownership(payload)
+        }
+        Binary(payload): {
+            result = vEvalBinaryExpression(
+                &ctx, &source, &model, &env, &oldEnv, expression,
+                payload.left, payload.operation, payload.right,
+                &facts, &path, &cfg, &report, &diagnostics, span, depth - 1)
+            expressionValue.Binary(payload)
+        }
+        Call(payload): {
+            var current = payload
+            result = vEvalCallExpression(
+                &ctx, &source, &model, &env, &oldEnv, expression,
+                &current, &facts, &path, &cfg, &report, &diagnostics, span,
+                depth - 1)
+            expressionValue.Call(current)
+        }
+        StructValue(payload): {
+            diagnostics.reportError(
+                "FDN2612", "struct literals are outside kernel 1", span)
+            expressionValue.StructValue(payload)
+        }
+        Member(payload): {
+            var current = payload
+            result = vEvalMemberExpression(
+                &ctx, &source, &model, &env, &oldEnv, expression,
+                &current, &facts, &path, &cfg, &report, &diagnostics, span,
+                depth - 1)
+            expressionValue.Member(current)
+        }
+        Index(payload): {
+            const base = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.base,
+                &facts, &path, &cfg, &report, &diagnostics, depth - 1)
+            const index = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.index,
+                &facts, &path, &cfg, &report, &diagnostics, depth - 1)
+            match base {
+                None: {}
+                Some(baseValue): {
+                    match index {
+                        None: {}
+                        Some(indexValue): {
+                            const sequence = vValueAt(&ctx, baseValue)
+                            match sequence.kind {
+                                VSeq(sequenceValue): {
+                                    match vIntLinearOf(&ctx, indexValue) {
+                                        None: {
+                                            diagnostics.reportError(
+                                                "FDN2612",
+                                                "index must be an integer", span)
+                                        }
+                                        Some(indexLinear): {
+                                            var safe = false
+                                            if cfg.bodyMode && cfg.strict {
+                                                const lengthLinear = vSymbolLinear(
+                                                    sequenceValue.length)
+                                                const lower = vFormLe(
+                                                    &ctx, vEmptyLinear(), indexLinear)
+                                                const upperIndex =
+                                                    vLinearConstAdd(
+                                                        &ctx, indexLinear, 1)
+                                                const upper = vFormLe(
+                                                    &ctx, upperIndex,
+                                                    lengthLinear)
+                                                const lowerOk = vObligation(
+                                                    &ctx, &facts, &path, lower,
+                                                    "index non-negative", span,
+                                                    cfg.strict, cfg.functionIndex,
+                                                    cfg.functionName, &report,
+                                                    &diagnostics)
+                                                const upperOk = vObligation(
+                                                    &ctx, &facts, &path, upper,
+                                                    "index bounds", span,
+                                                    cfg.strict, cfg.functionIndex,
+                                                    cfg.functionName, &report,
+                                                    &diagnostics)
+                                                safe = lowerOk && upperOk
+                                                if safe {
+                                                    vSemanticSetProofSafe(
+                                                        &model, expression, true)
+                                                    report.elided += 1
+                                                } else {
+                                                    report.retained += 1
+                                                }
+                                            }
+                                            const key = "read:" +
+                                                format.U64(sequenceValue.base) +
+                                                ":" + vLinearKey(indexLinear)
+                                            const atom = vInternSymbol(&ctx, key)
+                                            var type = vExpressionTypeInfo(
+                                                &model, expression)
+                                            if type.tag.Matches("VOther") {
+                                                type = vTypeDefaultInt()
+                                            }
+                                            if !cfg.specMode {
+                                                vAddSymbolRangeFacts(
+                                                    &ctx, &facts, atom, type)
+                                            }
+                                            result = .Some(vIntValue(
+                                                &ctx, vSymbolLinear(atom), type))
+                                        }
+                                    }
+                                }
+                                _: {
+                                    diagnostics.reportError(
+                                        "FDN2612",
+                                        "index base is not a sequence", span)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            expressionValue.Index(payload)
+        }
+        Conditional(payload): {
+            const condition = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.condition,
+                &facts, &path, &cfg, &report, &diagnostics, depth - 1)
+            match condition {
+                None: {}
+                Some(conditionValue): {
+                    match vBoolFormulaOf(&ctx, conditionValue) {
+                        None: {
+                            diagnostics.reportError(
+                                "FDN2612",
+                                "conditional requires a bool condition", span)
+                        }
+                        Some(formula): {
+                            if formula == ctx.formTrue {
+                                result = vEvalExpression(
+                                    &ctx, &source, &model, &env, &oldEnv,
+                                    payload.thenValue, &facts, &path, &cfg,
+                                    &report, &diagnostics, depth - 1)
+                            } else {
+                                if formula == ctx.formFalse {
+                                    result = vEvalExpression(
+                                        &ctx, &source, &model, &env, &oldEnv,
+                                        payload.elseValue, &facts, &path, &cfg,
+                                        &report, &diagnostics, depth - 1)
+                                } else {
+                                    diagnostics.reportError(
+                                        "FDN2612",
+                                        "non-constant conditional expressions are outside kernel 1",
+                                        span)
+                                }
+                            }
+                            discard 0
+                        }
+                    }
+                }
+            }
+            expressionValue.Conditional(payload)
+        }
+        MatchValue(payload): {
+            var current = payload
+            result = vEvalMatchExpression(
+                &ctx, &source, &model, &env, &oldEnv, expression,
+                &current, &facts, &path, &cfg, &report, &diagnostics, span,
+                depth - 1)
+            expressionValue.MatchValue(current)
+        }
+        Replace(payload): {
+            diagnostics.reportError(
+                "FDN2612", "replace expressions are outside kernel 1", span)
+            expressionValue.Replace(payload)
+        }
+        Spawn(payload): {
+            diagnostics.reportError(
+                "FDN2612", "spawn expressions are outside kernel 1", span)
+            expressionValue.Spawn(payload)
+        }
+        FunctionValue(payload): {
+            diagnostics.reportError(
+                "FDN2612", "function values are outside kernel 1", span)
+            expressionValue.FunctionValue(payload)
+        }
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored
+        span = span
+    })
+    result
+}
+
+fn vArithmeticProvedType(type vTypeInfo) bool {
+    if type.tag.Matches("VSigned") {
+        return type.bits <= 32
+    }
+    if type.tag.Matches("VUnsigned") {
+        return type.bits < 64
+    }
+    false
+}
+
+fn vArithmeticBounds(
+    &ctx vCtx,
+    type vTypeInfo
+) Option<vLinear> {
+    discard ctx
+    discard type
+    .None
+}
+
+fn vEvalBinaryExpression(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    leftExpression u64,
+    operation binaryOperator,
+    rightExpression u64,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    const leftValue = match vEvalExpression(
+        &ctx, &source, &model, &env, &oldEnv, leftExpression,
+        &facts, &path, &cfg, &report, &diagnostics, depth) {
+        None: { return .None }
+        Some(found): found
+    }
+    const rightValue = match vEvalExpression(
+        &ctx, &source, &model, &env, &oldEnv, rightExpression,
+        &facts, &path, &cfg, &report, &diagnostics, depth) {
+        None: { return .None }
+        Some(found): found
+    }
+    match operation {
+        And: {
+            const leftFormula = match vBoolFormulaOf(&ctx, leftValue) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612", "logical operator requires bool operands",
+                        span)
+                    return .None
+                }
+                Some(found): found
+            }
+            const rightFormula = match vBoolFormulaOf(&ctx, rightValue) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612", "logical operator requires bool operands",
+                        span)
+                    return .None
+                }
+                Some(found): found
+            }
+            const combined = vFormAnd(&ctx, leftFormula, rightFormula)
+            .Some(vBoolValue(&ctx, combined))
+        }
+        Or: {
+            const leftFormula = match vBoolFormulaOf(&ctx, leftValue) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612", "logical operator requires bool operands",
+                        span)
+                    return .None
+                }
+                Some(found): found
+            }
+            const rightFormula = match vBoolFormulaOf(&ctx, rightValue) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612", "logical operator requires bool operands",
+                        span)
+                    return .None
+                }
+                Some(found): found
+            }
+            const combined = vFormOr(&ctx, leftFormula, rightFormula)
+            .Some(vBoolValue(&ctx, combined))
+        }
+        Equal: {
+            match vCompareValues(&ctx, leftValue, rightValue, true) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "equality in verification requires integer or boolean operands",
+                        span)
+                    return .None
+                }
+                Some(formula): .Some(vBoolValue(&ctx, formula))
+            }
+        }
+        NotEqual: {
+            match vCompareValues(&ctx, leftValue, rightValue, true) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "equality in verification requires integer or boolean operands",
+                        span)
+                    return .None
+                }
+                Some(formula): {
+                    const negated = vFormNot(&ctx, formula)
+                    .Some(vBoolValue(&ctx, negated))
+                }
+            }
+        }
+        Less: vIntComparison(
+            &ctx, leftValue, rightValue, .Less, depth, &diagnostics, span)
+        LessEqual: vIntComparison(
+            &ctx, leftValue, rightValue, .LessEqual, depth, &diagnostics, span)
+        Greater: vIntComparison(
+            &ctx, leftValue, rightValue, .Greater, depth, &diagnostics, span)
+        GreaterEqual: vIntComparison(
+            &ctx, leftValue, rightValue, .GreaterEqual, depth, &diagnostics, span)
+        _: {
+            vEvalArithmetic(
+                &ctx, &source, &model, &env, &oldEnv, expression,
+                leftValue, operation, rightValue, &facts, &path, &cfg,
+                &report, &diagnostics, span)
+        }
+    }
+}
+
+fn vCompareValues(
+    &ctx vCtx,
+    leftValue u64,
+    rightValue u64,
+    equality bool
+) Option<u64> {
+    const left = vValueAt(&ctx, leftValue)
+    const right = vValueAt(&ctx, rightValue)
+    match left.kind {
+        VInt(leftLinear): {
+            match right.kind {
+                VInt(rightLinear): .Some(vFormIntEq(&ctx, leftLinear, rightLinear))
+                _: .None
+            }
+        }
+        VBool(leftFormula): {
+            match right.kind {
+                VBool(rightFormula): .Some(vFormBoolEq(
+                    &ctx, leftFormula, rightFormula))
+                _: .None
+            }
+        }
+        _: .None
+    }
+}
+
+fn vIntComparison(
+    &ctx vCtx,
+    leftValue u64,
+    rightValue u64,
+    operation binaryOperator,
+    depth u64,
+    &diagnostics diagnostics,
+    span sourceSpan
+) Option<u64> {
+    discard depth
+    const left = match vIntLinearOf(&ctx, leftValue) {
+        None: {
+            diagnostics.reportError(
+                "FDN2612", "comparison requires integer operands", span)
+            return .None
+        }
+        Some(found): found
+    }
+    const right = match vIntLinearOf(&ctx, rightValue) {
+        None: {
+            diagnostics.reportError(
+                "FDN2612", "comparison requires integer operands", span)
+            return .None
+        }
+        Some(found): found
+    }
+    var formula = ctx.formTrue
+    match operation {
+        Less: {
+            const shifted = vLinearConstAdd(&ctx, left, 1)
+            formula = vFormLe(&ctx, shifted, right)
+        }
+        LessEqual: { formula = vFormLe(&ctx, left, right) }
+        Greater: {
+            const shifted = vLinearConstAdd(&ctx, right, 1)
+            formula = vFormLe(&ctx, shifted, left)
+        }
+        GreaterEqual: { formula = vFormLe(&ctx, right, left) }
+        _: { formula = ctx.formFalse }
+    }
+    .Some(vBoolValue(&ctx, formula))
+}
+
+fn vBinaryOperationKey(operation binaryOperator) String {
+    match operation {
+        ShiftLeft: "shl"
+        ShiftRight: "shr"
+        BitwiseAnd: "and"
+        BitwiseXor: "xor"
+        BitwiseOr: "or"
+        _: "op"
+    }
+}
+
+fn vEvalArithmetic(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    leftValue u64,
+    operation binaryOperator,
+    rightValue u64,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan
+) Option<u64> {
+    discard source
+    discard env
+    discard oldEnv
+    const left = match vIntLinearOf(&ctx, leftValue) {
+        None: {
+            diagnostics.reportError(
+                "FDN2612", "arithmetic requires integer operands", span)
+            return .None
+        }
+        Some(found): found
+    }
+    const right = match vIntLinearOf(&ctx, rightValue) {
+        None: {
+            diagnostics.reportError(
+                "FDN2612", "arithmetic requires integer operands", span)
+            return .None
+        }
+        Some(found): found
+    }
+    const type = vExpressionTypeInfo(&model, expression)
+    var resultLinear = vEmptyLinear()
+    var checksSupported = false
+    var rangeSupported = true
+    match operation {
+        Add: {
+            resultLinear = vLinearAdd(&ctx, left, right)
+            checksSupported = true
+        }
+        Subtract: {
+            resultLinear = vLinearSub(&ctx, left, right)
+            checksSupported = true
+        }
+        Multiply: {
+            if left.count == 0 {
+                resultLinear = vLinearScale(&ctx, right, left.constant)
+            } else {
+                if right.count == 0 {
+                    resultLinear = vLinearScale(&ctx, left, right.constant)
+                } else {
+                    const key = "mul:" + vLinearKey(left) + ":" +
+                        vLinearKey(right)
+                    const atom = vInternSymbol(&ctx, key)
+                    resultLinear = vSymbolLinear(atom)
+                    if !cfg.specMode {
+                        vAddSymbolRangeFacts(&ctx, &facts, atom, type)
+                    }
+                    rangeSupported = false
+                }
+            }
+            checksSupported = true
+        }
+        Divide: {
+            if left.count == 0 && right.count == 0 {
+                if right.constant == 0 {
+                    if cfg.specMode {
+                        diagnostics.reportError(
+                            "FDN2612",
+                            "division by zero in specification expression",
+                            span)
+                        return .None
+                    }
+                    resultLinear = vConstLinear(0)
+                } else {
+                    resultLinear = vConstLinear(left.constant / right.constant)
+                }
+            } else {
+                if cfg.specMode {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "non-constant division in specifications is outside kernel 1",
+                        span)
+                    return .None
+                }
+                const key = "div:" + vLinearKey(left) + ":" +
+                    vLinearKey(right)
+                const atom = vInternSymbol(&ctx, key)
+                resultLinear = vSymbolLinear(atom)
+                vAddSymbolRangeFacts(&ctx, &facts, atom, type)
+                rangeSupported = false
+            }
+            checksSupported = true
+        }
+        Remainder: {
+            if left.count == 0 && right.count == 0 {
+                if right.constant == 0 {
+                    if cfg.specMode {
+                        diagnostics.reportError(
+                            "FDN2612",
+                            "remainder by zero in specification expression",
+                            span)
+                        return .None
+                    }
+                    resultLinear = vConstLinear(0)
+                } else {
+                    resultLinear = vConstLinear(left.constant % right.constant)
+                }
+            } else {
+                if cfg.specMode {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "non-constant remainder in specifications is outside kernel 1",
+                        span)
+                    return .None
+                }
+                const key = "rem:" + vLinearKey(left) + ":" +
+                    vLinearKey(right)
+                const atom = vInternSymbol(&ctx, key)
+                resultLinear = vSymbolLinear(atom)
+                vAddSymbolRangeFacts(&ctx, &facts, atom, type)
+                rangeSupported = false
+            }
+            checksSupported = true
+        }
+        _: {
+            const key = "bit:" + vBinaryOperationKey(operation) + ":" +
+                vLinearKey(left) + ":" + vLinearKey(right)
+            const atom = vInternSymbol(&ctx, key)
+            resultLinear = vSymbolLinear(atom)
+            if !cfg.specMode {
+                vAddSymbolRangeFacts(&ctx, &facts, atom, type)
+            }
+        }
+    }
+    var safe = false
+    if cfg.bodyMode && cfg.strict && checksSupported {
+        var divisorOk = true
+        if operation.Matches("Divide") || operation.Matches("Remainder") {
+            const nonzero = vFormIntNeq(&ctx, right, vConstLinear(0))
+            divisorOk = vObligation(
+                &ctx, &facts, &path, nonzero, "divisor is non-zero",
+                span, cfg.strict, cfg.functionIndex, cfg.functionName,
+                &report, &diagnostics)
+        }
+        if vArithmeticProvedType(type) {
+            var allOk = true
+            const signed = type.tag.Matches("VSigned")
+            if signed || type.tag.Matches("VUnsigned") {
+                if !rangeSupported {
+                    allOk = false
+                } else {
+                    if signed {
+                        const low = vSignedMin(type.bits)
+                        const high = vSignedMax(type.bits)
+                        const lower = vFormLe(
+                            &ctx, vConstLinear(low), resultLinear)
+                        const upper = vFormLe(
+                            &ctx, resultLinear, vConstLinear(high))
+                        const lowOk = vObligation(
+                            &ctx, &facts, &path, lower,
+                            "arithmetic lower bound", span, cfg.strict,
+                            cfg.functionIndex, cfg.functionName, &report,
+                            &diagnostics)
+                        const highOk = vObligation(
+                            &ctx, &facts, &path, upper,
+                            "arithmetic upper bound", span, cfg.strict,
+                            cfg.functionIndex, cfg.functionName, &report,
+                            &diagnostics)
+                        allOk = lowOk && highOk
+                    } else {
+                        match vUnsignedMax(type.bits) {
+                            None: { allOk = false }
+                            Some(maximum): {
+                                const lower = vFormLe(
+                                    &ctx, vEmptyLinear(), resultLinear)
+                                const upper = vFormLe(
+                                    &ctx, resultLinear,
+                                    vConstLinear(maximum))
+                                const lowOk = vObligation(
+                                    &ctx, &facts, &path, lower,
+                                    "arithmetic lower bound", span, cfg.strict,
+                                    cfg.functionIndex, cfg.functionName,
+                                    &report, &diagnostics)
+                                const highOk = vObligation(
+                                    &ctx, &facts, &path, upper,
+                                    "arithmetic upper bound", span, cfg.strict,
+                                    cfg.functionIndex, cfg.functionName,
+                                    &report, &diagnostics)
+                                allOk = lowOk && highOk
+                            }
+                        }
+                    }
+                }
+            }
+            allOk = allOk && divisorOk
+            safe = allOk
+            if safe {
+                vSemanticSetProofSafe(&model, expression, true)
+                report.elided += 1
+            } else {
+                report.retained += 1
+            }
+        } else {
+            report.retained += 1
+        }
+    }
+    discard safe
+    .Some(vIntValue(&ctx, resultLinear, type))
+}
+
+fn vEvalCallExpression(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &payload callExpression,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    var arguments = newArena<u64>()
+    var pending = collections.NewList<u64>()
+    var valid = true
+    while !payload.arguments.IsEmpty() {
+        const argumentExpression = match payload.arguments.PopFront() {
+            None: panic("call argument list invariant failed")
+            Some(found): found
+        }
+        const argumentValue = vEvalExpression(
+            &ctx, &source, &model, &env, &oldEnv, argumentExpression,
+            &facts, &path, &cfg, &report, &diagnostics, depth)
+        match argumentValue {
+            None: { valid = false }
+            Some(found): { discard arguments.add(found) }
+        }
+        pending.PushFront(argumentExpression)
+    }
+    while !pending.IsEmpty() {
+        const argumentExpression = match pending.PopFront() {
+            None: panic("call argument restore invariant failed")
+            Some(found): found
+        }
+        payload.arguments.PushFront(argumentExpression)
+    }
+    if !valid return .None
+    if payload.callee == "len" && arguments.len() == 1 {
+        const value = vValueAt(&ctx, vArenaAt(&arguments, 0))
+        match value.kind {
+            VSeq(sequence): {
+                return .Some(vIntValue(
+                    &ctx, vSymbolLinear(sequence.length),
+                    vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }))
+            }
+            _: {
+                diagnostics.reportError(
+                    "FDN2612", "len expects a sequence in verification", span)
+                return .None
+            }
+        }
+    }
+    if payload.callee == "old" && arguments.len() == 1 {
+        const argumentExpression = match payload.arguments.PopFront() {
+            None: panic("old argument list invariant failed")
+            Some(found): found
+        }
+        payload.arguments.PushFront(argumentExpression)
+        var currentOldEnv = vEnvCopy(&oldEnv)
+        return vEvalExpression(
+            &ctx, &source, &model, &currentOldEnv, &oldEnv, argumentExpression,
+            &facts, &path, &cfg, &report, &diagnostics, depth)
+    }
+    if cfg.specMode {
+        const specInfo = vSemanticCallInfo(&model, expression)
+        var functionHint Option<u64> = .None
+        if specInfo.found && specInfo.kind.Matches("Function") {
+            functionHint = .Some(specInfo.function)
+        }
+        return vEvalSpecCall(
+            &ctx, &source, &model, &env, text.Copy(payload.callee), functionHint,
+            &arguments, &facts, &path, &cfg, &report, &diagnostics, span, depth)
+    }
+    const callInfo = vSemanticCallInfo(&model, expression)
+    if callInfo.found && callInfo.kind.Matches("Len") {
+        if arguments.len() == 1 {
+            const value = vValueAt(&ctx, vArenaAt(&arguments, 0))
+            match value.kind {
+                VSeq(sequence): {
+                    return .Some(vIntValue(
+                        &ctx, vSymbolLinear(sequence.length),
+                        vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }))
+                }
+                _: {}
+            }
+        }
+    }
+    if payload.callee == "panic" {
+        diagnostics.reportError(
+            "FDN2612", "panic calls in verified expressions are outside kernel 1",
+            span)
+        return .None
+    }
+    if !callInfo.found ||
+        !(callInfo.kind.Matches("Function") || callInfo.kind.Matches("Method")) {
+        diagnostics.reportError(
+            "FDN2612",
+            "call is outside kernel 1 verification: " + payload.callee,
+            span)
+        return .None
+    }
+    return vEvalUserCall(
+        &ctx, &source, &model, &env, callInfo.function, &arguments,
+        &facts, &path, &cfg, &report, &diagnostics, span, depth)
+}
+
+fn vArenaAt(&values arena<u64>, index u64) u64 {
+    const selected = values.take(index)
+    const value = match selected {
+        None: panic("argument slot is empty")
+        Some(found): found
+    }
+    values.restore(index, value)
+    value
+}
+
+fn vFunctionIsSpecDeclaration(&source program, function u64) bool {
+    if function >= source.functions.len() return false
+    var declaration = match source.functions.take(function) {
+        None: panic("function slot is empty")
+        Some(found): found
+    }
+    const result = declaration.specFunction
+    source.functions.restore(function, $declaration)
+    result
+}
+
+fn vEvalSpecCall(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    callee String,
+    functionHint Option<u64>,
+    &arguments arena<u64>,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    discard env
+    discard facts
+    discard path
+    discard report
+    const currentPackage = vFunctionPackageAt(&source, cfg.currentFunction)
+    const hinted Option<u64> = match functionHint {
+        None: .None
+        Some(candidate): {
+            if vFunctionIsSpecDeclaration(&source, candidate) {
+                .Some(candidate)
+            } else {
+                .None
+            }
+        }
+    }
+    const function = match hinted {
+        Some(found): found
+        None: {
+            match vFunctionDeclarationIndex(&source, callee, currentPackage) {
+                None: {
+                    diagnostics.reportError(
+                        "FDN2602",
+                        "specification calls only spec fn declarations: " + callee,
+                        span)
+                    return .None
+                }
+                Some(found): found
+            }
+        }
+    }
+    var names = vFunctionParameterNames(&source, function)
+    if names.len() != arguments.len() {
+        diagnostics.reportError(
+            "FDN2612", "spec fn " + callee + " argument count mismatch", span)
+        return .None
+    }
+    var callEnv = newVEnv()
+    var index u64 = 0
+    while index < names.len() {
+        const selected = names.take(index)
+        const name = match selected {
+            None: panic("spec parameter name slot is empty")
+            Some(found): found
+        }
+        vEnvBind(&callEnv, name, vArenaAt(&arguments, index), false)
+        names.restore(index, $name)
+        index += 1
+    }
+    const body = match vSpecFunctionBodyExpression(&source, function) {
+        None: {
+            diagnostics.reportError(
+                "FDN2602",
+                "spec fn " + callee + " must have a single expression body",
+                span)
+            return .None
+        }
+        Some(found): found
+    }
+    var specConfig = vEvalConfig {
+        strict = false
+        bodyMode = false
+        specMode = true
+        functionIndex = cfg.functionIndex
+        functionName = text.Copy(cfg.functionName)
+        currentFunction = cfg.currentFunction
+    }
+    var oldEnv = newVEnv()
+    const beforeErrors = diagnostics.errors
+    const evaluated = vEvalExpression(
+        &ctx, &source, &model, &callEnv, &oldEnv, body,
+        &facts, &path, &specConfig, &report, &diagnostics, depth)
+    match evaluated {
+        None: {
+            if diagnostics.errors == beforeErrors {
+                diagnostics.reportError(
+                    "FDN2612", "spec fn body could not be evaluated", span)
+            }
+            .None
+        }
+        Some(found): .Some(found)
+    }
+}
+
+fn vEvalUserCall(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    function u64,
+    &arguments arena<u64>,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    discard env
+    if depth == 0 return .None
+    var names = vFunctionParameterNames(&source, function)
+    if names.len() != arguments.len() {
+        diagnostics.reportError(
+            "FDN2612", "call argument count mismatch", span)
+        return .None
+    }
+    var callEnv = newVEnv()
+    var index u64 = 0
+    while index < names.len() {
+        const selected = names.take(index)
+        const name = match selected {
+            None: panic("parameter name slot is empty")
+            Some(found): found
+        }
+        vEnvBind(&callEnv, name, vArenaAt(&arguments, index), false)
+        names.restore(index, $name)
+        index += 1
+    }
+    var specConfig = vEvalConfig {
+        strict = false
+        bodyMode = false
+        specMode = true
+        functionIndex = cfg.functionIndex
+        functionName = text.Copy(cfg.functionName)
+        currentFunction = cfg.currentFunction
+    }
+    var oldEnv = vEnvCopy(&callEnv)
+    var requires = vFunctionRequiresCopy(&source, function)
+    var reqIndex u64 = 0
+    while reqIndex < requires.len() {
+        const expression = vArenaAt(&requires, reqIndex)
+        const beforeErrors = diagnostics.errors
+        const formula = match vEvalSpecFormula(
+            &ctx, &source, &model, &callEnv, &oldEnv, expression,
+            &facts, &path, &specConfig, &report, &diagnostics, depth - 1) {
+            None: {
+                if diagnostics.errors == beforeErrors {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "callee requires clause could not be evaluated", span)
+                }
+                return .None
+            }
+            Some(found): found
+        }
+        const calleeName = vFunctionNameAt(&source, function)
+        discard vObligation(
+            &ctx, &facts, &path, formula,
+            "precondition of " + calleeName, span, cfg.strict,
+            cfg.functionIndex, cfg.functionName, &report, &diagnostics)
+        reqIndex += 1
+    }
+    const resultType = vFunctionReturnTypeInfo(&model, function)
+    const resultSymbol = vFreshSymbolValue(
+        &ctx, &facts, "call:" + vFunctionNameAt(&source, function), resultType)
+    if vFunctionIsProved(&source, function) {
+        vEnvBind(&callEnv, "result", resultSymbol, false)
+        var ensures = vFunctionEnsuresCopy(&source, function)
+        var ensIndex u64 = 0
+        while ensIndex < ensures.len() {
+            const expression = vArenaAt(&ensures, ensIndex)
+            const beforeErrors = diagnostics.errors
+            const formula = match vEvalSpecFormula(
+                &ctx, &source, &model, &callEnv, &oldEnv, expression,
+                &facts, &path, &specConfig, &report, &diagnostics, depth - 1) {
+                None: {
+                    if diagnostics.errors == beforeErrors {
+                        diagnostics.reportError(
+                            "FDN2612",
+                            "callee ensures clause could not be evaluated",
+                            span)
+                    }
+                    return .None
+                }
+                Some(found): found
+            }
+            discard path.add(formula)
+            ensIndex += 1
+        }
+    }
+    if function == cfg.currentFunction && cfg.total {
+        const calleeMeasure = vFunctionDecreases(&source, function)
+        match calleeMeasure {
+            None: {
+                diagnostics.reportError(
+                    "FDN2609",
+                    "total recursive function requires a decreases clause",
+                    span)
+            }
+            Some(measureExpression): {
+                match cfg.currentDecreases {
+                    None: {
+                        diagnostics.reportError(
+                            "FDN2609",
+                            "total recursive function requires a decreases clause",
+                            span)
+                    }
+                    Some(callerMeasureExpression): {
+                        const callerMeasure = vEvalIntLinear(
+                            &ctx, &source, &model, &env, &oldEnv,
+                            callerMeasureExpression, &facts, &path,
+                            &specConfig, &report, &diagnostics, span,
+                            depth - 1)
+                        var specCallConfig = vSpecConfig(&cfg)
+                        var calleeMeasureLinear = vEvalIntLinear(
+                            &ctx, &source, &model, &callEnv, &oldEnv,
+                            measureExpression, &facts, &path,
+                            &specCallConfig, &report, &diagnostics, span,
+                            depth - 1)
+                        match callerMeasure {
+                            None: {}
+                            Some(oldMeasure): {
+                                match calleeMeasureLinear {
+                                    None: {}
+                                    Some(newMeasure): {
+                                        const nonNegative = vFormLe(
+                                            &ctx, vEmptyLinear(), newMeasure)
+                                        discard vObligation(
+                                            &ctx, &facts, &path, nonNegative,
+                                            "recursive termination measure",
+                                            span, cfg.strict,
+                                            cfg.functionIndex,
+                                            cfg.functionName, &report,
+                                            &diagnostics)
+                                        const shifted = vLinearConstAdd(
+                                            &ctx, newMeasure, 1)
+                                        const decreases = vFormLe(
+                                            &ctx, shifted, oldMeasure)
+                                        discard vObligation(
+                                            &ctx, &facts, &path, decreases,
+                                            "recursive termination decrease",
+                                            span, cfg.strict,
+                                            cfg.functionIndex,
+                                            cfg.functionName, &report,
+                                            &diagnostics)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .Some(resultSymbol)
+}
+
+fn vEvalMemberExpression(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &payload memberExpression,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    discard env
+    discard oldEnv
+    discard path
+    discard cfg
+    discard report
+    if payload.invoked {
+        diagnostics.reportError(
+            "FDN2612", "method calls are outside kernel 1 verification", span)
+        return .None
+    }
+    discard expression
+    discard model
+    diagnostics.reportError(
+        "FDN2612", "member access is outside kernel 1 verification", span)
+    .None
+}
+
+fn vEvalMatchExpression(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &payload matchExpression,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    discard expression
+    discard payload
+    discard env
+    discard oldEnv
+    discard facts
+    discard path
+    discard cfg
+    discard report
+    diagnostics.reportError(
+        "FDN2612", "match expressions are outside kernel 1 verification", span)
+    .None
+}

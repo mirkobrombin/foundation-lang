@@ -405,6 +405,84 @@ fn piiFreestandingJSON(&value packageInterface) String {
         ",\"freestanding_hooks\":" + piiStringsJSON(&value.hooks)
 }
 
+fn comparePiiSpecification(
+    left piiSpecification,
+    right piiSpecification
+) i32 {
+    const name = text.Compare(left.foundationName, right.foundationName)
+    if name != 0 return name
+    if left.source.line != right.source.line {
+        return -1 if left.source.line < right.source.line else 1
+    }
+    if left.source.column != right.source.column {
+        return -1 if left.source.column < right.source.column else 1
+    }
+    text.Compare(left.source.path, right.source.path)
+}
+
+fn piiSpecificationParametersJSON(
+    &parameters arena<piiSpecificationParameter>
+) String {
+    var result = "["
+    var index u64 = 0
+    while index < parameters.len() {
+        var parameter = match parameters.take(index) {
+            None: panic("PII specification parameter slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += "{\"name\":" + applicationJSONString(parameter.name) +
+            ",\"type\":" + applicationJSONString(parameter.type) + "}"
+        parameters.restore(index, $parameter)
+        index += 1
+    }
+    result + "]"
+}
+
+fn piiSpecificationJSON(&spec piiSpecification) String {
+    var result = "{\"foundation_name\":" +
+        applicationJSONString(spec.foundationName) +
+        ",\"spec_function\":" + ("true" if spec.specFunction else "false") +
+        ",\"proved\":" + ("true" if spec.proved else "false") +
+        ",\"total\":" + ("true" if spec.total else "false") +
+        ",\"parameters\":" + piiSpecificationParametersJSON(&spec.parameters) +
+        ",\"result\":" + applicationJSONString(spec.result) +
+        ",\"requires\":" + piiStringsJSON(&spec.requires) +
+        ",\"ensures\":" + piiStringsJSON(&spec.ensures) +
+        ",\"decreases\":" + applicationJSONString(spec.decreases) +
+        ",\"body\":" + applicationJSONString(spec.body) +
+        ",\"source\":{\"path\":" +
+        applicationJSONString(spec.source.path) +
+        ",\"offset\":" + format.U64(spec.source.offset) +
+        ",\"length\":" + format.U64(spec.source.length) +
+        ",\"line\":" + format.U64(spec.source.line) +
+        ",\"column\":" + format.U64(spec.source.column) + "}}"
+    result
+}
+
+fn piiSpecificationsJSON(&specifications arena<piiSpecification>) String {
+    if specifications.len() == 0 return ""
+    sortArena<piiSpecification>(
+        &specifications, comparePiiSpecification)
+    var result = ",\"specifications\":["
+    var index u64 = 0
+    while index < specifications.len() {
+        var spec = match specifications.take(index) {
+            None: panic("PII specification slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            result += ","
+        }
+        result += piiSpecificationJSON(&spec)
+        specifications.restore(index, $spec)
+        index += 1
+    }
+    result + "]"
+}
+
 // Renders the canonical interface document. The declaration order is taken
 // before every record list is sorted in place; the trailing digest covers
 // the document without itself.
@@ -422,6 +500,10 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
     if piiLayoutsNeedMinorSix(&value.layouts) {
         abiMinor = "6"
     }
+    if value.specifications.len() != 0 {
+        abiMinor = "7"
+    }
+    const specifications = piiSpecificationsJSON(&value.specifications)
     const body = "{\"schema\":\"foundation.pii/v1\",\"format\":1,\"abi_major\":1,\"abi_minor\":" + abiMinor + ",\"package\":" +
         applicationJSONString(value.packageName) + ",\"version\":" +
         applicationJSONString(packageVersionString(value.version)) + ",\"language\":" +
@@ -435,6 +517,6 @@ fn renderPackageInterfaceJSON(&value packageInterface) String {
         piiLinksJSON(&value.links) + ",\"layouts\":" + piiLayoutsJSON(&value.layouts) +
         ",\"imports\":" + piiFunctionsJSON(&value.imports) + ",\"exports\":" +
         piiFunctionsJSON(&value.exports) + piiDataJSON(&value.data) + ",\"foreign\":" +
-        piiForeignJSON(&value.foreign) + declarationOrder
+        piiForeignJSON(&value.foreign) + specifications + declarationOrder
     body + ",\"canonical_sha256\":" + applicationJSONString(packageSha256Text(body + "}")) + "}"
 }

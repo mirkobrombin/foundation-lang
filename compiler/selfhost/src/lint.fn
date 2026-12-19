@@ -54,7 +54,8 @@ fn lintRuleEnabled(
             return true
         }
     }
-    if code == "FCS7001" || code == "FCS7002" || code == "FCS7003" || code == "FCS7004" {
+    if code == "FCS7001" || code == "FCS7002" || code == "FCS7003" ||
+        code == "FCS7004" || code == "FCS5002" {
         return false
     }
     if code == "FCS2001" || code == "FCS2002" || code == "FCS4001" || code == "FCS5001" {
@@ -82,6 +83,7 @@ fn findLintSourceRules(
         findLintSignatureLayout(contents, source, &findings)
         findLintCommentDensity(contents, source, &findings)
         findLintCommentLabels(contents, source, &findings)
+        findLintSafetyJustifications(contents, source, &findings)
     }
 }
 
@@ -314,8 +316,9 @@ fn runCompilerLint(
     copyCodeStandardRules(&options, &settings)
     const compilerAnalysis { loaded diagnostics model } = analysis
     discard diagnostics
-    const loadedProject { program sources linkSymbols } = loaded
+    const loadedProject { program sources linkSymbols languageLevel } = loaded
     discard linkSymbols
+    discard languageLevel
     var syntax = program
     var projectSources = sources
     var semantic = model

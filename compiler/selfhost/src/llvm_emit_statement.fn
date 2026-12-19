@@ -393,7 +393,7 @@ fn llvmEmitBitfieldAssignment(
         const current = llvmEmitBitfieldLoad(
             &program, &builder, &state, &valueType, &target.bitfield, fieldAddress)
         result = llvmEmitArithmetic(&program, &builder, &module, &state,
-            cAssignmentBinary(assignment.operation), &valueType, current, emitted)
+            cAssignmentBinary(assignment.operation), &valueType, current, emitted, false)
     }
     llvmEmitBitfieldStore(&program, &builder, &module, &state, &valueType, &target.bitfield,
         result, fieldAddress)
@@ -463,7 +463,8 @@ fn llvmEmitAssignment(
         extended
     } else {
         llvmEmitArithmetic(&program, &builder, &module, &state,
-            cAssignmentBinary(assignment.operation), &targetType, current, emitted)
+            cAssignmentBinary(assignment.operation), &targetType, current, emitted,
+            firExpressionProved(&function, assignment.target))
     }
     if targetType.kind.Matches("StringValue") {
         llvmEmitDropAddress(&builder, &module, &program,

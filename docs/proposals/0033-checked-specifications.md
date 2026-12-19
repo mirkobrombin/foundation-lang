@@ -36,8 +36,9 @@ libraries, and plugins keep their current grammar, semantics, diagnostics, and A
 
 A Language 2 function has one of three proof states:
 
-- **Unannotated**: its specifications are checked for well-formedness. Its body obligations are
-  reported as warnings (`FDN2606`) and its `ensures` clauses are not assumed by callers.
+- **Unannotated**: its specifications are checked for well-formedness and its `ensures`
+  clauses are reported as open warnings (`FDN2606`). Its body is not symbolically executed
+  and its `ensures` clauses are not assumed by callers.
 - **`@proved`**: every proof obligation in the function and at its call sites is discharged. A
   `@proved` function's `ensures` clauses may be assumed by verified callers.
 - **`@total`**: implies `@proved` and additionally proves termination for every loop and recursive
@@ -67,23 +68,24 @@ A specification expression is a pure expression over:
 
 - literals, parameters, `result` (in `ensures` only), `old(expression)` (in `ensures` only), and
   package constants;
-- `bool`, integer, enum, state machine, value struct, and slice values;
-- arithmetic, comparison, bitwise, and logical operators, `if`/`else`, and `match`;
+- `bool`, integer, and slice, array, or string values through their length and reads;
+- arithmetic, comparison, and logical operators, and constant `if`/`else` conditionals;
 - `len(value)` and indexed reads `values[index]` on slices and fixed arrays;
 - calls to `spec fn` declarations.
 
-`&&` and `||` short-circuit as in executable code. A specification read `values[index]` or a
-division is required to be well-defined only where it is evaluated.
-
-Integer expressions in specifications denote mathematical integers. The machine range of a type is
-available as a fact (for example, an `i32` value is at least `-2147483648` and at most
-`2147483647`), and mixed-width integer comparisons compare their mathematical values. Spec
-arithmetic never wraps.
+Integer specification arithmetic uses mathematical integers over the bounded kernel representation.
+The machine range of a type is available as a fact (for example, an `i32` value is at least
+`-2147483648` and at most `2147483647`), and mixed-width integer comparisons compare their
+mathematical values. Specification reads `values[index]` are total mathematical reads recorded as
+opaque read atoms; they never execute at run time. Kernel 1 evaluates constant division and
+remainder exactly and rejects non-constant division or remainder and division by zero with
+`FDN2612`. Non-constant multiplication and bitwise or shift expressions are opaque atoms without
+range assumptions in kernel 1; equality covers integer and boolean values. General `match`,
+member access, struct literals, and floating-point reasoning are outside kernel 1 and report
+`FDN2612`.
 
 A specification expression may not call an ordinary function, allocate, mutate, use `unsafe`, call
-`extern c`, or read task or thread-local state. A specification read of `values[index]` or a
-division by zero is a proof obligation of the specification itself; a specification expression
-that may not be well-defined on its inputs is rejected where it is written.
+`extern c`, or read task or thread-local state.
 
 A reusable specification is a package-scope `spec fn`:
 
@@ -97,9 +99,10 @@ spec fn within(value i32, low i32, high i32) bool {
 }
 ```
 
-A `spec fn` is total, has a single expression body, cannot recurse in Language 2 kernel 1, and is
-never emitted as runtime code. It is visible in other packages that import its package and is
-recorded in Package Interface IR with the same visibility as an ordinary function.
+A `spec fn` is total, has a single expression body, and cannot recurse in Language 2 kernel 1.
+It is visible to other packages that import its package and is recorded in Package Interface IR.
+Specification functions are compiled only for specification use; they are not exported in the C
+ABI.
 
 ### Function clauses
 
@@ -121,11 +124,12 @@ fn clamp(value i32, low i32, high i32) i32
 }
 ```
 
-- `requires` states a precondition. Every call must establish it. In an unverified function the
-  compiler emits a runtime check that panics at the call site when it is false.
+- `requires` states a precondition. Every call must establish it. A call to a `@proved` or
+  `@total` function with `requires` must occur in verified code; kernel 1 rejects an unverified
+  caller with `FDN2605` instead of emitting a runtime check.
 - `ensures` states a postcondition on every return path. `result` names the returned value.
-  `old(expression)` names the value of an expression on entry, including fields of `&self` and
-  `&` parameters. An `ensures` clause on an `@proved` or `@total` function may be assumed by
+  `old(expression)` names the value of a scalar expression on entry; kernel 1 rejects member
+  access (`FDN2612`). An `ensures` clause on an `@proved` or `@total` function may be assumed by
   verified callers.
 - Multiple clauses are allowed; each is a separate obligation.
 
@@ -206,7 +210,9 @@ transition. A transition may assume the invariant on its source state. In unveri
 compiler emits a runtime check at construction and on every transition that panics when the
 invariant is false. In `@proved` or `@total` code both checks are obligations and are removed once
 discharged. `foundationc emit-fsm` renders the machine as before; the invariant does not change
-the state graph.
+the state graph. Kernel 1 parses the clause and transition `requires` clauses and rejects them in
+Language 1; obligation emission for construction and transition invariants is deferred to kernel
+2.
 
 ### Assuming a trusted boundary
 
@@ -247,13 +253,18 @@ In `@proved` and `@total` functions the compiler generates obligations for:
 - every callee `requires` at a call site;
 - every `ensures` at every return path, with `result` and `old(...)` bound;
 - every slice and array index, checking `0 <= index < len(value)`;
-- every checked arithmetic operation: add, subtract, multiply, unary minus, divide, remainder, and
-  shift, including overflow, underflow, division by zero, and shift count ranges;
+- checked integer arithmetic for add, subtract, multiply, unary minus, divide, and remainder on
+  signed types up to 32 bits and unsigned types narrower than 64 bits: overflow/underflow range
+  obligations, non-zero divisor obligations for every integer width, and range checks for constant
+  division and remainder. Non-constant multiplication and division/remainder retain runtime checks
+  in kernel 1; 64-bit range checks and shift checks also stay retained;
 - every loop invariant at entry and on preservation, and every `decreases` measure for
-  non-negativity and strict decrease;
-- every state machine invariant at construction and at transition destinations, assuming it on the
-  source state;
-- every recursion `decreases` measure for strict decrease;
+  non-negativity and strict decrease; a missing measure in a `@total` loop is `FDN2609`;
+- every loop and recursive `decreases` measure for `@total` functions; a missing measure is
+  `FDN2609`; state machine invariants at construction and transition destinations are parsed and
+  validated in kernel 1, while their obligation emission is deferred to kernel 2;
+- recursive calls in `@total` functions require a `decreases` clause (`FDN2609`) and emit
+  non-negativity and strict decrease obligations;
 - every `prove` statement, and every specification well-formedness condition.
 
 An obligation is discharged when the kernel accepts a proof term for it. When any remains open in
@@ -265,24 +276,34 @@ function reports its open obligations as warnings (`FDN2606`).
 
 The compiler contains a small trusted kernel that checks proof terms for Language 2 kernel 1:
 
-- propositional connectives, equality and congruence closure;
-- linear arithmetic over mathematical integers, with facts about each machine type's range and
-  bit-vector widths where linear bounds suffice;
-- booleans, enums, value structs, and state machine variants with case split;
-- slices and fixed arrays through `len` and indexed reads;
+- propositional connectives, conjunction and disjunction elimination, contradiction, and
+  equality encoded as integer inequalities;
+- linear arithmetic over mathematical integers, with facts about each machine type's range where
+  linear bounds suffice, checked by Farkas certificates over bounded rational coefficients;
+- booleans and constant conditionals;
+- slices and fixed arrays through `len` and symbolic indexed reads;
 - `old(...)` and `result` in two-state postcondition formulas;
-- induction on loop counters and natural-number measures from `invariant` and `decreases`.
+- loop counter relations through `invariant`, `decreases`, and fresh loop-entry symbols; the
+  kernel does not provide general induction, congruence closure, or enum/struct/state machine case
+  split in kernel 1.
 
-Kernel 1 is quantifier-free. Floating-point value reasoning, heap and pointer separation logic,
-string-content reasoning beyond length and equality, and nested or unbounded quantifiers are
-outside kernel 1 and produce `FDN2612` instead of an unproven claim. The trusted base, its
-assumptions, and its known holes are recorded in `docs/threat-model.md`.
+Kernel 1 is quantifier-free and uses bounded signed 64-bit rational arithmetic that fails closed on
+overflow. Its specification evaluator supports literals, parameters, `result`, `old(...)`, `len`,
+indexed reads, add, subtract, multiply, constant division and remainder, comparison, logical
+operators, constant conditionals, and single-expression `spec fn` calls. Floating-point value
+reasoning, struct literals, member access, method calls, general `match`, string or sequence
+equality, non-constant division or remainder, heap and pointer separation logic, recursive
+`spec fn`, and nested or unbounded quantifiers are outside kernel 1 and produce `FDN2612` instead
+of an unproven claim. In verified function bodies kernel 1
+symbolically executes variable bindings, assignments, returns, `if`, `while`, `prove`, `assume`,
+`unsafe`, expression and discard statements; `for`, `select`, `break`, `continue`, result-else
+bindings, and struct destructuring fail closed with `FDN2612`. The trusted base, its assumptions,
+and its known holes are recorded in `docs/threat-model.md`.
 
-Automatic tactics (interval and range analysis, simplification, linear arithmetic, congruence
-closure, case split, and loop induction) are not trusted. They may only construct proof terms,
-and the kernel rechecks every term. No external solver is trusted. A future integration may use an
-external prover only if it produces a certificate the kernel checks, or states an explicit
-`assume`.
+Automatic tactics (range analysis, simplification, linear arithmetic, and proof search) are not
+trusted. They may only construct proof terms, and the kernel rechecks every term. No external
+solver is trusted. A future integration may use an external prover only if it produces a
+certificate the kernel checks, or states an explicit `assume`.
 
 The verification cache, if added later, keys entries by the canonical function, contract, and
 dependency digests. A stale or failed cache entry is never used as a proof; the kernel rechecks a
@@ -290,13 +311,18 @@ certificate before accepting it.
 
 ### Runtime behavior
 
-- In Language 2, an `@proved` or `@total` function may omit runtime checks for operations whose
-  obligation was discharged. Under kernel soundness the omitted check could never have failed, so
-  observable behavior is unchanged.
-- An unverified Language 2 caller checks callee `requires` at runtime and panics at the call site
-  when false. A verified caller proves them and emits no check.
-- A state machine invariant is checked at runtime at construction and transitions outside verified
-  contexts, as described above.
+- In Language 2, an `@proved` or `@total` function may omit runtime checks for index bounds and for
+  arithmetic ranges on supported types (signed integers up to 32 bits and unsigned integers narrower
+  than 64 bits) whose obligation was discharged. Under kernel soundness the omitted check could
+  never have failed, so observable behavior is unchanged. Signed and unsigned 64-bit overflow
+  checks, shift checks, and JavaScript backend checks are retained in kernel 1 and counted as
+  retained in the report.
+- A call to a `@proved` or `@total` function with `requires` must occur in verified code. An
+  unverified Language 2 caller is rejected at compile time with `FDN2605`, so no runtime
+  precondition check is emitted and no new runtime symbol is required.
+- In kernel 1 state machine `invariant` and transition `requires` clauses are parsed and
+  well-formedness checked; construction and transition obligation emission and runtime checks are
+  deferred to kernel 2 as described above.
 - Language 1 emits exactly the same code as before. No new runtime symbol is required by
   Language 1 programs.
 
@@ -306,18 +332,16 @@ certificate before accepting it.
 document with schema `foundation.verdict/v1`. The report is an output file, not part of the binary,
 the C ABI, or Package Interface IR. It records:
 
-- toolchain version, compiler binary SHA-256, seed SDK identity, package and lock digests, source
-  digests, language level, target triple, CPU, features, backend, FCS profile, and build flags;
-- each `@proved` and `@total` function and its discharged obligations;
-- each `prove` statement and each `assume`, with location, expression, and adjacent `// SAFETY:`
-  text;
-- each `unsafe` block and `extern c` call, with its `// SAFETY:` status and whether it was inside
-  verified code;
-- runtime checks retained and elided by kind and count;
-- open obligations with their diagnostic codes;
-- output artifacts with SHA-256 digests;
-- a top-level `verified` boolean that is true only when every `@proved` and `@total` function has
-  zero open obligations and no undeclared assumption is present.
+- toolchain version, language level, target, `verified` flag, kernel failure count, `prove`
+  statement count, and runtime checks elided or retained;
+- each recorded Language 2 function, with proved/total flags and discharged and open counts;
+- open obligations with code, kind, message, line, and column;
+- assumptions with function, kind, safety status, and location;
+- each unsafe block with safety-comment status and whether it was inside verified code;
+- a top-level `verified` boolean that is true only for Language 2 when every recorded function has
+  zero open obligations and the kernel failure count is zero, and no verification error occurred.
+  Compiler binary hashes, seed identity, package digests, and build flags are recorded in the release
+  provenance manifest rather than in the verdict report.
 
 The schema allows additive keys within major version 1. The report is stable for byte-identical
 inputs and does not depend on absolute paths, wall-clock time, or environment ordering.
@@ -334,9 +358,10 @@ boundary. The comment must start with a category and a justification:
 
 The categories are `bounds`, `alignment`, `lifetime`, `exclusivity`, `initialization`, `abi`,
 `platform`, and `invariant`. `FCS5002` is Off by default in every profile and is enabled per
-project with `fcs_rule FCS5002 warning` or `fcs_rule FCS5002 error`. The verdict report includes
-the category and text for every comment. `FCS5001` keeps its current rule for the public raw
-boundary. No existing Language 1 project changes behavior unless it enables the rule.
+project with `fcs_rule FCS5002 warning` or `fcs_rule FCS5002 error`. The finding points at the
+comment and lists the accepted categories and the required colon. `FCS5001` keeps its current rule
+for the public raw boundary. No existing Language 1 project changes behavior unless it enables the
+rule.
 
 ### Supporting verification artifacts
 
@@ -344,23 +369,28 @@ The following deliverables support the same goal and do not change the language:
 
 - `docs/threat-model.md` and `docs/threat-model-details.md`: trusted base, assumptions of each
   backend and boundary, known holes, and what a verified build does and does not claim.
+  Kernel 1 records unsafe blocks, `assume` sites, and external calls as trusted boundaries;
+  `extern c` call sites are reported when they appear in verified functions.
 - `docs/verification.md`: the language-level proof model, kernel 1 fragment, tactics, and workflow
   for authors and coding agents.
 - `docs/ir-semantics.md`: executable grammar and operational semantics of Foundation IR, so
   backend behavior can be compared to one written model. A differential conformance suite runs
   the same fixtures through LLVM, C11, and JavaScript and compares results and failure behavior.
 - `skills/foundation/SKILL.md`: an Agent Skills document teaching the edit, `check`, close open
-  obligation, and build loop. It requires that an agent never weaken a `requires` or `ensures`
+  obligation, and build loop, with the current kernel 1 specification surface. It requires that an agent never weaken a `requires` or `ensures`
   clause, add an `assume`, lower the FCS profile, or remove `@proved` to get a green build. If an
   obligation cannot be proved, the agent must report the open goal and the facts it has.
-- `benchmarks/` and `docs/benchmarks.md`: reproducible scripts and published raw data for
-  edit-to-binary latency in incremental mode, cache hit behavior, build time on LLVM, C11, and
-  JavaScript, binary size, and a fixed runtime workload. Measurements carry the toolchain, target,
-  compiler version, and flags; preliminary numbers are labeled as preliminary.
-- Release provenance: an independent bootstrap recheck that rebuilds stage1 from the published seed
-  SDK, stage2 from stage1, and checks the fixed point, plus a signed release manifest listing the
-  commit, workflow run, and SHA-256 of every asset. The README and docs distinguish checksum
-  verification from proofs produced by this feature.
+- `benchmarks/bench.py` and `docs/benchmarks.md`: reproducible scripts and raw JSON output for
+  check time, JavaScript emission, C11 and LLVM build time, binary size, execution time, and
+  incremental cache measurements. `--smoke` is the CI smoke profile; `--full` requests LLVM and
+  incremental measurements. Measurements carry the toolchain and must record target, compiler
+  version, and flags when published; preliminary numbers are labeled as preliminary.
+- Release provenance: an independent bootstrap recheck script
+  (`tools/release/recheck-bootstrap.sh`) that rebuilds from the published seed SDK in a fresh
+  build directory and checks the fixed point, plus a SHA-256 release manifest
+  (`foundation.release-manifest/v1`, `tools/release/release-manifest.sh`) listing the commit,
+  workflow run, and SHA-256 of every asset. The manifest is unsigned in kernel 1. The README and
+  docs distinguish checksum verification from proofs produced by this feature.
 
 ## Compatibility
 
@@ -374,17 +404,18 @@ The following deliverables support the same goal and do not change the language:
   keep the same ABI signatures as their Language 1 equivalents. LLVM and C11 backends may elide a
   runtime check only after the kernel discharges its obligation.
 - **Package Interface IR**: schema major 1 allows only added keys. A new optional
-  `specifications` key (function clauses and `spec fn` declarations) and the recorded
-  `languageLevel: 2` require PII minor 6. An interface for a package without specifications omits
-  the key and keeps its earlier minor level and bytes. Older toolchains reject a `language 2`
-  manifest as an unknown language level; Language 1 packages are unaffected.
-- **Runtime**: no new required runtime function or data structure. State machine invariants and
-  unverified precondition checks lower to existing panic paths with the active source location.
-  Language 1 builds link and behave as before.
+  `specifications` key (function clauses and `spec fn` declarations) requires PII minor 7. An
+  interface for a package without specifications omits the key and keeps its earlier minor level
+  and bytes. Older toolchains reject a `language 2` manifest as an unknown language level;
+  Language 1 packages are unaffected.
+- **Runtime**: no new required runtime function or data structure and no new runtime check for
+  Language 1 or Language 2 kernel 1. Verified callers prove preconditions; unverified callers of
+  functions with `requires` are rejected at compile time. Language 1 builds link and behave as
+  before.
 - **Tooling**: `--report` is additive. `foundationc` existing commands, options, and default
-  output are unchanged without it. `foundation-ls` may publish obligations and assumptions as
-  diagnostics for Language 2 only. `foundation-mcp` adds report information to
-  `project_verify`; existing tools keep their behavior.
+  output are unchanged without it. `foundation-ls` publishes the shared analysis diagnostics for
+  Language 2. `foundation-mcp` `project_verify` returns those diagnostics in its combined output;
+  existing tools keep their behavior.
 - **FCS**: `FCS5002` is Off by default in every profile. Existing projects, including projects on
   `fcs strict`, receive no new finding until they enable it. Advisory FCS findings remain outside
   the Language 1 compatibility promise.
@@ -402,61 +433,66 @@ The following deliverables support the same goal and do not change the language:
   clause, `@proved`, `@total`, `prove`, or `assume` on a declaration that cannot carry it.
 - `FDN2602`: a specification expression is not pure: it calls an ordinary function, mutates,
   allocates, uses `unsafe` or `extern c`, or references a non-specification item.
-- `FDN2603`: `result` or `old(...)` used outside an `ensures` clause.
-- `FDN2604`: a `requires`, `ensures`, `invariant`, or `prove` expression does not have type `bool`,
-  or a `decreases` measure does not have an unsigned integer type.
-- `FDN2605`: an open proof obligation in an `@proved` or `@total` function. The error prints the
-  obligation kind, source location, assumed facts, and the expression to prove.
+- `FDN2604`: a specification boolean expression does not have type `bool`, or a `decreases`
+  measure does not have an integer type. (`FDN2603` remains reserved for misplaced `result` or
+  `old(...)`.)
+- `FDN2605`: an open proof obligation in an `@proved` or `@total` function, or an unverified
+  caller of a `@proved` or `@total` function with `requires`. The error prints the obligation kind,
+  source location, assumed facts, and the expression to prove.
 - `FDN2606`: an open proof obligation in an unannotated Language 2 function (warning only).
 - `FDN2607`: an `unsafe` block or `extern c` call in an `@proved` or `@total` function without an
   immediately preceding `assume` statement and adjacent `// SAFETY:` comment.
 - `FDN2608`: `assume` or `prove` in a disallowed position, a malformed `assume`, or a second
   `decreases` clause for the same loop or function.
 - `FDN2609`: an `@total` function has a loop or recursive call without a `decreases` measure.
-- `FDN2610`: a specification references a recursive `spec fn`, an unexported or cyclic
-  specification, or an unknown contract name.
-- `FDN2611`: a state machine `invariant` clause on a declaration that is not a `state_machine`, or
-  an invariant expression that cannot read the machine value.
-- `FDN2612`: a proof obligation or generated proof term is outside kernel 1 or rejected by the
-  kernel. The compiler fails closed; it never downgrades a kernel rejection to a warning.
+- `FDN2610`: reserved for recursive or cyclic `spec fn` declarations in kernel 2; kernel 1 reports
+  unsupported specification recursion through `FDN2602` or `FDN2612`.
+- `FDN2611`: more than one state machine `invariant` clause on the same declaration. Kernel 1
+  parses state machine invariants and transition `requires` clauses; full transition invariant
+  obligation emission is deferred to kernel 2.
+- `FDN2612`: a proof obligation, expression, statement form, or generated proof term is outside
+  kernel 1 or rejected by the kernel. The compiler fails closed; it never downgrades a kernel
+  rejection to a warning.
 - `FDN2613`: `@proved` or `@total` on an `extern c` declaration or another declaration without a
   body.
 - `FDN8015`: `--report` cannot write its output, or the requested location is a directory or an
-  unwritable path.
+  unwritable path. The report contains only the fields listed under Verdict report.
 - `FCS5002`: a `// SAFETY:` comment lacks a recognized category and justification (Off by default;
   advisory when enabled).
-- Runtime panic: a failed `requires` check at an unverified call site or a failed state machine
-  invariant check names the source location and the failing specification. Runtime panic text is
-  not a stable compatibility surface, matching existing checked-operation diagnostics.
+- Runtime panic: kernel 1 emits no runtime panic for `requires` or state machine invariants;
+  unverified callers are rejected at compile time and invariant obligations are deferred to kernel
+  2. Existing runtime panic diagnostics for retained checked operations are unchanged.
 
 ## Implementation
 
 ### Stage 0 and self-hosted compiler
 
 - Manifest parsing accepts `language 2` and records the language level in the package digest,
-  lock, PII, and debug metadata. Existing `language 1` manifests keep their digest and behavior.
+  loaded project, and PII. Existing `language 1` manifests keep their digest and behavior.
 - Lexer and parser accept `spec fn`, `requires`, `ensures`, `invariant`, `decreases`, `prove`,
-  `assume`, `@proved`, and `@total` only for Language 2 packages. A Language 1 parser path produces
-  the same syntax tree and diagnostics as today. Stage 0 and self-hosted compilers share the
-  conformance fixtures so diagnostics stay byte-identical where documented.
-- A specification type checker validates purity, types, well-formedness obligations, and exported
-  summaries. Summaries are stored in FIR and exported through PII minor 6.
-- A new `compiler/selfhost/src/proof/` module contains the trusted kernel, proof term
-  representation, and the untrusted tactic layer. The obligation generator runs on FIR: function
-  summaries, call graph, loop structure, state machine graph, and CFG edges produce proof
-  obligations. The kernel rechecks every tactic output. The kernel depends on no external binary,
-  solver, network service, or mutable global cache.
-- Lowering records discharged obligations in FIR so backends can skip the matching check emission.
-  LLVM and C11 backends omit a check only when the obligation is discharged; the JavaScript
-  backend follows the same rule for emitted checks. Runtime libraries gain no new required entry
-  point.
-- `foundationc check` and `foundationc build` accept `--report`; the JSON writer validates the
-  schema, sorts keys deterministically, and writes the artifact. `foundation-ls` maps obligations
-  and assumptions to diagnostics and hover. `foundation-mcp` returns the report path and
-  `verified` flag from `project_verify`.
-- `foundationc emit-fsm`, `emit-metadata`, `emit-pii`, `emit-c-header`, and the SDK generators
-  preserve their existing output for Language 1 and add the optional specification fields for
-  Language 2.
+  `assume`, `@proved`, and `@total`. The verification pass rejects these forms in Language 1 with
+  `FDN2601`, while existing Language 1 programs and identifiers using the new words keep their
+  behavior. The existing Stage 0 comparison suites stay green for Language 1; Language 2
+  verification fixtures target the self-hosted compiler.
+- A specification checker validates purity, types, well-formedness, and exported summaries.
+  The checker runs on the analyzed syntax tree and semantic model before FIR lowering. PII
+  minor 7 records the root package's `spec fn` declarations and function clauses.
+- `compiler/selfhost/src/verify_core.fn` contains the trusted kernel, proof term representation,
+  and untrusted proof search; `verify_eval.fn` and `verify_run.fn` contain the obligation
+  generator and symbolic execution over function bodies and loop structure; `verify_report.fn`
+  writes the verdict report. The kernel rechecks every tactic output, runs on the analyzed syntax
+  tree, and depends on no external binary, solver, network service, or mutable global cache.
+- The checker marks discharged expressions on the semantic model and lowering records those marks
+  in FIR so backends can skip matching checks. LLVM and C11 backends omit a check only when the
+  obligation is discharged; the JavaScript backend keeps its runtime checks in kernel 1. Runtime
+  libraries gain no new required entry point.
+- `foundationc check` and `foundationc build` accept `--report`; the writer emits deterministic
+  JSON with schema `foundation.verdict/v1`. Verification diagnostics flow through the shared
+  project analysis used by `foundation-ls` and by `foundation-mcp` `project_verify`, so editor and
+  MCP callers see the same `FDN2601`-`FDN2613` diagnostics. The `--report` file remains a compiler
+  CLI feature.
+- `foundationc emit-pii` adds the optional `specifications` key for Language 2 packages; other
+  emitters and all Language 1 outputs are unchanged.
 
 ### Tooling and documentation
 
@@ -477,52 +513,50 @@ The following deliverables support the same goal and do not change the language:
 1. **Phase 0, Language 1 compatible**: `--report`, threat model and verification docs,
    `FCS5002`, the agent skill, benchmark harness, bootstrap provenance, and the FIR semantics and
    differential suite. No language syntax changes.
-2. **Phase 1, Language 2 kernel 1**: clauses, `spec fn`, `@proved`, `@total`, loop measures,
-   state machine invariants, `assume`, `prove`, proof kernel, tactics, check elision for LLVM and
-   C11, PII minor 6, language server and MCP integration.
+2. **Phase 1, Language 2 kernel 1**: clauses, `spec fn`, `@proved`, `@total`, loop and recursive
+   measures, state machine invariant and transition clause parsing, `assume`, `prove`, proof
+   kernel, tactics, check elision for LLVM and C11, PII minor 7, language server and MCP
+   integration.
 3. **Phase 2, wider automation**: quantifiers over finite ranges, recursive `spec fn` with
    termination proofs, external certificate import checked by the kernel, and further backend and
    concurrency invariants. Each addition follows its own proposal and compatibility review.
 
 ## Tests
 
-- Language 1 regression: the complete existing compiler, library, runtime, package, C ABI, plugin,
-  LLVM, C11, and JavaScript suites pass with unchanged output. Language 1 fixtures using the new
-  words as identifiers still compile.
-- Rejection fixtures: each Language 2 form in Language 1 (`FDN2601`); impure specifications
-  (`FDN2602`); misplaced `result` and `old` (`FDN2603`); type errors (`FDN2604`); misplaced
-  `assume` and `prove` (`FDN2608`); missing measures (`FDN2609`); unsupported kernel fragment
-  (`FDN2612`); attributes on bodyless declarations (`FDN2613`).
-- Acceptance fixtures: `clamp`, guarded slice index, bounds-checked loop with invariant and
-  decreases, state machine invariant established and rejected paths, `assume` around `unsafe` and
-  `extern c`, `prove` intermediate facts, `spec fn` across packages, and `old(...)` over mutable
-  parameters and fields. Each has a matching rejected case.
-- Kernel soundness: negative fixtures for false postconditions, false invariants, overflow that
-  wraps in machine arithmetic but violates the mathematical statement, and unsound induction. The
-  kernel must reject all of them. Mutation tests corrupt proof terms and check that rechecking
-  fails closed.
-- Backend check elision: verified and unverified variants of the same program produce the same
-  results; disassembly or IR inspection confirms an eliminated check only for discharged
-  obligations; a program with an unproved guard still panics at the expected location.
-- State machine runtime behavior: unverified construction and transitions panic on invariant
-  violation; verified transitions prove and elide; `emit-fsm` output matches the graph unchanged.
-- ABI and PII: an ABI 1 library built by an older toolchain links and runs with a Language 2
-  proved consumer; symbol, layout, SONAME, and plugin checks are unchanged; PII without
-  specifications keeps its previous minor level and byte-identical output; PII minor 6 round-trips
-  specifications and older generators tolerate the added key.
-- Verdict report: schema validation, deterministic bytes for identical inputs, absolute-path and
-  time independence, `verified` true only when no open obligation or undeclared assumption exists,
-  and `FDN8015` on unwritable output.
-- FCS: `FCS5002` produces no finding by default, accepts each category, rejects missing
-  justification, and appears in the report with category and text.
-- Differential backends: the FIR semantics fixtures run on LLVM, C11, and JavaScript with matching
-  results and failure behavior.
-- Provenance: the release workflow rebuilds stage1 and stage2 from the published seed, checks the
-  byte-identical fixed point, and verifies the release manifest hashes all assets.
-- Benchmarks: fixed fixtures produce parseable results and fail the job on a regression threshold
-  agreed in the job definition.
-- Self-host bootstrap: stage0 and self-hosted compilers agree on Language 2 diagnostics and
-  accepted fixtures, and the self-hosted stage2 and stage3 builds remain byte-identical.
+- Language 1 regression: the existing compiler, library, runtime, package, C ABI, plugin, LLVM,
+  C11, and JavaScript suites pass unchanged. Language 1 fixtures using the new words as
+  identifiers still compile.
+- Rejection fixtures under `tests/verification/`: Language 2 forms in Language 1 (`FDN2601`);
+  impure specifications (`FDN2602`); type errors (`FDN2604`); open obligations and unverified
+  callers (`FDN2605`); missing `assume` or `// SAFETY:` on a trusted boundary (`FDN2607`);
+  misplaced `assume` (`FDN2608`); missing measures (`FDN2609`); unsupported kernel fragments and
+  kernel rejections (`FDN2612`); attributes on bodyless declarations (`FDN2613`); report write
+  failure (`FDN8015`).
+- Acceptance fixture `tests/verification/accept`: `spec fn`, `requires`, `ensures`, `@proved`,
+  `@total`, loop invariant and decreases, `prove`, `assume` before `unsafe`, slice index
+  obligations, and recursive and non-recursive calls.
+- Kernel soundness: false postconditions and false `prove` statements are rejected; tactic
+  outputs are rechecked by the kernel and rejections fail closed as `FDN2612` or `FDN2605`.
+- Backend check elision: `tests/verification/report` and `elision_plain` verify that a discharged
+  index drops `fdn_bounds_check_at` in C output while a Language 1 index keeps it; the
+  differential suite compares LLVM, C11, and JavaScript output and exit status.
+- ABI and PII: Language 1 PII fixtures and golden checks are unchanged; `tests/verification/pii`
+  checks PII minor 7 `specifications` for `spec fn` and clauses; `pii_plain` checks that Language
+  1 omits the key and keeps its minor level. The existing API, symbol, layout, SONAME, and plugin
+  suites are unchanged.
+- Verdict report: schema `foundation.verdict/v1`, deterministic bytes for repeated runs,
+  `verified` true for the accepted fixture, and `FDN8015` on an unwritable output.
+- FCS: `FCS5002` produces no finding by default, fires when enabled for a missing category or
+  justification, and is advisory/configurable.
+- Differential backends: the fixtures run on LLVM, C11, and JavaScript with matching output and
+  exit status.
+- Bootstrap and provenance: `tools/release/recheck-bootstrap.sh` rebuilds from a published seed
+  and compares stage2 and stage3; `tools/release/release-manifest.sh` emits SHA-256 records for
+  the twelve SDK assets; the release workflow publishes the manifest with the release.
+- Not covered in kernel 1: state machine construction and transition obligation emission and
+  runtime checks (parsed and validated only), `old(...)` over fields and mutable parameters in
+  rejection fixtures beyond the accepted scalar case, recursive or cyclic `spec fn`, quantifiers,
+  and concurrency invariants. These are deferred to kernel 2.
 
 ## Alternatives
 

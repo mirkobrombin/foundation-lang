@@ -133,6 +133,7 @@ provide it yet.
 | OpenSSL, SDL3, and WAMR providers | Optional | Disabled by default; CI builds pinned upstream revisions |
 | Default parameter values | Specified | Defined by Language 1; not accepted by the current parser |
 | Integrated cross-target build, run, and test | Specified | Target selection works; native commands remain host-targeted |
+| Language 2 checked specifications and proof obligations | Implemented (kernel 1) | Verification fixtures, `--report` schema, check elision, and `FDN2601`-`FDN2613` diagnostics |
 
 ## Quick start
 
@@ -172,6 +173,10 @@ launcher. Run `fnsh` for a prompt or `fnsh script.fn` to run a file.
 - [Compatibility contract](docs/compatibility.md)
 - [API documentation](docs/documentation.md)
 - [Compiler architecture](docs/architecture.md)
+- [Verification and checked specifications](docs/verification.md)
+- [Verification threat model](docs/threat-model.md)
+- [Foundation IR semantics](docs/ir-semantics.md)
+- [Benchmarks](docs/benchmarks.md)
 - [Governance and releases](docs/governance.md)
 
 ## Syntax highlighting on GitHub

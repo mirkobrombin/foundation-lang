@@ -350,9 +350,17 @@ fn cEmitAssignmentStatement(
             cEmitLocation(&builder, span, depth)
         }
         const result = cNextTemporary(&state)
-        const arithmetic = cArithmeticValue(
+        var arithmetic = cArithmeticValue(
             cAssignmentBinary(assignment.operation), &valueType,
             "*" + address, value.value, cLocationArguments(span))
+        if firExpressionProved(&function, assignment.target) {
+            const unchecked = cArithmeticUnchecked(
+                cAssignmentBinary(assignment.operation), &valueType,
+                "*" + address, value.value)
+            if !text.IsEmpty(unchecked) {
+                arithmetic = unchecked
+            }
+        }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
             " = " + arithmetic + ";\n")
         if valueType.kind.Matches("StringValue") {

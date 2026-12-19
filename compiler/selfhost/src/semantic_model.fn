@@ -297,6 +297,7 @@ struct forTarget {
 
 struct semanticModel {
     shellOutput Option<u64> = .None
+    proofSafe own arena<bool> = newArena<bool>()
     expressionTypes own arena<semanticType>
     expressionReads own arena<bool>
     expressionContractConversions own arena<Option<contractConversion>>
@@ -469,6 +470,7 @@ fn emptySemanticModel() own semanticModel {
         dataSymbols = newArena<firDataSymbol>()
         expressionDataSymbols = newArena<Option<u64>>()
         main = 0
+        proofSafe = newArena<bool>()
     }
 }
 
@@ -502,6 +504,11 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
         discard result.expressionBorrowedClosures.add(false)
         discard result.expressionMoves.add(false)
         addMissing<u64>(&result.expressionDataSymbols)
+        index += 1
+    }
+    index = result.proofSafe.len()
+    while index < source.expressions.len() {
+        discard result.proofSafe.add(false)
         index += 1
     }
     index = result.statementLocals.len()
@@ -544,4 +551,16 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
         discard result.functions.add(newSemanticFunction())
         index += 1
     }
+}
+
+
+fn semanticProofSafeAt(&model semanticModel, expression u64) bool {
+    if expression >= model.proofSafe.len() return false
+    const selected = model.proofSafe.take(expression)
+    const value = match selected {
+        None: panic("proof safe slot is empty")
+        Some(found): found
+    }
+    model.proofSafe.restore(expression, value)
+    value
 }

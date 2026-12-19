@@ -153,6 +153,68 @@ fn lintNextColumn(column u64, byte u64) u64 {
     column + 1
 }
 
+fn lintSafetyCategoryPrefix(trimmed String, prefix String) bool {
+    if !text.StartsWith(trimmed, prefix) return false
+    const remainder = symbolTrim(applicationSlice(
+        trimmed, text.ByteLen(prefix), text.ByteLen(trimmed)))
+    !text.IsEmpty(remainder)
+}
+
+fn lintSafetyCategory(rest String) bool {
+    const trimmed = symbolTrim(rest)
+    if lintSafetyCategoryPrefix(trimmed, "bounds:") return true
+    if lintSafetyCategoryPrefix(trimmed, "alignment:") return true
+    if lintSafetyCategoryPrefix(trimmed, "lifetime:") return true
+    if lintSafetyCategoryPrefix(trimmed, "exclusivity:") return true
+    if lintSafetyCategoryPrefix(trimmed, "initialization:") return true
+    if lintSafetyCategoryPrefix(trimmed, "abi:") return true
+    if lintSafetyCategoryPrefix(trimmed, "platform:") return true
+    if lintSafetyCategoryPrefix(trimmed, "invariant:") return true
+    false
+}
+
+fn findLintSafetyJustifications(
+    source String,
+    sourceIndex u64,
+    &findings arena<lintFinding>
+) void {
+    var lines = lintSourceLines(source)
+    var index u64 = 0
+    while index < lines.len() {
+        const current = lintLineAt(&lines, index)
+        index += 1
+        const marker = "// SAFETY:"
+        const found = text.Find(current.text, marker)
+        const position = match found {
+            None: { continue }
+            Some(value): value
+        }
+        const rest = applicationSlice(
+            current.text, position + text.ByteLen(marker),
+            text.ByteLen(current.text))
+        if !lintSafetyCategory(rest) {
+            var column u64 = 1
+            var cursor u64 = 0
+            while cursor < position {
+                const byte = applicationByteAt(current.text, cursor)
+                column = lintNextColumn(column, byte)
+                cursor += 1
+            }
+            addLintFinding(
+                &findings,
+                "FCS5002",
+                "SAFETY comment requires a category (bounds, alignment, lifetime, exclusivity, initialization, abi, platform, invariant), a colon, and a justification",
+                sourceSpan {
+                    offset = current.offset + position
+                    length = text.ByteLen(current.text) - position
+                    line = current.line
+                    column = column
+                    source = sourceIndex
+                })
+        }
+    }
+}
+
 fn findLintLongLines(
     source String,
     sourceIndex u64,

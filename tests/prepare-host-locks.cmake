@@ -12,6 +12,7 @@ file(GLOB_RECURSE lock_files
     "${ROOT}/tests/compatibility/*/foundation/foundation.lock"
     "${ROOT}/tests/projects/*/foundation.lock"
     "${ROOT}/tests/projects/*/*/foundation.lock"
+    "${ROOT}/tests/verification/*/foundation.lock"
 )
 cmake_path(NORMAL_PATH ROOT OUTPUT_VARIABLE normalized_root)
 

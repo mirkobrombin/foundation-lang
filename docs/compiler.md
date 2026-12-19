@@ -67,6 +67,17 @@ errors when `FOUNDATION_WARNINGS_AS_ERRORS` is enabled, including in CI. An SDK 
 that executable and installs it as `bin/foundationc`; `bin/foundationc-selfhost` is an alias of
 the same compiler for existing scripts and will be removed in a later release.
 
+## Verification
+
+`foundationc check` and `foundationc build` run the Language 2 verification pass after
+semantic analysis. Language 1 input receives only the `FDN2601` scan. For a package with
+`language 2`, the pass checks specification well-formedness, generates proof obligations
+for verified functions and loops, runs the proof kernel in `verify_core.fn`, and records
+discharged or open obligations. `--report <path>` writes a deterministic
+`foundation.verdict/v1` JSON report. Discharged index and supported arithmetic obligations
+mark the FIR expression as proved so the LLVM and C11 backends can emit unchecked
+operations. See [verification.md](verification.md).
+
 ## Build and output
 
 `build`, `run`, and `test` use the LLVM backend unless `--backend c` is given. For host builds,

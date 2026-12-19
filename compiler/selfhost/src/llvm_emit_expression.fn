@@ -150,7 +150,8 @@ fn llvmEmitUnaryExpression(
     &function firFunction,
     &state llvmFunctionEmission,
     unary firUnaryExpression,
-    &valueType semanticType
+    &valueType semanticType,
+    proved bool
 ) llvmEmittedValue {
     var operand = llvmEmitExpression(&builder, &module, &program,
         &function, &state, unary.operand)
@@ -193,8 +194,16 @@ fn llvmEmitUnaryExpression(
         panic("LLVM empty test has an unsupported type")
     }
     if cUnaryNegate(unary.operation) && !isSemanticFloating(&valueType) {
-        const negated = llvmEmitCheckedNegate(
-            &program, &builder, &module, &state, &valueType, value)
+        var negated = ""
+        if proved {
+            const temporary = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, temporary + " = sub " +
+                llvmTypeName(&program, &valueType) + " 0, " + value)
+            negated = temporary
+        } else {
+            negated = llvmEmitCheckedNegate(
+                &program, &builder, &module, &state, &valueType, value)
+        }
         var emitted = llvmEmitted(negated, copySemanticType(&valueType), false, false)
         llvmMoveCleanups(&emitted, &operand)
         return emitted
@@ -407,7 +416,8 @@ fn llvmEmitIndexExpression(
     &function firFunction,
     &state llvmFunctionEmission,
     indexValue firIndexExpression,
-    &valueType semanticType
+    &valueType semanticType,
+    proved bool
 ) llvmEmittedValue {
     var base = llvmEmitExpression(&builder, &module, &program,
         &function, &state, indexValue.base)
@@ -455,7 +465,9 @@ fn llvmEmitIndexExpression(
         data = dataValue
         length = lengthValue
     }
-    llvmEmitBoundsCheck(&program, &builder, &module, &state, index, length)
+    if !proved {
+        llvmEmitBoundsCheck(&program, &builder, &module, &state, index, length)
+    }
     const result = if sequence.kind.Matches("Array") {
         llvmArrayElementAddress(
             &builder, &program, &state, data, &sequence, index)
@@ -558,6 +570,7 @@ fn llvmEmitExpressionValue(
     const expression = llvmExpressionAt(&function, id)
     const firExpression { value type span } = expression
     llvmSetLocation(&state, span)
+    const proved = firExpressionProved(&function, id)
     var valueType = type
     match value {
         Integer(integer): llvmEmitted(
@@ -612,14 +625,14 @@ fn llvmEmitExpressionValue(
                 &function, &state, &selected, &valueType)
         }
         Unary(unary): llvmEmitUnaryExpression(&builder, &module, &program,
-            &function, &state, unary, &valueType)
+            &function, &state, unary, &valueType, proved)
         Ownership(ownership): {
             var selected = ownership
             llvmEmitOwnershipExpression(&builder, &module, &program,
                 &function, &state, &selected, &valueType)
         }
         Binary(binary): llvmEmitBinaryExpression(&builder, &module, &program,
-            &function, &state, binary, &valueType)
+            &function, &state, binary, &valueType, proved)
         Call(call): {
             var selected = call
             llvmEmitCallExpression(&builder, &module, &program,
@@ -638,7 +651,7 @@ fn llvmEmitExpressionValue(
         Field(field): llvmEmitFieldExpression(&builder, &module, &program,
             &function, &state, field, &valueType)
         Index(index): llvmEmitIndexExpression(&builder, &module, &program,
-            &function, &state, index, &valueType)
+            &function, &state, index, &valueType, proved)
         RawPointer(pointer): {
             var base = llvmEmitExpression(&builder, &module, &program,
                 &function, &state, pointer.base)

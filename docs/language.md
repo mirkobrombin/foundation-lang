@@ -1990,6 +1990,10 @@ field. The `zig`, `rust`, and `go` package export formats do not map union or bi
 and reject them with `FDN2130`; C consumers use the generated header. Layout values remain
 pointer-only at the boundary.
 
+ABI minor 7 adds the optional `specifications` array for Language 2 packages that declare
+`spec fn` or function clauses. An interface without specifications omits the key and keeps its
+earlier minor level and bytes.
+
 `foundationc build-library <project> -o <directory> --kind static|shared` builds the same checked
 interface as a native distribution bundle. LLVM is the default object backend and `--backend c`
 selects the C11 backend. `--kind static --pic` emits compiler-owned objects and native C inputs as
@@ -2220,3 +2224,22 @@ concurrently on different cores. An interrupt handler that preempts Foundation c
 Foundation code uses a different context. Re-entry on the same context is valid, and a native
 import may switch contexts before calling an export if it restores the context before returning.
 Allocation and handle counters are global atomics. Freestanding code uses no thread-local storage.
+
+## Language 2 checked specifications
+
+A package manifest may select `language 2` instead of `language 1`. Language 2 keeps
+every Language 1 rule and adds the specification forms described in
+[verification.md](verification.md):
+
+```text
+spec-fn        = "spec" "fn" identifier "(" parameters? ")" type block ;
+clause         = "requires" expression | "ensures" expression
+                 | "invariant" expression | "decreases" expression ;
+attribute      = "@proved" | "@total" ;
+statement      = "assume" expression | "prove" expression ;
+```
+
+`requires` and `ensures` appear between a function signature and its body. `invariant`
+and `decreases` appear after a `while` condition and before its block. `@proved` requires
+every proof obligation of the function to be discharged; `@total` also requires
+termination measures. Language 1 rejects these forms with `FDN2601`.

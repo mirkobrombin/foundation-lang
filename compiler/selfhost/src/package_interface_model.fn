@@ -154,6 +154,25 @@ struct piiDataSymbol {
 // in which they were collected; rendering sorts copies of them. A freestanding
 // interface also records the triple, CPU, sorted features, and the hooks the
 // archive requires.
+struct piiSpecificationParameter {
+    name String
+    type String
+}
+
+struct piiSpecification {
+    foundationName String
+    specFunction bool
+    proved bool
+    total bool
+    parameters own arena<piiSpecificationParameter>
+    result String
+    requires own arena<String>
+    ensures own arena<String>
+    decreases String
+    body String
+    source piiSourceSpan
+}
+
 struct packageInterface {
     packageName String
     version packageVersion
@@ -174,6 +193,7 @@ struct packageInterface {
     cpu String
     features own arena<String>
     hooks own arena<String>
+    specifications own arena<piiSpecification> = newArena<piiSpecification>()
 }
 
 fn newPiiType(kind piiTypeKind) piiType {

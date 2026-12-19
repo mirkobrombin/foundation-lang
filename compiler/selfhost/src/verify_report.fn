@@ -1,0 +1,142 @@
+package foundation.compiler
+
+import std.fs
+import std.format
+import std.path
+import std.text
+
+fn vReportJSON(&report vReport) String {
+    var output = "{\n  \"schema\": \"foundation.verdict/v1\",\n"
+    output += "  \"toolchain\": " + applicationJSONString(
+        packageVersionString(packageSDKVersion())) + ",\n"
+    output += "  \"languageLevel\": " + format.U32(report.languageLevel) + ",\n"
+    output += "  \"target\": " + applicationJSONString(report.target) + ",\n"
+    output += "  \"verified\": " + applicationJSONBool(report.verified) + ",\n"
+    output += "  \"kernelFailures\": " + format.U64(report.kernelFailures) + ",\n"
+    output += "  \"proveStatements\": " + format.U64(report.proves) + ",\n"
+    output += "  \"runtimeChecks\": {\"elided\": " + format.U64(report.elided) +
+        ", \"retained\": " + format.U64(report.retained) + "},\n"
+    output += "  \"functions\": ["
+    var index u64 = 0
+    while index < report.functions.len() {
+        var entry = match report.functions.take(index) {
+            None: panic("function report slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            output += ","
+        }
+        output += "\n    {\"name\": " + applicationJSONString(entry.name) +
+            ", \"package\": " + applicationJSONString(entry.packageName) +
+            ", \"proved\": " + applicationJSONBool(entry.proved) +
+            ", \"total\": " + applicationJSONBool(entry.total) +
+            ", \"discharged\": " + format.U64(entry.discharged) +
+            ", \"open\": " + format.U64(entry.open) + "}"
+        report.functions.restore(index, $entry)
+        index += 1
+    }
+    if report.functions.len() != 0 {
+        output += "\n  "
+    }
+    output += "],\n  \"openObligations\": ["
+    index = 0
+    while index < report.openRecords.len() {
+        var entry = match report.openRecords.take(index) {
+            None: panic("open obligation slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            output += ","
+        }
+        output += "\n    {\"code\": " + applicationJSONString(entry.code) +
+            ", \"kind\": " + applicationJSONString(entry.kind) +
+            ", \"message\": " + applicationJSONString(entry.message) +
+            ", \"line\": " + format.U64(entry.span.line) +
+            ", \"column\": " + format.U64(entry.span.column) + "}"
+        report.openRecords.restore(index, $entry)
+        index += 1
+    }
+    if report.openRecords.len() != 0 {
+        output += "\n  "
+    }
+    output += "],\n  \"assumptions\": ["
+    index = 0
+    while index < report.assumptions.len() {
+        var entry = match report.assumptions.take(index) {
+            None: panic("assumption slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            output += ","
+        }
+        output += "\n    {\"function\": " +
+            applicationJSONString(entry.functionName) +
+            ", \"kind\": " + applicationJSONString(entry.kind) +
+            ", \"expression\": " + applicationJSONString(entry.expression) +
+            ", \"safety\": " + applicationJSONString(entry.safety) +
+            ", \"line\": " + format.U64(entry.span.line) +
+            ", \"column\": " + format.U64(entry.span.column) + "}"
+        report.assumptions.restore(index, $entry)
+        index += 1
+    }
+    if report.assumptions.len() != 0 {
+        output += "\n  "
+    }
+    output += "],\n  \"unsafeBlocks\": ["
+    index = 0
+    while index < report.unsafeRecords.len() {
+        var entry = match report.unsafeRecords.take(index) {
+            None: panic("unsafe record slot is empty")
+            Some(found): found
+        }
+        if index != 0 {
+            output += ","
+        }
+        output += "\n    {\"function\": " +
+            applicationJSONString(entry.functionName) +
+            ", \"safety\": " + applicationJSONBool(entry.safety) +
+            ", \"verified\": " + applicationJSONBool(entry.verified) +
+            ", \"line\": " + format.U64(entry.span.line) +
+            ", \"column\": " + format.U64(entry.span.column) + "}"
+        report.unsafeRecords.restore(index, $entry)
+        index += 1
+    }
+    if report.unsafeRecords.len() != 0 {
+        output += "\n  "
+    }
+    output += "]\n}\n"
+    output
+}
+
+fn vWriteVerdictReport(
+    &report vReport,
+    &diagnostics diagnostics
+) void {
+    const configured = packageEnvironment("FOUNDATION_VERDICT_REPORT")
+    const reportPath = match configured {
+        None: { return }
+        Some(found): found
+    }
+    if text.IsEmpty(reportPath) return
+    match fs.CreateDirectory(path.Parent(reportPath)) {
+        Ok: {}
+        Err(error): { discard error }
+    }
+    const contents = vReportJSON(&report)
+    match fs.WriteTextAtomic(reportPath, contents, 1073741824) {
+        Ok: {}
+        Err(error): {
+            discard error
+            diagnostics.reportError(
+                "FDN8015",
+                "cannot write verdict report " + reportPath,
+                sourceSpan {
+                    offset = 0
+                    length = 0
+                    line = 1
+                    column = 1
+                    source = 0
+                })
+        }
+    }
+}

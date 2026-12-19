@@ -30,6 +30,19 @@ diagnostic wording, compiler bugs, panic text, source formatting, or advisory FC
 for a soundness or security defect may reject code that relied on the defect. Such a change needs a
 release note, a stable diagnostic, and a migration path when one can be provided.
 
+### Language 2
+
+Language 2 is an optional language level selected by `language 2` in `foundation.package`.
+It adds checked specifications, proof obligations, `@proved`, `@total`, `requires`,
+`ensures`, `invariant`, `decreases`, `prove`, `assume`, and `spec fn` declarations as
+described in [verification.md](verification.md). Language 1 grammar, semantics,
+diagnostics, runtime behavior, packages, native libraries, and plugins are unchanged.
+A Language 1 package rejects Language 2 forms with `FDN2601`. Language 2 keeps the
+stable ABI generations below and adds no required runtime symbol.
+
+PII minor 7 adds the optional `specifications` key for Language 2 packages. An interface
+without specifications omits the key and keeps its earlier minor level and bytes.
+
 The legacy `sdk <requirement>` directive selects a toolchain range. The 1.x toolchain also accepts
 requirements that matched the 0.1.0 preview SDK so existing manifests and locks remain usable.
 A manifest selects either `language 1` or `sdk`, never both. `foundationc package init` writes
@@ -42,7 +55,8 @@ they do not replace the language level.
 
 - A patch release fixes defects without adding a language feature.
 - A minor release may add compatible tools, APIs, and Language 1 syntax that cannot change the
-  meaning of an existing valid program.
+  meaning of an existing valid program. Language 2 shipped as a language level in a minor
+  toolchain release because Language 1 behavior and the stable ABIs did not change.
 - A major release may change toolchain operation, but it still accepts Language 1 and the stable
   ABI generations listed here.
 

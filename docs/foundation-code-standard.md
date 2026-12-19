@@ -58,6 +58,11 @@ The reason is mandatory. The compiler reports `FCS9001` for malformed suppressio
 codes, attempts to suppress `FCS9001`, or a suppression with no following source line. Suppressions
 do not apply to compiler errors. `FCS9001` cannot be suppressed, disabled, or severity-overridden.
 
+`FCS5002` is off by default in every profile. When enabled with `fcs_rule FCS5002 warning`
+or `fcs_rule FCS5002 error`, every `// SAFETY:` comment must begin with one of
+`bounds`, `alignment`, `lifetime`, `exclusivity`, `initialization`, `abi`, `platform`, or
+`invariant`, followed by `:` and a non-empty justification.
+
 ## Compiler enforcement
 
 | Rule | Standard | Strict | Status |
@@ -69,6 +74,7 @@ do not apply to compiler errors. `FCS9001` cannot be suppressed, disabled, or se
 | `FCS3001` simple postfix conditionals | Required | Required | Enforced |
 | `FCS4001` discarded Result reason | Advisory | Required | Enforced |
 | `FCS5001` public raw boundary SAFETY contract | Advisory | Required | Enforced |
+| `FCS5002` SAFETY justification category | Off | Off | Opt-in via `fcs_rule` |
 | `FCS6001` function control-flow complexity | Required | Lower threshold | Enforced |
 | `FCS7001` NOTE marker | Off | Off | Recognized, configurable |
 | `FCS7002` TODO marker | Off | Off | Recognized, configurable |

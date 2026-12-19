@@ -584,6 +584,24 @@ fn resolveSemanticAttributeApplication(
         }
         return .None
     }
+    if application.name == "proved" || application.name == "total" {
+        if !target.Matches("Function") && !target.Matches("Method") {
+            analyzer.diagnostics.reportError(
+                "FDN2601",
+                "@" + application.name + " can only target a function or method",
+                application.span
+            )
+        }
+        if application.parenthesized ||
+            listLength(&application.arguments) != 0 {
+            analyzer.diagnostics.reportError(
+                "FDN2601",
+                "@" + application.name + " does not accept arguments",
+                application.span
+            )
+        }
+        return .None
+    }
     const attributeID = match findSemanticTableSymbol(
         &analyzer.state.attributes, application.name) {
         None: {

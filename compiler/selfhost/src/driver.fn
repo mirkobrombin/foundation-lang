@@ -10,7 +10,7 @@ fn compilerUsage() String {
         "  foundationc cc <clang-option>...\n" +
         "  foundationc c++ <clang-option>...\n" +
         "  foundationc check <source-or-project> " +
-        "[--target <platform>] [--max-errors <count>]\n" +
+        "[--target <platform>] [--max-errors <count>] [--report <path>]\n" +
         "  foundationc lint <source-or-project> " +
         "[--profile <valid|standard|strict>] [--rule <FCSCODE=off|warning|error>]\n" +
         "  foundationc format <source>\n" +
@@ -41,7 +41,8 @@ fn compilerUsage() String {
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
         "[--backend <llvm|c>] [--incremental-cache <directory>] " +
-        "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--max-errors <count>] [--native <input>] " +
+        "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--max-errors <count>] " +
+        "[--report <path>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
@@ -176,13 +177,24 @@ fn parseCompilerMaxErrors(argument String) Option<String> {
 fn parseCompilerBuildArguments(
     args [String],
     &options compilerNativeOptions,
-    &output Option<String>
+    &output Option<String>,
+    &report Option<String>
 ) bool {
     var maxErrors = ""
+    var reportSeen = false
     var index usize = 2
     while index < len(args) {
         if index + 1 >= len(args) return false
         const option = compilerArgument(args, index)
+        if option == "--report" {
+            if reportSeen return false
+            const reportPath = compilerArgument(args, index + 1)
+            if text.IsEmpty(reportPath) return false
+            report = .Some(text.Copy(reportPath))
+            reportSeen = true
+            index += 2
+            continue
+        }
         if option == "--max-errors" {
             if maxErrors != "" return false
             const parsed = parseCompilerMaxErrors(compilerArgument(args, index + 1))
@@ -249,6 +261,15 @@ fn parseCompilerBuildArguments(
         env.Set("FOUNDATION_MAX_ERRORS", maxErrors) else error {
             discard error
             return false
+        }
+    }
+    match report {
+        None: {}
+        Some(value): {
+            env.Set("FOUNDATION_VERDICT_REPORT", text.Copy(value)) else error {
+                discard error
+                return false
+            }
         }
     }
     match output {
@@ -352,7 +373,10 @@ fn compilerPackageArguments(args [String]) own arena<String> {
     result
 }
 
-fn parseCompilerCheckArguments(args [String]) Option<targetPlatform> {
+fn parseCompilerCheckArguments(
+    args [String],
+    &report Option<String>
+) Option<targetPlatform> {
     var target = hostTargetPlatform()
     var targetSeen = false
     var limit = ""
@@ -368,11 +392,19 @@ fn parseCompilerCheckArguments(args [String]) Option<targetPlatform> {
             }
             targetSeen = true
         } else {
-            if option != "--max-errors" || limit != "" return .None
-            const parsed = parseCompilerMaxErrors(argument)
-            match parsed {
-                None: { return .None }
-                Some(value): { limit = value }
+            if option == "--report" {
+                if optionStringPresent(report) ||
+                    text.IsEmpty(argument) {
+                    return .None
+                }
+                report = .Some(text.Copy(argument))
+            } else {
+                if option != "--max-errors" || limit != "" return .None
+                const parsed = parseCompilerMaxErrors(argument)
+                match parsed {
+                    None: { return .None }
+                    Some(value): { limit = value }
+                }
             }
         }
         index += 2
@@ -381,6 +413,15 @@ fn parseCompilerCheckArguments(args [String]) Option<targetPlatform> {
         env.Set("FOUNDATION_MAX_ERRORS", limit) else error {
             discard error
             return .None
+        }
+    }
+    match report {
+        None: {}
+        Some(value): {
+            env.Set("FOUNDATION_VERDICT_REPORT", text.Copy(value)) else error {
+                discard error
+                return .None
+            }
         }
     }
     .Some(target)
@@ -433,7 +474,8 @@ fn runCompilerCommand(args [String]) Option<i32> {
         }
     }
     if command == "check" && len(args) >= 2 {
-        const target = parseCompilerCheckArguments(args)
+        var report Option<String> = .None
+        const target = parseCompilerCheckArguments(args, &report)
         match target {
             None: {
                 return .None
@@ -610,7 +652,10 @@ fn runCompilerCommand(args [String]) Option<i32> {
     if command == "build" && len(args) >= 4 {
         var options = newCompilerNativeOptions()
         var output Option<String> = .None
-        if !parseCompilerBuildArguments(args, &options, &output) return .None
+        var report Option<String> = .None
+        if !parseCompilerBuildArguments(args, &options, &output, &report) {
+            return .None
+        }
         match output {
             None: {
                 return .None

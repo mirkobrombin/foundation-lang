@@ -1,0 +1,2346 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+struct vExecState {
+    env own vEnv
+    path own arena<u64>
+    pendingAssume bool
+}
+
+fn vPathCopy(&path arena<u64>) own arena<u64> {
+    var result = newArena<u64>()
+    var index u64 = 0
+    while index < path.len() {
+        const selected = path.take(index)
+        const formula = match selected {
+            None: panic("path condition slot is empty")
+            Some(found): found
+        }
+        path.restore(index, formula)
+        discard result.add(formula)
+        index += 1
+    }
+    result
+}
+
+fn vExecStateCopy(&state vExecState) vExecState {
+    var copiedEnv = vEnvCopy(&state.env)
+    var copiedPath = vPathCopy(&state.path)
+    vExecState {
+        env = copiedEnv
+        path = copiedPath
+        pendingAssume = state.pendingAssume
+    }
+}
+
+fn vSpecConfig(&cfg vEvalConfig) vEvalConfig {
+    vEvalConfig {
+        strict = false
+        bodyMode = false
+        specMode = true
+        total = cfg.total
+        functionIndex = cfg.functionIndex
+        functionName = text.Copy(cfg.functionName)
+        currentFunction = cfg.currentFunction
+    }
+}
+
+fn vQuietConfig(&cfg vEvalConfig) vEvalConfig {
+    vEvalConfig {
+        strict = false
+        bodyMode = false
+        specMode = false
+        total = cfg.total
+        functionIndex = cfg.functionIndex
+        functionName = text.Copy(cfg.functionName)
+        currentFunction = cfg.currentFunction
+    }
+}
+
+fn vEvalBoolFormula(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<u64> {
+    const beforeErrors = diagnostics.errors
+    const value = match vEvalExpression(
+        &ctx, &source, &model, &env, &oldEnv, expression,
+        &facts, &path, &cfg, &report, &diagnostics, depth) {
+        None: {
+            if diagnostics.errors == beforeErrors {
+                diagnostics.reportError(
+                    "FDN2612",
+                    "specification expression could not be evaluated",
+                    span)
+            }
+            return .None
+        }
+        Some(found): found
+    }
+    match vBoolFormulaOf(&ctx, value) {
+        None: {
+            diagnostics.reportError(
+                "FDN2604", "specification expression must have type bool", span)
+            .None
+        }
+        Some(formula): .Some(formula)
+    }
+}
+
+fn vEvalIntLinear(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &env vEnv,
+    &oldEnv vEnv,
+    expression u64,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    span sourceSpan,
+    depth u64
+) Option<vLinear> {
+    const value = match vEvalExpression(
+        &ctx, &source, &model, &env, &oldEnv, expression,
+        &facts, &path, &cfg, &report, &diagnostics, depth) {
+        None: { return .None }
+        Some(found): found
+    }
+    match vIntLinearOf(&ctx, value) {
+        None: {
+            diagnostics.reportError(
+                "FDN2604",
+                "decreases expression must have an integer type",
+                span)
+            .None
+        }
+        Some(linear): .Some(linear)
+    }
+}
+
+fn vCopyExpressionList(&values collections.List<u64>) own arena<u64> {
+    var result = newArena<u64>()
+    var pending = collections.NewList<u64>()
+    while !values.IsEmpty() {
+        const found = match values.PopFront() {
+            None: panic("expression list invariant failed")
+            Some(value): value
+        }
+        discard result.add(found)
+        pending.PushFront(found)
+    }
+    while !pending.IsEmpty() {
+        const found = match pending.PopFront() {
+            None: panic("expression list restore invariant failed")
+            Some(value): value
+        }
+        values.PushFront(found)
+    }
+    result
+}
+
+fn vCheckEnsures(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &facts arena<u64>,
+    &path arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    &oldEnv vEnv,
+    &env vEnv,
+    resultValue u64,
+    &ensures arena<u64>,
+    span sourceSpan,
+    depth u64
+) void {
+    var evalEnv = vEnvCopy(&env)
+    vEnvBind(&evalEnv, "result", resultValue, false)
+    var specCfg = vSpecConfig(&cfg)
+    var index u64 = 0
+    while index < ensures.len() {
+        const expression = vArenaAt(&ensures, index)
+        match vEvalBoolFormula(
+            &ctx, &source, &model, &evalEnv, &oldEnv, expression,
+            &facts, &path, &specCfg, &report, &diagnostics, span, depth) {
+            None: {}
+            Some(found): {
+                discard vObligation(
+                    &ctx, &facts, &path, found,
+                    "ensures of " + cfg.functionName, span, cfg.strict,
+                    cfg.functionIndex, cfg.functionName, &report, &diagnostics)
+            }
+        }
+        index += 1
+    }
+}
+
+fn vEnvHavoc(
+    &ctx vCtx,
+    &facts arena<u64>,
+    &env vEnv
+) void {
+    var index u64 = 0
+    while index < env.entries.len() {
+        var entry = match env.entries.take(index) {
+            None: panic("verification environment slot is empty")
+            Some(found): found
+        }
+        if entry.mutableBinding {
+            const oldValue = vValueAt(&ctx, entry.value)
+            const name = entry.name + "$" + format.U64(ctx.symbols.len()) +
+                "$" + format.U64(index)
+            entry.value = vFreshSymbolValue(
+                &ctx, &facts, name, oldValue.type)
+        }
+        env.entries.restore(index, $entry)
+        index += 1
+    }
+}
+
+fn vExpressionName(&source program, expression u64) Option<String> {
+    if expression >= source.expressions.len() return .None
+    var node = match source.expressions.take(expression) {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    var result Option<String> = .None
+    const expressionNode { value, span } = node
+    const restored = match value {
+        Name(payload): {
+            result = .Some(text.Copy(payload.name))
+            expressionValue.Name(payload)
+        }
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Array(payload): expressionValue.Array(payload)
+        Unary(payload): expressionValue.Unary(payload)
+        Ownership(payload): expressionValue.Ownership(payload)
+        Binary(payload): expressionValue.Binary(payload)
+        Call(payload): expressionValue.Call(payload)
+        StructValue(payload): expressionValue.StructValue(payload)
+        Member(payload): expressionValue.Member(payload)
+        Index(payload): expressionValue.Index(payload)
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        Conditional(payload): expressionValue.Conditional(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored
+        span = span
+    })
+    result
+}
+
+fn vExpressionUsesExtern(
+    &source program,
+    &model semanticModel,
+    expression u64,
+    depth u64
+) bool {
+    if depth == 0 || expression >= source.expressions.len() return false
+    var node = match source.expressions.take(expression) {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    const expressionNode { value, span } = node
+    var uses = false
+    const restored = match value {
+        Call(payload): {
+            var current = payload
+            const info = vSemanticCallInfo(&model, expression)
+            if info.found && info.kind.Matches("Function") &&
+                info.function < source.functions.len() {
+                var declaration = match source.functions.take(info.function) {
+                    None: panic("function slot is empty")
+                    Some(found): found
+                }
+                const symbol = replace declaration.cSymbol with .None
+                var restoredSymbol Option<String> = .None
+                var external = false
+                match symbol {
+                    None: {}
+                    Some(foundSymbol): {
+                        external = !declaration.hasBody
+                        restoredSymbol = .Some(foundSymbol)
+                    }
+                }
+                if external {
+                    uses = true
+                }
+                declaration.cSymbol = restoredSymbol
+                source.functions.restore(info.function, $declaration)
+            }
+            var pending = collections.NewList<u64>()
+            while !current.arguments.IsEmpty() {
+                const argument = match current.arguments.PopFront() {
+                    None: panic("call argument list invariant failed")
+                    Some(found): found
+                }
+                if vExpressionUsesExtern(
+                    &source, &model, argument, depth - 1) {
+                    uses = true
+                }
+                pending.PushFront(argument)
+            }
+            while !pending.IsEmpty() {
+                const argument = match pending.PopFront() {
+                    None: panic("call argument restore invariant failed")
+                    Some(found): found
+                }
+                current.arguments.PushFront(argument)
+            }
+            expressionValue.Call(current)
+        }
+        Unary(payload): {
+            if vExpressionUsesExtern(
+                &source, &model, payload.operand, depth - 1) {
+                uses = true
+            }
+            expressionValue.Unary(payload)
+        }
+        Binary(payload): {
+            if vExpressionUsesExtern(
+                &source, &model, payload.left, depth - 1) {
+                uses = true
+            }
+            if vExpressionUsesExtern(
+                &source, &model, payload.right, depth - 1) {
+                uses = true
+            }
+            expressionValue.Binary(payload)
+        }
+        Index(payload): {
+            if vExpressionUsesExtern(
+                &source, &model, payload.base, depth - 1) {
+                uses = true
+            }
+            if vExpressionUsesExtern(
+                &source, &model, payload.index, depth - 1) {
+                uses = true
+            }
+            expressionValue.Index(payload)
+        }
+        Ownership(payload): {
+            if vExpressionUsesExtern(
+                &source, &model, payload.operand, depth - 1) {
+                uses = true
+            }
+            expressionValue.Ownership(payload)
+        }
+        Array(payload): {
+            var current = payload
+            var pendingElements = collections.NewList<u64>()
+            while !current.elements.IsEmpty() {
+                const element = match current.elements.PopFront() {
+                    None: panic("array element list invariant failed")
+                    Some(found): found
+                }
+                if vExpressionUsesExtern(
+                    &source, &model, element, depth - 1) {
+                    uses = true
+                }
+                pendingElements.PushFront(element)
+            }
+            while !pendingElements.IsEmpty() {
+                const element = match pendingElements.PopFront() {
+                    None: panic("array element restore invariant failed")
+                    Some(found): found
+                }
+                current.elements.PushFront(element)
+            }
+            expressionValue.Array(current)
+        }
+        Conditional(payload): {
+            if vExpressionUsesExtern(
+                &source, &model, payload.condition, depth - 1) {
+                uses = true
+            }
+            if vExpressionUsesExtern(
+                &source, &model, payload.thenValue, depth - 1) {
+                uses = true
+            }
+            if vExpressionUsesExtern(
+                &source, &model, payload.elseValue, depth - 1) {
+                uses = true
+            }
+            expressionValue.Conditional(payload)
+        }
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Name(payload): expressionValue.Name(payload)
+        StructValue(payload): expressionValue.StructValue(payload)
+        Member(payload): expressionValue.Member(payload)
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored
+        span = span
+    })
+    uses
+}
+
+fn vStatementAllowsAssume(
+    &source program,
+    &model semanticModel,
+    statementID Option<u64>
+) bool {
+    const selected = statementID
+    const id = match selected {
+        None: { return false }
+        Some(found): found
+    }
+    if id >= source.statements.len() return false
+    var node = match source.statements.take(id) {
+        None: panic("statement slot is empty")
+        Some(found): found
+    }
+    const statementNode { value, span } = node
+    var allowed = false
+    const restored = match value {
+        UnsafeValue(payload): {
+            allowed = true
+            statementValue.UnsafeValue(payload)
+        }
+        Expression(payload): {
+            allowed = vExpressionUsesExtern(
+                &source, &model, payload.expression, 16)
+            statementValue.Expression(payload)
+        }
+        DiscardValue(payload): {
+            allowed = vExpressionUsesExtern(
+                &source, &model, payload.value, 16)
+            statementValue.DiscardValue(payload)
+        }
+        Variable(payload): {
+            allowed = vExpressionUsesExtern(
+                &source, &model, payload.initializer, 16)
+            statementValue.Variable(payload)
+        }
+        StructDestructure(payload): statementValue.StructDestructure(payload)
+        Assignment(payload): statementValue.Assignment(payload)
+        ResultElse(payload): statementValue.ResultElse(payload)
+        ReturnValue(payload): statementValue.ReturnValue(payload)
+        IfValue(payload): statementValue.IfValue(payload)
+        WhileValue(payload): statementValue.WhileValue(payload)
+        ForValue(payload): statementValue.ForValue(payload)
+        BreakValue: statementValue.BreakValue
+        ContinueValue: statementValue.ContinueValue
+        SelectValue(payload): statementValue.SelectValue(payload)
+        AssumeValue(payload): statementValue.AssumeValue(payload)
+        ProveValue(payload): statementValue.ProveValue(payload)
+    }
+    source.statements.restore(id, $statementNode {
+        value = restored
+        span = span
+    })
+    allowed
+}
+
+fn vAssignmentBinary(operation assignmentOperator) Option<binaryOperator> {
+    match operation {
+        Add: .Some(binaryOperator.Add)
+        Subtract: .Some(binaryOperator.Subtract)
+        Multiply: .Some(binaryOperator.Multiply)
+        Divide: .Some(binaryOperator.Divide)
+        Remainder: .Some(binaryOperator.Remainder)
+        ShiftLeft: .Some(binaryOperator.ShiftLeft)
+        ShiftRight: .Some(binaryOperator.ShiftRight)
+        _: .None
+    }
+}
+
+fn vExecWhile(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &facts arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    &oldEnv vEnv,
+    &loop whileStatement,
+    &env vEnv,
+    &path arena<u64>,
+    pending bool,
+    &next collections.List<vExecState>,
+    span sourceSpan,
+    depth u64
+) void {
+    discard pending
+    var invariants = vCopyExpressionList(&loop.invariants)
+    var specCfg = vSpecConfig(&cfg)
+    var invariantIndex u64 = 0
+    while invariantIndex < invariants.len() {
+        const expression = vArenaAt(&invariants, invariantIndex)
+        match vEvalBoolFormula(
+            &ctx, &source, &model, &env, &oldEnv, expression,
+            &facts, &path, &specCfg, &report, &diagnostics, span, depth) {
+            None: {}
+            Some(found): {
+                discard vObligation(
+                    &ctx, &facts, &path, found,
+                    "loop invariant at entry of " + cfg.functionName,
+                    span, cfg.strict, cfg.functionIndex, cfg.functionName,
+                    &report, &diagnostics)
+            }
+        }
+        invariantIndex += 1
+    }
+    if cfg.strict && invariants.len() == 0 {
+        diagnostics.reportError(
+            "FDN2605",
+            "loop in proved function " + cfg.functionName +
+                " requires an invariant",
+            span)
+    }
+    var headerEnv = vEnvCopy(&env)
+    var headerPath = vPathCopy(&path)
+    vEnvHavoc(&ctx, &facts, &headerEnv)
+    var headerInInvariant u64 = 0
+    while headerInInvariant < invariants.len() {
+        const expression = vArenaAt(&invariants, headerInInvariant)
+        match vEvalBoolFormula(
+            &ctx, &source, &model, &headerEnv, &oldEnv, expression,
+            &facts, &headerPath, &specCfg, &report, &diagnostics, span, depth) {
+            None: {}
+            Some(found): {
+                discard headerPath.add(found)
+            }
+        }
+        headerInInvariant += 1
+    }
+    var conditionFormula = ctx.formTrue
+    match vEvalBoolFormula(
+        &ctx, &source, &model, &headerEnv, &oldEnv, loop.condition,
+        &facts, &headerPath, &cfg, &report, &diagnostics, span, depth) {
+        None: {}
+        Some(found): {
+            conditionFormula = found
+            discard headerPath.add(found)
+        }
+    }
+    var decreasesLinear Option<vLinear> = .None
+    match loop.decreases {
+        None: {
+            if cfg.total {
+                diagnostics.reportError(
+                    "FDN2609",
+                    "total function loop requires a decreases clause",
+                    span)
+            }
+        }
+        Some(decreasesExpression): {
+            const measure = vEvalIntLinear(
+                &ctx, &source, &model, &env, &oldEnv, decreasesExpression,
+                &facts, &path, &specCfg, &report, &diagnostics, span, depth)
+            match measure {
+                None: {}
+                Some(linear): {
+                    const nonNegative = vFormLe(
+                        &ctx, vEmptyLinear(), linear)
+                    discard vObligation(
+                        &ctx, &facts, &path, nonNegative,
+                        "termination measure at entry of " + cfg.functionName,
+                        span, cfg.strict, cfg.functionIndex,
+                        cfg.functionName, &report, &diagnostics)
+                }
+            }
+            const headerMeasure = vEvalIntLinear(
+                &ctx, &source, &model, &headerEnv, &oldEnv,
+                decreasesExpression, &facts, &headerPath, &specCfg,
+                &report, &diagnostics, span, depth)
+            decreasesLinear = headerMeasure
+            if cfg.strict && !cfg.total {
+                discard decreasesLinear
+            }
+        }
+    }
+    var bodyState = vExecState {
+        env = vEnvCopy(&headerEnv)
+        path = vPathCopy(&headerPath)
+        pendingAssume = false
+    }
+    var bodyStates = vExecBlock(
+        &ctx, &source, &model, &facts, &cfg, &report, &diagnostics,
+        &oldEnv, loop.body, $bodyState, depth - 1)
+    while !bodyStates.IsEmpty() {
+        var state = match bodyStates.PopFront() {
+            None: panic("loop state list invariant failed")
+            Some(found): found
+        }
+        var checkEnv = vEnvCopy(&state.env)
+        var checkPath = vPathCopy(&state.path)
+        var preservationIndex u64 = 0
+        while preservationIndex < invariants.len() {
+            const expression = vArenaAt(&invariants, preservationIndex)
+            match vEvalBoolFormula(
+                &ctx, &source, &model, &checkEnv, &oldEnv, expression,
+                &facts, &checkPath, &specCfg, &report, &diagnostics,
+                span, depth) {
+                None: {}
+                Some(found): {
+                    discard vObligation(
+                        &ctx, &facts, &checkPath, found,
+                        "loop invariant preservation in " +
+                            cfg.functionName,
+                        span, cfg.strict, cfg.functionIndex,
+                        cfg.functionName, &report, &diagnostics)
+                }
+            }
+            preservationIndex += 1
+        }
+        if cfg.total {
+            match loop.decreases {
+                None: {}
+                Some(decreasesExpression): {
+                    const updated = vEvalIntLinear(
+                        &ctx, &source, &model, &checkEnv, &oldEnv,
+                        decreasesExpression, &facts, &checkPath, &specCfg,
+                        &report, &diagnostics, span, depth)
+                    match updated {
+                        None: {}
+                        Some(newMeasure): {
+                            const nonNegative = vFormLe(
+                                &ctx, vEmptyLinear(), newMeasure)
+                            discard vObligation(
+                                &ctx, &facts, &checkPath, nonNegative,
+                                "termination measure non-negative",
+                                span, cfg.strict, cfg.functionIndex,
+                                cfg.functionName, &report, &diagnostics)
+                            match decreasesLinear {
+                                None: {}
+                                Some(oldMeasure): {
+                                    const shifted = vLinearConstAdd(
+                                        &ctx, newMeasure, 1)
+                                    const strictDecrease = vFormLe(
+                                        &ctx, shifted, oldMeasure)
+                                    discard vObligation(
+                                        &ctx, &facts, &checkPath,
+                                        strictDecrease,
+                                        "termination measure decreases",
+                                        span, cfg.strict, cfg.functionIndex,
+                                        cfg.functionName, &report,
+                                        &diagnostics)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    var postEnv = vEnvCopy(&headerEnv)
+    var postPath = vPathCopy(&path)
+    var postInvariant u64 = 0
+    while postInvariant < invariants.len() {
+        const expression = vArenaAt(&invariants, postInvariant)
+        match vEvalBoolFormula(
+            &ctx, &source, &model, &postEnv, &oldEnv, expression,
+            &facts, &postPath, &specCfg, &report, &diagnostics, span, depth) {
+            None: {}
+            Some(found): {
+                discard postPath.add(found)
+            }
+        }
+        postInvariant += 1
+    }
+    const exitNegated = vFormNot(&ctx, conditionFormula)
+    discard postPath.add(exitNegated)
+    next.PushFront($vExecState {
+        env = postEnv
+        path = postPath
+        pendingAssume = false
+    })
+}
+
+fn vExecStatement(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &facts arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    &oldEnv vEnv,
+    &state vExecState,
+    &next collections.List<vExecState>,
+    nextStatement Option<u64>,
+    depth u64
+) void {
+    discard nextStatement
+    discard depth
+}
+
+fn vExecBlock(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &facts arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    &oldEnv vEnv,
+    block u64,
+    $initial vExecState,
+    depth u64
+) own collections.List<vExecState> {
+    var statementIDs = newArena<u64>()
+    if block < source.blocks.len() {
+        var node = match source.blocks.take(block) {
+            None: panic("block slot is empty")
+            Some(found): found
+        }
+        var pending = collections.NewList<u64>()
+        while !node.statements.IsEmpty() {
+            const id = match node.statements.PopFront() {
+                None: panic("block statement list invariant failed")
+                Some(found): found
+            }
+            discard statementIDs.add(id)
+            pending.PushFront(id)
+        }
+        while !pending.IsEmpty() {
+            const id = match pending.PopFront() {
+                None: panic("block statement restore invariant failed")
+                Some(found): found
+            }
+            node.statements.PushFront(id)
+        }
+        source.blocks.restore(block, $node)
+    }
+    var states = collections.NewList<vExecState>()
+    states.PushFront($initial)
+    var index u64 = 0
+    while index < statementIDs.len() && !states.IsEmpty() {
+        const statement = vArenaAt(&statementIDs, index)
+        var nextStatement Option<u64> = .None
+        if index + 1 < statementIDs.len() {
+            nextStatement = .Some(vArenaAt(&statementIDs, index + 1))
+        }
+        var next = collections.NewList<vExecState>()
+        while !states.IsEmpty() {
+            var state = match states.PopFront() {
+                None: panic("execution state list invariant failed")
+                Some(found): found
+            }
+            vExecStatementImpl(
+                &ctx, &source, &model, &facts, &cfg, &report,
+                &diagnostics, &oldEnv, statement, &state, &next,
+                nextStatement, depth)
+        }
+        states = next
+        index += 1
+    }
+    states
+}
+
+fn vExternalBoundary(
+    &source program,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    expression u64,
+    pending bool,
+    strict bool,
+    span sourceSpan
+) bool {
+    const usesExtern = vExpressionUsesExtern(
+        &source, &model, expression, 16)
+    if pending {
+        if !usesExtern {
+            diagnostics.reportError(
+                "FDN2608",
+                "assume must be followed by an unsafe block or extern c call",
+                span)
+        }
+        return false
+    }
+    if strict && usesExtern {
+        diagnostics.reportError(
+            "FDN2607",
+            "extern c call in proved function requires a preceding assume",
+            span)
+    }
+    false
+}
+
+fn vExecStatementImpl(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    &facts arena<u64>,
+    &cfg vEvalConfig,
+    &report vReport,
+    &diagnostics diagnostics,
+    &oldEnv vEnv,
+    statement u64,
+    &state vExecState,
+    &next collections.List<vExecState>,
+    nextStatement Option<u64>,
+    depth u64
+) void {
+    var env = vEnvCopy(&state.env)
+    var path = vPathCopy(&state.path)
+    var pending = state.pendingAssume
+    var node = match source.statements.take(statement) {
+        None: panic("statement slot is empty")
+        Some(found): found
+    }
+    const statementNode { value, span } = node
+    var pushed = false
+    const restored = match value {
+        Variable(payload): {
+            pending = vExternalBoundary(
+                &source, &model, &diagnostics, payload.initializer,
+                pending, cfg.strict, span)
+            match payload.elseBlock {
+                None: {}
+                Some(_): {
+                    diagnostics.reportError(
+                        "FDN2612",
+                        "result else bindings are outside kernel 1 verification",
+                        span)
+                }
+            }
+            const evaluated = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.initializer,
+                &facts, &path, &cfg, &report, &diagnostics, depth)
+            match evaluated {
+                None: {}
+                Some(valueID): {
+                    vEnvBind(&env, payload.name, valueID, payload.mutableBinding)
+                    if !pushed {
+                        next.PushFront($vExecState {
+                            env = env
+                            path = path
+                            pendingAssume = pending
+                        })
+                        pushed = true
+                    }
+                }
+            }
+            statementValue.Variable(payload)
+        }
+        Assignment(payload): {
+            if pending {
+                diagnostics.reportError(
+                    "FDN2608",
+                    "assume must be followed by an unsafe block or extern c call",
+                    span)
+                pending = false
+            }
+            discard vExternalBoundary(
+                &source, &model, &diagnostics, payload.value,
+                false, cfg.strict, span)
+            discard vExternalBoundary(
+                &source, &model, &diagnostics, payload.target,
+                false, cfg.strict, span)
+            const evaluatedRight = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.value,
+                &facts, &path, &cfg, &report, &diagnostics, depth)
+            match evaluatedRight {
+                None: {}
+                Some(rightValue): {
+                    const targetName = vExpressionName(
+                        &source, payload.target)
+                    match targetName {
+                        None: {
+                            diagnostics.reportError(
+                                "FDN2612",
+                                "assignment target is outside kernel 1 verification",
+                                span)
+                        }
+                        Some(name): {
+                            var value = rightValue
+                            if !payload.operation.Matches("Assign") {
+                                const currentOption = vEnvLookup(&env, name)
+                                match currentOption {
+                                    None: {
+                                        diagnostics.reportError(
+                                            "FDN2612",
+                                            "unknown assignment target " + name,
+                                            span)
+                                    }
+                                    Some(current): {
+                                        const selected = vAssignmentBinary(
+                                            payload.operation)
+                                        match selected {
+                                            None: {
+                                                diagnostics.reportError(
+                                                    "FDN2612",
+                                                    "compound assignment is outside kernel 1 verification",
+                                                    span)
+                                            }
+                                            Some(operation): {
+                                                const computed = vEvalArithmetic(
+                                                    &ctx, &source, &model,
+                                                    &env, &oldEnv,
+                                                    payload.target, current,
+                                                    operation, rightValue,
+                                                    &facts, &path, &cfg,
+                                                    &report, &diagnostics, span)
+                                                match computed {
+                                                    None: {}
+                                                    Some(found): { value = found }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !vEnvUpdate(&env, name, value) {
+                                diagnostics.reportError(
+                                    "FDN2612",
+                                    "cannot assign to " + name +
+                                        " in verification",
+                                    span)
+                            }
+                            next.PushFront($vExecState {
+                                env = env
+                                path = path
+                                pendingAssume = pending
+                            })
+                            pushed = true
+                        }
+                    }
+                }
+            }
+            statementValue.Assignment(payload)
+        }
+        Expression(payload): {
+            pending = vExternalBoundary(
+                &source, &model, &diagnostics, payload.expression,
+                pending, cfg.strict, span)
+            const evaluated = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.expression,
+                &facts, &path, &cfg, &report, &diagnostics, depth)
+            match evaluated {
+                None: {}
+                Some(_): {}
+            }
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = pending
+            })
+            pushed = true
+            statementValue.Expression(payload)
+        }
+        DiscardValue(payload): {
+            pending = vExternalBoundary(
+                &source, &model, &diagnostics, payload.value,
+                pending, cfg.strict, span)
+            const evaluated = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.value,
+                &facts, &path, &cfg, &report, &diagnostics, depth)
+            match evaluated {
+                None: {}
+                Some(_): {}
+            }
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = pending
+            })
+            pushed = true
+            statementValue.DiscardValue(payload)
+        }
+        ReturnValue(payload): {
+            if pending {
+                diagnostics.reportError(
+                    "FDN2608",
+                    "assume must be followed by an unsafe block or extern c call",
+                    span)
+                pending = false
+            }
+            match payload.value {
+                None: {}
+                Some(expression): {
+                    discard vExternalBoundary(
+                        &source, &model, &diagnostics, expression,
+                        false, cfg.strict, span)
+                }
+            }
+            var resultValue = vUnitValue(&ctx)
+            var valid = true
+            match payload.value {
+                None: {}
+                Some(expression): {
+                    const evaluated = vEvalExpression(
+                        &ctx, &source, &model, &env, &oldEnv, expression,
+                        &facts, &path, &cfg, &report, &diagnostics, depth)
+                    match evaluated {
+                        None: { valid = false }
+                        Some(found): { resultValue = found }
+                    }
+                }
+            }
+            if valid {
+                var ensures = vFunctionEnsuresCopy(
+                    &source, cfg.currentFunction)
+                vCheckEnsures(
+                    &ctx, &source, &model, &facts, &path, &cfg, &report,
+                    &diagnostics, &oldEnv, &env, resultValue, &ensures,
+                    span, depth - 1)
+            }
+            statementValue.ReturnValue(payload)
+        }
+        IfValue(payload): {
+            if pending {
+                diagnostics.reportError(
+                    "FDN2608",
+                    "assume must be followed by an unsafe block or extern c call",
+                    span)
+                pending = false
+            }
+            discard vExternalBoundary(
+                &source, &model, &diagnostics, payload.condition,
+                false, cfg.strict, span)
+            const evaluated = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.condition,
+                &facts, &path, &cfg, &report, &diagnostics, depth)
+            match evaluated {
+                None: {}
+                Some(conditionValue): {
+                    match vBoolFormulaOf(&ctx, conditionValue) {
+                        None: {
+                            diagnostics.reportError(
+                                "FDN2604",
+                                "if condition must be bool", span)
+                        }
+                        Some(formula): {
+                            var thenEnv = vEnvCopy(&env)
+                            var thenPath = vPathCopy(&path)
+                            discard thenPath.add(formula)
+                            var thenState = vExecState {
+                                env = thenEnv
+                                path = thenPath
+                                pendingAssume = false
+                            }
+                            var thenStates = vExecBlock(
+                                &ctx, &source, &model, &facts, &cfg,
+                                &report, &diagnostics, &oldEnv,
+                                payload.thenBlock, $thenState, depth - 1)
+                            while !thenStates.IsEmpty() {
+                                const child = match thenStates.PopFront() {
+                                    None: panic("then state list invariant failed")
+                                    Some(found): found
+                                }
+                                next.PushFront($child)
+                            }
+                            const negated = vFormNot(&ctx, formula)
+                            var elseEnv = vEnvCopy(&env)
+                            var elsePath = vPathCopy(&path)
+                            discard elsePath.add(negated)
+                            match payload.elseBlock {
+                                None: {
+                                    next.PushFront($vExecState {
+                                        env = elseEnv
+                                        path = elsePath
+                                        pendingAssume = false
+                                    })
+                                }
+                                Some(elseBlock): {
+                                    var elseState = vExecState {
+                                        env = elseEnv
+                                        path = elsePath
+                                        pendingAssume = false
+                                    }
+                                    var elseStates = vExecBlock(
+                                        &ctx, &source, &model, &facts, &cfg,
+                                        &report, &diagnostics, &oldEnv,
+                                        elseBlock, $elseState, depth - 1)
+                                    while !elseStates.IsEmpty() {
+                                        const child = match elseStates.PopFront() {
+                                            None: panic("else state list invariant failed")
+                                            Some(found): found
+                                        }
+                                        next.PushFront($child)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pushed = true
+            statementValue.IfValue(payload)
+        }
+        WhileValue(payload): {
+            if pending {
+                diagnostics.reportError(
+                    "FDN2608",
+                    "assume must be followed by an unsafe block or extern c call",
+                    span)
+                pending = false
+            }
+            discard vExternalBoundary(
+                &source, &model, &diagnostics, payload.condition,
+                false, cfg.strict, span)
+            var current = payload
+            vExecWhile(
+                &ctx, &source, &model, &facts, &cfg, &report, &diagnostics,
+                &oldEnv, &current, &env, &path, false, &next, span,
+                depth - 1)
+            pushed = true
+            statementValue.WhileValue(current)
+        }
+        ProveValue(payload): {
+            if pending {
+                diagnostics.reportError(
+                    "FDN2608",
+                    "assume must be followed by an unsafe block or extern c call",
+                    span)
+                pending = false
+            }
+            var proveCfg = vSpecConfig(&cfg)
+            const evaluated = vEvalExpression(
+                &ctx, &source, &model, &env, &oldEnv, payload.expression,
+                &facts, &path, &proveCfg, &report, &diagnostics, depth)
+            match evaluated {
+                None: {}
+                Some(valueID): {
+                    match vBoolFormulaOf(&ctx, valueID) {
+                        None: {
+                            diagnostics.reportError(
+                                "FDN2604",
+                                "prove expression must have type bool", span)
+                        }
+                        Some(formula): {
+                            report.proves += 1
+                            const ok = vObligation(
+                                &ctx, &facts, &path, formula,
+                                "prove statement in " + cfg.functionName,
+                                span, cfg.strict, cfg.functionIndex,
+                                cfg.functionName, &report, &diagnostics)
+                            if ok {
+                                discard path.add(formula)
+                            }
+                        }
+                    }
+                }
+            }
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = pending
+            })
+            pushed = true
+            statementValue.ProveValue(payload)
+        }
+        AssumeValue(payload): {
+            if !cfg.strict {
+                diagnostics.reportError(
+                    "FDN2608",
+                    "assume is only allowed in @proved or @total functions",
+                    span)
+            }
+            var specCfg = vSpecConfig(&cfg)
+            const evaluated = vEvalBoolFormula(
+                &ctx, &source, &model, &env, &oldEnv, payload.expression,
+                &facts, &path, &specCfg, &report, &diagnostics, span,
+                depth)
+            match evaluated {
+                None: {}
+                Some(formula): {
+                    discard path.add(formula)
+                    const boundaryAllowed = vStatementAllowsAssume(
+                        &source, &model, nextStatement)
+                    const boundarySafety = vStatementSafetyProof(
+                        &source, nextStatement) || payload.safetyProof
+                    discard report.assumptions.add(vAssumptionRecord {
+                        functionName = text.Copy(cfg.functionName)
+                        kind = "assume"
+                        expression = piiRenderExpression(
+                            &source, payload.expression, 32)
+                        safety = if boundarySafety { "adjacent" } else { "missing" }
+                        span = span
+                    })
+                    if !boundaryAllowed {
+                        diagnostics.reportError(
+                            "FDN2608",
+                            "assume must directly precede an unsafe block or extern c call",
+                            span)
+                    } else {
+                        if !boundarySafety {
+                            diagnostics.reportError(
+                                "FDN2607",
+                                "trusted boundary after assume requires an adjacent // SAFETY: comment",
+                                span)
+                        }
+                        pending = true
+                    }
+                    discard 0
+                }
+            }
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = pending
+            })
+            pushed = true
+            statementValue.AssumeValue(payload)
+        }
+        UnsafeValue(payload): {
+            discard report.unsafeRecords.add(vUnsafeRecord {
+                functionName = text.Copy(cfg.functionName)
+                safety = payload.safetyProof
+                verified = cfg.strict
+                span = span
+            })
+            if cfg.strict && !pending {
+                diagnostics.reportError(
+                    "FDN2607",
+                    "unsafe block in proved function requires a preceding assume",
+                    span)
+            }
+            pending = false
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = pending
+            })
+            pushed = true
+            statementValue.UnsafeValue(payload)
+        }
+        BreakValue: {
+            diagnostics.reportError(
+                "FDN2612", "break inside verified code is outside kernel 1", span)
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = false
+            })
+            pushed = true
+            statementValue.BreakValue
+        }
+        ContinueValue: {
+            diagnostics.reportError(
+                "FDN2612", "continue inside verified code is outside kernel 1", span)
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = false
+            })
+            pushed = true
+            statementValue.ContinueValue
+        }
+        ForValue(payload): {
+            diagnostics.reportError(
+                "FDN2612",
+                "for loops in verified code are outside kernel 1; use while",
+                span)
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = false
+            })
+            pushed = true
+            statementValue.ForValue(payload)
+        }
+        SelectValue(payload): {
+            diagnostics.reportError(
+                "FDN2612", "select in verified code is outside kernel 1", span)
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = false
+            })
+            pushed = true
+            statementValue.SelectValue(payload)
+        }
+        ResultElse(payload): {
+            diagnostics.reportError(
+                "FDN2612", "result else in verified code is outside kernel 1", span)
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = false
+            })
+            pushed = true
+            statementValue.ResultElse(payload)
+        }
+        StructDestructure(payload): {
+            diagnostics.reportError(
+                "FDN2612",
+                "struct destructuring in verified code is outside kernel 1",
+                span)
+            next.PushFront($vExecState {
+                env = env
+                path = path
+                pendingAssume = false
+            })
+            pushed = true
+            statementValue.StructDestructure(payload)
+        }
+    }
+    discard pushed
+    source.statements.restore(statement, $statementNode {
+        value = restored
+        span = span
+    })
+}
+
+fn vFunctionParameterTypes(
+    &model semanticModel,
+    function u64
+) own arena<vTypeInfo> {
+    var result = newArena<vTypeInfo>()
+    if function >= model.functions.len() return result
+    var entry = match model.functions.take(function) {
+        None: panic("semantic function slot is empty")
+        Some(found): found
+    }
+    var index u64 = 0
+    while index < entry.parameterTypes.len() {
+        var parameterType = match entry.parameterTypes.take(index) {
+            None: panic("semantic parameter slot is empty")
+            Some(found): found
+        }
+        const info = vTypeInfoFromSemantic(&parameterType)
+        discard result.add(info)
+        entry.parameterTypes.restore(index, $parameterType)
+        index += 1
+    }
+    model.functions.restore(function, $entry)
+    result
+}
+
+fn vVerifyFunction(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    function u64,
+    total bool,
+    &report vReport,
+    &diagnostics diagnostics
+) void {
+    var env = newVEnv()
+    var names = vFunctionParameterNames(&source, function)
+    var types = vFunctionParameterTypes(&model, function)
+    var facts = newArena<u64>()
+    const functionName = vFunctionNameAt(&source, function)
+    const packageName = vFunctionPackageAt(&source, function)
+    var index u64 = 0
+    while index < names.len() && index < types.len() {
+        const selectedName = names.take(index)
+        const name = match selectedName {
+            None: panic("parameter name slot is empty")
+            Some(found): found
+        }
+        var type = match types.take(index) {
+            None: panic("parameter type slot is empty")
+            Some(found): found
+        }
+        types.restore(index, type)
+        const value = vFreshSymbolValue(
+            &ctx, &facts, functionName + "$param$" + name, type)
+        vEnvBind(&env, name, value, false)
+        names.restore(index, $name)
+        index += 1
+    }
+    var oldEnv = vEnvCopy(&env)
+    var reportIndex = vReportAddFunction(
+        &report, functionName, packageName, true, total)
+    var cfg = vEvalConfig {
+        strict = true
+        bodyMode = true
+        specMode = false
+        total = total
+        functionIndex = reportIndex
+        functionName = text.Copy(functionName)
+        currentFunction = function
+        currentDecreases = vFunctionDecreases(&source, function)
+    }
+    var path = newArena<u64>()
+    var specCfg = vSpecConfig(&cfg)
+    var requires = vFunctionRequiresCopy(&source, function)
+    var reqIndex u64 = 0
+    while reqIndex < requires.len() {
+        const expression = vArenaAt(&requires, reqIndex)
+        const expressionSpan = semanticExpressionSpan(&source, expression)
+        match vEvalBoolFormula(
+            &ctx, &source, &model, &env, &oldEnv, expression,
+            &facts, &path, &specCfg, &report, &diagnostics,
+            expressionSpan, 32) {
+            None: {}
+            Some(found): {
+                discard path.add(found)
+            }
+        }
+        reqIndex += 1
+    }
+    var ensures = vFunctionEnsuresCopy(&source, function)
+    if ensures.len() != 0 {
+        const resultType = vFunctionReturnTypeInfo(&model, function)
+        const resultCheck = vFreshSymbolValue(
+            &ctx, &facts, functionName + "$resultcheck", resultType)
+        var checkEnv = vEnvCopy(&env)
+        vEnvBind(&checkEnv, "result", resultCheck, false)
+        var ensIndex u64 = 0
+        while ensIndex < ensures.len() {
+            const expression = vArenaAt(&ensures, ensIndex)
+            const span = semanticExpressionSpan(&source, expression)
+            const check = vEvalBoolFormula(
+                &ctx, &source, &model, &checkEnv, &oldEnv, expression,
+                &facts, &path, &specCfg, &report, &diagnostics, span, 32)
+            match check {
+                None: {}
+                Some(_): {}
+            }
+            ensIndex += 1
+        }
+    }
+    var initialState = vExecState {
+        env = env
+        path = path
+        pendingAssume = false
+    }
+    var body = vFunctionBodyBlock(&source, function)
+    var states = vExecBlock(
+        &ctx, &source, &model, &facts, &cfg, &report, &diagnostics,
+        &oldEnv, body, $initialState, 32)
+    const returnInfo = vFunctionReturnTypeInfo(&model, function)
+    while !states.IsEmpty() {
+        var state = match states.PopFront() {
+            None: panic("function state list invariant failed")
+            Some(found): found
+        }
+        if returnInfo.tag.Matches("VUnit") {
+            var checkEnv = vEnvCopy(&state.env)
+            var checkPath = vPathCopy(&state.path)
+            const unit = vUnitValue(&ctx)
+            vCheckEnsures(
+                &ctx, &source, &model, &facts, &checkPath, &cfg, &report,
+                &diagnostics, &oldEnv, &checkEnv, unit, &ensures,
+                sourceSpan {
+                    offset = 0
+                    length = 0
+                    line = 1
+                    column = 1
+                    source = 0
+                },
+                32)
+        }
+    }
+    discard reportIndex
+    discard requires
+    discard ensures
+}
+
+fn vVerifySpecFunction(
+    &ctx vCtx,
+    &source program,
+    &model semanticModel,
+    function u64,
+    &report vReport,
+    &diagnostics diagnostics
+) void {
+    var env = newVEnv()
+    var facts = newArena<u64>()
+    var names = vFunctionParameterNames(&source, function)
+    var types = vFunctionParameterTypes(&model, function)
+    const functionName = vFunctionNameAt(&source, function)
+    var index u64 = 0
+    while index < names.len() && index < types.len() {
+        const selectedName = names.take(index)
+        const name = match selectedName {
+            None: panic("parameter name slot is empty")
+            Some(found): found
+        }
+        var type = match types.take(index) {
+            None: panic("parameter type slot is empty")
+            Some(found): found
+        }
+        types.restore(index, type)
+        const value = vFreshSymbolValue(
+            &ctx, &facts, functionName + "$specparam$" + name, type)
+        vEnvBind(&env, name, value, false)
+        names.restore(index, $name)
+        index += 1
+    }
+    const bodyExpression = match vSpecFunctionBodyExpression(&source, function) {
+        None: {
+            diagnostics.reportError(
+                "FDN2602",
+                "spec fn " + functionName +
+                    " must have a single expression body",
+                sourceSpan {
+                    offset = 0
+                    length = 0
+                    line = 1
+                    column = 1
+                    source = 0
+                })
+            return
+        }
+        Some(found): found
+    }
+    var oldEnv = newVEnv()
+    var cfg = vEvalConfig {
+        strict = false
+        bodyMode = false
+        specMode = true
+        total = false
+        functionIndex = 0
+        functionName = text.Copy(functionName)
+        currentFunction = function
+    }
+    var path = newArena<u64>()
+    const evaluated = vEvalExpression(
+        &ctx, &source, &model, &env, &oldEnv, bodyExpression,
+        &facts, &path, &cfg, &report, &diagnostics, 16)
+    match evaluated {
+        None: {}
+        Some(_): {}
+    }
+}
+
+fn vScanStatementLanguage1(
+    &source program,
+    &diagnostics diagnostics,
+    block u64,
+    depth u64
+) void {
+    if depth == 0 || block >= source.blocks.len() return
+    var node = match source.blocks.take(block) {
+        None: panic("block slot is empty")
+        Some(found): found
+    }
+    var pending = collections.NewList<u64>()
+    while !node.statements.IsEmpty() {
+        const id = match node.statements.PopFront() {
+            None: panic("block statement list invariant failed")
+            Some(found): found
+        }
+        pending.PushFront(id)
+    }
+    while !pending.IsEmpty() {
+        const id = match pending.PopFront() {
+            None: panic("block statement restore invariant failed")
+            Some(found): found
+        }
+        node.statements.PushFront(id)
+        if id >= source.statements.len() continue
+        var statement = match source.statements.take(id) {
+            None: panic("statement slot is empty")
+            Some(found): found
+        }
+        const statementNode { value, span } = statement
+        const restored = match value {
+            AssumeValue(payload): {
+                diagnostics.reportError(
+                    "FDN2601",
+                    "assume statements require language 2", span)
+                statementValue.AssumeValue(payload)
+            }
+            ProveValue(payload): {
+                diagnostics.reportError(
+                    "FDN2601",
+                    "prove statements require language 2", span)
+                statementValue.ProveValue(payload)
+            }
+            WhileValue(payload): {
+                if payload.invariants.Len() != 0 ||
+                    optionU64Present(payload.decreases) {
+                    diagnostics.reportError(
+                        "FDN2601",
+                        "loop invariants and decreases require language 2",
+                        span)
+                }
+                vScanStatementLanguage1(
+                    &source, &diagnostics, payload.body, depth - 1)
+                statementValue.WhileValue(payload)
+            }
+            IfValue(payload): {
+                vScanStatementLanguage1(
+                    &source, &diagnostics, payload.thenBlock, depth - 1)
+                match payload.elseBlock {
+                    None: {}
+                    Some(elseBlock): {
+                        vScanStatementLanguage1(
+                            &source, &diagnostics, elseBlock, depth - 1)
+                    }
+                }
+                statementValue.IfValue(payload)
+            }
+            ForValue(payload): {
+                vScanStatementLanguage1(
+                    &source, &diagnostics, payload.body, depth - 1)
+                statementValue.ForValue(payload)
+            }
+            UnsafeValue(payload): {
+                vScanStatementLanguage1(
+                    &source, &diagnostics, payload.body, depth - 1)
+                statementValue.UnsafeValue(payload)
+            }
+            Variable(payload): statementValue.Variable(payload)
+            StructDestructure(payload): statementValue.StructDestructure(payload)
+            Assignment(payload): statementValue.Assignment(payload)
+            Expression(payload): statementValue.Expression(payload)
+            ResultElse(payload): {
+                vScanStatementLanguage1(
+                    &source, &diagnostics, payload.elseBlock, depth - 1)
+                statementValue.ResultElse(payload)
+            }
+            ReturnValue(payload): statementValue.ReturnValue(payload)
+            DiscardValue(payload): statementValue.DiscardValue(payload)
+            BreakValue: statementValue.BreakValue
+            ContinueValue: statementValue.ContinueValue
+            SelectValue(payload): statementValue.SelectValue(payload)
+        }
+        source.statements.restore(id, $statementNode {
+            value = restored
+            span = span
+        })
+    }
+    source.blocks.restore(block, $node)
+}
+
+fn vScanLanguage1(&source program, &diagnostics diagnostics) void {
+    var index u64 = 0
+    while index < source.functions.len() {
+        var declaration = match source.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(found): found
+        }
+        const name = text.Copy(declaration.name)
+        const span = declaration.span
+        const body = declaration.body
+        var usesLanguageTwo = declaration.specFunction ||
+            declaration.proved || declaration.total ||
+            declaration.requires.Len() != 0 ||
+            declaration.ensures.Len() != 0 ||
+            optionU64Present(declaration.decreases) ||
+            hasNamedAttribute(&declaration.attributes, "proved") ||
+            hasNamedAttribute(&declaration.attributes, "total")
+        source.functions.restore(index, $declaration)
+        if usesLanguageTwo {
+            diagnostics.reportError(
+                "FDN2601",
+                "function " + name + " uses language 2 specifications",
+                span)
+        }
+        vScanStatementLanguage1(&source, &diagnostics, body, 32)
+        index += 1
+    }
+    index = 0
+    while index < source.enums.len() {
+        var declaration = match source.enums.take(index) {
+            None: panic("enum slot is empty")
+            Some(found): found
+        }
+        const invariant = declaration.stateInvariant
+        const span = declaration.span
+        source.enums.restore(index, $declaration)
+        match invariant {
+            None: {}
+            Some(_): {
+                diagnostics.reportError(
+                    "FDN2601",
+                    "state machine invariants require language 2",
+                    span)
+            }
+        }
+        index += 1
+    }
+}
+
+fn vComputeVerified(&report vReport) bool {
+    if report.languageLevel < 2 return false
+    if report.kernelFailures != 0 return false
+    var index u64 = 0
+    while index < report.functions.len() {
+        var entry = match report.functions.take(index) {
+            None: panic("function report slot is empty")
+            Some(found): found
+        }
+        var bad = false
+        if entry.open != 0 {
+            bad = true
+        }
+        report.functions.restore(index, $entry)
+        if bad return false
+        index += 1
+    }
+    true
+}
+
+fn vStatementSafetyProof(
+    &source program,
+    statementID Option<u64>
+) bool {
+    const selected = statementID
+    const id = match selected {
+        None: { return false }
+        Some(found): found
+    }
+    if id >= source.statements.len() return false
+    var node = match source.statements.take(id) {
+        None: panic("statement slot is empty")
+        Some(found): found
+    }
+    const statementNode { value, span } = node
+    discard span
+    var safety = false
+    const restored = match value {
+        UnsafeValue(payload): {
+            safety = payload.safetyProof
+            statementValue.UnsafeValue(payload)
+        }
+        Expression(payload): {
+            safety = payload.safetyProof
+            statementValue.Expression(payload)
+        }
+        DiscardValue(payload): {
+            safety = payload.safetyProof
+            statementValue.DiscardValue(payload)
+        }
+        Variable(payload): {
+            safety = payload.safetyProof
+            statementValue.Variable(payload)
+        }
+        StructDestructure(payload): statementValue.StructDestructure(payload)
+        Assignment(payload): statementValue.Assignment(payload)
+        ResultElse(payload): statementValue.ResultElse(payload)
+        ReturnValue(payload): statementValue.ReturnValue(payload)
+        IfValue(payload): statementValue.IfValue(payload)
+        WhileValue(payload): statementValue.WhileValue(payload)
+        ForValue(payload): statementValue.ForValue(payload)
+        BreakValue: statementValue.BreakValue
+        ContinueValue: statementValue.ContinueValue
+        SelectValue(payload): statementValue.SelectValue(payload)
+        AssumeValue(payload): statementValue.AssumeValue(payload)
+        ProveValue(payload): statementValue.ProveValue(payload)
+    }
+    source.statements.restore(id, $statementNode {
+        value = restored
+        span = span
+    })
+    safety
+}
+
+fn vCheckUnverifiedCallee(
+    &source program,
+    &diagnostics diagnostics,
+    function u64,
+    span sourceSpan
+) void {
+    if function >= source.functions.len() return
+    if !vFunctionIsProved(&source, function) return
+    var requires = vFunctionRequiresCopy(&source, function)
+    if requires.len() == 0 return
+    diagnostics.reportError(
+        "FDN2605",
+        "call to proved function with preconditions must be verified: " +
+            vFunctionNameAt(&source, function),
+        span)
+}
+
+fn vCheckUnverifiedExpressionOption(
+    &source program,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    value Option<u64>,
+    depth u64
+) void {
+    match value {
+        None: {}
+        Some(expression): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, expression, depth)
+        }
+    }
+}
+
+fn vCheckUnverifiedBlockOption(
+    &source program,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    value Option<u64>,
+    depth u64
+) void {
+    match value {
+        None: {}
+        Some(block): {
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, block, depth)
+        }
+    }
+}
+
+fn vCheckUnverifiedCallExpression(
+    &source program,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    expression u64,
+    depth u64
+) void {
+    if depth == 0 || expression >= source.expressions.len() return
+    var node = match source.expressions.take(expression) {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    const expressionNode { value, span } = node
+    const restored = match value {
+        Call(payload): {
+            var current = payload
+            const info = vSemanticCallInfo(&model, expression)
+            const userCall = info.kind.Matches("Function") ||
+                info.kind.Matches("Method")
+            if info.found && userCall {
+                vCheckUnverifiedCallee(
+                    &source, &diagnostics, info.function, span)
+            }
+            var pending = collections.NewList<u64>()
+            while !current.arguments.IsEmpty() {
+                const argument = match current.arguments.PopFront() {
+                    None: panic("call argument list invariant failed")
+                    Some(found): found
+                }
+                vCheckUnverifiedCallExpression(
+                    &source, &model, &diagnostics, argument, depth - 1)
+                pending.PushFront(argument)
+            }
+            while !pending.IsEmpty() {
+                const argument = match pending.PopFront() {
+                    None: panic("call argument restore invariant failed")
+                    Some(found): found
+                }
+                current.arguments.PushFront(argument)
+            }
+            expressionValue.Call(current)
+        }
+        Unary(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.operand, depth - 1)
+            expressionValue.Unary(payload)
+        }
+        Ownership(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.operand, depth - 1)
+            expressionValue.Ownership(payload)
+        }
+        Binary(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.left, depth - 1)
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.right, depth - 1)
+            expressionValue.Binary(payload)
+        }
+        Index(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.base, depth - 1)
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.index, depth - 1)
+            expressionValue.Index(payload)
+        }
+        Array(payload): {
+            var current = payload
+            var pending = collections.NewList<u64>()
+            while !current.elements.IsEmpty() {
+                const element = match current.elements.PopFront() {
+                    None: panic("array element list invariant failed")
+                    Some(found): found
+                }
+                vCheckUnverifiedCallExpression(
+                    &source, &model, &diagnostics, element, depth - 1)
+                pending.PushFront(element)
+            }
+            while !pending.IsEmpty() {
+                const element = match pending.PopFront() {
+                    None: panic("array element restore invariant failed")
+                    Some(found): found
+                }
+                current.elements.PushFront(element)
+            }
+            expressionValue.Array(current)
+        }
+        StructValue(payload): {
+            var current = payload
+            var pending = collections.NewList<structFieldInitializer>()
+            while !current.fields.IsEmpty() {
+                const field = match current.fields.PopFront() {
+                    None: panic("struct field list invariant failed")
+                    Some(found): found
+                }
+                const fieldValue = field.value
+                vCheckUnverifiedCallExpression(
+                    &source, &model, &diagnostics, fieldValue, depth - 1)
+                pending.PushFront($field)
+            }
+            while !pending.IsEmpty() {
+                const field = match pending.PopFront() {
+                    None: panic("struct field restore invariant failed")
+                    Some(found): found
+                }
+                current.fields.PushFront($field)
+            }
+            expressionValue.StructValue(current)
+        }
+        Member(payload): {
+            var current = payload
+            vCheckUnverifiedExpressionOption(
+                &source, &model, &diagnostics, current.base, depth - 1)
+            var pending = collections.NewList<u64>()
+            while !current.arguments.IsEmpty() {
+                const argument = match current.arguments.PopFront() {
+                    None: panic("member argument list invariant failed")
+                    Some(found): found
+                }
+                vCheckUnverifiedCallExpression(
+                    &source, &model, &diagnostics, argument, depth - 1)
+                pending.PushFront(argument)
+            }
+            while !pending.IsEmpty() {
+                const argument = match pending.PopFront() {
+                    None: panic("member argument restore invariant failed")
+                    Some(found): found
+                }
+                current.arguments.PushFront(argument)
+            }
+            expressionValue.Member(current)
+        }
+        Replace(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.target, depth - 1)
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.value, depth - 1)
+            expressionValue.Replace(payload)
+        }
+        Spawn(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.call, depth - 1)
+            expressionValue.Spawn(payload)
+        }
+        MatchValue(payload): {
+            var current = payload
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, current.value, depth - 1)
+            var pending = collections.NewList<matchArm>()
+            while !current.arms.IsEmpty() {
+                const arm = match current.arms.PopFront() {
+                    None: panic("match arm list invariant failed")
+                    Some(found): found
+                }
+                vCheckUnverifiedExpressionOption(
+                    &source, &model, &diagnostics, arm.pattern, depth - 1)
+                vCheckUnverifiedExpressionOption(
+                    &source, &model, &diagnostics, arm.guard, depth - 1)
+                vCheckUnverifiedExpressionOption(
+                    &source, &model, &diagnostics, arm.expression, depth - 1)
+                vCheckUnverifiedCallBlock(
+                    &source, &model, &diagnostics, arm.block, depth - 1)
+                pending.PushFront($arm)
+            }
+            while !pending.IsEmpty() {
+                const arm = match pending.PopFront() {
+                    None: panic("match arm restore invariant failed")
+                    Some(found): found
+                }
+                current.arms.PushFront($arm)
+            }
+            expressionValue.MatchValue(current)
+        }
+        Conditional(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.condition, depth - 1)
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, payload.thenBlock, depth - 1)
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.thenValue, depth - 1)
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, payload.elseBlock, depth - 1)
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.elseValue, depth - 1)
+            expressionValue.Conditional(payload)
+        }
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        Name(payload): expressionValue.Name(payload)
+        FunctionValue(payload): {
+            vCheckUnverifiedCallee(
+                &source, &diagnostics, payload.function, span)
+            expressionValue.FunctionValue(payload)
+        }
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored
+        span = span
+    })
+}
+
+fn vCheckUnverifiedCallBlock(
+    &source program,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    block u64,
+    depth u64
+) void {
+    if depth == 0 || block >= source.blocks.len() return
+    var node = match source.blocks.take(block) {
+        None: panic("block slot is empty")
+        Some(found): found
+    }
+    var pending = collections.NewList<u64>()
+    while !node.statements.IsEmpty() {
+        const id = match node.statements.PopFront() {
+            None: panic("block statement list invariant failed")
+            Some(found): found
+        }
+        pending.PushFront(id)
+    }
+    while !pending.IsEmpty() {
+        const id = match pending.PopFront() {
+            None: panic("block statement restore invariant failed")
+            Some(found): found
+        }
+        node.statements.PushFront(id)
+        vCheckUnverifiedCallStatement(
+            &source, &model, &diagnostics, id, depth - 1)
+    }
+    source.blocks.restore(block, $node)
+}
+
+fn vCheckUnverifiedCallStatement(
+    &source program,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    id u64,
+    depth u64
+) void {
+    if depth == 0 || id >= source.statements.len() return
+    var statement = match source.statements.take(id) {
+        None: panic("statement slot is empty")
+        Some(found): found
+    }
+    const statementNode { value, span } = statement
+    const restored = match value {
+        Variable(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.initializer, depth - 1)
+            vCheckUnverifiedBlockOption(
+                &source, &model, &diagnostics, payload.elseBlock, depth - 1)
+            vCheckUnverifiedExpressionOption(
+                &source, &model, &diagnostics, payload.fallback, depth - 1)
+            statementValue.Variable(payload)
+        }
+        StructDestructure(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.initializer, depth - 1)
+            statementValue.StructDestructure(payload)
+        }
+        Assignment(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.target, depth - 1)
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.value, depth - 1)
+            statementValue.Assignment(payload)
+        }
+        Expression(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.expression, depth - 1)
+            statementValue.Expression(payload)
+        }
+        ResultElse(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.expression, depth - 1)
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, payload.elseBlock, depth - 1)
+            statementValue.ResultElse(payload)
+        }
+        ReturnValue(payload): {
+            vCheckUnverifiedExpressionOption(
+                &source, &model, &diagnostics, payload.value, depth - 1)
+            statementValue.ReturnValue(payload)
+        }
+        DiscardValue(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.value, depth - 1)
+            statementValue.DiscardValue(payload)
+        }
+        IfValue(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.condition, depth - 1)
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, payload.thenBlock, depth - 1)
+            vCheckUnverifiedBlockOption(
+                &source, &model, &diagnostics, payload.elseBlock, depth - 1)
+            statementValue.IfValue(payload)
+        }
+        WhileValue(payload): {
+            var current = payload
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, current.condition, depth - 1)
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, current.body, depth - 1)
+            var pending = collections.NewList<u64>()
+            while !current.invariants.IsEmpty() {
+                const invariant = match current.invariants.PopFront() {
+                    None: panic("loop invariant list invariant failed")
+                    Some(found): found
+                }
+                vCheckUnverifiedCallExpression(
+                    &source, &model, &diagnostics, invariant, depth - 1)
+                pending.PushFront(invariant)
+            }
+            while !pending.IsEmpty() {
+                const invariant = match pending.PopFront() {
+                    None: panic("loop invariant restore invariant failed")
+                    Some(found): found
+                }
+                current.invariants.PushFront(invariant)
+            }
+            vCheckUnverifiedExpressionOption(
+                &source, &model, &diagnostics, current.decreases, depth - 1)
+            statementValue.WhileValue(current)
+        }
+        ForValue(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.sequence, depth - 1)
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, payload.body, depth - 1)
+            statementValue.ForValue(payload)
+        }
+        SelectValue(payload): {
+            var current = payload
+            var pending = collections.NewList<selectOperationArm>()
+            while !current.operations.IsEmpty() {
+                const arm = match current.operations.PopFront() {
+                    None: panic("select operation list invariant failed")
+                    Some(found): found
+                }
+                vCheckUnverifiedCallExpression(
+                    &source, &model, &diagnostics, arm.operation, depth - 1)
+                vCheckUnverifiedCallBlock(
+                    &source, &model, &diagnostics, arm.body, depth - 1)
+                pending.PushFront($arm)
+            }
+            while !pending.IsEmpty() {
+                const arm = match pending.PopFront() {
+                    None: panic("select operation restore invariant failed")
+                    Some(found): found
+                }
+                current.operations.PushFront($arm)
+            }
+            match current.timeoutArm {
+                None: {}
+                Some(timeoutArmValue): {
+                    vCheckUnverifiedCallBlock(
+                        &source, &model, &diagnostics,
+                        timeoutArmValue.body, depth - 1)
+                }
+            }
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, current.errorBlock, depth - 1)
+            statementValue.SelectValue(current)
+        }
+        UnsafeValue(payload): {
+            vCheckUnverifiedCallBlock(
+                &source, &model, &diagnostics, payload.body, depth - 1)
+            statementValue.UnsafeValue(payload)
+        }
+        AssumeValue(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.expression, depth - 1)
+            statementValue.AssumeValue(payload)
+        }
+        ProveValue(payload): {
+            vCheckUnverifiedCallExpression(
+                &source, &model, &diagnostics, payload.expression, depth - 1)
+            statementValue.ProveValue(payload)
+        }
+        BreakValue: statementValue.BreakValue
+        ContinueValue: statementValue.ContinueValue
+    }
+    source.statements.restore(id, $statementNode {
+        value = restored
+        span = span
+    })
+}
+
+fn verifyLanguageTwo(
+    &project loadedProject,
+    &model semanticModel,
+    &diagnostics diagnostics,
+    target targetPlatform
+) void {
+    var ctx = newVCtx()
+    var report = newVReport(
+        project.languageLevel, targetPlatformName(target))
+    if project.languageLevel < 2 {
+        vScanLanguage1(&project.program, &diagnostics)
+    } else {
+        var index u64 = 0
+        while index < project.program.functions.len() {
+            var declaration = match project.program.functions.take(index) {
+                None: panic("function slot is empty")
+                Some(found): found
+            }
+            const spec = declaration.specFunction
+            const hasBody = declaration.hasBody
+            const span = declaration.span
+            const body = declaration.body
+            const name = text.Copy(declaration.name)
+            const proved = declaration.proved ||
+                hasNamedAttribute(&declaration.attributes, "proved")
+            const total = declaration.total ||
+                hasNamedAttribute(&declaration.attributes, "total")
+            project.program.functions.restore(index, $declaration)
+            if spec {
+                vVerifySpecFunction(
+                    &ctx, &project.program, &model, index, &report,
+                    &diagnostics)
+                index += 1
+                continue
+            }
+            if (proved || total) && !hasBody {
+                diagnostics.reportError(
+                    "FDN2613",
+                    "@proved or @total requires a function body: " + name,
+                    span)
+            }
+            if proved || total {
+                if !hasBody {
+                    index += 1
+                    continue
+                }
+                vVerifyFunction(
+                    &ctx, &project.program, &model, index, total, &report,
+                    &diagnostics)
+                index += 1
+                continue
+            }
+            if hasBody {
+                vCheckUnverifiedCallBlock(
+                    &project.program, &model, &diagnostics, body, 64)
+            }
+            var requires = vFunctionRequiresCopy(&project.program, index)
+            var ensures = vFunctionEnsuresCopy(&project.program, index)
+            if requires.len() != 0 || ensures.len() != 0 {
+                const reportIndex = vReportAddFunction(
+                    &report, name, vFunctionPackageAt(&project.program, index),
+                    false, false)
+                var env = newVEnv()
+                var names = vFunctionParameterNames(&project.program, index)
+                var types = vFunctionParameterTypes(&model, index)
+                var facts = newArena<u64>()
+                var parameterIndex u64 = 0
+                while parameterIndex < names.len() &&
+                    parameterIndex < types.len() {
+                    const selectedName = names.take(parameterIndex)
+                    const parameterName = match selectedName {
+                        None: panic("parameter name slot is empty")
+                        Some(found): found
+                    }
+                    var parameterType = match types.take(parameterIndex) {
+                        None: panic("parameter type slot is empty")
+                        Some(found): found
+                    }
+                    types.restore(parameterIndex, parameterType)
+                    const value = vFreshSymbolValue(
+                        &ctx, &facts,
+                        name + "$unverified$" + parameterName,
+                        parameterType)
+                    vEnvBind(&env, parameterName, value, false)
+                    names.restore(parameterIndex, $parameterName)
+                    parameterIndex += 1
+                }
+                var oldEnv = vEnvCopy(&env)
+                var path = newArena<u64>()
+                var cfg = vEvalConfig {
+                    strict = false
+                    bodyMode = false
+                    specMode = false
+                    total = false
+                    functionIndex = reportIndex
+                    functionName = text.Copy(name)
+                    currentFunction = index
+                }
+                var specCfg = vSpecConfig(&cfg)
+                var reqIndex u64 = 0
+                while reqIndex < requires.len() {
+                    const expression = vArenaAt(&requires, reqIndex)
+                    const expressionSpan = semanticExpressionSpan(
+                        &project.program, expression)
+                    const evaluated = vEvalBoolFormula(
+                        &ctx, &project.program, &model, &env, &oldEnv,
+                        expression, &facts, &path, &specCfg, &report,
+                        &diagnostics, expressionSpan, 32)
+                    match evaluated {
+                        None: {}
+                        Some(_): {}
+                    }
+                    reqIndex += 1
+                }
+                const resultType = vFunctionReturnTypeInfo(&model, index)
+                const resultCheck = vFreshSymbolValue(
+                    &ctx, &facts, name + "$resultcheck", resultType)
+                var checkEnv = vEnvCopy(&env)
+                vEnvBind(&checkEnv, "result", resultCheck, false)
+                var ensIndex u64 = 0
+                while ensIndex < ensures.len() {
+                    const expression = vArenaAt(&ensures, ensIndex)
+                    const expressionSpan = semanticExpressionSpan(
+                        &project.program, expression)
+                    const evaluated = vEvalBoolFormula(
+                        &ctx, &project.program, &model, &checkEnv, &oldEnv,
+                        expression, &facts, &path, &specCfg, &report,
+                        &diagnostics, expressionSpan, 32)
+                    match evaluated {
+                        None: {}
+                        Some(_): {
+                            discard report.openRecords.add(vProofRecord {
+                                code = "FDN2606"
+                                kind = "ensures"
+                                message = "unverified ensures clause in " + name
+                                span = expressionSpan
+                            })
+                            diagnostics.reportWarning(
+                                "FDN2606",
+                                "open proof obligation in " + name +
+                                    " (ensures; function is not @proved)",
+                                expressionSpan)
+                            vReportFunctionCount(
+                                &report, reportIndex, false)
+                        }
+                    }
+                    ensIndex += 1
+                }
+            }
+            index += 1
+        }
+        report.verified = vComputeVerified(&report)
+        if diagnostics.hasErrors() {
+            report.verified = false
+        }
+    }
+    vWriteVerdictReport(&report, &diagnostics)
+}

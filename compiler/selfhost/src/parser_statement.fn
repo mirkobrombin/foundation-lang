@@ -90,7 +90,48 @@ methods parser {
         if self.matchToken(.Continue) return self.parseLoopJump(self.previousToken(), true)
         if self.matchToken(.Select) return self.parseSelectStatement(self.previousToken())
         if self.matchToken(.Unsafe) return self.parseUnsafeStatement(self.previousToken())
+        if self.check(.Identifier) && self.currentToken().text == "assume" &&
+            self.startsAssumptionStatement() {
+            const start = self.advance()
+            const expression = self.parseExpression()
+            return self.addStatement(.AssumeValue(assumeStatement {
+                expression = expression
+                safetyProof = start.leadingSafetyProof
+            }), start.span)
+        }
+        if self.check(.Identifier) && self.currentToken().text == "prove" &&
+            self.startsAssumptionStatement() {
+            const start = self.advance()
+            const expression = self.parseExpression()
+            return self.addStatement(.ProveValue(proveStatement {
+                expression = expression
+            }), start.span)
+        }
         self.parseExpressionStatement()
+    }
+
+    fn startsAssumptionStatement(&self) bool {
+        const next = self.peekToken(1)
+        const kind = tokenCode(next.kind)
+        if kind == tokenCode(.Eof) || kind == tokenCode(.RightBrace) ||
+            kind == tokenCode(.RightParen) || kind == tokenCode(.Comma) ||
+            kind == tokenCode(.Colon) {
+            return false
+        }
+        if next.span.line != self.currentSpan().line {
+            return false
+        }
+        if kind == tokenCode(.Equal) || kind == tokenCode(.PlusEqual) ||
+            kind == tokenCode(.MinusEqual) || kind == tokenCode(.StarEqual) ||
+            kind == tokenCode(.SlashEqual) ||
+            kind == tokenCode(.PercentEqual) || kind == tokenCode(.Dot) ||
+            kind == tokenCode(.LeftBracket) ||
+            kind == tokenCode(.LeftParen) ||
+            kind == tokenCode(.LeftBrace) ||
+            kind == tokenCode(.Less) || kind == tokenCode(.Greater) {
+            return false
+        }
+        true
     }
 
     fn parseUnsafeStatement(&self, start tokenSnapshot) u64 {
@@ -188,6 +229,7 @@ methods parser {
             elseBinding = elseBinding
             elseBlock = elseBlock
             fallback = fallback
+            safetyProof = start.leadingSafetyProof
         }), start.span)
     }
 
@@ -213,6 +255,7 @@ methods parser {
         }
         self.addStatement(.DiscardValue(discardStatement {
             value = value
+            safetyProof = start.leadingSafetyProof
         }), start.span)
     }
 
@@ -273,9 +316,33 @@ methods parser {
         self.structLiteralsAllowed = false
         const condition = self.parseExpression()
         self.structLiteralsAllowed = allowed
+        var invariants = collections.NewList<u64>()
+        var decreasesMeasurement Option<u64> = .None
+        while self.check(.Identifier) {
+            const clause = self.currentToken()
+            if clause.text == "invariant" {
+                self.skip()
+                invariants.PushFront(self.parseExpression())
+                continue
+            }
+            if clause.text == "decreases" {
+                self.skip()
+                const measure = self.parseExpression()
+                match decreasesMeasurement {
+                    None: { decreasesMeasurement = .Some(measure) }
+                    Some(_): self.diagnostics.reportError(
+                        "FDN2608", "loop has more than one decreases clause",
+                        clause.span)
+                }
+                continue
+            }
+            break
+        }
         self.addStatement(.WhileValue(whileStatement {
             condition = condition
             body = self.parseBlock(false)
+            invariants = invariants
+            decreases = decreasesMeasurement
         }), start.span)
     }
 
@@ -493,7 +560,8 @@ methods parser {
     }
 
     fn parseExpressionStatement(&self) u64 {
-        const start = self.currentSpan()
+        const startToken = self.currentToken()
+        const start = startToken.span
         const value = self.parseExpression()
         match self.parseAssignmentOperator() {
             Some(operation): {
@@ -532,6 +600,7 @@ methods parser {
         }
         self.addStatement(.Expression(expressionStatement {
             expression = value
+            safetyProof = startToken.leadingSafetyProof
         }), start)
     }
 
@@ -706,6 +775,14 @@ fn inspectStatementValue($value statementValue) inspectedStatement {
         Expression(payload): inspectedStatement {
             value = .Expression(expressionStatement { expression = payload.expression })
             expression = .Some(payload.expression)
+        }
+        AssumeValue(payload): inspectedStatement {
+            value = .AssumeValue(payload)
+            expression = .None
+        }
+        ProveValue(payload): inspectedStatement {
+            value = .ProveValue(payload)
+            expression = .None
         }
         ResultElse(payload): inspectedStatement {
             value = .ResultElse(payload) expression = .None

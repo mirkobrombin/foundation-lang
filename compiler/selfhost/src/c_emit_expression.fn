@@ -400,7 +400,8 @@ fn cEmitUnaryExpression(
     unary firUnaryExpression,
     &valueType semanticType,
     span sourceSpan,
-    depth u64
+    depth u64,
+    proved bool
 ) cEmittedExpression {
     var operand = cEmitExpression(
         &builder, &program, &function, &state, unary.operand, depth)
@@ -415,8 +416,13 @@ fn cEmitUnaryExpression(
         if isSemanticFloating(&valueType) {
             result = "-" + operand.value
         } else {
-            result = "fdn_" + cTypeTag(&valueType) + "_negate_at(" +
-                operand.value + cLocationArguments(span) + ")"
+            if proved {
+                result = "(" + cTypeName(&valueType) + ")(-" +
+                    operand.value + ")"
+            } else {
+                result = "fdn_" + cTypeTag(&valueType) + "_negate_at(" +
+                    operand.value + cLocationArguments(span) + ")"
+            }
         }
     } else {
         if cUnaryNot(unary.operation) {
@@ -738,7 +744,8 @@ fn cEmitIndexExpression(
     &state cFunctionEmissionState,
     indexValue firIndexExpression,
     span sourceSpan,
-    depth u64
+    depth u64,
+    proved bool
 ) cEmittedExpression {
     const base = cEmitExpression(
         &builder, &program, &function, &state, indexValue.base, depth)
@@ -762,6 +769,9 @@ fn cEmitIndexExpression(
         format.U64(sequence.declaration)
     } else {
         base.value + ".fdn_length"
+    }
+    if proved {
+        return cEmitted(access + "[(size_t)(" + index.value + ")]", false)
     }
     const checked = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "size_t " + checked +
@@ -840,6 +850,7 @@ fn cEmitExpression(
 ) cEmittedExpression {
     const expression = cExpressionAt(&function, id)
     const firExpression { value type span } = expression
+    const proved = firExpressionProved(&function, id)
     var valueType = type
     match value {
         Integer(integer): cEmitted(cIntegerConstant(integer, &valueType), false)
@@ -884,14 +895,14 @@ fn cEmitExpression(
                 &function, &state, &selected, &valueType, depth)
         }
         Unary(unary): cEmitUnaryExpression(&builder, &program, &function,
-            &state, unary, &valueType, span, depth)
+            &state, unary, &valueType, span, depth, proved)
         Ownership(ownership): {
             var selected = ownership
             cEmitOwnershipExpression(&builder, &program,
                 &function, &state, &selected, &valueType, span, depth)
         }
         Binary(binary): cEmitBinaryExpression(&builder, &program, &function,
-            &state, binary, &valueType, span, depth)
+            &state, binary, &valueType, span, depth, proved)
         Call(call): {
             var selected = call
             cEmitCallExpression(&builder, &program, &function,
@@ -910,7 +921,7 @@ fn cEmitExpression(
         Field(field): cEmitFieldExpression(&builder, &program, &function,
             &state, field, &valueType, depth)
         Index(index): cEmitIndexExpression(&builder, &program, &function,
-            &state, index, span, depth)
+            &state, index, span, depth, proved)
         RawPointer(pointer): {
             var base = cEmitExpression(&builder, &program, &function,
                 &state, pointer.base, depth)

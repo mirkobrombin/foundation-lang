@@ -458,10 +458,21 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - name: Publish complete draft
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Publish complete draft with release manifest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test "$(gh release view "$TAG" --json assets --jq '.assets | length')" = 12
+          count=$(gh release view "$TAG" --json assets --jq '[.assets[] | select(.name != "release-manifest.json")] | length')
+          test "$count" = 12
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release-assets" --pattern 'foundation-*'
+          sh tools/release/release-manifest.sh "$TAG" "$RUNNER_TEMP/release-assets" release-manifest.json
+          gh release upload "$TAG" release-manifest.json --clobber
           gh release edit "$TAG" --draft=false

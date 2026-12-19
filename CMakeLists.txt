@@ -1437,6 +1437,14 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/retired-source-extension
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-retired-source-extension.cmake
     )
+    add_test(
+        NAME compiler.verification
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/verification
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-verification.cmake
+    )
     if(FOUNDATION_V2_SOURCE)
         if(NOT EXISTS "${FOUNDATION_V2_SOURCE}/go.mod")
             message(FATAL_ERROR "FOUNDATION_V2_SOURCE does not contain go.mod")

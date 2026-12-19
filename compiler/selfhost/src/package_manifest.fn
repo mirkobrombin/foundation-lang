@@ -614,11 +614,11 @@ fn parsePackageManifest(
                             None: addPackageError(&result.errors, filePath, lineNumber, 1,
                                 "FDN4007", "expected one supported language level")
                             Some(value): {
-                                if value != 1 || languageSeen {
+                                if (value != 1 && value != 2) || languageSeen {
                                     addPackageError(&result.errors, filePath, lineNumber, 1,
                                         "FDN4007", "expected one supported language level")
                                 } else {
-                                    manifest.language = 1
+                                    manifest.language = if value == 2 { 2 } else { 1 }
                                     manifest.languageExplicit = true
                                     manifest.sdk = packageRequirement {
                                         kind = .Any

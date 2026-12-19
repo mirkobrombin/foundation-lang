@@ -202,6 +202,26 @@ fn analyzeSemanticStatement(
             analyzer.state.unsafeDepth -= 1
             statementValue.UnsafeValue(payload)
         }
+        AssumeValue(payload): {
+            var expected = boolSemanticType()
+            var expressionType = analyzeSemanticExpression(
+                &analyzer, &source, payload.expression,
+                expectedSemanticType(&expected), .Inspect)
+            requireSameSemanticType(
+                &analyzer, &source, &expected, &expressionType, span,
+                "assume expression")
+            statementValue.AssumeValue(payload)
+        }
+        ProveValue(payload): {
+            var expected = boolSemanticType()
+            var expressionType = analyzeSemanticExpression(
+                &analyzer, &source, payload.expression,
+                expectedSemanticType(&expected), .Inspect)
+            requireSameSemanticType(
+                &analyzer, &source, &expected, &expressionType, span,
+                "prove expression")
+            statementValue.ProveValue(payload)
+        }
     }
     source.statements.restore(statement, $statementNode {
         value = restored span = span

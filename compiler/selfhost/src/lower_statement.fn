@@ -12,6 +12,17 @@ fn lowerDropsAt(&values arena<own arena<u64>>, index u64) own arena<u64> {
     result
 }
 
+fn semanticProofOnlyStatement(&source program, statement u64) bool {
+    const selected = source.statements.take(statement)
+    const node = match selected {
+        None: panic("statement slot is empty")
+        Some(node): node
+    }
+    const result = node.value.IsProofOnly()
+    source.statements.restore(statement, $node)
+    result
+}
+
 fn lowerSemanticBlock(
     &source program,
     &model semanticModel,
@@ -36,15 +47,18 @@ fn lowerSemanticBlock(
             None: panic("block statement list invariant failed")
             Some(statement): statement
         }
-        discard statements.add(lowerSemanticStatement(
-                &source,
-                &model,
-                &function,
-                &expressionMap,
-                &statementMap,
-                &blockMap,
-                statement
-            ))
+        const proofOnly = semanticProofOnlyStatement(&source, statement)
+        if !proofOnly {
+            discard statements.add(lowerSemanticStatement(
+                    &source,
+                    &model,
+                    &function,
+                    &expressionMap,
+                    &statementMap,
+                    &blockMap,
+                    statement
+                ))
+        }
         pending.PushFront(statement)
     }
     while !pending.IsEmpty() {
@@ -281,6 +295,8 @@ fn lowerSemanticStatement(
             })
             statementValue.UnsafeValue(payload)
         }
+        AssumeValue(payload): statementValue.AssumeValue(payload)
+        ProveValue(payload): statementValue.ProveValue(payload)
     }
     source.statements.restore(statement, $statementNode {
         value = restored span = span

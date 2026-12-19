@@ -1,0 +1,284 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.path
+import std.text
+
+fn piiBinaryOperatorText(operation binaryOperator) String {
+    match operation {
+        Add: "+"
+        Subtract: "-"
+        Multiply: "*"
+        Divide: "/"
+        Remainder: "%"
+        ShiftLeft: "<<"
+        ShiftRight: ">>"
+        BitwiseAnd: "&"
+        BitwiseXor: "^"
+        BitwiseOr: "|"
+        Equal: "=="
+        NotEqual: "!="
+        Less: "<"
+        LessEqual: "<="
+        Greater: ">"
+        GreaterEqual: ">="
+        And: "&&"
+        Or: "||"
+    }
+}
+
+fn piiUnaryOperatorText(operation unaryOperator) String {
+    match operation {
+        Negate: "-"
+        Not: "!"
+        BitwiseNot: "~"
+        Dereference: "*"
+    }
+}
+
+fn piiRenderExpressionList(
+    &source program,
+    &values collections.List<u64>,
+    depth u64
+) String {
+    var result = ""
+    var pending = collections.NewList<u64>()
+    while !values.IsEmpty() {
+        const expression = match values.PopFront() {
+            None: panic("expression list invariant failed")
+            Some(found): found
+        }
+        if !text.IsEmpty(result) {
+            result += ", "
+        }
+        result += piiRenderExpression(&source, expression, depth - 1)
+        pending.PushFront(expression)
+    }
+    while !pending.IsEmpty() {
+        const expression = match pending.PopFront() {
+            None: panic("expression restore invariant failed")
+            Some(found): found
+        }
+        values.PushFront(expression)
+    }
+    result
+}
+
+fn piiRenderExpression(
+    &source program,
+    expression u64,
+    depth u64
+) String {
+    if depth == 0 || expression >= source.expressions.len() {
+        return "<expression>"
+    }
+    var node = match source.expressions.take(expression) {
+        None: panic("expression slot is empty")
+        Some(found): found
+    }
+    const expressionNode { value, span } = node
+    discard span
+    var rendered = "<expression>"
+    const restored = match value {
+        Integer(payload): {
+            var textValue = format.U64(payload.magnitude)
+            if payload.negative {
+                textValue = "-" + textValue
+            }
+            rendered = textValue
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): {
+            rendered = text.Copy(payload.text)
+            expressionValue.Floating(payload)
+        }
+        Boolean(payload): {
+            rendered = "true" if payload.value else "false"
+            expressionValue.Boolean(payload)
+        }
+        StringValue(payload): {
+            rendered = applicationJSONString(payload.value)
+            expressionValue.StringValue(payload)
+        }
+        Name(payload): {
+            rendered = text.Copy(payload.name)
+            expressionValue.Name(payload)
+        }
+        Array(payload): {
+            var current = payload
+            rendered = "[" + piiRenderExpressionList(
+                &source, &current.elements, depth) + "]"
+            expressionValue.Array(current)
+        }
+        Unary(payload): {
+            rendered = "(" + piiUnaryOperatorText(payload.operation) +
+                piiRenderExpression(&source, payload.operand, depth - 1) + ")"
+            expressionValue.Unary(payload)
+        }
+        Binary(payload): {
+            rendered = "(" +
+                piiRenderExpression(&source, payload.left, depth - 1) + " " +
+                piiBinaryOperatorText(payload.operation) + " " +
+                piiRenderExpression(&source, payload.right, depth - 1) + ")"
+            expressionValue.Binary(payload)
+        }
+        Ownership(payload): {
+            rendered = "(" + piiRenderExpression(
+                &source, payload.operand, depth - 1) + ")"
+            expressionValue.Ownership(payload)
+        }
+        Call(payload): {
+            var current = payload
+            rendered = text.Copy(current.callee) + "(" +
+                piiRenderExpressionList(&source, &current.arguments, depth) + ")"
+            expressionValue.Call(current)
+        }
+        Index(payload): {
+            rendered = piiRenderExpression(
+                &source, payload.base, depth - 1) + "[" +
+                piiRenderExpression(&source, payload.index, depth - 1) + "]"
+            expressionValue.Index(payload)
+        }
+        Conditional(payload): {
+            rendered = "(if " + piiRenderExpression(
+                &source, payload.condition, depth - 1) + " then " +
+                piiRenderExpression(&source, payload.thenValue, depth - 1) +
+                " else " + piiRenderExpression(
+                &source, payload.elseValue, depth - 1) + ")"
+            expressionValue.Conditional(payload)
+        }
+        StructValue(payload): expressionValue.StructValue(payload)
+        Member(payload): expressionValue.Member(payload)
+        Replace(payload): expressionValue.Replace(payload)
+        Spawn(payload): expressionValue.Spawn(payload)
+        MatchValue(payload): expressionValue.MatchValue(payload)
+        FunctionValue(payload): expressionValue.FunctionValue(payload)
+    }
+    source.expressions.restore(expression, $expressionNode {
+        value = restored
+        span = span
+    })
+    rendered
+}
+
+fn piiSpecificationRequires(
+    &source program,
+    &values collections.List<u64>
+) own arena<String> {
+    var result = newArena<String>()
+    var pending = collections.NewList<u64>()
+    while !values.IsEmpty() {
+        const expression = match values.PopFront() {
+            None: panic("clause list invariant failed")
+            Some(found): found
+        }
+        discard result.add(piiRenderExpression(&source, expression, 32))
+        pending.PushFront(expression)
+    }
+    while !pending.IsEmpty() {
+        const expression = match pending.PopFront() {
+            None: panic("clause restore invariant failed")
+            Some(found): found
+        }
+        values.PushFront(expression)
+    }
+    result
+}
+
+fn piiAttachSpecifications(
+    &value packageInterface,
+    &loaded loadedProject,
+    packageName String
+) void {
+    var index u64 = 0
+    while index < loaded.program.functions.len() {
+        var declaration = match loaded.program.functions.take(index) {
+            None: panic("function declaration slot is empty")
+            Some(found): found
+        }
+        const hasSpecification = declaration.specFunction ||
+            declaration.proved || declaration.total ||
+            declaration.requires.Len() != 0 ||
+            declaration.ensures.Len() != 0
+        const included = declaration.packageName == packageName &&
+            hasSpecification
+        if !included {
+            loaded.program.functions.restore(index, $declaration)
+            index += 1
+            continue
+        }
+        const name = text.Copy(declaration.name)
+        const specFunction = declaration.specFunction
+        const proved = declaration.proved ||
+            hasNamedAttribute(&declaration.attributes, "proved")
+        const total = declaration.total ||
+            hasNamedAttribute(&declaration.attributes, "total")
+        const span = declaration.span
+        const sourcePath = path.Normalize(text.Copy(declaration.sourcePath))
+        const resultType = displayTypeSyntax(&declaration.returnType)
+        var parameters = newArena<piiSpecificationParameter>()
+        var pendingParameters = collections.NewList<parameter>()
+        while !declaration.parameters.IsEmpty() {
+            var parameter = match declaration.parameters.PopFront() {
+                None: panic("parameter list invariant failed")
+                Some(found): found
+            }
+            discard parameters.add(piiSpecificationParameter {
+                name = text.Copy(parameter.name)
+                type = displayTypeSyntax(&parameter.type)
+            })
+            pendingParameters.PushFront($parameter)
+        }
+        while !pendingParameters.IsEmpty() {
+            const parameter = match pendingParameters.PopFront() {
+                None: panic("parameter restore invariant failed")
+                Some(found): found
+            }
+            declaration.parameters.PushFront($parameter)
+        }
+        var requires = piiSpecificationRequires(
+            &loaded.program, &declaration.requires)
+        var ensures = piiSpecificationRequires(
+            &loaded.program, &declaration.ensures)
+        var decreases = ""
+        match declaration.decreases {
+            None: {}
+            Some(expression): {
+                decreases = piiRenderExpression(
+                    &loaded.program, expression, 32)
+            }
+        }
+        loaded.program.functions.restore(index, $declaration)
+        var body = ""
+        if specFunction {
+            match vSpecFunctionBodyExpression(&loaded.program, index) {
+                None: {}
+                Some(expression): {
+                    body = piiRenderExpression(
+                        &loaded.program, expression, 32)
+                }
+            }
+        }
+        discard value.specifications.add(piiSpecification {
+            foundationName = name
+            specFunction = specFunction
+            proved = proved
+            total = total
+            parameters = parameters
+            result = resultType
+            requires = requires
+            ensures = ensures
+            decreases = decreases
+            body = body
+            source = piiSourceSpan {
+                path = sourcePath
+                offset = span.offset
+                length = span.length
+                line = span.line
+                column = span.column
+            }
+        })
+        index += 1
+    }
+}

@@ -149,7 +149,16 @@ fn analyzeCompilerProjectWithOverlays(
     )
     const semanticAnalysis { model diagnostics as semanticDiagnostics } = analysis
     collectCompilerDiagnostics($semanticDiagnostics, &result.diagnostics)
-    result.model = model
+    match model {
+        None: {}
+        Some(found): {
+            var semantic = found
+            var verification = newDiagnostics()
+            verifyLanguageTwo(&loaded, &semantic, &verification, target)
+            collectCompilerDiagnostics($verification, &result.diagnostics)
+            result.model = .Some(semantic)
+        }
+    }
     result.loaded = loaded
     result
 }

@@ -1080,13 +1080,20 @@ fn linkProjectStatement(
             statementValue.IfValue(payload)
         }
         WhileValue(payload): {
+            var current = payload
             linkProjectExpression(
-                &source, payload.condition, currentPackage, &aliases, &symbols,
+                &source, current.condition, currentPackage, &aliases, &symbols,
+                &typeParameters, &diagnostics)
+            linkProjectExpressionList(
+                &source, &current.invariants, currentPackage, &aliases, &symbols,
+                &typeParameters, &diagnostics)
+            linkProjectOptionalExpression(
+                &source, current.decreases, currentPackage, &aliases, &symbols,
                 &typeParameters, &diagnostics)
             linkProjectBlock(
-                &source, payload.body, currentPackage, &aliases, &symbols,
+                &source, current.body, currentPackage, &aliases, &symbols,
                 &typeParameters, &diagnostics)
-            statementValue.WhileValue(payload)
+            statementValue.WhileValue(current)
         }
         ForValue(payload): {
             linkProjectExpression(
@@ -1107,6 +1114,18 @@ fn linkProjectStatement(
                 &source, payload.body, currentPackage, &aliases, &symbols,
                 &typeParameters, &diagnostics)
             statementValue.UnsafeValue(payload)
+        }
+        AssumeValue(payload): {
+            linkProjectExpression(
+                &source, payload.expression, currentPackage, &aliases, &symbols,
+                &typeParameters, &diagnostics)
+            statementValue.AssumeValue(payload)
+        }
+        ProveValue(payload): {
+            linkProjectExpression(
+                &source, payload.expression, currentPackage, &aliases, &symbols,
+                &typeParameters, &diagnostics)
+            statementValue.ProveValue(payload)
         }
     }
     source.statements.restore(statement, $statementNode {

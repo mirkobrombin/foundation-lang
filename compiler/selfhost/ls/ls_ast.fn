@@ -509,6 +509,16 @@ fn lsStatement(&syntax program, id u64) lsStmtInfo {
             info.body = payload.body
             statementValue.UnsafeValue(payload)
         }
+        AssumeValue(payload): {
+            info.kind = "AssumeValue"
+            discard info.children.add(payload.expression)
+            statementValue.AssumeValue(payload)
+        }
+        ProveValue(payload): {
+            info.kind = "ProveValue"
+            discard info.children.add(payload.expression)
+            statementValue.ProveValue(payload)
+        }
     }
     syntax.statements.restore(id, $statementNode { value = restored span = span })
     info

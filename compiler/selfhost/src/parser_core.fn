@@ -453,6 +453,26 @@ methods parser {
                 }
                 continue
             }
+            if self.check(.Identifier) && self.currentToken().text == "spec" &&
+                tokenCode(self.peekToken(1).kind) == tokenCode(.Fn) {
+                self.skip()
+                var declaration = self.parseFunction(false, false)
+                declaration.specFunction = true
+                declaration.exported = false
+                declaration.proved = hasNamedAttribute(
+                    &declarationAttributes, "proved")
+                declaration.total = hasNamedAttribute(
+                    &declarationAttributes, "total")
+                declaration.attributes = declarationAttributes
+                if declarationSelected {
+                    discard self.program.functions.add($declaration)
+                } else {
+                    discard declaration
+                    self.restoreProgram(
+                        expressionCount, statementCount, blockCount, functionCount)
+                }
+                continue
+            }
             if self.check(.Fn) || self.check(.Task) || self.check(.Extern) {
                 const external = self.check(.Extern)
                 const taskFunction = self.check(.Task)
@@ -461,6 +481,10 @@ methods parser {
                     &declarationAttributes, "blocking")
                 declaration.callback = hasNamedAttribute(
                     &declarationAttributes, "callback")
+                declaration.proved = hasNamedAttribute(
+                    &declarationAttributes, "proved")
+                declaration.total = hasNamedAttribute(
+                    &declarationAttributes, "total")
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
                     discard self.program.functions.add($declaration)

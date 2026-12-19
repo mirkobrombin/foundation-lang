@@ -104,6 +104,26 @@ fn cComparisonValue(
     }
 }
 
+fn cArithmeticUnchecked(
+    operation firBinaryOperator,
+    &valueType semanticType,
+    left String,
+    right String
+) String {
+    if !isSemanticInteger(&valueType) || isSemanticFloating(&valueType) {
+        return ""
+    }
+    const typeName = cTypeName(&valueType)
+    match operation {
+        Add: "(" + typeName + ")(" + left + " + " + right + ")"
+        Subtract: "(" + typeName + ")(" + left + " - " + right + ")"
+        Multiply: "(" + typeName + ")(" + left + " * " + right + ")"
+        Divide: "(" + typeName + ")(" + left + " / " + right + ")"
+        Remainder: "(" + typeName + ")(" + left + " % " + right + ")"
+        _: ""
+    }
+}
+
 fn cEmitBinaryExpression(
     &builder text.Builder,
     &program firProgram,
@@ -112,7 +132,8 @@ fn cEmitBinaryExpression(
     binary firBinaryExpression,
     &valueType semanticType,
     span sourceSpan,
-    depth u64
+    depth u64,
+    proved bool
 ) cEmittedExpression {
     var left = cEmitExpression(
         &builder, &program, &function, &state, binary.left, depth)
@@ -153,8 +174,15 @@ fn cEmitBinaryExpression(
         if cArithmeticCalls(binary.operation, &valueType) {
             cEmitLocation(&builder, span, depth)
         }
-        const arithmetic = cArithmeticValue(binary.operation, &valueType,
+        var arithmetic = cArithmeticValue(binary.operation, &valueType,
             left.value, right.value, cLocationArguments(span))
+        if proved {
+            const unchecked = cArithmeticUnchecked(
+                binary.operation, &valueType, left.value, right.value)
+            if !text.IsEmpty(unchecked) {
+                arithmetic = unchecked
+            }
+        }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = " + arithmetic + ";\n")
     } else {

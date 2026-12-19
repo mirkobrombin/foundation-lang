@@ -14,7 +14,8 @@ fn llvmEmitArithmetic(
     operation firBinaryOperator,
     &type semanticType,
     left String,
-    right String
+    right String,
+    proved bool
 ) String {
     if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
         if type.arguments.len() != 1 {
@@ -75,6 +76,27 @@ fn llvmEmitArithmetic(
         llvmInstruction(&builder, &state, result + " = " + opcode + " " +
             llvmTypeName(&program, &type) + " " + left + ", " + right)
         return result
+    }
+    if proved {
+        const signed = isSignedSemanticInteger(&type)
+        var opcode = ""
+        match operation {
+            Add: { opcode = "add" }
+            Subtract: { opcode = "sub" }
+            Multiply: { opcode = "mul" }
+            Divide: {
+                opcode = "sdiv" if signed else "udiv"
+            }
+            Remainder: {
+                opcode = "srem" if signed else "urem"
+            }
+            _: {}
+        }
+        if !text.IsEmpty(opcode) {
+            llvmInstruction(&builder, &state, result + " = " + opcode + " " +
+                llvmTypeName(&program, &type) + " " + left + ", " + right)
+            return result
+        }
     }
     llvmEmitCheckedInteger(
         &program, &builder, &module, &state, operation, &type, left, right)
@@ -207,7 +229,8 @@ fn llvmEmitBinaryExpression(
     &function firFunction,
     &state llvmFunctionEmission,
     binary firBinaryExpression,
-    &valueType semanticType
+    &valueType semanticType,
+    proved bool
 ) llvmEmittedValue {
     if match binary.operation { And: true Or: true _: false } {
         return llvmEmitLogical(&builder, &module, &program, &function,
@@ -223,7 +246,7 @@ fn llvmEmitBinaryExpression(
     const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
     if llvmBinaryArithmetic(binary.operation) {
         const result = llvmEmitArithmetic(&program, &builder, &module, &state,
-            binary.operation, &valueType, leftValue, rightValue)
+            binary.operation, &valueType, leftValue, rightValue, proved)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,
             &function, &state, binary.left, &left)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,

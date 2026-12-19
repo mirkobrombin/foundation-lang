@@ -155,6 +155,20 @@ jobs:
             ctest --preset dev --output-on-failure --parallel 4 "${exclude[@]}"
           done
 
+      - name: Differential backends
+        if: runner.os == 'Linux' && matrix.cc == 'gcc'
+        env:
+          FOUNDATION_SDK_ROOT: ${{ github.workspace }}
+          FOUNDATIONC: ${{ github.workspace }}/build/dev/foundationc
+        run: python3 tests/differential/run.py --compiler build/dev/foundationc
+
+      - name: Benchmark smoke
+        if: runner.os == 'Linux' && matrix.cc == 'gcc'
+        env:
+          FOUNDATION_SDK_ROOT: ${{ github.workspace }}
+          FOUNDATIONC: ${{ github.workspace }}/build/dev/foundationc
+        run: python3 benchmarks/bench.py --smoke --compiler build/dev/foundationc
+
       - name: Package SDK
         run: >-
           cmake

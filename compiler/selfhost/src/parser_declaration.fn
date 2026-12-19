@@ -10,6 +10,7 @@ struct pendingStateTransition {
     destination tokenSnapshot
     destinationArgument Option<tokenSnapshot>
     timeoutNanoseconds Option<u64>
+    requires own collections.List<u64>
 }
 
 struct parsedStateReference {
@@ -545,6 +546,34 @@ methods parser {
             .RightParen, "FDN1005", "expected ) after function parameters")
         const returnType = self.parseTypeSyntax(
             "FDN1007", "expected function return type")
+        var requiresList = collections.NewList<u64>()
+        var ensuresList = collections.NewList<u64>()
+        var decreasesExpression Option<u64> = .None
+        while self.check(.Identifier) {
+            const clause = self.currentToken()
+            if clause.text == "requires" {
+                self.skip()
+                requiresList.PushFront(self.parseExpression())
+                continue
+            }
+            if clause.text == "ensures" {
+                self.skip()
+                ensuresList.PushFront(self.parseExpression())
+                continue
+            }
+            if clause.text == "decreases" {
+                self.skip()
+                const measure = self.parseExpression()
+                match decreasesExpression {
+                    None: { decreasesExpression = .Some(measure) }
+                    Some(_): self.diagnostics.reportError(
+                        "FDN2608", "function has more than one decreases clause",
+                        clause.span)
+                }
+                continue
+            }
+            break
+        }
         var cSymbol Option<String> = .None
         var hasBody = true
         if external {
@@ -599,6 +628,9 @@ methods parser {
             constructor = false
             typeParameterConstraints = functionConstraints
             variadic = variadic
+            requires = requiresList
+            ensures = ensuresList
+            decreases = decreasesExpression
         }
     }
 
@@ -841,6 +873,34 @@ methods parser {
             returnType = self.parseTypeSyntax(
                 "FDN1105", "expected method return type")
         }
+        var requiresList = collections.NewList<u64>()
+        var ensuresList = collections.NewList<u64>()
+        var decreasesExpression Option<u64> = .None
+        while self.check(.Identifier) {
+            const clause = self.currentToken()
+            if clause.text == "requires" {
+                self.skip()
+                requiresList.PushFront(self.parseExpression())
+                continue
+            }
+            if clause.text == "ensures" {
+                self.skip()
+                ensuresList.PushFront(self.parseExpression())
+                continue
+            }
+            if clause.text == "decreases" {
+                self.skip()
+                const measure = self.parseExpression()
+                match decreasesExpression {
+                    None: { decreasesExpression = .Some(measure) }
+                    Some(_): self.diagnostics.reportError(
+                        "FDN2608", "method has more than one decreases clause",
+                        clause.span)
+                }
+                continue
+            }
+            break
+        }
         const previousContext = self.activateGenericContext(&ownerTypeParameters)
         const body = self.parseBlock(returnType.name != "void")
         self.restoreGenericContext($previousContext)
@@ -876,6 +936,9 @@ methods parser {
             constructor = constructor
             typeParameterConstraints = copyOptionalTypeList(
                 &ownerTypeParameters.constraints)
+            requires = requiresList
+            ensures = ensuresList
+            decreases = decreasesExpression
         }
     }
 
@@ -1096,6 +1159,18 @@ methods parser {
         const name = self.expectToken(
             .Identifier, "FDN1191", "expected state machine name")
         var typeParameters = self.parseTypeParameters()
+        var stateInvariant Option<u64> = .None
+        while self.check(.Identifier) && self.currentToken().text == "invariant" {
+            const clause = self.currentToken()
+            self.skip()
+            const invariantExpression = self.parseExpression()
+            match stateInvariant {
+                None: { stateInvariant = .Some(invariantExpression) }
+                Some(_): self.diagnostics.reportError(
+                    "FDN2611", "state machine has more than one invariant clause",
+                    clause.span)
+            }
+        }
         discard self.expectToken(
             .LeftBrace, "FDN1193", "expected { after state machine name")
         var states = collections.NewList<enumVariant>()
@@ -1252,6 +1327,12 @@ methods parser {
                         )
                     }
                 }
+                var transitionRequires = collections.NewList<u64>()
+                while self.check(.Identifier) &&
+                    self.currentToken().text == "requires" {
+                    self.skip()
+                    transitionRequires.PushFront(self.parseExpression())
+                }
                 transitions.PushFront($pendingStateTransition {
                     event = event
                     parameters = reverseList($parameters)
@@ -1259,6 +1340,7 @@ methods parser {
                     destination = destination
                     destinationArgument = destinationArgument
                     timeoutNanoseconds = timeoutNanoseconds
+                    requires = transitionRequires
                 })
             } else {
                 self.diagnostics.reportError(
@@ -1388,6 +1470,8 @@ methods parser {
             functionParameters.PushFront($receiverParameter(
                     name.text, &typeParameters.names, .Edit, name.span))
             const functionSources = copyU64List(&sourceVariants)
+            const transitionRequires = replace transition.requires with
+                collections.NewList<u64>()
             const body = self.addBlock(
                 collections.NewList<u64>(), transition.event.span)
             discard self.program.functions.add($functionDeclaration {
@@ -1423,6 +1507,7 @@ methods parser {
                     destinationParameter = destinationParameter
                     timeoutNanoseconds = metadataTimeout
                 })
+                requires = transitionRequires
                 workflow = .None
                 inferredReturn = false
                 transferableTypeParameters = copyBoolList(
@@ -1508,6 +1593,7 @@ methods parser {
             attributes = collections.NewList<attributeApplication>()
             stateMachine = true
             generated = false
+            stateInvariant = stateInvariant
         })
         var errorVariants = collections.NewList<enumVariant>()
         errorVariants.PushFront($enumVariant {

@@ -10,6 +10,7 @@ struct variableStatement {
     elseBinding Option<String>
     elseBlock Option<u64>
     fallback Option<u64>
+    safetyProof bool = false
 }
 
 struct structPatternField {
@@ -32,6 +33,7 @@ struct assignmentStatement {
 
 struct expressionStatement {
     expression u64
+    safetyProof bool = false
 }
 
 struct resultElseStatement {
@@ -47,6 +49,7 @@ struct returnStatement {
 
 struct discardStatement {
     value u64
+    safetyProof bool = false
 }
 
 struct ifStatement {
@@ -58,6 +61,8 @@ struct ifStatement {
 struct whileStatement {
     condition u64
     body u64
+    invariants own collections.List<u64> = collections.NewList<u64>()
+    decreases Option<u64> = .None
 }
 
 struct forStatement {
@@ -94,6 +99,15 @@ struct unsafeStatement {
     safetyProof bool
 }
 
+struct assumeStatement {
+    expression u64
+    safetyProof bool
+}
+
+struct proveStatement {
+    expression u64
+}
+
 enum statementValue {
     Variable(variableStatement)
     StructDestructure(structDestructureStatement)
@@ -109,11 +123,23 @@ enum statementValue {
     ContinueValue
     SelectValue(selectStatement)
     UnsafeValue(unsafeStatement)
+    AssumeValue(assumeStatement)
+    ProveValue(proveStatement)
 }
 
 struct statementNode {
     value statementValue
     span sourceSpan
+}
+
+methods statementValue {
+    fn IsProofOnly(self) bool {
+        match self {
+            AssumeValue(_): true
+            ProveValue(_): true
+            _: false
+        }
+    }
 }
 
 struct blockNode {

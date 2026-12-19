@@ -196,6 +196,7 @@ fn remapProjectStatement(
         }
         Expression(payload): statementValue.Expression(expressionStatement {
             expression = payload.expression + expressionOffset
+            safetyProof = payload.safetyProof
         })
         ResultElse(payload): {
             var value = payload
@@ -210,6 +211,7 @@ fn remapProjectStatement(
         }
         DiscardValue(payload): statementValue.DiscardValue(discardStatement {
             value = payload.value + expressionOffset
+            safetyProof = payload.safetyProof
         })
         IfValue(payload): {
             var value = payload
@@ -218,10 +220,15 @@ fn remapProjectStatement(
             value.elseBlock = remapProjectOptionalID(value.elseBlock, blockOffset)
             statementValue.IfValue(value)
         }
-        WhileValue(payload): statementValue.WhileValue(whileStatement {
-            condition = payload.condition + expressionOffset
-            body = payload.body + blockOffset
-        })
+        WhileValue(payload): {
+            var value = payload
+            value.condition += expressionOffset
+            value.body += blockOffset
+            remapProjectIDList(&value.invariants, expressionOffset)
+            value.decreases = remapProjectOptionalID(
+                value.decreases, expressionOffset)
+            statementValue.WhileValue(value)
+        }
         ForValue(payload): {
             var value = payload
             value.sequence += expressionOffset
@@ -258,6 +265,13 @@ fn remapProjectStatement(
         UnsafeValue(payload): statementValue.UnsafeValue(unsafeStatement {
             body = payload.body + blockOffset
             safetyProof = payload.safetyProof
+        })
+        AssumeValue(payload): statementValue.AssumeValue(assumeStatement {
+            expression = payload.expression + expressionOffset
+            safetyProof = payload.safetyProof
+        })
+        ProveValue(payload): statementValue.ProveValue(proveStatement {
+            expression = payload.expression + expressionOffset
         })
         BreakValue: statementValue.BreakValue
         ContinueValue: statementValue.ContinueValue
@@ -400,6 +414,8 @@ fn moveProjectEnums(
             variants.PushFront($variant)
         }
         declaration.variants = reverseList($variants)
+        declaration.stateInvariant = remapProjectOptionalID(
+            declaration.stateInvariant, expressionOffset)
         discard target.add($declaration)
         index += 1
     }
@@ -473,6 +489,10 @@ fn moveProjectFunctions(
             Some(value): value
         }
         declaration.body += blockOffset
+        remapProjectIDList(&declaration.requires, expressionOffset)
+        remapProjectIDList(&declaration.ensures, expressionOffset)
+        declaration.decreases = remapProjectOptionalID(
+            declaration.decreases, expressionOffset)
         remapProjectAttributes(&declaration.attributes, expressionOffset)
         var parameters = collections.NewList<parameter>()
         while !declaration.parameters.IsEmpty() {

@@ -263,11 +263,38 @@ fn addFirExpression(
     $type semanticType,
     span sourceSpan
 ) u64 {
-    function.expressions.add($firExpression {
+    const id = function.expressions.add($firExpression {
         value = value
         type = type
         span = span
     })
+    discard function.provedChecks.add(false)
+    id
+}
+
+fn firExpressionProved(&function firFunction, id u64) bool {
+    if id >= function.provedChecks.len() return false
+    const selected = function.provedChecks.take(id)
+    const value = match selected {
+        None: panic("proved check slot is empty")
+        Some(found): found
+    }
+    function.provedChecks.restore(id, value)
+    value
+}
+
+fn setFirExpressionProved(
+    &function firFunction,
+    id u64,
+    value bool
+) void {
+    if id >= function.provedChecks.len() return
+    const selected = function.provedChecks.take(id)
+    match selected {
+        None: panic("proved check slot is empty")
+        Some(_): {}
+    }
+    function.provedChecks.restore(id, value)
 }
 
 fn addFirStatement(
