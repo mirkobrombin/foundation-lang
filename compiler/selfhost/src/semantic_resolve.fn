@@ -1289,18 +1289,10 @@ fn pendingSemanticReadView() u64 {
 
 fn containsSemanticRecord(&value semanticType) bool {
     if value.kind.Matches("StructValue") || value.kind.Matches("EnumValue") return true
-    var index u64 = 0
-    while index < value.arguments.len() {
-        var argument = match value.arguments.take(index) {
-            None: panic("semantic type argument slot is empty")
-            Some(argument): argument
-        }
-        const found = containsSemanticRecord(&argument)
-        value.arguments.restore(index, $argument)
-        if found return true
-        index += 1
-    }
-    false
+    if !value.kind.Matches("Array") && !value.kind.Matches("View") return false
+    if value.arguments.len() != 1 return false
+    var element = semanticTypeArgument(&value, 0)
+    containsSemanticRecord(&element)
 }
 
 /// Function types resolved before struct fields and enum payloads give each pending read parameter its view once copy semantics are known.
