@@ -576,3 +576,28 @@ fn expectResult($value Result<void, fs.HostError>) void {
         }
     }
 }
+
+test "automatic ThinLTO cache requires a writable absolute directory" {
+    const workspace = fs.CreateTempDirectory(".", ".foundation-cache-test-") else error {
+        discard error
+        panic("cannot create cache test directory")
+    }
+    const root = fs.Canonicalize(workspace) else error {
+        discard error
+        panic("cannot locate cache test directory")
+    }
+    const cache = path.Join(root, "thinlto")
+    expect(!optionStringPresent(compilerThinCacheAt(".", false)))
+    expect(!optionStringPresent(compilerThinCacheAt(root, true)))
+    expectResult(fs.WriteTextAtomic(cache, "occupied", 64))
+    expect(!optionStringPresent(compilerThinCacheAt(root, false)))
+    expectResult(fs.RemoveFile(cache))
+    for unused in [0, 1] {
+        discard unused
+        match compilerThinCacheAt(root, false) {
+            None: { panic("missing automatic cache") }
+            Some(directory): { expect(directory == cache) }
+        }
+    }
+    expectResult(fs.RemoveTree(root, 100, 8))
+}

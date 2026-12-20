@@ -606,6 +606,40 @@ fn addCompilerPackageNativeOptions(
     collectCompilerSharedPackages(&project, target, &options)
 }
 
+fn compilerAutomaticThinCache() Option<String> {
+    const home = match defaultFoundationHome() {
+        None: { return .None }
+        Some(value): value
+    }
+    compilerThinCacheAt(home, compilerConfiguredProgram("FOUNDATION_NO_LLVM_CACHE", "") == "1")
+}
+
+fn compilerThinCacheAt(home String, disabled bool) Option<String> {
+    if disabled || !path.IsAbsolute(home) return .None
+    const directory = path.Join(home, "thinlto")
+    fs.CreateDirectory(directory) else error {
+        discard error
+        return .None
+    }
+    const kind = fs.Kind(directory) else error {
+        discard error
+        return .None
+    }
+    match kind {
+        Directory: {}
+        _: { return .None }
+    }
+    const probe = fs.CreateTempFile(directory, ".probe-") else error {
+        discard error
+        return .None
+    }
+    fs.RemoveFile(probe) else error {
+        discard error
+        return .None
+    }
+    .Some(directory)
+}
+
 // Writes the generated program for the backend: C source, or an object file that LLVM emits for
 // the target. Yields the path the C compiler receives, or none after a reported failure.
 fn writeCompilerGeneratedProgram(
@@ -641,7 +675,13 @@ fn writeCompilerGeneratedProgram(
         const batched = bitcode && !incremental && program.consumeBodies &&
             sameTarget(target.platform, .Linux) && text.ByteLen(module) >= 134217728
         if batched {
-            options.incrementalCache = .Some(path.Join(directory, "thin"))
+            options.incrementalCache = match compilerAutomaticThinCache() {
+                Some(cache): {
+                    options.automaticThinCache = true
+                    .Some(cache)
+                }
+                None: .Some(path.Join(directory, "thin"))
+            }
             options.codegenJobs = 1
         }
         if !writeCompilerObject(input, &target, $module, object, true, bitcode,

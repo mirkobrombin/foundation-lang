@@ -96,8 +96,16 @@ to reuse native code for unchanged source modules in subsequent host builds. Thi
 and requires matching Clang and LLD on Linux or macOS. The compiler checks and lowers the whole
 program, then splits its LLVM module by source file. LLD reuses cached machine code when the
 module and the definitions it imports remain the same. Keep the cache directory between builds
-and use a directory writable only by trusted build processes. A build without this option uses
-the usual link-time optimization pipeline.
+and use a directory writable only by trusted build processes. For Linux builds with a matching LLVM
+toolchain, the compiler splits large programs (at least 128 MiB of LLVM IR) into batches
+and links them with a single ThinLTO worker. These builds automatically reuse native
+objects in `$FOUNDATION_HOME/thinlto`. On Linux the default is
+`$XDG_CACHE_HOME/foundation/thinlto` or `~/.cache/foundation/thinlto`.
+LLD periodically prunes this cache to the smaller of 2 GiB and 10% of available disk
+space and expires entries unused for a week. Set `FOUNDATION_NO_LLVM_CACHE=1` to use
+temporary storage instead. The compiler also uses temporary storage if it cannot
+create or write to the automatic cache. An explicit `--incremental-cache` or
+`FOUNDATION_LLVM_CACHE` selects the per-source layout and takes precedence.
 
 On incremental LLVM builds, `--codegen-jobs <n>` sets the upper limit for LLD and ThinLTO
 workers. The default is four, capped to the host's available logical CPUs.

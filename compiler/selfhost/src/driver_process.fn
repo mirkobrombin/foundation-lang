@@ -24,6 +24,7 @@ struct compilerNativeOptions {
     target compilerTargetOptions
     noRunOutput Option<String>
     incrementalCache Option<String> = .None
+    automaticThinCache bool = false
     codegenJobs u64 = 0
     codegenMemoryMiB u64 = 0
 }
@@ -472,7 +473,7 @@ fn compileGeneratedProgram(
         path.Join(path.Join(sdkRoot, "runtime"), "include")
     ) || !compilerAddNativeInputs(&command, generated, &options.inputs) ||
         (!text.IsEmpty(runtimeArchive) &&
-            !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
+        !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
         return 1
     }
@@ -723,6 +724,13 @@ fn compileGeneratedLlvm(
         if macos && (!compilerAddArgument(&command, "-Xlinker") ||
             !compilerAddArgument(&command, absolute)) {
             return 1
+        }
+        if options.automaticThinCache {
+            const policy = "--thinlto-cache-policy=cache_size_bytes=2g:cache_size=10%:prune_after=168h"
+            if !compilerAddArgument(&command, "-Xlinker") ||
+                !compilerAddArgument(&command, policy) {
+                return 1
+            }
         }
         const jobs = format.U64(compilerThinLtoJobs(&options))
         if !compilerAddArgument(&command, "-Xlinker") ||
