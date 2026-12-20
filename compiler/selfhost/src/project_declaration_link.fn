@@ -92,6 +92,9 @@ fn linkProjectAttributes(
             }
             discard resolved
         }
+        if text.StartsWith(application.name, "foundation.") {
+            source.applicationAttributes = true
+        }
         linkProjectAttributeArguments(
             &source, &application.arguments, currentPackage, &aliases, &symbols,
             &typeParameters, &diagnostics)
@@ -616,6 +619,7 @@ fn linkProjectFile(
     target targetPlatform,
     sdkRoot String
 ) bool {
+    file.program.linkedAttributes = true
     var aliases = validateProjectImports(
         &file.program, &symbols, target, sdkRoot, &diagnostics)
     const packageName = text.Copy(file.program.packageName)

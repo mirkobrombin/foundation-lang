@@ -1,3 +1,5 @@
+#include "foundation/runtime_core.h"
+
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/Analysis/ModuleSummaryAnalysis.h>
 #include <llvm/Analysis/ProfileSummaryInfo.h>
@@ -6,6 +8,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
@@ -15,6 +18,18 @@
 #include <map>
 #include <mutex>
 #include <string>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+extern "C" void *foundation_llvm_module_buffer(const fdn_string *source) {
+#if defined(__GLIBC__)
+    if (source->length >= 64 * 1024 * 1024) malloc_trim(0);
+#endif
+    return llvm::MemoryBuffer::getMemBufferCopy(
+        llvm::StringRef(source->data, source->length), "foundation.program").release();
+}
 
 extern "C" void foundation_llvm_initialize_targets() {
     static std::once_flag initialized;
@@ -43,17 +58,29 @@ extern "C" void *foundation_llvm_create_target_machine(
 }
 
 extern "C" std::int32_t foundation_llvm_write_thin_modules(
-    void *handle, const std::uint8_t *output) {
+    void *handle, const std::uint8_t *output, bool batched) {
     auto &module = *static_cast<llvm::Module *>(handle);
     const auto filename = reinterpret_cast<const char *>(output);
     const auto sourceKind = module.getContext().getMDKindID("fdn.source");
     std::map<llvm::StringRef, unsigned> partitions;
     llvm::DenseMap<const llvm::GlobalValue *, unsigned> owners;
+    unsigned last = 0;
+    unsigned instructions = 0;
     for (auto &function : module) {
-        if (const auto *source = function.getMetadata(sourceKind)) {
+        if (batched) {
+            if (function.isDeclaration()) continue;
+            const auto count = function.getInstructionCount();
+            if (last == 0 || instructions + count > 196608) {
+                ++last;
+                instructions = 0;
+            }
+            instructions += count;
+            owners[&function] = last;
+        } else if (const auto *source = function.getMetadata(sourceKind)) {
             const auto path = llvm::cast<llvm::MDString>(source->getOperand(0))->getString();
             const auto entry = partitions.try_emplace(path, partitions.size() + 1);
             owners[&function] = entry.first->second;
+            last = partitions.size();
         }
     }
 
@@ -66,7 +93,7 @@ extern "C" std::int32_t foundation_llvm_write_thin_modules(
         }
     }
 
-    for (unsigned index = 0; index <= partitions.size(); ++index) {
+    for (unsigned index = 0; index <= last; ++index) {
         llvm::ValueToValueMapTy values;
         auto part = llvm::CloneModule(module, values,
             [&](const llvm::GlobalValue *value) { return owners.lookup(value) == index; });

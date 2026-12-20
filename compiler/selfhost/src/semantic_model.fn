@@ -43,7 +43,7 @@ struct contractConversion {
     concreteType semanticType
     contractType semanticType
     targetType semanticType
-    methodTargets own arena<contractMethodTarget>
+    methodSet u64
 }
 
 struct callTarget {
@@ -296,33 +296,35 @@ struct forTarget {
 }
 
 struct semanticModel {
+    methodSetIndex own semanticSymbolTable
+    methodSets own arena<own arena<contractMethodTarget>>
     shellOutput Option<u64> = .None
     proofSafe own arena<bool> = newArena<bool>()
     expressionTypes own arena<semanticType>
     expressionReads own arena<bool>
-    expressionContractConversions own arena<Option<contractConversion>>
+    expressionContractConversions own semanticSlots<contractConversion>
     expressionLocals own arena<Option<u64>>
-    callTargets own arena<Option<callTarget>>
+    callTargets own semanticSlots<callTarget>
     emptyTests own arena<bool>
-    structTargets own arena<Option<structLiteralTarget>>
+    structTargets own semanticSlots<structLiteralTarget>
     expressionFields own arena<Option<u64>>
-    enumTargets own arena<Option<enumTarget>>
-    matchTargets own arena<Option<matchTarget>>
-    ownershipTargets own arena<Option<semanticOwnershipTarget>>
-    functionValueTargets own arena<Option<functionValueTarget>>
-    closureTargets own arena<Option<closureTarget>>
-    taskWaitTargets own arena<Option<taskWaitTarget>>
-    blockingCallTargets own arena<Option<blockingCallTarget>>
-    callbackCallTargets own arena<Option<callbackCallTarget>>
-    channelOperationTargets own arena<Option<channelOperationTarget>>
+    enumTargets own semanticSlots<enumTarget>
+    matchTargets own semanticSlots<matchTarget>
+    ownershipTargets own semanticSlots<semanticOwnershipTarget>
+    functionValueTargets own semanticSlots<functionValueTarget>
+    closureTargets own semanticSlots<closureTarget>
+    taskWaitTargets own semanticSlots<taskWaitTarget>
+    blockingCallTargets own semanticSlots<blockingCallTarget>
+    callbackCallTargets own semanticSlots<callbackCallTarget>
+    channelOperationTargets own semanticSlots<channelOperationTarget>
     channelSenderClones own arena<bool>
-    selectTargets own arena<Option<selectTarget>>
-    forTargets own arena<Option<forTarget>>
+    selectTargets own semanticSlots<selectTarget>
+    forTargets own semanticSlots<forTarget>
     expressionBorrowedClosures own arena<bool>
     expressionMoves own arena<bool>
     statementLocals own arena<Option<u64>>
     statementElseLocals own arena<Option<u64>>
-    statementStructTargets own arena<Option<structDestructureTarget>>
+    statementStructTargets own semanticSlots<structDestructureTarget>
     statementDrops own arena<own arena<u64>>
     blockDrops own arena<own arena<u64>>
     structs own arena<semanticStruct>
@@ -423,6 +425,131 @@ fn newSemanticContract() semanticContract {
     }
 }
 
+struct semanticCell<T> {
+    value Option<T>
+}
+
+struct semanticPage<T> {
+    cells [16]Option<own semanticCell<T>>
+    taken [16]bool
+}
+
+struct semanticSlots<T> {
+    pages own arena<own semanticPage<T>>
+    length u64
+
+    fn len(self) u64 {
+        self.length
+    }
+
+    fn extend(&self, length u64) void {
+        if length <= self.length return
+        while self.pages.len() <= (length - 1) / 16 {
+            discard self.pages.add(own semanticPage<T> {
+                cells = [
+                    .None, .None, .None, .None, .None, .None, .None, .None,
+                    .None, .None, .None, .None, .None, .None, .None, .None
+                ]
+                taken = [
+                    false, false, false, false, false, false, false, false,
+                    false, false, false, false, false, false, false, false
+                ]
+            })
+        }
+        self.length = length
+    }
+
+    fn take(&self, id u64) Option<Option<T>> {
+        if id >= self.length return .None
+        const slot = usize.From(id % 16)
+        const selected = match self.pages.take(id / 16) {
+            None: panic("missing semantic page")
+            Some(found): found
+        }
+        var page = selected
+        if page.taken[slot] {
+            self.pages.restore(id / 16, $page)
+            return .None
+        }
+        page.taken[slot] = true
+        var result Option<T> = .None
+        const previous = replace page.cells[slot] with .None
+        match previous {
+            None: {}
+            Some(found): {
+                var cell = found
+                result = replace cell.value with .None
+                page.cells[slot] = .Some(cell)
+            }
+        }
+        self.pages.restore(id / 16, $page)
+        .Some(result)
+    }
+
+    fn restore(&self, id u64, $value Option<T>) void {
+        if id >= self.length { panic("semantic slot out of bounds") }
+        const slot = usize.From(id % 16)
+        const selected = match self.pages.take(id / 16) {
+            None: panic("missing semantic page")
+            Some(found): found
+        }
+        var page = selected
+        if !page.taken[slot] { panic("occupied semantic slot") }
+        page.taken[slot] = false
+        const previous = replace page.cells[slot] with .None
+        match previous {
+            None: {
+                match value {
+                    None: {}
+                    Some(item): {
+                        page.cells[slot] = .Some(own semanticCell<T> { value = .Some(item) })
+                    }
+                }
+            }
+            Some(found): {
+                var cell = found
+                cell.value = value
+                page.cells[slot] = .Some(cell)
+            }
+        }
+        self.pages.restore(id / 16, $page)
+    }
+
+    fn truncate(&self, length u64) void {
+        if length >= self.length return
+        self.pages.truncate((length + 15) / 16)
+        if length % 16 != 0 {
+            const selected = match self.pages.take(length / 16) {
+                None: panic("missing semantic page")
+                Some(found): found
+            }
+            var page = selected
+            var index = length % 16
+            while index < 16 {
+                const slot = usize.From(index)
+                page.cells[slot] = .None
+                page.taken[slot] = false
+                index += 1
+            }
+            self.pages.restore(length / 16, $page)
+        }
+        self.length = length
+    }
+}
+
+fn newSemanticSlots<T>() own semanticSlots<T> {
+    own semanticSlots<T> { pages = newArena<own semanticPage<T>>() length = 0 }
+}
+
+fn setSemanticSlot<T>(&slots semanticSlots<T>, id u64, $value Option<T>) void {
+    const previous = match slots.take(id) {
+        None: panic("missing semantic slot")
+        Some(found): found
+    }
+    discard previous
+    slots.restore(id, $value)
+}
+
 fn addMissing<T>(&values arena<Option<T>>) void {
     var value Option<T> = .None
     discard values.add($value)
@@ -435,31 +562,33 @@ fn addEmptyIDs(&values arena<own arena<u64>>) void {
 
 fn emptySemanticModel() own semanticModel {
     own semanticModel {
+        methodSetIndex = newSemanticSymbolTableWithBuckets(256)
+        methodSets = newArena<own arena<contractMethodTarget>>()
         expressionTypes = newArena<semanticType>()
         expressionReads = newArena<bool>()
-        expressionContractConversions = newArena<Option<contractConversion>>()
+        expressionContractConversions = newSemanticSlots<contractConversion>()
         expressionLocals = newArena<Option<u64>>()
-        callTargets = newArena<Option<callTarget>>()
+        callTargets = newSemanticSlots<callTarget>()
         emptyTests = newArena<bool>()
-        structTargets = newArena<Option<structLiteralTarget>>()
+        structTargets = newSemanticSlots<structLiteralTarget>()
         expressionFields = newArena<Option<u64>>()
-        enumTargets = newArena<Option<enumTarget>>()
-        matchTargets = newArena<Option<matchTarget>>()
-        ownershipTargets = newArena<Option<semanticOwnershipTarget>>()
-        functionValueTargets = newArena<Option<functionValueTarget>>()
-        closureTargets = newArena<Option<closureTarget>>()
-        taskWaitTargets = newArena<Option<taskWaitTarget>>()
-        blockingCallTargets = newArena<Option<blockingCallTarget>>()
-        callbackCallTargets = newArena<Option<callbackCallTarget>>()
-        channelOperationTargets = newArena<Option<channelOperationTarget>>()
+        enumTargets = newSemanticSlots<enumTarget>()
+        matchTargets = newSemanticSlots<matchTarget>()
+        ownershipTargets = newSemanticSlots<semanticOwnershipTarget>()
+        functionValueTargets = newSemanticSlots<functionValueTarget>()
+        closureTargets = newSemanticSlots<closureTarget>()
+        taskWaitTargets = newSemanticSlots<taskWaitTarget>()
+        blockingCallTargets = newSemanticSlots<blockingCallTarget>()
+        callbackCallTargets = newSemanticSlots<callbackCallTarget>()
+        channelOperationTargets = newSemanticSlots<channelOperationTarget>()
         channelSenderClones = newArena<bool>()
-        selectTargets = newArena<Option<selectTarget>>()
-        forTargets = newArena<Option<forTarget>>()
+        selectTargets = newSemanticSlots<selectTarget>()
+        forTargets = newSemanticSlots<forTarget>()
         expressionBorrowedClosures = newArena<bool>()
         expressionMoves = newArena<bool>()
         statementLocals = newArena<Option<u64>>()
         statementElseLocals = newArena<Option<u64>>()
-        statementStructTargets = newArena<Option<structDestructureTarget>>()
+        statementStructTargets = newSemanticSlots<structDestructureTarget>()
         statementDrops = newArena<own arena<u64>>()
         blockDrops = newArena<own arena<u64>>()
         structs = newArena<semanticStruct>()
@@ -481,25 +610,28 @@ fn newSemanticModel(&source program) own semanticModel {
 }
 
 fn extendSemanticModel(&result semanticModel, &source program) void {
+    result.expressionContractConversions.extend(source.expressions.len())
+    result.callTargets.extend(source.expressions.len())
+    result.structTargets.extend(source.expressions.len())
+    result.enumTargets.extend(source.expressions.len())
+    result.matchTargets.extend(source.expressions.len())
+    result.ownershipTargets.extend(source.expressions.len())
+    result.functionValueTargets.extend(source.expressions.len())
+    result.closureTargets.extend(source.expressions.len())
+    result.taskWaitTargets.extend(source.expressions.len())
+    result.blockingCallTargets.extend(source.expressions.len())
+    result.callbackCallTargets.extend(source.expressions.len())
+    result.channelOperationTargets.extend(source.expressions.len())
+    result.selectTargets.extend(source.statements.len())
+    result.forTargets.extend(source.statements.len())
+    result.statementStructTargets.extend(source.statements.len())
     var index = result.expressionTypes.len()
     while index < source.expressions.len() {
         discard result.expressionTypes.add(invalidSemanticType())
         discard result.expressionReads.add(false)
-        addMissing<contractConversion>(&result.expressionContractConversions)
         addMissing<u64>(&result.expressionLocals)
-        addMissing<callTarget>(&result.callTargets)
         discard result.emptyTests.add(false)
-        addMissing<structLiteralTarget>(&result.structTargets)
         addMissing<u64>(&result.expressionFields)
-        addMissing<enumTarget>(&result.enumTargets)
-        addMissing<matchTarget>(&result.matchTargets)
-        addMissing<semanticOwnershipTarget>(&result.ownershipTargets)
-        addMissing<functionValueTarget>(&result.functionValueTargets)
-        addMissing<closureTarget>(&result.closureTargets)
-        addMissing<taskWaitTarget>(&result.taskWaitTargets)
-        addMissing<blockingCallTarget>(&result.blockingCallTargets)
-        addMissing<callbackCallTarget>(&result.callbackCallTargets)
-        addMissing<channelOperationTarget>(&result.channelOperationTargets)
         discard result.channelSenderClones.add(false)
         discard result.expressionBorrowedClosures.add(false)
         discard result.expressionMoves.add(false)
@@ -513,11 +645,8 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
     }
     index = result.statementLocals.len()
     while index < source.statements.len() {
-        addMissing<selectTarget>(&result.selectTargets)
-        addMissing<forTarget>(&result.forTargets)
         addMissing<u64>(&result.statementLocals)
         addMissing<u64>(&result.statementElseLocals)
-        addMissing<structDestructureTarget>(&result.statementStructTargets)
         addEmptyIDs(&result.statementDrops)
         index += 1
     }

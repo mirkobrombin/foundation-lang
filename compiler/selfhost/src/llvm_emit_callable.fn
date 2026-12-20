@@ -57,7 +57,7 @@ fn llvmEmitFunctionValueExpression(
     discard function
     discard module
     if isCSemanticFunction(&valueType) {
-        var target = cFunctionAt(&program, functionValue.function)
+        var target = cFunctionSignatureAt(&program, functionValue.function)
         const symbol = match replace target.cSymbol with .None {
             None: panic("C function value has no C symbol")
             Some(found): {
@@ -162,7 +162,7 @@ fn llvmEmitClosureExpression(
             }
             captureIndex += 1
         }
-        var target = cFunctionAt(&program, closure.function)
+        var target = cFunctionSignatureAt(&program, closure.function)
         if firChangesCaptures(&target) {
             const guard = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, guard +
@@ -364,7 +364,7 @@ fn llvmEmitClosureDrop(
     &program firProgram,
     id u64
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     if !function.closure || !llvmFunctionHasCaptures(&function) return
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define internal void @" +

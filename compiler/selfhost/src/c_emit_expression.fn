@@ -99,11 +99,19 @@ fn cExpressionTypeAt(&function firFunction, id u64) semanticType {
 }
 
 fn cFunctionAt(&program firProgram, id u64) firFunction {
+    cFunctionPartsAt(&program, id, true)
+}
+
+fn cFunctionSignatureAt(&program firProgram, id u64) firFunction {
+    cFunctionPartsAt(&program, id, false)
+}
+
+fn cFunctionPartsAt(&program firProgram, id u64, includeBody bool) firFunction {
     const selected = match program.functions.take(id) {
         None: panic("FIR function slot is empty")
         Some(found): found
     }
-    const firFunctionCopy { original value } = copyFirFunction($selected)
+    const firFunctionCopy { original value } = copyFirFunctionParts($selected, includeBody)
     program.functions.restore(id, $original)
     value
 }
@@ -759,11 +767,15 @@ fn cEmitIndexExpression(
         sequence = semanticTypeArgument(&sequence, 0)
         access = access + "->fdn_data"
     } else {
+        var separator = ".fdn_data"
         if (sequence.kind.Matches("View") || sequence.kind.Matches("Edit")) &&
             sequence.arguments.len() == 1 {
             sequence = semanticTypeArgument(&sequence, 0)
+            if sequence.kind.Matches("Array") {
+                separator = "->fdn_data"
+            }
         }
-        access = access + ".fdn_data"
+        access = access + separator
     }
     const length = if sequence.kind.Matches("Array") {
         format.U64(sequence.declaration)

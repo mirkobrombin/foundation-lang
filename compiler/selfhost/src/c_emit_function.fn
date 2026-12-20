@@ -18,7 +18,7 @@ fn cEmitFunctionSignature(
     &program firProgram,
     id u64
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     if id == program.main && !optionStringPresent(function.testName) {
         cWrite(&builder, "static int32_t " + cFunctionName(&program, id) + "(")
     } else {
@@ -66,7 +66,7 @@ fn cEmitClosureEnvironmentDefinition(
     &program firProgram,
     id u64
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     if !function.closure || !cFunctionHasCaptures(&function) return
     cWrite(&builder, "struct " + cClosureEnvironmentName(&program, id) + " {\n")
     var localID u64 = 0
@@ -92,7 +92,7 @@ fn cEmitClosureDrop(
     &program firProgram,
     id u64
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     if !function.closure || !cFunctionHasCaptures(&function) return
     const environment = cClosureEnvironmentName(&program, id)
     cWrite(&builder, "static void " + cClosureDropName(&program, id) +
@@ -113,21 +113,36 @@ fn cEmitClosureDrop(
     cWrite(&builder, "    fdn_dealloc(fdn_env);\n}\n\n")
 }
 
+fn cStringHeaderImport(&function firFunction, symbol String) bool {
+    if function.hasBody || function.variadic || function.callback ||
+        function.parameters.len() != 1 {
+        return false
+    }
+    if symbol != "strerror" && symbol != "strlen" return false
+    const id = cU64At(&function.parameters, 0)
+    var parameter = cLocalTypeAt(&function, id)
+    if symbol == "strlen" {
+        return function.returnType.kind.Matches("Usize") &&
+            cTypeName(&parameter) == "const uint8_t *"
+    }
+    parameter.kind.Matches("I32") && cTypeName(&function.returnType) == "const uint8_t *"
+}
+
 fn cEmitAllFunctionPrototypes(
     &builder text.Builder,
-    &program firProgram
+    &program firProgram,
+    hosted bool
 ) void {
     var callbackCancels = newArena<String>()
-    var prototypes = newArena<String>()
+    var prototypes = newSemanticSymbolTableWithBuckets(1024)
     var index u64 = 0
     while index < program.functions.len() {
-        var function = cFunctionAt(&program, index)
+        var function = cFunctionSignatureAt(&program, index)
         match replace function.cSymbol with .None {
             None: {}
             Some(symbol): {
-                const repeated = semanticStringContains(&prototypes, symbol)
-                if !repeated {
-                    discard prototypes.add(text.Copy(symbol))
+                if !(hosted && cStringHeaderImport(&function, symbol)) &&
+                    addSemanticTableSymbol(&prototypes, symbol, index) {
                     if function.callback {
                         function.cSymbol = .Some(text.Copy(symbol))
                         cEmitCallbackStartSignature(&builder, &function, false)
@@ -157,7 +172,7 @@ fn cEmitAllFunctionPrototypes(
     cWrite(&builder, "\n")
     index = 0
     while index < program.functions.len() {
-        var function = cFunctionAt(&program, index)
+        var function = cFunctionSignatureAt(&program, index)
         if !function.callback && (!function.taskFunction ||
             cTaskSuspensionCount(&function) == 0) {
             cEmitFunctionSignature(&builder, &program, index)
@@ -219,9 +234,10 @@ fn cEmitImportedFunction(
     &builder text.Builder,
     &program firProgram,
     id u64,
-    sourcePath String
+    sourcePath String,
+    hosted bool
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     const symbol = match replace function.cSymbol with .None {
         None: panic("imported function has no C symbol")
         Some(found): found
@@ -243,8 +259,13 @@ fn cEmitImportedFunction(
         cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
         cWrite(&builder, "    return;\n}\n")
     } else {
+        const header = hosted && cStringHeaderImport(&function, symbol)
+        const cast = "(const uint8_t *)" if header && symbol == "strerror" else ""
         cWrite(&builder, "    " + cTypeName(&function.returnType) +
-            " fdn_result = " + symbol + "(")
+            " fdn_result = " + cast + symbol + "(")
+        if header && symbol == "strlen" {
+            cWrite(&builder, "(const char *)")
+        }
         cEmitCallArguments(&builder, &function, false)
         cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
         cWrite(&builder, "    return fdn_result;\n}\n")
@@ -259,7 +280,7 @@ fn cEmitExportedWrapper(
     id u64,
     sourcePath String
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     const symbol = match copyFirStringOption(function.cSymbol) {
         None: panic("exported function has no C symbol")
         Some(found): found
@@ -298,13 +319,14 @@ fn cEmitFunctionBody(
     &builder text.Builder,
     &program firProgram,
     id u64,
-    sourcePath String
+    sourcePath String,
+    hosted bool
 ) void {
     var function = cFunctionAt(&program, id)
     if function.callback return
     if function.taskFunction && cTaskSuspensionCount(&function) != 0 return
     if !function.hasBody {
-        cEmitImportedFunction(&builder, &program, id, sourcePath)
+        cEmitImportedFunction(&builder, &program, id, sourcePath, hosted)
         return
     }
     cEmitFunctionSignature(&builder, &program, id)
@@ -398,28 +420,43 @@ fn cEmitFunctionBody(
     cWrite(&builder, "}\n")
 }
 
+fn cFunctionValueID(value firExpressionValue) Option<u64> {
+    match value {
+        FunctionValue(found): .Some(found.function)
+        _: .None
+    }
+}
+
 fn cCollectFunctionValueUses(&program firProgram) own arena<u64> {
     var result = newArena<u64>()
+    var seen = newSemanticSymbolTableWithBuckets(1024)
     var functionID u64 = 0
     while functionID < program.functions.len() {
-        var function = cFunctionAt(&program, functionID)
+        const selected = match program.functions.take(functionID) {
+            None: panic("missing function")
+            Some(found): found
+        }
+        var function = selected
         var expressionID u64 = 0
         while expressionID < function.expressions.len() {
-            const expression = cExpressionAt(&function, expressionID)
-            const firExpression { value type span } = expression
-            discard span
-            var valueType = type
-            match value {
-                FunctionValue(functionValue): {
-                    if !isCSemanticFunction(&valueType) &&
-                        !cU64ArenaContains(&result, functionValue.function) {
-                        discard result.add(functionValue.function)
+            const item = match function.expressions.take(expressionID) {
+                None: panic("missing expression")
+                Some(found): found
+            }
+            var expression = item
+            match cFunctionValueID(expression.value) {
+                Some(id): {
+                    if !isCSemanticFunction(&expression.type) &&
+                        addSemanticTableSymbol(&seen, format.U64(id), id) {
+                        discard result.add(id)
                     }
                 }
-                _: {}
+                None: {}
             }
+            function.expressions.restore(expressionID, $expression)
             expressionID += 1
         }
+        program.functions.restore(functionID, $function)
         functionID += 1
     }
     result
@@ -440,7 +477,7 @@ fn cEmitFunctionValueAdapter(
     id u64,
     prototype bool
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     cWrite(&builder, "static " + cTypeName(&function.returnType) + " " +
         cFunctionAdapterName(&program, id) + "(void *fdn_env")
     var index u64 = 0
@@ -480,7 +517,7 @@ fn cEmitMainWrapper(
     &program firProgram
 ) void {
     const mainFunction = program.main
-    var function = cFunctionAt(&program, mainFunction)
+    var function = cFunctionSignatureAt(&program, mainFunction)
     const acceptsArguments = function.parameters.len() == 1
     cWrite(&builder, "\nint main(")
     if acceptsArguments {
@@ -562,7 +599,8 @@ fn cEmitTestMainWrapper(
 fn cEmitFunctions(
     &builder text.Builder,
     &program firProgram,
-    sourcePath String
+    sourcePath String,
+    hosted bool
 ) void {
     var uses = cCollectFunctionValueUses(&program)
     var index u64 = 0
@@ -582,9 +620,9 @@ fn cEmitFunctions(
     }
     index = 0
     while index < program.functions.len() {
-        var function = cFunctionAt(&program, index)
+        var function = cFunctionSignatureAt(&program, index)
         if !function.taskFunction || cTaskSuspensionCount(&function) == 0 {
-            cEmitFunctionBody(&builder, &program, index, sourcePath)
+            cEmitFunctionBody(&builder, &program, index, sourcePath, hosted)
         }
         if index + 1 != program.functions.len() {
             cWrite(&builder, "\n")
@@ -602,7 +640,7 @@ fn cReleaseCaptures(&builder text.Builder, &function firFunction, depth u64) voi
 fn firProgramUsesLocals(&program firProgram) bool {
     var index u64 = 0
     while index < program.functions.len() {
-        const function = cFunctionAt(&program, index)
+        const function = cFunctionSignatureAt(&program, index)
         if function.packageName == "std.local" return true
         index += 1
     }

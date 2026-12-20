@@ -3,6 +3,16 @@ package foundation.compiler
 import std.format
 import std.text
 
+fn cIsTaskFunction(&program firProgram, id u64) bool {
+    const function = match program.functions.take(id) {
+        None: panic("FIR function slot is empty")
+        Some(found): found
+    }
+    const taskFunction = function.taskFunction
+    program.functions.restore(id, $function)
+    taskFunction
+}
+
 fn cTaskFrameName(&program firProgram, function u64) String {
     cFunctionName(&program, function) + "_task_frame"
 }
@@ -684,18 +694,18 @@ fn cEmitSuspendingStatement(
             &function, &state, discarded.expression, .None, true, depth)
         LetElse(binding): cEmitSuspendingChannelElse(&builder, &program,
             &function, &state, binding.initializer, cChannelElse {
-                local = .Some(binding.local)
-                errorLocal = binding.errorLocal
-                elseBlock = binding.elseBlock
-                fallback = binding.fallback
-            }, depth)
+            local = .Some(binding.local)
+            errorLocal = binding.errorLocal
+            elseBlock = binding.elseBlock
+            fallback = binding.fallback
+        }, depth)
         ResultElse(binding): cEmitSuspendingChannelElse(&builder, &program,
             &function, &state, binding.expression, cChannelElse {
-                local = .None
-                errorLocal = binding.errorLocal
-                elseBlock = binding.elseBlock
-                fallback = .None
-            }, depth)
+            local = .None
+            errorLocal = binding.errorLocal
+            elseBlock = binding.elseBlock
+            fallback = .None
+        }, depth)
         _: false
     }
 }
@@ -1010,8 +1020,8 @@ fn cEmitTaskFrameDefinition(
     &program firProgram,
     id u64
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     const frame = cTaskFrameName(&program, id)
     const suspensions = cTaskSuspensionCount(&function)
     cWrite(&builder, "struct " + frame + " {\n")
@@ -1065,8 +1075,8 @@ fn cEmitTaskSupportPrototypes(
     &program firProgram,
     id u64
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     cWrite(&builder, "static fdn_task_poll " + cTaskPollName(&program, id) +
         "(void *, bool);\n")
     cWrite(&builder, "static void " + cTaskMoveResultName(&program, id) +
@@ -1087,8 +1097,7 @@ fn cEmitAllTaskDeclarations(
     index = 0
     var found = false
     while index < program.functions.len() {
-        var function = cFunctionAt(&program, index)
-        if function.taskFunction {
+        if cIsTaskFunction(&program, index) {
             found = true
         }
         cEmitTaskSupportPrototypes(&builder, &program, index)
@@ -1105,8 +1114,8 @@ fn cEmitBlockingWorkDefinitions(
     id u64,
     sourcePath String
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     var expressionID u64 = 0
     while expressionID < function.expressions.len() {
         const expression = cExpressionAt(&function, expressionID)
@@ -1236,8 +1245,8 @@ fn cEmitCallbackWorkDefinitions(
     id u64,
     sourcePath String
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     var expressionID u64 = 0
     while expressionID < function.expressions.len() {
         const expression = cExpressionAt(&function, expressionID)
@@ -1346,8 +1355,8 @@ fn cEmitTaskPoll(
     id u64,
     sourcePath String
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     const frame = cTaskFrameName(&program, id)
     const suspensions = cTaskSuspensionCount(&function)
     if function.diverges || suspensions != 0 {
@@ -1464,8 +1473,8 @@ fn cEmitTaskMoveResult(
     &program firProgram,
     id u64
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     const frame = cTaskFrameName(&program, id)
     cWrite(&builder, "static void " + cTaskMoveResultName(&program, id) +
         "(void *fdn_raw, void *fdn_raw_result) {\n")
@@ -1496,8 +1505,8 @@ fn cEmitTaskDropFrame(
     &program firProgram,
     id u64
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     const frame = cTaskFrameName(&program, id)
     const suspensions = cTaskSuspensionCount(&function)
     cWrite(&builder, "static void " + cTaskDropFrameName(&program, id) +
@@ -1566,8 +1575,8 @@ fn cEmitTaskSupport(
     id u64,
     sourcePath String
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     cEmitTaskPoll(&builder, &program, id, sourcePath)
     cEmitTaskMoveResult(&builder, &program, id)
     cEmitTaskDropFrame(&builder, &program, id)

@@ -256,6 +256,7 @@ fn checkShellStatement(
     &blocks lowerMap
 ) bool {
     const symbols = analyzer.state.functions.len()
+    const sets = analyzer.model.methodSets.len()
     const calls = analyzer.state.genericCalls.len()
     extendSemanticModel(&analyzer.model, &loaded.program)
     if displayOutput {
@@ -298,6 +299,8 @@ fn checkShellStatement(
     truncateSemanticTable(&analyzer.state.functions, symbols)
     analyzer.state.signatures.truncate(mark.functions)
     analyzer.state.genericCalls.truncate(calls)
+    truncateSemanticTable(&analyzer.model.methodSetIndex, sets)
+    analyzer.model.methodSets.truncate(sets)
     analyzer.model.shellOutput = .None
     restoreShellSemanticModel(&analyzer.model, mark)
     !failed

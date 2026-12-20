@@ -213,7 +213,7 @@ fn containsRawSemanticPointer(&type semanticType) bool {
 }
 
 fn hasSemanticDrop(&analyzer semanticAnalyzer, owner String) bool {
-    semanticStringContains(&analyzer.state.dropOwners, owner)
+    optionU64Present(findSemanticTableSymbol(&analyzer.state.dropOwners, owner))
 }
 
 fn isCopySemanticParameterType(
@@ -239,7 +239,8 @@ fn isCopySemanticParameterTypeActive(
     }
     if isCSemanticFunction(&type) return true
     if (type.kind.Matches("Array") ||
-        (type.kind.Matches("View") && type.declaration == 1)) &&
+        (type.kind.Matches("View") &&
+            (type.declaration == 1 || type.declaration == pendingSemanticReadView()))) &&
         type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
         return isCopySemanticParameterTypeActive(
@@ -256,9 +257,11 @@ fn isCopySemanticParameterTypeActive(
     discard active.add(text.Copy(key))
     var copy = true
     const structValue = type.kind.Matches("StructValue")
-    if structValue && type.declaration < analyzer.model.structs.len() {
+    if structValue && type.declaration < analyzer.model.structs.len() && type.declaration < source.structs.len() {
         var declaration = match source.structs.take(type.declaration) {
-            None: panic("struct slot is empty")
+            None: {
+                return false
+            }
             Some(declaration): declaration
         }
         if hasSemanticDrop(&analyzer, declaration.name) {
@@ -266,7 +269,9 @@ fn isCopySemanticParameterTypeActive(
         }
         source.structs.restore(type.declaration, $declaration)
         var semantic = match analyzer.model.structs.take(type.declaration) {
-            None: panic("semantic struct slot is empty")
+            None: {
+                return false
+            }
             Some(semantic): semantic
         }
         var fields = copySemanticTypeArena(&semantic.fieldTypes)
@@ -467,7 +472,12 @@ fn resolveSemanticType(
             return invalidSemanticType()
         }
         if syntax.name == "[function-read]" {
-            if isCopySemanticParameterType(&analyzer, &source, &target) return target
+            if isCopySemanticParameterType(&analyzer, &source, &target) {
+                if !analyzer.state.recordLayoutsPending || !containsSemanticRecord(&target) return target
+                var pending = unarySemanticType(.View, $target)
+                pending.declaration = pendingSemanticReadView()
+                return pending
+            }
             var result = unarySemanticType(.View, $target)
             result.declaration = 1
             return result
@@ -1272,6 +1282,143 @@ fn refreshSemanticContractReadParameters(
     }
 }
 
+/// Marks a read parameter of a function type whose copy semantics depend on a record not laid out yet.
+fn pendingSemanticReadView() u64 {
+    2
+}
+
+fn containsSemanticRecord(&value semanticType) bool {
+    if value.kind.Matches("StructValue") || value.kind.Matches("EnumValue") return true
+    var index u64 = 0
+    while index < value.arguments.len() {
+        var argument = match value.arguments.take(index) {
+            None: panic("semantic type argument slot is empty")
+            Some(argument): argument
+        }
+        const found = containsSemanticRecord(&argument)
+        value.arguments.restore(index, $argument)
+        if found return true
+        index += 1
+    }
+    false
+}
+
+/// Function types resolved before struct fields and enum payloads give each pending read parameter its view once copy semantics are known.
+fn settleSemanticReadView(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &value semanticType
+) semanticType {
+    var arguments = newArena<semanticType>()
+    var index u64 = 0
+    while index < value.arguments.len() {
+        var argument = match value.arguments.take(index) {
+            None: panic("semantic type argument slot is empty")
+            Some(argument): argument
+        }
+        discard arguments.add(settleSemanticReadView(&analyzer, &source, &argument))
+        value.arguments.restore(index, $argument)
+        index += 1
+    }
+    if value.kind.Matches("View") && value.declaration == pendingSemanticReadView() &&
+        arguments.len() == 1 {
+        var target = match arguments.take(0) {
+            None: panic("pending read view target is empty")
+            Some(target): target
+        }
+        if isCopySemanticParameterType(&analyzer, &source, &target) return target
+        var result = unarySemanticType(.View, $target)
+        result.declaration = 1
+        return result
+    }
+    semanticType {
+        kind = value.kind
+        declaration = value.declaration
+        arguments = arguments
+    }
+}
+
+fn settleSemanticTypeArena(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &values arena<semanticType>
+) void {
+    var index u64 = 0
+    while index < values.len() {
+        var value = match values.take(index) {
+            None: panic("semantic type slot is empty")
+            Some(value): value
+        }
+        const settled = settleSemanticReadView(&analyzer, &source, &value)
+        values.restore(index, $settled)
+        index += 1
+    }
+}
+
+fn settleSemanticRecordReadViews(
+    &analyzer semanticAnalyzer,
+    &source program
+) void {
+    var index u64 = 0
+    while index < analyzer.model.structs.len() {
+        var semantic = match analyzer.model.structs.take(index) {
+            None: panic("semantic struct slot is empty")
+            Some(semantic): semantic
+        }
+        settleSemanticTypeArena(&analyzer, &source, &semantic.fieldTypes)
+        analyzer.model.structs.restore(index, $semantic)
+        index += 1
+    }
+    index = 0
+    while index < analyzer.model.enums.len() {
+        var semantic = match analyzer.model.enums.take(index) {
+            None: panic("semantic enum slot is empty")
+            Some(semantic): semantic
+        }
+        var payload u64 = 0
+        while payload < semantic.payloadTypes.len() {
+            var entry = match semantic.payloadTypes.take(payload) {
+                None: panic("semantic enum payload slot is empty")
+                Some(entry): entry
+            }
+            var settled Option<semanticType> = .None
+            match entry {
+                None: {}
+                Some(type): {
+                    var present = type
+                    settled = .Some(settleSemanticReadView(&analyzer, &source, &present))
+                }
+            }
+            semantic.payloadTypes.restore(payload, $settled)
+            payload += 1
+        }
+        analyzer.model.enums.restore(index, $semantic)
+        index += 1
+    }
+    index = 0
+    while index < analyzer.model.contracts.len() {
+        var semantic = match analyzer.model.contracts.take(index) {
+            None: panic("semantic contract slot is empty")
+            Some(semantic): semantic
+        }
+        var method u64 = 0
+        while method < semantic.methodList.len() {
+            var target = match semantic.methodList.take(method) {
+                None: panic("semantic contract method slot is empty")
+                Some(target): target
+            }
+            settleSemanticTypeArena(&analyzer, &source, &target.parameterTypes)
+            settleSemanticTypeArena(&analyzer, &source, &target.originArguments)
+            target.returnType = settleSemanticReadView(&analyzer, &source, &target.returnType)
+            semantic.methodList.restore(method, $target)
+            method += 1
+        }
+        settleSemanticTypeArena(&analyzer, &source, &semantic.parents)
+        analyzer.model.contracts.restore(index, $semantic)
+        index += 1
+    }
+}
+
 fn resolveSemanticContracts(
     &analyzer semanticAnalyzer,
     &source program
@@ -2030,7 +2177,7 @@ fn rejectSemanticTypeCycleFrom(
     &type semanticType,
     span sourceSpan,
     &active arena<semanticType>,
-    &validated arena<String>
+    &validated semanticSymbolTable
 ) bool {
     var activeIndex u64 = 0
     while activeIndex < active.len() {
@@ -2053,7 +2200,7 @@ fn rejectSemanticTypeCycleFrom(
         activeIndex += 1
     }
     const key = semanticTypeKey(&type)
-    if semanticStringContains(&validated, key) return false
+    if optionU64Present(findSemanticTableSymbol(&validated, key)) return false
     discard active.add(copySemanticType(&type))
     var children = semanticLayoutChildren(&analyzer, &source, &type)
     var childIndex u64 = 0
@@ -2083,7 +2230,7 @@ fn rejectSemanticTypeCycleFrom(
     }
     const activeLength = active.len()
     active.truncate(activeLength - 1)
-    discard validated.add(text.Copy(key))
+    discard addSemanticTableSymbol(&validated, key, 0)
     false
 }
 
@@ -2091,7 +2238,7 @@ fn rejectSemanticTypeCycles(
     &analyzer semanticAnalyzer,
     &source program
 ) void {
-    var validated = newArena<String>()
+    var validated = newSemanticSymbolTable()
     var id u64 = 0
     while id < source.structs.len() {
         var declaration = match source.structs.take(id) {
@@ -2977,9 +3124,8 @@ fn declareSemanticDropOwners(
             Some(function): function
         }
         if !text.IsEmpty(function.ownerType) &&
-            text.EndsWith(function.name, ".drop") &&
-            !semanticStringContains(&analyzer.state.dropOwners, function.ownerType) {
-            discard analyzer.state.dropOwners.add(text.Copy(function.ownerType))
+            text.EndsWith(function.name, ".drop") {
+            discard addSemanticTableSymbol(&analyzer.state.dropOwners, function.ownerType, index)
         }
         source.functions.restore(index, $function)
         index += 1

@@ -623,7 +623,7 @@ fn llvmEmitExportedWrapper(
     id u64,
     sourcePath String
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     const symbol = match copyFirStringOption(function.cSymbol) {
         None: panic("exported function has no C symbol")
         Some(found): found
@@ -719,7 +719,7 @@ fn llvmEmitFunctionValueAdapter(
     &program firProgram,
     id u64
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define " +
         if function.diverges { "void" } else {
@@ -777,7 +777,7 @@ fn llvmEmitFunctions(
     var use u64 = 0
     while use < uses.len() {
         const selected = cU64At(&uses, use)
-        const function = cFunctionAt(&program, selected)
+        const function = cFunctionSignatureAt(&program, selected)
         if !function.sharedImport {
             llvmEmitFunctionValueAdapter(&module, &program, selected)
         }
@@ -785,7 +785,7 @@ fn llvmEmitFunctions(
     }
     var exported u64 = 0
     while exported < program.functions.len() {
-        const function = cFunctionAt(&program, exported)
+        const function = cFunctionSignatureAt(&program, exported)
         const needed = function.sharedExport && !function.closure &&
             !cU64ArenaContains(&uses, exported)
         if needed {
@@ -842,7 +842,7 @@ fn llvmEmitMainWrapper(
     sourcePath String
 ) void {
     const mainFunction = program.main
-    var function = cFunctionAt(&program, mainFunction)
+    var function = cFunctionSignatureAt(&program, mainFunction)
     var builder = text.NewBuilder()
     var state = newLlvmFunctionEmission(mainFunction, 0)
     const acceptsArguments = function.parameters.len() != 0

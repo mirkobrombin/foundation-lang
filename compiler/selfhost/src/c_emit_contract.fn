@@ -78,7 +78,7 @@ fn cCollectContractUses(
     &program firProgram
 ) own arena<cContractUse> {
     var result = newArena<cContractUse>()
-    var keys = newArena<String>()
+    var keys = newSemanticSymbolTableWithBuckets(1024)
     var functionID u64 = 0
     while functionID < program.functions.len() {
         var function = match program.functions.take(functionID) {
@@ -107,8 +107,7 @@ fn cCollectContractUses(
                     const contractKey = semanticTypeKey(&selected.contractType)
                     const concreteKey = semanticTypeKey(&selected.concreteType)
                     const key = contractKey + ":" + concreteKey
-                    if !semanticStringContains(&keys, key) {
-                        discard keys.add(text.Copy(key))
+                    if addSemanticTableSymbol(&keys, key, result.len()) {
                         discard result.add(cContractUse {
                             contractType = copySemanticType(&selected.contractType)
                             concreteType = copySemanticType(&selected.concreteType)

@@ -4,6 +4,7 @@ struct cCollectedTypes {
     arrays own arena<semanticType>
     slices own arena<semanticType>
     functions own arena<semanticType>
+    functionTags own semanticSymbolTable
     channelPayloads own arena<semanticType>
 }
 
@@ -12,6 +13,7 @@ fn newCCollectedTypes() cCollectedTypes {
         arrays = newArena<semanticType>()
         slices = newArena<semanticType>()
         functions = newArena<semanticType>()
+        functionTags = newSemanticSymbolTableWithBuckets(1024)
         channelPayloads = newArena<semanticType>()
     }
 }
@@ -60,7 +62,8 @@ fn cCollectType(
         return
     }
     if value.kind.Matches("Function") {
-        if !cTypeArenaContains(&collected.functions, &value) {
+        if addSemanticTableSymbol(&collected.functionTags, cFunctionTypeTag(&value),
+            0) {
             discard collected.functions.add(copySemanticType(&value))
         }
         return
@@ -172,6 +175,10 @@ fn cCollectContractTypes(
     }
 }
 
+fn cIsChannelExpression(value firExpressionValue) bool {
+    match value { ChannelValue(_): true _: false }
+}
+
 fn cCollectFunctionTypes(
     &program firProgram,
     &collected cCollectedTypes
@@ -195,9 +202,15 @@ fn cCollectFunctionTypes(
         }
         var expressionIndex u64 = 0
         while expressionIndex < function.expressions.len() {
-            const expression = match function.expressions.take(expressionIndex) {
+            var expression = match function.expressions.take(expressionIndex) {
                 None: panic("FIR expression slot is empty")
                 Some(found): found
+            }
+            cCollectType(&collected, &expression.type)
+            if !cIsChannelExpression(expression.value) {
+                function.expressions.restore(expressionIndex, $expression)
+                expressionIndex += 1
+                continue
             }
             const firExpressionCopy {
                 original
@@ -209,8 +222,7 @@ fn cCollectFunctionTypes(
                 span
             } = duplicate
             discard span
-            var expressionType = duplicateType
-            cCollectType(&collected, &expressionType)
+            discard duplicateType
             match duplicateValue {
                 ChannelValue(channelValue): {
                     var channel = channelValue

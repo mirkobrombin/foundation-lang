@@ -314,7 +314,7 @@ fn instantiateMonomorphContract(
     &value semanticType
 ) semanticType {
     const key = monomorphTypeKey(&value)
-    match findMonomorphEntry(&state.contracts, key) {
+    match findSemanticTableSymbol(&state.contracts, key) {
         Some(id): { return declaredSemanticType(.ContractValue, id) }
         None: {}
     }
@@ -322,7 +322,7 @@ fn instantiateMonomorphContract(
         panic("contract declaration is out of range")
     }
     const id = state.result.contracts.len()
-    addMonomorphEntry(&state.contracts, key, id)
+    discard addSemanticTableSymbol(&state.contracts, key, id)
     discard state.result.contracts.add(emptyFirContract())
     const selected = match source.contracts.take(value.declaration) {
         None: panic("source contract slot is empty")
@@ -433,7 +433,7 @@ fn instantiateMonomorphStruct(
     &value semanticType
 ) semanticType {
     const key = monomorphTypeKey(&value)
-    match findMonomorphEntry(&state.structs, key) {
+    match findSemanticTableSymbol(&state.structs, key) {
         Some(id): { return declaredSemanticType(.StructValue, id) }
         None: {}
     }
@@ -441,7 +441,7 @@ fn instantiateMonomorphStruct(
         panic("struct declaration is out of range")
     }
     const id = state.result.structs.len()
-    addMonomorphEntry(&state.structs, key, id)
+    discard addSemanticTableSymbol(&state.structs, key, id)
     discard state.result.structs.add(emptyFirStruct())
     const selected = match source.structs.take(value.declaration) {
         None: panic("source struct slot is empty")
@@ -523,7 +523,7 @@ fn instantiateMonomorphEnum(
     &value semanticType
 ) semanticType {
     const key = monomorphTypeKey(&value)
-    match findMonomorphEntry(&state.enums, key) {
+    match findSemanticTableSymbol(&state.enums, key) {
         Some(id): { return declaredSemanticType(.EnumValue, id) }
         None: {}
     }
@@ -531,7 +531,7 @@ fn instantiateMonomorphEnum(
         panic("enum declaration is out of range")
     }
     const id = state.result.enums.len()
-    addMonomorphEntry(&state.enums, key, id)
+    discard addSemanticTableSymbol(&state.enums, key, id)
     discard state.result.enums.add(emptyFirEnum())
     const selected = match source.enums.take(value.declaration) {
         None: panic("source enum slot is empty")

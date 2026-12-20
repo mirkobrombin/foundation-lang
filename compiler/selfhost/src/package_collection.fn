@@ -14,7 +14,65 @@ fn swapArenaValues<T>(&values arena<T>, left u64, right u64) void {
     values.restore(right, $leftValue)
 }
 
+fn mergeArenaRange<T>(
+    &values arena<T>,
+    &scratch arena<T>,
+    first u64,
+    end u64,
+    compare fn(T, T) i32
+) void {
+    if end - first < 2 return
+    const middle = first + (end - first) / 2
+    mergeArenaRange<T>(&values, &scratch, first, middle, compare)
+    mergeArenaRange<T>(&values, &scratch, middle, end, compare)
+    var left = first
+    var right = middle
+    while left < middle && right < end {
+        const a = match values.take(left) {
+            None: panic("missing left value")
+            Some(found): found
+        }
+        const b = match values.take(right) {
+            None: panic("missing right value")
+            Some(found): found
+        }
+        if compare(a, b) <= 0 {
+            discard scratch.add($a)
+            values.restore(right, $b)
+            left += 1
+        } else {
+            discard scratch.add($b)
+            values.restore(left, $a)
+            right += 1
+        }
+    }
+    while left < middle {
+        const a = match values.take(left) {
+            None: panic("missing trailing value")
+            Some(found): found
+        }
+        discard scratch.add($a)
+        left += 1
+    }
+    var index u64 = 0
+    while index < scratch.len() {
+        const item = match scratch.take(index) {
+            None: panic("missing sorted value")
+            Some(found): found
+        }
+        values.restore(first + index, $item)
+        index += 1
+    }
+    scratch.clear()
+}
+
 fn sortArena<T>(&values arena<T>, compare fn(T, T) i32) void {
+    const length = values.len()
+    if length > 64 {
+        var scratch = newArena<T>()
+        mergeArenaRange<T>(&values, &scratch, 0, length, compare)
+        return
+    }
     var index u64 = 1
     while index < values.len() {
         var cursor = index

@@ -88,10 +88,12 @@ fn loadCheckedProjectWithOverlays(
     completeSdk bool,
     &overlays arena<projectOverlay>
 ) Option<own checkedProgram> {
+    var phaseStart = compilerTimingStamp(compilerTimingEnabled())
     const loaded = match loadCompilerProject(input, mode, target, completeSdk, &overlays) {
         None: { return .None }
         Some(value): value
     }
+    compilerReportTime(phaseStart, "load")
     checkCompilerProject(input, requireMain, target, $loaded)
 }
 
@@ -172,12 +174,16 @@ fn checkCompilerProject(
     $loaded own loadedProject
 ) Option<own checkedProgram> {
     var project = loaded
+    var phaseStart = compilerTimingStamp(compilerTimingEnabled())
     var model = match checkLoadedCompilerProject(input, requireMain, target, &project) {
         None: { return .None }
         Some(value): value
     }
+    compilerReportTime(phaseStart, "analysis")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     var verification = newDiagnostics()
     verifyLanguageTwo(&project, &model, &verification, target)
+    compilerReportTime(phaseStart, "verification")
     const verificationFailed = verification.hasErrors()
     if verification.len() != 0 {
         writeCompilerDiagnostics($verification, &project.sources, input)
@@ -254,7 +260,9 @@ fn loadLoweredProjectWithOverlays(
     const checkedProgram { loaded model } = checked
     var project = loaded
     var semantic = model
+    var phaseStart = compilerTimingStamp(compilerTimingEnabled())
     const lowered = lowerProgram(&project.program, &semantic)
+    compilerReportTime(phaseStart, "lower")
     .Some(own loweredProgram { loaded = project program = lowered })
 }
 
@@ -386,7 +394,11 @@ fn runCompilerEmitC(
             emitSelfHostedFreestandingC(&lowered.program, input, rootPackage)
         )
     }
-    const output = emitSelfHostedC(&lowered.program, input)
+    const loweredProgram { loaded program as unit } = lowered
+    discard loaded
+    var program = unit
+    program.consumeBodies = true
+    const output = emitSelfHostedC(&program, input)
     writeCompilerOutput(outputPath, output)
 }
 
@@ -464,6 +476,7 @@ fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOp
         index += 1
     }
     discard loaded
+    program.consumeBodies = true
     writeCompilerOutput(
         outputPath,
         compilerTargetModuleHeader(&target, options) +
@@ -609,9 +622,10 @@ fn writeCompilerGeneratedProgram(
         Llvm: true
         C: false
     }
-    if options.inputs.len() != 0 &&
-        writeCompilerOutput(path.Join(directory, "foundation_abi.h"),
-            emitSelfHostedCHeader(&program)) != 0 {
+    const headerPath = path.Join(directory, "foundation_abi.h")
+    program.emitNativeHeader = program.consumeBodies && options.inputs.len() != 0
+    if options.inputs.len() != 0 && !program.emitNativeHeader &&
+        writeCompilerOutput(headerPath, emitSelfHostedCHeader(&program)) != 0 {
         return .None
     }
     if llvmBackend {
@@ -621,13 +635,28 @@ fn writeCompilerGeneratedProgram(
         var emission = compilerEmissionTarget(&target)
         emission.incremental = incremental
         const module = emitSelfHostedTargetLlvm(&program, input, testEntry, .None, emission)
-        if !writeCompilerObject(input, &target, $module, object, true, bitcode, incremental, true) return .None
+        if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
+            return .None
+        }
+        const batched = bitcode && !incremental && program.consumeBodies &&
+            sameTarget(target.platform, .Linux) && text.ByteLen(module) >= 134217728
+        if batched {
+            options.incrementalCache = .Some(path.Join(directory, "thin"))
+            options.codegenJobs = 1
+        }
+        if !writeCompilerObject(input, &target, $module, object, true, bitcode,
+            incremental, batched, true) {
+            return .None
+        }
         return .Some(object)
     }
     const generated = path.Join(directory, name + ".c")
     const unit = match testEntry {
         None: emitSelfHostedC(&program, input)
         Some(entry): emitSelfHostedTestC(&program, entry, input)
+    }
+    if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
+        return .None
     }
     if writeCompilerOutput(generated, unit) != 0 return .None
     .Some(generated)
@@ -647,6 +676,17 @@ fn compilerReportTime(start u64, phase String) void {
     if start == 0 return
     const elapsed = (time.MonotonicNow().Nanoseconds() - start) / 1000000
     discard io.WriteStderrText("foundationc: " + phase + " " + format.U64(elapsed) + " ms\n")
+}
+
+fn compilerReportLlvmPhase(start u64, phase String) u64 {
+    if start == 0 return 0
+    compilerReportTime(start, phase)
+    const peak = compilerPeakRss()
+    if peak != 0 {
+        discard io.WriteStderrText("foundationc: peak RSS through " + phase + " " +
+            format.U64(peak / 1024) + " KiB\n")
+    }
+    compilerTimingStamp(true)
 }
 
 fn runCompilerBuild(
@@ -726,6 +766,7 @@ fn linkCompilerProgram(
     &options compilerNativeOptions
 ) i32 {
     var emissionProgram = program
+    emissionProgram.consumeBodies = true
     const temporary = match createCompilerTempDirectory() {
         None: {
             return 1

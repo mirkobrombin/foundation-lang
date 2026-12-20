@@ -94,7 +94,7 @@ struct projectSymbolTable {
 
 fn newProjectSymbolTable() own projectSymbolTable {
     var buckets = newArena<own arena<u64>>()
-    while buckets.len() < 4096 {
+    while buckets.len() < 16384 {
         discard buckets.add($newArena<u64>())
     }
     own projectSymbolTable {
@@ -130,7 +130,7 @@ fn projectSymbolBucket(
         kind += 2
     }
     const hash = projectHashText(projectHashText(7, packageName), name)
-    ((hash * 31 + kind) % 1000003) % 4096
+    ((hash * 31 + kind) % 1000003) % 16384
 }
 
 fn projectPackageKnown(

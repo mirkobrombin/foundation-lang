@@ -307,6 +307,7 @@ fn implementedMonomorphContract(
 }
 
 fn findMonomorphConcreteMethod(
+    &state monomorphizer,
     &source firProgram,
     &concrete semanticType,
     methodName String
@@ -321,19 +322,23 @@ fn findMonomorphConcreteMethod(
     }
     const name = declaration.name + "." + methodName
     source.structs.restore(concrete.declaration, $declaration)
-    var index u64 = 0
-    while index < source.functions.len() {
-        var function = match source.functions.take(index) {
-            None: panic("source function slot is empty")
-            Some(found): found
+    if !state.methodsIndexed {
+        var index u64 = 0
+        while index < source.functions.len() {
+            const function = match source.functions.take(index) {
+                None: panic("source function slot is empty")
+                Some(found): found
+            }
+            if function.method {
+                const key = function.name + ":" + format.U64(function.typeParameterCount)
+                discard addSemanticTableSymbol(&state.methodIndex, key, index)
+            }
+            source.functions.restore(index, $function)
+            index += 1
         }
-        const found = function.method && function.name == name &&
-            function.typeParameterCount == concrete.arguments.len()
-        source.functions.restore(index, $function)
-        if found return .Some(index)
-        index += 1
+        state.methodsIndexed = true
     }
-    .None
+    findSemanticTableSymbol(&state.methodIndex, name + ":" + format.U64(concrete.arguments.len()))
 }
 
 fn monomorphPrependDelegate(
@@ -356,6 +361,7 @@ fn monomorphPrependDelegate(
 }
 
 fn monomorphStaticContractTarget(
+    &state monomorphizer,
     &source firProgram,
     &concrete semanticType,
     &contractTypeValue semanticType,
@@ -389,7 +395,7 @@ fn monomorphStaticContractTarget(
     contractDeclaration.methodList.restore(method, $required)
     source.contracts.restore(
         contractTypeValue.declaration, $contractDeclaration)
-    match findMonomorphConcreteMethod(&source, &concrete, methodName) {
+    match findMonomorphConcreteMethod(&state, &source, &concrete, methodName) {
         None: {}
         Some(function): {
             return .Some(monomorphStaticContractTarget {
@@ -438,6 +444,7 @@ fn monomorphStaticContractTarget(
                     source.structs.restore(
                         concrete.declaration, $structDeclaration)
                     match monomorphStaticContractTarget(
+                        &state,
                         &source,
                         &delegated,
                         &contractTypeValue,

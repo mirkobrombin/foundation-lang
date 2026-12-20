@@ -154,10 +154,7 @@ fn llvmEmitMatchBinding(
     &payloadType semanticType
 ) bool {
     var localType = llvmLocalTypeAt(&function, local)
-    if localType.kind.Matches("View") &&
-        !payloadType.kind.Matches("Own") &&
-        !payloadType.kind.Matches("View") &&
-        !payloadType.kind.Matches("Edit") {
+    if matchPayloadNeedsAddress(&localType, &payloadType) {
         const localAddress = llvmLocal(&state, local)
         llvmInstruction(&builder, &state, "store ptr " + payload +
             ", ptr " + localAddress)

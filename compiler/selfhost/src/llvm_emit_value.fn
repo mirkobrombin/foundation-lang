@@ -19,6 +19,87 @@ fn llvmLocalTypeAt(&function firFunction, local u64) semanticType {
     cLocalTypeAt(&function, local)
 }
 
+// SROA otherwise expands each wide transfer into a chain of insertvalue
+// instructions. IPSCCP then tracks every field at each step of the chain.
+fn llvmTransferWidth(&program firProgram, &type semanticType) u64 {
+    if type.kind.Matches("StringValue") || type.kind.Matches("Function") return 3
+    if type.kind.Matches("Array") {
+        if type.declaration > 64 return 65
+        if type.arguments.len() != 1 return 1
+        var item = semanticTypeArgument(&type, 0)
+        return type.declaration * llvmTransferWidth(&program, &item)
+    }
+    const record = type.kind.Matches("StructValue")
+    if !record && !type.kind.Matches("EnumValue") return 1
+    const name = llvmTypeName(&program, &type)
+    match findSemanticTableSymbol(&program.transferWidths, name) {
+        Some(width): { return width }
+        None: {}
+    }
+    var width u64 = 0
+    var index u64 = 0
+    if record {
+        var declaration = cStructAt(&program, type.declaration)
+        while index < declaration.fields.len() && width <= 64 {
+            var field = match declaration.fields.take(index) {
+                None: panic("missing struct field")
+                Some(found): found
+            }
+            width += llvmTransferWidth(&program, &field.type)
+            declaration.fields.restore(index, $field)
+            index += 1
+        }
+    } else {
+        var declaration = cEnumAt(&program, type.declaration)
+        width = 1
+        while index < declaration.variants.len() && width <= 64 {
+            var variant = match declaration.variants.take(index) {
+                None: panic("missing enum variant")
+                Some(found): found
+            }
+            match replace variant.payload with .None {
+                None: { width += 1 }
+                Some(found): {
+                    var item = found
+                    width += llvmTransferWidth(&program, &item)
+                    variant.payload = .Some(item)
+                }
+            }
+            declaration.variants.restore(index, $variant)
+            index += 1
+        }
+    }
+    if width > 64 { width = 65 }
+    discard addSemanticTableSymbol(&program.transferWidths, name, width)
+    width
+}
+
+fn llvmWideTransfer(&program firProgram, &type semanticType) bool {
+    if !type.kind.Matches("EnumValue") && !type.kind.Matches("StructValue") return false
+    llvmTransferWidth(&program, &type) > 64
+}
+
+fn llvmEmitWideTransfers(&builder text.Builder, &program firProgram) void {
+    var index u64 = 0
+    while index < program.transferWidths.len() {
+        const entry = match program.transferWidths.take(index) {
+            None: panic("missing transfer width")
+            Some(found): found
+        }
+        if entry.id > 64 {
+            const name = llvmSlice(entry.name, 1, text.ByteLen(entry.name))
+            llvmWrite(&builder, "define internal " + entry.name + " @fdn.load." + name +
+                "(ptr %a) noinline {\n  %v = load " + entry.name + ", ptr %a, align 1\n  ret " +
+                entry.name + " %v\n}\n\n")
+            llvmWrite(&builder, "define internal void @fdn.store." + name + "(ptr %a, " +
+                entry.name + " %v) noinline {\n  store " + entry.name +
+                " %v, ptr %a, align 1\n  ret void\n}\n\n")
+        }
+        program.transferWidths.restore(index, $entry)
+        index += 1
+    }
+}
+
 fn llvmLoad(
     &program firProgram,
     &builder text.Builder,
@@ -29,6 +110,12 @@ fn llvmLoad(
     const typeName = llvmTypeName(&program, &type)
     if typeName == "void" return ""
     const result = llvmNextTemporary(&state)
+    if llvmWideTransfer(&program, &type) {
+        const name = llvmSlice(typeName, 1, text.ByteLen(typeName))
+        llvmInstruction(&builder, &state, result + " = call " + typeName +
+            " @fdn.load." + name + "(ptr " + address + ")")
+        return result
+    }
     const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, result + " = load " +
         llvmTypeName(&program, &type) + ", ptr " + address + alignment)
@@ -43,7 +130,14 @@ fn llvmStore(
     value String,
     address String
 ) void {
-    if llvmTypeName(&program, &type) == "void" return
+    const typeName = llvmTypeName(&program, &type)
+    if typeName == "void" return
+    if value != "zeroinitializer" && llvmWideTransfer(&program, &type) {
+        const name = llvmSlice(typeName, 1, text.ByteLen(typeName))
+        llvmInstruction(&builder, &state, "call void @fdn.store." + name +
+            "(ptr " + address + ", " + typeName + " " + value + ")")
+        return
+    }
     const alignment = llvmAlignmentSuffix(&state, address)
     llvmInstruction(&builder, &state, "store " + llvmTypeName(&program, &type) +
         " " + value + ", ptr " + address + alignment)

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.6.0 LANGUAGES C CXX)
+project(foundation_lang VERSION 1.6.1 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 find_package(LLVM 21.1 CONFIG QUIET)
@@ -98,7 +98,7 @@ if(FOUNDATION_COLD_BOOTSTRAP)
 endif()
 option(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST
     "Schedule self-hosted parity checks with the CTest suite" OFF)
-set(FOUNDATION_BOOTSTRAP_VERSION "1.3.1")
+set(FOUNDATION_BOOTSTRAP_VERSION "1.6.0")
 set(FOUNDATION_BOOTSTRAP_RELEASES
     "https://github.com/mirkobrombin/foundation-lang/releases/download")
 
@@ -475,12 +475,12 @@ function(foundation_download_bootstrap_compiler output)
         set(host_system "${CMAKE_HOST_SYSTEM_NAME}")
     endif()
     set(digests
-        "linux-x86_64=011719e43f8a29d2722e3d4cdff7c1d35969172c31d271015db2523a68f1c3e7"
-        "linux-aarch64=29ac44840febe19260bfd43d1433850e7401e36fced266b7a442d621193b2e73"
-        "macos-aarch64=e716d238a0d6852cadb596aedb599745b2558e9a091406bc8f483b7bea3b2885"
-        "macos-x86_64=8ebbe75feed8f25e527eb4e35788772c9f6cabb15b48da4f3f5f5758bf113bad"
-        "windows-x86_64=f26916662e4bf683c517465a22b10ab181ab411fad73852c5ee15ef5f337368e"
-        "windows-aarch64=9ebf27dd9b0a63dc4f662462e8cae94bc5a37ed661b3b2d5caec97fd95747fb0")
+        "linux-x86_64=ce24a99104a3c32f439a38fdd95019324cbedad0f34e78c169f601863e55053c"
+        "linux-aarch64=5e982ead7a6eac4a7debe0aba2abfbf9438e68ab0b3bd6735d20cffc67978b4a"
+        "macos-aarch64=2665110e70ab14dd56d817e6d3e19e11d5f32800ed28d44f167572929d9aaf75"
+        "macos-x86_64=aaf6e86a467fef9c95227f0bd03224aea2253b62c6b3072b8cf05655014f11de"
+        "windows-x86_64=a9567b24d25a454ffb697e31387beaed879803a2fa282e30836097babc3c8b85"
+        "windows-aarch64=c5a3ca0e61001eedf335e4bf27e22db96ed194c9136fd96e49046bf0df66e688")
     set(host "${host_system}-${host_architecture}")
     set(digest "")
     foreach(entry IN LISTS digests)

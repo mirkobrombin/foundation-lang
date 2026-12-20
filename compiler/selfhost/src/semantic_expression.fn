@@ -87,7 +87,7 @@ fn setSemanticCallTarget(
     $target callTarget
 ) void {
     var value Option<callTarget> = .Some(target)
-    setArenaValue<Option<callTarget>>(
+    setSemanticSlot<callTarget>(
         &analyzer.model.callTargets,
         expression,
         $value
@@ -100,7 +100,7 @@ fn setSemanticOwnershipTarget(
     $target semanticOwnershipTarget
 ) void {
     var value Option<semanticOwnershipTarget> = .Some(target)
-    setArenaValue<Option<semanticOwnershipTarget>>(
+    setSemanticSlot<semanticOwnershipTarget>(
         &analyzer.model.ownershipTargets,
         expression,
         $value
@@ -761,7 +761,7 @@ fn semanticFunctionValueType(
         function = function
         typeArguments = copySemanticTypeArena(&typeArguments)
     })
-    setArenaValue<Option<functionValueTarget>>(
+    setSemanticSlot<functionValueTarget>(
         &analyzer.model.functionValueTargets,
         expression,
         $target
@@ -1235,7 +1235,7 @@ fn analyzeSemanticExpression(
             None: {}
             Some(conversion): {
                 var value Option<contractConversion> = .Some(conversion)
-                setArenaValue<Option<contractConversion>>(
+                setSemanticSlot<contractConversion>(
                     &analyzer.model.expressionContractConversions,
                     expression,
                     $value
@@ -1639,11 +1639,11 @@ fn semanticLocalVariableNamed(
         }
     }
     if semanticOptionIDPresent(findSemanticTableSymbol(
-        &analyzer.state.functions, qualified + "$threadlocal")) {
+            &analyzer.state.functions, qualified + "$threadlocal")) {
         return qualified + "$threadlocal"
     }
     if semanticOptionIDPresent(findSemanticTableSymbol(
-        &analyzer.state.functions, qualified + "$tasklocal")) {
+            &analyzer.state.functions, qualified + "$tasklocal")) {
         return qualified + "$tasklocal"
     }
     ""
@@ -1683,7 +1683,7 @@ fn lowerSemanticLocalAccess(
     var arguments = replace updated.arguments with collections.NewList<u64>()
     var argumentNames = replace updated.argumentNames with collections.NewList<Option<String>>()
     var argumentNameSpans = replace updated.argumentNameSpans with
-        collections.NewList<Option<sourceSpan>>()
+    collections.NewList<Option<sourceSpan>>()
     arguments.PushFront(label)
     arguments.PushFront(base)
     argumentNames.PushFront(.None)

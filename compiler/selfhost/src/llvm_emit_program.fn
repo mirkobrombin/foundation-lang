@@ -13,7 +13,7 @@ fn llvmEmitFunctionDeclarations(
 ) void {
     var function u64 = 0
     while function < program.functions.len() {
-        var selected = cFunctionAt(&program, function)
+        var selected = cFunctionSignatureAt(&program, function)
         if selected.sessionImport {
             const symbol = llvmFunctionName(&program, function)
             llvmRequireExternal(&module, symbol,
@@ -185,7 +185,7 @@ fn llvmEmitFunctionPrototype(
     &program firProgram,
     id u64
 ) void {
-    var function = cFunctionAt(&program, id)
+    var function = cFunctionSignatureAt(&program, id)
     if function.hasBody {
         llvmWrite(&builder, "declare " + llvmFunctionSignature(
                 &program, &function, false) + " @" +
@@ -251,6 +251,7 @@ fn emitSelfHostedLlvmImpl(
     &roots arena<String>
 ) String {
     const libraryBuild = optionStringPresent(library)
+    var phaseStart = compilerTimingStamp(compilerTimingEnabled())
     var program = if sharedPackageLibrary && libraryBuild {
         const packageName = match library {
             None: ""
@@ -265,8 +266,14 @@ fn emitSelfHostedLlvmImpl(
     program.targetArchitecture = text.Copy(target.architecture)
     program.targetWindows = target.windows
     program.pointerBits = target.pointerBits
+    compilerReportTime(phaseStart, "monomorphize")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     var collected = cCollectTypes(&program)
+    compilerReportTime(phaseStart, "types")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     var contractUses = cCollectContractUses(&program)
+    compilerReportTime(phaseStart, "contracts")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     var module = newLlvmModuleEmission(program.functions.len())
     module.freestanding = target.freestanding
     module.externalFrameCalls = target.externalFrameCalls
@@ -292,6 +299,7 @@ fn emitSelfHostedLlvmImpl(
         callbacks.restore(callbackID, $callback)
         callbackID += 1
     }
+    llvmEmitChannelDropFunctions(&module, &program, &collected)
     llvmEmitFunctions(&module, &program, sourcePath)
     var function u64 = 0
     while function < program.functions.len() {
@@ -311,19 +319,29 @@ fn emitSelfHostedLlvmImpl(
     }
 
     var builder = text.NewBuilder()
+    compilerReportTime(phaseStart, "LLVM bodies")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     llvmEmitHeader(&builder)
     llvmEmitNamedTypes(&builder, &program, &collected)
     llvmEmitStringConstants(&builder, &module)
     if module.frameSlot {
         llvmEmitFrameSlot(&builder, &program, libraryBuild)
     }
+    llvmEmitWideTransfers(&module.functions, &program)
+    const windows = program.targetWindows
+    discard program
+    discard collected
+    discard contractUses
+    discard callbacks
     llvmWrite(&builder, llvmFinish(&module.globals))
     llvmWrite(&builder, llvmFinish(&module.functions))
     llvmEmitExternalDeclarations(&builder, &module)
     if module.debugMetadata {
-        llvmEmitDebugModule(&builder, &module, sourcePath, program.targetWindows)
+        llvmEmitDebugModule(&builder, &module, sourcePath, windows)
     }
-    llvmFinish(&builder)
+    const ir = llvmFinish(&builder)
+    compilerReportTime(phaseStart, "LLVM assembly")
+    ir
 }
 
 fn emitSelfHostedLlvm(
