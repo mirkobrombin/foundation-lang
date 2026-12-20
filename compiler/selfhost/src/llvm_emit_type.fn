@@ -162,6 +162,35 @@ fn llvmFunctionName(&program firProgram, function u64) String {
     name
 }
 
+fn llvmAssignPartitionSymbols(&program firProgram) void {
+    var names = newSemanticSymbolTable()
+    var index u64 = 0
+    while index < program.functions.len() {
+        var item = match program.functions.take(index) {
+            None: panic("FIR function slot is empty")
+            Some(found): found
+        }
+        if text.IsEmpty(item.stableSymbol) && !item.sessionDefinition &&
+            !item.sessionImport {
+            const key = item.packageName + ":" + item.name
+            var symbol = "fdn_fn_" + llvmSafeName(item.name) + "_" +
+                format.U64(compilerStableSymbolHash(key))
+            if item.generic {
+                symbol = symbol + "_g" + format.U64(item.specializationHash)
+            }
+            const base = text.Copy(symbol)
+            var suffix u64 = 0
+            while !addSemanticTableSymbol(&names, symbol, index) {
+                suffix += 1
+                symbol = base + "_" + format.U64(suffix)
+            }
+            item.stableSymbol = symbol
+        }
+        program.functions.restore(index, $item)
+        index += 1
+    }
+}
+
 fn llvmDeclaredFunctionName(&declaration firFunction, function u64) String {
     if !text.IsEmpty(declaration.stableSymbol) return text.Copy(declaration.stableSymbol)
     if declaration.sessionDefinition || declaration.sessionImport {

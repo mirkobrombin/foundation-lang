@@ -4,16 +4,19 @@
 #include <llvm/Analysis/ModuleSummaryAnalysis.h>
 #include <llvm/Analysis/ProfileSummaryInfo.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/xxhash.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -65,19 +68,25 @@ extern "C" std::int32_t foundation_llvm_write_thin_modules(
     std::map<llvm::StringRef, unsigned> partitions;
     llvm::DenseMap<const llvm::GlobalValue *, unsigned> owners;
     unsigned last = 0;
-    unsigned instructions = 0;
+    constexpr unsigned batchCount = 32;
+    for (auto &global : module.globals()) {
+        if (!global.hasPrivateLinkage() || !global.getName().starts_with("fdn.string.") ||
+            !global.hasInitializer()) continue;
+        if (const auto *bytes = llvm::dyn_cast<llvm::ConstantDataSequential>(global.getInitializer())) {
+            global.setName("fdn.literal." + std::to_string(llvm::xxHash64(bytes->getRawDataValues())));
+        }
+    }
     for (auto &function : module) {
+        if (function.isDeclaration()) continue;
+        const auto *source = function.getMetadata(sourceKind);
+        const auto path = source ? llvm::cast<llvm::MDString>(source->getOperand(0))->getString()
+                                 : function.getName();
         if (batched) {
-            if (function.isDeclaration()) continue;
-            const auto count = function.getInstructionCount();
-            if (last == 0 || instructions + count > 196608) {
-                ++last;
-                instructions = 0;
-            }
-            instructions += count;
-            owners[&function] = last;
-        } else if (const auto *source = function.getMetadata(sourceKind)) {
-            const auto path = llvm::cast<llvm::MDString>(source->getOperand(0))->getString();
+            // Keep unrelated sources in place when a function grows or is inserted.
+            const unsigned bucket = 1 + llvm::xxHash64(path) % batchCount;
+            owners[&function] = bucket;
+            last = std::max(last, bucket);
+        } else if (source) {
             const auto entry = partitions.try_emplace(path, partitions.size() + 1);
             owners[&function] = entry.first->second;
             last = partitions.size();

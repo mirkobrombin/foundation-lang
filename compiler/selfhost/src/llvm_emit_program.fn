@@ -228,6 +228,7 @@ struct llvmEmissionTarget {
     smallLibraryModule bool = false
     checkedShellEntry String = ""
     incremental bool = false
+    batchCandidate bool = false
     debugMetadata bool = true
     shortByteOperations bool
 }
@@ -278,7 +279,11 @@ fn emitSelfHostedLlvmImpl(
     module.freestanding = target.freestanding
     module.externalFrameCalls = target.externalFrameCalls
     module.checkedShellEntry = text.Copy(target.checkedShellEntry)
-    module.incremental = target.incremental
+    module.incremental = target.incremental ||
+        (target.batchCandidate && program.functions.len() >= 4096)
+    if module.incremental {
+        llvmAssignPartitionSymbols(&program)
+    }
     module.debugMetadata = target.debugMetadata
     module.debugSources = copyFirStringArena(&source.debugSources)
     module.shortByteOperations = target.shortByteOperations && !libraryBuild

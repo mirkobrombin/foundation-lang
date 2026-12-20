@@ -98,7 +98,10 @@ program, then splits its LLVM module by source file. LLD reuses cached machine c
 module and the definitions it imports remain the same. Keep the cache directory between builds
 and use a directory writable only by trusted build processes. For Linux builds with a matching LLVM
 toolchain, the compiler splits large programs (at least 128 MiB of LLVM IR) into batches
-and links them with a single ThinLTO worker. These builds automatically reuse native
+and links them with a single ThinLTO worker. The compiler assigns functions to
+32 buckets by package and source path, with a separate module for globals.
+Adding a function no longer shifts subsequent batch boundaries. Changes to
+imported definitions can still invalidate other objects. These builds reuse native
 objects in `$FOUNDATION_HOME/thinlto`. On Linux the default is
 `$XDG_CACHE_HOME/foundation/thinlto` or `~/.cache/foundation/thinlto`.
 LLD periodically prunes this cache to the smaller of 2 GiB and 10% of available disk

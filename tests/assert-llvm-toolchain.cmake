@@ -128,13 +128,19 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
 for arg do
     if [ "$arg" = "-flto=thin" ]; then
         ulimit -v >"$FOUNDATION_TEST_LINK_LIMIT"
-        break
     fi
+    case "$arg" in
+        */program.bc.*.bc)
+            cp "$arg" "$FOUNDATION_TEST_PARTS/${arg##*/}"
+            ;;
+    esac
 done
 exec "$FOUNDATION_TEST_CLANG" "$@"
 ]=])
     file(CHMOD "${probe}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
     set(ENV{FOUNDATION_TEST_CLANG} "${CLANG}")
+    file(MAKE_DIRECTORY "${WORK}/parts")
+    set(ENV{FOUNDATION_TEST_PARTS} "${WORK}/parts")
     set(ENV{FOUNDATION_TEST_LINK_LIMIT} "${WORK}/linker-limit")
     set(ENV{FOUNDATION_CLANG} "${probe}")
     execute_process(COMMAND "${COMPILER}" package resolve "${project}" --target linux
@@ -171,6 +177,29 @@ exec "$FOUNDATION_TEST_CLANG" "$@"
     list(LENGTH edited edited_count)
     if(edited_count EQUAL 0 OR edited_count GREATER_EQUAL cold_count)
         message(FATAL_ERROR "editing one source did not reuse LLVM cache entries")
+    endif()
+
+    file(GLOB parts "${WORK}/parts/program.bc.*.bc")
+    if(NOT parts)
+        message(FATAL_ERROR "missing per-source LLVM bitcode")
+    endif()
+    foreach(part IN LISTS parts)
+        file(SHA256 "${part}" hash)
+        list(APPEND before "${hash}")
+    endforeach()
+    file(WRITE "${project}/src/changed.fn"
+        "package example.incremental\nfn added() i32 { 4 }\nfn changed() i32 { added() + 6 }\n")
+    build_incremental(16)
+    set(reused FALSE)
+    foreach(part IN LISTS parts)
+        file(SHA256 "${part}" hash)
+        list(FIND before "${hash}" found)
+        if(NOT found EQUAL -1)
+            set(reused TRUE)
+        endif()
+    endforeach()
+    if(NOT reused)
+        message(FATAL_ERROR "adding a function changed all source partitions")
     endif()
 
     set(preferred_cache "${WORK}/preferred cache")

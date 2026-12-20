@@ -668,6 +668,8 @@ fn writeCompilerGeneratedProgram(
         const incremental = optionStringPresent(options.incrementalCache)
         var emission = compilerEmissionTarget(&target)
         emission.incremental = incremental
+        emission.batchCandidate = bitcode && program.consumeBodies &&
+            sameTarget(target.platform, .Linux)
         const module = emitSelfHostedTargetLlvm(&program, input, testEntry, .None, emission)
         if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
             return .None

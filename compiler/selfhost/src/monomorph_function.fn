@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 fn substituteMonomorphTypes(
     $values own arena<semanticType>,
     &arguments arena<semanticType>
@@ -972,6 +974,11 @@ fn instantiateMonomorphFunctionSpecialized(
     source.functions.restore(function, $original)
     var instance = functionCopy
     instance.generic = instance.generic || receiverPresent
+    if instance.generic {
+        const start = text.ByteLen(monomorphUnsigned(function))
+        instance.specializationHash = compilerStableSymbolHash(
+            packageSlice(key, start, text.ByteLen(key)))
+    }
     instance.typeParameterCount = 0
     instance.typeParameterConstraints = newArena<Option<semanticType>>()
     var substitutedReturn = substituteSemanticType(
