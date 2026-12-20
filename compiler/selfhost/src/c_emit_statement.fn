@@ -132,6 +132,13 @@ fn cEmitVariableStatement(
         &state, variable.initializer, depth)
     if initializer.diverges return true
     var valueType = cLocalTypeAt(&function, variable.local)
+    if cTypeIsVoid(&valueType) {
+        if text.ByteLen(initializer.value) > 0 {
+            cWrite(&builder, cIndent(depth) + "(void)(" + initializer.value + ");\n")
+        }
+        cEmitCleanups(&builder, &program, &initializer, depth)
+        return false
+    }
     cWrite(&builder, cIndent(depth))
     if !state.taskPoll {
         cWrite(&builder, cTypeName(&valueType) + " ")

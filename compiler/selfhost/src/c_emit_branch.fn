@@ -271,10 +271,7 @@ fn cEmitMatchExpression(
                 }
                 const localValue = cLocalValue(&function, local, state.taskPoll)
                 cWrite(&builder, localValue + " = ")
-                if localType.kind.Matches("View") &&
-                    !payloadType.kind.Matches("Own") &&
-                    !payloadType.kind.Matches("View") &&
-                    !payloadType.kind.Matches("Edit") {
+                if matchPayloadNeedsAddress(&localType, &payloadType) {
                     cWrite(&builder, "&(" + payload + ")")
                 } else {
                     cWrite(&builder, payload)
@@ -314,10 +311,7 @@ fn cEmitMatchExpression(
                     assigned = "" + moved.value
                     movedPayload = true
                 } else {
-                    if localType.kind.Matches("View") &&
-                        !payloadType.kind.Matches("Own") &&
-                        !payloadType.kind.Matches("View") &&
-                        !payloadType.kind.Matches("Edit") {
+                    if matchPayloadNeedsAddress(&localType, &payloadType) {
                         assigned = "&(" + payload + ")"
                     }
                 }
@@ -416,4 +410,13 @@ fn cMatchBindingIsVoid(&function firFunction, binding Option<u64>) bool {
         None: false
         Some(local): cLocalTypeAt(&function, local).kind.Matches("Void")
     }
+}
+
+fn matchPayloadNeedsAddress(&localType semanticType, &payloadType semanticType) bool {
+    if !localType.kind.Matches("View") return false
+    if payloadType.kind.Matches("Own") && localType.arguments.len() == 1 {
+        var target = semanticTypeArgument(&localType, 0)
+        return sameSemanticType(&target, &payloadType)
+    }
+    !payloadType.kind.Matches("View") && !payloadType.kind.Matches("Edit")
 }

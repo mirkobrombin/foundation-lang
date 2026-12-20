@@ -98,10 +98,19 @@ fn monomorphExpressionValue(
         }
         Closure(payload): {
             const firClosureExpression { function captures } = payload
+            var inputs = captures
+            var reads = newArena<bool>()
+            var index u64 = 0
+            while index < inputs.len() {
+                const item = inputs.take(index) else { panic("closure capture slot is empty") }
+                discard reads.add(firBoolAt(&unwrappedReads, item.local))
+                inputs.restore(index, item)
+                index += 1
+            }
             .Closure(firClosureExpression {
-                function = instantiateMonomorphFunction(
-                    &state, &source, function, &arguments)
-                captures = captures
+                function = instantiateMonomorphFunctionSpecialized(
+                    &state, &source, function, &arguments, .None, &reads)
+                captures = inputs
             })
         }
         Unary(payload): .Unary(payload)
@@ -266,6 +275,7 @@ fn monomorphCallExpression(
             .ContractValue, contractID, $targetContractArguments)
         var active = newArena<String>()
         const selected = monomorphStaticContractTarget(
+            &state,
             &source, &concrete, &contractTypeValue, method, &active)
         const target = match selected {
             None: panic("constrained call has no static target")
@@ -313,6 +323,7 @@ fn monomorphCallExpression(
         if staticReceiver {
             var active = newArena<String>()
             const selected = monomorphStaticContractTarget(
+                &state,
                 &source,
                 &defaultReceiver.concrete,
                 &contractTypeValue,
@@ -869,8 +880,9 @@ fn instantiateMonomorphFunction(
     function u64,
     &arguments arena<semanticType>
 ) u64 {
+    var reads = newArena<bool>()
     instantiateMonomorphFunctionSpecialized(
-        &state, &source, function, &arguments, .None)
+        &state, &source, function, &arguments, .None, &reads)
 }
 
 fn instantiateMonomorphDefaultFunction(
@@ -881,6 +893,7 @@ fn instantiateMonomorphDefaultFunction(
     $concrete semanticType,
     $contractTypeValue semanticType
 ) u64 {
+    var reads = newArena<bool>()
     instantiateMonomorphFunctionSpecialized(
         &state,
         &source,
@@ -888,8 +901,19 @@ fn instantiateMonomorphDefaultFunction(
         &arguments,
         .Some(monomorphDefaultReceiver {
         concrete = concrete contractType = contractTypeValue
-    })
+    }), &reads
     )
+}
+
+fn takeMonomorphBody($function firFunction) firFunctionCopy {
+    const firFunctionCopy { original value } = copyFirFunctionParts($function, false)
+    var declaration = original
+    var instance = value
+    instance.expressions = replace declaration.expressions with newArena<firExpression>()
+    instance.statements = replace declaration.statements with newArena<firStatement>()
+    instance.blocks = replace declaration.blocks with newArena<firBlock>()
+    instance.provedChecks = replace declaration.provedChecks with newArena<bool>()
+    firFunctionCopy { original = declaration value = instance }
 }
 
 fn instantiateMonomorphFunctionSpecialized(
@@ -897,7 +921,8 @@ fn instantiateMonomorphFunctionSpecialized(
     &source firProgram,
     function u64,
     &arguments arena<semanticType>,
-    $defaultReceiver Option<monomorphDefaultReceiver>
+    $defaultReceiver Option<monomorphDefaultReceiver>,
+    &captureReads arena<bool>
 ) u64 {
     var receiver = monomorphDefaultReceiver {
         concrete = invalidSemanticType()
@@ -933,7 +958,14 @@ fn instantiateMonomorphFunctionSpecialized(
         None: panic("source function slot is empty")
         Some(found): found
     }
-    const firFunctionCopy { original value as functionCopy } = copyFirFunction($selected)
+    const moveBody = source.consumeBodies && arguments.len() == 0 &&
+        !receiverPresent && !selected.method && !selected.generic &&
+        !selected.closure && !selected.taskFunction && selected.typeParameterCount == 0
+    const firFunctionCopy { original value as functionCopy } = if moveBody {
+        takeMonomorphBody($selected)
+    } else {
+        copyFirFunction($selected)
+    }
     source.functions.restore(function, $original)
     var instance = functionCopy
     instance.generic = instance.generic || receiverPresent
@@ -952,6 +984,8 @@ fn instantiateMonomorphFunctionSpecialized(
         instance.parameters.restore(0, local)
         receiverLocal = .Some(local)
     }
+    var captureIndex u64 = 0
+    var unwrappedReads = newArena<bool>()
     var localIndex u64 = 0
     while localIndex < instance.locals.len() {
         var local = match instance.locals.take(localIndex) {
@@ -965,13 +999,17 @@ fn instantiateMonomorphFunctionSpecialized(
                 &substituted, &receiver)
         }
         local.type = instantiateMonomorphType(&state, &source, &substituted)
+        var unwrapped = false
+        if local.captured {
+            if firBoolAt(&captureReads, captureIndex) && local.type.kind.Matches("View") &&
+                local.type.arguments.len() == 1 && cCaptureModeView(local.captureMode) {
+                local.type = semanticTypeArgument(&local.type, 0)
+                unwrapped = true
+            }
+            captureIndex += 1
+        }
+        discard unwrappedReads.add(unwrapped)
         instance.locals.restore(localIndex, $local)
-        localIndex += 1
-    }
-    var unwrappedReads = newArena<bool>()
-    localIndex = 0
-    while localIndex < instance.locals.len() {
-        discard unwrappedReads.add(false)
         localIndex += 1
     }
     const cSymbol = optionStringPresent(instance.cSymbol)

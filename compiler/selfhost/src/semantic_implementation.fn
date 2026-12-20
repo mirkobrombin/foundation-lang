@@ -316,6 +316,29 @@ fn semanticContractConversion(
     }
     if !valid return .None
 
+    const methodSet = semanticConversionMethods(
+        &analyzer, &source, &concrete, &contractTypeValue, direct) else { return .None }
+    .Some(contractConversion {
+        sourceType = copySemanticType(&actual)
+        concreteType = concrete
+        contractType = contractTypeValue
+        targetType = copySemanticType(&expected)
+        methodSet = methodSet
+    })
+}
+
+fn semanticConversionMethods(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &concrete semanticType,
+    &contractTypeValue semanticType,
+    direct bool
+) Option<u64> {
+    const key = semanticTypeKey(&concrete) + ":" + semanticTypeKey(&contractTypeValue)
+    match findSemanticTableSymbol(&analyzer.model.methodSetIndex, key) {
+        Some(id): { return .Some(id) }
+        None: {}
+    }
     var contractModel = match analyzer.model.contracts.take(
         contractTypeValue.declaration) {
         None: panic("semantic contract slot is empty")
@@ -342,13 +365,9 @@ fn semanticContractConversion(
         }
         method += 1
     }
-    .Some(contractConversion {
-        sourceType = copySemanticType(&actual)
-        concreteType = concrete
-        contractType = contractTypeValue
-        targetType = copySemanticType(&expected)
-        methodTargets = targets
-    })
+    const id = analyzer.model.methodSets.add($targets)
+    discard addSemanticTableSymbol(&analyzer.model.methodSetIndex, key, id)
+    .Some(id)
 }
 
 fn semanticDefaultMethodsMatch(

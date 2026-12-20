@@ -11,12 +11,16 @@ fn finishMonomorphizer(
         enums
         contracts
         functions
+        methodIndex
+        methodsIndexed
         preserveSourceTypes
     } = state
     discard structs
     discard enums
     discard contracts
     discard functions
+    discard methodIndex
+    discard methodsIndexed
     discard preserveSourceTypes
     result
 }
@@ -45,8 +49,18 @@ fn monomorphizeProgramEntry(
         }
         index += 1
     }
+    if source.consumeBodies {
+        source.functions = newArena<firFunction>()
+        source.structs = newArena<firStruct>()
+        source.enums = newArena<firEnum>()
+        source.contracts = newArena<firContract>()
+        source.dataSymbols = newArena<firDataSymbol>()
+    }
     var result = finishMonomorphizer($state)
     markFirDivergingFunctions(&result)
+    if source.emitNativeHeader {
+        source.nativeHeader = cProgramHeader(&result)
+    }
     result
 }
 

@@ -163,6 +163,7 @@ fn applicationValidationFieldMetadata(
 }
 
 fn applicationStructValidationMetadata(
+    &ruleOwners semanticSymbolTable,
     &program firProgram,
     &type firStruct
 ) bool {
@@ -177,20 +178,24 @@ fn applicationStructValidationMetadata(
         if found return true
         index += 1
     }
-    index = 0
+    optionU64Present(findSemanticTableSymbol(&ruleOwners, type.name))
+}
+
+fn applicationRuleOwners(&program firProgram) own semanticSymbolTable {
+    var owners = newSemanticSymbolTableWithBuckets(256)
+    var index u64 = 0
     while index < program.functions.len() {
         var function = match program.functions.take(index) {
             None: panic("function slot is empty")
             Some(function): function
         }
-        const found = applicationOwnerName(&function) == type.name &&
-            applicationHasAttribute(
-            &program, &function.attributes, "foundation.validation.Rule")
+        if applicationHasAttribute(&program, &function.attributes, "foundation.validation.Rule") {
+            discard addSemanticTableSymbol(&owners, applicationOwnerName(&function), index)
+        }
         program.functions.restore(index, $function)
-        if found return true
         index += 1
     }
-    false
+    owners
 }
 
 fn applicationValidationRuleMethod(
@@ -537,6 +542,7 @@ fn applicationPlanValidations(
     &model applicationModel,
     &diagnostics diagnostics
 ) void {
+    var ruleOwners = applicationRuleOwners(&program)
     var typeIndex u64 = 0
     while typeIndex < program.structs.len() {
         var type = match program.structs.take(typeIndex) {
@@ -546,7 +552,7 @@ fn applicationPlanValidations(
         const local = applicationPackageName(type.name) == model.rootPackage
         const validatable = applicationHasAttribute(
             &program, &type.attributes, "foundation.validation.Validatable")
-        const metadata = local && applicationStructValidationMetadata(&program, &type)
+        const metadata = local && applicationStructValidationMetadata(&ruleOwners, &program, &type)
         if local && !validatable && metadata {
             diagnostics.reportError(
                 "FDN2385",

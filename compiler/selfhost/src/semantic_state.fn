@@ -97,7 +97,7 @@ struct semanticAnalyzerState {
     contractTypeParameterCounts own arena<u64>
     attributes own semanticSymbolTable
     functions own semanticSymbolTable
-    dropOwners own arena<String>
+    dropOwners own semanticSymbolTable
     methodList own semanticMethodTable
     typeParameters own arena<semanticSymbol>
     currentTypeParameterNames own arena<String>
@@ -128,6 +128,7 @@ struct semanticAnalyzerState {
     signatures own arena<functionSignature>
     genericCalls own arena<genericCall>
     deferRecordPointees bool
+    recordLayoutsPending bool = false
     pendingRecordPointees own arena<semanticType>
     pendingRecordPointeeSpans own arena<sourceSpan>
 }
@@ -158,7 +159,7 @@ fn newSemanticAnalyzerState() own semanticAnalyzerState {
         contractTypeParameterCounts = newArena<u64>()
         attributes = newSemanticSymbolTable()
         functions = newSemanticSymbolTable()
-        dropOwners = newArena<String>()
+        dropOwners = newSemanticSymbolTableWithBuckets(256)
         methodList = newSemanticMethodTable(16384)
         typeParameters = newArena<semanticSymbol>()
         currentTypeParameterNames = newArena<String>()

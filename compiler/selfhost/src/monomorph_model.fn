@@ -1,19 +1,15 @@
 package foundation.compiler
 
 import std.format
-import std.text
-
-struct monomorphEntry {
-    key String
-    id u64
-}
 
 struct monomorphizer {
     result own firProgram
-    structs own arena<monomorphEntry>
-    enums own arena<monomorphEntry>
-    contracts own arena<monomorphEntry>
+    structs own semanticSymbolTable
+    enums own semanticSymbolTable
+    contracts own semanticSymbolTable
     functions own semanticSymbolTable
+    methodIndex own semanticSymbolTable
+    methodsIndexed bool
     preserveSourceTypes bool
 }
 
@@ -24,39 +20,14 @@ fn newMonomorphizer() own monomorphizer {
 fn newMonomorphizerWithBuckets(bucketCount u64) own monomorphizer {
     own monomorphizer {
         result = newFirProgram()
-        structs = newArena<monomorphEntry>()
-        enums = newArena<monomorphEntry>()
-        contracts = newArena<monomorphEntry>()
+        structs = newSemanticSymbolTableWithBuckets(bucketCount)
+        enums = newSemanticSymbolTableWithBuckets(bucketCount)
+        contracts = newSemanticSymbolTableWithBuckets(bucketCount)
         functions = newSemanticSymbolTableWithBuckets(bucketCount)
+        methodIndex = newSemanticSymbolTableWithBuckets(bucketCount)
+        methodsIndexed = false
         preserveSourceTypes = false
     }
-}
-
-fn findMonomorphEntry(
-    &entries arena<monomorphEntry>,
-    key String
-) Option<u64> {
-    var index u64 = 0
-    while index < entries.len() {
-        const entry = match entries.take(index) {
-            None: panic("monomorph entry slot is empty")
-            Some(value): value
-        }
-        const found = entry.key == key
-        const id = entry.id
-        entries.restore(index, $entry)
-        if found return .Some(id)
-        index += 1
-    }
-    .None
-}
-
-fn addMonomorphEntry(
-    &entries arena<monomorphEntry>,
-    key String,
-    id u64
-) void {
-    discard entries.add(monomorphEntry { key = text.Copy(key) id = id })
 }
 
 fn emptyFirStruct() firStruct {

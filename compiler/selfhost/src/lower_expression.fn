@@ -660,6 +660,7 @@ fn lowerSemanticCallArgument(
             Some(value): {
                 var current = value
                 lowered = lowerContractConversionExpression(
+                    &model,
                     &function, lowered, &current, span)
                 var restored Option<contractConversion> = .Some(current)
                 target.argumentConversions.restore(index, $restored)
@@ -692,6 +693,7 @@ fn lowerSemanticExpressionConversion(
             setFirExpressionType(
                 &function, lowered, copySemanticType(&current.sourceType))
             const converted = lowerContractConversionExpression(
+                &model,
                 &function, lowered, &current, span)
             var restored Option<contractConversion> = .Some(current)
             model.expressionContractConversions.restore(expression, $restored)
@@ -726,14 +728,14 @@ fn lowerSemanticCallExpression(
     if !text.IsEmpty(target.shellCommand) {
         const name = addFirExpression(&function,
             $firExpressionValue.StringValue(firStringExpression {
-                value = text.Copy(target.shellCommand)
-            }), stringSemanticType(), span)
+            value = text.Copy(target.shellCommand)
+        }), stringSemanticType(), span)
         discard arguments.add(addFirExpression(&function,
-            $firExpressionValue.Ownership(firOwnershipExpression {
-                operation = .View
-                operand = name
-                implicitRead = true
-            }), unarySemanticType(.View, stringSemanticType()), span))
+                $firExpressionValue.Ownership(firOwnershipExpression {
+            operation = .View
+            operand = name
+            implicitRead = true
+        }), unarySemanticType(.View, stringSemanticType()), span))
     }
     const lowersArguments = !target.kind.Matches("OffsetOf")
     const skipsName = target.kind.Matches("Syscall") && target.fieldPath.len() != 0

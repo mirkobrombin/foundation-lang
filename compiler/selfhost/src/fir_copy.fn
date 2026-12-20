@@ -897,7 +897,12 @@ fn copyFirReceiverOption(
 }
 
 fn copyFirFunction($source firFunction) firFunctionCopy {
+    copyFirFunctionParts($source, true)
+}
+
+fn copyFirFunctionParts($source firFunction, includeBody bool) firFunctionCopy {
     var original = source
+    const withBody = includeBody || original.taskFunction
     const transitionSource = replace original.stateTransition with .None
     const timeoutSource = replace original.stateTimeout with .None
     const workflowSource = replace original.workflow with .None
@@ -928,9 +933,9 @@ fn copyFirFunction($source firFunction) firFunctionCopy {
         parameters = copyFirU64Arena(&original.parameters)
         readParameters = copyFirBoolArena(&original.readParameters)
         locals = copyFirLocalArena(&original.locals)
-        expressions = copyFirExpressionArena(&original.expressions)
-        statements = copyFirStatementArena(&original.statements)
-        blocks = copyFirBlockArena(&original.blocks)
+        expressions = if withBody { copyFirExpressionArena(&original.expressions) } else { newArena<firExpression>() }
+        statements = if withBody { copyFirStatementArena(&original.statements) } else { newArena<firStatement>() }
+        blocks = if withBody { copyFirBlockArena(&original.blocks) } else { newArena<firBlock>() }
         body = original.body
         exported = original.exported
         diverges = original.diverges
@@ -960,7 +965,7 @@ fn copyFirFunction($source firFunction) firFunctionCopy {
         constructor = original.constructor
         typeParameterConstraints = copyFirOptionalSemanticTypeArena(
             &original.typeParameterConstraints)
-        provedChecks = copyFirBoolArena(&original.provedChecks)
+        provedChecks = if withBody { copyFirBoolArena(&original.provedChecks) } else { newArena<bool>() }
     }
     firFunctionCopy { original = original value = copy }
 }

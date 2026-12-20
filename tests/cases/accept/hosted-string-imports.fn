@@ -1,0 +1,12 @@
+extern c fn cTextLength(value *const u8) usize as strlen
+extern c fn errorMessage(code i32) *const u8 as strerror
+
+fn main() i32 {
+    // SAFETY: strerror returns a terminated message for the duration of this call.
+    unsafe {
+        const message = errorMessage(0)
+        if isNull(message) return 1
+        if cTextLength(message) == 0 return 2
+    }
+    0
+}

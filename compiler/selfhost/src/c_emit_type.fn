@@ -197,6 +197,15 @@ fn cFunctionTypeTag(&value semanticType) String {
     result
 }
 
+/// A value of this type has no C object: void and never.
+fn cTypeIsVoid(&value semanticType) bool {
+    match value.kind {
+        Void: true
+        Never: true
+        _: false
+    }
+}
+
 fn cTypeName(&value semanticType) String {
     match value.kind {
         Void: "void"
@@ -258,7 +267,10 @@ fn cBorrowType(&value semanticType, constant bool) String {
         return "fdn_contract_" + format.U64(target.declaration)
     }
     if target.kind.Matches("Slice") return "fdn_" + cTypeTag(&value)
-    if constant && (target.kind.Matches("Own") || target.kind.Matches("View") || target.kind.Matches("Edit")) {
+    if constant && (target.kind.Matches("Own") || target.kind.Matches("View") ||
+        target.kind.Matches("Edit") || target.kind.Matches("Raw") ||
+        target.kind.Matches("RawConst") || target.kind.Matches("Sender") ||
+        target.kind.Matches("Receiver") || target.kind.Matches("Task")) {
         return cTypeName(&target) + " const *"
     }
     if constant return "const " + cTypeName(&target) + " *"

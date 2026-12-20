@@ -3,7 +3,7 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-extern c fn llvmWriteThinModules(module *void, output *const u8) i32 as foundation_llvm_write_thin_modules
+extern c fn llvmWriteThinModules(module *void, output *const u8, batched bool) i32 as foundation_llvm_write_thin_modules
 
 extern c fn llvmInitializeTargets() void as foundation_llvm_initialize_targets
 
@@ -37,12 +37,7 @@ extern c fn llvmCreateBuffer(
     length usize,
     name *const u8
 ) *void as LLVMCreateMemoryBufferWithMemoryRangeCopy
-extern c fn llvmBorrowBuffer(
-    data *const u8,
-    length usize,
-    name *const u8,
-    requiresTerminator i32
-) *void as LLVMCreateMemoryBufferWithMemoryRange
+extern c fn llvmModuleBuffer(source String) *void as foundation_llvm_module_buffer
 extern c fn llvmParseModule(
     context *void,
     buffer *void,
@@ -353,6 +348,7 @@ struct llvmObjectRequest {
     positionIndependent bool
     freestanding bool
     incremental bool = false
+    batched bool = false
     optimize bool = true
 }
 
@@ -396,14 +392,14 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
             return llvmObjectFailure("FDN8002", "LLVM target lookup failed: " + machine.message)
         }
         const context = llvmContextCreate()
-        const length = usize.From(text.ByteLen(ir))
-        const source = llvmCopyText(ir)
+        var phase = compilerTimingStamp(compilerTimingEnabled())
+        const buffer = llvmModuleBuffer(ir)
         discard ir
-        const buffer = llvmBorrowBuffer(source, length, cString("foundation.program"), 1)
+        phase = compilerReportLlvmPhase(phase, "LLVM buffer")
         const moduleSlot = llvmNewSlot()
         const parseSlot = llvmNewMessageSlot()
         const parseFailed = llvmParseModule(context, buffer, moduleSlot, parseSlot) != 0
-        llvmReleaseText(source)
+        phase = compilerReportLlvmPhase(phase, "LLVM parse")
         const parseMessage = llvmTakeSlotMessage(parseSlot)
         const module = *moduleSlot
         llvmReleaseSlot(moduleSlot)
@@ -420,6 +416,7 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
         llvmDisposeDataLayout(layout)
         const verifySlot = llvmNewMessageSlot()
         const invalid = llvmVerifyModule(module, 2, verifySlot) != 0
+        phase = compilerReportLlvmPhase(phase, "LLVM verify")
         const verifyMessage = llvmTakeSlotMessage(verifySlot)
         if invalid {
             llvmDisposeModule(module)
@@ -427,9 +424,10 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
             llvmDisposeMachine(machine)
             return llvmObjectFailure("FDN8003", "invalid LLVM module: " + verifyMessage)
         }
-        if request.incremental {
+        if request.incremental || request.batched {
             const output = llvmCopyText(request.output)
-            const emitted = llvmWriteThinModules(module, output)
+            const emitted = llvmWriteThinModules(module, output, request.batched)
+            discard compilerReportLlvmPhase(phase, "LLVM partitions")
             llvmReleaseText(output)
             llvmDisposeModule(module)
             llvmContextDispose(context)
@@ -446,6 +444,7 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
             const passOptions = llvmCreatePassOptions()
             const passError = llvmRunPasses(module, cString("default<O2>"), machine.handle, passOptions)
             llvmDisposePassOptions(passOptions)
+            phase = compilerReportLlvmPhase(phase, "LLVM passes")
             if !isNull(passError) {
                 const raw = llvmErrorMessage(passError)
                 const message = llvmReadText(raw)
@@ -463,6 +462,7 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
         } else {
             llvmEmitToFile(machine.handle, module, output, 1, emitSlot)
         }
+        discard compilerReportLlvmPhase(phase, "LLVM object")
         const emitFailed = emitted != 0
         const emitMessage = llvmTakeSlotMessage(emitSlot)
         llvmReleaseText(output)

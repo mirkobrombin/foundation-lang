@@ -163,8 +163,8 @@ fn llvmEmitTaskFrameTypes(
 ) void {
     var id u64 = 0
     while id < program.functions.len() {
-        var function = cFunctionAt(&program, id)
-        if function.taskFunction {
+        if cIsTaskFunction(&program, id) {
+            var function = cFunctionAt(&program, id)
             llvmWrite(&builder, llvmTaskFrameName(&program, id) + " = type { ")
             var wrote = false
             var parameter u64 = 0
@@ -1468,19 +1468,19 @@ fn llvmEmitSuspendingStatement(
         LetElse(binding): llvmEmitSuspendingChannelElse(
             &builder, &module, &program, &function, &state,
             binding.initializer, cChannelElse {
-                local = .Some(binding.local)
-                errorLocal = binding.errorLocal
-                elseBlock = binding.elseBlock
-                fallback = binding.fallback
-            })
+            local = .Some(binding.local)
+            errorLocal = binding.errorLocal
+            elseBlock = binding.elseBlock
+            fallback = binding.fallback
+        })
         ResultElse(binding): llvmEmitSuspendingChannelElse(
             &builder, &module, &program, &function, &state,
             binding.expression, cChannelElse {
-                local = .None
-                errorLocal = binding.errorLocal
-                elseBlock = binding.elseBlock
-                fallback = .None
-            })
+            local = .None
+            errorLocal = binding.errorLocal
+            elseBlock = binding.elseBlock
+            fallback = .None
+        })
         _: false
     }
 }
@@ -1521,8 +1521,8 @@ fn llvmEmitTaskPoll(
     id u64,
     sourcePath String
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define internal i32 @" +
         llvmTaskPollName(&program, id) +
@@ -1839,8 +1839,8 @@ fn llvmEmitTaskWorkDefinitions(
 ) void {
     var id u64 = 0
     while id < program.functions.len() {
-        var function = cFunctionAt(&program, id)
-        if function.taskFunction {
+        if cIsTaskFunction(&program, id) {
+            var function = cFunctionAt(&program, id)
             var expressionID u64 = 0
             while expressionID < function.expressions.len() {
                 const expression = cExpressionAt(&function, expressionID)
@@ -1868,48 +1868,24 @@ fn llvmEmitTaskWorkDefinitions(
 
 fn llvmEmitChannelDropFunctions(
     &module llvmModuleEmission,
-    &program firProgram
+    &program firProgram,
+    &collected cCollectedTypes
 ) void {
-    var emitted = newArena<String>()
-    var functionID u64 = 0
-    while functionID < program.functions.len() {
-        var function = cFunctionAt(&program, functionID)
-        var expressionID u64 = 0
-        while expressionID < function.expressions.len() {
-            const expression = cExpressionAt(&function, expressionID)
-            const firExpression { value type span } = expression
-            discard type
-            discard span
-            match value {
-                ChannelValue(channel): {
-                    var channelValue = channel
-                    if llvmTypeRequiresDrop(
-                        &program, &channelValue.payload) {
-                        const name = llvmChannelDropName(
-                            &channelValue.payload)
-                        if !semanticStringContains(&emitted, name) {
-                            discard emitted.add("" + name)
-                            var builder = text.NewBuilder()
-                            llvmWrite(&builder, "define internal void @" +
-                                name + "(ptr %fdn_value) {\n")
-                            var state = newLlvmFunctionEmission(functionID, 0)
-                            llvmBlock(&builder, &state, "entry")
-                            var payload = copySemanticType(
-                                &channelValue.payload)
-                            llvmEmitDropAddress(&builder, &module, &program,
-                                &state, &payload, "%fdn_value")
-                            llvmInstruction(&builder, &state, "ret void")
-                            llvmWrite(&builder, "}\n\n")
-                            llvmWrite(&module.functions,
-                                llvmFinishFunction(&builder, &state))
-                        }
-                    }
-                }
-                _: {}
-            }
-            expressionID += 1
-        }
-        functionID += 1
+    var index u64 = 0
+    while index < collected.channelPayloads.len() {
+        const selected = collected.channelPayloads.take(index) else { panic("missing channel payload") }
+        var payload = selected
+        var builder = text.NewBuilder()
+        llvmWrite(&builder, "define internal void @" +
+            llvmChannelDropName(&payload) + "(ptr %fdn_value) {\n")
+        var state = newLlvmFunctionEmission(0, 0)
+        llvmBlock(&builder, &state, "entry")
+        llvmEmitDropAddress(&builder, &module, &program, &state, &payload, "%fdn_value")
+        llvmInstruction(&builder, &state, "ret void")
+        llvmWrite(&builder, "}\n\n")
+        llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+        collected.channelPayloads.restore(index, $payload)
+        index += 1
     }
 }
 
@@ -1918,8 +1894,8 @@ fn llvmEmitTaskMoveResult(
     &program firProgram,
     id u64
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define internal void @" +
         llvmTaskMoveResultName(&program, id) +
@@ -1972,8 +1948,8 @@ fn llvmEmitTaskDropFrame(
     &program firProgram,
     id u64
 ) void {
+    if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    if !function.taskFunction return
     var builder = text.NewBuilder()
     llvmWrite(&builder, "define internal void @" +
         llvmTaskDropFrameName(&program, id) + "(ptr %fdn_frame) {\n")
@@ -2038,7 +2014,6 @@ fn llvmEmitTaskSupport(
     &program firProgram,
     sourcePath String
 ) void {
-    llvmEmitChannelDropFunctions(&module, &program)
     llvmEmitTaskWorkDefinitions(&module, &program, sourcePath)
     var id u64 = 0
     while id < program.functions.len() {

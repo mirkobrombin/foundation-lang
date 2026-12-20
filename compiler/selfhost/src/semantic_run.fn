@@ -295,10 +295,13 @@ fn prepareSemanticAnalyzer(
     analyzer.state.deferRecordPointees = true
     declareSemanticTypes(&analyzer, &source)
     declareSemanticDropOwners(&analyzer, &source)
+    analyzer.state.recordLayoutsPending = true
     resolveSemanticContracts(&analyzer, &source)
     resolveSemanticStructs(&analyzer, &source)
     resolveSemanticEnums(&analyzer, &source)
+    analyzer.state.recordLayoutsPending = false
     refreshSemanticContractReadParameters(&analyzer, &source)
+    settleSemanticRecordReadViews(&analyzer, &source)
     rejectSemanticTypeCycles(&analyzer, &source)
     resolveSemanticCLayouts(&analyzer, &source)
     checkSemanticRecordPointees(&analyzer, &source)

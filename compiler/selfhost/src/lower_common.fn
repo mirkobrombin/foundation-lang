@@ -212,19 +212,25 @@ fn lowerContractMethodTargets(
 }
 
 fn lowerContractConversionExpression(
+    &model semanticModel,
     &function firFunction,
     value u64,
     &conversion contractConversion,
     span sourceSpan
 ) u64 {
+    const selected = model.methodSets.take(conversion.methodSet) else {
+        panic("missing contract method set")
+    }
+    var entries = selected
+    const targets = lowerContractMethodTargets(&entries)
+    model.methodSets.restore(conversion.methodSet, $entries)
     addFirExpression(
         &function,
         $firExpressionValue.ContractValue(firContractExpression {
         value = value
         concreteType = copySemanticType(&conversion.concreteType)
         contractType = copySemanticType(&conversion.contractType)
-        methodTargets = lowerContractMethodTargets(
-            &conversion.methodTargets)
+        methodTargets = targets
     }),
         copySemanticType(&conversion.targetType),
         span
