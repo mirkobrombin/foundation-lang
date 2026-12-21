@@ -13,7 +13,16 @@ enum compilerBackend {
     C
 }
 
+struct compilerResidentTools {
+    root String = ""
+    compiler String = ""
+    clang String = ""
+    triple String = ""
+}
+
 struct compilerNativeOptions {
+    resident bool = false
+    tools compilerResidentTools = compilerResidentTools {}
     backend compilerBackend
     backendSeen bool
     inputs own arena<String>
@@ -23,6 +32,8 @@ struct compilerNativeOptions {
     sharedPackages own arena<compilerSharedPackage>
     target compilerTargetOptions
     noRunOutput Option<String>
+    testShard u64 = 0
+    testShards u64 = 0
     incrementalCache Option<String> = .None
     automaticThinCache bool = false
     codegenJobs u64 = 0
@@ -31,7 +42,7 @@ struct compilerNativeOptions {
 
 fn newCompilerNativeOptions() own compilerNativeOptions {
     own compilerNativeOptions {
-        backend = .Llvm
+        backend = compilerDefaultBackend()
         backendSeen = false
         inputs = newArena<String>()
         links = newArena<String>()
@@ -374,6 +385,20 @@ fn compilerSanitizedRuntimeArchive() String {
     archive if path.IsAbsolute(archive) && isRegularFile(archive) else ""
 }
 
+fn compilerAddLlvmPlatformLinks(
+    &command process.Command,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) bool {
+    if !sameTarget(target.platform, .Linux) || target.cross ||
+        options.inputs.len() != 0 || options.links.len() != 0 {
+        return compilerAddTargetPlatformLinks(&command, &target)
+    }
+    compilerAddArgument(&command, "-Wl,--push-state,--as-needed") &&
+        compilerAddTargetPlatformLinks(&command, &target) &&
+        compilerAddArgument(&command, "-Wl,--pop-state")
+}
+
 // Adds the system libraries every program links for the target platform.
 fn compilerAddTargetPlatformLinks(
     &command process.Command,
@@ -533,50 +558,18 @@ fn compilerToolLine(program String, argument String) Option<String> {
     .Some(line)
 }
 
-// Use native objects when the automatically selected Clang cannot read the SDK's bitcode.
-fn compilerHostLtoClang(
-    sdkRoot String,
-    &target compilerBuildTarget,
-    backend compilerBackend,
-    incremental bool
-) String {
-    if sameTarget(target.platform, .Freestanding) return ""
-    if target.toolchain && !incremental return ""
-    match backend {
-        C: {
-            return ""
-        }
-        Llvm: {}
-    }
-    const configured = copyFirStringOption(target.compiler)
-    const clang = match configured {
-        None: compilerToolchainClang(sdkRoot)
-        Some(value): value
-    }
-    if !target.toolchain && !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_CLANG", "")) return clang
-    const version = match compilerToolLine(clang, "-dumpversion") {
-        None: {
-            return ""
-        }
-        Some(found): found
-    }
-    const major = format.U64(u64.From(llvmMajorVersion()))
-    if version != major && !text.StartsWith(version, major + ".") return ""
-    const linkerName = match target.platform {
-        Windows: "lld-link"
-        MacOS: "ld64.lld"
-        _: "ld.lld"
-    }
-    const linker = match compilerToolLine(clang, "-print-prog-name=" + linkerName) {
-        None: {
-            return ""
-        }
-        Some(found): found
-    }
-    match compilerToolLine(compilerToolPath(linker), "--version") {
-        None: ""
-        Some(found): clang if text.Contains(found, "LLD " + major + ".") else ""
-    }
+fn compilerLinuxX86Cpu(&target compilerBuildTarget) bool {
+    sameTarget(target.platform, .Linux) && target.selection.cpuSelected &&
+        target.selection.cpu != "generic" &&
+        tripleArchitecture(target.selection.triple) == "x86_64"
+}
+
+fn compilerHostCpuRuntime(sdkRoot String, &target compilerBuildTarget) bool {
+    if target.cross || !compilerLinuxX86Cpu(&target) ||
+        target.selection.features.len() != 0 ||
+        optionStringPresent(copyFirStringOption(target.sysroot)) ||
+        optionStringPresent(copyFirStringOption(target.compiler)) return false
+    optionStringPresent(compilerRuntimeBitcode(sdkRoot, target.selection.triple))
 }
 
 fn compilerExecutableRuntimeBitcode(relative String) Option<String> {
@@ -642,17 +635,25 @@ fn compileGeneratedLlvm(
     verifyAllocations bool,
     &target compilerBuildTarget
 ) i32 {
-    const clangTriple = match compilerToolLine(clang, "-dumpmachine") {
-        None: {
-            discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
-                "no runtime bitcode for the host triple and no Clang to build it: " +
-                clang + "\n")
-            return 1
-        }
-        Some(value): value
-    }
     const macos = sameTarget(target.platform, .MacOS)
-    const triple = text.Copy(target.selection.triple) if macos || target.toolchain else clangTriple
+    const triple = if !text.IsEmpty(options.tools.triple) {
+        text.Copy(options.tools.triple)
+    } else {
+        if macos || target.toolchain {
+            text.Copy(target.selection.triple)
+        } else {
+            match compilerToolLine(clang, "-dumpmachine") {
+                None: {
+                    discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
+                        "no runtime bitcode for the host triple and no Clang to build it: " +
+                        clang + "\n")
+                    return 1
+                }
+                Some(value): value
+            }
+        }
+    }
+    if options.resident { options.tools.triple = text.Copy(triple) }
     const processOptions = process.Options {
         WorkingDirectory = .None
         InheritEnvironment = true
@@ -682,6 +683,8 @@ fn compileGeneratedLlvm(
     }
     const lto = "-flto=full" if text.IsEmpty(cache) else "-flto=thin"
     if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
+    if compilerLinuxX86Cpu(&target) &&
+        !compilerAddArgument(&command, "-march=" + target.selection.cpu) return 1
     if !compilerAddArgument(&command, lto) ||
         !compilerAddArgument(&command, "-O2") ||
         !compilerAddArgument(&command, "-fuse-ld=lld") ||
@@ -739,6 +742,8 @@ fn compileGeneratedLlvm(
             !compilerAddArgument(&command, "--thinlto-jobs=" + jobs) {
             return 1
         }
+        const literals = generated + ".literals.o"
+        if isRegularFile(literals) && !compilerAddArgument(&command, literals) return 1
         var index u64 = 1
         var partition = generated + "." + format.U64(index) + ".bc"
         while isRegularFile(partition) {
@@ -752,8 +757,10 @@ fn compileGeneratedLlvm(
     }
     match compilerRuntimeBitcode(sdkRoot, triple) {
         Some(bitcode): {
+            const thin = path.Join(path.Parent(bitcode), "foundation-runtime.thin.bc")
+            const runtime = thin if !text.IsEmpty(cache) && isRegularFile(thin) else bitcode
             if !compilerAddArgument(&command, "-Xlinker") ||
-                !compilerAddArgument(&command, bitcode) {
+                !compilerAddArgument(&command, runtime) {
                 return 1
             }
         }
@@ -775,7 +782,7 @@ fn compileGeneratedLlvm(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
     ) || !compilerAddNativeInputs(&command, generated, &options.inputs) ||
-        !compilerAddTargetPlatformLinks(&command, &target) {
+        !compilerAddLlvmPlatformLinks(&command, &target, &options) {
         return 1
     }
     var linkIndex u64 = 0

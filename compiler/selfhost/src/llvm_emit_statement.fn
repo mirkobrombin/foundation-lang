@@ -51,13 +51,14 @@ fn llvmEmitDiscard(
     &state llvmFunctionEmission,
     id u64
 ) bool {
+    if firDiscardedLoan(&function, id) return false
     var type = llvmExpressionTypeAt(&function, id)
     if type.kind.Matches("Own") && type.arguments.len() == 1 {
         var payload = semanticTypeArgument(&type, 0)
         if llvmStackOwnerPayload(&program, &payload) {
             match llvmCountExpression(&function, id) {
                 Ownership(ownership): {
-                    if cOwnershipOwn(ownership.operation) {
+                    if firOwnershipOwn(ownership.operation) {
                         const slot = llvmNextTemporary(&state)
                         llvmStackSlot(&state, slot, llvmTypeName(&program, &payload))
                         var emitted = llvmEmitOwnerToSlot(&builder, &module,
@@ -138,12 +139,9 @@ fn llvmEmitResultElse(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    expression u64,
-    successLocal Option<u64>,
-    errorLocal u64,
-    elseBlock u64,
-    fallback Option<u64>
+    site firUnwrapSite
 ) bool {
+    const firUnwrapSite { expression successLocal errorLocal elseBlock fallback } = site
     var resultType = llvmExpressionTypeAt(&function, expression)
     const place = match state.ownerSlotInitializer {
         None: false
@@ -179,9 +177,11 @@ fn llvmEmitResultElseValue(
     elseBlock u64,
     fallback Option<u64>
 ) bool {
-    const option = goBuiltinEnum(&program, &resultType, "Option")
-    const failureTag = "0" if option else "1"
-    const payloadMember = "2" if option else "1"
+    const plan = firUnwrapPlan(&program, resultType.declaration) else {
+        panic("invalid binding initializer")
+    }
+    const failureTag = "0" if plan.failure == 0 else "1"
+    const payloadMember = "2" if plan.success == 1 else "1"
     const tag = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, tag + " = extractvalue " +
         llvmTypeName(&program, &resultType) + " " + result + ", 0")
@@ -193,7 +193,7 @@ fn llvmEmitResultElseValue(
     llvmConditionalBranch(
         &builder, &state, failed, errorBlock, successBlock)
     llvmBlock(&builder, &state, errorBlock)
-    if !option {
+    if plan.bindsError {
         var errorType = llvmLocalTypeAt(&function, errorLocal)
         const errorValue = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, errorValue + " = extractvalue " +
@@ -202,7 +202,7 @@ fn llvmEmitResultElseValue(
         llvmStore(&program, &builder, &state, &errorType, errorValue, errorAddress)
         llvmActivateLocal(&builder, &program, &function, &state, errorLocal)
     }
-    match fallback {
+    match firFallbackEdge(elseBlock, fallback, successLocal) {
         None: {
             const errorExits = llvmEmitBlock(&builder, &module, &program,
                 &function, &state, elseBlock)
@@ -210,7 +210,7 @@ fn llvmEmitResultElseValue(
                 llvmBranch(&builder, &state, mergeBlock)
             }
         }
-        Some(expression): {
+        Some(edge): {
             const local = match successLocal {
                 None: panic("LLVM else fallback requires a binding")
                 Some(local): local
@@ -218,7 +218,8 @@ fn llvmEmitResultElseValue(
             const address = llvmLocal(&state, local)
             var type = llvmLocalTypeAt(&function, local)
             discard llvmEmitConditionalBranchValue(&builder, &module, &program, &function,
-                &state, elseBlock, expression, address, &type, mergeBlock)
+                &state, edge,
+                address, &type, mergeBlock)
         }
     }
     llvmBlock(&builder, &state, successBlock)
@@ -269,11 +270,7 @@ fn llvmEmitStructDestructure(
     }
     var binding u64 = 0
     while binding < destructure.bindings.len() {
-        const selected = match destructure.bindings.take(binding) {
-            None: panic("FIR struct binding slot is empty")
-            Some(found): found
-        }
-        destructure.bindings.restore(binding, selected)
+        const selected = firStructBindingAt(&destructure.bindings, binding)
         var valueType = llvmLocalTypeAt(&function, selected.local)
         const field = if structureType.kind.Matches("Channel") {
             llvmAggregateFieldAddress(&program, &builder, &state,
@@ -362,14 +359,6 @@ fn llvmEmitBitfieldAssignment(
 ) bool {
     var target = selected
     var valueType = llvmExpressionTypeAt(&function, assignment.target)
-    const compound = !cAssignmentIsAssign(assignment.operation)
-    var result = ""
-    if !compound {
-        var value = llvmEmitExpression(&builder, &module, &program,
-            &function, &state, assignment.value)
-        if value.diverges return true
-        result = llvmEnsureValue(&program, &builder, &state, &value)
-    }
     var base = llvmEmitExpression(&builder, &module, &program,
         &function, &state, target.base)
     if base.diverges return true
@@ -385,15 +374,16 @@ fn llvmEmitBitfieldAssignment(
     var structure = copySemanticType(&target.structure)
     const fieldAddress = llvmStructFieldAddress(&builder, &program, &state,
         address, &structure, field)
-    if compound {
-        var value = llvmEmitExpression(&builder, &module, &program,
-            &function, &state, assignment.value)
-        if value.diverges return true
-        const emitted = llvmEnsureValue(&program, &builder, &state, &value)
+    var value = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, assignment.value)
+    if value.diverges return true
+    const emitted = llvmEnsureValue(&program, &builder, &state, &value)
+    var result = text.Copy(emitted)
+    if !firPlainStore(assignment.operation) {
         const current = llvmEmitBitfieldLoad(
             &program, &builder, &state, &valueType, &target.bitfield, fieldAddress)
         result = llvmEmitArithmetic(&program, &builder, &module, &state,
-            cAssignmentBinary(assignment.operation), &valueType, current, emitted, false)
+            firUpdateOperator(assignment.operation), &valueType, current, emitted, false)
     }
     llvmEmitBitfieldStore(&program, &builder, &module, &state, &valueType, &target.bitfield,
         result, fieldAddress)
@@ -432,7 +422,7 @@ fn llvmEmitAssignment(
     if value.diverges return true
     const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     var targetType = llvmExpressionTypeAt(&function, assignment.target)
-    if cAssignmentIsAssign(assignment.operation) {
+    if firPlainStore(assignment.operation) {
         llvmEmitDropAddress(&builder, &module, &program,
             &state, &targetType, address)
         llvmStore(&program, &builder, &state, &targetType, emitted, address)
@@ -450,6 +440,7 @@ fn llvmEmitAssignment(
         llvmEmitCleanups(&builder, &module, &program, &state, &target)
         return false
     }
+    const update = firPlanUpdate(assignment.operation, targetType.kind)
     const current = llvmLoad(&program, &builder, &state, &targetType, address)
     const replacement = if narrow {
         const left = llvmNextTemporary(&state)
@@ -463,10 +454,10 @@ fn llvmEmitAssignment(
         extended
     } else {
         llvmEmitArithmetic(&program, &builder, &module, &state,
-            cAssignmentBinary(assignment.operation), &targetType, current, emitted,
+            update.operation, &targetType, current, emitted,
             firExpressionProved(&function, assignment.target))
     }
-    if targetType.kind.Matches("StringValue") {
+    if update.releaseCurrent {
         llvmEmitDropAddress(&builder, &module, &program,
             &state, &targetType, address)
     }
@@ -475,6 +466,22 @@ fn llvmEmitAssignment(
         &function, &state, assignment.value, &value)
     llvmEmitCleanups(&builder, &module, &program, &state, &target)
     false
+}
+
+fn llvmReleaseConstruction(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    jump bool
+) void {
+    var cursor = state.construction.mark()
+    while cursor != 0 {
+        const field = state.construction.previous(&cursor, jump) else { break }
+        var type = cExpressionTypeAt(&function, field.expression)
+        llvmEmitDropAddress(&builder, &module, &program, &state, &type, field.address)
+    }
 }
 
 fn llvmEmitReturn(
@@ -520,6 +527,7 @@ fn llvmEmitReturn(
     }
     match value {
         None: {
+            llvmReleaseConstruction(&builder, &module, &program, &function, &state, false)
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &dropValues)
             llvmEmitFrameLeave(&builder, &module, &state)
@@ -531,6 +539,7 @@ fn llvmEmitReturn(
             if emitted.diverges return true
             const result = llvmEnsureValue(&program, &builder, &state, &emitted)
             llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
+            llvmReleaseConstruction(&builder, &module, &program, &function, &state, false)
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &dropValues)
             llvmEmitFrameLeave(&builder, &module, &state)
@@ -552,16 +561,26 @@ fn llvmEmitIf(
     $branch firIfStatement
 ) bool {
     const firIfStatement { condition thenBlock elseBlock } = branch
+    const testBranch = match firBranchSuccessor(&function, condition, thenBlock, elseBlock) {
+        Test(found): found
+        Fallthrough: { return false }
+        Block(id): {
+            return llvmEmitBlock(&builder, &module, &program, &function, &state, id)
+        }
+    }
     var emitted = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, condition)
+        &function, &state, firValueCondition(testBranch))
     if emitted.diverges return true
     const conditionValue = llvmEnsureValue(&program, &builder, &state, &emitted)
     llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
     const thenName = llvmNextBlock(&state, "if.then")
     const elseName = llvmNextBlock(&state, "if.else")
     const mergeName = llvmNextBlock(&state, "if.end")
-    llvmConditionalBranch(
-        &builder, &state, conditionValue, thenName, elseName)
+    if testBranch.positive.target == 1 {
+        llvmConditionalBranch(&builder, &state, conditionValue, thenName, elseName)
+    } else {
+        llvmConditionalBranch(&builder, &state, conditionValue, elseName, thenName)
+    }
     llvmBlock(&builder, &state, thenName)
     const thenExits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, thenBlock)
@@ -598,25 +617,37 @@ fn llvmEmitWhile(
     blockId u64,
     position u64
 ) bool {
+    var region = lowerLoopTest(&function, loop.condition)
+    if firLoopSkipped(&region) return false
     const conditionBlock = llvmNextBlock(&state, "while.test")
-    const bodyBlock = llvmNextBlock(&state, "while.body")
-    const endBlock = llvmNextBlock(&state, "while.end")
+    const prefix = conditionBlock + "."
+    const bodyBlock = prefix + "0"
+    const endBlock = prefix + "1"
     llvmBranch(&builder, &state, conditionBlock)
     llvmBlock(&builder, &state, conditionBlock)
-    if llvmEmitWhileCondition(&builder, &module, &program, &function,
-        &state, loop.condition, bodyBlock, endBlock) {
-        return true
+    if region.blocks.len() == 0 {
+        llvmBranch(&builder, &state, bodyBlock)
+    } else {
+        discard llvmEmitPredicateBlocks(
+            &builder, &module, &program, &function, &state, &region, prefix)
+        if !firBoolAt(&region.reachable, 0) {
+            if !firBoolAt(&region.reachable, 1) return true
+            llvmBlock(&builder, &state, endBlock)
+            return false
+        }
     }
     llvmBlock(&builder, &state, bodyBlock)
     const period = llvmEmitCountedLoopBounds(&builder, &module, &program, &function, &state, loop)
     const outerAccumulation = state.narrowAccumulation
     state.narrowAccumulation = llvmEmitAccumulationBound(
         &builder, &module, &program, &function, &state, loop, blockId, position)
+    const outer = state.construction.enterLoop()
     llvmPushLoop(&state, endBlock, conditionBlock)
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, loop.body)
     state.narrowAccumulation = outerAccumulation
     llvmPopLoop(&state)
+    state.construction.leaveLoop(outer)
     if !exits {
         if period == 0 {
             llvmBranch(&builder, &state, conditionBlock)
@@ -641,7 +672,7 @@ fn llvmEmitFor(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    &loop firForStatement
+    loop firForStatement
 ) bool {
     var sequence = llvmEmitExpression(&builder, &module, &program,
         &function, &state, loop.sequence)
@@ -662,8 +693,9 @@ fn llvmEmitFor(
     const endBlock = llvmNextBlock(&state, "for.end")
     llvmBranch(&builder, &state, testBlock)
     llvmBlock(&builder, &state, testBlock)
-    match loop.next {
-        Some(expression): {
+    const test = firIteration(&function, loop)
+    match test {
+        Next(expression): {
             var next = llvmEmitExpression(&builder, &module, &program,
                 &function, &state, expression)
             if next.diverges return true
@@ -672,6 +704,9 @@ fn llvmEmitFor(
             const tag = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, tag + " = extractvalue " +
                 llvmTypeName(&program, &optionType) + " " + option + ", 0")
+            const invalid = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, invalid + " = icmp ugt i32 " + tag + ", 1")
+            llvmEmitFailureCheck(&builder, &module, &state, invalid, "invalid enum tag")
             const present = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, present +
                 " = icmp eq i32 " + tag + ", 1")
@@ -687,7 +722,7 @@ fn llvmEmitFor(
                 valueAddress)
             llvmActivateLocal(&builder, &program, &function, &state, loop.value)
         }
-        None: {
+        Indexed(address): {
             const sequenceValueLoaded = llvmLoad(
                 &program,
                 &builder, &state, &sequenceType, sequenceAddress)
@@ -706,13 +741,13 @@ fn llvmEmitFor(
                 llvmTypeName(&program, &sequenceType) + " " + sequenceValueLoaded + ", 0")
             var valueType = llvmLocalTypeAt(&function, loop.value)
             var elementType = copySemanticType(&valueType)
-            if valueType.kind.Matches("View") || valueType.kind.Matches("Edit") {
+            if address {
                 elementType = semanticTypeArgument(&valueType, 0)
             }
             const element = llvmPointerElementAddress(
                 &program,
                 &builder, &state, data, &elementType, index)
-            if valueType.kind.Matches("View") || valueType.kind.Matches("Edit") {
+            if address {
                 const valueAddress = llvmLocal(&state, loop.value)
                 llvmInstruction(&builder, &state, "store ptr " + element +
                     ", ptr " + valueAddress)
@@ -724,18 +759,22 @@ fn llvmEmitFor(
             }
         }
     }
+    const outer = state.construction.enterLoop()
     llvmPushLoop(&state, endBlock, nextBlock)
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, loop.body)
     llvmPopLoop(&state)
+    state.construction.leaveLoop(outer)
     if !exits {
         llvmBranch(&builder, &state, nextBlock)
     }
     llvmBlock(&builder, &state, nextBlock)
     const index = llvmLoad(&program, &builder, &state, &indexType, indexAddress)
-    const incremented = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, incremented +
-        " = add " + llvmSizeType(&program) + " " + index + ", 1")
+    const incremented = if firCheckedLatch(test) {
+        llvmEmitCheckedInteger(&program, &builder, &module, &state, .Add, &indexType, index, "1")
+    } else {
+        llvmEmitIntegerInstruction(&program, &builder, &state, "add nuw", &indexType, index, "1")
+    }
     llvmStore(&program, &builder, &state, &indexType, incremented, indexAddress)
     llvmBranch(&builder, &state, testBlock)
     llvmBlock(&builder, &state, endBlock)
@@ -759,7 +798,7 @@ fn llvmEmitStatement(
 ) bool {
     if state.taskPoll && llvmEmitSuspendingStatement(&builder, &module,
         &program, &function, &state, id) {
-        return false
+        return state.terminated
     }
     const outerLine = state.locationLine
     const outerColumn = state.locationColumn
@@ -787,11 +826,9 @@ fn llvmEmitStatementValue(
         Variable(variable): llvmEmitVariableStatement(&builder, &module,
             &program, &function, &state, variable)
         LetElse(binding): llvmEmitResultElse(&builder, &module, &program,
-            &function, &state, binding.initializer, .Some(binding.local),
-            binding.errorLocal, binding.elseBlock, binding.fallback)
+            &function, &state, firBindingSite(binding))
         ResultElse(binding): llvmEmitResultElse(&builder, &module, &program,
-            &function, &state, binding.expression, .None,
-            binding.errorLocal, binding.elseBlock, .None)
+            &function, &state, firEffectSite(binding))
         StructDestructure(destructure): {
             var selected = destructure
             llvmEmitStructDestructure(&builder, &module, &program,
@@ -805,6 +842,10 @@ fn llvmEmitStatementValue(
             llvmEmitAssignment(&builder, &module, &program, &function, &state, assignment, narrow)
         }
         Expression(expression): {
+            if firIgnoredValue(&function, expression) {
+                return llvmEmitDiscard(&builder, &module, &program, &function, &state,
+                    expression.expression)
+            }
             if expression.display {
                 return llvmEmitShellOutput(&builder, &module, &program, &function,
                     &state, expression.expression)
@@ -824,14 +865,12 @@ fn llvmEmitStatementValue(
             &function, &state, $branch)
         WhileValue(loop): llvmEmitWhile(&builder, &module, &program,
             &function, &state, loop, blockId, position)
-        ForValue(loop): {
-            var selected = loop
-            llvmEmitFor(&builder, &module, &program,
-                &function, &state, &selected)
-        }
+        ForValue(loop): llvmEmitFor(&builder, &module, &program,
+            &function, &state, loop)
         BreakValue(jump): {
             const firBreakStatement { drops } = jump
             var dropValues = drops
+            llvmReleaseConstruction(&builder, &module, &program, &function, &state, true)
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &dropValues)
             const target = llvmCurrentLoop(&state)
@@ -841,6 +880,7 @@ fn llvmEmitStatementValue(
         ContinueValue(jump): {
             const firContinueStatement { drops } = jump
             var dropValues = drops
+            llvmReleaseConstruction(&builder, &module, &program, &function, &state, true)
             llvmEmitDrops(&builder, &module, &program,
                 &function, &state, &dropValues)
             const target = llvmCurrentLoop(&state)
@@ -852,6 +892,7 @@ fn llvmEmitStatementValue(
             llvmEmitSelectStatement(&builder, &module,
                 &program, &function, &state, &selected, span)
         }
+        ScopedBlock(body): llvmEmitBlock(&builder, &module, &program, &function, &state, body)
         UnsafeValue(unsafeValue): llvmEmitBlock(&builder, &module,
             &program, &function, &state, unsafeValue.body)
     }

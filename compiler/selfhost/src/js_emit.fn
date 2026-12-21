@@ -537,7 +537,7 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
             match value.operation {
                 View: {
                     var type = cExpressionTypeAt(&function, value.operand)
-                    if !cIsPlaceExpression(&function, value.operand) && jsDropsValue(&program, &type) {
+                    if !firIsPlaceExpression(&function, value.operand) && jsDropsValue(&program, &type) {
                         return jsFail(&state, "temporary borrow requires a call argument", span)
                     }
                     jsExpression(&state, &program, &function, value.operand)
@@ -678,6 +678,7 @@ fn jsStatement(
             jsLoopBody(&state, &program, &function, value.body, depth + 1)
             jsWrite(&state, indent + "}\n")
         }
+        ScopedBlock(body): jsBlock(&state, &program, &function, body, depth, false)
         ForValue(value): jsFor(&state, &program, &function, $value, depth)
         SelectValue(value): {
             var selection = value
@@ -841,7 +842,7 @@ fn jsEmitFunction(&state jsEmitter, &program firProgram, &function firFunction, 
             }
             if closesLocals {
                 const run = "fdnTaskWait(fdnTaskStart(" + name + ", ...args))" if
-                    function.taskFunction else name + "(...args)"
+                function.taskFunction else name + "(...args)"
                 jsWrite(&state, "export async function " + publicName + "(...args) {\n" +
                     "    try { return await " + run + "; }\n" +
                     "    finally { await fdnLocalCloseRealm(); }\n}\n")

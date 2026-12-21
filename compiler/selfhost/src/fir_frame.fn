@@ -32,11 +32,7 @@ fn firFrameFreeType(&value semanticType) bool {
 }
 
 fn firFrameFreeFloating(&value semanticType) bool {
-    match value.kind {
-        F32: true
-        F64: true
-        _: false
-    }
+    firFloatingKind(value.kind)
 }
 
 fn firFrameFreeComparison(&operand semanticType) bool {
@@ -263,11 +259,13 @@ fn firFrameGuardedCall(&function firFunction, call u64) bool {
         discard span
         match value {
             IfValue(found): {
-                guarded = guarded || firFrameCallInBlock(&function, found.thenBlock, call) ||
-                    match found.elseBlock {
+                if !guarded { guarded = firFrameCallInBlock(&function, found.thenBlock, call) }
+                if !guarded {
+                    guarded = match found.elseBlock {
                         Some(block): firFrameCallInBlock(&function, block, call)
                         None: false
                     }
+                }
             }
             WhileValue(found): { discard found return false }
             _: {}
@@ -361,7 +359,11 @@ fn firFunctionFramePolicy(
                 _: .Eager
             }
         }
-        None: if guardedOnly { .Eager } else { if checked { .OnCheckFailure } else { .Omitted } }
+        None: {
+            if guardedOnly return .Eager
+            if checked return .OnCheckFailure
+            .Omitted
+        }
     }
 }
 

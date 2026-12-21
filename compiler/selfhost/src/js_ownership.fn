@@ -315,8 +315,8 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
         size = 2
         variants = "["
         var index u64 = 0
-        while index < goEnumVariantCount(&program, type.declaration) {
-            var payload = cEnumPayloadType(&program, type.declaration, index)
+        while index < firEnumVariantCount(&program, type.declaration) {
+            var payload = firEnumPayloadType(&program, type.declaration, index)
             variants += applicationJSONBool(jsStorageField(&payload)) + ", "
             index += 1
         }
@@ -380,7 +380,7 @@ fn jsTransferExpression(
     id u64
 ) String {
     const rendered = jsExpression(&state, &program, &function, id)
-    if !cIsPlaceExpression(&function, id) return rendered
+    if !firIsPlaceExpression(&function, id) return rendered
     var type = cExpressionTypeAt(&function, id)
     var concrete = jsValueType(&type)
     if jsAggregate(&concrete) && !jsBorrowed(&type) && !jsDropsValue(&program, &type) {
@@ -481,7 +481,7 @@ fn jsProjection(
 ) String {
     const rendered = jsExpression(&state, &program, &function, base)
     var type = cExpressionTypeAt(&function, base)
-    if !indexed && (cIsPlaceExpression(&function, base) || !jsDropsValue(&program, &type)) {
+    if !indexed && (firIsPlaceExpression(&function, base) || !jsDropsValue(&program, &type)) {
         return "(" + rendered + ")[" + field + "]"
     }
     const owner = jsNextTemporary(&state)
@@ -490,7 +490,7 @@ fn jsProjection(
     const position = jsNextTemporary(&state)
     var code = "(" + owner + " = " + rendered + ", " + position + " = " + index +
         ", " + result + " = " + owner + "[" + position + "], "
-    if !cIsPlaceExpression(&function, base) && jsDropsValue(&program, &type) {
+    if !firIsPlaceExpression(&function, base) && jsDropsValue(&program, &type) {
         if jsStorageField(&resultType) {
             code += owner + "[" + position + "] = undefined, "
         }
@@ -511,14 +511,14 @@ fn jsEmitAssignment(
     const source = jsTransferExpression(&state, &program, &function, assignment.value)
     const temporary = jsNextTemporary(&state)
     var code = goIndent(depth) + "("
-    if cAssignmentIsAssign(assignment.operation) {
-        code += temporary + " = " + source + ", " + target.prefix
+    if firPlainStore(assignment.operation) {
+        code += target.prefix + temporary + " = " + source + ", "
         if jsDropsValue(&program, &type) {
             code += jsDropOperation(&state) + target.access + "), "
         }
         code += target.access + " = " + temporary
     } else {
-        const operation = cAssignmentBinary(assignment.operation)
+        const operation = firUpdateOperator(assignment.operation)
         const arithmetic = jsArithmetic(&type, operation, target.access, temporary)
         code += target.prefix + temporary + " = " + source + ", " + target.access + " = " + arithmetic
     }
@@ -552,7 +552,7 @@ fn jsDestructure(
     jsWrite(&state, indent + temporary + " = " + source + ";\n")
     var index u64 = 0
     while index < value.bindings.len() {
-        const binding = goStructBindingAt(&value.bindings, index)
+        const binding = firStructBindingAt(&value.bindings, index)
         const field = temporary + "[" + format.U64(binding.field + 1) + "]"
         jsWrite(&state, indent + jsLocal(binding.local) + " = " + field + ";\n")
         jsWrite(&state, indent + field + " = undefined;\n")
@@ -564,7 +564,7 @@ fn jsDestructure(
 
 fn jsCallParameterIsEdit(&program firProgram, &call firCallExpression, index u64) bool {
     if !cCallKindFunction(call.kind) || call.function >= program.functions.len() return false
-    const parameter = goU64At(&call.argumentParameters, index) if call.argumentParameters.len() != 0 else index
+    const parameter = firArgumentParameter(&call, index)
     var target = match program.functions.take(call.function) {
         None: panic("FIR function slot is empty")
         Some(value): value
@@ -631,7 +631,7 @@ fn jsCallDropsArgument(
             match value.operation {
                 View: {
                     var underlying = cExpressionTypeAt(&function, value.operand)
-                    return !cIsPlaceExpression(&function, value.operand) &&
+                    return !firIsPlaceExpression(&function, value.operand) &&
                         jsDropsValue(&program, &underlying)
                 }
                 _: {}
@@ -650,7 +650,7 @@ fn jsCallDropsContractReceiver(
     id u64
 ) bool {
     if index != 0 || !cCallKindContract(call.kind) ||
-        cContractCallConsumesReceiver(&program, &call) || cIsPlaceExpression(&function, id) { return false }
+        cContractCallConsumesReceiver(&program, &call) || firIsPlaceExpression(&function, id) { return false }
     var type = cExpressionTypeAt(&function, id)
     type.kind.Matches("Own")
 }

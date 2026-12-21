@@ -1,0 +1,134 @@
+package foundation.compiler
+
+// The scalars of a struct flattened to byte offsets, with floating set
+// to 1 for f32 and f64.
+struct firCPieces {
+    offsets own arena<u64>
+    sizes own arena<u64>
+    floating own arena<u64>
+}
+
+fn firCPiecesFor(&program firProgram, &type semanticType) firCPieces {
+    var pieces = firCPieces {
+        offsets = newArena<u64>()
+        sizes = newArena<u64>()
+        floating = newArena<u64>()
+    }
+    firCFlatten(&program, &type, 0, &pieces)
+    pieces
+}
+
+fn firCFlatten(&program firProgram, &type semanticType, base u64, &pieces firCPieces) void {
+    if type.kind.Matches("Array") {
+        if type.arguments.len() != 1 return
+        var element = semanticTypeArgument(&type, 0)
+        const stride = firMemberSize(&program, &element)
+        var index u64 = 0
+        while index < type.declaration {
+            firCFlatten(&program, &element, base + index * stride, &pieces)
+            index += 1
+        }
+        return
+    }
+    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+        var declaration = cStructAt(&program, type.declaration)
+        var layout = firComputeStructLayout(&program, type.declaration)
+        var index u64 = 0
+        while index < declaration.fields.len() {
+            var field = match declaration.fields.take(index) {
+                None: panic("FIR struct field slot is empty")
+                Some(found): found
+            }
+            const offset = cU64At(&layout.fieldOffsets, index)
+            if field.bits != 0 {
+                firCAddPiece(&pieces, base + offset, 1, 0)
+            }
+            if field.bits == 0 {
+                firCFlatten(&program, &field.type, base + offset, &pieces)
+            }
+            declaration.fields.restore(index, $field)
+            index += 1
+        }
+        return
+    }
+    var floating u64 = 0
+    if type.kind.Matches("F32") || type.kind.Matches("F64") {
+        floating = 1
+    }
+    firCAddPiece(&pieces, base, firMemberSize(&program, &type), floating)
+}
+
+fn firCAddPiece(&pieces firCPieces, offset u64, size u64, floating u64) void {
+    var index u64 = 0
+    while index < pieces.offsets.len() {
+        if cU64At(&pieces.offsets, index) == offset && cU64At(&pieces.sizes, index) == size &&
+            cU64At(&pieces.floating, index) == floating {
+            return
+        }
+        index += 1
+    }
+    discard pieces.offsets.add(offset)
+    discard pieces.sizes.add(size)
+    discard pieces.floating.add(floating)
+}
+
+enum firEightbyte {
+    Empty
+    Integer
+    Float
+    FloatPair
+    Double
+}
+
+fn firVectorLane(lane firEightbyte) bool {
+    match lane {
+        Empty: false
+        Integer: false
+        _: true
+    }
+}
+
+struct firSysvLayout {
+    indirect bool = false
+    first firEightbyte = .Empty
+    second firEightbyte = .Empty
+}
+
+fn firSysvLayoutFor(&pieces firCPieces, size u64) firSysvLayout {
+    if size > 16 return firSysvLayout { indirect = true }
+    var index u64 = 0
+    while index < pieces.offsets.len() {
+        const pieceSize = cU64At(&pieces.sizes, index)
+        if pieceSize != 0 && cU64At(&pieces.offsets, index) % pieceSize != 0 {
+            return firSysvLayout { indirect = true }
+        }
+        index += 1
+    }
+    firSysvLayout {
+        first = firClassifyEightbyte(&pieces, 0)
+        second = firClassifyEightbyte(&pieces, 8)
+    }
+}
+
+fn firClassifyEightbyte(&pieces firCPieces, start u64) firEightbyte {
+    var floating = true
+    var low = false
+    var high = false
+    var wide = false
+    var index u64 = 0
+    while index < pieces.offsets.len() {
+        const offset = cU64At(&pieces.offsets, index)
+        if offset >= start && offset < start + 8 {
+            floating = floating && cU64At(&pieces.floating, index) == 1
+            wide = wide || cU64At(&pieces.sizes, index) == 8
+            low = low || offset == start
+            high = high || offset >= start + 4
+        }
+        index += 1
+    }
+    if !low && !high && floating return .Empty
+    if !floating return .Integer
+    if wide return .Double
+    if high return .FloatPair
+    .Float
+}

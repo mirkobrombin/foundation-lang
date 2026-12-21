@@ -261,7 +261,7 @@ fn emitSelfHostedLlvmImpl(
         monomorphizeSharedPackageProgram(
             &source, packageName, target.firstLibraryRoot, target.smallLibraryModule, &roots)
     } else {
-        cBackendProgram(
+        firBackendProgram(
             &source, testEntry, library, target.firstLibraryRoot, target.smallLibraryModule)
     }
     program.targetArchitecture = text.Copy(target.architecture)
@@ -308,7 +308,7 @@ fn emitSelfHostedLlvmImpl(
     llvmEmitFunctions(&module, &program, sourcePath)
     var function u64 = 0
     while function < program.functions.len() {
-        if cExportedFunction(&program, function) {
+        if firExportedFunction(&program, function) {
             llvmEmitExportedWrapper(&module, &program, function, sourcePath)
         }
         function += 1

@@ -1,0 +1,60 @@
+package foundation.compiler
+
+/// Zero denotes an edge without an argument. Value definitions start at one.
+struct firPrimitiveEdge {
+    target u64
+    argument u64
+}
+
+struct firPrimitiveBranch {
+    condition u64
+    positive firPrimitiveEdge
+    negative firPrimitiveEdge
+}
+
+enum firTerminator {
+    Jump(firPrimitiveEdge)
+    Branch(firPrimitiveBranch)
+}
+
+/// The primary successor can fall through only when adjacent. A conditional
+/// branches to the alternate successor on the indicated polarity.
+struct firEdgeLayout {
+    next firPrimitiveEdge
+    alternate Option<firPrimitiveEdge>
+    onTrue bool
+    fallthrough bool = true
+}
+
+fn firLayoutTerminator(ending firTerminator, next u64) firEdgeLayout {
+    match ending {
+        Jump(edge): {
+            firEdgeLayout {
+                next = edge
+                alternate = .None
+                onTrue = false
+                fallthrough = edge.target == next
+            }
+        }
+        Branch(branch): {
+            if branch.condition == 0 { panic("missing branch condition") }
+            if branch.positive.target == branch.negative.target &&
+                branch.positive.argument == branch.negative.argument {
+                panic("redundant conditional branch")
+            }
+            const positive = branch.negative.target == next
+            const direct = if positive { branch.negative } else { branch.positive }
+            const other = if positive { branch.positive } else { branch.negative }
+            if direct.target != next { panic("missing fallthrough successor") }
+            firEdgeLayout { next = direct alternate = .Some(other) onTrue = positive }
+        }
+    }
+}
+
+fn firPassesValue(layout firEdgeLayout) bool {
+    if layout.next.argument != 0 return true
+    match layout.alternate {
+        Some(edge): edge.argument != 0
+        None: false
+    }
+}

@@ -64,20 +64,6 @@ fn cCallbackOperationName(expression u64) String {
     "fdn_callback_operation_" + format.U64(expression)
 }
 
-fn cExpressionSuspends($expression firExpression) bool {
-    const firExpression { value type span } = expression
-    discard type
-    discard span
-    match value {
-        TaskWait(payload): { discard payload true }
-        BlockingCall(payload): { discard payload true }
-        CallbackCall(payload): { discard payload true }
-        ChannelSend(payload): { discard payload true }
-        ChannelReceive(payload): { discard payload true }
-        _: false
-    }
-}
-
 fn cExpressionIsBlocking($expression firExpression) bool {
     const firExpression { value type span } = expression
     discard type
@@ -96,36 +82,6 @@ fn cExpressionIsCallback($expression firExpression) bool {
         CallbackCall(payload): { discard payload true }
         _: false
     }
-}
-
-fn cStatementIsSelect($statement firStatement) bool {
-    const firStatement { value span } = statement
-    discard span
-    match value {
-        SelectValue(payload): { discard payload true }
-        _: false
-    }
-}
-
-fn cTaskSuspensionCount(&function firFunction) u64 {
-    var count u64 = 0
-    var index u64 = 0
-    while index < function.expressions.len() {
-        const expression = cExpressionAt(&function, index)
-        if cExpressionSuspends($expression) {
-            count += 1
-        }
-        index += 1
-    }
-    index = 0
-    while index < function.statements.len() {
-        const statement = cStatementAt(&function, index)
-        if cStatementIsSelect($statement) {
-            count += 1
-        }
-        index += 1
-    }
-    count
 }
 
 fn cTraceFunctionName(&function firFunction) String {
@@ -197,7 +153,7 @@ fn cChannelTypes(
     if resultDeclaration.variants.len() != 2 {
         panic("channel operation has an invalid Result type")
     }
-    var errorType = cEnumPayloadType(&program, resultType.declaration, 1)
+    var errorType = firEnumPayloadType(&program, resultType.declaration, 1)
     if !errorType.kind.Matches("EnumValue") ||
         errorType.declaration >= program.enums.len() {
         panic("channel operation has an invalid ChannelError type")
@@ -207,6 +163,17 @@ fn cChannelTypes(
         panic("channel operation has an invalid ChannelError type")
     }
     errorType
+}
+
+fn cEmitResumePoint(
+    &builder text.Builder,
+    &state cFunctionEmissionState,
+    depth u64
+) void {
+    const taskState = state.resumes.suspend()
+    cWrite(&builder, cIndent(depth) + "fdn_frame->fdn_state = " +
+        format.U64(taskState) + ";\n")
+    cWrite(&builder, "fdn_task_state_" + format.U64(taskState) + ":\n")
 }
 
 fn cEmitBlockingSuspension(
@@ -221,33 +188,26 @@ fn cEmitBlockingSuspension(
     depth u64
 ) void {
     var blocking = input
-    if blocking.arguments.len() != blocking.argumentStorages.len() {
-        panic("blocking call has invalid argument storage")
-    }
+    var storages = replace blocking.argumentStorages with newArena<u64>()
+    var parameters = replace blocking.argumentParameters with newArena<u64>()
+    var ordered = firSuspensionArguments(&blocking.arguments, &storages, &parameters)
     var index u64 = 0
-    while index < blocking.arguments.len() {
-        const argumentID = cU64At(&blocking.arguments, index)
+    while index < ordered.len() {
+        const slot = ordered.take(index) else { panic("missing suspension argument") }
         const argument = cEmitExpression(
-            &builder, &program, &function, &state, argumentID, depth)
-        if argument.diverges return
-        const parameter = if blocking.argumentParameters.len() == 0 {
-            index
-        } else { cU64At(&blocking.argumentParameters, index) }
-        if parameter >= blocking.argumentStorages.len() {
-            panic("blocking call argument mapping is invalid")
+            &builder, &program, &function, &state, slot.expression, depth)
+        if argument.diverges {
+            state.argumentExit = true
+            return
         }
-        const storage = cU64At(&blocking.argumentStorages, parameter)
+        const storage = slot.storage
         cWrite(&builder, cIndent(depth) +
             cLocalValue(&function, storage, true) + " = " +
             argument.value + ";\n")
         cActivateLocal(&builder, &program, &function, &state, storage, depth)
         index += 1
     }
-    state.taskState += 1
-    const taskState = state.taskState
-    cWrite(&builder, cIndent(depth) + "fdn_frame->fdn_state = " +
-        format.U64(taskState) + ";\n")
-    cWrite(&builder, "fdn_task_state_" + format.U64(taskState) + ":\n")
+    cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
     cEmitLocation(&builder, expression.span, depth)
     cWrite(&builder, cIndent(depth) + "if (!fdn_blocking_poll(&fdn_frame->" +
@@ -303,32 +263,26 @@ fn cEmitCallbackSuspension(
     depth u64
 ) void {
     var callback = input
-    if callback.arguments.len() != callback.argumentStorages.len() {
-        panic("callback call has invalid argument storage")
-    }
+    var storages = replace callback.argumentStorages with newArena<u64>()
+    var parameters = replace callback.argumentParameters with newArena<u64>()
+    var ordered = firSuspensionArguments(&callback.arguments, &storages, &parameters)
     var index u64 = 0
-    while index < callback.arguments.len() {
-        const argument = cEmitExpression(&builder, &program, &function,
-            &state, cU64At(&callback.arguments, index), depth)
-        if argument.diverges return
-        const parameter = if callback.argumentParameters.len() == 0 {
-            index
-        } else { cU64At(&callback.argumentParameters, index) }
-        if parameter >= callback.argumentStorages.len() {
-            panic("callback call argument mapping is invalid")
+    while index < ordered.len() {
+        const slot = ordered.take(index) else { panic("missing suspension argument") }
+        const argument = cEmitExpression(
+            &builder, &program, &function, &state, slot.expression, depth)
+        if argument.diverges {
+            state.argumentExit = true
+            return
         }
-        const storage = cU64At(&callback.argumentStorages, parameter)
+        const storage = slot.storage
         cWrite(&builder, cIndent(depth) +
             cLocalValue(&function, storage, true) + " = " +
             argument.value + ";\n")
         cActivateLocal(&builder, &program, &function, &state, storage, depth)
         index += 1
     }
-    state.taskState += 1
-    const taskState = state.taskState
-    cWrite(&builder, cIndent(depth) + "fdn_frame->fdn_state = " +
-        format.U64(taskState) + ";\n")
-    cWrite(&builder, "fdn_task_state_" + format.U64(taskState) + ":\n")
+    cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
     cEmitLocation(&builder, expression.span, depth)
     cWrite(&builder, cIndent(depth) + "if (!fdn_reactor_poll(&fdn_frame->" +
@@ -373,28 +327,8 @@ fn cEmitWaitSuspension(
     resultLocal Option<u64>,
     depth u64
 ) void {
-    const taskExpression = cExpressionAt(&function, wait.taskValue)
-    const firExpression { value type span } = taskExpression
-    discard type
-    discard span
-    const taskLocal = match value {
-        Move(payload): payload.local
-        _: panic("suspending task wait does not consume a local handle")
-    }
-    var resultType = cExpressionTypeAt(&function, expressionID)
-    match resultLocal {
-        None: {
-            if !resultType.kind.Matches("Void") {
-                panic("standalone suspending task wait has a result")
-            }
-        }
-        Some(local): { discard local }
-    }
-    state.taskState += 1
-    const taskState = state.taskState
-    cWrite(&builder, cIndent(depth) + "fdn_frame->fdn_state = " +
-        format.U64(taskState) + ";\n")
-    cWrite(&builder, "fdn_task_state_" + format.U64(taskState) + ":\n")
+    const taskLocal = firPollHandle(firPlanWait(&function, wait), resultLocal)
+    cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
     cEmitLocation(&builder, expression.span, depth)
     cWrite(&builder, cIndent(depth) + "if (!fdn_task_poll_wait(&" +
@@ -472,11 +406,7 @@ fn cEmitChannelSuspension(
     }
     var resultType = cLocalTypeAt(&function, resultStorage)
     var errorType = cChannelTypes(&program, &function, resultStorage)
-    state.taskState += 1
-    const taskState = state.taskState
-    cWrite(&builder, cIndent(depth) + "fdn_frame->fdn_state = " +
-        format.U64(taskState) + ";\n")
-    cWrite(&builder, "fdn_task_state_" + format.U64(taskState) + ":\n")
+    cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
     cEmitLocation(&builder, expression.span, depth)
     const status = cNextTemporary(&state)
@@ -490,7 +420,7 @@ fn cEmitChannelSuspension(
             }
             cWrite(&builder, "fdn_channel_poll_receive(" +
                 cLocalValue(&function, value.receiver, true) + ", ")
-            var payload = cEnumPayloadType(
+            var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
             if payload.kind.Matches("Invalid") {
                 cWrite(&builder, "NULL")
@@ -901,11 +831,7 @@ fn cEmitSelect(
             cLocalValue(&function, selection.deadlineStorage, true) +
             " = UINT64_MAX;\n")
     }
-    state.taskState += 1
-    const taskState = state.taskState
-    cWrite(&builder, cIndent(depth) + "fdn_frame->fdn_state = " +
-        format.U64(taskState) + ";\n")
-    cWrite(&builder, "fdn_task_state_" + format.U64(taskState) + ":\n")
+    cEmitResumePoint(&builder, &state, depth)
     cEmitLocation(&builder, span, depth)
     const cases = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "fdn_channel_select_case " + cases +
@@ -929,7 +855,7 @@ fn cEmitSelect(
             }
         } else {
             var resultType = cLocalTypeAt(&function, arm.resultStorage)
-            var payload = cEnumPayloadType(
+            var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
             if payload.kind.Matches("Invalid") {
                 cWrite(&builder, "NULL")
@@ -1023,7 +949,7 @@ fn cEmitTaskFrameDefinition(
     if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
     const frame = cTaskFrameName(&program, id)
-    const suspensions = cTaskSuspensionCount(&function)
+    const suspensions = firTaskSuspensionCount(&function)
     cWrite(&builder, "struct " + frame + " {\n")
     var index u64 = 0
     while index < function.parameters.len() {
@@ -1132,7 +1058,7 @@ fn cEmitBlockingWorkDefinitions(
                     panic("blocking call has invalid argument storage")
                 }
                 const frame = cTaskFrameName(&program, id)
-                cWrite(&builder, "static void " +
+                cWrite(&builder, "static FDN_MAYBE_UNUSED void " +
                     cBlockingWorkName(&program, id, expressionID) +
                     "(void *fdn_raw) {\n")
                 cWrite(&builder, "    struct " + frame +
@@ -1269,7 +1195,7 @@ fn cEmitCallbackWorkDefinitions(
                 const traceSource = if function.sourcePath == "" {
                     text.Copy(sourcePath)
                 } else { text.Copy(function.sourcePath) }
-                cWrite(&builder, "static void " +
+                cWrite(&builder, "static FDN_MAYBE_UNUSED void " +
                     cCallbackStartName(&program, id, expressionID) +
                     "(void *fdn_raw, fdn_reactor_operation *fdn_operation) {\n")
                 cWrite(&builder, "    struct " + frame +
@@ -1299,7 +1225,8 @@ fn cEmitCallbackWorkDefinitions(
                 match replace target.callbackCancelSymbol with .None {
                     None: {}
                     Some(cancelSymbol): {
-                        cWrite(&builder, "static void " + cCallbackCancelName(
+                        cWrite(&builder, "static FDN_MAYBE_UNUSED void " +
+                            cCallbackCancelName(
                                 &program, id, expressionID) + "(void *fdn_raw) {\n")
                         cWrite(&builder, "    struct " + frame +
                             " *fdn_frame = (struct " + frame +
@@ -1358,7 +1285,7 @@ fn cEmitTaskPoll(
     if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
     const frame = cTaskFrameName(&program, id)
-    const suspensions = cTaskSuspensionCount(&function)
+    const suspensions = firTaskSuspensionCount(&function)
     if function.diverges || suspensions != 0 {
         cWrite(&builder, "#if defined(_MSC_VER)\n")
         cWrite(&builder, "#pragma warning(push)\n")
@@ -1433,20 +1360,24 @@ fn cEmitTaskPoll(
         }
         cWrite(&builder, "        fdn_frame->fdn_arguments_active = false;\n")
         cWrite(&builder, "        break;\n")
+        var state = newCFunctionEmissionState(id, true)
+        const body = function.body
+        var emitted = text.NewBuilder()
+        const exits = cEmitBlock(
+            &emitted, &program, &function, &state, body, 1)
+        const dispatch = state.resumes.dispatch()
         var taskState u64 = 1
-        while taskState <= suspensions {
-            cWrite(&builder, "    case " + format.U64(taskState) + ":\n")
+        while taskState < dispatch.limit {
+            const edge = dispatch.edge(taskState)
+            cWrite(&builder, "    case " + format.U64(edge.value) + ":\n")
             cWrite(&builder, "        goto fdn_task_state_" +
-                format.U64(taskState) + ";\n")
+                format.U64(edge.block) + ";\n")
             taskState += 1
         }
         cWrite(&builder, "    default:\n")
         cWrite(&builder, "        fdn_panic_cstr(\"invalid task state\");\n")
         cWrite(&builder, "    }\n")
-        var state = newCFunctionEmissionState(id, true)
-        const body = function.body
-        const exits = cEmitBlock(
-            &builder, &program, &function, &state, body, 1)
+        cWrite(&builder, cFinish(&emitted))
         if !exits {
             if function.returnType.kind.Matches("Void") {
                 cWrite(&builder, "    fdn_task_cancellation_leave(" +
@@ -1508,7 +1439,7 @@ fn cEmitTaskDropFrame(
     if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
     const frame = cTaskFrameName(&program, id)
-    const suspensions = cTaskSuspensionCount(&function)
+    const suspensions = firTaskSuspensionCount(&function)
     cWrite(&builder, "static void " + cTaskDropFrameName(&program, id) +
         "(void *fdn_raw) {\n")
     cWrite(&builder, "    struct " + frame +

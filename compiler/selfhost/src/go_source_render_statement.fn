@@ -64,7 +64,7 @@ fn goRenderAssignment(
         Some(found): found
     }
     const indentation = goIndent(depth)
-    if cAssignmentIsAssign(assignment.operation) {
+    if firPlainStore(assignment.operation) {
         if goExpressionEscapes(&function, assignment.value, 0) {
             discard goRenderValueStatement(&emitter, &program, &function, &output,
                 assignment.value, .AssignValue, target, depth)
@@ -79,7 +79,7 @@ fn goRenderAssignment(
         return
     }
     var targetType = cExpressionTypeAt(&function, assignment.target)
-    const operation = cAssignmentBinary(assignment.operation)
+    const operation = firUpdateOperator(assignment.operation)
     const pointer = goTemporaryLocal(&emitter, "compound")
     goWrite(&output, indentation + pointer + " := &(" + target + ")\n")
     const rendered = match goRenderExpression(
@@ -273,6 +273,7 @@ fn goRenderStatement(
             discard resumed
             goWrite(&output, goIndent(depth) + "continue\n")
         }
+        ScopedBlock(body): goRenderBlock(&emitter, &program, &function, &output, body, depth)
         UnsafeValue(block): {
             discard block
         }

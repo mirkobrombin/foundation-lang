@@ -93,8 +93,12 @@ struct projectSymbolTable {
 }
 
 fn newProjectSymbolTable() own projectSymbolTable {
+    newProjectSymbolTableWithBuckets(16384)
+}
+
+fn newProjectSymbolTableWithBuckets(count u64) own projectSymbolTable {
     var buckets = newArena<own arena<u64>>()
-    while buckets.len() < 16384 {
+    while buckets.len() < count {
         discard buckets.add($newArena<u64>())
     }
     own projectSymbolTable {
@@ -130,7 +134,7 @@ fn projectSymbolBucket(
         kind += 2
     }
     const hash = projectHashText(projectHashText(7, packageName), name)
-    ((hash * 31 + kind) % 1000003) % 16384
+    (hash * 31 + kind) % 1000003
 }
 
 fn projectPackageKnown(
@@ -156,7 +160,8 @@ fn findProjectDeclaration(
     function bool,
     attributeDeclaration bool
 ) projectDeclarationLookup {
-    const bucket = projectSymbolBucket(packageName, name, function, attributeDeclaration)
+    const bucket = projectSymbolBucket(packageName, name, function, attributeDeclaration) %
+        symbols.buckets.len()
     var slot = match symbols.buckets.take(bucket) {
         None: panic("project symbol bucket is empty")
         Some(found): found
@@ -231,7 +236,8 @@ fn addProjectSymbol(
         function = function
         attributeDeclaration = attributeDeclaration
     })
-    const bucket = projectSymbolBucket(packageName, name, function, attributeDeclaration)
+    const bucket = projectSymbolBucket(packageName, name, function, attributeDeclaration) %
+        symbols.buckets.len()
     var slot = match symbols.buckets.take(bucket) {
         None: panic("project symbol bucket is empty")
         Some(found): found
@@ -249,7 +255,7 @@ fn addProjectSymbol(
 fn collectProjectSymbols(
     &files arena<own parsedProjectFile>
 ) own projectSymbolTable {
-    var result = newProjectSymbolTable()
+    var result = newProjectSymbolTableWithBuckets(symbolBucketCount(files.len() * 64, 16384))
     var fileIndex u64 = 0
     while fileIndex < files.len() {
         var file = match files.take(fileIndex) {

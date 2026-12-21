@@ -1,0 +1,81 @@
+package foundation.compiler
+
+/// A dense integer domain [0, limit) maps to numbered basic blocks.
+/// Block zero is the continuation. Values outside the domain always trap.
+struct firDispatch {
+    limit u64 = 0
+    destinations own arena<u64> = newArena<u64>()
+    edges own arena<firDispatchEdge> = newArena<firDispatchEdge>()
+    guarded bool = false
+}
+
+struct firDispatchEdge {
+    value u64
+    block u64
+}
+
+/// State zero enters the body. Only polls reached during lowering get a
+/// successor: evaluation of a poll argument can leave the enclosing block.
+struct firResumeGraph {
+    count u64 = 0
+    sealed bool = false
+
+    fn suspend(&self) u64 {
+        if self.sealed { panic("closed resume graph") }
+        if self.count >= 4294967295 { panic("task state overflow") }
+        self.count += 1
+        self.count
+    }
+
+    fn dispatch(&self) firResumeDispatch {
+        if self.sealed { panic("duplicate resume dispatch") }
+        self.sealed = true
+        firResumeDispatch { limit = self.count + 1 }
+    }
+}
+
+/// A dense identity switch needs no destination table. The initial edge
+/// is implicit when the backend emits argument delivery as a separate case.
+struct firResumeDispatch {
+    limit u64
+
+    fn edge(self, index u64) firDispatchEdge {
+        if index >= self.limit { panic("invalid task state") }
+        firDispatchEdge { value = index block = index }
+    }
+}
+
+fn firDispatchPlan($input own arena<u64>, blocks u64) firDispatch {
+    var destinations = input
+    const limit = destinations.len()
+    var edges = newArena<firDispatchEdge>()
+    var value u64 = 0
+    while value < limit {
+        const block = cU64At(&destinations, value)
+        if block > blocks { panic("invalid dispatch successor") }
+        if block != 0 { discard edges.add(firDispatchEdge { value = value block = block }) }
+        value += 1
+    }
+    // A range check replaces two or more edges to the continuation.
+    const guarded = limit - edges.len() > 1
+    firDispatch {
+        limit = limit
+        destinations = destinations
+        edges = edges
+        guarded = guarded
+    }
+}
+
+fn firDispatchCount(&plan firDispatch) u64 {
+    if plan.guarded return plan.edges.len()
+    plan.limit
+}
+
+fn firDispatchAt(&plan firDispatch, index u64) firDispatchEdge {
+    if !plan.guarded {
+        return firDispatchEdge { value = index block = cU64At(&plan.destinations, index) }
+    }
+    const edge = plan.edges.take(index) else { panic("missing dispatch edge") }
+    plan.edges.restore(index, edge)
+    edge
+}

@@ -174,7 +174,7 @@ fn cEmitAllFunctionPrototypes(
     while index < program.functions.len() {
         var function = cFunctionSignatureAt(&program, index)
         if !function.callback && (!function.taskFunction ||
-            cTaskSuspensionCount(&function) == 0) {
+            firTaskSuspensionCount(&function) == 0) {
             cEmitFunctionSignature(&builder, &program, index)
             cWrite(&builder, ";\n")
         }
@@ -324,7 +324,7 @@ fn cEmitFunctionBody(
 ) void {
     var function = cFunctionAt(&program, id)
     if function.callback return
-    if function.taskFunction && cTaskSuspensionCount(&function) != 0 return
+    if function.taskFunction && firTaskSuspensionCount(&function) != 0 return
     if !function.hasBody {
         cEmitImportedFunction(&builder, &program, id, sourcePath, hosted)
         return
@@ -529,24 +529,9 @@ fn cEmitMainWrapper(
     if acceptsArguments {
         const parameter = cU64At(&function.parameters, 0)
         var parameterType = cLocalTypeAt(&function, parameter)
-        cWrite(&builder, "    const size_t fdn_argument_count = ")
-        cWrite(&builder, "fdn_argc > 1 ? (size_t)(fdn_argc - 1) : 0;\n")
-        cWrite(&builder, "    fdn_string *fdn_argument_values = NULL;\n")
-        cWrite(&builder, "    if (fdn_argument_count != 0) {\n")
-        cWrite(&builder, "        if (fdn_argument_count > " +
-            "SIZE_MAX / sizeof(*fdn_argument_values)) {\n")
-        cWrite(&builder, "            fdn_panic_cstr(" +
-            "\"command-line argument count overflow\");\n")
-        cWrite(&builder, "        }\n")
-        cWrite(&builder, "        fdn_argument_values = fdn_alloc(")
-        cWrite(&builder, "fdn_argument_count * sizeof(*fdn_argument_values));\n")
-        cWrite(&builder, "        for (size_t fdn_index = 0; ")
-        cWrite(&builder, "fdn_index < fdn_argument_count; ++fdn_index) {\n")
-        cWrite(&builder, "            const char *fdn_argument = ")
-        cWrite(&builder, "fdn_argv[fdn_index + 1];\n")
-        cWrite(&builder, "            fdn_argument_values[fdn_index] = ")
-        cWrite(&builder, "fdn_string_static(fdn_argument, strlen(fdn_argument));\n")
-        cWrite(&builder, "        }\n    }\n")
+        cWrite(&builder, "    size_t fdn_argument_count;\n")
+        cWrite(&builder, "    fdn_string *fdn_argument_values = " +
+            "fdn_program_arguments(fdn_argc, fdn_argv, &fdn_argument_count);\n")
         cWrite(&builder, "    const " + cTypeName(&parameterType) +
             " fdn_arguments = {fdn_argument_values, fdn_argument_count};\n")
     }
@@ -621,7 +606,7 @@ fn cEmitFunctions(
     index = 0
     while index < program.functions.len() {
         var function = cFunctionSignatureAt(&program, index)
-        if !function.taskFunction || cTaskSuspensionCount(&function) == 0 {
+        if !function.taskFunction || firTaskSuspensionCount(&function) == 0 {
             cEmitFunctionBody(&builder, &program, index, sourcePath, hosted)
         }
         if index + 1 != program.functions.len() {
@@ -635,16 +620,6 @@ fn cEmitFunctions(
 fn cReleaseCaptures(&builder text.Builder, &function firFunction, depth u64) void {
     if !firChangesCaptures(&function) return
     cWrite(&builder, cIndent(depth) + "fdn_env_data->fdn_capture_guard = 0;\n")
-}
-
-fn firProgramUsesLocals(&program firProgram) bool {
-    var index u64 = 0
-    while index < program.functions.len() {
-        const function = cFunctionSignatureAt(&program, index)
-        if function.packageName == "std.local" return true
-        index += 1
-    }
-    false
 }
 
 fn cEmitLocalTeardown(&builder text.Builder, &program firProgram) void {

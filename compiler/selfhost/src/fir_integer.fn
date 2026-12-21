@@ -1,0 +1,86 @@
+package foundation.compiler
+
+fn firBinaryArithmetic(value firBinaryOperator) bool {
+    match value {
+        Add: true
+        Subtract: true
+        Multiply: true
+        Divide: true
+        Remainder: true
+        ShiftLeft: true
+        ShiftRight: true
+        BitwiseAnd: true
+        BitwiseXor: true
+        BitwiseOr: true
+        _: false
+    }
+}
+
+fn firIntegerBits(kind semanticTypeKind, pointerBits u64) u64 {
+    match kind {
+        I8: 8
+        U8: 8
+        I16: 16
+        U16: 16
+        I32: 32
+        U32: 32
+        Isize: pointerBits
+        Usize: pointerBits
+        _: 64
+    }
+}
+
+/// Only compare boundaries that lie inside the source domain.
+struct firIntegerRange {
+    lower bool
+    upper bool
+    signed bool
+}
+
+fn firConversionRange(
+    &source semanticType,
+    &target semanticType,
+    pointerBits u64
+) firIntegerRange {
+    const signed = isSignedSemanticInteger(&source)
+    const negative = isSignedSemanticInteger(&target)
+    const from = firIntegerBits(source.kind, pointerBits)
+    const to = firIntegerBits(target.kind, pointerBits)
+    const sourceMagnitude = if signed { from - 1 } else { from }
+    const targetMagnitude = if negative { to - 1 } else { to }
+    firIntegerRange {
+        lower = signed && (!negative || from > to)
+        upper = sourceMagnitude > targetMagnitude
+        signed = signed
+    }
+}
+
+fn firDirectArithmetic(operation firBinaryOperator, &type semanticType) bool {
+    if !isSemanticInteger(&type) return false
+    match operation {
+        Add: true
+        Subtract: true
+        Multiply: true
+        Divide: true
+        Remainder: !isSignedSemanticInteger(&type)
+        _: false
+    }
+}
+
+/// On the successful edge of (base + add) - subtract the result cannot
+/// exceed base if add <= subtract. Zero means no usable exclusive limit.
+fn firOffsetLimit(limit u64, add u64, subtract u64) u64 {
+    if add > subtract return 0
+    const distance = subtract - add
+    if distance >= limit return 0
+    limit - distance
+}
+
+fn firZeroDivisor(remainder bool) String {
+    if remainder return "arithmetic error: remainder by zero"
+    "arithmetic error: division by zero"
+}
+
+fn firIntegerOverflow(kind semanticTypeKind) String {
+    "arithmetic error: " + semanticTypeName(kind) + " overflow"
+}

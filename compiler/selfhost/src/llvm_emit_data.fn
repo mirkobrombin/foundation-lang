@@ -78,13 +78,13 @@ fn llvmCollectDataConstant(
     match constant.kind {
         Zero: {}
         Integer: {
-            llvmAddDataLeaf(&leaves, offset, llvmMemberSize(&program, &constant.type),
+            llvmAddDataLeaf(&leaves, offset, firMemberSize(&program, &constant.type),
                 llvmTypeName(&program, &constant.type), llvmIntegerConstant(firIntegerExpression {
                 magnitude = constant.magnitude negative = constant.negative
             }))
         }
         Floating: {
-            llvmAddDataLeaf(&leaves, offset, llvmMemberSize(&program, &constant.type),
+            llvmAddDataLeaf(&leaves, offset, firMemberSize(&program, &constant.type),
                 llvmTypeName(&program, &constant.type),
                 llvmFloatingConstant(constant.text, constant.type.kind.Matches("F32")))
         }
@@ -102,7 +102,7 @@ fn llvmCollectDataConstant(
         }
         Array: {
             var element = semanticTypeArgument(&constant.type, 0)
-            const stride = llvmMemberSize(&program, &element)
+            const stride = firMemberSize(&program, &element)
             var index u64 = 0
             while index < constant.elements.len() {
                 var selected = match constant.elements.take(index) {
@@ -123,7 +123,7 @@ fn llvmCollectDataConstant(
                     Some(value): value
                 }
                 const fieldOffset = offset +
-                    llvmStructFieldOffset(&program, constant.type.declaration, field)
+                    firStructFieldOffset(&program, constant.type.declaration, field)
                 var bitfield = llvmStructBitfield(&program, &constant.type, field)
                 if bitfield.bits != 0 {
                     llvmCollectDataBitfield(
@@ -210,13 +210,13 @@ fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
         if symbol.type.kind.Matches("Bool") {
             storage = "i8"
         }
-        const alignment = ", align " + format.U64(llvmMemberAlignment(&program, &symbol.type))
+        const alignment = ", align " + format.U64(firMemberAlignment(&program, &symbol.type))
         const threadLocal = "thread_local " if symbol.threadLocal else ""
         if symbol.kind.Matches("Import") {
             llvmWrite(&module.globals, "@" + symbol.cSymbol + " = external " + threadLocal +
                 "global " + storage + alignment + "\n")
         } else {
-            const size = llvmMemberSize(&program, &symbol.type)
+            const size = firMemberSize(&program, &symbol.type)
             var initializer = "<{ [" + format.U64(size) + " x i8] }> zeroinitializer"
             match replace symbol.initializer with .None {
                 None: {}

@@ -337,6 +337,32 @@ test "parser rejects expression nesting past the frontend limit" {
     var expressionParsed = parseSource(
         "package limits\nfn expression() i32 { " + nestedExpression + " }\n", 50)
     expectDiagnostic($expressionParsed, "FDN1029")
+
+    const expression = repeatText("!", 255) + "true"
+    var accepted = parseSource(
+        "package limits\nfn allowed() bool { " + expression + " }\n", 50)
+    expect(!accepted.diagnostics.hasErrors())
+    var rejected = parseSource(
+        "package limits\nfn rejected() bool { !" + expression + " }\n", 50)
+    expectDiagnostic($rejected, "FDN1029")
+
+    const groups = repeatText("(", 255) + "1" + repeatText(")", 255)
+    var grouped = parseSource(
+        "package limits\nfn allowed() i32 { " + groups + " }\n", 50)
+    expect(!grouped.diagnostics.hasErrors())
+
+    var mixed = parseSource(
+        "package limits\nfn mixed() i32 { ((1 + 2) * 3 - 4) << 1 + 2 }\n", 50)
+    expect(!mixed.diagnostics.hasErrors())
+    expectBinaryOperation(&mixed.program, 2, .Add)
+    expectBinaryOperation(&mixed.program, 4, .Multiply)
+    expectBinaryOperation(&mixed.program, 6, .Subtract)
+    expectBinaryOperation(&mixed.program, 9, .Add)
+    expectBinaryOperation(&mixed.program, 10, .ShiftLeft)
+
+    var place = parseSource(
+        "package limits\nfn swap(&x Cell) i32 { replace (x).value with 2 }\n", 50)
+    expect(!place.diagnostics.hasErrors())
 }
 
 test "parser rejects expression nodes past the frontend limit" {

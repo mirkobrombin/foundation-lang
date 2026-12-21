@@ -2,6 +2,21 @@
 
 #include <string.h>
 
+static int check_arguments(void) {
+    char *args[] = {"program", "", "two words", NULL};
+    size_t count = 42;
+    if (fdn_program_arguments(0, NULL, &count) != NULL || count != 0 ||
+        fdn_program_arguments(1, args, &count) != NULL || count != 0) {
+        return 0;
+    }
+    fdn_string *values = fdn_program_arguments(3, args, &count);
+    const int valid = count == 2 && values != NULL &&
+        values[0].data == args[1] && values[0].length == 0 && !values[0].owned &&
+        values[1].data == args[2] && values[1].length == 9 && !values[1].owned;
+    fdn_dealloc(values);
+    return valid;
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -174,7 +189,9 @@ int main(void) {
     fdn_string_drop(&copied);
 
     fdn_string moved = fdn_string_move(&joined);
-    if (joined.data != NULL || joined.length != 0 || joined.owned != 0) {
+    if (joined.data != NULL || joined.length != 0 || joined.owned != 0 ||
+        moved.owned == 0 || moved.length != sizeof(expected_data) ||
+        memcmp(moved.data, expected_data, sizeof(expected_data)) != 0) {
         return 3;
     }
     fdn_string_drop(&moved);
@@ -230,6 +247,9 @@ int main(void) {
     memcpy(text + 256, "\x80", 1);
     if (fdn_utf8_valid(text, sizeof(text))) {
         return 27;
+    }
+    if (!check_arguments() || fdn_live_allocations() != 0) {
+        return 40;
     }
     return 0;
 }

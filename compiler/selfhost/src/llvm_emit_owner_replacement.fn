@@ -48,7 +48,7 @@ fn llvmOwnerReplacementUsesStayLocal(
             Assignment(value): {
                 if statement != reinitialize &&
                     (llvmOwnerRefersToLocal(&function, value.target, plan.local) ||
-                        (!reuse && llvmOwnerRefersToLocal(&function, value.target, plan.previous))) {
+                    (!reuse && llvmOwnerRefersToLocal(&function, value.target, plan.previous))) {
                     return false
                 }
             }
@@ -78,7 +78,7 @@ fn llvmOwnerReplacementUsesStayLocal(
                 }
             }
             Ownership(value): {
-                if !cOwnershipView(value.operation) &&
+                if !firOwnershipView(value.operation) &&
                     llvmOwnerRefersToLocal(&function, value.operand, plan.local) {
                     return false
                 }
@@ -160,7 +160,7 @@ fn llvmOwnerReinitializationInBlock(
         Assignment(value): value
         _: { return llvmOwnerReplacement {} }
     }
-    if !cAssignmentIsAssign(assignment.operation) return llvmOwnerReplacement {}
+    if !firPlainStore(assignment.operation) return llvmOwnerReplacement {}
     const target = match llvmCountExpression(&function, assignment.target) {
         Local(value): value.local
         _: { return llvmOwnerReplacement {} }
@@ -200,7 +200,7 @@ fn llvmCompleteOwnerReplacement(
                 if value.local == local {
                     if llvmOwnerProducer(&program, &function, value.initializer) &&
                         llvmOwnerReplacementUsesStayLocal(
-                            &function, &plan, replacementExpression) {
+                        &function, &plan, replacementExpression) {
                         return llvmOwnerReplacement {
                             enabled = true
                             local = local

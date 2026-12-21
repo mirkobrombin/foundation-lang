@@ -1,10 +1,7 @@
 package foundation.compiler
 
+import std.format
 import std.text
-
-fn llvmBinaryArithmetic(value firBinaryOperator) bool {
-    cBinaryArithmetic(value)
-}
 
 fn llvmEmitArithmetic(
     &program firProgram,
@@ -77,7 +74,7 @@ fn llvmEmitArithmetic(
             llvmTypeName(&program, &type) + " " + left + ", " + right)
         return result
     }
-    if proved {
+    if proved && firDirectArithmetic(operation, &type) {
         const signed = isSignedSemanticInteger(&type)
         var opcode = ""
         match operation {
@@ -185,41 +182,104 @@ fn llvmEmitLogical(
     &state llvmFunctionEmission,
     binary firBinaryExpression
 ) llvmEmittedValue {
-    var left = llvmEmitExpression(
-        &builder, &module, &program, &function, &state, binary.left)
-    if left.diverges return left
-    const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
-    llvmEmitCleanups(&builder, &module, &program, &state, &left)
-    const origin = "" + state.currentBlock
-    const rightBlock = llvmNextBlock(&state, "logic.right")
-    const mergeBlock = llvmNextBlock(&state, "logic.end")
-    if match binary.operation { And: true _: false } {
-        llvmConditionalBranch(
-            &builder, &state, leftValue, rightBlock, mergeBlock)
-    } else {
-        llvmConditionalBranch(
-            &builder, &state, leftValue, mergeBlock, rightBlock)
-    }
-    llvmBlock(&builder, &state, rightBlock)
-    var right = llvmEmitExpression(
-        &builder, &module, &program, &function, &state, binary.right)
-    if right.diverges {
-        llvmBlock(&builder, &state, mergeBlock)
-        const result = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, result + " = phi i1 [ " +
-            leftValue + ", %" + origin + " ]")
-        return llvmEmitted(result, boolSemanticType(), false, false)
-    }
-    const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
-    llvmEmitCleanups(&builder, &module, &program, &state, &right)
-    const rightOrigin = "" + state.currentBlock
-    llvmBranch(&builder, &state, mergeBlock)
-    llvmBlock(&builder, &state, mergeBlock)
+    var region = lowerPredicate(&function, binary)
+    const prefix = llvmNextBlock(&state, "logic") + "."
+    const incoming = llvmEmitPredicateBlocks(
+        &builder, &module, &program, &function, &state, &region, prefix)
+    if incoming == "" return llvmEmitted("", boolSemanticType(), false, true)
+    llvmBlock(&builder, &state, prefix + "0")
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = phi i1 [ " + leftValue +
-        ", %" + origin + " ], [ " + rightValue + ", %" +
-        rightOrigin + " ]")
+    llvmInstruction(&builder, &state, result + " = phi i1 " + incoming)
     llvmEmitted(result, boolSemanticType(), false, false)
+}
+
+fn llvmEmitPredicateBlocks(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    &region predicateRegion,
+    prefix String
+) String {
+    var incoming = ""
+    const entry = region.reachable.len() - 1
+    var id = entry
+    while id >= region.first {
+        const current = id
+        id -= 1
+        const block = predicateTake(&region, current) else { continue }
+        if current != entry {
+            llvmBlock(&builder, &state, prefix + format.U64(current))
+        }
+        var value = llvmEmitExpression(
+            &builder, &module, &program, &function, &state, block.expression)
+        if value.diverges { continue }
+        const result = llvmEnsureValue(&program, &builder, &state, &value)
+        llvmEmitCleanups(&builder, &module, &program, &state, &value)
+        const layout = predicateConnect(&region, block)
+        if firPassesValue(layout) {
+            if incoming != "" { incoming = incoming + ", " }
+            incoming = incoming + "[ " + result + ", %" + state.currentBlock + " ]"
+        }
+        const direct = prefix + format.U64(layout.next.target)
+        match layout.alternate {
+            None: llvmBranch(&builder, &state, direct)
+            Some(edge): {
+                const other = prefix + format.U64(edge.target)
+                if layout.onTrue {
+                    llvmConditionalBranch(&builder, &state, result, other, direct)
+                } else {
+                    llvmConditionalBranch(&builder, &state, result, direct, other)
+                }
+            }
+        }
+    }
+    incoming
+}
+
+fn llvmEmitBinaryArithmetic(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    binary firBinaryExpression,
+    &valueType semanticType,
+    leftValue String,
+    rightValue String,
+    proved bool
+) String {
+    match firLiteralShift(&function, binary, valueType.kind, program.pointerBits) {
+        Some(plan): {
+            if plan.count == 0 return "" + leftValue
+            if plan.restore {
+                return llvmEmitRestoredShift(&program, &builder, &module, &state,
+                    &valueType, plan.signed, leftValue, rightValue)
+            }
+            return llvmEmitIntegerInstruction(&program, &builder, &state,
+                if plan.signed { "ashr" } else { "lshr" }, &valueType, leftValue, rightValue)
+        }
+        None: {}
+    }
+    const signed = isSignedSemanticInteger(&valueType)
+    match firLiteralDivision(&function, binary, signed) {
+        None: llvmEmitArithmetic(&program, &builder, &module, &state,
+            binary.operation, &valueType, leftValue, rightValue, proved)
+        Some(step): {
+            var operand = "" + rightValue
+            const opcode = match step.operation {
+                LogicalShift: { operand = format.U64(step.operand) "lshr" }
+                Mask: { operand = format.U64(step.operand) "and" }
+                SignedDivide: "sdiv"
+                SignedRemainder: "srem"
+                UnsignedDivide: "udiv"
+                UnsignedRemainder: "urem"
+            }
+            llvmEmitIntegerInstruction(&program, &builder, &state,
+                opcode, &valueType, leftValue, operand)
+        }
+    }
 }
 
 fn llvmEmitBinaryExpression(
@@ -230,23 +290,57 @@ fn llvmEmitBinaryExpression(
     &state llvmFunctionEmission,
     binary firBinaryExpression,
     &valueType semanticType,
+    span sourceSpan,
     proved bool
 ) llvmEmittedValue {
-    if match binary.operation { And: true Or: true _: false } {
+    if firLogical(binary.operation) {
         return llvmEmitLogical(&builder, &module, &program, &function,
             &state, binary)
     }
+    var prefix = firTextPrefixFor(&function, binary, valueType.kind)
     var left = llvmEmitExpression(
-        &builder, &module, &program, &function, &state, binary.left)
+        &builder, &module, &program, &function, &state, prefix.first)
     if left.diverges return left
+    var i = prefix.steps.len()
+    while i > 0 {
+        i -= 1
+        const step = prefix.step(i)
+        llvmSetLocation(&state, step.span)
+        const next = llvmEmitBinaryStep(&builder, &module, &program, &function, &state,
+            &left, step.binary, &valueType, false)
+        if next.diverges return next
+        left = next
+    }
+    llvmSetLocation(&state, span)
+    llvmEmitBinaryStep(&builder, &module, &program, &function, &state,
+        &left, binary, &valueType, proved)
+}
+
+fn llvmEmitBinaryStep(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    &left llvmEmittedValue,
+    binary firBinaryExpression,
+    &valueType semanticType,
+    proved bool
+) llvmEmittedValue {
+    const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
+    const mark = state.construction.mark()
+    if firPendingOperand(&function, binary) {
+        const address = llvmEnsureAddress(&program, &builder, &state, &left)
+        state.construction.initialized(binary.left, address, 1, false)
+    }
     var right = llvmEmitExpression(
         &builder, &module, &program, &function, &state, binary.right)
+    state.construction.complete(mark)
     if right.diverges return right
-    const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
     const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
-    if llvmBinaryArithmetic(binary.operation) {
-        const result = llvmEmitArithmetic(&program, &builder, &module, &state,
-            binary.operation, &valueType, leftValue, rightValue, proved)
+    if firBinaryArithmetic(binary.operation) {
+        const result = llvmEmitBinaryArithmetic(&program, &builder, &module, &function,
+            &state, binary, &valueType, leftValue, rightValue, proved)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,
             &function, &state, binary.left, &left)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,

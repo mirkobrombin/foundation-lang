@@ -5,25 +5,6 @@ import std.env
 import std.format
 import std.text
 
-struct shellCell {
-    entry String
-    ir String
-    bindings own arena<shellBinding>
-    definition String
-}
-
-struct shellCellName {
-    name String
-    symbol String
-    canRetire bool
-}
-
-enum shellCellKind {
-    Prelude
-    Definition
-    Statement
-}
-
 fn compileShellCell(
     preludePath String,
     prelude String,
@@ -81,30 +62,24 @@ fn compileShellCell(
     .Some(emitShellCell(&program, cell, definition, 0, true, &bindings))
 }
 
-fn emitShellCell(
-    &program firProgram,
-    cell shellCellName,
-    definition String,
-    first u64,
-    fullModule bool,
-    &bindings arena<shellBinding>
-) shellCell {
-    const added = prepareShellBindings(&program, cell.name, cell.symbol, first, &bindings)
-    var target = hostLlvmEmissionTarget()
-    target.externalFrameCalls = true
-    if !fullModule {
-        target.firstLibraryRoot = first
-        target.smallLibraryModule = true
+fn retainShellBindings(
+    &session llvmSession,
+    $bindings own arena<shellBinding>
+) own arena<shellBinding> {
+    var pending = bindings
+    var retained = newArena<shellBinding>()
+    var index u64 = 0
+    while index < pending.len() {
+        const binding = match pending.take(index) {
+            None: panic("fnsh binding slot is empty")
+            Some(value): value
+        }
+        if !binding.managed || session.BindingLive(binding.slot) {
+            discard retained.add($binding)
+        }
+        index += 1
     }
-    target.debugMetadata = false
-    if cell.canRetire && added.len() == 0 { target.checkedShellEntry = text.Copy(cell.symbol) }
-    const ir = emitSelfHostedTargetLlvm(&program, "<fnsh>", .None, .Some("fnsh"), target)
-    shellCell {
-        entry = text.Copy(cell.symbol)
-        ir = ir
-        bindings = added
-        definition = text.Copy(definition)
-    }
+    retained
 }
 
 fn lowerShellDeclaration(

@@ -1,0 +1,102 @@
+package foundation.compiler
+
+fn firPackedPlace(&program firProgram, &function firFunction, target u64) bool {
+    var id = target
+    while id < function.expressions.len() {
+        const firExpression { value type span } = firExpressionAt(&function, id)
+        discard type
+        discard span
+        match value {
+            Index(index): { id = index.base }
+            Field(field): {
+                id = field.base
+                var base = cExpressionTypeAt(&function, id)
+                if (base.kind.Matches("Own") || base.kind.Matches("View") ||
+                    base.kind.Matches("Edit")) && base.arguments.len() == 1 {
+                    base = semanticTypeArgument(&base, 0)
+                }
+                if !base.kind.Matches("StructValue") return false
+                const record = cStructAt(&program, base.declaration)
+                if record.packed return true
+            }
+            _: { return false }
+        }
+    }
+    false
+}
+
+fn firStructBindingAt(&bindings arena<firStructBinding>, index u64) firStructBinding {
+    const selected = match bindings.take(index) {
+        None: panic("FIR struct binding slot is empty")
+        Some(found): found
+    }
+    const result = firStructBinding { field = selected.field local = selected.local }
+    bindings.restore(index, $selected)
+    result
+}
+
+/// The replacement is live while an index expression computes the destination.
+/// A return inside that expression must release the uninstalled value.
+fn firPendingReplacement(
+    &program firProgram,
+    &function firFunction,
+    operation firReplaceExpression,
+    &type semanticType
+) bool {
+    if function.taskFunction return false
+    var place = operation.target
+    while place < function.expressions.len() {
+        const firExpression { value type as placeType span } = firExpressionAt(&function, place)
+        discard placeType
+        discard span
+        match value {
+            Field(field): { place = field.base }
+            Index(index): {
+                discard index
+                return firTypeRequiresDrop(&program, &type)
+            }
+            _: { return false }
+        }
+    }
+    false
+}
+
+/// A store resolves its place before evaluating the incoming value.
+/// Updates load through that same address after the incoming value is ready.
+fn firStoreUpdate(operation firAssignmentOperator) Option<firBinaryOperator> {
+    match operation {
+        Assign: .None
+        Add: .Some(.Add)
+        Subtract: .Some(.Subtract)
+        Multiply: .Some(.Multiply)
+        Divide: .Some(.Divide)
+        Remainder: .Some(.Remainder)
+        ShiftLeft: .Some(.ShiftLeft)
+        ShiftRight: .Some(.ShiftRight)
+    }
+}
+
+fn firPlainStore(operation firAssignmentOperator) bool {
+    match firStoreUpdate(operation) { None: true _: false }
+}
+
+fn firUpdateOperator(operation firAssignmentOperator) firBinaryOperator {
+    match firStoreUpdate(operation) {
+        None: panic("plain store has no update operator")
+        Some(op): op
+    }
+}
+
+struct firUpdatePlan {
+    operation firBinaryOperator
+    releaseCurrent bool
+}
+
+fn firPlanUpdate(operation firAssignmentOperator, kind semanticTypeKind) firUpdatePlan {
+    const binary = firUpdateOperator(operation)
+    const release = kind.Matches("StringValue")
+    if release && !match binary { Add: true _: false } {
+        panic("invalid string update")
+    }
+    firUpdatePlan { operation = binary releaseCurrent = release }
+}

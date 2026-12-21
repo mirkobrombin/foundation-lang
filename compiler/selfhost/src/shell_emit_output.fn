@@ -136,7 +136,7 @@ fn llvmShellOutputResult(
     const done = llvmNextBlock(&state, "fnsh.output.end")
     llvmConditionalBranch(&builder, &state, failed, error, success)
     llvmBlock(&builder, &state, error)
-    var errorType = cEnumPayloadType(&program, type.declaration, 1)
+    var errorType = firEnumPayloadType(&program, type.declaration, 1)
     if !errorType.kind.Matches("Void") {
         const payload = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, payload + " = extractvalue " + layout + " " + value + ", 2")
@@ -144,7 +144,7 @@ fn llvmShellOutputResult(
     }
     llvmBranch(&builder, &state, done)
     llvmBlock(&builder, &state, success)
-    var successType = cEnumPayloadType(&program, type.declaration, 0)
+    var successType = firEnumPayloadType(&program, type.declaration, 0)
     if !successType.kind.Matches("Void") {
         const payload = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, payload + " = extractvalue " + layout + " " + value + ", 1")

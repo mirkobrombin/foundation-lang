@@ -175,8 +175,12 @@ fn cCollectContractTypes(
     }
 }
 
-fn cIsChannelExpression(value firExpressionValue) bool {
-    match value { ChannelValue(_): true _: false }
+fn cHasOperandType(value firExpressionValue) bool {
+    match value {
+        ChannelValue(_): true
+        Call(call): cCallKindSizeOf(call.kind) || cCallKindAlignOf(call.kind)
+        _: false
+    }
 }
 
 fn cCollectFunctionTypes(
@@ -207,7 +211,7 @@ fn cCollectFunctionTypes(
                 Some(found): found
             }
             cCollectType(&collected, &expression.type)
-            if !cIsChannelExpression(expression.value) {
+            if !cHasOperandType(expression.value) {
                 function.expressions.restore(expressionIndex, $expression)
                 expressionIndex += 1
                 continue
@@ -224,6 +228,11 @@ fn cCollectFunctionTypes(
             discard span
             discard duplicateType
             match duplicateValue {
+                Call(found): {
+                    var call = found
+                    var operand = semanticTypeArenaAt(&call.typeArguments, 0)
+                    cCollectType(&collected, &operand)
+                }
                 ChannelValue(channelValue): {
                     var channel = channelValue
                     cCollectType(&collected, &channel.payload)
@@ -251,5 +260,15 @@ fn cCollectTypes(&program firProgram) cCollectedTypes {
     cCollectEnumTypes(&program, &collected)
     cCollectContractTypes(&program, &collected)
     cCollectFunctionTypes(&program, &collected)
+    var index u64 = 0
+    while index < program.dataSymbols.len() {
+        var symbol = match program.dataSymbols.take(index) {
+            None: panic("missing data symbol")
+            Some(found): found
+        }
+        cCollectType(&collected, &symbol.type)
+        program.dataSymbols.restore(index, $symbol)
+        index += 1
+    }
     collected
 }

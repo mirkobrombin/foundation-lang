@@ -1,0 +1,134 @@
+package foundation.compiler
+
+fn firExpressionSuspends($expression firExpression) bool {
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        TaskWait(payload): { discard payload true }
+        BlockingCall(payload): { discard payload true }
+        CallbackCall(payload): { discard payload true }
+        ChannelSend(payload): { discard payload true }
+        ChannelReceive(payload): { discard payload true }
+        _: false
+    }
+}
+
+fn firStatementIsSelect($statement firStatement) bool {
+    const firStatement { value span } = statement
+    discard span
+    match value {
+        SelectValue(payload): { discard payload true }
+        _: false
+    }
+}
+
+fn firTaskSuspensionCount(&function firFunction) u64 {
+    var count u64 = 0
+    var index u64 = 0
+    while index < function.expressions.len() {
+        const expression = firExpressionAt(&function, index)
+        if firExpressionSuspends($expression) {
+            count += 1
+        }
+        index += 1
+    }
+    index = 0
+    while index < function.statements.len() {
+        const statement = firStatementAt(&function, index)
+        if firStatementIsSelect($statement) {
+            count += 1
+        }
+        index += 1
+    }
+    count
+}
+
+struct firSuspensionArgument {
+    expression u64
+    storage u64
+}
+
+/// Resolve frame slots in source order before emitting any argument effects.
+fn firSuspensionArguments(
+    &arguments arena<u64>,
+    &storages arena<u64>,
+    &parameters arena<u64>
+) own arena<firSuspensionArgument> {
+    const count = arguments.len()
+    if count != storages.len() { panic("suspending call has invalid argument storage") }
+    var sources = newArena<u64>()
+    firArgumentPermutation(count, &parameters, &sources)
+    var ordered = newArena<firSuspensionArgument>()
+    var index u64 = 0
+    while index < count {
+        const parameter = if sources.len() == 0 { index } else { cU64At(&parameters, index) }
+        discard ordered.add(firSuspensionArgument {
+            expression = cU64At(&arguments, index)
+            storage = cU64At(&storages, parameter)
+        })
+        index += 1
+    }
+    ordered
+}
+
+struct firWaitPlan {
+    local Option<u64>
+    span sourceSpan
+    empty bool
+}
+
+/// The runtime consumes the handle in place. Only a named move has a
+/// stable slot across polls; ordinary waits may evaluate a fresh handle.
+fn firPlanWait(&function firFunction, wait firTaskWaitExpression) firWaitPlan {
+    const firExpression { value type span } = firExpressionAt(&function, wait.taskValue)
+    var handle = type
+    if !handle.kind.Matches("Task") || handle.arguments.len() != 1 {
+        panic("invalid task wait operand")
+    }
+    const result = semanticTypeArgument(&handle, 0)
+    const local = match value {
+        Move(found): Option<u64>.Some(found.local)
+        _: Option<u64>.None
+    }
+    firWaitPlan { local = local span = span empty = result.kind.Matches("Void") }
+}
+
+fn firPollHandle(plan firWaitPlan, destination Option<u64>) u64 {
+    if !plan.empty && !monomorphU64Present(destination) {
+        panic("standalone suspending task wait has a result")
+    }
+    const local = plan.local else { panic("suspending task wait requires a local handle") }
+    local
+}
+
+struct firSpawnPlan {
+    call firCallExpression
+    target firFunction
+    lastEdge u64
+}
+
+fn firPlanSpawn(
+    &program firProgram,
+    &function firFunction,
+    spawnValue firSpawnExpression
+) firSpawnPlan {
+    const firExpression { value type span } = firExpressionAt(&function, spawnValue.call)
+    discard type
+    discard span
+    var call = match value {
+        Call(found): found
+        _: panic("spawn requires a call")
+    }
+    if !match call.kind { Function: true _: false } ||
+        call.function >= program.functions.len() {
+        panic("invalid task target")
+    }
+    const target = cFunctionAt(&program, call.function)
+    if !target.taskFunction || call.arguments.len() != target.parameters.len() {
+        panic("invalid task signature")
+    }
+    firPrepareArguments(&call)
+    const lastEdge = firLastArgumentEdge(&function, &call)
+    firSpawnPlan { call = $call target = $target lastEdge = lastEdge }
+}

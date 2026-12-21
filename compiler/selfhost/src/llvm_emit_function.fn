@@ -205,6 +205,49 @@ fn llvmEmitCaptureGuard(
     state.captureGuard = "" + guard
 }
 
+fn llvmArrayLeafExpression(value firExpressionValue) bool {
+    match value {
+        Integer(_): true
+        Floating(_): true
+        Boolean(_): true
+        Local(_): true
+        Read(_): true
+        Move(_): true
+        Unary(_): true
+        Binary(_): true
+        Index(_): true
+        Conditional(_): true
+        _: false
+    }
+}
+
+fn llvmInlineArrayTransform(&function firFunction) bool {
+    if !function.returnType.kind.Matches("Array") return false
+    if function.exported || function.closure || function.taskFunction ||
+        function.sharedExport || function.parameters.len() != 1 ||
+        function.expressions.len() > 128 || function.statements.len() > 48 ||
+        function.returnType.declaration < 16 || function.returnType.declaration > 256 ||
+        optionStringPresent(copyFirStringOption(function.cSymbol)) return false
+    const local = cU64At(&function.parameters, 0)
+    var input = llvmLocalTypeAt(&function, local)
+    if !sameSemanticType(&input, &function.returnType) return false
+    var element = semanticTypeArgument(&input, 0)
+    if !element.kind.Matches("Bool") && !isSemanticInteger(&element) &&
+        !isSemanticFloating(&element) return false
+    var index u64 = 0
+    while index < function.expressions.len() {
+        const expression = match function.expressions.take(index) {
+            None: panic("FIR expression slot is empty")
+            Some(value): value
+        }
+        const leaf = llvmArrayLeafExpression(expression.value)
+        function.expressions.restore(index, $expression)
+        if !leaf return false
+        index += 1
+    }
+    true
+}
+
 fn llvmEmitFunctionDefinitionSignature(
     &builder text.Builder,
     &program firProgram,
@@ -510,7 +553,7 @@ fn llvmEmitFunctionBody(
 ) void {
     var function = cFunctionAt(&program, id)
     if function.callback || !function.hasBody || function.sessionImport return
-    if function.taskFunction && cTaskSuspensionCount(&function) != 0 return
+    if function.taskFunction && firTaskSuspensionCount(&function) != 0 return
     var builder = text.NewBuilder()
     var state = newLlvmFunctionEmission(id, function.locals.len())
     state.ownerSlotReturn = ownerSlot
@@ -538,7 +581,9 @@ fn llvmEmitFunctionBody(
         llvmEmitSha256Wrapper(&module, &program, &function, id)
     }
     const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
-    const attributes = if shortDecodeFallback || fastSha { " noinline" } else { "" }
+    const attributes = if shortDecodeFallback || fastSha { " noinline" } else {
+        if llvmInlineArrayTransform(&function) { " alwaysinline" } else { "" }
+    }
     const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
         if ownerSlot { ".owner_slot" } else { if fastSha { ".normal" } else { "" } }
     }
@@ -698,7 +743,7 @@ fn llvmEmitExportedWrapper(
                 } else {
                     const coerced = llvmCCoerce(&builder, &state, text.Copy(internal), value,
                         text.Copy(result),
-                        llvmMemberSize(&program, &function.returnType))
+                        firMemberSize(&program, &function.returnType))
                     llvmInstruction(&builder, &state, "ret " + text.Copy(result) + " " + coerced)
                 }
             }
@@ -870,97 +915,15 @@ fn llvmEmitMainWrapper(
     if acceptsArguments {
         const parameter = cU64At(&function.parameters, 0)
         var parameterType = llvmLocalTypeAt(&function, parameter)
-        const positiveBlock = llvmNextBlock(&state, "arguments.present")
-        const emptyBlock = llvmNextBlock(&state, "arguments.empty")
-        const mergeBlock = llvmNextBlock(&state, "arguments.count")
-        const hasArguments = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            hasArguments + " = icmp sgt i32 %argc, 1")
-        llvmConditionalBranch(
-            &builder, &state, hasArguments, positiveBlock, emptyBlock)
-        llvmBlock(&builder, &state, positiveBlock)
-        const positiveCount = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            positiveCount + " = sub i32 %argc, 1")
-        llvmBranch(&builder, &state, mergeBlock)
-        llvmBlock(&builder, &state, emptyBlock)
-        llvmBranch(&builder, &state, mergeBlock)
-        llvmBlock(&builder, &state, mergeBlock)
-        const count32 = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, count32 +
-            " = phi i32 [ " + positiveCount + ", %" + positiveBlock +
-            " ], [ 0, %" + emptyBlock + " ]")
-        var count = text.Copy(count32)
-        if program.pointerBits != 32 {
-            count = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state,
-                count + " = zext i32 " + count32 + " to i64")
-        }
-        const bytes = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            bytes + " = mul " + llvmSizeType(&program) + " " + count + ", " +
-            format.U64(3 * llvmPointerBytes(&program)))
-        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
+        const countSlot = llvmNextTemporary(&state)
+        llvmStackSlot(&state, countSlot, llvmSizeType(&program))
+        llvmRequireExternal(&module, "fdn_program_arguments",
+            "ptr @fdn_program_arguments(i32, ptr, ptr)")
         const values = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            values + " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " + bytes + ")")
-        const index = llvmNextTemporary(&state)
-        llvmStackSlot(&state, index, llvmSizeType(&program))
+        llvmInstruction(&builder, &state, values +
+            " = call ptr @fdn_program_arguments(i32 %argc, ptr %argv, ptr " + countSlot + ")")
         var usizeType = usizeSemanticType()
-        llvmStore(&program, &builder, &state, &usizeType, "0", index)
-        const testBlock = llvmNextBlock(&state, "arguments.test")
-        const bodyBlock = llvmNextBlock(&state, "arguments.body")
-        const endBlock = llvmNextBlock(&state, "arguments.end")
-        llvmBranch(&builder, &state, testBlock)
-        llvmBlock(&builder, &state, testBlock)
-        const current = llvmLoad(&program, &builder, &state, &usizeType, index)
-        const present = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, present +
-            " = icmp ult " + llvmSizeType(&program) + " " + current + ", " + count)
-        llvmConditionalBranch(
-            &builder, &state, present, bodyBlock, endBlock)
-        llvmBlock(&builder, &state, bodyBlock)
-        const argumentIndex = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, argumentIndex +
-            " = add " + llvmSizeType(&program) + " " + current + ", 1")
-        const argumentAddress = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, argumentAddress +
-            " = getelementptr inbounds ptr, ptr %argv, " + llvmSizeType(&program) + " " + argumentIndex)
-        const argument = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            argument + " = load ptr, ptr " + argumentAddress)
-        llvmRequireExternal(&module, "strlen", llvmSizeType(&program) + " @strlen(ptr)")
-        const length = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            length + " = call " + llvmSizeType(&program) + " @strlen(ptr " + argument + ")")
-        const stringAddress = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, stringAddress +
-            " = getelementptr inbounds %fdn.string, ptr " + values +
-            ", " + llvmSizeType(&program) + " " + current)
-        const dataField = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, dataField +
-            " = getelementptr inbounds %fdn.string, ptr " + stringAddress +
-            ", i32 0, i32 0")
-        llvmInstruction(&builder, &state,
-            "store ptr " + argument + ", ptr " + dataField)
-        const lengthField = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, lengthField +
-            " = getelementptr inbounds %fdn.string, ptr " + stringAddress +
-            ", i32 0, i32 1")
-        llvmInstruction(&builder, &state,
-            "store " + llvmSizeType(&program) + " " + length + ", ptr " + lengthField)
-        const ownedField = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, ownedField +
-            " = getelementptr inbounds %fdn.string, ptr " + stringAddress +
-            ", i32 0, i32 2")
-        llvmInstruction(&builder, &state,
-            "store i8 0, ptr " + ownedField)
-        const next = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state,
-            next + " = add " + llvmSizeType(&program) + " " + current + ", 1")
-        llvmStore(&program, &builder, &state, &usizeType, next, index)
-        llvmBranch(&builder, &state, testBlock)
-        llvmBlock(&builder, &state, endBlock)
+        const count = llvmLoad(&program, &builder, &state, &usizeType, countSlot)
         const slice0 = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, slice0 + " = insertvalue " +
             llvmTypeName(&program, &parameterType) + " zeroinitializer, ptr " + values +

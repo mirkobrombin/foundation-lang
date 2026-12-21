@@ -1,0 +1,35 @@
+package foundation.compiler
+
+// Both runtime entry points borrow a single string for the duration of
+// the call. The pointer ABI avoids target-specific aggregate passing.
+struct firMessage {
+    symbol String
+    indirectSymbol String
+    diverges bool
+}
+
+fn firMessageCall(kind firCallKind) Option<firMessage> {
+    match kind {
+        Print: .Some(firMessage {
+            symbol = "fdn_println"
+            indirectSymbol = "fdn_abi_println"
+            diverges = false
+        })
+        Panic: .Some(firMessage {
+            symbol = "fdn_panic"
+            indirectSymbol = "fdn_abi_panic"
+            diverges = true
+        })
+        _: .None
+    }
+}
+
+fn firExternalSymbol(&target firFunction) Option<String> {
+    if target.hasBody || target.sharedImport return .None
+    copyFirStringOption(target.cSymbol)
+}
+
+fn firMessageDiverges(kind firCallKind) bool {
+    const message = firMessageCall(kind) else { return false }
+    message.diverges
+}

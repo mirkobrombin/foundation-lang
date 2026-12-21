@@ -164,7 +164,7 @@ fn jsMatch(
 ) String {
     const source = jsTransferExpression(&state, &program, &function, matchValue.value)
     var type = cExpressionTypeAt(&function, matchValue.value)
-    const owned = !jsBorrowed(&type) && !cIsPlaceExpression(&function, matchValue.value) ||
+    const owned = !jsBorrowed(&type) && !firIsPlaceExpression(&function, matchValue.value) ||
         jsDropsValue(&program, &type)
     const inspected = jsNextTemporary(&state)
     const saved = replace state.output with text.NewBuilder()
@@ -174,7 +174,7 @@ fn jsMatch(
     jsWrite(&state, opening + " " + inspected + " = " + source + ";\n")
     var index u64 = 0
     while index < matchValue.arms.len() {
-        var arm = cMatchArmAt(&matchValue.arms, index)
+        var arm = firMatchArmAt(&matchValue.arms, index)
         jsMatchArm(&state, &program, &function, &arm, inspected, owned)
         index += 1
     }
@@ -234,7 +234,7 @@ fn jsFor(
     discard sequenceSpan
     match sequenceValue {
         Ownership(wrapper): {
-            if cOwnershipView(wrapper.operation) || (indexed && goOwnershipEdits(wrapper.operation)) {
+            if firOwnershipView(wrapper.operation) || (indexed && goOwnershipEdits(wrapper.operation)) {
                 itemSource = wrapper.operand
             }
         }
@@ -254,7 +254,7 @@ fn jsFor(
                 ".length - 1; ++" + indexName + ") {\n")
             var type = cLocalTypeAt(&function, value)
             const item = "fdnIndexRef(" + storage + ", " + indexName + ")" if type.kind.Matches("Edit")
-                else storage + "[Number(" + indexName + ") + 1]"
+            else storage + "[Number(" + indexName + ") + 1]"
             jsWrite(&state, inner + local + " = " + item + ";\n")
         }
         Some(expression): {
@@ -270,7 +270,7 @@ fn jsFor(
     }
     jsLoopBody(&state, &program, &function, body, depth + 1)
     jsWrite(&state, indent + "}\n")
-    if ownsSequence || !cIsPlaceExpression(&function, itemSource) {
+    if ownsSequence || !firIsPlaceExpression(&function, itemSource) {
         var type = cExpressionTypeAt(&function, itemSource)
         if jsDropsValue(&program, &type) {
             const drop = jsDropOperation(&state)

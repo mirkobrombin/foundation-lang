@@ -1,0 +1,159 @@
+package foundation.compiler
+
+// A block defines one boolean SSA value by evaluating its FIR leaf. Its
+// terminator either passes the result to block zero or branches directly
+// to one of two control destinations without passing a value.
+// Reverse numbering keeps every successor below its predecessor.
+struct predicateBlock {
+    expression u64
+    definition u64
+    ending firTerminator
+}
+
+struct predicateRegion {
+    first u64 = 1
+    blocks own arena<predicateBlock> = newArena<predicateBlock>()
+    reachable own arena<bool> = newArena<bool>()
+}
+
+fn firLogical(operation firBinaryOperator) bool {
+    match operation { And: true Or: true _: false }
+}
+
+fn predicateOperand(
+    &region predicateRegion,
+    &function firFunction,
+    id u64,
+    yes u64,
+    no u64,
+    depth u64
+) u64 {
+    // Limit recursion without truncating the expression. A leaf may itself
+    // start a new region when the backend requests its value.
+    if depth < 64 {
+        const firExpression { value type span } = firExpressionAt(&function, id)
+        discard type
+        discard span
+        match value {
+            Binary(binary): {
+                if firLogical(binary.operation) {
+                    return predicateSplit(&region, &function, binary, yes, no, depth + 1)
+                }
+            }
+            _: {}
+        }
+    }
+    const definition = region.blocks.len() + region.first
+    const positive = predicateTarget(yes, definition, region.first)
+    const ending = if yes == no {
+        firTerminator.Jump(positive)
+    } else {
+        firTerminator.Branch(firPrimitiveBranch {
+            condition = definition
+            positive = positive
+            negative = predicateTarget(no, definition, region.first)
+        })
+    }
+    const index = region.blocks.add(predicateBlock {
+        expression = id
+        definition = definition
+        ending = ending
+    })
+    discard region.reachable.add(false)
+    index + region.first
+}
+
+fn predicateSplit(
+    &region predicateRegion,
+    &function firFunction,
+    binary firBinaryExpression,
+    yes u64,
+    no u64,
+    depth u64
+) u64 {
+    match firKnownCondition(&function, binary.left) {
+        Some(value): {
+            const evaluateRight = match binary.operation {
+                And: value
+                Or: !value
+                _: panic("expected a logical operation")
+            }
+            const operand = if evaluateRight { binary.right } else { binary.left }
+            return predicateOperand(&region, &function, operand, yes, no, depth)
+        }
+        None: {}
+    }
+    // A neutral operand forwards the left value. An absorbing operand
+    // discards it, but preserves all effects and short-circuiting on the left.
+    match firKnownCondition(&function, binary.right) {
+        Some(value): {
+            const neutral = match binary.operation { And: value Or: !value _: false }
+            if neutral {
+                return predicateOperand(&region, &function, binary.left, yes, no, depth)
+            }
+            const target = if value { yes } else { no }
+            const next = if target == 0 && region.first == 1 {
+                predicateOperand(&region, &function, binary.right, 0, 0, depth)
+            } else { target }
+            return predicateOperand(&region, &function, binary.left, next, next, depth)
+        }
+        None: {}
+    }
+    const right = predicateOperand(&region, &function, binary.right, yes, no, depth)
+    match binary.operation {
+        And: predicateOperand(&region, &function, binary.left, right, no, depth)
+        Or: predicateOperand(&region, &function, binary.left, yes, right, depth)
+        _: panic("expected a logical operation")
+    }
+}
+
+fn lowerPredicate(&function firFunction, binary firBinaryExpression) predicateRegion {
+    var region = predicateRegion {}
+    discard region.reachable.add(false)
+    const entry = predicateSplit(&region, &function, binary, 0, 0, 0)
+    if entry != region.blocks.len() { panic("invalid predicate entry") }
+    setArenaValue<bool>(&region.reachable, entry, true)
+    region
+}
+
+fn predicateTarget(target u64, definition u64, first u64) firPrimitiveEdge {
+    if first == 1 return predicateEdge(target, definition)
+    if first != 2 { panic("invalid predicate exits") }
+    firPrimitiveEdge { target = target argument = 0 }
+}
+
+fn predicateEdge(target u64, definition u64) firPrimitiveEdge {
+    firPrimitiveEdge { target = target argument = if target == 0 { definition } else { 0 } }
+}
+
+fn predicateValidate(edge firPrimitiveEdge, definition u64, first u64) void {
+    if edge.target >= definition { panic("invalid predicate successor") }
+    const expected = predicateTarget(edge.target, definition, first)
+    if edge.argument != expected.argument { panic("invalid predicate block argument") }
+}
+
+fn predicateTake(&region predicateRegion, id u64) Option<predicateBlock> {
+    if id < region.first || id >= region.reachable.len() { panic("invalid predicate block") }
+    const block = region.blocks.take(id - region.first) else { panic("missing predicate block") }
+    if block.definition != id { panic("invalid predicate definition") }
+    match block.ending {
+        Jump(edge): predicateValidate(edge, id, region.first)
+        Branch(branch): {
+            if branch.condition != id { panic("invalid predicate condition") }
+            predicateValidate(branch.positive, id, region.first)
+            predicateValidate(branch.negative, id, region.first)
+        }
+    }
+    if !firBoolAt(&region.reachable, id) return .None
+    .Some(block)
+}
+
+fn predicateConnect(&region predicateRegion, block predicateBlock) firEdgeLayout {
+    const layout = firLayoutTerminator(block.ending, block.definition - 1)
+    setArenaValue<bool>(&region.reachable, layout.next.target, true)
+    match layout.alternate {
+        None: {}
+        Some(edge): setArenaValue<bool>(&region.reachable, edge.target, true)
+    }
+    layout
+}

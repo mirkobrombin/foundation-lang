@@ -1,0 +1,57 @@
+package foundation.compiler
+
+/// A straight-line exit from a checked division. The dividend is evaluated
+/// exactly once, including when a mask makes the result independent of it.
+struct firDivisionStep {
+    operation firDivisionOpcode
+    operand u64
+}
+
+enum firDivisionOpcode {
+    SignedDivide
+    SignedRemainder
+    UnsignedDivide
+    UnsignedRemainder
+    LogicalShift
+    Mask
+}
+
+fn firLiteralDivision(
+    &function firFunction,
+    binary firBinaryExpression,
+    signed bool
+) Option<firDivisionStep> {
+    const remainder = match binary.operation {
+        Divide: false
+        Remainder: true
+        _: { return .None }
+    }
+    const firExpression { value type span } = firExpressionAt(&function, binary.right)
+    discard span
+    var operand = type
+    if !isSemanticInteger(&operand) || signed != isSignedSemanticInteger(&operand) return .None
+    const literal = match value { Integer(found): found _: { return .None } }
+    if literal.negative || literal.magnitude == 0 return .None
+    const divisor = literal.magnitude
+    if signed {
+        if remainder {
+            return .Some(firDivisionStep { operation = .SignedRemainder operand = divisor })
+        }
+        return .Some(firDivisionStep { operation = .SignedDivide operand = divisor })
+    }
+    const mask = divisor - 1
+    if (divisor & mask) != 0 {
+        if remainder {
+            return .Some(firDivisionStep { operation = .UnsignedRemainder operand = divisor })
+        }
+        return .Some(firDivisionStep { operation = .UnsignedDivide operand = divisor })
+    }
+    if remainder return .Some(firDivisionStep { operation = .Mask operand = mask })
+    var shift u64 = 0
+    var remaining = divisor
+    while remaining > 1 {
+        remaining = remaining >> 1
+        shift += 1
+    }
+    .Some(firDivisionStep { operation = .LogicalShift operand = shift })
+}

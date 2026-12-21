@@ -10,36 +10,13 @@ struct llvmCResult {
     indirect bool
 }
 
-// The scalars of a struct flattened to byte offsets, with floating set
-// to 1 for f32 and f64.
-struct llvmCPieces {
-    offsets own arena<u64>
-    sizes own arena<u64>
-    floating own arena<u64>
-}
-
-@target(linux)
-fn llvmCTargetWindows() bool {
-    false
-}
-
-@target(macos)
-fn llvmCTargetWindows() bool {
-    false
-}
-
-@target(windows)
-fn llvmCTargetWindows() bool {
-    true
-}
-
 fn llvmCLayoutResult(&program firProgram, &function firFunction) Option<llvmCResult> {
     if function.diverges || !optionStringPresent(copyFirStringOption(function.cSymbol)) {
         return .None
     }
     var type = copySemanticType(&function.returnType)
     if !type.kind.Matches("StructValue") || type.arguments.len() != 0 return .None
-    if !llvmStructIsCLayout(&program, type.declaration) return .None
+    if !firStructIsCLayout(&program, type.declaration) return .None
     .Some(llvmCClassify(&program, &type))
 }
 
@@ -53,79 +30,24 @@ fn llvmCImportResult(&program firProgram, &function firFunction, native bool) ll
     }
 }
 
-fn llvmCFlatten(&program firProgram, &type semanticType, base u64, &pieces llvmCPieces) void {
-    if type.kind.Matches("Array") {
-        if type.arguments.len() != 1 return
-        var element = semanticTypeArgument(&type, 0)
-        const stride = llvmMemberSize(&program, &element)
-        var index u64 = 0
-        while index < type.declaration {
-            llvmCFlatten(&program, &element, base + index * stride, &pieces)
-            index += 1
-        }
-        return
-    }
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
-        var declaration = cStructAt(&program, type.declaration)
-        var index u64 = 0
-        while index < declaration.fields.len() {
-            var field = match declaration.fields.take(index) {
-                None: panic("FIR struct field slot is empty")
-                Some(found): found
-            }
-            const offset = llvmStructFieldOffset(&program, type.declaration, index)
-            if field.bits != 0 {
-                llvmCAddPiece(&pieces, base + offset, 1, 0)
-            }
-            if field.bits == 0 {
-                llvmCFlatten(&program, &field.type, base + offset, &pieces)
-            }
-            declaration.fields.restore(index, $field)
-            index += 1
-        }
-        return
-    }
-    var floating u64 = 0
-    if type.kind.Matches("F32") || type.kind.Matches("F64") {
-        floating = 1
-    }
-    llvmCAddPiece(&pieces, base, llvmMemberSize(&program, &type), floating)
-}
-
-fn llvmCAddPiece(&pieces llvmCPieces, offset u64, size u64, floating u64) void {
-    var index u64 = 0
-    while index < pieces.offsets.len() {
-        if cU64At(&pieces.offsets, index) == offset && cU64At(&pieces.sizes, index) == size &&
-            cU64At(&pieces.floating, index) == floating {
-            return
-        }
-        index += 1
-    }
-    discard pieces.offsets.add(offset)
-    discard pieces.sizes.add(size)
-    discard pieces.floating.add(floating)
-}
-
 // Lowers a @layout(c) struct result the way the platform C compiler does:
 // SysV x86-64 splits it into two eightbytes, AAPCS64 returns homogeneous
 // float aggregates in vector registers and other aggregates up to 16 bytes
 // in general registers, and Windows x64 returns only 1, 2, 4 or 8 byte
 // aggregates in a register. Other architectures keep the struct type.
 fn llvmCClassify(&program firProgram, &type semanticType) llvmCResult {
-    var pieces = llvmCPieces {
-        offsets = newArena<u64>()
-        sizes = newArena<u64>()
-        floating = newArena<u64>()
-    }
-    llvmCFlatten(&program, &type, 0, &pieces)
-    const size = llvmMemberSize(&program, &type)
-    const alignment = llvmMemberAlignment(&program, &type)
+    const size = firMemberSize(&program, &type)
     const architecture = llvmTargetArchitecture(&program)
     if architecture == "x86_64" || architecture == "amd64" {
-        if llvmTargetWindows(&program) return llvmCWindowsResult(size)
+        if firTargetWindows(&program) return llvmCWindowsResult(size)
+        if size > 16 return llvmCIndirect()
+        var pieces = firCPiecesFor(&program, &type)
         return llvmCSysvResult(&pieces, size)
     }
     if architecture == "aarch64" || architecture == "arm64" {
+        if size > 32 return llvmCIndirect()
+        var pieces = firCPiecesFor(&program, &type)
+        const alignment = firMemberAlignment(&program, &type)
         return llvmCAapcsResult(&pieces, size, alignment)
     }
     llvmCDirect("")
@@ -148,45 +70,25 @@ fn llvmCWindowsResult(size u64) llvmCResult {
     llvmCIndirect()
 }
 
-fn llvmCSysvResult(&pieces llvmCPieces, size u64) llvmCResult {
-    if size > 16 return llvmCIndirect()
-    var index u64 = 0
-    while index < pieces.offsets.len() {
-        const pieceSize = cU64At(&pieces.sizes, index)
-        if pieceSize != 0 && cU64At(&pieces.offsets, index) % pieceSize != 0 {
-            return llvmCIndirect()
-        }
-        index += 1
-    }
-    const first = llvmCEightbyte(&pieces, 0, size)
-    if size <= 8 return llvmCDirect(first)
-    llvmCDirect("{ " + first + ", " + llvmCEightbyte(&pieces, 8, size) + " }")
+fn llvmCSysvResult(&pieces firCPieces, size u64) llvmCResult {
+    const layout = firSysvLayoutFor(&pieces, size)
+    if layout.indirect return llvmCIndirect()
+    const first = llvmCEightbyte(layout.first, if size < 8 { size } else { 8 })
+    if match layout.second { Empty: true _: false } return llvmCDirect(first)
+    llvmCDirect("{ " + first + ", " + llvmCEightbyte(layout.second, size - 8) + " }")
 }
 
-fn llvmCEightbyte(&pieces llvmCPieces, start u64, size u64) String {
-    const width = if size - start < 8 { size - start } else { 8 }
-    var floating = true
-    var low = false
-    var high = false
-    var wide = false
-    var index u64 = 0
-    while index < pieces.offsets.len() {
-        const offset = cU64At(&pieces.offsets, index)
-        if offset >= start && offset < start + 8 {
-            floating = floating && cU64At(&pieces.floating, index) == 1
-            wide = wide || cU64At(&pieces.sizes, index) == 8
-            low = low || offset == start
-            high = high || offset >= start + 4
-        }
-        index += 1
+fn llvmCEightbyte(lane firEightbyte, width u64) String {
+    match lane {
+        Empty: llvmCInteger(width)
+        Integer: llvmCInteger(width)
+        Double: "double"
+        FloatPair: "<2 x float>"
+        Float: "float"
     }
-    if !floating || (!low && !high) return llvmCInteger(width)
-    if wide return "double"
-    if high return "<2 x float>"
-    "float"
 }
 
-fn llvmCAapcsResult(&pieces llvmCPieces, size u64, alignment u64) llvmCResult {
+fn llvmCAapcsResult(&pieces firCPieces, size u64, alignment u64) llvmCResult {
     const count = pieces.offsets.len()
     if count != 0 && count <= 4 {
         const element = cU64At(&pieces.sizes, 0)

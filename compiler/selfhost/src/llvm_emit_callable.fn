@@ -199,26 +199,24 @@ fn llvmEmitFunctionValueCall(
     var callableType = llvmLocalTypeAt(&function, call.local)
     const local = llvmLocal(&state, call.local)
     var callable = llvmLoad(&program, &builder, &state, &callableType, local)
-    if (callableType.kind.Matches("View") ||
-        callableType.kind.Matches("Edit")) &&
-        callableType.arguments.len() == 1 {
-        callableType = semanticTypeArgument(&callableType, 0)
-        callable = llvmLoad(&program, &builder, &state, &callableType, callable)
+    var plan = firCallablePlan($callableType)
+    if plan.borrowed {
+        callable = llvmLoad(&program, &builder, &state, &plan.signature, callable)
     }
     var invocation = text.NewBuilder()
-    const variadicValue = isVariadicCSemanticFunction(&callableType)
-    const fixed = callableType.arguments.len() - 1
+    const variadicValue = plan.variadic
+    const fixed = plan.fixed
     if variadicValue {
         const resultName = llvmTypeName(&program, &valueType)
         llvmWrite(&invocation, "call " +
             llvmVariadicCallType(&program, resultName, false, &types, fixed) + " " +
             callable + "(")
     }
-    if !variadicValue && isCSemanticFunction(&callableType) {
+    if !variadicValue && plan.external {
         llvmWrite(&invocation, "call " + llvmTypeName(&program, &valueType) + " " +
             callable + "(")
     }
-    if !isCSemanticFunction(&callableType) {
+    if !plan.external {
         const environment = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, environment +
             " = extractvalue %fdn.function " + callable + ", 0")

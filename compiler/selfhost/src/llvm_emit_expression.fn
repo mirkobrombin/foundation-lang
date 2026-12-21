@@ -15,6 +15,27 @@ fn llvmMoveCleanups(&target llvmEmittedValue, &source llvmEmittedValue) void {
     }
 }
 
+fn llvmInitializeStorage(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &emitted llvmEmittedValue,
+    target String
+) void {
+    if emitted.address && !module.freestanding && llvmTransferWidth(&program, &emitted.type) > 64 {
+        const width = llvmSizeType(&program)
+        const name = "llvm.memmove.p0.p0." + width
+        const size = llvmSizeOf(&program, &builder, &state, &emitted.type)
+        llvmRequireExternal(&module, name, "void @" + name + "(ptr, ptr, " + width + ", i1 immarg)")
+        llvmInstruction(&builder, &state, "call void @" + name + "(ptr " + target +
+            ", ptr " + emitted.value + ", " + width + " " + size + ", i1 false)")
+        return
+    }
+    const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+    llvmStore(&program, &builder, &state, &emitted.type, value, target)
+}
+
 fn llvmEmitArrayExpression(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -31,7 +52,8 @@ fn llvmEmitArrayExpression(
     if valueType.arguments.len() != 1 {
         panic("LLVM array has no element type")
     }
-    var elementType = semanticTypeArgument(&valueType, 0)
+    const mark = state.construction.mark()
+    const suspended = state.taskPoll
     var index u64 = 0
     while index < array.elements.len() {
         const expression = match array.elements.take(index) {
@@ -41,14 +63,19 @@ fn llvmEmitArrayExpression(
         var emitted = llvmEmitExpression(&builder, &module, &program,
             &function, &state, expression)
         array.elements.restore(index, expression)
-        if emitted.diverges return emitted
+        if emitted.diverges {
+            state.construction.complete(mark)
+            return emitted
+        }
         llvmMoveCleanups(&result, &emitted)
-        const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         const target = llvmArrayElementAddress(&builder, &program, &state, address,
             &valueType, format.U64(index))
-        llvmStore(&program, &builder, &state, &elementType, value, target)
+        llvmInitializeStorage(&builder, &module, &program, &state, &emitted, target)
+        state.construction.initialized(
+            expression, target, array.elements.len() - index - 1, suspended)
         index += 1
     }
+    state.construction.complete(mark)
     result
 }
 
@@ -72,6 +99,7 @@ fn llvmEmitStructExpression(
         var boolean = boolSemanticType()
         llvmStore(&program, &builder, &state, &boolean, "1", active)
     }
+    const mark = state.construction.mark()
     var index u64 = 0
     while index < literal.fields.len() {
         const field = match literal.fields.take(index) {
@@ -81,20 +109,27 @@ fn llvmEmitStructExpression(
         var emitted = llvmEmitExpression(&builder, &module, &program,
             &function, &state, field.value)
         literal.fields.restore(index, field)
-        if emitted.diverges return emitted
+        if emitted.diverges {
+            state.construction.complete(mark)
+            return emitted
+        }
         llvmMoveCleanups(&result, &emitted)
-        const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         const target = llvmStructFieldAddress(&builder, &program, &state,
             address, &literal.type, field.field)
         var bitfield = llvmStructBitfield(&program, &literal.type, field.field)
         if bitfield.bits != 0 {
+            const value = llvmEnsureValue(&program, &builder, &state, &emitted)
             llvmEmitBitfieldStore(&program, &builder, &module, &state, &emitted.type, &bitfield,
                 value, target)
         } else {
-            llvmStore(&program, &builder, &state, &emitted.type, value, target)
+            llvmInitializeStorage(&builder, &module, &program, &state, &emitted, target)
+            const suspended = state.taskPoll
+            state.construction.initialized(
+                field.value, target, literal.fields.len() - index - 1, suspended)
         }
         index += 1
     }
+    state.construction.complete(mark)
     result
 }
 
@@ -127,11 +162,10 @@ fn llvmEmitEnumExpression(
             }
             if emitted.diverges return emitted
             llvmMoveCleanups(&result, &emitted)
-            const value = llvmEnsureValue(&program, &builder, &state, &emitted)
             const variant = constructor.variant
             const payload = llvmEnumPayloadAddress(&program, &builder, &state, address,
                 &constructor.type, variant)
-            llvmStore(&program, &builder, &state, &emitted.type, value, payload)
+            llvmInitializeStorage(&builder, &module, &program, &state, &emitted, payload)
         }
     }
     const tag = llvmEnumTagAddress(
@@ -141,6 +175,58 @@ fn llvmEmitEnumExpression(
     llvmStore(&program, &builder, &state, &tagType,
         format.U64(constructor.variant), tag)
     result
+}
+
+fn llvmEmitMeasure(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    query firMeasure,
+    &valueType semanticType
+) llvmEmittedValue {
+    match query.constant {
+        Some(value): {
+            return llvmEmitted(format.U64(value), copySemanticType(&valueType), false, false)
+        }
+        None: {}
+    }
+    var operand = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, query.source)
+    if operand.diverges return operand
+    var operandType = llvmExpressionTypeAt(&function, query.source)
+    var aggregate = llvmEnsureValue(&program, &builder, &state, &operand)
+    var fixed = Option<u64>.None
+    match query.length {
+        Fixed(count): { fixed = .Some(count) }
+        Slice: {}
+        Text(loan): {
+            if loan {
+                operandType = semanticTypeArgument(&operandType, 0)
+                const loaded = llvmLoad(&program, &builder, &state, &operandType, aggregate)
+                aggregate = loaded
+            }
+        }
+    }
+    const length = match fixed {
+        Some(count): format.U64(count)
+        None: {
+            const field = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, field + " = extractvalue " +
+                llvmTypeName(&program, &operandType) + " " + aggregate + ", 1")
+            field
+        }
+    }
+    const result = if query.empty {
+        const test = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, test + " = icmp eq " +
+            llvmSizeType(&program) + " " + length + ", 0")
+        test
+    } else { length }
+    llvmEmitDropInspectedTemporary(&builder, &module, &program,
+        &function, &state, query.source, &operand)
+    llvmEmitted(result, copySemanticType(&valueType), false, false)
 }
 
 fn llvmEmitUnaryExpression(
@@ -153,6 +239,11 @@ fn llvmEmitUnaryExpression(
     &valueType semanticType,
     proved bool
 ) llvmEmittedValue {
+    if firEmptyTest(unary.operation) {
+        const query = firMeasureValue(&function, unary.operand, true)
+        return llvmEmitMeasure(&builder, &module, &program, &function, &state,
+            query, &valueType)
+    }
     var operand = llvmEmitExpression(&builder, &module, &program,
         &function, &state, unary.operand)
     if operand.diverges return operand
@@ -164,35 +255,6 @@ fn llvmEmitUnaryExpression(
         return operand
     }
     const value = llvmEnsureValue(&program, &builder, &state, &operand)
-    if cUnaryEmpty(unary.operation) {
-        var operandType = llvmExpressionTypeAt(&function, unary.operand)
-        if operandType.kind.Matches("Array") {
-            llvmEmitDropInspectedTemporary(&builder, &module, &program,
-                &function, &state, unary.operand, &operand)
-            return llvmEmitted(
-                if operandType.declaration == 0 { "1" } else { "0" },
-                copySemanticType(&valueType), false, false)
-        }
-        if (operandType.kind.Matches("View") ||
-            operandType.kind.Matches("Edit")) &&
-            operandType.arguments.len() == 1 {
-            operandType = semanticTypeArgument(&operandType, 0)
-        }
-        if operandType.kind.Matches("StringValue") ||
-            operandType.kind.Matches("Slice") {
-            const length = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state, length + " = extractvalue " +
-                llvmTypeName(&program, &operand.type) + " " + value + ", 1")
-            const result = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state, result + " = icmp eq " + llvmSizeType(&program) + " " +
-                length + ", 0")
-            llvmEmitDropInspectedTemporary(&builder, &module, &program,
-                &function, &state, unary.operand, &operand)
-            return llvmEmitted(
-                result, copySemanticType(&valueType), false, false)
-        }
-        panic("LLVM empty test has an unsupported type")
-    }
     if cUnaryNegate(unary.operation) && !isSemanticFloating(&valueType) {
         var negated = ""
         if proved {
@@ -238,27 +300,28 @@ fn llvmEmitOwnershipExpression(
         &function, &state, ownership.operand)
     if operand.diverges return operand
     var operandType = llvmExpressionTypeAt(&function, ownership.operand)
-    if cOwnershipOwn(ownership.operation) {
-        const value = llvmEnsureValue(&program, &builder, &state, &operand)
+    if firOwnershipOwn(ownership.operation) {
+        if operand.address && (module.freestanding || llvmTransferWidth(&program, &operandType) <= 64) {
+            discard llvmEnsureValue(&program, &builder, &state, &operand)
+        }
         const storage = llvmAllocate(
             &program,
             &builder, &module, &state, &operandType)
-        llvmStore(&program, &builder, &state, &operandType, value, storage)
+        llvmInitializeStorage(&builder, &module, &program, &state, &operand, storage)
         operand.value = storage
         operand.type = copySemanticType(&valueType)
         operand.address = false
         return operand
     }
-    if cOwnershipView(ownership.operation) &&
-        !valueType.kind.Matches("View") {
-        if !llvmIsPlaceExpression(&function, ownership.operand) &&
-            llvmTypeRequiresDrop(&program, &operandType) {
-            const address = llvmEnsureAddress(&program, &builder, &state, &operand)
-            discard operand.cleanups.add(llvmCleanup {
-                address = "" + address
-                type = copySemanticType(&operandType)
-            })
-        }
+    if firBorrowNeedsCleanup(&program, &function, &ownership, &operandType) {
+        const address = llvmEnsureAddress(&program, &builder, &state, &operand)
+        discard operand.cleanups.add(firExpressionCleanup {
+            expression = ownership.operand
+            address = "" + address
+            type = copySemanticType(&operandType)
+        })
+    }
+    if firOwnershipView(ownership.operation) && !valueType.kind.Matches("View") {
         var value = llvmEnsureValue(&program, &builder, &state, &operand)
         if operandType.kind.Matches("Own") &&
             operandType.arguments.len() == 1 {
@@ -271,15 +334,6 @@ fn llvmEmitOwnershipExpression(
         operand.type = copySemanticType(&valueType)
         operand.address = false
         return operand
-    }
-    if cOwnershipView(ownership.operation) &&
-        !llvmIsPlaceExpression(&function, ownership.operand) &&
-        llvmTypeRequiresDrop(&program, &operandType) {
-        const address = llvmEnsureAddress(&program, &builder, &state, &operand)
-        discard operand.cleanups.add(llvmCleanup {
-            address = "" + address
-            type = copySemanticType(&operandType)
-        })
     }
     if valueType.arguments.len() == 1 {
         var target = semanticTypeArgument(&valueType, 0)
@@ -375,9 +429,9 @@ fn llvmEmitFieldExpression(
     if base.diverges return base
     var baseType = llvmExpressionTypeAt(&function, field.base)
     var originalBaseType = copySemanticType(&baseType)
+    const plan = firFieldAccess(&program, &function, field, &baseType, &valueType)
     var address = ""
-    if baseType.kind.Matches("Own") || baseType.kind.Matches("View") ||
-        baseType.kind.Matches("Edit") {
+    if plan.indirect {
         address = llvmEnsureValue(&program, &builder, &state, &base)
         if baseType.arguments.len() != 1 {
             panic("LLVM borrowed field base has no target type")
@@ -389,23 +443,24 @@ fn llvmEmitFieldExpression(
     const result = llvmStructFieldAddress(&builder, &program, &state,
         address, &baseType, field.field)
     var bitfield = llvmStructBitfield(&program, &baseType, field.field)
-    if bitfield.bits != 0 {
-        const loaded = llvmEmitBitfieldLoad(&program, &builder, &state, &valueType, &bitfield, result)
-        return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
-    }
-    if llvmIsPlaceExpression(&function, field.base) ||
-        !llvmTypeRequiresDrop(&program, &originalBaseType) {
+    const release = firProjectionRelease(plan)
+    if bitfield.bits == 0 && !release {
         base.value = "" + result
         base.type = copySemanticType(&valueType)
         base.address = true
         return base
     }
-    const value = llvmMoveFromAddress(
-        &builder, &program, &state, &valueType, result)
-    const owner = llvmEnsureAddress(&program, &builder, &state, &base)
-    llvmEmitDropAddress(&builder, &module, &program,
-        &state, &originalBaseType, owner)
-    llvmEmitCleanups(&builder, &module, &program, &state, &base)
+    const value = if bitfield.bits != 0 {
+        llvmEmitBitfieldLoad(&program, &builder, &state, &valueType, &bitfield, result)
+    } else {
+        llvmReadProjection(&builder, &program, &state, &valueType, result, plan.operation)
+    }
+    if release {
+        const owner = llvmEnsureAddress(&program, &builder, &state, &base)
+        llvmEmitDropAddress(&builder, &module, &program,
+            &state, &originalBaseType, owner)
+        llvmEmitCleanups(&builder, &module, &program, &state, &base)
+    }
     llvmEmitted(value, copySemanticType(&valueType), false, false)
 }
 
@@ -530,8 +585,17 @@ fn llvmEmitReplaceExpression(
         llvmEmitExpression(&builder, &module, &program, &function, &state, replaceValue.value)
     }
     if value.diverges return value
+    const mark = state.construction.mark()
+    if !state.taskPoll && firPendingReplacement(&program, &function, replaceValue, &valueType) {
+        const pending = llvmEnsureAddress(&program, &builder, &state, &value)
+        state.construction.remember($firPendingField {
+            expression = replaceValue.value
+            address = pending
+        })
+    }
     var target = llvmEmitExpression(&builder, &module, &program,
         &function, &state, replaceValue.target)
+    state.construction.complete(mark)
     if target.diverges return target
     const address = llvmEnsureAddress(&program, &builder, &state, &target)
     const previous = llvmLoad(&program, &builder, &state, &valueType, address)
@@ -632,7 +696,7 @@ fn llvmEmitExpressionValue(
                 &function, &state, &selected, &valueType)
         }
         Binary(binary): llvmEmitBinaryExpression(&builder, &module, &program,
-            &function, &state, binary, &valueType, proved)
+            &function, &state, binary, &valueType, span, proved)
         Call(call): {
             var selected = call
             llvmEmitCallExpression(&builder, &module, &program,

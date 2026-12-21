@@ -38,6 +38,12 @@ struct qualifiedStructType {
     span sourceSpan
 }
 
+struct parsedOperator {
+    kind binaryOperator
+    precedence u64
+    doubleToken bool = false
+}
+
 methods parser {
     fn parseExpression(&self) u64 {
         const root = self.expressionCalls == 0
@@ -52,10 +58,18 @@ methods parser {
     }
 
     fn parseConditional(&self) u64 {
-        const value = self.parseLogicalOr()
+        self.finishExpression(self.parseUnary())
+    }
+
+    fn finishExpression(&self, first u64) u64 {
+        const value = self.finishBinary(first, 1)
         if !self.continuesLine() || !self.matchToken(.If) return value
+        self.finishConditional(value)
+    }
+
+    fn finishConditional(&self, value u64) u64 {
         const start = self.previousToken()
-        const condition = self.parseLogicalOr()
+        const condition = self.finishBinary(self.parseUnary(), 1)
         discard self.expectToken(
             .Else,
             "FDN1174",
@@ -74,270 +88,193 @@ methods parser {
         }), start.span)
     }
 
-    fn parseLogicalOr(&self) u64 {
-        var value = self.parseLogicalAnd()
-        while self.matchToken(.OrOr) {
-            value = self.addBinary(value, .Or, self.parseLogicalAnd())
-        }
-        value
-    }
-
-    fn parseLogicalAnd(&self) u64 {
-        var value = self.parseBitwiseOr()
-        while self.matchToken(.AndAnd) {
-            value = self.addBinary(value, .And, self.parseBitwiseOr())
-        }
-        value
-    }
-
-    fn parseBitwiseOr(&self) u64 {
-        var value = self.parseBitwiseXor()
-        while self.continuesLine() && self.matchToken(.Pipe) {
-            value = self.addBinary(value, .BitwiseOr, self.parseBitwiseXor())
-        }
-        value
-    }
-
-    fn parseBitwiseXor(&self) u64 {
-        var value = self.parseBitwiseAnd()
-        while self.continuesLine() && self.matchToken(.Caret) {
-            value = self.addBinary(value, .BitwiseXor, self.parseBitwiseAnd())
-        }
-        value
-    }
-
-    fn parseBitwiseAnd(&self) u64 {
-        var value = self.parseEquality()
-        while self.continuesLine() && self.matchToken(.Ampersand) {
-            value = self.addBinary(value, .BitwiseAnd, self.parseEquality())
-        }
-        value
-    }
-
-    fn parseEquality(&self) u64 {
-        var value = self.parseComparison()
-        while self.continuesLine() &&
-            (self.check(.EqualEqual) || self.check(.BangEqual)) {
-            const operation binaryOperator = .Equal if
-            sameTokenKind(self.advance().kind, .EqualEqual) else .NotEqual
-            value = self.addBinary(value, operation, self.parseComparison())
-        }
-        value
-    }
-
-    fn parseComparison(&self) u64 {
-        var value = self.parseShift()
-        while self.continuesLine() &&
-            (self.check(.Less) || self.check(.LessEqual) ||
-            self.check(.Greater) || self.check(.GreaterEqual)) {
-            if self.startsShiftAssignment() break
-            const kind = self.advance().kind
-            const operation = match kind {
-                Less: binaryOperator.Less
-                LessEqual: binaryOperator.LessEqual
-                Greater: binaryOperator.Greater
-                GreaterEqual: binaryOperator.GreaterEqual
-                _: binaryOperator.Less
-            }
-            value = self.addBinary(value, operation, self.parseShift())
-        }
-        value
-    }
-
-    fn parseShift(&self) u64 {
-        var value = self.parseTerm()
-        var running = true
-        while running && self.continuesLine() {
-            const first = self.currentSpan()
-            const second = self.peekSpan(1)
-            const third = self.peekSpan(2)
-            const adjacent = spanEnd(first) == second.offset
-            const assignment = spanEnd(second) == third.offset && self.peekIs(2, .Equal)
-            const left = self.check(.Less) && self.peekIs(1, .Less)
-            const right = self.check(.Greater) && self.peekIs(1, .Greater)
-            if !adjacent || assignment || !left && !right {
-                running = false
-            } else {
+    fn finishBinary(&self, first u64, minimum u64) u64 {
+        var value = first
+        while true {
+            const next = self.binaryInfix() else { break }
+            if next.precedence < minimum break
+            self.skip()
+            if next.doubleToken {
                 self.skip()
-                self.skip()
-                value = self.addBinary(
-                    value,
-                    .ShiftLeft if left else .ShiftRight,
-                    self.parseTerm()
-                )
             }
+            const right = self.finishBinary(self.parseUnary(), next.precedence + 1)
+            value = self.addBinary(value, next.kind, right)
         }
         value
     }
 
-    fn parseTerm(&self) u64 {
-        var value = self.parseFactor()
-        while self.continuesLine() &&
-            (self.check(.Plus) || self.check(.Minus)) {
-            const operation binaryOperator = .Add if
-            sameTokenKind(self.advance().kind, .Plus) else .Subtract
-            value = self.addBinary(value, operation, self.parseFactor())
-        }
-        value
-    }
-
-    fn parseFactor(&self) u64 {
-        var value = self.parseUnary()
-        while self.continuesLine() &&
-            (self.check(.Star) || self.check(.Slash) || self.check(.Percent)) {
-            const kind = self.advance().kind
-            const operation = match kind {
-                Star: binaryOperator.Multiply
-                Slash: binaryOperator.Divide
-                Percent: binaryOperator.Remainder
-                _: binaryOperator.Multiply
+    fn binaryInfix(&self) Option<parsedOperator> {
+        if self.check(.OrOr) return .Some(parsedOperator { kind = .Or precedence = 1 })
+        if self.check(.AndAnd) return .Some(parsedOperator { kind = .And precedence = 2 })
+        if !self.continuesLine() return .None
+        if self.check(.Less) || self.check(.Greater) {
+            if self.startsShiftAssignment() return .None
+            if spanEnd(self.currentSpan()) == self.peekSpan(1).offset {
+                if self.check(.Less) && self.peekIs(1, .Less) {
+                    return .Some(parsedOperator { kind = .ShiftLeft precedence = 8 doubleToken = true })
+                }
+                if self.check(.Greater) && self.peekIs(1, .Greater) {
+                    return .Some(parsedOperator { kind = .ShiftRight precedence = 8 doubleToken = true })
+                }
             }
-            value = self.addBinary(value, operation, self.parseUnary())
         }
-        value
+        match self.currentSnapshot.kind {
+            Pipe: .Some(parsedOperator { kind = .BitwiseOr precedence = 3 })
+            Caret: .Some(parsedOperator { kind = .BitwiseXor precedence = 4 })
+            Ampersand: .Some(parsedOperator { kind = .BitwiseAnd precedence = 5 })
+            EqualEqual: .Some(parsedOperator { kind = .Equal precedence = 6 })
+            BangEqual: .Some(parsedOperator { kind = .NotEqual precedence = 6 })
+            Less: .Some(parsedOperator { kind = .Less precedence = 7 })
+            LessEqual: .Some(parsedOperator { kind = .LessEqual precedence = 7 })
+            Greater: .Some(parsedOperator { kind = .Greater precedence = 7 })
+            GreaterEqual: .Some(parsedOperator { kind = .GreaterEqual precedence = 7 })
+            Plus: .Some(parsedOperator { kind = .Add precedence = 9 })
+            Minus: .Some(parsedOperator { kind = .Subtract precedence = 9 })
+            Star: .Some(parsedOperator { kind = .Multiply precedence = 10 })
+            Slash: .Some(parsedOperator { kind = .Divide precedence = 10 })
+            Percent: .Some(parsedOperator { kind = .Remainder precedence = 10 })
+            _: .None
+        }
     }
 
     fn parseUnary(&self) u64 {
+        const depth = self.expressionDepth
+        const first = self.current
+        while self.expressionDepth < 256 && (self.matchToken(.LeftParen) || self.consumePrefix()) {
+            self.expressionDepth += 1
+        }
+        var cursor = self.current
+        var result u64 = 0
         if self.expressionDepth >= 256 {
-            const bad = self.currentToken()
-            self.diagnostics.reportError(
-                "FDN1029", "expression nesting exceeds 256 levels", bad.span)
-            if !self.atEnd() {
-                self.skip()
+            result = self.expressionDepthError()
+        } else {
+            self.expressionDepth += 1
+            result = self.parsePrimary()
+        }
+        while cursor > first {
+            cursor -= 1
+            self.expressionDepth = depth + (cursor - first) + 1
+            if self.tokens.kindIs(cursor, .LeftParen) {
+                result = self.finishExpression(result)
+                discard self.expectToken(
+                    .RightParen, "FDN1022", "expected ) after expression")
+                result = self.finishPrimary(cursor, result, .None)
+            } else {
+                result = self.applyPrefix(self.tokens.snapshot(cursor), result)
             }
-            return self.addExpression(
-                .Integer(integerExpression { magnitude = 0 negative = false }),
-                bad.span
+        }
+        self.expressionDepth = depth
+        result
+    }
+
+    fn consumePrefix(&self) bool {
+        if self.check(.View) {
+            self.diagnostics.reportError(
+                "FDN1187",
+                "view expression was removed; pass the value directly",
+                self.currentSpan()
             )
         }
-        self.expressionDepth += 1
-        if self.matchToken(.Minus) {
-            const start = self.previousToken()
-            const operand = self.parseUnary()
-            const selected = self.program.expressions.take(operand)
-            const node = match selected {
-                None: panic("expression slot is empty")
-                Some(node): node
+        if self.check(.Edit) {
+            self.diagnostics.reportError(
+                "FDN1187", "edit expression was removed; use &value", self.currentSpan())
+        }
+        if !self.check(.Minus) && !self.check(.Bang) && !self.check(.Tilde) &&
+            !self.check(.Star) && !self.check(.Dollar) && !self.check(.Ampersand) &&
+            !self.check(.New) && !self.check(.Spawn) && !self.check(.Own) &&
+            !self.check(.View) && !self.check(.Edit) return false
+        self.skip()
+        true
+    }
+
+    fn expressionDepthError(&self) u64 {
+        const bad = self.currentToken()
+        self.diagnostics.reportError(
+            "FDN1029", "expression nesting exceeds 256 levels", bad.span)
+        if !self.atEnd() {
+            self.skip()
+        }
+        return self.addExpression(
+            .Integer(integerExpression { magnitude = 0 negative = false }),
+            bad.span
+        )
+    }
+
+    fn applyPrefix(&self, start tokenSnapshot, operand u64) u64 {
+        if sameTokenKind(start.kind, .Minus) return self.applyNegation(start, operand)
+        if sameTokenKind(start.kind, .Spawn) {
+            return self.addExpression(.Spawn(spawnExpression { call = operand }), start.span)
+        }
+        if sameTokenKind(start.kind, .Bang) || sameTokenKind(start.kind, .Tilde) ||
+            sameTokenKind(start.kind, .Star) {
+            const operation = match start.kind {
+                Bang: unaryOperator.Not
+                Tilde: unaryOperator.BitwiseNot
+                _: unaryOperator.Dereference
             }
-            const expressionNode { value span } = node
-            const inspectedNegation {
-                value as inspectedValue
-                folded
-            } = inspectNegation($value)
-            self.program.expressions.restore(operand, $expressionNode {
-                value = inspectedValue span = span
-            })
-            const result = match folded {
-                None: self.addExpression(.Unary(unaryExpression {
-                    operation = .Negate operand = operand
-                }), start.span)
-                Some(value): self.addExpression($value, start.span)
-            }
-            self.expressionDepth -= 1
-            return result
-        }
-        if self.matchToken(.Bang) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Unary(unaryExpression {
-                operation = .Not
-                operand = self.parseUnary()
+            return self.addExpression(.Unary(unaryExpression {
+                operation = operation operand = operand
             }), start.span)
-            self.expressionDepth -= 1
-            return result
         }
-        if self.matchToken(.Tilde) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Unary(unaryExpression {
-                operation = .BitwiseNot
-                operand = self.parseUnary()
+        const operation = match start.kind {
+            Dollar: ownershipOperator.Transfer
+            Ampersand: ownershipOperator.Edit
+            New: ownershipOperator.New
+            Own: ownershipOperator.Own
+            View: ownershipOperator.View
+            Edit: ownershipOperator.Edit
+            _: panic("unexpected prefix operator")
+        }
+        self.addExpression(.Ownership(ownershipExpression {
+            operation = operation operand = operand
+        }), start.span)
+    }
+
+    fn applyNegation(&self, start tokenSnapshot, operand u64) u64 {
+        const selected = self.program.expressions.take(operand)
+        const node = match selected {
+            None: panic("expression slot is empty")
+            Some(node): node
+        }
+        const expressionNode { value span } = node
+        const inspectedNegation {
+            value as inspectedValue
+            folded
+        } = inspectNegation($value)
+        self.program.expressions.restore(operand, $expressionNode {
+            value = inspectedValue span = span
+        })
+        match folded {
+            None: self.addExpression(.Unary(unaryExpression {
+                operation = .Negate operand = operand
             }), start.span)
-            self.expressionDepth -= 1
-            return result
+            Some(value): self.addExpression($value, start.span)
         }
-        if self.matchToken(.Star) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Unary(unaryExpression {
-                operation = .Dereference
-                operand = self.parseUnary()
-            }), start.span)
-            self.expressionDepth -= 1
-            return result
-        }
-        if self.matchToken(.Dollar) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Ownership(ownershipExpression {
-                operation = .Transfer
-                operand = self.parseUnary()
-            }), start.span)
-            self.expressionDepth -= 1
-            return result
-        }
-        if self.matchToken(.Ampersand) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Ownership(ownershipExpression {
-                operation = .Edit
-                operand = self.parseUnary()
-            }), start.span)
-            self.expressionDepth -= 1
-            return result
-        }
-        if self.matchToken(.New) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Ownership(ownershipExpression {
-                operation = .New
-                operand = self.parseUnary()
-            }), start.span)
-            self.expressionDepth -= 1
-            return result
-        }
-        if self.matchToken(.Spawn) {
-            const start = self.previousToken()
-            const result = self.addExpression(.Spawn(spawnExpression {
-                call = self.parseUnary()
-            }), start.span)
-            self.expressionDepth -= 1
-            return result
-        }
-        if self.check(.Own) || self.check(.View) || self.check(.Edit) {
-            const qualifier = self.advance()
-            var operation = ownershipOperator.Own
-            if sameTokenKind(qualifier.kind, .View) {
-                operation = .View
-                self.diagnostics.reportError(
-                    "FDN1187",
-                    "view expression was removed; pass the value directly",
-                    qualifier.span
-                )
-            }
-            if sameTokenKind(qualifier.kind, .Edit) {
-                operation = .Edit
-                self.diagnostics.reportError(
-                    "FDN1187", "edit expression was removed; use &value", qualifier.span)
-            }
-            const result = self.addExpression(.Ownership(ownershipExpression {
-                operation = operation
-                operand = self.parseUnary()
-            }), qualifier.span)
-            self.expressionDepth -= 1
-            return result
-        }
-        const result = self.parsePrimary()
-        self.expressionDepth -= 1
-        result
     }
 
     fn parsePrimary(&self) u64 {
         const firstToken = self.current
         var result u64 = 0
-        var found = false
         var qualifiedBase Option<qualifiedNameResult> = .None
-        var qualifiedType Option<qualifiedStructType> = .None
+        if self.matchToken(.LeftParen) {
+            result = self.parseExpression()
+            discard self.expectToken(
+                .RightParen, "FDN1022", "expected ) after expression")
+        } else {
+            result = self.parseAtom(&qualifiedBase)
+        }
+        self.finishPrimary(firstToken, result, $qualifiedBase)
+    }
+
+    fn parseAtom(&self, &qualifiedBase Option<qualifiedNameResult>) u64 {
+        var result u64 = 0
+        var found = false
         if self.matchToken(.Integer) {
             const value = self.previousToken()
             const parsedMagnitude = parseUnsigned(text.Copy(value.text))
             if !parsedMagnitude.valid {
                 const message = "invalid hexadecimal integer literal" if parsedMagnitude.malformedHex else
-                    "integer is outside the supported range"
+                "integer is outside the supported range"
                 self.diagnostics.reportError("FDN1016", $message, value.span)
             }
             result = self.addExpression(.Integer(integerExpression {
@@ -451,12 +388,6 @@ methods parser {
             }
             found = true
         }
-        if !found && self.matchToken(.LeftParen) {
-            result = self.parseExpression()
-            discard self.expectToken(
-                .RightParen, "FDN1022", "expected ) after expression")
-            found = true
-        }
         if !found {
             const bad = self.currentToken()
             self.diagnostics.reportError(
@@ -469,6 +400,18 @@ methods parser {
                 bad.span
             )
         }
+        result
+    }
+
+    fn finishPrimary(
+        &self,
+        firstToken u64,
+        base u64,
+        $qualification Option<qualifiedNameResult>
+    ) u64 {
+        var result = base
+        var qualifiedBase = qualification
+        var qualifiedType Option<qualifiedStructType> = .None
         var suffix = true
         while suffix && (self.continuesLine() || self.continuesMethodChain(firstToken)) {
             if self.matchToken(.Dot) {
@@ -864,7 +807,7 @@ methods parser {
                             postfix = false
                         }), start.span)
                         return self.addStatement(.Expression(
-                            expressionStatement { expression = expression }), start.span)
+                                expressionStatement { expression = expression }), start.span)
                     }
                 }
             }
@@ -889,7 +832,7 @@ methods parser {
                 const blockNode { statements span } = selected
                 var reversed = reverseList($statements)
                 const statement = self.addStatement(.Expression(
-                    expressionStatement { expression = expression }), span)
+                        expressionStatement { expression = expression }), span)
                 reversed.PushFront(statement)
                 self.program.blocks.restore(id, $blockNode {
                     statements = reverseList($reversed)

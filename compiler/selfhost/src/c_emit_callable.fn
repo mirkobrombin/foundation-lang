@@ -208,18 +208,25 @@ fn cEmitTaskWaitExpression(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
-    const taskValue = cEmitExpression(&builder, &program, &function,
-        &state, wait.taskValue, depth)
-    if taskValue.diverges return taskValue
-    if valueType.kind.Matches("Void") {
-        cWrite(&builder, cIndent(depth) + "fdn_task_wait(&" + taskValue.value +
+    const plan = firPlanWait(&function, wait)
+    const handle = match plan.local {
+        Some(local): cLocalValue(&function, local, state.taskPoll)
+        None: {
+            const emitted = cEmitExpression(&builder, &program, &function,
+                &state, wait.taskValue, depth)
+            if emitted.diverges return emitted
+            text.Copy(emitted.value)
+        }
+    }
+    if plan.empty {
+        cWrite(&builder, cIndent(depth) + "fdn_task_wait(&" + handle +
             ", NULL);\n")
         return cEmitted("", false)
     }
     const result = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
         ";\n")
-    cWrite(&builder, cIndent(depth) + "fdn_task_wait(&" + taskValue.value +
+    cWrite(&builder, cIndent(depth) + "fdn_task_wait(&" + handle +
         ", &" + result + ");\n")
     cEmitted($result, false)
 }
@@ -232,32 +239,29 @@ fn cEmitSpawnExpression(
     spawnValue firSpawnExpression,
     depth u64
 ) cEmittedExpression {
-    const expression = cExpressionAt(&function, spawnValue.call)
-    const firExpression { value type span } = expression
-    discard type
-    discard span
-    var call = match value {
-        Call(found): found
-        _: panic("spawn did not lower to a task call")
-    }
-    if !cCallKindFunction(call.kind) ||
-        call.function >= program.functions.len() {
-        panic("spawn did not lower to a task call")
-    }
-    var target = cFunctionAt(&program, call.function)
-    if !target.taskFunction {
-        panic("spawn did not lower to a task call")
-    }
+    const firSpawnPlan { call as selected target as callee lastEdge } =
+        firPlanSpawn(&program, &function, spawnValue)
+    var call = selected
+    var target = callee
+    const mark = state.construction.mark()
     var arguments = newArena<String>()
     var index u64 = 0
     while index < call.arguments.len() {
         const argument = cU64At(&call.arguments, index)
         const emitted = cEmitExpression(
             &builder, &program, &function, &state, argument, depth)
-        if emitted.diverges return emitted
+        if emitted.diverges {
+            state.construction.complete(mark)
+            return emitted
+        }
+        if index < lastEdge && firPendingTransfer(&function, &call, index) {
+            const address = text.Copy(emitted.value)
+            state.construction.initialized(argument, address, 1, false)
+        }
         discard arguments.add(text.Copy(emitted.value))
         index += 1
     }
+    state.construction.complete(mark)
     const frame = cNextTemporary(&state)
     const taskHandle = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "struct " +
@@ -272,7 +276,7 @@ fn cEmitSpawnExpression(
     }
     cWrite(&builder, cIndent(depth) + frame +
         "->fdn_arguments_active = true;\n")
-    if cTaskSuspensionCount(&target) != 0 {
+    if firTaskSuspensionCount(&target) != 0 {
         cWrite(&builder, cIndent(depth) + frame + "->fdn_state = 0;\n")
         var local u64 = 0
         while local < target.locals.len() {

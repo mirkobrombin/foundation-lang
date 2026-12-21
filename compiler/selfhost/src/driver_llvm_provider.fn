@@ -1,0 +1,286 @@
+package foundation.compiler
+
+import std.format
+import std.path
+import std.text
+
+fn compilerDefaultBackend() compilerBackend {
+    .Llvm
+}
+
+fn hostCompilerBuildTarget() own compilerBuildTarget {
+    compilerHostSelection(llvmHostTriple())
+}
+
+// Validates the triple, CPU, and features, maps the triple to its platform, and requires the lock
+// of a package project to target that platform. With `--target freestanding` every triple
+// generates code without an operating system. Reports FDN8002, FDN8005, FDN8006, FDN8007, or
+// FDN8009.
+fn resolveCompilerBuildTarget(
+    input String,
+    options compilerTargetOptions
+) Option<own compilerBuildTarget> {
+    if compilerTargetOptionsEmpty(options) return .Some(hostCompilerBuildTarget())
+    var found = newDiagnostics()
+    const requested = match copyFirStringOption(options.triple) {
+        None: llvmHostTriple()
+        Some(value): value
+    }
+    const selected = selectCompilerLlvmTarget(
+        requested, copyFirStringOption(options.cpu), copyFirStringOption(options.features), &found)
+    var selection = match selected {
+        None: {
+            compilerTargetFailure(input, $found)
+            return .None
+        }
+        Some(value): value
+    }
+    if options.sixNative && selection.triple != "x86_64-unknown-freebsd15.1" &&
+        selection.triple != "aarch64-unknown-freebsd15.1" {
+        found.reportError(
+            "FDN8009",
+            "SIX requires x86_64-unknown-freebsd15.1 or aarch64-unknown-freebsd15.1",
+            compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+        return .None
+    }
+    const requestedFreestanding = match options.platform {
+        None: false
+        Some(value): sameTarget(value, .Freestanding)
+    }
+    const mapped = if requestedFreestanding {
+        Option<targetPlatform>.Some(.Freestanding)
+    } else {
+        tripleTargetPlatform(selection.triple)
+    }
+    const platform = match mapped {
+        None: {
+            found.reportError(
+                "FDN8009",
+                "triple " + selection.triple +
+                " names an operating system without a Foundation target",
+                compilerTargetSpan())
+            compilerTargetFailure(input, $found)
+            return .None
+        }
+        Some(value): value
+    }
+    match options.platform {
+        None: {}
+        Some(requestedPlatform): {
+            if !sameTarget(requestedPlatform, platform) {
+                found.reportError(
+                    "FDN8009",
+                    "triple " + selection.triple + " builds for " +
+                    targetPlatformName(platform) + ", not --target " +
+                    targetPlatformName(requestedPlatform),
+                    compilerTargetSpan())
+                compilerTargetFailure(input, $found)
+                return .None
+            }
+        }
+    }
+    if optionStringPresent(copyFirStringOption(options.triple)) {
+        match compilerLockTarget(input) {
+            None: {}
+            Some(locked): {
+                if !sameTarget(locked, platform) {
+                    found.reportError(
+                        "FDN8009",
+                        "triple " + selection.triple + " builds for " +
+                        targetPlatformName(platform) + " but the lock targets " +
+                        targetPlatformName(locked),
+                        compilerTargetSpan())
+                    compilerTargetFailure(input, $found)
+                    return .None
+                }
+            }
+        }
+    }
+    discard found
+    const cross = selection.triple != llvmHostTriple()
+    const toolchain = cross || optionStringPresent(copyFirStringOption(options.cpu)) ||
+        optionStringPresent(copyFirStringOption(options.features)) ||
+        optionStringPresent(copyFirStringOption(options.sysroot)) ||
+        optionStringPresent(copyFirStringOption(options.compiler)) ||
+        sameTarget(platform, .Freestanding)
+    .Some(own compilerBuildTarget {
+        selection = selection
+        platform = platform
+        cross = cross
+        toolchain = toolchain
+        sysroot = copyFirStringOption(options.sysroot)
+        compiler = copyFirStringOption(options.compiler)
+    })
+}
+
+fn compilerObjectRequest(
+    &target compilerBuildTarget,
+    output String,
+    positionIndependent bool
+) llvmObjectRequest {
+    llvmObjectRequest {
+        output = text.Copy(output)
+        triple = text.Copy(target.selection.triple)
+        cpu = if target.selection.cpuSelected { text.Copy(target.selection.cpu) } else { "" }
+        features = compilerFeatureString(&target.selection.features)
+        positionIndependent = positionIndependent
+        freestanding = sameTarget(target.platform, .Freestanding)
+    }
+}
+
+// Writes the object file of a textual module for the target and reports a failure.
+fn writeCompilerObject(
+    input String,
+    &target compilerBuildTarget,
+    $module String,
+    output String,
+    positionIndependent bool,
+    bitcode bool,
+    incremental bool,
+    batched bool,
+    optimize bool
+) bool {
+    var request = compilerObjectRequest(&target, output, positionIndependent)
+    request.incremental = incremental
+    request.batched = batched
+    request.optimize = optimize
+    match llvmWriteObject($module, request, bitcode) {
+        None: true
+        Some(failure): {
+            const llvmFailure { code message } = failure
+            var found = newDiagnostics()
+            found.reportError($code, $message, compilerTargetSpan())
+            compilerTargetFailure(input, $found)
+            false
+        }
+    }
+}
+
+// Writes the textual LLVM module of a program for the target. A freestanding target emits the C
+// exports of the package project instead, with the reproducible manifest name as source path.
+fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOptions) i32 {
+    var target = match resolveCompilerBuildTarget(input, options) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    const emission = compilerEmissionTarget(&target)
+    if sameTarget(target.platform, .Freestanding) {
+        const manifestPath = match discoverPackageManifest(input) {
+            None: {
+                compilerProcessFailure("a freestanding emit-llvm requires a package project")
+                return 2
+            }
+            Some(value): value
+        }
+        var manifestResult = readPackageManifest(manifestPath)
+        const manifest = match replace manifestResult.value with .None {
+            None: {
+                reportCompilerPackageErrors(&manifestResult.errors)
+                return 1
+            }
+            Some(value): value
+        }
+        const packageName = text.Copy(manifest.name)
+        discard manifest
+        var lowered = match loadLoweredProgram(input, false, .Production, .Freestanding) {
+            None: {
+                return 1
+            }
+            Some(value): value
+        }
+        return writeCompilerOutput(
+            outputPath,
+            compilerTargetModuleHeader(&target, options) +
+            emitSelfHostedTargetLlvm(
+                &lowered.program, path.FileName(manifestPath), .None, .Some(packageName),
+                emission))
+    }
+    var lowered = match loadLoweredProgram(input, true, .Production, target.platform) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    const loweredProgram { loaded as project program as unit } = lowered
+    var loaded = project
+    var program = unit
+    var index u64 = 0
+    while index < loaded.sources.len() {
+        const source = match loaded.sources.take(index) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        discard program.debugSources.add(projectPortablePath(source.identity))
+        loaded.sources.restore(index, $source)
+        index += 1
+    }
+    discard loaded
+    program.consumeBodies = true
+    writeCompilerOutput(
+        outputPath,
+        compilerTargetModuleHeader(&target, options) +
+        emitSelfHostedTargetLlvm(&program, input, .None, .None, emission)
+    )
+}
+
+// Names the target of an emitted module when target options selected one.
+fn compilerTargetModuleHeader(&target compilerBuildTarget, options compilerTargetOptions) String {
+    if compilerTargetOptionsEmpty(options) return ""
+    llvmTargetHeader(llvmMachineRequest {
+        triple = text.Copy(target.selection.triple)
+        cpu = if target.selection.cpuSelected { text.Copy(target.selection.cpu) } else { "" }
+        features = compilerFeatureString(&target.selection.features)
+        positionIndependent = false
+    })
+}
+
+// Use native objects when the automatically selected Clang cannot read the SDK's bitcode.
+fn compilerHostLtoClang(
+    sdkRoot String,
+    &target compilerBuildTarget,
+    backend compilerBackend,
+    incremental bool
+) String {
+    if sameTarget(target.platform, .Freestanding) return ""
+    if target.toolchain && !incremental && !compilerHostCpuRuntime(sdkRoot, &target) return ""
+    match backend {
+        C: {
+            return ""
+        }
+        Llvm: {}
+    }
+    const configured = copyFirStringOption(target.compiler)
+    const clang = match configured {
+        None: compilerToolchainClang(sdkRoot)
+        Some(value): value
+    }
+    if !target.toolchain && !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_CLANG", "")) return clang
+    const version = if target.toolchain && !text.IsEmpty(target.clangVersion) {
+        text.Copy(target.clangVersion)
+    } else {
+        match compilerToolLine(clang, "-dumpversion") {
+            None: { return "" }
+            Some(found): found
+        }
+    }
+    const major = format.U64(u64.From(llvmMajorVersion()))
+    if version != major && !text.StartsWith(version, major + ".") return ""
+    const linkerName = match target.platform {
+        Windows: "lld-link"
+        MacOS: "ld64.lld"
+        _: "ld.lld"
+    }
+    const linker = match compilerToolLine(clang, "-print-prog-name=" + linkerName) {
+        None: {
+            return ""
+        }
+        Some(found): found
+    }
+    match compilerToolLine(compilerToolPath(linker), "--version") {
+        None: ""
+        Some(found): clang if text.Contains(found, "LLD " + major + ".") else ""
+    }
+}

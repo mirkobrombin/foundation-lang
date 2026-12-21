@@ -1,0 +1,112 @@
+package foundation.compiler
+
+fn firEmptyTest(value firUnaryOperator) bool {
+    match value { Empty: true _: false }
+}
+
+enum firLength {
+    Fixed(u64)
+    Slice
+    Text(bool)
+}
+
+struct firMeasure {
+    source u64
+    length firLength
+    empty bool
+    constant Option<u64> = .None
+}
+
+fn firMeasureValue(&function firFunction, source u64, empty bool) firMeasure {
+    var type = cExpressionTypeAt(&function, source)
+    const length = firLengthOf(&type)
+    var query = firMeasure { source = source length = length empty = empty }
+    match length {
+        Fixed(count): {
+            if firStaticSequence(&function, source) {
+                query.constant = .Some(firFixedMeasure(count, empty))
+            }
+        }
+        _: {}
+    }
+    query
+}
+
+fn firFixedMeasure(count u64, empty bool) u64 {
+    if empty { if count == 0 { 1 } else { 0 } } else { count }
+}
+
+/// Fields and loans rooted at a local cannot run code. An index can
+/// evaluate an effectful expression and must still check its bounds.
+fn firStaticSequence(&function firFunction, source u64) bool {
+    var id = source
+    while id < function.expressions.len() {
+        const firExpression { value type span } = firExpressionAt(&function, id)
+        discard type
+        discard span
+        match value {
+            Local(local): { discard local return true }
+            Read(read): { discard read return true }
+            Field(field): { id = field.base }
+            Ownership(loan): {
+                if !match loan.operation { View: true Edit: true _: false } return false
+                id = loan.operand
+            }
+            _: { return false }
+        }
+    }
+    false
+}
+
+fn firMeasureCall(&function firFunction, &call firCallExpression) Option<firMeasure> {
+    if !match call.kind { Len: true _: false } return .None
+    if call.arguments.len() != 1 { panic("len call does not have one argument") }
+    const source = cU64At(&call.arguments, 0)
+    .Some(firMeasureValue(&function, source, false))
+}
+
+fn firLengthOf(&type semanticType) firLength {
+    const loan = type.kind.Matches("View") || type.kind.Matches("Edit")
+    if loan {
+        if type.arguments.len() != 1 { panic("invalid sequence loan") }
+        const target = semanticTypeArgument(&type, 0)
+        return firLengthSource(target.kind, target.declaration, true)
+    }
+    firLengthSource(type.kind, type.declaration, false)
+}
+
+fn firLengthSource(kind semanticTypeKind, count u64, loan bool) firLength {
+    match kind {
+        Array: .Fixed(count)
+        Slice: .Slice
+        StringValue: .Text(loan)
+        _: panic("unsupported sequence length")
+    }
+}
+
+/// Indexed iteration reaches the latch only after index < length. An
+/// iterator can keep yielding independently of the size of its index.
+enum firIterationTest {
+    Indexed(bool)
+    Next(u64)
+}
+
+fn firIteration(&function firFunction, loop firForStatement) firIterationTest {
+    const index = cLocalTypeAt(&function, loop.index)
+    if !index.kind.Matches("Usize") { panic("invalid iteration index") }
+    match loop.next {
+        Some(id): {
+            if id >= function.expressions.len() { panic("invalid iterator expression") }
+            .Next(id)
+        }
+        None: {
+            if loop.ownsSequence { panic("indexed iteration requires a borrowed sequence") }
+            const element = cLocalTypeAt(&function, loop.value)
+            .Indexed(element.kind.Matches("View") || element.kind.Matches("Edit"))
+        }
+    }
+}
+
+fn firCheckedLatch(test firIterationTest) bool {
+    match test { Next(id): { discard id true } Indexed(address): { discard address false } }
+}

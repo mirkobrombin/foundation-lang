@@ -27,7 +27,7 @@ execute_process(
 if(isolation_status EQUAL 0)
     message(FATAL_ERROR "failing test project unexpectedly succeeded")
 endif()
-if(NOT isolation_output MATCHES "FAILED failure remains isolated" OR
+if(NOT isolation_output MATCHES "FAILED failure remains isolated [(]exit -?[0-9]+[)]" OR
    NOT isolation_output MATCHES "ok later test still runs" OR
    NOT isolation_output MATCHES "1 passed; 1 failed")
     message(FATAL_ERROR "test isolation summary is incomplete:\n${isolation_output}\n${isolation_error}")

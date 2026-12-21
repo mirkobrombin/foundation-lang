@@ -1,0 +1,34 @@
+package foundation.compiler
+
+/// A proven count removes only the range check. A nonzero left shift
+/// must still round-trip at the width of the source type.
+struct firShiftPlan {
+    count u64
+    signed bool
+    restore bool
+}
+
+fn firLiteralShift(
+    &function firFunction,
+    binary firBinaryExpression,
+    kind semanticTypeKind,
+    pointerBits u64
+) Option<firShiftPlan> {
+    const left = match binary.operation {
+        ShiftLeft: true
+        ShiftRight: false
+        _: { return .None }
+    }
+    const firExpression { value type span } = firExpressionAt(&function, binary.right)
+    discard span
+    var operand = type
+    if !isSemanticInteger(&operand) return .None
+    const literal = match value { Integer(found): found _: { return .None } }
+    const width = firIntegerBits(kind, pointerBits)
+    if literal.negative || literal.magnitude >= width return .None
+    .Some(firShiftPlan {
+        count = literal.magnitude
+        signed = semanticSignedKind(kind)
+        restore = left && literal.magnitude != 0
+    })
+}

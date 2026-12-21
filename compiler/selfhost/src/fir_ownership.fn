@@ -1,0 +1,118 @@
+package foundation.compiler
+
+fn firOwnershipOwn(value firOwnershipOperator) bool {
+    match value { Own: true _: false }
+}
+
+fn firOwnershipView(value firOwnershipOperator) bool {
+    match value { View: true _: false }
+}
+
+/// Semantic analysis rejects unhandled results and owned values. For
+/// ordinary statements the value is unused, but evaluating it is not optional.
+fn firIgnoredValue(&function firFunction, statement firExpressionStatement) bool {
+    if statement.display return false
+    const kind = firExpressionTypeKind(&function, statement.expression)
+    if kind.Matches("StructValue") || kind.Matches("EnumValue") ||
+        kind.Matches("Array") return true
+    match firScalarBytes(kind, 64) {
+        Some(width): { discard width true }
+        None: false
+    }
+}
+
+fn firDiscardedLoan(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    if !type.kind.Matches("View") && !type.kind.Matches("Edit") return false
+    match value {
+        Local(local): { discard local true }
+        Read(read): { discard read true }
+        _: false
+    }
+}
+
+fn firIsPlaceExpression(&function firFunction, id u64) bool {
+    const expression = firExpressionAt(&function, id)
+    const firExpression { value type span } = expression
+    discard type
+    discard span
+    match value {
+        Local(local): {
+            discard local
+            true
+        }
+        Read(read): {
+            discard read
+            true
+        }
+        Field(field): firIsPlaceExpression(&function, field.base)
+        Index(index): firIsPlaceExpression(&function, index.base)
+        _: false
+    }
+}
+
+enum firProjectionOp {
+    Address
+    Load
+    Take
+}
+
+struct firFieldPlan {
+    indirect bool
+    operation firProjectionOp
+}
+
+fn firProjection(
+    kind semanticTypeKind,
+    temporary bool,
+    baseDrop bool,
+    memberDrop bool
+) firFieldPlan {
+    const indirect = kind.Matches("Own") || kind.Matches("View") || kind.Matches("Edit")
+    if !temporary || !baseDrop {
+        return firFieldPlan { indirect = indirect operation = .Address }
+    }
+    if kind.Matches("View") || kind.Matches("Edit") {
+        panic("cannot release a borrowed field base")
+    }
+    const operation = if memberDrop { firProjectionOp.Take } else { firProjectionOp.Load }
+    firFieldPlan { indirect = indirect operation = operation }
+}
+
+/// Address leaves the base alive. Load and Take produce an independent
+/// value before releasing the base. Take also clears the original member.
+fn firProjectionRelease(plan firFieldPlan) bool {
+    match plan.operation { Address: false Load: true Take: true }
+}
+
+fn firProjectionTransfer(plan firFieldPlan) bool {
+    match plan.operation { Address: false Load: false Take: true }
+}
+
+fn firFieldAccess(
+    &program firProgram,
+    &function firFunction,
+    field firFieldExpression,
+    &base semanticType,
+    &member semanticType
+) firFieldPlan {
+    const temporary = !firIsPlaceExpression(&function, field.base)
+    const dropBase = temporary && firTypeRequiresDrop(&program, &base)
+    const dropMember = dropBase && firTypeRequiresDrop(&program, &member)
+    firProjection(base.kind, temporary, dropBase, dropMember)
+}
+
+fn firTemporaryBorrow(&function firFunction, &ownership firOwnershipExpression) bool {
+    firOwnershipView(ownership.operation) &&
+        !firIsPlaceExpression(&function, ownership.operand)
+}
+
+fn firBorrowNeedsCleanup(
+    &program firProgram,
+    &function firFunction,
+    &ownership firOwnershipExpression,
+    &operand semanticType
+) bool {
+    firTemporaryBorrow(&function, &ownership) && firTypeRequiresDrop(&program, &operand)
+}

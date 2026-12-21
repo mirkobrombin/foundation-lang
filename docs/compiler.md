@@ -78,6 +78,14 @@ discharged or open obligations. `--report <path>` writes a deterministic
 mark the FIR expression as proved so the LLVM and C11 backends can emit unchecked
 operations. See [verification.md](verification.md).
 
+## Test shards
+
+Run `foundationc test . --shard 1/4` through `--shard 4/4` on the same sources
+to split the suite across four workers. Each worker checks the whole project,
+then builds and runs every fourth test, starting at its one-based shard number.
+Without `--shard`, the command runs every test. With `--no-run`, the binaries
+keep their original test numbers.
+
 ## Build and output
 
 `build`, `run`, and `test` use the LLVM backend unless `--backend c` is given. For host builds,
@@ -91,7 +99,12 @@ as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from its bui
 next to its executable. Without bitcode for the triple, the runtime C sources join the same
 link. An unavailable explicitly selected Clang is reported as `FDN8014`.
 
-Use `foundationc build <source-or-project> -o <executable> --incremental-cache <directory>`
+On Linux and macOS, the SDK also builds `foundation-runtime.thin.bc` when a matching
+LLVM `opt` is available. The module summary and hash let ThinLTO cache the runtime
+alongside application code. Incremental links fall back to `foundation-runtime.bc`
+when the indexed file is absent. Full LTO continues to use the original bitcode.
+
+With LLVM, use `foundationc build <source-or-project> -o <executable> --incremental-cache <directory>`
 to reuse native code for unchanged source modules in subsequent host builds. This uses ThinLTO
 and requires matching Clang and LLD on Linux or macOS. The compiler checks and lowers the whole
 program, then splits its LLVM module by source file. LLD reuses cached machine code when the
@@ -109,6 +122,20 @@ space and expires entries unused for a week. Set `FOUNDATION_NO_LLVM_CACHE=1` to
 temporary storage instead. The compiler also uses temporary storage if it cannot
 create or write to the automatic cache. An explicit `--incremental-cache` or
 `FOUNDATION_LLVM_CACHE` selects the per-source layout and takes precedence.
+
+For per-source Linux builds the compiler writes source-local string literals to
+a separate native object. Replacing a literal with another of the same byte
+length can then reuse the code that refers to it. Changes to the length, order
+or sharing of strings can still require code generation.
+
+Use `foundationc build . -o app --resident` to keep the compiler open. It builds
+once, then rebuilds for each line on standard input. Each response is `ok` or
+`error` followed by a newline. Run the output only after `ok`. An earlier binary
+may still exist after an error. Closing standard input exits with the last
+build status. The compiler rereads sources and the manifest on every request.
+It retains successful toolchain discovery across requests. Restart it after
+changing the SDK, compiler or linker. Use `--incremental-cache` to reuse code
+between builds.
 
 On incremental LLVM builds, `--codegen-jobs <n>` sets the upper limit for LLD and ThinLTO
 workers. The default is four, capped to the host's available logical CPUs.

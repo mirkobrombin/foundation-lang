@@ -3,88 +3,61 @@ package foundation.compiler
 import std.format
 import std.text
 
-fn llvmEmitWhileCondition(
-    &builder text.Builder,
-    &module llvmModuleEmission,
-    &program firProgram,
-    &function firFunction,
-    &state llvmFunctionEmission,
-    condition u64,
-    bodyBlock String,
-    endBlock String
-) bool {
-    const firExpression { value type span } = cExpressionAt(&function, condition)
-    discard type
-    discard span
-    match value {
-        Binary(binary): {
-            const conjunction = match binary.operation { And: true _: false }
-            if conjunction || match binary.operation { Or: true _: false } {
-                var left = llvmEmitExpression(
-                    &builder, &module, &program, &function, &state, binary.left)
-                if left.diverges return true
-                const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
-                llvmEmitCleanups(&builder, &module, &program, &state, &left)
-                const rightBlock = llvmNextBlock(&state, "while.right")
-                if conjunction {
-                    llvmConditionalBranch(&builder, &state, leftValue, rightBlock, endBlock)
-                } else {
-                    llvmConditionalBranch(&builder, &state, leftValue, bodyBlock, rightBlock)
-                }
-                llvmBlock(&builder, &state, rightBlock)
-                var right = llvmEmitExpression(
-                    &builder, &module, &program, &function, &state, binary.right)
-                if !right.diverges {
-                    const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
-                    llvmEmitCleanups(&builder, &module, &program, &state, &right)
-                    llvmConditionalBranch(&builder, &state, rightValue, bodyBlock, endBlock)
-                }
-                return false
-            }
-        }
-        _: {}
-    }
-    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, condition)
-    if emitted.diverges return true
-    const conditionValue = llvmEnsureValue(&program, &builder, &state, &emitted)
-    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
-    llvmConditionalBranch(&builder, &state, conditionValue, bodyBlock, endBlock)
-    false
-}
-
 fn llvmEmitConditionalBranchValue(
     &builder text.Builder,
     &module llvmModuleEmission,
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    block u64,
-    expression u64,
+    edge firValueEdge,
     resultAddress String,
     &valueType semanticType,
     mergeBlock String
-) bool {
-    var selected = cBlockAt(&function, block)
+) Option<String> {
+    const block = edge.block
+    var selected = firBlockAt(&function, block)
     var statement u64 = 0
     while statement < selected.statements.len() {
         if llvmEmitStatement(&builder, &module, &program, &function,
             &state, cU64At(&selected.statements, statement), block, statement) {
-            return true
+            return .None
         }
         statement += 1
     }
     var emitted = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, expression)
-    if emitted.diverges return true
-    if !valueType.kind.Matches("Void") {
+        &function, &state, edge.argument)
+    if emitted.diverges return .None
+    var incoming = ""
+    if resultAddress != "" {
         const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         llvmStore(&program, &builder, &state, &valueType, value, resultAddress)
+    } else {
+        if match firJoinFor(&valueType) { Scalar: true _: false } {
+            incoming = llvmEnsureValue(&program, &builder, &state, &emitted)
+        }
     }
     llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
     llvmEmitDrops(&builder, &module, &program,
         &function, &state, &selected.drops)
+    if mergeBlock == "" return .Some(incoming)
+    if incoming != "" {
+        incoming = "[ " + incoming + ", %" + state.currentBlock + " ]"
+    }
     llvmBranch(&builder, &state, mergeBlock)
-    false
+    .Some(incoming)
+}
+
+fn llvmJoinScalar(
+    &builder text.Builder,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &valueType semanticType,
+    incoming String
+) String {
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = phi " +
+        llvmTypeName(&program, &valueType) + " " + incoming)
+    result
 }
 
 fn llvmEmitConditionalExpression(
@@ -96,37 +69,79 @@ fn llvmEmitConditionalExpression(
     conditional firConditionalExpression,
     &valueType semanticType
 ) llvmEmittedValue {
-    var condition = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, conditional.condition)
-    if condition.diverges return condition
-    const conditionValue = llvmEnsureValue(&program, &builder, &state, &condition)
-    llvmEmitCleanups(&builder, &module, &program, &state, &condition)
+    const lowered = lowerValueRegion(&function, conditional, firJoinFor(&valueType))
     var resultAddress = ""
-    if !valueType.kind.Matches("Void") {
+    if match lowered.mode { Storage: true _: false } {
         resultAddress = llvmNextTemporary(&state)
         llvmStackSlot(&state, resultAddress, llvmTypeName(&program, &valueType))
     }
+    const region = match lowered.entry {
+        Jump(jump): {
+            const edge = firValuePath(lowered, jump)
+            const value = llvmEmitConditionalBranchValue(&builder, &module,
+                &program, &function, &state, edge, resultAddress, &valueType, "") else {
+                return llvmEmitted("", copySemanticType(&valueType), false, true)
+            }
+            return match lowered.mode {
+                Empty: llvmVoidValue()
+                Scalar: llvmEmitted(value, copySemanticType(&valueType), false, false)
+                Storage: llvmEmitted(resultAddress, copySemanticType(&valueType), true, false)
+            }
+        }
+        Branch(branch): branch
+    }
+    const conditionID = firValueCondition(region)
+    const thenPath = firValuePath(lowered, region.positive)
+    const elsePath = firValuePath(lowered, region.negative)
+    var condition = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, conditionID)
+    if condition.diverges return condition
+    const conditionValue = llvmEnsureValue(&program, &builder, &state, &condition)
+    llvmEmitCleanups(&builder, &module, &program, &state, &condition)
     const thenBlock = llvmNextBlock(&state, "conditional.then")
     const elseBlock = llvmNextBlock(&state, "conditional.else")
     const mergeBlock = llvmNextBlock(&state, "conditional.end")
     llvmConditionalBranch(&builder, &state,
         conditionValue, thenBlock, elseBlock)
     llvmBlock(&builder, &state, thenBlock)
-    const thenExits = llvmEmitConditionalBranchValue(&builder, &module,
-        &program, &function, &state, conditional.thenBlock,
-        conditional.thenValue, resultAddress, &valueType, mergeBlock)
+    const positive = llvmEmitConditionalBranchValue(&builder, &module,
+        &program, &function, &state, thenPath,
+        resultAddress, &valueType, mergeBlock)
     llvmBlock(&builder, &state, elseBlock)
-    const elseExits = llvmEmitConditionalBranchValue(&builder, &module,
-        &program, &function, &state, conditional.elseBlock,
-        conditional.elseValue, resultAddress, &valueType, mergeBlock)
-    if thenExits && elseExits {
+    const negative = llvmEmitConditionalBranchValue(&builder, &module,
+        &program, &function, &state, elsePath,
+        resultAddress, &valueType, mergeBlock)
+    var incoming = ""
+    var reaches = false
+    match positive {
+        None: {}
+        Some(value): {
+            reaches = true
+            incoming = value
+        }
+    }
+    match negative {
+        None: {}
+        Some(value): {
+            if incoming != "" { incoming = incoming + ", " }
+            incoming = incoming + value
+            reaches = true
+        }
+    }
+    if !reaches {
         state.terminated = true
         return llvmEmitted(
             "", copySemanticType(&valueType), false, true)
     }
     llvmBlock(&builder, &state, mergeBlock)
-    if valueType.kind.Matches("Void") return llvmVoidValue()
-    llvmEmitted(resultAddress, copySemanticType(&valueType), true, false)
+    match lowered.mode {
+        Empty: llvmVoidValue()
+        Scalar: {
+            const result = llvmJoinScalar(&builder, &program, &state, &valueType, incoming)
+            llvmEmitted(result, copySemanticType(&valueType), false, false)
+        }
+        Storage: llvmEmitted(resultAddress, copySemanticType(&valueType), true, false)
+    }
 }
 
 fn llvmMatchSourceAddress(
@@ -173,6 +188,114 @@ fn llvmEmitMatchBinding(
     llvmTypeRequiresDrop(&program, &localType)
 }
 
+fn llvmEmitMatchResult(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    &arm firMatchArm,
+    &valueType semanticType,
+    resultAddress String
+) Option<String> {
+    var block = firBlockAt(&function, arm.block)
+    var statement u64 = 0
+    while statement < block.statements.len() {
+        const id = cU64At(&block.statements, statement)
+        if llvmEmitStatement(&builder, &module, &program,
+            &function, &state, id, arm.block, statement) return .None
+        statement += 1
+    }
+    const expression = arm.expression else { return .Some("") }
+    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, expression)
+    if emitted.diverges return .None
+    var argument = ""
+    if !valueType.kind.Matches("Void") && !valueType.kind.Matches("Never") {
+        const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+        if resultAddress == "" {
+            argument = value
+        } else {
+            llvmStore(&program, &builder, &state, &valueType, value, resultAddress)
+        }
+    }
+    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
+    .Some($argument)
+}
+
+fn llvmEmitMatchGuard(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    &arm firMatchArm,
+    &payloadType semanticType,
+    payload String,
+    subject u64,
+    sourceAddress String,
+    borrowed bool,
+    following String
+) bool {
+    match arm.guardBinding {
+        None: {}
+        Some(local): {
+            discard llvmEmitMatchBinding(&builder, &program, &function,
+                &state, local, payload, &payloadType)
+        }
+    }
+    match arm.guard {
+        None: {}
+        Some(guardExpression): {
+            const skip = borrowed || state.taskPoll
+            const mark = state.construction.guardSubject(
+                subject, sourceAddress, 0, skip)
+            var guard = llvmEmitExpression(&builder, &module, &program,
+                &function, &state, guardExpression)
+            state.construction.complete(mark)
+            if guard.diverges return false
+            const guardValue = llvmEnsureValue(&program, &builder, &state, &guard)
+            llvmEmitCleanups(&builder, &module, &program, &state, &guard)
+            const guardedBlock = llvmNextBlock(&state, "match.guard")
+            llvmConditionalBranch(&builder, &state,
+                guardValue, guardedBlock, following)
+            llvmBlock(&builder, &state, guardedBlock)
+        }
+    }
+    true
+}
+
+fn llvmMaterializeSubject(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &source llvmEmittedValue,
+    &sourceType semanticType,
+    borrowed bool
+) String {
+    if borrowed || source.cleanups.len() == 0 {
+        return llvmMatchSourceAddress(&program, &builder, &state, &source, &sourceType)
+    }
+    const value = llvmEnsureValue(&program, &builder, &state, &source)
+    const address = llvmNextTemporary(&state)
+    llvmStackSlot(&state, address, llvmTypeName(&program, &sourceType))
+    llvmStore(&program, &builder, &state, &sourceType, value, address)
+    llvmEmitCleanups(&builder, &module, &program, &state, &source)
+    address
+}
+
+/// Cleanup can split the arm. Record the predecessor that actually branches.
+fn llvmMatchIncoming(
+    &incoming text.Builder,
+    argument String,
+    predecessor String,
+    reaches bool
+) void {
+    if argument == "" { panic("missing scalar match argument") }
+    if reaches { llvmWrite(&incoming, ", ") }
+    llvmWrite(&incoming, "[ " + argument + ", %" + predecessor + " ]")
+}
+
 fn llvmEmitMatchExpression(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -187,16 +310,8 @@ fn llvmEmitMatchExpression(
     if source.diverges return source
     var sourceType = llvmExpressionTypeAt(&function, matchValue.value)
     const borrowed = sourceType.kind.Matches("View") || sourceType.kind.Matches("Edit")
-    const sourceAddress = if !borrowed && source.cleanups.len() != 0 {
-        const value = llvmEnsureValue(&program, &builder, &state, &source)
-        const address = llvmNextTemporary(&state)
-        llvmStackSlot(&state, address, llvmTypeName(&program, &sourceType))
-        llvmStore(&program, &builder, &state, &sourceType, value, address)
-        llvmEmitCleanups(&builder, &module, &program, &state, &source)
-        address
-    } else {
-        llvmMatchSourceAddress(&program, &builder, &state, &source, &sourceType)
-    }
+    const sourceAddress = llvmMaterializeSubject(&builder, &module, &program,
+        &state, &source, &sourceType, borrowed)
     var enumType = copySemanticType(&matchValue.type)
     const tagAddress = llvmEnumTagAddress(
         &program,
@@ -204,8 +319,10 @@ fn llvmEmitMatchExpression(
     var tagType = i32SemanticType()
     const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
     var resultAddress = ""
-    if !valueType.kind.Matches("Void") &&
-        !valueType.kind.Matches("Never") {
+    var incoming = text.NewBuilder()
+    var reaches = false
+    const scalar = !state.taskPoll && match firJoinFor(&valueType) { Scalar: true _: false }
+    if !scalar && !valueType.kind.Matches("Void") && !valueType.kind.Matches("Never") {
         resultAddress = llvmNextTemporary(&state)
         llvmStackSlot(&state, resultAddress, llvmTypeName(&program, &valueType))
     }
@@ -214,8 +331,9 @@ fn llvmEmitMatchExpression(
     llvmBranch(&builder, &state, nextBlock)
     var armIndex u64 = 0
     while armIndex < matchValue.arms.len() {
+        const routed = firMatchRoute(&function, &matchValue.arms, &armIndex) else { break }
+        var arm = routed
         llvmBlock(&builder, &state, nextBlock)
-        var arm = cMatchArmAt(&matchValue.arms, armIndex)
         const bodyBlock = llvmNextBlock(&state, "match.arm.body")
         const following = llvmNextBlock(&state, "match.arm.check")
         if arm.wildcard {
@@ -231,7 +349,7 @@ fn llvmEmitMatchExpression(
         var payloadType = if arm.wildcard {
             invalidSemanticType()
         } else {
-            cEnumPayloadType(
+            firEnumPayloadType(
                 &program, enumType.declaration, arm.variant)
         }
         var payload = ""
@@ -260,26 +378,10 @@ fn llvmEmitMatchExpression(
                 llvmBlock(&builder, &state, patternBlock)
             }
         }
-        match arm.guardBinding {
-            None: {}
-            Some(local): {
-                discard llvmEmitMatchBinding(&builder, &program, &function,
-                    &state, local, payload, &payloadType)
-            }
-        }
-        match arm.guard {
-            None: {}
-            Some(guardExpression): {
-                var guard = llvmEmitExpression(&builder, &module, &program,
-                    &function, &state, guardExpression)
-                if guard.diverges return guard
-                const guardValue = llvmEnsureValue(&program, &builder, &state, &guard)
-                llvmEmitCleanups(&builder, &module, &program, &state, &guard)
-                const guardedBlock = llvmNextBlock(&state, "match.guard")
-                llvmConditionalBranch(&builder, &state,
-                    guardValue, guardedBlock, following)
-                llvmBlock(&builder, &state, guardedBlock)
-            }
+        if !llvmEmitMatchGuard(&builder, &module, &program, &function, &state,
+            &arm, &payloadType, payload, matchValue.value, sourceAddress, borrowed, following) {
+            nextBlock = following
+            continue
         }
         const movedPayload = match arm.binding {
             None: false
@@ -296,54 +398,22 @@ fn llvmEmitMatchExpression(
                 llvmActivateLocal(&builder, &program, &function, &state, storage)
             }
         }
-        var armExits = false
-        var block = cBlockAt(&function, arm.block)
-        var statement u64 = 0
-        while statement < block.statements.len() && !armExits {
-            armExits = llvmEmitStatement(&builder, &module, &program,
-                &function, &state, cU64At(&block.statements, statement), arm.block, statement)
-            statement += 1
-        }
-        if !armExits {
-            match arm.expression {
-                None: {}
-                Some(expression): {
-                    var emitted = llvmEmitExpression(&builder, &module,
-                        &program, &function, &state, expression)
-                    if emitted.diverges {
-                        armExits = true
-                    } else {
-                        if !valueType.kind.Matches("Void") &&
-                            !valueType.kind.Matches("Never") {
-                            const value = llvmEnsureValue(
-                                &program,
-                                &builder, &state, &emitted)
-                            llvmStore(&program, &builder, &state, &valueType,
-                                value, resultAddress)
-                        }
-                        llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
-                    }
-                    discard emitted
-                }
-            }
-        }
-        if !armExits {
-            llvmEmitDrops(&builder, &module, &program,
-                &function, &state, &arm.drops)
-            match arm.valueStorage {
-                None: {
-                    if arm.wildcard ||
-                        (!movedPayload && llvmTypeRequiresDrop(&program, &payloadType)) {
-                        llvmEmitDropAddress(&builder, &module, &program,
-                            &state, &sourceType, sourceAddress)
-                    }
-                }
-                Some(storage): { discard storage }
-            }
-            llvmBranch(&builder, &state, doneBlock)
-        }
+        const outgoing = llvmEmitMatchResult(
+            &builder, &module, &program, &function, &state, &arm, &valueType, resultAddress)
         nextBlock = following
-        armIndex += 1
+        const argument = outgoing else { continue }
+        llvmEmitDrops(&builder, &module, &program,
+            &function, &state, &arm.drops)
+        if firDropMatchSource(
+            arm.valueStorage, arm.wildcard, movedPayload, &program, &payloadType) {
+            llvmEmitDropAddress(&builder, &module, &program,
+                &state, &sourceType, sourceAddress)
+        }
+        if scalar {
+            llvmMatchIncoming(&incoming, argument, state.currentBlock, reaches)
+        }
+        reaches = true
+        llvmBranch(&builder, &state, doneBlock)
     }
     llvmBlock(&builder, &state, nextBlock)
     llvmRequireExternal(&module, "fdn_invalid_enum_tag",
@@ -352,14 +422,18 @@ fn llvmEmitMatchExpression(
         "call void @fdn_invalid_enum_tag()")
     llvmInstruction(&builder, &state, "unreachable")
     state.terminated = true
-    if valueType.kind.Matches("Never") {
+    if !reaches || valueType.kind.Matches("Never") {
         return llvmEmitted(
             "", copySemanticType(&valueType), false, true)
     }
     llvmBlock(&builder, &state, doneBlock)
+    if scalar {
+        resultAddress = llvmJoinScalar(
+            &builder, &program, &state, &valueType, llvmFinish(&incoming))
+    }
     if borrowed {
         llvmEmitCleanups(&builder, &module, &program, &state, &source)
     }
     if valueType.kind.Matches("Void") return llvmVoidValue()
-    llvmEmitted(resultAddress, copySemanticType(&valueType), true, false)
+    llvmEmitted(resultAddress, copySemanticType(&valueType), !scalar, false)
 }

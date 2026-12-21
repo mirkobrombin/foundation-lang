@@ -3,7 +3,12 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-extern c fn llvmWriteThinModules(module *void, output *const u8, batched bool) i32 as foundation_llvm_write_thin_modules
+extern c fn llvmWriteThinModules(
+    module *void,
+    output *const u8,
+    batched bool,
+    machine *void
+) i32 as foundation_llvm_write_thin_modules
 
 extern c fn llvmInitializeTargets() void as foundation_llvm_initialize_targets
 
@@ -426,7 +431,7 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
         }
         if request.incremental || request.batched {
             const output = llvmCopyText(request.output)
-            const emitted = llvmWriteThinModules(module, output, request.batched)
+            const emitted = llvmWriteThinModules(module, output, request.batched, machine.handle)
             discard compilerReportLlvmPhase(phase, "LLVM partitions")
             llvmReleaseText(output)
             llvmDisposeModule(module)

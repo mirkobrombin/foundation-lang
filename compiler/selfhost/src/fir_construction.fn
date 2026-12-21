@@ -1,0 +1,119 @@
+package foundation.compiler
+
+import std.text
+
+/// An element remains live until its enclosing aggregate is complete. A return
+/// visits the active prefix without consuming it on sibling control edges.
+struct firPendingField {
+    expression u64
+    address String = ""
+    offset u64 = 0
+    transfer bool = false
+}
+
+struct firExpressionCleanup {
+    expression u64
+    type semanticType
+    address String
+}
+
+/// An inspected string is normally released after both operands have
+/// been consumed. An exit from the right operand bypasses that release.
+fn firPendingOperand(&function firFunction, binary firBinaryExpression) bool {
+    if function.taskFunction return false
+    if !firExpressionTypeKind(&function, binary.left).Matches("StringValue") return false
+    if firIsPlaceExpression(&function, binary.left) return false
+    firArgumentEdge(&function, binary.right, 0)
+}
+
+struct firConstruction {
+    fields own arena<firPendingField> = newArena<firPendingField>()
+    loopStart u64 = 0
+
+    fn enterLoop(&self) u64 {
+        const outer = self.loopStart
+        self.loopStart = self.fields.len()
+        outer
+    }
+
+    fn leaveLoop(&self, outer u64) void {
+        self.loopStart = outer
+    }
+
+    fn mark(self) u64 {
+        self.fields.len()
+    }
+
+    fn complete(&self, mark u64) void {
+        self.fields.truncate(mark)
+    }
+
+    fn remember(&self, $field firPendingField) void {
+        discard self.fields.add($field)
+    }
+
+    /// A guard only borrows its subject. Until an arm takes ownership, a
+    /// non-local exit must destroy the subject alongside earlier temporaries.
+    fn guardSubject(&self, expression u64, address String, offset u64, borrowed bool) u64 {
+        const mark = self.mark()
+        if !borrowed {
+            self.remember($firPendingField {
+                expression = expression
+                address = text.Copy(address)
+                offset = offset
+            })
+        }
+        mark
+    }
+
+    fn initialized(&self, expression u64, address String, remaining u64, suspended bool) void {
+        if suspended || remaining == 0 return
+        self.remember($firPendingField { expression = expression address = text.Copy(address) })
+    }
+
+    /// A later argument may leave the surrounding block before the call
+    /// starts. Normal completion keeps ownership with the expression.
+    fn argument(&self, &cleanups arena<firExpressionCleanup>, remaining u64, suspended bool) void {
+        if remaining == 0 || suspended return
+        var i u64 = 0
+        while i < cleanups.len() {
+            const item = cleanups.take(i) else { panic("missing argument cleanup") }
+            self.remember($firPendingField {
+                expression = item.expression
+                address = text.Copy(item.address)
+            })
+            cleanups.restore(i, $item)
+            i += 1
+        }
+    }
+
+    /// A nested call may leave borrowed temporaries live for the parent.
+    /// Remove only the values already delivered to this callee.
+    fn delivered(&self, mark u64) void {
+        var read = mark
+        var write = mark
+        while read < self.fields.len() {
+            const field = self.fields.take(read) else { panic("missing call argument") }
+            read += 1
+            if !field.transfer {
+                self.fields.restore(write, $field)
+                write += 1
+            }
+        }
+        self.fields.truncate(write)
+    }
+
+    fn previous(&self, &cursor u64, jump bool) Option<firPendingField> {
+        if cursor == 0 || (jump && cursor <= self.loopStart) return .None
+        const index = cursor - 1
+        cursor = index
+        const field = self.fields.take(index) else { panic("missing initialized field") }
+        const result = firPendingField {
+            expression = field.expression
+            address = text.Copy(field.address)
+            offset = field.offset
+        }
+        self.fields.restore(index, $field)
+        .Some(result)
+    }
+}

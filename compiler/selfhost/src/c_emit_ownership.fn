@@ -169,6 +169,23 @@ fn cEmitOwnershipPrototype(
         " " + cMoveName(&value) + "(" + cTypeName(&value) + " *value);\n")
 }
 
+fn cEmitAggregateMove(
+    &builder text.Builder,
+    &value semanticType,
+    variants u64
+) void {
+    const name = cTypeName(&value)
+    cWrite(&builder, "static inline FDN_MAYBE_UNUSED " + name +
+        " " + cMoveName(&value) + "(" + name + " *value) {\n")
+    if variants != 0 {
+        cWrite(&builder, "    if ((unsigned)value->fdn_tag >= " +
+            format.U64(variants) + ") fdn_invalid_enum_tag();\n")
+    }
+    cWrite(&builder, "    " + name + " result = *value;\n")
+    cWrite(&builder, "    *value = (" + name + "){0};\n")
+    cWrite(&builder, "    return result;\n}\n\n")
+}
+
 fn cEmitArrayOwnership(
     &builder text.Builder,
     &program firProgram,
@@ -189,19 +206,7 @@ fn cEmitArrayOwnership(
     }
     cWrite(&builder, "}\n\n")
 
-    cWrite(&builder, "static inline FDN_MAYBE_UNUSED " + cTypeName(&value) +
-        " " + cMoveName(&value) + "(" + cTypeName(&value) + " *value) {\n")
-    cWrite(&builder, "    " + cTypeName(&value) + " result = {0};\n")
-    if value.declaration != 0 {
-        cWrite(&builder, "    for (size_t fdn_index = 0; fdn_index < " +
-            format.U64(value.declaration) + "; ++fdn_index) {\n")
-        cEmitMoveAssignment(&builder, &program, &element,
-            "result.fdn_data[fdn_index]", "value->fdn_data[fdn_index]", 2)
-        cWrite(&builder, "    }\n")
-    } else {
-        cWrite(&builder, "    (void)value;\n")
-    }
-    cWrite(&builder, "    return result;\n}\n\n")
+    cEmitAggregateMove(&builder, &value, 0)
 }
 
 fn cEmitStructOwnership(
@@ -211,19 +216,11 @@ fn cEmitStructOwnership(
 ) void {
     var value = declaredSemanticType(.StructValue, id)
     if !cTypeRequiresDrop(&program, &value) return
-    var declaration = match program.structs.take(id) {
-        None: panic("FIR struct slot is empty")
-        Some(found): found
-    }
-    const firStructCopy {
-        original
-        value as copied
-    } = copyFirStruct($declaration)
-    program.structs.restore(id, $original)
-    declaration = copied
+    var declaration = cStructAt(&program, id)
+    var plan = firRecordDropPlan(&program, &declaration)
     cWrite(&builder, "static inline FDN_MAYBE_UNUSED void " +
         cDropName(&value) + "(" + cTypeName(&value) + " *value) {\n")
-    match replace declaration.dropFunction with .None {
+    match plan.hook {
         None: {}
         Some(dropFunction): {
             cWrite(&builder, "    if (!value->fdn_drop_active) {\n")
@@ -232,12 +229,12 @@ fn cEmitStructOwnership(
             cWrite(&builder, "    " + cFunctionName(&program, dropFunction) +
                 "(value);\n")
             cWrite(&builder, "    value->fdn_drop_active = false;\n")
-            declaration.dropFunction = .Some(dropFunction)
         }
     }
-    var fieldIndex = declaration.fields.len()
-    while fieldIndex != 0 {
-        fieldIndex -= 1
+    var index u64 = 0
+    while index < plan.fields.len() {
+        const fieldIndex = cU64At(&plan.fields, index)
+        index += 1
         var field = match declaration.fields.take(fieldIndex) {
             None: panic("FIR struct field slot is empty")
             Some(found): found
@@ -248,26 +245,7 @@ fn cEmitStructOwnership(
     }
     cWrite(&builder, "}\n\n")
 
-    cWrite(&builder, "static inline FDN_MAYBE_UNUSED " + cTypeName(&value) +
-        " " + cMoveName(&value) + "(" + cTypeName(&value) + " *value) {\n")
-    cWrite(&builder, "    " + cTypeName(&value) + " result = {0};\n")
-    if monomorphU64Present(declaration.dropFunction) {
-        cWrite(&builder, "    result.fdn_drop_active = value->fdn_drop_active;\n")
-        cWrite(&builder, "    value->fdn_drop_active = false;\n")
-    }
-    fieldIndex = 0
-    while fieldIndex < declaration.fields.len() {
-        var field = match declaration.fields.take(fieldIndex) {
-            None: panic("FIR struct field slot is empty")
-            Some(found): found
-        }
-        cEmitMoveAssignment(&builder, &program, &field.type,
-            "result." + cFieldName(fieldIndex),
-            "value->" + cFieldName(fieldIndex), 1)
-        declaration.fields.restore(fieldIndex, $field)
-        fieldIndex += 1
-    }
-    cWrite(&builder, "    return result;\n}\n\n")
+    cEmitAggregateMove(&builder, &value, 0)
 }
 
 fn cEmitEnumOwnership(
@@ -277,72 +255,40 @@ fn cEmitEnumOwnership(
 ) void {
     var value = declaredSemanticType(.EnumValue, id)
     if !cTypeRequiresDrop(&program, &value) return
-    var declaration = match program.enums.take(id) {
-        None: panic("FIR enum slot is empty")
-        Some(found): found
-    }
-    const firEnumCopy {
-        original
-        value as copied
-    } = copyFirEnum($declaration)
-    program.enums.restore(id, $original)
-    declaration = copied
+    var plan = firEnumDropPlan(&program, id)
     cWrite(&builder, "static inline FDN_MAYBE_UNUSED void " +
         cDropName(&value) + "(" + cTypeName(&value) + " *value) {\n")
+    if plan.dispatch.guarded {
+        cWrite(&builder, "    if ((uint32_t)value->fdn_tag >= " +
+            format.U64(plan.dispatch.limit) + "u) fdn_invalid_enum_tag();\n")
+    }
     cWrite(&builder, "    switch (value->fdn_tag) {\n")
-    var variantIndex u64 = 0
-    while variantIndex < declaration.variants.len() {
+    const count = firDispatchCount(&plan.dispatch)
+    var index u64 = 0
+    while index < count {
+        const edge = firDispatchAt(&plan.dispatch, index)
+        const variantIndex = edge.value
         cWrite(&builder, "    case " + cEnumTag(id, variantIndex) + ":\n")
-        var variant = match declaration.variants.take(variantIndex) {
-            None: panic("FIR enum variant slot is empty")
-            Some(found): found
-        }
-        match replace variant.payload with .None {
+        const selected = firDropBlock(&plan, edge.block)
+        match selected {
             None: {}
-            Some(payloadValue): {
-                var payload = payloadValue
-                if cTypeRequiresDrop(&program, &payload) {
-                    cEmitDropValue(&builder, &program, &payload,
-                        "value->fdn_data." + cPayloadName(variantIndex), 2)
-                }
-                variant.payload = .Some(payload)
+            Some(found): {
+                var payload = found
+                cEmitDropValue(&builder, &program, &payload,
+                    "value->fdn_data." + cPayloadName(variantIndex), 2)
             }
         }
-        declaration.variants.restore(variantIndex, $variant)
         cWrite(&builder, "        break;\n")
-        variantIndex += 1
+        index += 1
     }
-    cWrite(&builder, "    default:\n        fdn_invalid_enum_tag();\n")
+    if plan.dispatch.guarded {
+        cWrite(&builder, "    default: break;\n")
+    } else {
+        cWrite(&builder, "    default:\n        fdn_invalid_enum_tag();\n")
+    }
     cWrite(&builder, "    }\n}\n\n")
 
-    cWrite(&builder, "static inline FDN_MAYBE_UNUSED " + cTypeName(&value) +
-        " " + cMoveName(&value) + "(" + cTypeName(&value) + " *value) {\n")
-    cWrite(&builder, "    " + cTypeName(&value) + " result = {0};\n")
-    cWrite(&builder, "    result.fdn_tag = value->fdn_tag;\n")
-    cWrite(&builder, "    switch (value->fdn_tag) {\n")
-    variantIndex = 0
-    while variantIndex < declaration.variants.len() {
-        cWrite(&builder, "    case " + cEnumTag(id, variantIndex) + ":\n")
-        var variant = match declaration.variants.take(variantIndex) {
-            None: panic("FIR enum variant slot is empty")
-            Some(found): found
-        }
-        match replace variant.payload with .None {
-            None: {}
-            Some(payloadValue): {
-                var payload = payloadValue
-                cEmitMoveAssignment(&builder, &program, &payload,
-                    "result.fdn_data." + cPayloadName(variantIndex),
-                    "value->fdn_data." + cPayloadName(variantIndex), 2)
-                variant.payload = .Some(payload)
-            }
-        }
-        declaration.variants.restore(variantIndex, $variant)
-        cWrite(&builder, "        break;\n")
-        variantIndex += 1
-    }
-    cWrite(&builder, "    default:\n        fdn_invalid_enum_tag();\n")
-    cWrite(&builder, "    }\n    return result;\n}\n\n")
+    cEmitAggregateMove(&builder, &value, plan.dispatch.limit)
 }
 
 fn cEmitOwnershipDefinitions(

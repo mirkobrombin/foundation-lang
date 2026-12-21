@@ -126,7 +126,7 @@ fn lowerSemanticStatement(
                     const fallback Option<u64> = match payload.fallback {
                         None: .None
                         Some(expression): .Some(lowerSemanticExpression(&source, &model,
-                            &function, &expressionMap, &statementMap, &blockMap, expression))
+                                &function, &expressionMap, &statementMap, &blockMap, expression))
                     }
                     loweredValue = .LetElse(firLetElseStatement {
                         local = local
@@ -379,6 +379,17 @@ fn lowerSemanticForStatement(
         &source, &model, &function, &expressionMap,
         &statementMap, &blockMap, payload.sequence)
     const span = semanticExpressionSpan(&source, payload.sequence)
+    const initializer = sequence
+    const owner = copyFirU64Option(target.arrayOwner)
+    match owner {
+        None: {}
+        Some(local): {
+            var type = cLocalTypeAt(&function, local)
+            sequence = addFirExpression(
+                &function, $firExpressionValue.Local(firLocalExpression { local = local }),
+                $type, span)
+        }
+    }
     if !target.iterator || !target.ownsSequence {
         sequence = addFirExpression(
             &function,
@@ -446,9 +457,20 @@ fn lowerSemanticForStatement(
         next = next
         ownsSequence = target.ownsSequence
     })
+    const dropArray = target.dropArray
     var restored Option<forTarget> = .Some(target)
     model.forTargets.restore(statement, $restored)
-    result
+    const local = owner else { return result }
+    var statements = newArena<u64>()
+    discard statements.add(addFirStatement(
+            &function, $firStatementValue.Variable(firVariableStatement {
+        local = local initializer = initializer
+    }), span))
+    discard statements.add(addFirStatement(&function, $result, span))
+    var drops = newArena<u64>()
+    if dropArray { discard drops.add(local) }
+    const body = function.blocks.add($firBlock { statements = statements drops = drops })
+    .ScopedBlock(body)
 }
 
 fn lowerSemanticSelectStatement(

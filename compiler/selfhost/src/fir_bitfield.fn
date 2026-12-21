@@ -1,0 +1,110 @@
+package foundation.compiler
+
+fn firStructByteAddressed(&declaration firStruct) bool {
+    if declaration.cUnion return true
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        const field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const bits = field.bits
+        declaration.fields.restore(index, $field)
+        if bits != 0 return true
+        index += 1
+    }
+    false
+}
+
+fn firComputeByteAddressedLayout(&program firProgram, &declaration firStruct) firStructLayout {
+    var fieldOffsets = newArena<u64>()
+    var fieldBitOffsets = newArena<u64>()
+    const microsoft = firTargetWindows(&program)
+    var bits u64 = 0
+    var size u64 = 0
+    var alignment u64 = 1
+    var unitStart u64 = 0
+    var unitBits u64 = 0
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const member = firPhysicalMember(&program, &field.type)
+        const storage = member.size
+        var fieldAlignment = member.alignment
+        if declaration.packed {
+            fieldAlignment = 1
+        }
+        if field.alignment > fieldAlignment {
+            fieldAlignment = field.alignment
+        }
+        if fieldAlignment > alignment {
+            alignment = fieldAlignment
+        }
+        const width = field.bits
+        declaration.fields.restore(index, $field)
+        index += 1
+        if declaration.cUnion {
+            discard fieldOffsets.add(0)
+            discard fieldBitOffsets.add(0)
+            if storage > size {
+                size = storage
+            }
+            continue
+        }
+        if microsoft && unitBits != 0 && (width == 0 || unitBits != storage * 8) {
+            bits = unitStart * 8 + unitBits
+            unitBits = 0
+        }
+        if width == 0 {
+            const offset = firAlignUp((bits + 7) / 8, fieldAlignment)
+            discard fieldOffsets.add(offset)
+            discard fieldBitOffsets.add(offset * 8)
+            bits = (offset + storage) * 8
+            continue
+        }
+        if microsoft {
+            if unitBits != storage * 8 || bits + width > unitStart * 8 + unitBits {
+                unitStart = firAlignUp((bits + 7) / 8, fieldAlignment)
+                unitBits = storage * 8
+                bits = unitStart * 8
+            }
+            discard fieldOffsets.add(unitStart)
+            discard fieldBitOffsets.add(bits)
+            bits += width
+            if bits == unitStart * 8 + unitBits {
+                bits = (unitStart + storage) * 8
+                unitBits = 0
+            }
+            continue
+        }
+        const unit = storage * 8
+        if !declaration.packed && bits / unit != (bits + width - 1) / unit {
+            bits = firAlignUp(bits, fieldAlignment * 8)
+        }
+        discard fieldOffsets.add(bits / 8)
+        discard fieldBitOffsets.add(bits)
+        bits += width
+    }
+    if microsoft && unitBits != 0 {
+        bits = (unitStart + unitBits / 8) * 8
+    }
+    if !declaration.cUnion {
+        size = (bits + 7) / 8
+    }
+    if size == 0 {
+        size = 1
+    }
+    var layout = firStructLayout {
+        explicit = true
+        size = size
+        alignment = alignment
+        fieldOffsets = fieldOffsets
+        byteAddressed = true
+        fieldBitOffsets = fieldBitOffsets
+    }
+    firFinishStructLayout(&program, &declaration, &layout, size)
+    layout
+}

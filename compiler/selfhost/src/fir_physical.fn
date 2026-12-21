@@ -1,0 +1,156 @@
+package foundation.compiler
+
+import std.text
+
+struct firStructLayout {
+    explicit bool
+    size u64
+    alignment u64
+    fieldOffsets own arena<u64>
+    fieldPadding own arena<u64> = newArena<u64>()
+    tailPadding u64 = 0
+    flexibleOffset u64 = 0
+    byteAddressed bool = false
+    fieldBitOffsets own arena<u64> = newArena<u64>()
+}
+
+struct firMemberLayout {
+    size u64
+    alignment u64
+    explicit bool = false
+}
+
+fn firTargetWindows(&program firProgram) bool {
+    if text.IsEmpty(program.targetArchitecture) return sameTarget(hostTargetPlatform(), .Windows)
+    program.targetWindows
+}
+
+fn firStructIsCLayout(&program firProgram, id u64) bool {
+    if id >= program.structs.len() return false
+    const declaration = match program.structs.take(id) {
+        None: panic("FIR struct slot is empty")
+        Some(found): found
+    }
+    const result = declaration.cLayout
+    program.structs.restore(id, $declaration)
+    result
+}
+
+fn firStructFieldType(
+    &program firProgram,
+    &structure semanticType,
+    field u64
+) semanticType {
+    if !structure.kind.Matches("StructValue") ||
+        structure.declaration >= program.structs.len() {
+        panic("FIR struct field base is invalid")
+    }
+    var declaration = cStructAt(&program, structure.declaration)
+    var selected = match declaration.fields.take(field) {
+        None: panic("FIR struct field is invalid")
+        Some(found): found
+    }
+    const result = copySemanticType(&selected.type)
+    declaration.fields.restore(field, $selected)
+    result
+}
+
+fn firStructFieldOffset(&program firProgram, id u64, field u64) u64 {
+    var layout = firComputeStructLayout(&program, id)
+    if field == layout.fieldOffsets.len() return layout.flexibleOffset
+    cU64At(&layout.fieldOffsets, field)
+}
+
+fn firPhysicalMember(&program firProgram, &type semanticType) firMemberLayout {
+    match firScalarBytes(type.kind, program.pointerBits) {
+        Some(size): { return firMemberLayout { size = size alignment = size } }
+        None: {}
+    }
+    if type.kind.Matches("Array") {
+        if type.arguments.len() != 1 return firMemberLayout { size = 1 alignment = 1 }
+        var element = semanticTypeArgument(&type, 0)
+        var member = firPhysicalMember(&program, &element)
+        if type.declaration != 0 { member.size *= type.declaration }
+        return member
+    }
+    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+        const layout = firComputeStructLayout(&program, type.declaration)
+        return firMemberLayout {
+            size = layout.size
+            alignment = layout.alignment
+            explicit = layout.explicit
+        }
+    }
+    const width = program.pointerBits / 8
+    firMemberLayout { size = width alignment = width }
+}
+
+fn firMemberSize(&program firProgram, &type semanticType) u64 {
+    const member = firPhysicalMember(&program, &type)
+    member.size
+}
+
+fn firMemberAlignment(&program firProgram, &type semanticType) u64 {
+    const member = firPhysicalMember(&program, &type)
+    member.alignment
+}
+
+fn firFinishStructLayout(
+    &program firProgram,
+    &declaration firStruct,
+    &layout firStructLayout,
+    end u64
+) void {
+    var alignment = layout.alignment
+    match copyFirFlexibleMember(&declaration) {
+        None: {}
+        Some(found): {
+            var member = found
+            const element = firPhysicalMember(&program, &member.element)
+            const natural u64 = if declaration.packed { 1 } else { element.alignment }
+            if natural > alignment { alignment = natural }
+            layout.explicit = layout.explicit || element.explicit
+            layout.flexibleOffset = firAlignUp(end, natural)
+        }
+    }
+    if declaration.alignment > alignment { alignment = declaration.alignment }
+    layout.alignment = alignment
+    layout.size = firAlignUp(end, alignment)
+    layout.tailPadding = layout.size - end
+}
+
+fn firComputeStructLayout(&program firProgram, id u64) firStructLayout {
+    var declaration = cStructAt(&program, id)
+    if declaration.cLayout && firStructByteAddressed(&declaration) {
+        return firComputeByteAddressedLayout(&program, &declaration)
+    }
+    var cursor = firRecordCursor {}
+    if monomorphU64Present(declaration.dropFunction) { cursor.end = 1 }
+    var layout = firStructLayout {
+        explicit = declaration.packed || declaration.alignment != 0
+        size = 0
+        alignment = 1
+        fieldOffsets = newArena<u64>()
+    }
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const member = firPhysicalMember(&program, &field.type)
+        const end = cursor.end
+        const offset = firPlaceField(
+            &cursor, member.size, member.alignment, field.alignment, declaration.packed)
+        layout.explicit = layout.explicit || member.explicit || field.alignment != 0
+        discard layout.fieldOffsets.add(offset)
+        discard layout.fieldPadding.add(offset - end)
+        declaration.fields.restore(index, $field)
+        index += 1
+    }
+    if cursor.end == 0 { cursor.end = 1 }
+    layout.alignment = cursor.alignment
+    firFinishStructLayout(&program, &declaration, &layout, cursor.end)
+    layout.explicit = declaration.cLayout && layout.explicit
+    layout
+}

@@ -1,0 +1,113 @@
+package foundation.compiler
+
+enum firI32Result {
+    Value(i64)
+    Overflow
+    Unchanged
+}
+
+fn firSignedLiteral(integer firIntegerExpression) Option<i64> {
+    const magnitude = i64.From(integer.magnitude) else error {
+        discard error
+        return .None
+    }
+    if integer.negative && magnitude <= 2147483648 return .Some(-magnitude)
+    if integer.negative || magnitude > 2147483647 return .None
+    .Some(magnitude)
+}
+
+fn firI32Operation(operation firBinaryOperator, left i64, right i64) firI32Result {
+    // All intermediate values fit i64, including INT_MIN / -1. Check
+    // representability at each node, before folding the enclosing expression.
+    const result = match operation {
+        Add: left + right
+        Subtract: left - right
+        Multiply: left * right
+        Divide: {
+            if right == 0 return .Unchanged
+            left / right
+        }
+        Remainder: {
+            if right == 0 return .Unchanged
+            left % right
+        }
+        _: { return .Unchanged }
+    }
+    if result > 2147483647 || result < -2147483648 return .Overflow
+    .Value(result)
+}
+
+fn firI32LiteralAt(&function firFunction, id u64) Option<i64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    if !type.kind.Matches("I32") return .None
+    match value {
+        Integer(integer): firSignedLiteral(integer)
+        _: .None
+    }
+}
+
+fn firIntegerLiteralAt(&function firFunction, id u64) Option<firIntegerExpression> {
+    const firExpression { value type as found span } = firExpressionAt(&function, id)
+    discard span
+    var type = found
+    if !isSemanticInteger(&type) return .None
+    match value {
+        Integer(integer): .Some(integer)
+        _: .None
+    }
+}
+
+/// Keep magnitudes unsigned so the most negative signed value and the
+/// entire unsigned range are representable without widening.
+fn firCompareLiterals(
+    operation firBinaryOperator,
+    left firIntegerExpression,
+    right firIntegerExpression
+) Option<bool> {
+    const negative = left.negative && left.magnitude != 0
+    const other = right.negative && right.magnitude != 0
+    const equal = negative == other && left.magnitude == right.magnitude
+    const less = if negative != other {
+        negative
+    } else {
+        if negative { left.magnitude > right.magnitude } else { left.magnitude < right.magnitude }
+    }
+    match operation {
+        Equal: .Some(equal)
+        NotEqual: .Some(!equal)
+        Less: .Some(less)
+        LessEqual: .Some(less || equal)
+        Greater: .Some(!less && !equal)
+        GreaterEqual: .Some(!less)
+        _: .None
+    }
+}
+
+fn firFoldBinary(
+    &function firFunction,
+    binary firBinaryExpression,
+    &type semanticType
+) firExpressionValue {
+    if type.kind.Matches("Bool") && !function.taskFunction {
+        if match binary.operation { And: true Or: true _: false } return .Binary(binary)
+        const a = firIntegerLiteralAt(&function, binary.left) else { return .Binary(binary) }
+        const b = firIntegerLiteralAt(&function, binary.right) else { return .Binary(binary) }
+        const known = firCompareLiterals(binary.operation, a, b) else { return .Binary(binary) }
+        return .Boolean(firBooleanExpression { value = known })
+    }
+    if !type.kind.Matches("I32") return .Binary(binary)
+    const left = firI32LiteralAt(&function, binary.left) else { return .Binary(binary) }
+    const right = firI32LiteralAt(&function, binary.right) else { return .Binary(binary) }
+    match firI32Operation(binary.operation, left, right) {
+        Value(result): {
+            const absolute = if result < 0 { -result } else { result }
+            const magnitude = u64.From(absolute) else error {
+                discard error
+                return .Binary(binary)
+            }
+            .Integer(firIntegerExpression { negative = result < 0 magnitude = magnitude })
+        }
+        _: .Binary(binary)
+    }
+}

@@ -23,22 +23,6 @@ fn cCallKindPrint(value firCallKind) bool {
     match value { Print: true _: false }
 }
 
-fn cCallKindPanic(value firCallKind) bool {
-    match value { Panic: true _: false }
-}
-
-fn cCallKindLen(value firCallKind) bool {
-    match value { Len: true _: false }
-}
-
-fn cCallKindNull(value firCallKind) bool {
-    match value { Null: true _: false }
-}
-
-fn cCallKindIsNull(value firCallKind) bool {
-    match value { IsNull: true _: false }
-}
-
 fn cCallKindCString(value firCallKind) bool {
     match value { CString: true _: false }
 }
@@ -55,10 +39,6 @@ fn cCallKindOffsetOf(value firCallKind) bool {
     match value { OffsetOf: true _: false }
 }
 
-fn cCallKindPointerCast(value firCallKind) bool {
-    match value { PointerCast: true _: false }
-}
-
 fn cCallKindSyscall(value firCallKind) bool {
     match value { Syscall: true _: false }
 }
@@ -66,19 +46,6 @@ fn cCallKindSyscall(value firCallKind) bool {
 fn cSyscallNumber(shifted u64) String {
     if shifted == 0 return "-1"
     format.U64(shifted - 1)
-}
-
-fn cCallKindRawMemory(value firCallKind) bool {
-    match value {
-        AddressOf: true
-        VolatileRead: true
-        VolatileWrite: true
-        PointerFromAddress: true
-        PointerAddress: true
-        CopyMemory: true
-        SetMemory: true
-        _: false
-    }
 }
 
 fn cCallKindAddressOf(value firCallKind) bool {
@@ -93,24 +60,8 @@ fn cCallKindVolatileWrite(value firCallKind) bool {
     match value { VolatileWrite: true _: false }
 }
 
-fn cCallKindPointerFromAddress(value firCallKind) bool {
-    match value { PointerFromAddress: true _: false }
-}
-
-fn cCallKindPointerAddress(value firCallKind) bool {
-    match value { PointerAddress: true _: false }
-}
-
-fn cCallKindCopyMemory(value firCallKind) bool {
-    match value { CopyMemory: true _: false }
-}
-
 fn cCallKindDataAddress(value firCallKind) bool {
     match value { DataAddress: true _: false }
-}
-
-fn cCallKindSetMemory(value firCallKind) bool {
-    match value { SetMemory: true _: false }
 }
 
 fn cEmitRawMemoryCall(
@@ -122,17 +73,20 @@ fn cEmitRawMemoryCall(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
-    if cCallKindCopyMemory(call.kind) || cCallKindSetMemory(call.kind) {
-        if arguments.len() != 3 {
-            panic("memory operation has invalid arguments")
+    match firMemoryTransferFor(&call) {
+        Some(plan): {
+            if arguments.len() != 3 {
+                panic("memory operation has invalid arguments")
+            }
+            const copy = plan.copy
+            cWrite(&builder, cIndent(depth) +
+                ("fdn_memory_copy((void *)" if copy else "fdn_memory_set((void *)") +
+                cOrderedArgument(&call, &arguments, 0) +
+                (", (const void *)" if copy else ", ") + cOrderedArgument(&call, &arguments, 1) +
+                ", (size_t)" + cOrderedArgument(&call, &arguments, 2) + ");\n")
+            return cEmitted("", false)
         }
-        const copy = cCallKindCopyMemory(call.kind)
-        cWrite(&builder, cIndent(depth) +
-            ("fdn_memory_copy((void *)" if copy else "fdn_memory_set((void *)") +
-            cOrderedArgument(&call, &arguments, 0) +
-            (", (const void *)" if copy else ", ") + cOrderedArgument(&call, &arguments, 1) +
-            ", (size_t)" + cOrderedArgument(&call, &arguments, 2) + ");\n")
-        return cEmitted("", false)
+        None: {}
     }
     if cCallKindVolatileWrite(call.kind) {
         if arguments.len() != 2 {
@@ -159,9 +113,7 @@ fn cEmitRawMemoryCall(
             " = *(volatile " + cTypeName(&valueType) + " *)" + argument + ";\n")
         return cEmitted($temporary, false)
     }
-    cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary + " = (" +
-        cTypeName(&valueType) + ")(uintptr_t)" + argument + ";\n")
-    cEmitted($temporary, false)
+    panic("unhandled raw memory call")
 }
 
 fn cCallKindNumericConversion(value firCallKind) bool {
@@ -201,16 +153,12 @@ fn cIntegerMaximum(&value semanticType) String {
 
 fn cIntegerRangeCondition(
     &value semanticType,
-    expression String
+    expression String,
+    pointerBits u64
 ) String {
-    if isSignedSemanticInteger(&value) {
-        return "((long double)(" + expression + ") >= (long double)" +
-            cIntegerMinimum(&value) + " && (long double)(" + expression +
-            ") < ((long double)" + cIntegerMaximum(&value) + " + 1.0L))"
-    }
-    "((long double)(" + expression +
-        ") >= 0.0L && (long double)(" + expression +
-        ") < ((long double)" + cIntegerMaximum(&value) + " + 1.0L))"
+    const range = firFloatIntegerRange(&value, pointerBits)
+    "((long double)(" + expression + ") >= " + firFloatLimit(range, true) +
+        "L && (long double)(" + expression + ") < " + firFloatLimit(range, false) + "L)"
 }
 
 fn cNumericConversionErrorType(
@@ -337,20 +285,20 @@ fn cEmitNumericConversion(
         " = {0};\n")
 
     if isSemanticInteger(&source) && isSemanticInteger(&target) {
-        var condition = ""
-        if isSignedSemanticInteger(&source) &&
-            isSignedSemanticInteger(&target) {
+        const range = firConversionRange(&source, &target, program.pointerBits)
+        var condition = "1"
+        if range.lower {
             condition = "((intmax_t)(" + argument + ") >= (intmax_t)" +
-                cIntegerMinimum(&target) + " && (intmax_t)(" + argument +
-                ") <= (intmax_t)" + cIntegerMaximum(&target) + ")"
-        } else {
-            if isSignedSemanticInteger(&source) {
-                condition = "((intmax_t)(" + argument +
-                    ") >= 0 && (uintmax_t)(" + argument +
-                    ") <= (uintmax_t)" + cIntegerMaximum(&target) + ")"
+                cIntegerMinimum(&target) + ")"
+        }
+        if range.upper {
+            const upper = "((uintmax_t)(" + argument + ") <= (uintmax_t)" +
+                cIntegerMaximum(&target) + ")"
+            if range.signed {
+                condition = condition + " && ((intmax_t)(" + argument + ") <= (intmax_t)" +
+                    cIntegerMaximum(&target) + ")"
             } else {
-                condition = "((uintmax_t)(" + argument +
-                    ") <= (uintmax_t)" + cIntegerMaximum(&target) + ")"
+                condition = upper
             }
         }
         cWrite(&builder, cIndent(depth) + "if (" + condition + ") {\n")
@@ -371,7 +319,7 @@ fn cEmitNumericConversion(
         cEmitNumericFailure(&builder, &state, result, &resultType,
             &errorType, 1, depth + 1)
         cWrite(&builder, cIndent(depth) + "} else if (!" +
-            cIntegerRangeCondition(&target, argument) + ") {\n")
+            cIntegerRangeCondition(&target, argument, program.pointerBits) + ") {\n")
         cEmitNumericFailure(&builder, &state, result, &resultType,
             &errorType, 0, depth + 1)
         cWrite(&builder, cIndent(depth) + "} else {\n")
@@ -406,7 +354,7 @@ fn cEmitNumericConversion(
         &errorType, 0, depth + 2)
     cWrite(&builder, cIndent(depth + 1) + "} else if (" +
         if isSemanticInteger(&source) {
-        cIntegerRangeCondition(&source, converted) + " && (" +
+        cIntegerRangeCondition(&source, converted, program.pointerBits) + " && (" +
             cTypeName(&source) + ")" + converted + " == " + argument
     } else {
         "(" + cTypeName(&source) + ")" + converted + " == " + argument
@@ -445,21 +393,10 @@ fn cOrderedArgument(
     &values arena<String>,
     parameter u64
 ) String {
-    if call.argumentParameters.len() == 0 {
-        return cStringAt(&values, parameter)
-    }
-    if call.argumentParameters.len() != values.len() {
-        panic("call argument mapping has the wrong size")
-    }
-    var source u64 = 0
-    while source < call.argumentParameters.len() {
-        if cU64At(&call.argumentParameters, source) == parameter {
-            return cStringAt(&values, source)
-        }
-        source += 1
-    }
-    panic("call argument mapping is invalid")
+    const source = firArgumentSource(&call, parameter)
+    cStringAt(&values, source)
 }
+
 
 fn cContractCallConsumesReceiver(
     &program firProgram,
@@ -570,13 +507,9 @@ fn cCallInvocation(
     }
     if cCallKindFunctionValue(call.kind) {
         const callable = cLocalValue(&function, call.local, taskPoll)
-        var callableType = cLocalTypeAt(&function, call.local)
-        const pointer = callableType.kind.Matches("View") ||
-            callableType.kind.Matches("Edit")
-        if pointer && callableType.arguments.len() == 1 {
-            callableType = semanticTypeArgument(&callableType, 0)
-        }
-        if isCSemanticFunction(&callableType) {
+        const plan = firCallablePlan(cLocalTypeAt(&function, call.local))
+        const pointer = plan.borrowed
+        if plan.external {
             cWrite(&builder, if pointer { "(*" + callable + ")" } else {
                 callable
             })
@@ -603,12 +536,9 @@ fn cCallInvocation(
         cWrite(&builder, ")")
         return cFinish(&builder)
     }
-    if cCallKindPrint(call.kind) {
-        cWrite(&builder, "fdn_println")
-    } else {
-        if cCallKindPanic(call.kind) {
-            cWrite(&builder, "fdn_panic")
-        } else {
+    match firMessageCall(call.kind) {
+        Some(message): cWrite(&builder, message.symbol)
+        None: {
             const variadic = if cCallKindFunction(call.kind) {
                 cVariadicCallSymbol(&program, call.function, arguments.len())
             } else {
@@ -648,6 +578,12 @@ fn cEmitCallExpression(
     span sourceSpan,
     depth u64
 ) cEmittedExpression {
+    match firMeasureCall(&function, &call) {
+        Some(query): {
+            return cEmitMeasure(&builder, &program, &function, &state, query, &valueType, depth)
+        }
+        None: {}
+    }
     if cCallKindCString(call.kind) {
         if call.arguments.len() != 1 || call.typeArguments.len() != 0 {
             panic("cString has invalid arguments")
@@ -669,12 +605,16 @@ fn cEmitCallExpression(
         return cEmitted($temporary, false)
     }
 
+    const mark = state.construction.mark()
+    const suspended = state.taskPoll
+    const lastEdge = firLastArgumentEdge(&function, &call)
     var emittedArguments = newArena<cEmittedExpression>()
     var arguments = newArena<String>()
     var index u64 = 0
     while index < call.arguments.len() {
         const argument = cU64At(&call.arguments, index)
         if firExpressionDiverges(&program, &function, state.function, argument) {
+            state.construction.complete(mark)
             cEmitArgumentCleanups(
                 &builder, &program, &emittedArguments, depth)
             return cEmitExpression(
@@ -682,23 +622,36 @@ fn cEmitCallExpression(
         }
         var emitted = cEmitExpression(
             &builder, &program, &function, &state, argument, depth)
-        if emitted.diverges return emitted
+        if emitted.diverges {
+            state.construction.complete(mark)
+            return emitted
+        }
+        if index + 1 < call.arguments.len() && cCallKindFunction(call.kind) {
+            cSnapshotOperand(&builder, &function, &state, argument, &emitted, depth)
+        }
         if index == 0 && cCallKindContract(call.kind) &&
             !cContractCallConsumesReceiver(&program, &call) &&
-            !cIsPlaceExpression(&function, argument) {
+            !firIsPlaceExpression(&function, argument) {
             var receiverType = cExpressionTypeAt(&function, argument)
             if receiverType.kind.Matches("Own") {
-                discard emitted.cleanups.add(cEmittedCleanup {
+                discard emitted.cleanups.add(firExpressionCleanup {
+                    expression = argument
                     type = $receiverType
-                    value = "" + emitted.value
+                    address = "" + emitted.value
                 })
             }
+        }
+        state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, suspended)
+        if !suspended && index < lastEdge && firPendingTransfer(&function, &call, index) {
+            const address = "" + emitted.value
+            state.construction.initialized(argument, address, 1, false)
         }
         discard arguments.add("" + emitted.value)
         discard emittedArguments.add($emitted)
         index += 1
     }
 
+    state.construction.complete(mark)
     var result = cEmitEvaluatedCall(&builder, &program, &function, &state,
         &call, &valueType, &arguments, span, depth)
     if !result.diverges {
@@ -710,6 +663,48 @@ fn cEmitCallExpression(
         }
     }
     result
+}
+
+fn cEmitPointer(
+    &builder text.Builder,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &call firCallExpression,
+    &arguments arena<String>,
+    &valueType semanticType,
+    op firPointerOp,
+    depth u64
+) cEmittedExpression {
+    const temporary = cNextTemporary(&state)
+    const prefix = cIndent(depth) + cTypeName(&valueType) + " " + temporary + " = "
+    if match op { Null: true _: false } {
+        cWrite(&builder, prefix + "NULL;\n")
+        return cEmitted($temporary, false)
+    }
+    const argument = cOrderedArgument(&call, &arguments, 0)
+    if match op { IsNull: true _: false } {
+        cWrite(&builder, prefix + argument + " == NULL;\n")
+        return cEmitted($temporary, false)
+    }
+    const cast = match op { Cast: true _: false }
+    if cast && isCSemanticFunction(&valueType) {
+        var sourceType = cExpressionTypeAt(
+            &function, cU64At(&call.arguments, 0))
+        const source = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + cTypeName(&sourceType) + " " +
+            source + " = " + argument + ";\n")
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
+            temporary + " = NULL;\n")
+        cWrite(&builder, cIndent(depth) + "_Static_assert(sizeof(" +
+            temporary + ") == sizeof(" + source +
+            "), \"incompatible function pointer representation\");\n")
+        cWrite(&builder, cIndent(depth) + "memcpy(&" + temporary +
+            ", &" + source + ", sizeof(" + temporary + "));\n")
+    } else {
+        const via = if cast { "" } else { "(uintptr_t)" }
+        cWrite(&builder, prefix + "(" + cTypeName(&valueType) + ")" + via + argument + ";\n")
+    }
+    cEmitted($temporary, false)
 }
 
 fn cEmitEvaluatedCall(
@@ -731,23 +726,12 @@ fn cEmitEvaluatedCall(
     if cCallKindConstrained(call.kind) {
         panic("C backend received an unresolved constrained call")
     }
-    if cCallKindNull(call.kind) {
-        if arguments.len() != 0 {
-            panic("null has value arguments")
+    match firPointerOperation(&call) {
+        Some(op): {
+            return cEmitPointer(&builder, &function, &state, &call, &arguments,
+                &valueType, op, depth)
         }
-        const temporary = cNextTemporary(&state)
-        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
-            temporary + " = NULL;\n")
-        return cEmitted($temporary, false)
-    }
-    if cCallKindIsNull(call.kind) {
-        if arguments.len() != 1 {
-            panic("isNull does not have one argument")
-        }
-        const temporary = cNextTemporary(&state)
-        cWrite(&builder, cIndent(depth) + "bool " + temporary + " = " +
-            cOrderedArgument(&call, &arguments, 0) + " == NULL;\n")
-        return cEmitted($temporary, false)
+        None: {}
     }
     if cCallKindSizeOf(call.kind) {
         if arguments.len() != 0 || call.typeArguments.len() != 1 {
@@ -842,35 +826,9 @@ fn cEmitEvaluatedCall(
             cTypeName(&valueType) + ")&" + cDataSymbolName(&program, call.function) + ";\n")
         return cEmitted($temporary, false)
     }
-    if cCallKindRawMemory(call.kind) {
+    if firRawMemoryCall(call.kind) {
         return cEmitRawMemoryCall(
             &builder, &function, &state, &call, &arguments, &valueType, depth)
-    }
-    if cCallKindPointerCast(call.kind) {
-        if arguments.len() != 1 || call.typeArguments.len() != 1 {
-            panic("pointerCast has invalid arguments")
-        }
-        const argument = cOrderedArgument(&call, &arguments, 0)
-        const temporary = cNextTemporary(&state)
-        if isCSemanticFunction(&valueType) {
-            var sourceType = cExpressionTypeAt(
-                &function, cU64At(&call.arguments, 0))
-            const source = cNextTemporary(&state)
-            cWrite(&builder, cIndent(depth) + cTypeName(&sourceType) + " " +
-                source + " = " + argument + ";\n")
-            cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
-                temporary + " = NULL;\n")
-            cWrite(&builder, cIndent(depth) + "_Static_assert(sizeof(" +
-                temporary + ") == sizeof(" + source +
-                "), \"incompatible function pointer representation\");\n")
-            cWrite(&builder, cIndent(depth) + "memcpy(&" + temporary +
-                ", &" + source + ", sizeof(" + temporary + "));\n")
-        } else {
-            cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
-                temporary + " = (" + cTypeName(&valueType) + ")" +
-                argument + ";\n")
-        }
-        return cEmitted($temporary, false)
     }
     if cCallKindNumericConversion(call.kind) {
         if arguments.len() != 1 {
@@ -880,42 +838,7 @@ fn cEmitEvaluatedCall(
         return cEmitNumericConversion(&builder, &program, &state, &call,
             &valueType, argument, depth)
     }
-    if cCallKindLen(call.kind) {
-        if arguments.len() != 1 {
-            panic("len call does not have one argument")
-        }
-        var sequence = cExpressionTypeAt(
-            &function, cU64At(&call.arguments, 0))
-        var member = "."
-        if (sequence.kind.Matches("View") || sequence.kind.Matches("Edit")) &&
-            sequence.arguments.len() == 1 {
-            var target = semanticTypeArgument(&sequence, 0)
-            if !target.kind.Matches("Slice") {
-                member = "->"
-            }
-            sequence = target
-        }
-        var length = ""
-        if sequence.kind.Matches("Array") {
-            length = "((size_t)" + format.U64(sequence.declaration) + ")"
-        } else {
-            if sequence.kind.Matches("Slice") {
-                length = cOrderedArgument(&call, &arguments, 0) + member +
-                    "fdn_length"
-            } else {
-                if sequence.kind.Matches("StringValue") {
-                    length = cOrderedArgument(&call, &arguments, 0) + member +
-                        "length"
-                } else {
-                    panic("len call has an unsupported argument")
-                }
-            }
-        }
-        const temporary = cNextTemporary(&state)
-        cWrite(&builder, cIndent(depth) + "size_t " + temporary + " = " +
-            length + ";\n")
-        return cEmitted($temporary, false)
-    }
+
 
     if !state.frameless {
         cEmitLocation(&builder, span, depth)
@@ -938,7 +861,7 @@ fn cEmitEvaluatedCall(
     }
     const invocation = cCallInvocation(
         &program, &function, &call, &arguments, state.taskPoll)
-    if cCallKindPanic(call.kind) || targetDiverges {
+    if firMessageDiverges(call.kind) || targetDiverges {
         cWrite(&builder, cIndent(depth) + invocation + ";\n")
         return cEmitted("", true)
     }

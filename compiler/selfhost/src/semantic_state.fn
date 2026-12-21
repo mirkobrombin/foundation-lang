@@ -145,22 +145,30 @@ struct semanticAnalysis {
     diagnostics own diagnostics
 }
 
-fn newSemanticAnalyzerState() own semanticAnalyzerState {
+fn symbolBucketCount(entries u64, limit u64) u64 {
+    var count u64 = 64
+    while count < entries && count < limit {
+        count *= 2
+    }
+    count
+}
+
+fn newSemanticAnalyzerState(&source program) own semanticAnalyzerState {
     var spawnCall Option<u64> = .None
     var transferRoot Option<u64> = .None
     var taskWaitRoot Option<u64> = .None
     var channelElseRoot Option<u64> = .None
     own semanticAnalyzerState {
-        structs = newSemanticSymbolTable()
+        structs = newSemanticSymbolTable(source.structs.len())
         structTypeParameterCounts = newArena<u64>()
-        enums = newSemanticSymbolTable()
+        enums = newSemanticSymbolTable(source.enums.len())
         enumTypeParameterCounts = newArena<u64>()
-        contracts = newSemanticSymbolTable()
+        contracts = newSemanticSymbolTable(source.contracts.len())
         contractTypeParameterCounts = newArena<u64>()
-        attributes = newSemanticSymbolTable()
-        functions = newSemanticSymbolTable()
+        attributes = newSemanticSymbolTable(source.attributeDeclarations.len())
+        functions = newSemanticSymbolTable(source.functions.len())
         dropOwners = newSemanticSymbolTableWithBuckets(256)
-        methodList = newSemanticMethodTable(16384)
+        methodList = newSemanticMethodTable(symbolBucketCount(source.functions.len(), 16384))
         typeParameters = newArena<semanticSymbol>()
         currentTypeParameterNames = newArena<String>()
         scopes = newArena<semanticScope>()
@@ -201,7 +209,7 @@ fn newSemanticAnalyzer(
     own semanticAnalyzer {
         model = newSemanticModel(&source)
         diagnostics = newDiagnostics()
-        state = newSemanticAnalyzerState()
+        state = newSemanticAnalyzerState(&source)
         options = options
     }
 }
@@ -242,8 +250,8 @@ struct semanticSymbolTable {
     }
 }
 
-fn newSemanticSymbolTable() own semanticSymbolTable {
-    newSemanticSymbolTableWithBuckets(4096)
+fn newSemanticSymbolTable(entries u64) own semanticSymbolTable {
+    newSemanticSymbolTableWithBuckets(symbolBucketCount(entries, 4096))
 }
 
 fn newSemanticSymbolTableWithBuckets(bucketCount u64) own semanticSymbolTable {
@@ -294,6 +302,26 @@ fn addSemanticTableSymbol(
     name String,
     id u64
 ) bool {
+    match insertSemanticSymbol(&symbols, name, id) {
+        Some(existing): { discard existing false }
+        None: true
+    }
+}
+
+/// Dense tables assign indices in first-use order.
+fn internSemanticName(&symbols semanticSymbolTable, name String) u64 {
+    const next = symbols.len()
+    match insertSemanticSymbol(&symbols, name, next) {
+        Some(existing): existing
+        None: next
+    }
+}
+
+fn insertSemanticSymbol(
+    &symbols semanticSymbolTable,
+    name String,
+    id u64
+) Option<u64> {
     match findSemanticTableSymbol(&symbols, name) {
         None: {
             const entry = symbols.entries.add(semanticSymbol { name = text.Copy(name) id = id })
@@ -304,12 +332,9 @@ fn addSemanticTableSymbol(
             }
             discard slot.add(entry)
             symbols.buckets.restore(bucket, $slot)
-            true
+            .None
         }
-        Some(existing): {
-            discard existing
-            false
-        }
+        Some(existing): .Some(existing)
     }
 }
 

@@ -25,6 +25,21 @@ fn cWorkflowStepAt(
     }
 }
 
+fn cTransitionDrops(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &drops arena<u64>
+) void {
+    var index u64 = 0
+    while index < drops.len() {
+        const local = cU64At(&drops, index)
+        var type = cLocalTypeAt(&function, local)
+        cEmitDropValue(&builder, &program, &type, cLocalName(&function, local), 2)
+        index += 1
+    }
+}
+
 fn cEmitStateTransitionBody(
     &builder text.Builder,
     &program firProgram,
@@ -32,20 +47,19 @@ fn cEmitStateTransitionBody(
     $input firStateTransitionFunction
 ) void {
     var transition = input
-    if function.parameters.len() == 0 ||
-        !function.returnType.kind.Matches("EnumValue") ||
-        function.returnType.declaration >= program.enums.len() {
-        panic("invalid state transition function")
-    }
-    const receiverLocal = cU64At(&function.parameters, 0)
-    var receiverType = cLocalTypeAt(&function, receiverLocal)
-    if !receiverType.kind.Matches("Edit") || receiverType.arguments.len() != 1 {
-        panic("invalid state transition receiver")
-    }
-    var machineType = semanticTypeArgument(&receiverType, 0)
-    if !machineType.kind.Matches("EnumValue") {
-        panic("invalid state transition receiver")
-    }
+    const firTransitionRoute {
+        receiver as receiverLocal
+        parameter as receiverParameter
+        machine
+        failure
+        accepted as successDrops
+        rejected as errorDrops
+    } = firTransitionPlan(&program, &function, &transition)
+    discard receiverParameter
+    var machineType = machine
+    var errorType = failure
+    var accepted = successDrops
+    var rejected = errorDrops
     const receiver = cLocalName(&function, receiverLocal)
     const result = "fdn_transition_result"
     cWrite(&builder, "    " + cTypeName(&function.returnType) + " " +
@@ -71,7 +85,7 @@ fn cEmitStateTransitionBody(
     match transition.destinationParameter {
         None: {}
         Some(parameter): {
-            var payloadType = cEnumPayloadType(&program,
+            var payloadType = firEnumPayloadType(&program,
                 machineType.declaration, transition.destinationVariant)
             if payloadType.kind.Matches("Invalid") {
                 panic("state transition payload is missing")
@@ -82,46 +96,10 @@ fn cEmitStateTransitionBody(
                 cLocalName(&function, parameter), 2)
         }
     }
-    index = 1
-    while index < function.parameters.len() {
-        const parameter = cU64At(&function.parameters, index)
-        var destination = false
-        match transition.destinationParameter {
-            None: {}
-            Some(found): {
-                destination = found == parameter
-            }
-        }
-        if !destination && !firBoolAt(&function.readParameters, index) {
-            var parameterType = cLocalTypeAt(&function, parameter)
-            if !parameterType.kind.Matches("View") &&
-                !parameterType.kind.Matches("Edit") {
-                cEmitDropValue(&builder, &program, &parameterType,
-                    cLocalName(&function, parameter), 2)
-            }
-        }
-        index += 1
-    }
+    cTransitionDrops(&builder, &program, &function, &accepted)
     cWrite(&builder, "        " + result + ".fdn_tag = " +
         cEnumTag(function.returnType.declaration, 0) + ";\n    } else {\n")
-    index = 1
-    while index < function.parameters.len() {
-        const parameter = cU64At(&function.parameters, index)
-        if !firBoolAt(&function.readParameters, index) {
-            var parameterType = cLocalTypeAt(&function, parameter)
-            if !parameterType.kind.Matches("View") &&
-                !parameterType.kind.Matches("Edit") {
-                cEmitDropValue(&builder, &program, &parameterType,
-                    cLocalName(&function, parameter), 2)
-            }
-        }
-        index += 1
-    }
-    var errorType = cEnumPayloadType(
-        &program, function.returnType.declaration, 1)
-    if errorType.kind.Matches("Invalid") {
-        panic("invalid state transition function")
-    }
+    cTransitionDrops(&builder, &program, &function, &rejected)
     cWrite(&builder, "        " + cTypeName(&errorType) +
         " fdn_transition_error = {0};\n")
     cWrite(&builder, "        fdn_transition_error.fdn_tag = " +
@@ -140,20 +118,14 @@ fn cEmitStateTimeoutBody(
     $input firStateTimeoutFunction
 ) void {
     var timeoutValue = input
-    if function.parameters.len() != 1 ||
-        !function.returnType.kind.Matches("EnumValue") {
-        panic("invalid state timeout function")
-    }
-    const stateLocal = cU64At(&function.parameters, 0)
-    var stateType = cLocalTypeAt(&function, stateLocal)
-    const borrowed = stateType.kind.Matches("View") &&
-        stateType.arguments.len() == 1
-    var machineType = if borrowed {
-        semanticTypeArgument(&stateType, 0)
-    } else { copySemanticType(&stateType) }
-    if !machineType.kind.Matches("EnumValue") {
-        panic("invalid state timeout parameter")
-    }
+    const firTimeoutRoute {
+        local as stateLocal
+        borrowed
+        parameter
+        machine
+    } = firTimeoutPlan(&program, &function, &timeoutValue)
+    discard parameter
+    const machineType = machine
     const stateValue = cLocalName(&function, stateLocal)
     const result = "fdn_timeout_result"
     cWrite(&builder, "    " + cTypeName(&function.returnType) + " " +
@@ -243,7 +215,7 @@ fn cEmitWorkflowReturnError(
     stepValue String,
     depth u64
 ) void {
-    var targetError = cEnumPayloadType(
+    var targetError = firEnumPayloadType(
         &program, function.returnType.declaration, 1)
     const result = "fdn_workflow_return"
     cWrite(&builder, cIndent(depth) + cTypeName(&function.returnType) + " " +
@@ -289,7 +261,7 @@ fn cEmitPipelineBody(
         cEmitWorkflowReturnError(
             &builder, &program, &function, result, 2)
         cWrite(&builder, "    }\n")
-        var success = cEnumPayloadType(
+        var success = firEnumPayloadType(
             &program, target.returnType.declaration, 0)
         const last = index + 1 == workflow.steps.len()
         if last {
@@ -297,7 +269,7 @@ fn cEmitPipelineBody(
             cWrite(&builder, "    " + cTypeName(&function.returnType) + " " +
                 output + " = {0};\n")
             if !success.kind.Matches("Invalid") {
-                var targetOutput = cEnumPayloadType(
+                var targetOutput = firEnumPayloadType(
                     &program, function.returnType.declaration, 0)
                 cEmitMoveAssignment(&builder, &program, &targetOutput,
                     output + ".fdn_data." + cPayloadName(0),
@@ -335,7 +307,7 @@ fn cEmitSagaFailure(
 ) void {
     var failedStep = cWorkflowStepAt(&workflow, failed)
     var failedFunction = cFunctionAt(&program, failedStep.function)
-    var originalType = cEnumPayloadType(
+    var originalType = firEnumPayloadType(
         &program, failedFunction.returnType.declaration, 1)
     const original = "fdn_saga_original_error"
     cWrite(&builder, "        " + cTypeName(&originalType) + " " +
@@ -437,10 +409,10 @@ fn cEmitSagaBody(
             const output = "fdn_saga_success"
             cWrite(&builder, "    " + cTypeName(&function.returnType) + " " +
                 output + " = {0};\n")
-            var success = cEnumPayloadType(
+            var success = firEnumPayloadType(
                 &program, target.returnType.declaration, 0)
             if !success.kind.Matches("Invalid") {
-                var targetOutput = cEnumPayloadType(
+                var targetOutput = firEnumPayloadType(
                     &program, function.returnType.declaration, 0)
                 cEmitMoveAssignment(&builder, &program, &targetOutput,
                     output + ".fdn_data." + cPayloadName(0),

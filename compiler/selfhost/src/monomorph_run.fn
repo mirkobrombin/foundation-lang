@@ -29,20 +29,14 @@ fn monomorphizeProgramEntry(
     &source firProgram,
     entry u64
 ) own firProgram {
-    var state = newMonomorphizer()
+    var state = newMonomorphizerWithBuckets(symbolBucketCount(source.functions.len(), 4096))
     instantiateMonomorphDataSymbols(&state, &source, false, "")
     var arguments = newArena<semanticType>()
     state.result.main = instantiateMonomorphFunction(
         &state, &source, entry, &arguments)
     var index u64 = 0
     while index < source.functions.len() {
-        var function = match source.functions.take(index) {
-            None: panic("source function slot is empty")
-            Some(found): found
-        }
-        const root = optionStringPresent(function.cSymbol) && function.hasBody
-        source.functions.restore(index, $function)
-        if root {
+        if firExportedFunction(&source, index) {
             var rootArguments = newArena<semanticType>()
             discard instantiateMonomorphFunction(
                 &state, &source, index, &rootArguments)

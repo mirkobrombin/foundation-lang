@@ -1,0 +1,94 @@
+package foundation.compiler
+
+enum firBranchTarget {
+    Test(firPrimitiveBranch)
+    Block(u64)
+    Fallthrough
+}
+
+fn firKnownCondition(&function firFunction, id u64) Option<bool> {
+    // Suspended tasks can resume inside a block without taking its entry edge.
+    if function.taskFunction return .None
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Boolean(literal): .Some(literal.value)
+        _: .None
+    }
+}
+
+/// Targets one and two name the original source arms. Negation changes
+/// the edge polarity, never the number of evaluations of the operand.
+fn firConditionEntry(&function firFunction, condition u64) firTerminator {
+    var positive = firPrimitiveEdge { target = 1 argument = 0 }
+    var negative = firPrimitiveEdge { target = 2 argument = 0 }
+    var id = condition
+    var remaining = function.expressions.len()
+    while !function.taskFunction {
+        if remaining == 0 { panic("cyclic branch condition") }
+        remaining -= 1
+        const firExpression { value type span } = firExpressionAt(&function, id)
+        discard type
+        discard span
+        match value {
+            Boolean(literal): {
+                return .Jump(if literal.value { positive } else { negative })
+            }
+            Unary(unary): {
+                if !match unary.operation { Not: true _: false } break
+                const swap = positive
+                positive = negative
+                negative = swap
+                id = unary.operand
+            }
+            _: { break }
+        }
+    }
+    .Branch(firPrimitiveBranch {
+        condition = id + 1
+        positive = positive
+        negative = negative
+    })
+}
+
+fn firBranchSuccessor(
+    &function firFunction,
+    condition u64,
+    positive u64,
+    negative Option<u64>
+) firBranchTarget {
+    match firConditionEntry(&function, condition) {
+        Branch(test): { return .Test(test) }
+        Jump(edge): {
+            if edge.target == 1 return .Block(positive)
+        }
+    }
+    match negative {
+        Some(id): .Block(id)
+        None: .Fallthrough
+    }
+}
+
+/// The body is successor zero, the loop exit is successor one.
+/// A constant test needs no condition block or synthetic SSA value.
+fn lowerLoopTest(&function firFunction, condition u64) predicateRegion {
+    var region = predicateRegion { first = 2 }
+    discard region.reachable.add(false)
+    discard region.reachable.add(false)
+    const entry = match firConditionEntry(&function, condition) {
+        Jump(edge): edge.target - 1
+        Branch(branch): {
+            const id = firValueCondition(branch)
+            const yes = branch.positive.target - 1
+            const no = branch.negative.target - 1
+            predicateOperand(&region, &function, id, yes, no, 0)
+        }
+    }
+    setArenaValue<bool>(&region.reachable, entry, true)
+    region
+}
+
+fn firLoopSkipped(&region predicateRegion) bool {
+    region.blocks.len() == 0 && firBoolAt(&region.reachable, 1)
+}

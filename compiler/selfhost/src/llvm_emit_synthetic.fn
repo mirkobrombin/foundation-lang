@@ -3,20 +3,6 @@ package foundation.compiler
 import std.format
 import std.text
 
-fn llvmSyntheticDropParameter(
-    &builder text.Builder,
-    &module llvmModuleEmission,
-    &program firProgram,
-    &function firFunction,
-    &state llvmFunctionEmission,
-    parameter u64
-) void {
-    var valueType = llvmLocalTypeAt(&function, parameter)
-    if valueType.kind.Matches("View") || valueType.kind.Matches("Edit") return
-    llvmEmitLocalDrop(&builder, &module, &program,
-        &function, &state, parameter)
-}
-
 fn llvmSyntheticReturn(
     &program firProgram,
     &builder text.Builder,
@@ -41,21 +27,19 @@ fn llvmEmitStateTransitionBody(
     &state llvmFunctionEmission,
     &transition firStateTransitionFunction
 ) void {
-    if function.parameters.len() == 0 ||
-        !function.returnType.kind.Matches("EnumValue") ||
-        function.returnType.declaration >= program.enums.len() {
-        panic("invalid LLVM state transition function")
-    }
-    const receiverLocal = cU64At(&function.parameters, 0)
-    var receiverType = llvmLocalTypeAt(&function, receiverLocal)
-    if !receiverType.kind.Matches("Edit") ||
-        receiverType.arguments.len() != 1 {
-        panic("invalid LLVM state transition receiver")
-    }
-    var machineType = semanticTypeArgument(&receiverType, 0)
-    if !machineType.kind.Matches("EnumValue") {
-        panic("invalid LLVM state transition receiver")
-    }
+    const firTransitionRoute {
+        receiver as receiverLocal
+        parameter as receiverParameter
+        machine
+        failure
+        accepted as successDrops
+        rejected as errorDrops
+    } = firTransitionPlan(&program, &function, &transition)
+    var receiverType = receiverParameter
+    var machineType = machine
+    var errorType = failure
+    var accepted = successDrops
+    var rejected = errorDrops
     const receiverAddress = llvmLocal(&state, receiverLocal)
     const receiver = llvmLoad(
         &program,
@@ -103,7 +87,7 @@ fn llvmEmitStateTransitionBody(
     match transition.destinationParameter {
         None: {}
         Some(parameter): {
-            var payloadType = cEnumPayloadType(&program,
+            var payloadType = firEnumPayloadType(&program,
                 machineType.declaration, transition.destinationVariant)
             if payloadType.kind.Matches("Invalid") {
                 panic("LLVM state transition payload is missing")
@@ -129,39 +113,11 @@ fn llvmEmitStateTransitionBody(
             }
         }
     }
-    index = 1
-    while index < function.parameters.len() {
-        const parameter = cU64At(&function.parameters, index)
-        var destination = false
-        match transition.destinationParameter {
-            None: {}
-            Some(found): {
-                destination = found == parameter
-            }
-        }
-        if !destination && !firBoolAt(&function.readParameters, index) {
-            llvmSyntheticDropParameter(&builder, &module, &program,
-                &function, &state, parameter)
-        }
-        index += 1
-    }
+    llvmEmitDrops(&builder, &module, &program, &function, &state, &accepted)
     llvmStore(&program, &builder, &state, &tagType, "0", resultTag)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, errorBlock)
-    index = 1
-    while index < function.parameters.len() {
-        const parameter = cU64At(&function.parameters, index)
-        if !firBoolAt(&function.readParameters, index) {
-            llvmSyntheticDropParameter(&builder, &module, &program,
-                &function, &state, parameter)
-        }
-        index += 1
-    }
-    var errorType = cEnumPayloadType(
-        &program, function.returnType.declaration, 1)
-    if errorType.kind.Matches("Invalid") {
-        panic("invalid LLVM state transition function")
-    }
+    llvmEmitDrops(&builder, &module, &program, &function, &state, &rejected)
     const errorPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
     llvmStore(&program, &builder, &state, &errorType,
@@ -186,20 +142,14 @@ fn llvmEmitStateTimeoutBody(
     &state llvmFunctionEmission,
     &timeoutValue firStateTimeoutFunction
 ) void {
-    if function.parameters.len() != 1 ||
-        !function.returnType.kind.Matches("EnumValue") {
-        panic("invalid LLVM state timeout function")
-    }
-    const stateLocal = cU64At(&function.parameters, 0)
-    var stateType = llvmLocalTypeAt(&function, stateLocal)
-    const borrowed = stateType.kind.Matches("View") &&
-        stateType.arguments.len() == 1
-    var machineType = if borrowed {
-        semanticTypeArgument(&stateType, 0)
-    } else { copySemanticType(&stateType) }
-    if !machineType.kind.Matches("EnumValue") {
-        panic("invalid LLVM state timeout parameter")
-    }
+    const firTimeoutRoute {
+        local as stateLocal
+        borrowed
+        parameter
+        machine
+    } = firTimeoutPlan(&program, &function, &timeoutValue)
+    var stateType = parameter
+    var machineType = machine
     const stateAddress = if borrowed {
         const localAddress = llvmLocal(&state, stateLocal)
         llvmLoad(&program, &builder, &state, &stateType, localAddress)
@@ -239,7 +189,7 @@ fn llvmEmitStateTimeoutBody(
         &builder, &state, selected, timeoutBlock, noneBlock)
     llvmBlock(&builder, &state, timeoutBlock)
     llvmStore(&program, &builder, &state, &tagType, "1", resultTag)
-    var durationType = cEnumPayloadType(
+    var durationType = firEnumPayloadType(
         &program, function.returnType.declaration, 1)
     const duration = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
@@ -355,7 +305,7 @@ fn llvmMoveEnumPayload(
     &targetType semanticType,
     targetVariant u64
 ) void {
-    var payloadType = cEnumPayloadType(
+    var payloadType = firEnumPayloadType(
         &program, sourceType.declaration, sourceVariant)
     if payloadType.kind.Matches("Invalid") return
     const sourcePayload = llvmEnumPayloadAddress(
@@ -470,7 +420,7 @@ fn llvmEmitPipelineBody(
                 &function, &state, result, &target.returnType, true)
             return
         }
-        var successType = cEnumPayloadType(
+        var successType = firEnumPayloadType(
             &program, target.returnType.declaration, 0)
         if successType.kind.Matches("Invalid") {
             panic("LLVM non-final pipeline step has no output")
@@ -490,25 +440,6 @@ fn llvmEmitPipelineBody(
         currentOwned = true
         index += 1
     }
-}
-
-fn llvmStructFieldType(
-    &program firProgram,
-    &structure semanticType,
-    field u64
-) semanticType {
-    if !structure.kind.Matches("StructValue") ||
-        structure.declaration >= program.structs.len() {
-        panic("LLVM struct field base is invalid")
-    }
-    var declaration = cStructAt(&program, structure.declaration)
-    var selected = match declaration.fields.take(field) {
-        None: panic("LLVM struct field is invalid")
-        Some(found): found
-    }
-    const result = copySemanticType(&selected.type)
-    declaration.fields.restore(field, $selected)
-    result
 }
 
 fn llvmMoveAddressValue(
@@ -542,7 +473,7 @@ fn llvmEmitSagaFailure(
 ) void {
     var failedStep = cWorkflowStepAt(&workflow, failed)
     var failedFunction = cFunctionAt(&program, failedStep.function)
-    var originalType = cEnumPayloadType(
+    var originalType = firEnumPayloadType(
         &program, failedFunction.returnType.declaration, 1)
     const original = llvmNextTemporary(&state)
     llvmStackSlot(&state, original, llvmTypeName(&program, &originalType))
@@ -586,7 +517,7 @@ fn llvmEmitSagaFailure(
                 llvmConditionalBranch(&builder, &state,
                     failedCompensation, failedBlock, endBlock)
                 llvmBlock(&builder, &state, failedBlock)
-                var failuresType = llvmStructFieldType(
+                var failuresType = firStructFieldType(
                     &program, &workflow.failureDetailsType, 2)
                 if !failuresType.kind.Matches("Array") ||
                     failuresType.arguments.len() != 1 {
@@ -647,7 +578,7 @@ fn llvmEmitSagaFailure(
         &originalType, original, detailsOriginal)
     const detailsCount = llvmStructFieldAddress(&builder, &program,
         &state, details, &workflow.failureDetailsType, 1)
-    var countType = llvmStructFieldType(
+    var countType = firStructFieldType(
         &program, &workflow.failureDetailsType, 1)
     llvmStore(&program, &builder, &state, &countType, failureCount, detailsCount)
     const detailsPayload = llvmEnumPayloadAddress(&program, &builder, &state,

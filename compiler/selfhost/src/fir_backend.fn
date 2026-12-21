@@ -1,0 +1,58 @@
+package foundation.compiler
+
+fn firExportedFunction(&program firProgram, id u64) bool {
+    const function = match program.functions.take(id) {
+        None: panic("FIR function slot is empty")
+        Some(found): found
+    }
+    const exported = function.hasBody && optionStringPresent(function.cSymbol)
+    program.functions.restore(id, $function)
+    exported
+}
+
+// Monomorphizes for one backend: from the test entry, from main, or, for a
+// native library, from the C exports of one package. A library program has
+// no main function.
+fn firBackendProgram(
+    &source firProgram,
+    testEntry Option<u64>,
+    library Option<String>,
+    firstLibraryRoot u64,
+    smallLibraryModule bool
+) own firProgram {
+    match library {
+        Some(packageName): {
+            return monomorphizeLibraryProgram(
+                &source, packageName, firstLibraryRoot, smallLibraryModule)
+        }
+        None: {}
+    }
+    match testEntry {
+        None: monomorphizeProgram(&source)
+        Some(entry): monomorphizeProgramEntry(&source, entry)
+    }
+}
+
+fn firProgramUsesLocals(&program firProgram) bool {
+    var index u64 = 0
+    while index < program.functions.len() {
+        const function = program.functions.take(index) else { panic("missing FIR function") }
+        const found = function.packageName == "std.local"
+        program.functions.restore(index, $function)
+        if found return true
+        index += 1
+    }
+    false
+}
+
+fn firHasDataExports(&program firProgram) bool {
+    var i u64 = 0
+    while i < program.dataSymbols.len() {
+        const symbol = program.dataSymbols.take(i) else { panic("missing data symbol") }
+        const imported = symbol.kind.Matches("Import")
+        program.dataSymbols.restore(i, $symbol)
+        if !imported return true
+        i += 1
+    }
+    false
+}

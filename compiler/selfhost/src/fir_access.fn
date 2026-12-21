@@ -1,0 +1,34 @@
+package foundation.compiler
+
+fn firExpressionAt(&function firFunction, id u64) firExpression {
+    const selected = match function.expressions.take(id) {
+        None: panic("FIR expression slot is empty")
+        Some(found): found
+    }
+    const firExpressionCopy { original value } = copyFirExpression($selected)
+    function.expressions.restore(id, $original)
+    value
+}
+
+fn firStatementAt(&function firFunction, id u64) firStatement {
+    const selected = match function.statements.take(id) {
+        None: panic("FIR statement slot is empty")
+        Some(found): found
+    }
+    const firStatementCopy { original value } = copyFirStatement($selected)
+    function.statements.restore(id, $original)
+    value
+}
+
+fn firBlockAt(&function firFunction, id u64) firBlock {
+    var selected = match function.blocks.take(id) {
+        None: panic("FIR block slot is empty")
+        Some(found): found
+    }
+    const result = firBlock {
+        statements = copyFirU64Arena(&selected.statements)
+        drops = copyFirU64Arena(&selected.drops)
+    }
+    function.blocks.restore(id, $selected)
+    result
+}

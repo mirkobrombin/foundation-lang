@@ -376,6 +376,19 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
         endif()
     endif()
 
+    if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_program(FOUNDATION_LLVM_OPT
+            NAMES opt-${LLVM_VERSION_MAJOR} opt
+            HINTS "${LLVM_TOOLS_BINARY_DIR}"
+        )
+        if(FOUNDATION_LLVM_OPT)
+            execute_process(COMMAND "${FOUNDATION_LLVM_OPT}" --version
+                OUTPUT_VARIABLE opt_version RESULT_VARIABLE opt_status)
+            if(opt_status EQUAL 0 AND opt_version MATCHES "LLVM version ${LLVM_VERSION_MAJOR}[.]")
+                set(FOUNDATION_THIN_RUNTIME ON)
+            endif()
+        endif()
+    endif()
     set(FOUNDATION_RUNTIME_BITCODE_OUTPUTS)
     foreach(runtime_triple IN LISTS FOUNDATION_RUNTIME_BITCODE_TRIPLES)
         set(FOUNDATION_RUNTIME_BITCODE_DIRECTORY
@@ -421,6 +434,18 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
         )
         list(APPEND FOUNDATION_RUNTIME_BITCODE_OUTPUTS "${FOUNDATION_RUNTIME_BITCODE}")
         install(FILES "${FOUNDATION_RUNTIME_BITCODE}" DESTINATION "runtime/bitcode/${runtime_triple}")
+        if(FOUNDATION_THIN_RUNTIME)
+            set(thin_runtime "${FOUNDATION_RUNTIME_BITCODE_DIRECTORY}/foundation-runtime.thin.bc")
+            add_custom_command(
+                OUTPUT "${thin_runtime}"
+                COMMAND "${FOUNDATION_LLVM_OPT}" -module-summary -module-hash
+                    "${FOUNDATION_RUNTIME_BITCODE}" -o "${thin_runtime}"
+                DEPENDS "${FOUNDATION_RUNTIME_BITCODE}" "${FOUNDATION_LLVM_OPT}"
+                VERBATIM
+            )
+            list(APPEND FOUNDATION_RUNTIME_BITCODE_OUTPUTS "${thin_runtime}")
+            install(FILES "${thin_runtime}" DESTINATION "runtime/bitcode/${runtime_triple}")
+        endif()
     endforeach()
     add_custom_target(foundation_runtime_bitcode ALL DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OUTPUTS})
 endif()
@@ -2952,11 +2977,36 @@ if(BUILD_TESTING)
         ENVIRONMENT "ASAN_OPTIONS=allocator_may_return_null=1"
     )
     add_test(NAME runtime.allocation-counters COMMAND foundation_runtime_counter_test)
+    set(FOUNDATION_SELFHOST_LLVM_SHARDS "1" CACHE STRING "Number of CTest shards for the LLVM self-host tests")
+    if(NOT FOUNDATION_SELFHOST_LLVM_SHARDS MATCHES "^[1-9][0-9]*$" OR
+       FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 16)
+        message(FATAL_ERROR "FOUNDATION_SELFHOST_LLVM_SHARDS must be between 1 and 16")
+    endif()
+    set(selfhost_llvm_tests)
+    foreach(shard RANGE 1 ${FOUNDATION_SELFHOST_LLVM_SHARDS})
+        set(test_name compiler.selfhost.llvm)
+        set(shard_options)
+        if(FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 1)
+            string(APPEND test_name ".${shard}")
+            set(shard_options --shard "${shard}/${FOUNDATION_SELFHOST_LLVM_SHARDS}")
+        endif()
+        add_test(
+            NAME ${test_name}
+            COMMAND $<TARGET_FILE:foundationc> test
+                ${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost
+                --backend llvm ${shard_options}
+        )
+        if(FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 1)
+            set_tests_properties(${test_name} PROPERTIES PROCESSORS 2)
+        endif()
+        list(APPEND selfhost_llvm_tests "${test_name}")
+    endforeach()
     add_test(
-        NAME compiler.selfhost.llvm
-        COMMAND $<TARGET_FILE:foundationc> test
-            ${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost
-            --backend llvm
+        NAME compiler.test.shards
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/json-take-key-cleanup.fn
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-test-shards.cmake
     )
     add_test(
         NAME compiler.selfhost.c
@@ -2965,7 +3015,7 @@ if(BUILD_TESTING)
             --backend c
     )
     set_tests_properties(
-        compiler.selfhost.llvm
+        ${selfhost_llvm_tests}
         compiler.selfhost.c
         PROPERTIES
             TIMEOUT ${FOUNDATION_SELFHOST_TEST_TIMEOUT}

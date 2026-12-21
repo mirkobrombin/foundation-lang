@@ -185,7 +185,7 @@ fn llvmEmitTaskFrameTypes(
             if wrote { llvmWrite(&builder, ", ") }
             llvmWrite(&builder, "i1")
             wrote = true
-            if cTaskSuspensionCount(&function) != 0 {
+            if firTaskSuspensionCount(&function) != 0 {
                 llvmWrite(&builder, ", i32")
                 var local u64 = 0
                 while local < function.locals.len() {
@@ -292,8 +292,7 @@ fn llvmTaskSuspend(
     &function firFunction,
     &state llvmFunctionEmission
 ) void {
-    state.taskState += 1
-    const taskState = state.taskState
+    const taskState = state.resumes.suspend()
     const functionID = state.function
     const taskFrame = "" + state.taskFrame
     const stateField = llvmTaskStateField(&function)
@@ -316,15 +315,27 @@ fn llvmEmitTaskWaitExpression(
     wait firTaskWaitExpression,
     &valueType semanticType
 ) llvmEmittedValue {
-    var emittedTask = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, wait.taskValue)
-    if emittedTask.diverges return emittedTask
-    const taskAddress = llvmEnsureAddress(&program, &builder, &state, &emittedTask)
-    const operand = llvmExpressionAt(&function, wait.taskValue)
-    llvmSetLocation(&state, operand.span)
+    const plan = firPlanWait(&function, wait)
+    const direct = match plan.local {
+        None: false
+        Some(local): match llvmActiveLocal(&state, local) {
+            None: true
+            Some(active): { discard active false }
+        }
+    }
+    const taskAddress = if direct {
+        const local = plan.local else { panic("missing wait handle") }
+        llvmLocal(&state, local)
+    } else {
+        var emittedTask = llvmEmitExpression(&builder, &module, &program,
+            &function, &state, wait.taskValue)
+        if emittedTask.diverges return emittedTask
+        llvmEnsureAddress(&program, &builder, &state, &emittedTask)
+    }
+    llvmSetLocation(&state, plan.span)
     llvmRequireExternal(
         &module, "fdn_task_wait", "void @fdn_task_wait(ptr, ptr)")
-    if valueType.kind.Matches("Void") {
+    if plan.empty {
         llvmInstruction(&builder, &state, "call void @fdn_task_wait(ptr " +
             taskAddress + ", ptr null)")
         return llvmVoidValue()
@@ -406,14 +417,7 @@ fn llvmEmitWaitSuspension(
     wait firTaskWaitExpression,
     resultLocal Option<u64>
 ) void {
-    const taskExpression = cExpressionAt(&function, wait.taskValue)
-    const firExpression { value type span } = taskExpression
-    discard type
-    discard span
-    const taskLocal = match value {
-        Move(payload): payload.local
-        _: panic("LLVM suspending task wait does not consume a local handle")
-    }
+    const taskLocal = firPollHandle(firPlanWait(&function, wait), resultLocal)
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
     llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
@@ -460,22 +464,15 @@ fn llvmStoreTaskArguments(
     &arguments arena<u64>,
     &storages arena<u64>,
     &parameters arena<u64>
-) void {
-    if arguments.len() != storages.len() {
-        panic("LLVM suspending call has invalid argument storage")
-    }
+) bool {
+    var ordered = firSuspensionArguments(&arguments, &storages, &parameters)
     var index u64 = 0
-    while index < arguments.len() {
+    while index < ordered.len() {
+        const slot = ordered.take(index) else { panic("missing suspension argument") }
         var emitted = llvmEmitExpression(&builder, &module, &program,
-            &function, &state, cU64At(&arguments, index))
-        if emitted.diverges return
-        const parameter = if parameters.len() == 0 {
-            index
-        } else { cU64At(&parameters, index) }
-        if parameter >= storages.len() {
-            panic("LLVM suspending call argument mapping is invalid")
-        }
-        const storage = cU64At(&storages, parameter)
+            &function, &state, slot.expression)
+        if emitted.diverges return false
+        const storage = slot.storage
         var storageType = llvmLocalTypeAt(&function, storage)
         const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         const storageAddress = llvmLocal(&state, storage)
@@ -484,6 +481,7 @@ fn llvmStoreTaskArguments(
         llvmActivateLocal(&builder, &program, &function, &state, storage)
         index += 1
     }
+    true
 }
 
 fn llvmMoveTaskLocal(
@@ -529,8 +527,8 @@ fn llvmEmitBlockingSuspension(
     var arguments = copyFirU64Arena(&blocking.arguments)
     var storages = copyFirU64Arena(&blocking.argumentStorages)
     var parameters = copyFirU64Arena(&blocking.argumentParameters)
-    llvmStoreTaskArguments(&builder, &module, &program, &function, &state,
-        &arguments, &storages, &parameters)
+    if !llvmStoreTaskArguments(&builder, &module, &program, &function, &state,
+        &arguments, &storages, &parameters) return
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
     llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
@@ -584,8 +582,8 @@ fn llvmEmitCallbackSuspension(
     var arguments = copyFirU64Arena(&callback.arguments)
     var storages = copyFirU64Arena(&callback.argumentStorages)
     var parameters = copyFirU64Arena(&callback.argumentParameters)
-    llvmStoreTaskArguments(&builder, &module, &program, &function, &state,
-        &arguments, &storages, &parameters)
+    if !llvmStoreTaskArguments(&builder, &module, &program, &function, &state,
+        &arguments, &storages, &parameters) return
     llvmTaskSuspend(&builder, &program, &function, &state)
     const expression = cExpressionAt(&function, expressionID)
     llvmEmitTaskLocation(&program, &builder, &module, &state, expression.span)
@@ -815,7 +813,7 @@ fn llvmEmitChannelSuspension(
             const receiverAddress = llvmLocal(&state, value.receiver)
             const receiver = llvmLoad(&program, &builder, &state, &receiverType,
                 receiverAddress)
-            var payload = cEnumPayloadType(
+            var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
             var payloadAddress = "null"
             if !payload.kind.Matches("Invalid") {
@@ -914,31 +912,29 @@ fn llvmEmitSpawnExpression(
     spawnValue firSpawnExpression,
     &valueType semanticType
 ) llvmEmittedValue {
-    const expression = cExpressionAt(&function, spawnValue.call)
-    const firExpression { value type span } = expression
-    discard type
-    discard span
-    var call = match value {
-        Call(found): found
-        _: panic("LLVM spawn did not lower to a task call")
-    }
-    if !cCallKindFunction(call.kind) ||
-        call.function >= program.functions.len() {
-        panic("LLVM spawn did not lower to a task call")
-    }
-    var target = cFunctionAt(&program, call.function)
-    if !target.taskFunction {
-        panic("LLVM spawn did not lower to a task call")
-    }
+    const firSpawnPlan { call as selected target as callee lastEdge } =
+        firPlanSpawn(&program, &function, spawnValue)
+    var call = selected
+    var target = callee
+    const mark = state.construction.mark()
     var values = newArena<String>()
     var index u64 = 0
     while index < call.arguments.len() {
+        const argument = cU64At(&call.arguments, index)
         var emitted = llvmEmitExpression(&builder, &module, &program,
-            &function, &state, cU64At(&call.arguments, index))
-        if emitted.diverges return emitted
+            &function, &state, argument)
+        if emitted.diverges {
+            state.construction.complete(mark)
+            return emitted
+        }
+        if index < lastEdge && firPendingTransfer(&function, &call, index) {
+            const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
+            state.construction.initialized(argument, address, 1, false)
+        }
         discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
         index += 1
     }
+    state.construction.complete(mark)
     const frameType = llvmTaskFrameName(&program, call.function)
     const frameEnd = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, frameEnd + " = getelementptr " +
@@ -1218,7 +1214,7 @@ fn llvmEmitSelectStatement(
             }
         } else {
             var resultType = llvmLocalTypeAt(&function, arm.resultStorage)
-            var payload = cEnumPayloadType(
+            var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
             if !payload.kind.Matches("Invalid") {
                 const resultAddress = llvmLocal(
@@ -1355,7 +1351,7 @@ fn llvmEmitSelectStatement(
             Some(binding): {
                 var resultType = llvmLocalTypeAt(
                     &function, arm.resultStorage)
-                var payloadType = cEnumPayloadType(
+                var payloadType = firEnumPayloadType(
                     &program, resultType.declaration, 0)
                 const resultAddress = llvmLocal(
                     &state, arm.resultStorage)
@@ -1534,7 +1530,7 @@ fn llvmEmitTaskPoll(
     llvmInstruction(&builder, &state, "%fdn_previous_cancellation = " +
         "call i1 @fdn_task_cancellation_enter(i1 " +
         "%fdn_cancellation_requested)")
-    const suspensions = cTaskSuspensionCount(&function)
+    const suspensions = firTaskSuspensionCount(&function)
     if suspensions == 0 {
         const argumentsActive = llvmTaskFrameField(&builder, &program,
             &state, id, "%fdn_frame",
@@ -1592,16 +1588,7 @@ fn llvmEmitTaskPoll(
         id, "%fdn_frame", taskStateField)
     var stateType = i32SemanticType()
     const current = llvmLoad(&program, &builder, &state, &stateType, stateAddress)
-    var switchValue = "switch i32 " + current +
-        ", label %task.invalid [ i32 0, label %task.initial"
-    var taskState u64 = 1
-    while taskState <= suspensions {
-        switchValue = switchValue + " i32 " + format.U64(taskState) +
-            ", label %task.resume." + format.U64(taskState)
-        taskState += 1
-    }
-    llvmInstruction(&builder, &state, switchValue + " ]")
-    state.terminated = true
+    llvmBranch(&builder, &state, "task.dispatch")
     llvmBlock(&builder, &state, "task.invalid")
     llvmRequireExternal(&module, "fdn_panic_cstr",
         "void @fdn_panic_cstr(ptr)")
@@ -1646,9 +1633,19 @@ fn llvmEmitTaskPoll(
             state.terminated = true
         }
     }
-    if state.taskState != suspensions {
-        panic("LLVM task suspension count changed during emission")
+    llvmBlock(&builder, &state, "task.dispatch")
+    var switchValue = "switch i32 " + current +
+        ", label %task.invalid [ i32 0, label %task.initial"
+    const dispatch = state.resumes.dispatch()
+    var taskState u64 = 1
+    while taskState < dispatch.limit {
+        const edge = dispatch.edge(taskState)
+        switchValue = switchValue + " i32 " + format.U64(edge.value) +
+            ", label %task.resume." + format.U64(edge.block)
+        taskState += 1
     }
+    llvmInstruction(&builder, &state, switchValue + " ]")
+    state.terminated = true
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
@@ -1979,7 +1976,7 @@ fn llvmEmitTaskDropFrame(
     }
     llvmBranch(&builder, &state, "arguments.end")
     llvmBlock(&builder, &state, "arguments.end")
-    if cTaskSuspensionCount(&function) != 0 {
+    if firTaskSuspensionCount(&function) != 0 {
         llvmPrepareTaskLocals(&builder, &program, &function,
             &state, id, "%fdn_frame")
         var local = function.locals.len()

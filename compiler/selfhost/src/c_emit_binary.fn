@@ -1,29 +1,94 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
-fn cBinaryAnd(value firBinaryOperator) bool {
-    match value { And: true _: false }
+fn cEmitPredicate(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    binary firBinaryExpression,
+    depth u64
+) cEmittedExpression {
+    var region = lowerPredicate(&function, binary)
+    const result = cNextTemporary(&state)
+    const prefix = result + "_block_"
+    const indent = cIndent(depth)
+    cWrite(&builder, indent + "bool " + result + ";\n")
+    cEmitPredicateBlocks(&builder, &program, &function, &state, &region, result, depth)
+    if !firBoolAt(&region.reachable, 0) return cEmitted("", true)
+    cWrite(&builder, indent + prefix + "0: ;\n")
+    cEmitted($result, false)
 }
 
-fn cBinaryOr(value firBinaryOperator) bool {
-    match value { Or: true _: false }
-}
-
-fn cBinaryArithmetic(value firBinaryOperator) bool {
-    match value {
-        Add: true
-        Subtract: true
-        Multiply: true
-        Divide: true
-        Remainder: true
-        ShiftLeft: true
-        ShiftRight: true
-        BitwiseAnd: true
-        BitwiseXor: true
-        BitwiseOr: true
-        _: false
+fn cEmitPredicateBlocks(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &region predicateRegion,
+    result String,
+    depth u64
+) void {
+    const prefix = result + "_block_"
+    const indent = cIndent(depth)
+    const entry = region.reachable.len() - 1
+    var id = entry
+    while id >= region.first {
+        const current = id
+        id -= 1
+        const block = predicateTake(&region, current) else { continue }
+        if current != entry {
+            cWrite(&builder, indent + prefix + format.U64(current) + ":\n")
+        }
+        cWrite(&builder, indent + "{\n")
+        var value = cEmitExpression(
+            &builder, &program, &function, &state, block.expression, depth + 1)
+        if !value.diverges {
+            const layout = predicateConnect(&region, block)
+            const output = if firPassesValue(layout) {
+                result + " = "
+            } else {
+                match layout.alternate {
+                    None: "(void)"
+                    Some(edge): { discard edge "bool " + result + " = " }
+                }
+            }
+            cWrite(&builder, cIndent(depth + 1) + output + "(" + value.value + ");\n")
+            cEmitCleanups(&builder, &program, &value, depth + 1)
+            match layout.alternate {
+                None: {}
+                Some(edge): {
+                    const test = if layout.onTrue { "" + result } else { "!" + result }
+                    cWrite(&builder, cIndent(depth + 1) + "if (" + test + ") goto " +
+                        prefix + format.U64(edge.target) + ";\n")
+                }
+            }
+            cWrite(&builder, cIndent(depth + 1) + "goto " + prefix +
+                format.U64(layout.next.target) + ";\n")
+        }
+        cWrite(&builder, indent + "}\n")
     }
+}
+
+/// The runtime's location-aware helpers fuse the guard chain and operation.
+fn cGuardedDivision(
+    &type semanticType,
+    remainder bool,
+    left String,
+    right String,
+    location String
+) String {
+    const region = firCheckedDivision(isSignedSemanticInteger(&type), remainder)
+    const suffix = match region.operation {
+        SignedDivide: "_divide_at("
+        UnsignedDivide: "_divide_at("
+        SignedRemainder: "_remainder_at("
+        UnsignedRemainder: "_remainder_at("
+        _: panic("invalid C division operation")
+    }
+    "fdn_" + cTypeTag(&type) + suffix + left + ", " + right + location + ")"
 }
 
 fn cArithmeticValue(
@@ -63,11 +128,9 @@ fn cArithmeticValue(
         Divide: if isSemanticFloating(&valueType) {
             left + " / " + right
         } else {
-            "fdn_" + cTypeTag(&valueType) + "_divide_at(" + left +
-                ", " + right + location + ")"
+            cGuardedDivision(&valueType, false, left, right, location)
         }
-        Remainder: "fdn_" + cTypeTag(&valueType) + "_remainder_at(" +
-            left + ", " + right + location + ")"
+        Remainder: cGuardedDivision(&valueType, true, left, right, location)
         ShiftLeft: "fdn_" + cTypeTag(&valueType) + "_shift_left_at(" +
             left + ", " + right + location + ")"
         ShiftRight: "fdn_" + cTypeTag(&valueType) + "_shift_right_at(" +
@@ -104,13 +167,30 @@ fn cComparisonValue(
     }
 }
 
+fn cLiteralDivision(
+    step firDivisionStep,
+    &type semanticType,
+    left String,
+    right String
+) String {
+    const operand = match step.operation {
+        LogicalShift: " >> " + format.U64(step.operand)
+        Mask: " & UINT64_C(" + format.U64(step.operand) + ")"
+        SignedDivide: " / " + right
+        UnsignedDivide: " / " + right
+        SignedRemainder: " % " + right
+        UnsignedRemainder: " % " + right
+    }
+    "(" + cTypeName(&type) + ")((" + left + ")" + operand + ")"
+}
+
 fn cArithmeticUnchecked(
     operation firBinaryOperator,
     &valueType semanticType,
     left String,
     right String
 ) String {
-    if !isSemanticInteger(&valueType) || isSemanticFloating(&valueType) {
+    if !firDirectArithmetic(operation, &valueType) {
         return ""
     }
     const typeName = cTypeName(&valueType)
@@ -124,6 +204,25 @@ fn cArithmeticUnchecked(
     }
 }
 
+// A C place is still a deferred read. Freeze its scalar value before
+// emitting a later operand that may write through the same place.
+fn cSnapshotOperand(
+    &builder text.Builder,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    id u64,
+    &emitted cEmittedExpression,
+    depth u64
+) void {
+    if !firIsPlaceExpression(&function, id) return
+    var type = cExpressionTypeAt(&function, id)
+    if !isSemanticNumeric(&type) && !type.kind.Matches("Bool") return
+    const temporary = cNextTemporary(&state)
+    cWrite(&builder, cIndent(depth) + cTypeName(&type) + " " +
+        temporary + " = " + emitted.value + ";\n")
+    emitted.value = temporary
+}
+
 fn cEmitBinaryExpression(
     &builder text.Builder,
     &program firProgram,
@@ -135,52 +234,72 @@ fn cEmitBinaryExpression(
     depth u64,
     proved bool
 ) cEmittedExpression {
-    var left = cEmitExpression(
-        &builder, &program, &function, &state, binary.left, depth)
-    if left.diverges return left
-    if cBinaryAnd(binary.operation) || cBinaryOr(binary.operation) {
-        const temporary = cNextTemporary(&state)
-        cWrite(&builder, cIndent(depth) + "bool " + temporary + " = " +
-            left.value + ";\n")
-        cEmitCleanups(&builder, &program, &left, depth)
-        const condition = if cBinaryAnd(binary.operation) {
-            "" + temporary
-        } else {
-            "!" + temporary
-        }
-        cWrite(&builder, cIndent(depth) + "if (" + condition + ") {\n")
-        var right = cEmitExpression(
-            &builder, &program, &function, &state, binary.right, depth + 1)
-        if !right.diverges {
-            cWrite(&builder, cIndent(depth + 1) + temporary + " = " +
-                right.value + ";\n")
-            cEmitCleanups(&builder, &program, &right, depth + 1)
-        }
-        cWrite(&builder, cIndent(depth) + "}\n")
-        return cEmitted($temporary, false)
+    if firLogical(binary.operation) {
+        return cEmitPredicate(&builder, &program, &function, &state, binary, depth)
     }
+    var prefix = firTextPrefixFor(&function, binary, valueType.kind)
+    var left = cEmitExpression(
+        &builder, &program, &function, &state, prefix.first, depth)
+    if left.diverges return left
+    var i = prefix.steps.len()
+    while i > 0 {
+        i -= 1
+        const step = prefix.step(i)
+        const next = cEmitBinaryStep(&builder, &program, &function, &state,
+            &left, step.binary, &valueType, step.span, depth, false)
+        if next.diverges return next
+        left = next
+    }
+    cEmitBinaryStep(&builder, &program, &function, &state,
+        &left, binary, &valueType, span, depth, proved)
+}
 
+fn cEmitBinaryStep(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &left cEmittedExpression,
+    binary firBinaryExpression,
+    &valueType semanticType,
+    span sourceSpan,
+    depth u64,
+    proved bool
+) cEmittedExpression {
+
+    const mark = state.construction.mark()
+    if firPendingOperand(&function, binary) {
+        state.construction.initialized(binary.left, left.value, 1, false)
+    }
     if firExpressionDiverges(
         &program, &function, state.function, binary.right) {
         cEmitDiscardValue(&builder, &left, depth)
-        return cEmitExpression(
+        const result = cEmitExpression(
             &builder, &program, &function, &state, binary.right, depth)
+        state.construction.complete(mark)
+        return result
     }
+    cSnapshotOperand(&builder, &function, &state, binary.left, &left, depth)
     var right = cEmitExpression(
         &builder, &program, &function, &state, binary.right, depth)
+    state.construction.complete(mark)
     if right.diverges return right
     const temporary = cNextTemporary(&state)
-    if cBinaryArithmetic(binary.operation) {
-        if cArithmeticCalls(binary.operation, &valueType) {
-            cEmitLocation(&builder, span, depth)
-        }
-        var arithmetic = cArithmeticValue(binary.operation, &valueType,
-            left.value, right.value, cLocationArguments(span))
-        if proved {
-            const unchecked = cArithmeticUnchecked(
-                binary.operation, &valueType, left.value, right.value)
-            if !text.IsEmpty(unchecked) {
-                arithmetic = unchecked
+    if firBinaryArithmetic(binary.operation) {
+        const signed = isSignedSemanticInteger(&valueType)
+        const arithmetic = match firLiteralDivision(&function, binary, signed) {
+            Some(step): cLiteralDivision(step, &valueType, left.value, right.value)
+            None: {
+                if cArithmeticCalls(binary.operation, &valueType) {
+                    cEmitLocation(&builder, span, depth)
+                }
+                const direct = if proved {
+                    cArithmeticUnchecked(binary.operation, &valueType, left.value, right.value)
+                } else { "" }
+                if text.IsEmpty(direct) {
+                    cArithmeticValue(binary.operation, &valueType,
+                        left.value, right.value, cLocationArguments(span))
+                } else { direct }
             }
         }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +

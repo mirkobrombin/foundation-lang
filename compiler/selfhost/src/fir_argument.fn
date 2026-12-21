@@ -1,0 +1,245 @@
+package foundation.compiler
+
+struct firCallable {
+    signature semanticType
+    borrowed bool
+    external bool
+    variadic bool
+    fixed u64
+}
+
+fn firCallablePlan($storage semanticType) firCallable {
+    var signature = storage
+    const borrowed = signature.kind.Matches("View") || signature.kind.Matches("Edit")
+    if borrowed {
+        if signature.arguments.len() != 1 { panic("invalid callable loan") }
+        signature = semanticTypeArgument(&signature, 0)
+    }
+    if !signature.kind.Matches("Function") || signature.arguments.len() == 0 {
+        panic("invalid function value")
+    }
+    const fixed = signature.arguments.len() - 1
+    const external = isCSemanticFunction(&signature)
+    const variadic = isVariadicCSemanticFunction(&signature)
+    firCallable {
+        signature = signature
+        borrowed = borrowed
+        external = external
+        variadic = variadic
+        fixed = fixed
+    }
+}
+
+/// Keep evaluation in source order. Build the inverse only when a consumer
+/// requests parameter order, and validate the entire permutation first.
+fn firPrepareArguments(&call firCallExpression) void {
+    if call.argumentsChecked || call.argumentParameters.len() == 0 return
+    const count = call.arguments.len()
+    var sources = arena<u64> { root = .None length = 0 }
+    firArgumentPermutation(count, &call.argumentParameters, &sources)
+    call.argumentSources = sources
+    call.argumentsChecked = true
+}
+
+fn firArgumentPermutation(count u64, &parameters arena<u64>, &sources arena<u64>) void {
+    if parameters.len() == 0 return
+    if parameters.len() != count {
+        panic("call argument mapping has the wrong size")
+    }
+    var first u64 = 0
+    while first < count && cU64At(&parameters, first) == first {
+        first += 1
+    }
+    if first == count return
+    var index u64 = 0
+    while index < count {
+        discard sources.add(count)
+        index += 1
+    }
+    var source u64 = 0
+    while source < count {
+        const parameter = cU64At(&parameters, source)
+        if parameter >= count || cU64At(&sources, parameter) != count {
+            panic("call argument mapping is invalid")
+        }
+        setArenaValue<u64>(&sources, parameter, source)
+        source += 1
+    }
+}
+
+/// Pointer representation changes have no memory access of their own.
+enum firPointerOp {
+    Null
+    IsNull
+    Cast
+    FromAddress
+    Address
+}
+
+fn firPointerOperation(&call firCallExpression) Option<firPointerOp> {
+    const operation firPointerOp = match call.kind {
+        Null: {
+            if call.arguments.len() != 0 { panic("null has value arguments") }
+            return .Some(.Null)
+        }
+        IsNull: .IsNull
+        PointerCast: {
+            if call.typeArguments.len() != 1 { panic("invalid pointer cast type") }
+            .Cast
+        }
+        PointerFromAddress: .FromAddress
+        PointerAddress: .Address
+        _: { return .None }
+    }
+    if call.arguments.len() != 1 { panic("invalid pointer operation arity") }
+    .Some(operation)
+}
+
+fn firRawMemoryCall(value firCallKind) bool {
+    match value {
+        AddressOf: true
+        VolatileRead: true
+        VolatileWrite: true
+        CopyMemory: true
+        SetMemory: true
+        _: false
+    }
+}
+
+struct firMemoryTransfer {
+    copy bool
+}
+
+fn firMemoryTransferFor(&call firCallExpression) Option<firMemoryTransfer> {
+    const copy = match call.kind {
+        CopyMemory: true
+        SetMemory: false
+        _: { return .None }
+    }
+    if call.arguments.len() != 3 || call.typeArguments.len() != 3 {
+        panic("memory operation has invalid arguments")
+    }
+    firPrepareArguments(&call)
+    .Some(firMemoryTransfer { copy = copy })
+}
+
+fn firArgumentSource(&call firCallExpression, parameter u64) u64 {
+    firPrepareArguments(&call)
+    if call.argumentSources.len() == 0 return parameter
+    cU64At(&call.argumentSources, parameter)
+}
+
+fn firArgumentParameter(&call firCallExpression, source u64) u64 {
+    firPrepareArguments(&call)
+    if call.argumentParameters.len() == 0 return source
+    cU64At(&call.argumentParameters, source)
+}
+
+/// Only a non-local transfer can run the pending prefix. A panic or a
+/// return inside another function does not exit the caller through it.
+fn firArgumentEdge(&function firFunction, id u64, depth u64) bool {
+    if depth >= 64 return true
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(item): { discard item false }
+        Floating(item): { discard item false }
+        Boolean(item): { discard item false }
+        StringValue(item): { discard item false }
+        Local(item): { discard item false }
+        Read(item): { discard item false }
+        Move(item): { discard item false }
+        FunctionValue(item): { discard item false }
+        Field(item): firArgumentEdge(&function, item.base, depth + 1)
+        Unary(item): firArgumentEdge(&function, item.operand, depth + 1)
+        Ownership(item): firArgumentEdge(&function, item.operand, depth + 1)
+        Index(item): firArgumentEdge(&function, item.base, depth + 1) ||
+            firArgumentEdge(&function, item.index, depth + 1)
+        Binary(item): firArgumentEdge(&function, item.left, depth + 1) ||
+            firArgumentEdge(&function, item.right, depth + 1)
+        Call(item): {
+            var call = item
+            var i u64 = 0
+            while i < call.arguments.len() {
+                const child = cU64At(&call.arguments, i)
+                if firArgumentEdge(&function, child, depth + 1) return true
+                i += 1
+            }
+            false
+        }
+        _: true
+    }
+}
+
+/// Arguments before this source index can still be abandoned. Index zero
+/// also represents a call that cannot abandon any evaluated argument.
+fn firLastArgumentEdge(&function firFunction, &call firCallExpression) u64 {
+    if function.taskFunction || call.arguments.len() < 2 return 0
+    if !match call.kind { Function: true _: false } return 0
+    var first u64 = 0
+    while first + 1 < call.arguments.len() {
+        if firPendingTransfer(&function, &call, first) break
+        first += 1
+    }
+    var i = call.arguments.len()
+    while i > first + 1 {
+        i -= 1
+        const arg = cU64At(&call.arguments, i)
+        if firArgumentEdge(&function, arg, 0) return i
+    }
+    0
+}
+
+/// A direct call receives owned arguments only once evaluation reaches
+/// the call. A control transfer in a later argument leaves them with us.
+fn firPendingTransfer(
+    &function firFunction,
+    &call firCallExpression,
+    index u64
+) bool {
+    if function.taskFunction || index + 1 >= call.arguments.len() return false
+    if !match call.kind { Function: true _: false } return false
+    const id = cU64At(&call.arguments, index)
+    const kind = firExpressionTypeKind(&function, id)
+    kind.Matches("Own") || kind.Matches("StringValue") ||
+        kind.Matches("StructValue") || kind.Matches("EnumValue") || kind.Matches("Array")
+}
+
+fn firSliceElement(&type semanticType) Option<semanticTypeKind> {
+    const target = firLoanKind(&type) else { return .None }
+    if !target.Matches("Slice") return .None
+    var slice = semanticTypeArgument(&type, 0)
+    if !slice.kind.Matches("Slice") || slice.arguments.len() != 1 return .None
+    const element = semanticTypeArgument(&slice, 0)
+    .Some(element.kind)
+}
+
+fn firStringSlice(&type semanticType) bool {
+    if !type.kind.Matches("View") return false
+    const kind = firSliceElement(&type) else { return false }
+    kind.Matches("StringValue")
+}
+
+fn firLoanKind(&type semanticType) Option<semanticTypeKind> {
+    if !type.kind.Matches("View") && !type.kind.Matches("Edit") return .None
+    if type.arguments.len() != 1 return .None
+    const target = semanticTypeArgument(&type, 0)
+    .Some(target.kind)
+}
+
+fn firRecordLoan(&type semanticType) bool {
+    const kind = firLoanKind(&type) else { return false }
+    kind.Matches("StructValue")
+}
+
+fn firEnumLoan(&type semanticType) bool {
+    const kind = firLoanKind(&type) else { return false }
+    kind.Matches("EnumValue")
+}
+
+fn firStringView(&type semanticType) bool {
+    if !type.kind.Matches("View") || type.arguments.len() != 1 return false
+    const target = semanticTypeArgument(&type, 0)
+    target.kind.Matches("StringValue")
+}

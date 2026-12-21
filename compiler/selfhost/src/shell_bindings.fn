@@ -152,23 +152,3 @@ fn appendShellBindings(
         index += 1
     }
 }
-
-fn retainShellBindings(
-    &session llvmSession,
-    $bindings own arena<shellBinding>
-) own arena<shellBinding> {
-    var pending = bindings
-    var retained = newArena<shellBinding>()
-    var index u64 = 0
-    while index < pending.len() {
-        const binding = match pending.take(index) {
-            None: panic("fnsh binding slot is empty")
-            Some(value): value
-        }
-        if !binding.managed || session.BindingLive(binding.slot) {
-            discard retained.add($binding)
-        }
-        index += 1
-    }
-    retained
-}

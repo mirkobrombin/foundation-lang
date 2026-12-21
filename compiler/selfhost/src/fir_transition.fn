@@ -1,0 +1,76 @@
+package foundation.compiler
+
+/// A rejected transition keeps the receiver and releases every consumed
+/// argument. On success the destination payload belongs to the new state.
+struct firTransitionRoute {
+    receiver u64
+    parameter semanticType
+    machine semanticType
+    failure semanticType
+    accepted own arena<u64>
+    rejected own arena<u64>
+}
+
+fn firValidateSources(&sources arena<u64>, count u64) void {
+    var index u64 = 0
+    while index < sources.len() {
+        if cU64At(&sources, index) >= count { panic("invalid state source") }
+        index += 1
+    }
+}
+
+fn firTransitionPlan(
+    &program firProgram,
+    &function firFunction,
+    &transition firStateTransitionFunction
+) firTransitionRoute {
+    if function.parameters.len() == 0 || !function.returnType.kind.Matches("EnumValue") {
+        panic("invalid state transition function")
+    }
+    const result = function.returnType.declaration
+    if firEnumVariantCount(&program, result) != 2 { panic("invalid state transition result") }
+    const failure = firEnumPayloadType(&program, result, 1)
+    if !failure.kind.Matches("EnumValue") { panic("invalid state transition error") }
+    const receiver = cU64At(&function.parameters, 0)
+    var parameter = cLocalTypeAt(&function, receiver)
+    if !parameter.kind.Matches("Edit") || parameter.arguments.len() != 1 {
+        panic("invalid state transition receiver")
+    }
+    const machine = semanticTypeArgument(&parameter, 0)
+    if !machine.kind.Matches("EnumValue") { panic("invalid state machine") }
+    const count = firEnumVariantCount(&program, machine.declaration)
+    firValidateSources(&transition.sourceVariants, count)
+    if transition.destinationVariant >= count { panic("invalid state destination") }
+    var route = firTransitionRoute {
+        receiver = receiver
+        parameter = parameter
+        machine = machine
+        failure = failure
+        accepted = newArena<u64>()
+        rejected = newArena<u64>()
+    }
+    firTransitionDrops(&function, transition.destinationParameter, &route)
+    route
+}
+
+fn firTransitionDrops(
+    &function firFunction,
+    destination Option<u64>,
+    &route firTransitionRoute
+) void {
+    var index u64 = 1
+    var pending = monomorphU64Present(destination)
+    while index < function.parameters.len() {
+        const position = index
+        index += 1
+        const local = cU64At(&function.parameters, position)
+        const moved = match destination { None: false Some(id): id == local }
+        if moved { pending = false }
+        if firBoolAt(&function.readParameters, position) continue
+        const type = cLocalTypeAt(&function, local)
+        if type.kind.Matches("View") || type.kind.Matches("Edit") continue
+        discard route.rejected.add(local)
+        if !moved { discard route.accepted.add(local) }
+    }
+    if pending { panic("unknown state payload parameter") }
+}

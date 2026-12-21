@@ -37,7 +37,7 @@ fn goScanCompoundTarget(
     span sourceSpan
 ) bool {
     var targetType = cExpressionTypeAt(&function, assignment.target)
-    const name = goBinaryName(cAssignmentBinary(assignment.operation))
+    const name = goBinaryName(firUpdateOperator(assignment.operation))
     const stringAddition = name == "Add" && goIsStringType(&targetType)
     const shift = goShiftArithmetic(name)
     if !stringAddition && (!isSemanticNumeric(&targetType) ||
@@ -66,7 +66,7 @@ fn goScanAssignment(
         LocalPlace: true
         _: false
     }
-    const plain = cAssignmentIsAssign(assignment.operation)
+    const plain = firPlainStore(assignment.operation)
     var value = false
     if local && plain {
         value = goScanStatementValue(&emitter, &program, &function, assignment.value)
@@ -221,6 +221,7 @@ fn goScanStatement(
             discard resumed
             true
         }
+        ScopedBlock(body): goScanBlock(&emitter, &program, &function, body)
         UnsafeValue(block): {
             discard block
             goSourceFail(&emitter, "go-source cannot translate an unsafe block", span)

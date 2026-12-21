@@ -300,6 +300,15 @@ fn analyzeSemanticFor(
     pushSemanticScope(&analyzer.state)
     const suffix = format.U64(analyzer.state.iterationStorage)
     analyzer.state.iterationStorage += 1
+    var arrayOwner Option<u64> = .None
+    var dropArray = false
+    if indexed && sequence.kind.Matches("Array") &&
+        !isSemanticPlaceExpression(&analyzer, &source, loop.sequence) {
+        arrayOwner = .Some(addSemanticLocalToFunction(
+                &analyzer, &source, "$forArray" + suffix,
+                copySemanticType(&sequence), false, span))
+        dropArray = requiresSemanticDrop(&analyzer, &source, &sequence)
+    }
     const ownsSequence = iterator &&
         !isSemanticPlaceExpression(&analyzer, &source, loop.sequence)
     var sequenceType = copySemanticType(&base)
@@ -403,6 +412,8 @@ fn analyzeSemanticFor(
         &analyzer,
         statement,
         $forTarget {
+        arrayOwner = arrayOwner
+        dropArray = dropArray
         sequenceStorage = sequenceStorage
         index = indexLocal
         value = valueLocal

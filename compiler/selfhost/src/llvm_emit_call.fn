@@ -1,8 +1,23 @@
 package foundation.compiler
 
 import std.format
-import std.system
 import std.text
+
+/// Values and cleanup records stay in evaluation order. The ABI reads types
+/// by parameter, matching the permutation used by llvmOrderedArgument.
+fn llvmParameterTypes(
+    &call firCallExpression,
+    &types arena<semanticType>
+) own arena<semanticType> {
+    var ordered = newArena<semanticType>()
+    var parameter u64 = 0
+    while parameter < types.len() {
+        const source = firArgumentSource(&call, parameter)
+        discard ordered.add(semanticTypeArenaAt(&types, source))
+        parameter += 1
+    }
+    $ordered
+}
 
 fn llvmOrderedArgument(
     &call firCallExpression,
@@ -101,27 +116,6 @@ fn llvmIntegerMaximumValue(&program firProgram, &value semanticType) String {
     }
 }
 
-fn llvmFloatIntegerLower(&program firProgram, &value semanticType) String {
-    match llvmNumericKind(&program, &value) {
-        I8: "-1.280000e+02"
-        I16: "-3.276800e+04"
-        I32: "-2.147483648000e+09"
-        I64: "-9.223372036854775808000e+18"
-        _: "0.000000e+00"
-    }
-}
-
-fn llvmFloatIntegerUpper(&program firProgram, &value semanticType) String {
-    match llvmNumericKind(&program, &value) {
-        I8: "1.280000e+02" U8: "2.560000e+02"
-        I16: "3.276800e+04" U16: "6.553600e+04"
-        I32: "2.147483648000e+09" U32: "4.294967296000e+09"
-        I64: "9.223372036854775808000e+18"
-        U64: "1.844674407370955161600e+19"
-        _: "0.000000e+00"
-    }
-}
-
 fn llvmEmitFiniteCondition(
     &program firProgram,
     &builder text.Builder,
@@ -148,19 +142,22 @@ fn llvmEmitIntegerRangeCondition(
     &source semanticType,
     &target semanticType
 ) String {
-    const wide = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, wide + " = " +
-        if isSignedSemanticInteger(&source) { "sext " } else { "zext " } +
-        llvmTypeName(&program, &source) + " " + value + " to i128")
-    const lower = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, lower + " = icmp sge i128 " + wide +
-        ", " + llvmIntegerMinimumValue(&program, &target))
+    const range = firConversionRange(&source, &target, program.pointerBits)
+    const operand = llvmTypeName(&program, &source) + " " + value + ", "
+    var lower = "true"
+    if range.lower {
+        lower = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, lower + " = icmp sge " + operand +
+            llvmIntegerMinimumValue(&program, &target))
+    }
+    if !range.upper return lower
     const upper = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, upper + " = icmp sle i128 " + wide +
-        ", " + llvmIntegerMaximumValue(&program, &target))
+    const predicate = "sle" if range.signed else "ule"
+    llvmInstruction(&builder, &state, upper + " = icmp " + predicate + " " + operand +
+        llvmIntegerMaximumValue(&program, &target))
+    if !range.lower return upper
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state,
-        result + " = and i1 " + lower + ", " + upper)
+    llvmInstruction(&builder, &state, result + " = and i1 " + lower + ", " + upper)
     result
 }
 
@@ -172,14 +169,15 @@ fn llvmEmitFloatIntegerRangeCondition(
     &source semanticType,
     &target semanticType
 ) String {
+    const range = firFloatIntegerRange(&target, program.pointerBits)
     const lower = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, lower + " = fcmp oge " +
         llvmTypeName(&program, &source) + " " + value + ", " +
-        llvmFloatIntegerLower(&program, &target))
+        firFloatLimit(range, true))
     const upper = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, upper + " = fcmp olt " +
         llvmTypeName(&program, &source) + " " + value + ", " +
-        llvmFloatIntegerUpper(&program, &target))
+        firFloatLimit(range, false))
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state,
         result + " = and i1 " + lower + ", " + upper)
@@ -410,7 +408,7 @@ fn llvmCallTargetSymbol(
         if id == mainFunction return "fdn_program_main"
         return llvmDeclaredFunctionName(&target, id)
     }
-    match copyFirStringOption(target.cSymbol) {
+    match firExternalSymbol(&target) {
         None: ""
         Some(symbol): symbol
     }
@@ -614,10 +612,32 @@ fn llvmEmitDirectCall(
     if valueType.kind.Matches("Void") return llvmVoidValue()
     if structResult.direct != "" {
         const coerced = llvmCCoerce(&builder, &state, text.Copy(structResult.direct), result,
-            llvmTypeName(&program, &valueType), llvmMemberSize(&program, &valueType))
+            llvmTypeName(&program, &valueType), firMemberSize(&program, &valueType))
         return llvmEmitted(coerced, copySemanticType(&valueType), false, false)
     }
     llvmEmitted(result, copySemanticType(&valueType), false, false)
+}
+
+fn llvmEmitPointer(
+    &builder text.Builder,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &values arena<String>,
+    op firPointerOp
+) String {
+    if match op { Null: true _: false } return "null"
+    const source = llvmOrderedArgument(&call, &values, 0)
+    const instruction = match op {
+        Cast: { return source }
+        IsNull: "icmp eq ptr " + source + ", null"
+        FromAddress: "inttoptr " + llvmSizeType(&program) + " " + source + " to ptr"
+        Address: "ptrtoint ptr " + source + " to " + llvmSizeType(&program)
+        Null: panic("unexpected null operand")
+    }
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = " + instruction)
+    result
 }
 
 fn llvmEmitBuiltinCall(
@@ -631,16 +651,12 @@ fn llvmEmitBuiltinCall(
     &values arena<String>,
     &valueType semanticType
 ) Option<llvmEmittedValue> {
-    if cCallKindNull(call.kind) {
-        return .Some(llvmEmitted(
-                "null", copySemanticType(&valueType), false, false))
-    }
-    if cCallKindIsNull(call.kind) {
-        const result = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, result + " = icmp eq ptr " +
-            llvmOrderedArgument(&call, &values, 0) + ", null")
-        return .Some(llvmEmitted(
-                result, copySemanticType(&valueType), false, false))
+    match firPointerOperation(&call) {
+        Some(op): {
+            const result = llvmEmitPointer(&builder, &program, &state, &call, &values, op)
+            return .Some(llvmEmitted(result, copySemanticType(&valueType), false, false))
+        }
+        None: {}
     }
     if cCallKindSizeOf(call.kind) {
         var target = semanticTypeArenaAt(&call.typeArguments, 0)
@@ -665,61 +681,32 @@ fn llvmEmitBuiltinCall(
                 llvmEmitSyscall(&builder, &program, &state, &call, &values),
                 copySemanticType(&valueType), false, false))
     }
-    if cCallKindRawMemory(call.kind) {
+    if firRawMemoryCall(call.kind) {
         return .Some(llvmEmitted(
                 llvmEmitRawMemory(&program, &builder, &module, &state, &call, &types, &values, &valueType),
                 copySemanticType(&valueType), false, false))
     }
-    if cCallKindPointerCast(call.kind) {
-        return .Some(llvmEmitted(
-                llvmOrderedArgument(&call, &values, 0),
-                copySemanticType(&valueType), false, false))
-    }
-    if cCallKindLen(call.kind) {
-        var sequence = semanticTypeArenaAt(&types, 0)
-        if sequence.kind.Matches("Array") {
-            return .Some(llvmEmitted(format.U64(sequence.declaration),
-                    copySemanticType(&valueType), false, false))
-        }
-        if (sequence.kind.Matches("View") || sequence.kind.Matches("Edit")) &&
-            sequence.arguments.len() == 1 {
-            sequence = semanticTypeArgument(&sequence, 0)
-        }
-        if !sequence.kind.Matches("Slice") &&
-            !sequence.kind.Matches("StringValue") {
-            panic("LLVM len call has unsupported argument")
-        }
-        const result = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, result + " = extractvalue " +
-            llvmTypeName(&program, &sequence) + " " +
-            llvmOrderedArgument(&call, &values, 0) + ", 1")
-        return .Some(llvmEmitted(
-                result, copySemanticType(&valueType), false, false))
-    }
-    if cCallKindPrint(call.kind) || cCallKindPanic(call.kind) {
-        var stringType = stringSemanticType()
-        var argument = llvmEmitted(llvmOrderedArgument(&call, &values, 0),
-            $stringType, false, false)
-        const address = llvmEnsureAddress(&program, &builder, &state, &argument)
-        const symbol = if cCallKindPrint(call.kind) {
-            "fdn_abi_println"
-        } else {
-            "fdn_abi_panic"
-        }
-        llvmRequireExternal(&module, symbol,
-            "void @" + symbol + "(ptr)")
-        llvmInstruction(&builder, &state, "call void @" + symbol +
-            "(ptr " + address + ")")
-        if cCallKindPanic(call.kind) {
-            llvmInstruction(&builder, &state, "unreachable")
-            state.terminated = true
-            return .Some(llvmEmitted(
-                    "", copySemanticType(&valueType), false, true))
-        }
-        return .Some(llvmVoidValue())
-    }
+
     discard function
-    .None
+    const message = firMessageCall(call.kind) else { return .None }
+    if values.len() != 1 { panic("invalid runtime message arity") }
+    const firMessage { symbol as direct indirectSymbol as symbol diverges } = message
+    discard direct
+    var stringType = stringSemanticType()
+    var argument = llvmEmitted(llvmOrderedArgument(&call, &values, 0),
+        $stringType, false, false)
+    const address = llvmEnsureAddress(&program, &builder, &state, &argument)
+    llvmRequireExternal(&module, symbol,
+        "void @" + symbol + "(ptr)")
+    llvmInstruction(&builder, &state, "call void @" + symbol +
+        "(ptr " + address + ")")
+    if diverges {
+        llvmInstruction(&builder, &state, "unreachable")
+        state.terminated = true
+        return .Some(llvmEmitted(
+                "", copySemanticType(&valueType), false, true))
+    }
+    return .Some(llvmVoidValue())
 }
 
 fn llvmCollectArgumentCleanups(
@@ -782,7 +769,7 @@ fn llvmFinishArgumentLifetimes(
     llvmCollectArgumentCleanups(&result, &arguments)
     if result.type.kind.Matches("Void") {
         llvmEmitCleanups(&builder, &module, &program, &state, &result)
-        result.cleanups = newArena<llvmCleanup>()
+        result.cleanups = newArena<firExpressionCleanup>()
     }
 }
 
@@ -796,6 +783,13 @@ fn llvmEmitCallExpression(
     &valueType semanticType,
     ownerSlot String
 ) llvmEmittedValue {
+    match firMeasureCall(&function, &call) {
+        Some(query): {
+            return llvmEmitMeasure(&builder, &module, &program, &function, &state,
+                query, &valueType)
+        }
+        None: {}
+    }
     if cCallKindCString(call.kind) {
         const expression = llvmExpressionAt(
             &function, cU64At(&call.arguments, 0))
@@ -821,6 +815,9 @@ fn llvmEmitCallExpression(
         }
         return llvmEmitted(place.value, copySemanticType(&valueType), false, false)
     }
+    const mark = state.construction.mark()
+    const suspended = state.taskPoll
+    const lastEdge = firLastArgumentEdge(&function, &call)
     var emittedArguments = newArena<llvmEmittedValue>()
     var types = newArena<semanticType>()
     var values = newArena<String>()
@@ -830,37 +827,45 @@ fn llvmEmitCallExpression(
         const expression = cU64At(&call.arguments, index)
         var emitted = llvmEmitExpression(&builder, &module, &program,
             &function, &state, expression)
-        if emitted.diverges return emitted
+        if emitted.diverges {
+            state.construction.complete(mark)
+            return emitted
+        }
         if index == 0 && emitted.address {
             contractReceiverAddress = "" + emitted.value
         }
         discard types.add(copySemanticType(&emitted.type))
         discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
+        if index == 0 && cCallKindContract(call.kind) &&
+            !cContractCallConsumesReceiver(&program, &call) &&
+            !firIsPlaceExpression(&function, expression) {
+            var receiverType = llvmExpressionTypeAt(&function, expression)
+            if receiverType.kind.Matches("Own") {
+                const owner = llvmEnsureAddress(&program, &builder, &state, &emitted)
+                discard emitted.cleanups.add(firExpressionCleanup {
+                    expression = expression
+                    address = "" + owner
+                    type = copySemanticType(&receiverType)
+                })
+            }
+        }
+        state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, suspended)
+        if !suspended && index < lastEdge && firPendingTransfer(&function, &call, index) {
+            const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
+            state.construction.initialized(expression, address, 1, false)
+        }
         discard emittedArguments.add($emitted)
         index += 1
+    }
+    state.construction.complete(mark)
+    firPrepareArguments(&call)
+    if call.argumentSources.len() != 0 {
+        const ordered = llvmParameterTypes(&call, &types)
+        types = $ordered
     }
     if cCallKindCCallback(call.kind) {
         return llvmEmitCallbackValue(&builder, &module, &program, &state, &call, &valueType,
             cStringAt(&values, 0))
-    }
-    if cCallKindContract(call.kind) &&
-        !cContractCallConsumesReceiver(&program, &call) &&
-        call.arguments.len() != 0 &&
-        !llvmIsPlaceExpression(&function, cU64At(&call.arguments, 0)) {
-        var receiver = match emittedArguments.take(0) {
-            None: panic("LLVM contract receiver slot is empty")
-            Some(found): found
-        }
-        var receiverType = llvmExpressionTypeAt(
-            &function, cU64At(&call.arguments, 0))
-        if receiverType.kind.Matches("Own") {
-            const owner = llvmEnsureAddress(&program, &builder, &state, &receiver)
-            discard receiver.cleanups.add(llvmCleanup {
-                address = "" + owner
-                type = copySemanticType(&receiverType)
-            })
-        }
-        emittedArguments.restore(0, $receiver)
     }
     if cCallKindConstrained(call.kind) {
         panic("LLVM backend received an unresolved constrained call")
@@ -965,27 +970,11 @@ fn llvmSyscallWord(
     word
 }
 
-fn llvmHostArchitecture() String {
-    const snapshot = system.Snapshot()
-    match snapshot {
-        Err(error): {
-            discard error
-            ""
-        }
-        Ok(info): text.Copy(info.Architecture)
-    }
-}
-
 // Names the architecture of the code generation target, which is the host unless a triple was
 // selected.
 fn llvmTargetArchitecture(&program firProgram) String {
-    if text.IsEmpty(program.targetArchitecture) return llvmHostArchitecture()
+    if text.IsEmpty(program.targetArchitecture) return hostTargetArchitecture()
     text.Copy(program.targetArchitecture)
-}
-
-fn llvmTargetWindows(&program firProgram) bool {
-    if text.IsEmpty(program.targetArchitecture) return llvmCTargetWindows()
-    program.targetWindows
 }
 
 fn llvmSyscallAssembly(&program firProgram) Option<String> {
@@ -1061,23 +1050,26 @@ fn llvmEmitRawMemory(
             llvmOrderedArgument(&call, &values, 1) + ", ptr " + first)
         return ""
     }
-    if cCallKindCopyMemory(call.kind) || cCallKindSetMemory(call.kind) {
-        const length = llvmOrderedArgument(&call, &values, 2)
-        const memcpy = "llvm.memcpy.p0.p0." + size
-        const memset = "llvm.memset.p0." + size
-        if cCallKindCopyMemory(call.kind) {
-            llvmRequireExternal(&module, memcpy,
-                "void @" + memcpy + "(ptr, ptr, " + size + ", i1)")
-            llvmInstruction(&builder, &state, "call void @" + memcpy + "(ptr " + first +
-                ", ptr " + llvmOrderedArgument(&call, &values, 1) + ", " + size + " " + length +
-                ", i1 false)")
+    match firMemoryTransferFor(&call) {
+        Some(plan): {
+            const length = llvmOrderedArgument(&call, &values, 2)
+            const memcpy = "llvm.memcpy.p0.p0." + size
+            const memset = "llvm.memset.p0." + size
+            if plan.copy {
+                llvmRequireExternal(&module, memcpy,
+                    "void @" + memcpy + "(ptr, ptr, " + size + ", i1)")
+                llvmInstruction(&builder, &state, "call void @" + memcpy + "(ptr " + first +
+                    ", ptr " + llvmOrderedArgument(&call, &values, 1) + ", " + size + " " + length +
+                    ", i1 false)")
+                return ""
+            }
+            llvmRequireExternal(&module, memset,
+                "void @" + memset + "(ptr, i8, " + size + ", i1)")
+            llvmInstruction(&builder, &state, "call void @" + memset + "(ptr " + first +
+                ", i8 " + llvmOrderedArgument(&call, &values, 1) + ", " + size + " " + length + ", i1 false)")
             return ""
         }
-        llvmRequireExternal(&module, memset,
-            "void @" + memset + "(ptr, i8, " + size + ", i1)")
-        llvmInstruction(&builder, &state, "call void @" + memset + "(ptr " + first +
-            ", i8 " + llvmOrderedArgument(&call, &values, 1) + ", " + size + " " + length + ", i1 false)")
-        return ""
+        None: {}
     }
     const result = llvmNextTemporary(&state)
     if cCallKindVolatileRead(call.kind) {
@@ -1085,12 +1077,7 @@ fn llvmEmitRawMemory(
             llvmTypeName(&program, &valueType) + ", ptr " + first)
         return result
     }
-    if cCallKindPointerFromAddress(call.kind) {
-        llvmInstruction(&builder, &state, result + " = inttoptr " + size + " " + first + " to ptr")
-        return result
-    }
-    llvmInstruction(&builder, &state, result + " = ptrtoint ptr " + first + " to " + size)
-    result
+    panic("unhandled raw memory call")
 }
 
 fn llvmEmitSharedCall(

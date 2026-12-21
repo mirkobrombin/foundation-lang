@@ -132,7 +132,17 @@ static inline void fdn_frame_location(fdn_frame *frame, uint32_t line, uint32_t 
 }
 fdn_frame *fdn_frame_current(void);
 
-fdn_string fdn_string_move(fdn_string *value);
+#if !defined(FDN_RUNTIME_EXPORTS_STRING_MOVE)
+static inline
+#endif
+fdn_string fdn_string_move(fdn_string *value) {
+    const fdn_string result = *value;
+    value->data = NULL;
+    value->length = 0;
+    value->owned = 0;
+    return result;
+}
+
 void fdn_string_drop(fdn_string *value);
 fdn_string fdn_string_concat(fdn_string left, fdn_string right);
 int fdn_string_equal(fdn_string left, fdn_string right);
@@ -141,6 +151,9 @@ void fdn_abi_string_concat(fdn_string *result, const fdn_string *left,
                            const fdn_string *right);
 int fdn_abi_string_equal(const fdn_string *left, const fdn_string *right);
 void fdn_abi_println(const fdn_string *value);
+#if !defined(FOUNDATION_FREESTANDING)
+fdn_string *fdn_program_arguments(int32_t argc, char **argv, size_t *count);
+#endif
 void fdn_abi_panic(const fdn_string *message);
 size_t fdn_bounds_check(size_t index, size_t length);
 void *fdn_alloc(size_t size);

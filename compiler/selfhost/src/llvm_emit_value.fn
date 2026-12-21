@@ -175,17 +175,22 @@ fn llvmEnsureAddress(
     address
 }
 
-fn llvmMoveFromAddress(
+fn llvmReadProjection(
     &builder text.Builder,
     &program firProgram,
     &state llvmFunctionEmission,
     &valueType semanticType,
-    address String
+    address String,
+    operation firProjectionOp
 ) String {
     const value = llvmLoad(&program, &builder, &state, &valueType, address)
-    if llvmTypeRequiresDrop(&program, &valueType) {
-        const empty = llvmZeroValue(&valueType)
-        llvmStore(&program, &builder, &state, &valueType, empty, address)
+    match operation {
+        Address: panic("cannot load a field address as a projection")
+        Load: { return value }
+        Take: {
+            const empty = llvmZeroValue(&valueType)
+            llvmStore(&program, &builder, &state, &valueType, empty, address)
+        }
     }
     value
 }
@@ -215,13 +220,13 @@ fn llvmStructFieldAddress(
         llvmTypeName(&program, &type) + ", ptr " + base + ", i32 0, " +
         llvmStructFieldPath(&program, type.declaration, field))
     const known = llvmKnownAlignmentOf(&state, base)
-    if llvmStructIsCLayout(&program, type.declaration) || monomorphU64Present(known) {
+    if firStructIsCLayout(&program, type.declaration) || monomorphU64Present(known) {
         const baseAlignment = match known {
-            None: llvmMemberAlignment(&program, &type)
+            None: firMemberAlignment(&program, &type)
             Some(alignment): alignment
         }
-        var fieldType = llvmStructFieldType(&program, &type, field)
-        const offset = llvmStructFieldOffset(&program, type.declaration, field)
+        var fieldType = firStructFieldType(&program, &type, field)
+        const offset = firStructFieldOffset(&program, type.declaration, field)
         llvmRecordAlignment(&program, &state, result, &fieldType,
             llvmCommonAlignment(baseAlignment, offset))
     }
@@ -287,7 +292,7 @@ fn llvmArrayElementAddress(
         Some(alignment): {
             if type.arguments.len() == 1 {
                 var element = semanticTypeArgument(&type, 0)
-                const stride = llvmMemberSize(&program, &element)
+                const stride = firMemberSize(&program, &element)
                 llvmRecordAlignment(&program, &state, result, &element,
                     llvmCommonAlignment(alignment, stride))
             }
@@ -356,17 +361,17 @@ fn llvmOffsetOf(
         const field = cU64At(&path, index)
         var declaration = cStructAt(&program, current.declaration)
         if field == declaration.fields.len() {
-            flexibleOffset += llvmStructFieldOffset(&program, current.declaration, field)
+            flexibleOffset += firStructFieldOffset(&program, current.declaration, field)
             break
         }
         if flat {
-            flexibleOffset += llvmStructFieldOffset(&program, current.declaration, field)
+            flexibleOffset += firStructFieldOffset(&program, current.declaration, field)
         }
         if !flat {
             indices = indices + ", " + llvmStructFieldPath(&program, current.declaration, field)
         }
-        flat = flat || llvmStructByteAddressed(&declaration)
-        current = llvmStructFieldType(&program, &current, field)
+        flat = flat || firStructByteAddressed(&declaration)
+        current = firStructFieldType(&program, &current, field)
         index += 1
     }
     const address = llvmNextTemporary(&state)
@@ -454,15 +459,16 @@ fn llvmStringValue(
 
 fn llvmCopyCleanups(
     &source llvmEmittedValue
-) own arena<llvmCleanup> {
-    var result = newArena<llvmCleanup>()
+) own arena<firExpressionCleanup> {
+    var result = newArena<firExpressionCleanup>()
     var index u64 = 0
     while index < source.cleanups.len() {
         var cleanup = match source.cleanups.take(index) {
             None: panic("LLVM cleanup slot is empty")
             Some(found): found
         }
-        discard result.add(llvmCleanup {
+        discard result.add(firExpressionCleanup {
+            expression = cleanup.expression
             address = "" + cleanup.address
             type = copySemanticType(&cleanup.type)
         })
@@ -470,8 +476,4 @@ fn llvmCopyCleanups(
         index += 1
     }
     result
-}
-
-fn llvmIsPlaceExpression(&function firFunction, id u64) bool {
-    cIsPlaceExpression(&function, id)
 }

@@ -163,7 +163,7 @@ fn llvmFunctionName(&program firProgram, function u64) String {
 }
 
 fn llvmAssignPartitionSymbols(&program firProgram) void {
-    var names = newSemanticSymbolTable()
+    var names = newSemanticSymbolTable(program.functions.len())
     var index u64 = 0
     while index < program.functions.len() {
         var item = match program.functions.take(index) {
@@ -172,7 +172,10 @@ fn llvmAssignPartitionSymbols(&program firProgram) void {
         }
         if text.IsEmpty(item.stableSymbol) && !item.sessionDefinition &&
             !item.sessionImport {
-            const key = item.packageName + ":" + item.name
+            var key = item.packageName + ":" + item.name
+            if item.closure {
+                key = key + ":" + item.sourcePath
+            }
             var symbol = "fdn_fn_" + llvmSafeName(item.name) + "_" +
                 format.U64(compilerStableSymbolHash(key))
             if item.generic {
@@ -215,7 +218,7 @@ fn llvmTypeRequiresDrop(
     &program firProgram,
     &value semanticType
 ) bool {
-    cTypeRequiresDrop(&program, &value)
+    firTypeRequiresDrop(&program, &value)
 }
 
 fn llvmZeroValue(&value semanticType) String {
@@ -297,7 +300,7 @@ fn llvmEmitStructType(
     &program firProgram,
     id u64
 ) void {
-    if llvmStructIsCLayout(&program, id) {
+    if firStructIsCLayout(&program, id) {
         llvmWrite(&builder, "%fdn.struct." + format.U64(id) + " = type " +
             llvmStructTypeBody(&program, id) + "\n")
         return

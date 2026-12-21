@@ -40,7 +40,7 @@ fn compilerUsage() String {
         "  foundationc emit-openapi <source-or-project> -o <output.json> " +
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
-        "[--backend <llvm|c>] [--incremental-cache <directory>] " +
+        "[--backend <llvm|c>] [--resident] [--incremental-cache <directory>] " +
         "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--max-errors <count>] " +
         "[--report <path>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
@@ -56,7 +56,7 @@ fn compilerUsage() String {
         "  foundationc test <source-or-project> " +
         "[--backend <llvm|c>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
-        "[<target-option>]... [--no-run -o <directory>]\n" +
+        "[<target-option>]... [--shard <index/count>] [--no-run -o <directory>]\n" +
         "  foundationc package " +
         "<init|resolve|fetch|requirements|locked|select|check|verify|inspect|digest|snapshot|" +
         "prune|export> " +
@@ -184,6 +184,12 @@ fn parseCompilerBuildArguments(
     var reportSeen = false
     var index usize = 2
     while index < len(args) {
+        if compilerArgument(args, index) == "--resident" {
+            if options.resident return false
+            options.resident = true
+            index += 1
+            continue
+        }
         if index + 1 >= len(args) return false
         const option = compilerArgument(args, index)
         if option == "--report" {
@@ -316,6 +322,25 @@ fn parseCompilerTestArguments(
     var index usize = 2
     while index < len(args) {
         const option = compilerArgument(args, index)
+        if option == "--shard" {
+            if options.testShards != 0 || index + 1 >= len(args) return false
+            const specifier = compilerArgument(args, index + 1)
+            const slash = text.Find(specifier, "/") else { return false }
+            const shard = parse.U64(packageSlice(specifier, 0, slash)) else error {
+                discard error
+                return false
+            }
+            const count = parse.U64(packageSlice(
+                    specifier, slash + 1, text.ByteLen(specifier))) else error {
+                discard error
+                return false
+            }
+            if shard == 0 || shard > count return false
+            options.testShard = shard - 1
+            options.testShards = count
+            index += 2
+            continue
+        }
         if option == "--no-run" && !noRun {
             noRun = true
             index += 1
@@ -427,6 +452,34 @@ fn parseCompilerCheckArguments(
     .Some(target)
 }
 
+fn runBuildArguments(args [String]) Option<i32> {
+    var tools = compilerResidentTools {}
+    while true {
+        var options = newCompilerNativeOptions()
+        var output Option<String> = .None
+        var report Option<String> = .None
+        if !parseCompilerBuildArguments(args, &options, &output, &report) return .None
+        const destination = output else { return .None }
+        options.tools = replace tools with compilerResidentTools {}
+        const status = runCompilerBuild(compilerArgument(args, 1), destination, &options)
+        if !options.resident return .Some(status)
+        if status == 0 {
+            tools = replace options.tools with compilerResidentTools {}
+        }
+        discard options
+        io.WriteStdoutText("ok\n" if status == 0 else "error\n") else {
+            return .Some(1)
+        }
+        const pending = spawn io.ReadStdinLine()
+        const line = $pending.wait() else { return .Some(1) }
+        match line {
+            None: { return .Some(status) }
+            Some(_): {}
+        }
+    }
+    .None
+}
+
 fn runCompilerCommand(args [String]) Option<i32> {
     const command = compilerArgument(args, 0)
     if (command == "version" || command == "--version") && len(args) == 1 {
@@ -510,7 +563,7 @@ fn runCompilerCommand(args [String]) Option<i32> {
             return .None
         }
         return .Some(runCompilerEmitJS(compilerArgument(args, 1),
-            compilerArgument(args, 3), options))
+                compilerArgument(args, 3), options))
     }
     if command == "emit-c" && len(args) >= 4 {
         const target = parseCompilerOutputTarget(args)
@@ -650,21 +703,7 @@ fn runCompilerCommand(args [String]) Option<i32> {
         return .Some(buildShellScript(compilerArgument(args, 1), compilerArgument(args, 3)))
     }
     if command == "build" && len(args) >= 4 {
-        var options = newCompilerNativeOptions()
-        var output Option<String> = .None
-        var report Option<String> = .None
-        if !parseCompilerBuildArguments(args, &options, &output, &report) {
-            return .None
-        }
-        match output {
-            None: {
-                return .None
-            }
-            Some(value): {
-                return .Some(runCompilerBuild(
-                        compilerArgument(args, 1), value, &options))
-            }
-        }
+        return runBuildArguments(args)
     }
     if command == "build-library" && len(args) >= 6 {
         var options = newCompilerNativeOptions()

@@ -319,6 +319,10 @@ foreach(backend IN ITEMS llvm c)
     endif()
     run_checked("${backend} temporary cleanup test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/temporary-field-cleanup.fn" --backend "${backend}")
+    run_selfhost_script("${backend} aggregate transfer" assert-run.cmake
+        "-DSOURCE=${ROOT}/tests/cases/accept/aggregate-transfer.fn"
+        "-DEXPECTED=${ROOT}/tests/cases/accept/aggregate-transfer.out"
+        "-DBACKEND=${backend}")
     run_checked("${backend} conditional move cleanup test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/conditional-move-cleanup.fn" --backend "${backend}")
     run_checked("${backend} JSON key cleanup test" "${COMPILER}" test

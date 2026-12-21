@@ -1,0 +1,49 @@
+package foundation.compiler
+
+/// Synthesized functions and incomplete specializations have no entry block.
+fn firHasEntryBlock(&function firFunction) bool {
+    function.hasBody && function.body < function.blocks.len()
+}
+
+/// A recursive specialization can still be a placeholder when a backedge
+/// reaches it. Only a complete, ordinary function can supply a literal.
+fn firBooleanSummary(&function firFunction) Option<bool> {
+    if !firHasEntryBlock(&function) || !function.returnType.kind.Matches("Bool") ||
+        function.parameters.len() != 0 ||
+        function.attributes.len() != 0 || function.exported ||
+        function.sessionImport || function.sessionDefinition ||
+        function.sharedImport || function.sharedExport || function.variadic ||
+        function.taskFunction || function.actionFunction || function.blocking ||
+        function.callback || function.closure || function.method ||
+        function.constructor || optionStringPresent(copyFirStringOption(function.cSymbol)) {
+        return .None
+    }
+    const body = function.body
+    var block = firBlockAt(&function, body)
+    if block.statements.len() != 1 || block.drops.len() != 0 return .None
+    const id = cU64At(&block.statements, 0)
+    const firStatement { value span } = firStatementAt(&function, id)
+    discard span
+    match value {
+        ReturnValue(result): {
+            if result.drops.len() != 0 return .None
+            const expression = result.value else { return .None }
+            firKnownCondition(&function, expression)
+        }
+        _: .None
+    }
+}
+
+fn firCallBoolean(&program firProgram, id u64) Option<bool> {
+    const selected = program.functions.take(id) else { panic("missing function summary") }
+    var callee = selected
+    const value = firBooleanSummary(&callee)
+    program.functions.restore(id, $callee)
+    value
+}
+
+fn firFoldUnary(&function firFunction, unary firUnaryExpression) firExpressionValue {
+    if !match unary.operation { Not: true _: false } return .Unary(unary)
+    const known = firKnownCondition(&function, unary.operand) else { return .Unary(unary) }
+    .Boolean(firBooleanExpression { value = !known })
+}

@@ -20,7 +20,7 @@ fn llvmStackOwnerPayload(&program firProgram, &valueType semanticType) bool {
 fn llvmFreshOwnerOperand(&function firFunction, id u64) Option<u64> {
     match llvmCountExpression(&function, id) {
         Ownership(ownership): {
-            if cOwnershipOwn(ownership.operation) return .Some(ownership.operand)
+            if firOwnershipOwn(ownership.operation) return .Some(ownership.operand)
         }
         _: {}
     }
@@ -43,7 +43,7 @@ fn llvmIsOwnerResult(&program firProgram, &type semanticType) bool {
         Some(found): found
     }
     if failure.name != "Err" return false
-    var owned = cEnumPayloadType(&program, type.declaration, 0)
+    var owned = firEnumPayloadType(&program, type.declaration, 0)
     if !owned.kind.Matches("Own") || owned.arguments.len() != 1 return false
     var payload = semanticTypeArgument(&owned, 0)
     llvmStackOwnerPayload(&program, &payload)
@@ -398,7 +398,7 @@ fn llvmEmitDropInspectedTemporary(
 ) void {
     llvmEmitCleanups(&builder, &module, &program, &state, &expression)
     var valueType = llvmExpressionTypeAt(&function, id)
-    if !llvmIsPlaceExpression(&function, id) &&
+    if !firIsPlaceExpression(&function, id) &&
         llvmTypeRequiresDrop(&program, &valueType) {
         const address = llvmEnsureAddress(&program, &builder, &state, &expression)
         llvmEmitDropAddress(&builder, &module, &program,
@@ -517,7 +517,9 @@ fn llvmEmitStructDrop(
 ) void {
     if valueType.declaration >= program.structs.len() return
     var declaration = cStructAt(&program, valueType.declaration)
-    match replace declaration.dropFunction with .None {
+    var plan = firRecordDropPlan(&program, &declaration)
+    var endBlock = ""
+    match plan.hook {
         None: {}
         Some(function): {
             const active = llvmNextTemporary(&state)
@@ -527,33 +529,40 @@ fn llvmEmitStructDrop(
             var boolean = boolSemanticType()
             const enabled = llvmLoad(&program, &builder, &state, &boolean, active)
             const dropBlock = llvmNextBlock(&state, "struct.custom.drop")
-            const endBlock = llvmNextBlock(&state, "struct.custom.end")
+            endBlock = llvmNextBlock(&state, "struct.custom.end")
             llvmConditionalBranch(
                 &builder, &state, enabled, dropBlock, endBlock)
             llvmBlock(&builder, &state, dropBlock)
             llvmStore(&program, &builder, &state, &boolean, "0", active)
             llvmInstruction(&builder, &state, "call void @" +
                 llvmFunctionName(&program, function) + "(ptr " + address + ")")
-            llvmBranch(&builder, &state, endBlock)
-            llvmBlock(&builder, &state, endBlock)
-            declaration.dropFunction = .Some(function)
+            llvmStore(&program, &builder, &state, &boolean, "0", active)
         }
     }
-    var field = declaration.fields.len()
-    while field != 0 {
-        field -= 1
+    var index u64 = 0
+    while index < plan.fields.len() {
+        const field = cU64At(&plan.fields, index)
+        index += 1
         var selected = match declaration.fields.take(field) {
             None: panic("FIR struct field slot is empty")
             Some(found): found
         }
-        if llvmTypeRequiresDrop(&program, &selected.type) {
-            const fieldAddress = llvmStructFieldAddress(
-                &builder, &program, &state, address, &valueType, field)
-            llvmEmitDropAddress(&builder, &module, &program,
-                &state, &selected.type, fieldAddress)
-        }
+        const fieldAddress = llvmStructFieldAddress(
+            &builder, &program, &state, address, &valueType, field)
+        llvmEmitDropAddress(&builder, &module, &program,
+            &state, &selected.type, fieldAddress)
         declaration.fields.restore(field, $selected)
     }
+    if endBlock != "" {
+        llvmBranch(&builder, &state, endBlock)
+        llvmBlock(&builder, &state, endBlock)
+    }
+}
+
+struct llvmEnumDropBlock {
+    label String
+    tag u64
+    payload semanticType
 }
 
 fn llvmEmitEnumDrop(
@@ -565,7 +574,7 @@ fn llvmEmitEnumDrop(
     address String
 ) void {
     if valueType.declaration >= program.enums.len() return
-    var declaration = cEnumAt(&program, valueType.declaration)
+    var plan = firEnumDropPlan(&program, valueType.declaration)
     const tagAddress = llvmEnumTagAddress(
         &program,
         &builder, &state, address, &valueType)
@@ -573,46 +582,54 @@ fn llvmEmitEnumDrop(
     const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
     const endBlock = llvmNextBlock(&state, "enum.drop.end")
     const invalidBlock = llvmNextBlock(&state, "enum.drop.invalid")
-    var blocks = newArena<String>()
-    var switchValue = "switch i32 " + tag + ", label %" + invalidBlock + " ["
-    var variant u64 = 0
-    while variant < declaration.variants.len() {
-        const block = llvmNextBlock(&state, "enum.drop.variant")
-        discard blocks.add("" + block)
+    var blocks = newArena<llvmEnumDropBlock>()
+    if plan.dispatch.guarded {
+        const valid = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, valid + " = icmp ult i32 " + tag + ", " +
+            format.U64(plan.dispatch.limit))
+        const body = llvmNextBlock(&state, "enum.drop.active")
+        llvmConditionalBranch(&builder, &state, valid, body, invalidBlock)
+        llvmBlock(&builder, &state, body)
+    }
+    const fallback = if plan.dispatch.guarded { text.Copy(endBlock) } else {
+        text.Copy(invalidBlock)
+    }
+    var switchValue = "switch i32 " + tag + ", label %" + fallback + " ["
+    const count = firDispatchCount(&plan.dispatch)
+    var cursor u64 = 0
+    while cursor < count {
+        const edge = firDispatchAt(&plan.dispatch, cursor)
+        const variant = edge.value
+        const selected = firDropBlock(&plan, edge.block)
+        const block = match selected {
+            None: text.Copy(endBlock)
+            Some(payload): {
+                const label = llvmNextBlock(&state, "enum.drop.variant")
+                discard blocks.add($llvmEnumDropBlock {
+                    label = text.Copy(label)
+                    tag = variant
+                    payload = payload
+                })
+                label
+            }
+        }
         switchValue = switchValue + " i32 " + format.U64(variant) +
             ", label %" + block
-        variant += 1
+        cursor += 1
     }
     llvmInstruction(&builder, &state, switchValue + " ]")
     state.terminated = true
-    variant = 0
-    while variant < declaration.variants.len() {
-        const block = match blocks.take(variant) {
-            None: panic("LLVM enum drop block slot is empty")
-            Some(found): found
-        }
-        llvmBlock(&builder, &state, block)
-        var selected = match declaration.variants.take(variant) {
-            None: panic("FIR enum variant slot is empty")
-            Some(found): found
-        }
-        match replace selected.payload with .None {
-            None: {}
-            Some(payload): {
-                var payloadType = payload
-                if llvmTypeRequiresDrop(&program, &payloadType) {
-                    const payloadAddress = llvmEnumPayloadAddress(&program, &builder,
-                        &state, address, &valueType, variant)
-                    llvmEmitDropAddress(&builder, &module, &program,
-                        &state, &payloadType, payloadAddress)
-                }
-                selected.payload = .Some(payloadType)
-            }
-        }
-        declaration.variants.restore(variant, $selected)
+    var index u64 = 0
+    while index < blocks.len() {
+        const selected = blocks.take(index) else { panic("missing enum drop block") }
+        var block = selected
+        llvmBlock(&builder, &state, block.label)
+        const payloadAddress = llvmEnumPayloadAddress(&program, &builder,
+            &state, address, &valueType, block.tag)
+        llvmEmitDropAddress(&builder, &module, &program,
+            &state, &block.payload, payloadAddress)
         llvmBranch(&builder, &state, endBlock)
-        blocks.restore(variant, $block)
-        variant += 1
+        index += 1
     }
     llvmBlock(&builder, &state, invalidBlock)
     llvmRequireExternal(&module, "fdn_invalid_enum_tag",

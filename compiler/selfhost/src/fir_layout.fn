@@ -1,0 +1,46 @@
+package foundation.compiler
+
+fn firAlignUp(value u64, alignment u64) u64 {
+    (value + alignment - 1) / alignment * alignment
+}
+
+struct firRecordCursor {
+    end u64 = 0
+    alignment u64 = 1
+}
+
+fn firPlaceField(
+    &cursor firRecordCursor,
+    size u64,
+    natural u64,
+    requested u64,
+    packed bool
+) u64 {
+    var alignment u64 = if packed { 1 } else { natural }
+    if requested > alignment { alignment = requested }
+    if alignment > cursor.alignment { cursor.alignment = alignment }
+    const offset = firAlignUp(cursor.end, alignment)
+    cursor.end = offset + size
+    offset
+}
+
+fn firScalarBytes(kind semanticTypeKind, pointerBits u64) Option<u64> {
+    match kind {
+        Bool: .Some(1)
+        F32: .Some(4)
+        F64: .Some(8)
+        I8: .Some(1)
+        U8: .Some(1)
+        I16: .Some(2)
+        U16: .Some(2)
+        I32: .Some(4)
+        U32: .Some(4)
+        I64: .Some(8)
+        U64: .Some(8)
+        Isize: .Some(pointerBits / 8)
+        Usize: .Some(pointerBits / 8)
+        Raw: .Some(pointerBits / 8)
+        RawConst: .Some(pointerBits / 8)
+        _: .None
+    }
+}

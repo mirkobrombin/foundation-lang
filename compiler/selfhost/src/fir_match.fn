@@ -1,0 +1,186 @@
+package foundation.compiler
+
+struct firTimeoutRoute {
+    local u64
+    borrowed bool
+    parameter semanticType
+    machine semanticType
+}
+
+fn firTimeoutPlan(
+    &program firProgram,
+    &function firFunction,
+    &timeoutValue firStateTimeoutFunction
+) firTimeoutRoute {
+    if function.parameters.len() != 1 || !function.returnType.kind.Matches("EnumValue") {
+        panic("invalid state timeout function")
+    }
+    const result = function.returnType.declaration
+    if firEnumVariantCount(&program, result) != 2 {
+        panic("invalid state timeout result")
+    }
+    const duration = firEnumPayloadType(&program, result, 1)
+    if !duration.kind.Matches("U64") { panic("invalid state timeout duration") }
+    const local = cU64At(&function.parameters, 0)
+    var parameter = cLocalTypeAt(&function, local)
+    const borrowed = parameter.kind.Matches("View") && parameter.arguments.len() == 1
+    const machine = if borrowed {
+        semanticTypeArgument(&parameter, 0)
+    } else { copySemanticType(&parameter) }
+    if !machine.kind.Matches("EnumValue") { panic("invalid state timeout parameter") }
+    const count = firEnumVariantCount(&program, machine.declaration)
+    firValidateSources(&timeoutValue.sourceVariants, count)
+    firTimeoutRoute {
+        local = local
+        borrowed = borrowed
+        parameter = parameter
+        machine = machine
+    }
+}
+
+fn firMatchArmAt(&arms arena<firMatchArm>, index u64) firMatchArm {
+    var selected = match arms.take(index) {
+        None: panic("FIR match arm slot is empty")
+        Some(found): found
+    }
+    const result = copyFirMatchArm(&selected)
+    arms.restore(index, $selected)
+    result
+}
+
+/// A return or loop jump skips the join but does not prove divergence.
+struct firMatchExits {
+    reachesJoin bool
+    diverges bool
+}
+
+fn firMatchPaths(
+    &program firProgram,
+    &function firFunction,
+    functionID u64,
+    &selection firMatchExpression
+) firMatchExits {
+    var diverges = selection.arms.len() != 0
+    var index u64 = 0
+    while index < selection.arms.len() {
+        const arm = selection.arms.take(index) else { panic("FIR match arm slot is empty") }
+        const block = arm.block
+        const argument = arm.expression
+        selection.arms.restore(index, $arm)
+        const flow = firBlockFlow(&program, &function, functionID, block)
+        if firFlowContinues(flow) {
+            if !firOptionalExpressionDiverges(&program, &function, functionID, argument) {
+                return firMatchExits { reachesJoin = true diverges = false }
+            }
+        } else {
+            if !firFlowDiverges(flow) { diverges = false }
+        }
+        index += 1
+    }
+    firMatchExits { reachesJoin = index == 0 diverges = diverges }
+}
+
+fn firTagOnly(&program firProgram, id u64) bool {
+    if id >= program.enums.len() return false
+    const count = firEnumVariantCount(&program, id)
+    var tag u64 = 0
+    while tag < count {
+        const payload = firEnumPayloadType(&program, id, tag)
+        if !payload.kind.Matches("Invalid") && !payload.kind.Matches("Void") return false
+        tag += 1
+    }
+    true
+}
+
+fn firEnumVariantCount(&program firProgram, id u64) u64 {
+    const selected = match program.enums.take(id) {
+        None: panic("FIR enum slot is empty")
+        Some(found): found
+    }
+    const count = selected.variants.len()
+    program.enums.restore(id, $selected)
+    count
+}
+
+fn firEnumPayloadType(
+    &program firProgram,
+    enumID u64,
+    variantID u64
+) semanticType {
+    if enumID >= program.enums.len() return invalidSemanticType()
+    var declaration = match program.enums.take(enumID) {
+        None: panic("FIR enum slot is empty")
+        Some(found): found
+    }
+    if variantID >= declaration.variants.len() {
+        program.enums.restore(enumID, $declaration)
+        return invalidSemanticType()
+    }
+    var variant = match declaration.variants.take(variantID) {
+        None: panic("FIR enum variant slot is empty")
+        Some(found): found
+    }
+    var result = invalidSemanticType()
+    match replace variant.payload with .None {
+        None: {}
+        Some(payloadValue): {
+            var payload = payloadValue
+            result = copySemanticType(&payload)
+            variant.payload = .Some(payload)
+        }
+    }
+    declaration.variants.restore(variantID, $variant)
+    program.enums.restore(enumID, $declaration)
+    result
+}
+
+// Keep the source order. A failed guard continues at the next tag check,
+// not at the join. Patterns can have effects and cannot be bypassed.
+fn firMatchRoute(
+    &function firFunction,
+    &arms arena<firMatchArm>,
+    &cursor u64
+) Option<firMatchArm> {
+    while cursor < arms.len() {
+        var arm = firMatchArmAt(&arms, cursor)
+        cursor += 1
+        if !function.taskFunction && !monomorphU64Present(arm.pattern) {
+            match arm.guard {
+                Some(id): {
+                    match firKnownCondition(&function, id) {
+                        None: {}
+                        Some(enabled): {
+                            if !enabled { continue }
+                            arm.guard = .None
+                            arm.guardBinding = .None
+                        }
+                    }
+                }
+                None: {}
+            }
+            if arm.wildcard && !monomorphU64Present(arm.guard) { cursor = arms.len() }
+        }
+        return .Some(arm)
+    }
+    .None
+}
+
+fn matchPayloadNeedsAddress(&localType semanticType, &payloadType semanticType) bool {
+    if !localType.kind.Matches("View") return false
+    if payloadType.kind.Matches("Own") && localType.arguments.len() == 1 {
+        var target = semanticTypeArgument(&localType, 0)
+        return sameSemanticType(&target, &payloadType)
+    }
+    !payloadType.kind.Matches("View") && !payloadType.kind.Matches("Edit")
+}
+
+fn firDropMatchSource(
+    storage Option<u64>,
+    wildcard bool,
+    moved bool,
+    &program firProgram,
+    &payload semanticType
+) bool {
+    if monomorphU64Present(storage) return false
+    wildcard || (!moved && firTypeRequiresDrop(&program, &payload))
+}

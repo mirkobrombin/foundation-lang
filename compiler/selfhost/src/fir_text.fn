@@ -1,0 +1,124 @@
+package foundation.compiler
+
+import std.text
+
+struct firTextStep {
+    binary firBinaryExpression
+    span sourceSpan
+}
+
+/// Only the left spine is linear. Right subtrees retain their grouping,
+/// effects and cleanup edges. The outer operation belongs to the caller.
+struct firTextPrefix {
+    first u64
+    steps own arena<firTextStep> = newArena<firTextStep>()
+
+    fn step(&self, index u64) firTextStep {
+        const item = self.steps.take(index) else { panic("missing text step") }
+        self.steps.restore(index, item)
+        item
+    }
+}
+
+fn firTextPrefixFor(
+    &function firFunction,
+    binary firBinaryExpression,
+    kind semanticTypeKind
+) firTextPrefix {
+    var prefix = firTextPrefix { first = binary.left }
+    if !kind.Matches("StringValue") return prefix
+    while prefix.steps.len() < function.expressions.len() {
+        const firExpression { value type span } = firExpressionAt(&function, prefix.first)
+        if !type.kind.Matches("StringValue") break
+        const part = match value {
+            Binary(found): found
+            _: { break }
+        }
+        if !match part.operation { Add: true _: false } break
+        discard prefix.steps.add(firTextStep { binary = part span = span })
+        prefix.first = part.left
+    }
+    prefix
+}
+
+fn firTextSum(value firExpressionValue) bool {
+    match value {
+        Binary(binary): match binary.operation { Add: true _: false }
+        _: false
+    }
+}
+
+/// Literal regions are discovered in operand order and materialized only at
+/// their roots. Neither recursion nor copies of all intermediate prefixes
+/// are needed for a long left-associated expression.
+fn firFoldText(&function firFunction) void {
+    var known = newArena<bool>()
+    var roots = newArena<bool>()
+    var id u64 = 0
+    while id < function.expressions.len() {
+        var literal = false
+        var root = false
+        if firExpressionTypeKind(&function, id).Matches("StringValue") {
+            const firExpression { value type span } = firExpressionAt(&function, id)
+            discard type
+            discard span
+            match value {
+                StringValue(literalText): {
+                    discard literalText
+                    literal = true
+                }
+                Binary(binary): {
+                    if match binary.operation { Add: true _: false } &&
+                        firBoolAt(&known, binary.left) && firBoolAt(&known, binary.right) {
+                        setArenaValue(&roots, binary.left, false)
+                        setArenaValue(&roots, binary.right, false)
+                        literal = true
+                        root = true
+                    }
+                }
+                _: {}
+            }
+        }
+        discard known.add(literal)
+        discard roots.add(root)
+        id += 1
+    }
+    while id > 0 {
+        id -= 1
+        if !firBoolAt(&roots, id) continue
+        const joined = firJoinText(&function, id)
+        const found = function.expressions.take(id) else { panic("missing text root") }
+        var expression = found
+        expression.value = .StringValue(firStringExpression { value = joined })
+        function.expressions.restore(id, $expression)
+    }
+}
+
+fn firJoinText(&function firFunction, root u64) String {
+    var builder = text.NewBuilder()
+    var pending = newArena<u64>()
+    discard pending.add(root)
+    while pending.len() != 0 {
+        const last = pending.len() - 1
+        const id = cU64At(&pending, last)
+        pending.truncate(last)
+        const firExpression { value type span } = firExpressionAt(&function, id)
+        discard type
+        discard span
+        match value {
+            StringValue(literal): {
+                const written = builder.Write(literal.value) else {
+                    panic("cannot write text literal")
+                }
+                if !written { panic("cannot append text literal") }
+            }
+            Binary(binary): {
+                discard pending.add(binary.right)
+                discard pending.add(binary.left)
+            }
+            _: panic("invalid literal region")
+        }
+    }
+    const result = builder.Finish() else { panic("cannot finish text literal") }
+    result
+}

@@ -118,9 +118,25 @@ fn monomorphExpressionValue(
                 captures = inputs
             })
         }
-        Unary(payload): .Unary(payload)
-        Ownership(payload): .Ownership(payload)
-        Binary(payload): .Binary(payload)
+        Unary(payload): firFoldUnary(&function, payload)
+        Ownership(payload): {
+            if payload.implicitRead && firOwnershipView(payload.operation) &&
+                !concreteType.kind.Matches("View") {
+                const firExpression { value as operand type span as location } =
+                    firExpressionAt(&function, payload.operand)
+                discard location
+                var sourceType = type
+                if sameSemanticType(&sourceType, &concreteType) {
+                    match operand {
+                        Local(local): { return .Local(local) }
+                        Read(read): { return .Read(read) }
+                        _: {}
+                    }
+                }
+            }
+            .Ownership(payload)
+        }
+        Binary(payload): firFoldBinary(&function, payload, &concreteType)
         Call(payload): monomorphCallExpression(
             &state,
             &source,
@@ -250,16 +266,27 @@ fn monomorphCallExpression(
         argumentParameters
         constrainedType
         fieldPath
+        argumentSources
+        argumentsChecked
     } = payload
+    discard argumentsChecked
+    discard argumentSources
     var operands = callOperands
     if cCallKindCCallback(kind) { state.result.hasCCallbacks = true }
     if monomorphCallKindFunction(kind) {
         var callArguments = substituteMonomorphTypes(
             $typeArguments, &arguments)
+        const target = instantiateMonomorphFunction(
+            &state, &source, function, &callArguments)
+        if operands.len() == 0 && !containingFunction.taskFunction {
+            match firCallBoolean(&state.result, target) {
+                Some(known): { return .Boolean(firBooleanExpression { value = known }) }
+                None: {}
+            }
+        }
         return .Call(firCallExpression {
             kind = .Function
-            function = instantiateMonomorphFunction(
-                &state, &source, function, &callArguments)
+            function = target
             typeArguments = newArena<semanticType>()
             arguments = operands
             argumentDrops = argumentDrops
@@ -440,7 +467,11 @@ fn rewriteMonomorphStaticContractCall(
         argumentParameters
         constrainedType
         fieldPath
+        argumentSources
+        argumentsChecked
     } = call
+    discard argumentsChecked
+    discard argumentSources
     discard fieldPath
     discard kind
     discard previousFunction
@@ -663,6 +694,7 @@ fn monomorphFunctionExpressions(
 ) void {
     const count = function.expressions.len()
     var contractOperands = newArena<bool>()
+    var textSum = false
     var index u64 = 0
     while index < count {
         discard contractOperands.add(false)
@@ -725,16 +757,21 @@ fn monomorphFunctionExpressions(
             concreteType = instantiateMonomorphType(
                 &state, &source, &substituted)
         }
+        const lowered = monomorphExpressionValue(
+            &state, &source, &function, $value, span, &arguments,
+            &unwrappedReads, &concreteType, defaultReceiverPresent, &defaultReceiver,
+            defaultReceiverLocal)
+        if !textSum && concreteType.kind.Matches("StringValue") {
+            textSum = firTextSum(lowered)
+        }
         function.expressions.restore(index, $firExpression {
-            value = monomorphExpressionValue(
-                &state, &source, &function, $value, span, &arguments,
-                &unwrappedReads, &concreteType, defaultReceiverPresent, &defaultReceiver,
-                defaultReceiverLocal)
+            value = lowered
             type = concreteType
             span = span
         })
         index += 1
     }
+    if textSum { firFoldText(&function) }
 }
 
 fn monomorphFunctionStatements(
@@ -780,6 +817,7 @@ fn monomorphFunctionStatements(
             ForValue(payload): .ForValue(payload)
             BreakValue(payload): .BreakValue(payload)
             ContinueValue(payload): .ContinueValue(payload)
+            ScopedBlock(body): .ScopedBlock(body)
             UnsafeValue(payload): .UnsafeValue(payload)
             SelectValue(payload): .SelectValue(payload)
         }

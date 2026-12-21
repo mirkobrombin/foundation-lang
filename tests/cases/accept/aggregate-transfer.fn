@@ -1,0 +1,40 @@
+struct Entry {
+    label String
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+enum Item {
+    Present(Entry)
+    Empty
+}
+
+struct Bundle {
+    items [3]Item
+}
+
+fn relay($bundle Bundle) Bundle {
+    bundle
+}
+
+fn main() i32 {
+    const first = Entry { label = "fir" + "st" }
+    const last = Entry { label = "la" + "st" }
+    const original = Bundle {
+        items = [Item.Present(first), Item.Empty, Item.Present(last)]
+    }
+    const moved = relay($original)
+    inspect(moved.items[0])
+}
+
+fn inspect(item Item) i32 {
+    match item {
+        Empty: 1
+        Present(entry): {
+            print(entry.label)
+            0
+        }
+    }
+}

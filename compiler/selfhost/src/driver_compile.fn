@@ -415,86 +415,6 @@ fn compilerSDKRoot(input String) Option<String> {
     }
 }
 
-// Writes the textual LLVM module of a program for the target. A freestanding target emits the C
-// exports of the package project instead, with the reproducible manifest name as source path.
-fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOptions) i32 {
-    var target = match resolveCompilerBuildTarget(input, options) {
-        None: {
-            return 1
-        }
-        Some(value): value
-    }
-    const emission = compilerEmissionTarget(&target)
-    if sameTarget(target.platform, .Freestanding) {
-        const manifestPath = match discoverPackageManifest(input) {
-            None: {
-                compilerProcessFailure("a freestanding emit-llvm requires a package project")
-                return 2
-            }
-            Some(value): value
-        }
-        var manifestResult = readPackageManifest(manifestPath)
-        const manifest = match replace manifestResult.value with .None {
-            None: {
-                reportCompilerPackageErrors(&manifestResult.errors)
-                return 1
-            }
-            Some(value): value
-        }
-        const packageName = text.Copy(manifest.name)
-        discard manifest
-        var lowered = match loadLoweredProgram(input, false, .Production, .Freestanding) {
-            None: {
-                return 1
-            }
-            Some(value): value
-        }
-        return writeCompilerOutput(
-            outputPath,
-            compilerTargetModuleHeader(&target, options) +
-            emitSelfHostedTargetLlvm(
-                &lowered.program, path.FileName(manifestPath), .None, .Some(packageName),
-                emission))
-    }
-    var lowered = match loadLoweredProgram(input, true, .Production, target.platform) {
-        None: {
-            return 1
-        }
-        Some(value): value
-    }
-    const loweredProgram { loaded as project program as unit } = lowered
-    var loaded = project
-    var program = unit
-    var index u64 = 0
-    while index < loaded.sources.len() {
-        const source = match loaded.sources.take(index) {
-            None: panic("project source slot is empty")
-            Some(value): value
-        }
-        discard program.debugSources.add(projectPortablePath(source.identity))
-        loaded.sources.restore(index, $source)
-        index += 1
-    }
-    discard loaded
-    program.consumeBodies = true
-    writeCompilerOutput(
-        outputPath,
-        compilerTargetModuleHeader(&target, options) +
-        emitSelfHostedTargetLlvm(&program, input, .None, .None, emission)
-    )
-}
-
-// Names the target of an emitted module when target options selected one.
-fn compilerTargetModuleHeader(&target compilerBuildTarget, options compilerTargetOptions) String {
-    if compilerTargetOptionsEmpty(options) return ""
-    llvmTargetHeader(llvmMachineRequest {
-        triple = text.Copy(target.selection.triple)
-        cpu = if target.selection.cpuSelected { text.Copy(target.selection.cpu) } else { "" }
-        features = compilerFeatureString(&target.selection.features)
-        positionIndependent = false
-    })
-}
-
 fn reportCompilerPackageErrors(&errors arena<packageError>) void {
     var index u64 = 0
     while index < errors.len() {
@@ -640,9 +560,34 @@ fn compilerThinCacheAt(home String, disabled bool) Option<String> {
     .Some(directory)
 }
 
-// Writes the generated program for the backend: C source, or an object file that LLVM emits for
-// the target. Yields the path the C compiler receives, or none after a reported failure.
+/// Generate the program and the ABI header needed by explicit native inputs.
 fn writeCompilerGeneratedProgram(
+    input String,
+    &program firProgram,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions,
+    directory String,
+    name String,
+    testEntry Option<u64>,
+    bitcode bool
+) Option<String> {
+    const headerPath = path.Join(directory, "foundation_abi.h")
+    program.emitNativeHeader = program.consumeBodies && options.inputs.len() != 0
+    if options.inputs.len() != 0 && !program.emitNativeHeader &&
+        writeCompilerOutput(headerPath, emitSelfHostedCHeader(&program)) != 0 {
+        return .None
+    }
+    const generated = emitCompilerProgram(
+        input, &program, &target, &options, directory, name, testEntry, bitcode) else {
+        return .None
+    }
+    if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
+        return .None
+    }
+    .Some(generated)
+}
+
+fn emitCompilerProgram(
     input String,
     &program firProgram,
     &target compilerBuildTarget,
@@ -656,12 +601,6 @@ fn writeCompilerGeneratedProgram(
         Llvm: true
         C: false
     }
-    const headerPath = path.Join(directory, "foundation_abi.h")
-    program.emitNativeHeader = program.consumeBodies && options.inputs.len() != 0
-    if options.inputs.len() != 0 && !program.emitNativeHeader &&
-        writeCompilerOutput(headerPath, emitSelfHostedCHeader(&program)) != 0 {
-        return .None
-    }
     if llvmBackend {
         const extension = ".bc" if bitcode else compilerObjectExtensionFor(target.platform)
         const object = path.Join(directory, name + extension)
@@ -671,9 +610,6 @@ fn writeCompilerGeneratedProgram(
         emission.batchCandidate = bitcode && program.consumeBodies &&
             sameTarget(target.platform, .Linux)
         const module = emitSelfHostedTargetLlvm(&program, input, testEntry, .None, emission)
-        if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
-            return .None
-        }
         const batched = bitcode && !incremental && program.consumeBodies &&
             sameTarget(target.platform, .Linux) && text.ByteLen(module) >= 134217728
         if batched {
@@ -696,9 +632,6 @@ fn writeCompilerGeneratedProgram(
     const unit = match testEntry {
         None: emitSelfHostedC(&program, input)
         Some(entry): emitSelfHostedTestC(&program, entry, input)
-    }
-    if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
-        return .None
     }
     if writeCompilerOutput(generated, unit) != 0 return .None
     .Some(generated)
@@ -750,23 +683,13 @@ fn runCompilerBuild(
     status
 }
 
-fn runCompilerBuildWithOverlays(
+fn prepareCompilerExecutable(
     input String,
-    outputPath String,
-    &options compilerNativeOptions,
-    &overlays arena<projectOverlay>
+    mode projectMode,
+    target targetPlatform,
+    &options compilerNativeOptions
 ) i32 {
-    var target = match resolveCompilerBuildTarget(input, options.target) {
-        None: {
-            return 1
-        }
-        Some(value): value
-    }
-    if sameTarget(target.platform, .Freestanding) {
-        compilerProcessFailure("executables cannot target freestanding; use build-library")
-        return 2
-    }
-    if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
+    if !addCompilerPackageNativeOptions(input, mode, target, &options) return 1
     if options.sharedPackages.len() != 0 {
         match options.backend {
             C: {
@@ -776,6 +699,27 @@ fn runCompilerBuildWithOverlays(
             Llvm: {}
         }
     }
+    0
+}
+
+fn runCompilerBuildWithOverlays(
+    input String,
+    outputPath String,
+    &options compilerNativeOptions,
+    &overlays arena<projectOverlay>
+) i32 {
+    var target = match resolveBackendTarget(input, &options) {
+        None: {
+            return 1
+        }
+        Some(value): value
+    }
+    if sameTarget(target.platform, .Freestanding) {
+        compilerProcessFailure("executables cannot target freestanding; use build-library")
+        return 2
+    }
+    const prepared = prepareCompilerExecutable(input, .Production, target.platform, &options)
+    if prepared != 0 return prepared
     const checking = compilerTimingStamp(compilerTimingEnabled())
     const selected = loadLoweredProjectWithOverlays(
         input, true, .Production, target.platform, false, &overlays
@@ -815,16 +759,25 @@ fn linkCompilerProgram(
         }
         Some(value): value
     }
-    const compiler = match selectCompilerLinker(input, &target, root, false, temporary) {
-        None: {
-            removeCompilerTempDirectory(temporary)
-            return 1
+    if !options.resident || options.tools.root != root || text.IsEmpty(options.tools.compiler) {
+        const compiler = match selectCompilerLinker(input, &target, root, false, temporary) {
+            None: {
+                removeCompilerTempDirectory(temporary)
+                return 1
+            }
+            Some(value): value
         }
-        Some(value): value
+        const ltoClang = compilerHostLtoClang(root, &target, options.backend,
+            optionStringPresent(options.incrementalCache) ||
+            !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")))
+        options.tools = compilerResidentTools {
+            root = text.Copy(root)
+            compiler = compiler
+            clang = ltoClang
+        }
     }
-    const ltoClang = compilerHostLtoClang(root, &target, options.backend,
-        optionStringPresent(options.incrementalCache) ||
-        !text.IsEmpty(compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")))
+    const compiler = text.Copy(options.tools.compiler)
+    const ltoClang = text.Copy(options.tools.clang)
     if !optionStringPresent(options.incrementalCache) && !text.IsEmpty(ltoClang) &&
         (sameTarget(target.platform, .Linux) || sameTarget(target.platform, .MacOS)) {
         const cache = compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")
@@ -838,7 +791,7 @@ fn linkCompilerProgram(
     if optionStringPresent(options.incrementalCache) &&
         (text.IsEmpty(ltoClang) || sameTarget(target.platform, .Windows)) {
         removeCompilerTempDirectory(temporary)
-        compilerProcessFailure("incremental builds require the LLVM backend and matching Clang and LLD on Linux or macOS")
+        compilerProcessFailure("LLVM incremental builds require matching Clang and LLD on Linux or macOS")
         return 2
     }
     const timings = compilerTimingEnabled()
@@ -874,7 +827,7 @@ fn runCompilerRun(
     &options compilerNativeOptions,
     &arguments arena<String>
 ) i32 {
-    var target = match resolveCompilerBuildTarget(input, options.target) {
+    var target = match resolveBackendTarget(input, &options) {
         None: {
             return 1
         }
@@ -926,7 +879,7 @@ fn runCompilerTests(
     input String,
     &options compilerNativeOptions
 ) i32 {
-    var target = match resolveCompilerBuildTarget(input, options.target) {
+    var target = match resolveBackendTarget(input, &options) {
         None: {
             return 1
         }
@@ -948,16 +901,8 @@ fn runCompilerTests(
         compilerProcessFailure("tests cannot target freestanding")
         return 2
     }
-    if !addCompilerPackageNativeOptions(input, .Test, target.platform, &options) return 1
-    if options.sharedPackages.len() != 0 {
-        match options.backend {
-            C: {
-                compilerProcessFailure("shared package dependencies require the LLVM backend")
-                return 2
-            }
-            Llvm: {}
-        }
-    }
+    const prepared = prepareCompilerExecutable(input, .Test, target.platform, &options)
+    if prepared != 0 return prepared
     const selected = loadLoweredProgram(
         input,
         false,
@@ -1005,6 +950,7 @@ fn runCompilerTests(
     const ltoClang = compilerHostLtoClang(root, &target, options.backend,
         optionStringPresent(options.incrementalCache))
     var passed u64 = 0
+    var ordinal u64 = 0
     var tests u64 = 0
     var function u64 = 0
     while function < lowered.program.functions.len() {
@@ -1012,7 +958,13 @@ fn runCompilerTests(
         match selectedName {
             None: {}
             Some(name): {
-                const stem = "test-" + format.U64(tests)
+                const testIndex = ordinal
+                ordinal += 1
+                if options.testShards != 0 && testIndex % options.testShards != options.testShard {
+                    function += 1
+                    continue
+                }
+                const stem = "test-" + format.U64(testIndex)
                 const executable = path.Join(
                     executableDirectory, compilerTargetExecutableName(target.platform, stem))
                 const generated = match writeCompilerGeneratedProgram(
@@ -1043,7 +995,7 @@ fn runCompilerTests(
                     passed += 1
                     discard io.WriteStdoutText("ok " + name + "\n")
                 } else {
-                    discard io.WriteStdoutText("FAILED " + name + "\n")
+                    discard io.WriteStdoutText("FAILED " + name + " (exit " + format.I32(status) + ")\n")
                 }
                 tests += 1
             }

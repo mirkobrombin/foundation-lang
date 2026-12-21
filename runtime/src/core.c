@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #define FDN_RUNTIME_EXPORTS_ARITHMETIC
+#define FDN_RUNTIME_EXPORTS_STRING_MOVE
 #include "foundation/runtime_core.h"
 #include "core_internal.h"
 
@@ -498,14 +499,6 @@ FDN_PANIC_PATH _Noreturn void fdn_panic_cstr(const char *message) {
 #endif
 }
 
-fdn_string fdn_string_move(fdn_string *value) {
-    const fdn_string result = *value;
-    value->data = NULL;
-    value->length = 0;
-    value->owned = 0;
-    return result;
-}
-
 void fdn_string_drop(fdn_string *value) {
     if (value->owned != 0) {
         fdn_dealloc((void *)value->data);
@@ -636,6 +629,24 @@ void *fdn_alloc(size_t size) {
     }
     return value;
 }
+
+#if !defined(FOUNDATION_FREESTANDING)
+fdn_string *fdn_program_arguments(int32_t argc, char **argv, size_t *count) {
+    *count = argc > 1 ? (size_t)(argc - 1) : 0;
+    if (*count == 0) {
+        return NULL;
+    }
+    if (*count > SIZE_MAX / sizeof(fdn_string)) {
+        fdn_panic_cstr("command-line argument count overflow");
+    }
+    fdn_string *values = fdn_alloc(*count * sizeof(*values));
+    for (size_t index = 0; index < *count; ++index) {
+        const char *argument = argv[index + 1];
+        values[index] = fdn_string_static(argument, strlen(argument));
+    }
+    return values;
+}
+#endif
 
 void fdn_dealloc(void *value) {
     if (value != NULL) {

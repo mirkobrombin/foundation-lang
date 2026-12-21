@@ -15,7 +15,7 @@ struct arenaVisit<T> {
     value Option<T>
 }
 
-struct arena<T> {
+struct arenaIndex<T> {
     root Option<own arenaNode<T>>
     length u64
 
@@ -121,6 +121,126 @@ struct arena<T> {
 
     fn drop(&self) void {
         self.clear()
+    }
+}
+
+struct arenaPage<T> {
+    values [8]Option<T>
+}
+
+struct arena<T> {
+    root Option<own arenaPage<T>>
+    length u64
+    current u64 = 0
+    pages Option<own arenaIndex<own arenaPage<T>>> = .None
+
+    fn len(self) u64 {
+        self.length
+    }
+
+    fn selectPage(&self, key u64) own arenaPage<T> {
+        const page = replace self.root with .None
+        if key == self.current {
+            match page {
+                Some(found): { return found }
+                None: { return newArenaPage<T>() }
+            }
+        }
+        var pages = match replace self.pages with .None {
+            Some(found): found
+            None: own arenaIndex<own arenaPage<T>> { root = .None length = 0 }
+        }
+        match page {
+            Some(previous): {
+                if self.current == pages.len() {
+                    discard pages.add($previous)
+                } else {
+                    pages.restore(self.current, $previous)
+                }
+            }
+            None: {}
+        }
+        self.current = key
+        const selected = pages.take(key)
+        self.pages = .Some(pages)
+        match selected {
+            Some(found): found
+            None: newArenaPage<T>()
+        }
+    }
+
+    fn add(&self, $value T) u64 {
+        const id = self.length
+        self.length += 1
+        self.restore(id, $value)
+        id
+    }
+
+    fn take(&self, id u64) Option<T> {
+        if id >= self.length return .None
+        var page = self.selectPage(id / 8)
+        const value = replace page.values[usize.From(id % 8)] with .None
+        self.root = .Some(page)
+        value
+    }
+
+    fn restore(&self, id u64, $value T) void {
+        if id >= self.length {
+            arenaFailure("arena restore index out of bounds")
+        }
+        var page = self.selectPage(id / 8)
+        const slot = usize.From(id % 8)
+        const previous = replace page.values[slot] with .None
+        match previous {
+            None: { page.values[slot] = .Some(value) }
+            Some(existing): {
+                discard existing
+                arenaFailure("arena slot is occupied")
+            }
+        }
+        self.root = .Some(page)
+    }
+
+    fn truncate(&self, length u64) void {
+        if length >= self.length return
+        if length == 0 {
+            self.clear()
+            return
+        }
+        while self.length > length {
+            const id = self.length - 1
+            discard self.take(id)
+            self.length = id
+        }
+        const count = (length - 1) / 8 + 1
+        if self.current >= count {
+            discard replace self.root with .None
+        }
+        match replace self.pages with .None {
+            Some(found): {
+                var pages = found
+                pages.truncate(count)
+                self.pages = .Some(pages)
+            }
+            None: {}
+        }
+    }
+
+    fn clear(&self) void {
+        discard replace self.root with .None
+        discard replace self.pages with .None
+        self.current = 0
+        self.length = 0
+    }
+
+    fn drop(&self) void {
+        self.clear()
+    }
+}
+
+fn newArenaPage<T>() own arenaPage<T> {
+    own arenaPage<T> {
+        values = [.None, .None, .None, .None, .None, .None, .None, .None]
     }
 }
 

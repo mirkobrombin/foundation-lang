@@ -1,0 +1,157 @@
+package foundation.compiler
+
+/// Values 1 and 2 are the input operands, 3 is the constant one. Each
+/// comparison defines a fresh boolean. Only the arithmetic block accepts
+/// an argument: the divisor to use with the original dividend.
+enum firGuardTest {
+    RightZero
+    MinimumAndNegativeOne
+    RightNegativeOne
+}
+
+struct firGuardBlock {
+    test firGuardTest
+    definition u64
+    ending firTerminator
+}
+
+struct firGuardRegion {
+    entry firGuardBlock
+    extra Option<firGuardBlock>
+    result u64
+    operation firDivisionOpcode
+}
+
+struct firGuardStep {
+    test firGuardTest
+    next u64
+}
+
+fn firDivisionGuard(test firGuardTest, id u64, result u64) firGuardBlock {
+    const definition = id + 4
+    const ordinary = firPrimitiveEdge {
+        target = id + 1
+        argument = if id + 1 == result { 2 } else { 0 }
+    }
+    const taken = match test {
+        RightZero: firPrimitiveEdge { target = result + 1 argument = 0 }
+        MinimumAndNegativeOne: firPrimitiveEdge { target = result + 2 argument = 0 }
+        RightNegativeOne: firPrimitiveEdge { target = result argument = 3 }
+    }
+    firGuardBlock {
+        test = test
+        definition = definition
+        ending = .Branch(firPrimitiveBranch {
+            condition = definition
+            positive = taken
+            negative = ordinary
+        })
+    }
+}
+
+struct firDivisionPlan {
+    first firGuardStep
+    second Option<firGuardStep>
+    result u64
+    operation firDivisionOpcode
+}
+
+fn firCheckedDivision(signed bool, remainder bool) firDivisionPlan {
+    firValidateDivision(lowerDivisionGuards(signed, remainder))
+}
+
+fn lowerDivisionGuards(signed bool, remainder bool) firGuardRegion {
+    const result u64 = if signed { 2 } else { 1 }
+    const entry = firDivisionGuard(.RightZero, 0, result)
+    if !signed {
+        return firGuardRegion {
+            entry = entry
+            extra = .None
+            result = result
+            operation = if remainder { firDivisionOpcode.UnsignedRemainder } else {
+                firDivisionOpcode.UnsignedDivide
+            }
+        }
+    }
+    const test = if remainder { firGuardTest.RightNegativeOne } else {
+        firGuardTest.MinimumAndNegativeOne
+    }
+    firGuardRegion {
+        entry = entry
+        extra = .Some(firDivisionGuard(test, 1, result))
+        result = result
+        operation = if remainder { firDivisionOpcode.SignedRemainder } else {
+            firDivisionOpcode.SignedDivide
+        }
+    }
+}
+
+fn firValidateDivision(region firGuardRegion) firDivisionPlan {
+    const signed = match region.operation {
+        SignedDivide: true
+        SignedRemainder: true
+        UnsignedDivide: false
+        UnsignedRemainder: false
+        _: panic("invalid checked division operation")
+    }
+    const extra = match region.extra { Some(block): { discard block true } None: false }
+    const result u64 = if signed { 2 } else { 1 }
+    if extra != signed || region.result != result { panic("invalid division topology") }
+    const first = firValidateGuard(region, 0)
+    var second Option<firGuardStep> = .None
+    if first.next < result { second = .Some(firValidateGuard(region, first.next)) }
+    firDivisionPlan {
+        first = first
+        second = second
+        result = result
+        operation = region.operation
+    }
+}
+
+fn firGuardAt(plan firDivisionPlan, id u64) firGuardStep {
+    if id == 0 return plan.first
+    if id != 1 { panic("guard block outside plan") }
+    const second = plan.second else { panic("missing guard step") }
+    second
+}
+
+fn firValidateGuard(region firGuardRegion, id u64) firGuardStep {
+    if id >= region.result { panic("guard block outside region") }
+    const block = if id == 0 { region.entry } else {
+        const extra = region.extra else { panic("missing guard block") }
+        extra
+    }
+    const branch = match block.ending {
+        Branch(found): found
+        Jump(edge): { discard edge panic("missing guard condition") }
+    }
+    if block.definition != id + 4 || branch.condition != block.definition {
+        panic("invalid guard definition")
+    }
+    const layout = firLayoutTerminator(block.ending, id + 1)
+    const taken = layout.alternate else { panic("missing guard exit") }
+    const argument u64 = if layout.next.target == region.result { 2 } else { 0 }
+    if !layout.onTrue || layout.next.argument != argument { panic("invalid guard operand") }
+    firValidateGuardExit(region, id, block.test, taken)
+    firGuardStep { test = block.test next = layout.next.target }
+}
+
+fn firValidateGuardExit(
+    region firGuardRegion,
+    id u64,
+    test firGuardTest,
+    taken firPrimitiveEdge
+) void {
+    const valid = match test {
+        RightZero: id == 0 && taken.target == region.result + 1 && taken.argument == 0
+        MinimumAndNegativeOne: id == 1 && taken.target == region.result + 2 &&
+            taken.argument == 0 && !firRemainderOpcode(region.operation)
+        RightNegativeOne: id == 1 && taken.target == region.result &&
+            taken.argument == 3 && firRemainderOpcode(region.operation)
+    }
+    if !valid { panic("invalid guard exit") }
+}
+
+fn firRemainderOpcode(operation firDivisionOpcode) bool {
+    match operation { SignedRemainder: true UnsignedRemainder: true _: false }
+}

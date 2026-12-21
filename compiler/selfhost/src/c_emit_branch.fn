@@ -66,111 +66,45 @@ fn cEmitConditionalExpression(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
-    var condition = cEmitExpression(&builder, &program, &function,
-        &state, conditional.condition, depth)
-    if condition.diverges return condition
-    const conditionValue = cFinishCondition(&builder, &program, &state, &condition, depth)
+    const mode = firJoinFor(&valueType)
+    const lowered = lowerValueRegion(&function, conditional, mode)
     var temporary = ""
-    if !valueType.kind.Matches("Void") {
+    if match mode { Empty: false _: true } {
         temporary = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + ";\n")
+        cWrite(&builder, cIndent(depth) + "(void)&" + temporary + ";\n")
     }
+    const region = match lowered.entry {
+        Jump(jump): {
+            const edge = firValuePath(lowered, jump)
+            cWrite(&builder, cIndent(depth) + "{\n")
+            const exits = cEmitConditionalBranch(&builder, &program, &function,
+                &state, edge.block, edge.argument, temporary, depth + 1)
+            cWrite(&builder, cIndent(depth) + "}\n")
+            if exits return cEmitted("", true)
+            return cEmitted($temporary, false)
+        }
+        Branch(branch): branch
+    }
+    const conditionID = firValueCondition(region)
+    const thenPath = firValuePath(lowered, region.positive)
+    const elsePath = firValuePath(lowered, region.negative)
+    var condition = cEmitExpression(&builder, &program, &function,
+        &state, conditionID, depth)
+    if condition.diverges return condition
+    const conditionValue = cFinishCondition(&builder, &program, &state, &condition, depth)
     cWrite(&builder, cIndent(depth) + "if (" + conditionValue + ") {\n")
     const thenExits = cEmitConditionalBranch(&builder, &program, &function,
-        &state, conditional.thenBlock, conditional.thenValue,
+        &state, thenPath.block, thenPath.argument,
         temporary, depth + 1)
     cWrite(&builder, cIndent(depth) + "} else {\n")
     const elseExits = cEmitConditionalBranch(&builder, &program, &function,
-        &state, conditional.elseBlock, conditional.elseValue,
+        &state, elsePath.block, elsePath.argument,
         temporary, depth + 1)
     cWrite(&builder, cIndent(depth) + "}\n")
     if thenExits && elseExits return cEmitted("", true)
     cEmitted($temporary, false)
-}
-
-fn cMatchArmAt(&arms arena<firMatchArm>, index u64) firMatchArm {
-    var selected = match arms.take(index) {
-        None: panic("FIR match arm slot is empty")
-        Some(found): found
-    }
-    const result = copyFirMatchArm(&selected)
-    arms.restore(index, $selected)
-    result
-}
-
-fn cEnumPayloadType(
-    &program firProgram,
-    enumID u64,
-    variantID u64
-) semanticType {
-    if enumID >= program.enums.len() return invalidSemanticType()
-    var declaration = match program.enums.take(enumID) {
-        None: panic("FIR enum slot is empty")
-        Some(found): found
-    }
-    if variantID >= declaration.variants.len() {
-        program.enums.restore(enumID, $declaration)
-        return invalidSemanticType()
-    }
-    var variant = match declaration.variants.take(variantID) {
-        None: panic("FIR enum variant slot is empty")
-        Some(found): found
-    }
-    var result = invalidSemanticType()
-    match replace variant.payload with .None {
-        None: {}
-        Some(payloadValue): {
-            var payload = payloadValue
-            result = copySemanticType(&payload)
-            variant.payload = .Some(payload)
-        }
-    }
-    declaration.variants.restore(variantID, $variant)
-    program.enums.restore(enumID, $declaration)
-    result
-}
-
-fn cMatchArmsDiverge(
-    &program firProgram,
-    &function firFunction,
-    &state cFunctionEmissionState,
-    &matchValue firMatchExpression
-) bool {
-    if matchValue.arms.len() == 0 return false
-    var index u64 = 0
-    while index < matchValue.arms.len() {
-        const arm = cMatchArmAt(&matchValue.arms, index)
-        const firMatchArm {
-            wildcard variant binding guardBinding pattern guard
-            block expression drops valueStorage
-        } = arm
-        discard valueStorage
-        discard wildcard
-        discard variant
-        discard binding
-        discard guardBinding
-        discard pattern
-        discard guard
-        discard drops
-        const flow = firBlockFlow(
-            &program, &function, state.function, block)
-        if firFlowContinues(flow) {
-            match expression {
-                None: {
-                    return false
-                }
-                Some(value): {
-                    if !firExpressionDiverges(
-                        &program, &function, state.function, value) {
-                        return false
-                    }
-                }
-            }
-        }
-        index += 1
-    }
-    true
 }
 
 fn cEmitMatchExpression(
@@ -195,9 +129,8 @@ fn cEmitMatchExpression(
         cEmitCleanups(&builder, &program, &emittedValue, depth)
         emittedValue.value = source
     }
-    const diverges = cMatchArmsDiverge(
-        &program, &function, &state, &matchValue) ||
-        valueType.kind.Matches("Never")
+    const paths = firMatchPaths(&program, &function, state.function, &matchValue)
+    const diverges = !paths.reachesJoin || valueType.kind.Matches("Never")
     var temporary = ""
     if !valueType.kind.Matches("Void") && !diverges {
         temporary = cNextTemporary(&state)
@@ -216,7 +149,7 @@ fn cEmitMatchExpression(
     }
     var armIndex u64 = 0
     while armIndex < matchValue.arms.len() {
-        const arm = cMatchArmAt(&matchValue.arms, armIndex)
+        const arm = firMatchRoute(&function, &matchValue.arms, &armIndex) else { break }
         const firMatchArm {
             wildcard variant binding guardBinding pattern guard
             block expression drops valueStorage
@@ -257,14 +190,12 @@ fn cEmitMatchExpression(
         }
         cWrite(&builder, ") {\n")
         var armDepth = depth + 1
+        var payloadType = firEnumPayloadType(
+            &program, matchValue.type.declaration, variant)
         match guardBinding {
             None: {}
             Some(local): {
                 var localType = cLocalTypeAt(&function, local)
-                var payloadType = match binding {
-                    None: invalidSemanticType()
-                    Some(payloadLocal): cLocalTypeAt(&function, payloadLocal)
-                }
                 cWrite(&builder, cIndent(armDepth))
                 if !state.taskPoll {
                     cWrite(&builder, cTypeName(&localType) + " ")
@@ -284,8 +215,16 @@ fn cEmitMatchExpression(
         match guard {
             None: {}
             Some(guardExpression): {
+                const skip = borrowed || state.taskPoll
+                const mark = state.construction.guardSubject(
+                    matchValue.value, emittedValue.value, 0, skip)
                 guardValue = cEmitExpression(&builder, &program, &function,
                     &state, guardExpression, armDepth)
+                state.construction.complete(mark)
+                if guardValue.diverges {
+                    cWrite(&builder, cIndent(depth) + "}\n")
+                    continue
+                }
                 cWrite(&builder, cIndent(armDepth) + "if (" + guardValue.value +
                     ") {\n")
                 armDepth += 1
@@ -293,8 +232,6 @@ fn cEmitMatchExpression(
             }
         }
         cWrite(&builder, cIndent(armDepth) + matched + " = true;\n")
-        var payloadType = cEnumPayloadType(
-            &program, matchValue.type.declaration, variant)
         var movedPayload = false
         var bindingLocal = binding
         if cMatchBindingIsVoid(&function, binding) {
@@ -363,15 +300,9 @@ fn cEmitMatchExpression(
             var dropValues = drops
             cEmitDrops(&builder, &program, &function,
                 &state, &dropValues, armDepth)
-            match valueStorage {
-                None: {
-                    if wildcard ||
-                        (!movedPayload && cTypeRequiresDrop(&program, &payloadType)) {
-                        cEmitDropValue(&builder, &program, &sourceType,
-                            emittedValue.value, armDepth)
-                    }
-                }
-                Some(storage): { discard storage }
+            if firDropMatchSource(valueStorage, wildcard, movedPayload, &program, &payloadType) {
+                cEmitDropValue(&builder, &program, &sourceType,
+                    emittedValue.value, armDepth)
             }
             if hasGuard {
                 cEmitCleanups(&builder, &program, &guardValue, armDepth)
@@ -385,7 +316,6 @@ fn cEmitMatchExpression(
             cEmitCleanups(&builder, &program, &guardValue, armDepth)
         }
         cWrite(&builder, cIndent(depth) + "}\n")
-        armIndex += 1
     }
     cWrite(&builder, cIndent(depth) + "if (!" + matched + ") {\n")
     cEmitLocation(&builder, span, depth + 1)
@@ -410,13 +340,4 @@ fn cMatchBindingIsVoid(&function firFunction, binding Option<u64>) bool {
         None: false
         Some(local): cLocalTypeAt(&function, local).kind.Matches("Void")
     }
-}
-
-fn matchPayloadNeedsAddress(&localType semanticType, &payloadType semanticType) bool {
-    if !localType.kind.Matches("View") return false
-    if payloadType.kind.Matches("Own") && localType.arguments.len() == 1 {
-        var target = semanticTypeArgument(&localType, 0)
-        return sameSemanticType(&target, &payloadType)
-    }
-    !payloadType.kind.Matches("View") && !payloadType.kind.Matches("Edit")
 }

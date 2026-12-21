@@ -1,0 +1,55 @@
+package foundation.compiler
+
+struct firUnwrapSite {
+    expression u64
+    successLocal Option<u64>
+    errorLocal u64
+    elseBlock u64
+    fallback Option<u64>
+}
+
+fn firBindingSite(binding firLetElseStatement) firUnwrapSite {
+    firUnwrapSite {
+        expression = binding.initializer
+        successLocal = .Some(binding.local)
+        errorLocal = binding.errorLocal
+        elseBlock = binding.elseBlock
+        fallback = binding.fallback
+    }
+}
+
+fn firEffectSite(binding firResultElseStatement) firUnwrapSite {
+    firUnwrapSite {
+        expression = binding.expression
+        successLocal = .None
+        errorLocal = binding.errorLocal
+        elseBlock = binding.elseBlock
+        fallback = .None
+    }
+}
+
+fn firFallbackEdge(
+    block u64,
+    fallback Option<u64>,
+    output Option<u64>
+) Option<firValueEdge> {
+    const id = fallback else { return .None }
+    if !monomorphU64Present(output) { panic("else fallback requires a binding") }
+    .Some(firValueEdge { block = block argument = id })
+}
+
+struct firUnwrap {
+    success u64
+    failure u64
+    bindsError bool
+}
+
+fn firUnwrapPlan(&program firProgram, declaration u64) Option<firUnwrap> {
+    const item = program.enums.take(declaration) else { return .None }
+    const option = item.builtin && item.name == "Option"
+    const result = item.builtin && item.name == "Result"
+    program.enums.restore(declaration, $item)
+    if option return .Some(firUnwrap { success = 1 failure = 0 bindsError = false })
+    if result return .Some(firUnwrap { success = 0 failure = 1 bindsError = true })
+    .None
+}

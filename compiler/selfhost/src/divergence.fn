@@ -260,23 +260,8 @@ fn firMatchDiverges(
         if patternDiverges return true
         index += 1
     }
-    if current.arms.len() == 0 return false
-    index = 0
-    while index < current.arms.len() {
-        var arm = match current.arms.take(index) {
-            None: panic("FIR match arm slot is empty")
-            Some(found): found
-        }
-        const flow = firBlockFlow(
-            &program, &function, functionID, arm.block)
-        const diverges = firFlowDiverges(flow) ||
-            (firFlowContinues(flow) && firOptionalExpressionDiverges(
-                &program, &function, functionID, arm.expression))
-        current.arms.restore(index, $arm)
-        if !diverges return false
-        index += 1
-    }
-    true
+    const paths = firMatchPaths(&program, &function, functionID, &current)
+    paths.diverges
 }
 
 fn firConditionalDiverges(
@@ -360,6 +345,7 @@ fn firStatementFlow(
         ContinueValue(payload): { discard payload firControlFlow.LoopJump }
         SelectValue(payload): firSelectFlow(
             &program, &function, functionID, $payload)
+        ScopedBlock(body): firBlockFlow(&program, &function, functionID, body)
         UnsafeValue(payload): firBlockFlow(
             &program, &function, functionID, payload.body)
     }

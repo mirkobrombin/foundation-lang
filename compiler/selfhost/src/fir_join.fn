@@ -1,0 +1,119 @@
+package foundation.compiler
+
+// A value edge executes the block's statements, evaluates the argument,
+// then runs cleanups before transferring control to the join. A terminating
+// statement or argument has no outgoing edge.
+struct firValueEdge {
+    block u64
+    argument u64
+}
+
+struct firEdgeResult {
+    argument u64
+    mode firJoinMode
+}
+
+enum firJoinMode {
+    Empty
+    Scalar
+    Storage
+}
+
+struct firValueBlock {
+    block u64
+    definition u64
+    exit firPrimitiveEdge
+}
+
+struct firValueRegion {
+    entry firTerminator
+    mode firJoinMode
+    positive firValueBlock
+    negative firValueBlock
+}
+
+fn firValueBlockFor(block u64, expression u64, mode firJoinMode) firValueBlock {
+    const definition = expression + 1
+    const argument u64 = match mode { Empty: 0 _: definition }
+    firValueBlock {
+        block = block
+        definition = definition
+        exit = firPrimitiveEdge { target = 0 argument = argument }
+    }
+}
+
+fn firValueCondition(branch firPrimitiveBranch) u64 {
+    if branch.condition == 0 || branch.positive.target == branch.negative.target {
+        panic("invalid value branch")
+    }
+    branch.condition - 1
+}
+
+fn firValuePath(region firValueRegion, edge firPrimitiveEdge) firValueEdge {
+    if edge.argument != 0 { panic("unexpected argument at value block entry") }
+    if edge.target != 1 && edge.target != 2 { panic("invalid value block") }
+    const selected = if edge.target == 1 { region.positive } else { region.negative }
+    const expected u64 = match region.mode { Empty: 0 _: selected.definition }
+    if selected.definition == 0 || selected.exit.target != 0 ||
+        selected.exit.argument != expected {
+        panic("invalid value block exit")
+    }
+    firValueEdge { block = selected.block argument = selected.definition - 1 }
+}
+
+fn firJoinFor(&type semanticType) firJoinMode {
+    if type.kind.Matches("Void") || type.kind.Matches("Never") return .Empty
+    if isSemanticMachineScalar(&type) return .Scalar
+    .Storage
+}
+
+struct firExpressionEffects {
+    rawMemory bool = false
+    statements bool = false
+    writes bool = false
+}
+
+fn firEffectsInFunction(&function firFunction) firExpressionEffects {
+    var effects = firExpressionEffects {}
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const firExpression { value type span } = firExpressionAt(&function, i)
+        discard span
+        if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+            effects.rawMemory = true
+            effects.writes = true
+        }
+        if type.kind.Matches("Edit") { effects.writes = true }
+        match value {
+            ReplaceValue(operation): { discard operation effects.writes = true }
+            MatchValue(selection): { discard selection effects.statements = true }
+            Conditional(choice): {
+                const positive = firBlockAt(&function, choice.thenBlock)
+                const negative = firBlockAt(&function, choice.elseBlock)
+                effects.statements = effects.statements || positive.statements.len() != 0 ||
+                    negative.statements.len() != 0
+            }
+            _: {}
+        }
+        if effects.statements {
+            effects.writes = true
+            if effects.rawMemory break
+        }
+        i += 1
+    }
+    effects
+}
+
+fn lowerValueRegion(
+    &function firFunction,
+    choice firConditionalExpression,
+    mode firJoinMode
+) firValueRegion {
+    const entry = firConditionEntry(&function, choice.condition)
+    firValueRegion {
+        entry = entry
+        mode = mode
+        positive = firValueBlockFor(choice.thenBlock, choice.thenValue, mode)
+        negative = firValueBlockFor(choice.elseBlock, choice.elseValue, mode)
+    }
+}
