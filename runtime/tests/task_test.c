@@ -232,6 +232,70 @@ static void finish_local(void *raw) {
     assert(trace->drops == 1);
 }
 
+enum { many_local_count = 300 };
+
+typedef struct many_locals {
+    uintptr_t keys[many_local_count];
+    uintptr_t cells[many_local_count];
+    int order[many_local_count];
+    int dropped;
+} many_locals;
+
+typedef struct many_local_entry {
+    many_locals *owner;
+    int position;
+} many_local_entry;
+
+static many_local_entry many_entries[many_local_count];
+
+static void record_many_drop(void *raw) {
+    many_local_entry *entry = raw;
+    entry->owner->order[entry->owner->dropped++] = entry->position;
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI many_local_worker(void *raw) {
+#else
+static void *many_local_worker(void *raw) {
+#endif
+    many_locals *locals = raw;
+    for (int i = 0; i < many_local_count; ++i) {
+        locals->keys[i] = (uintptr_t)(0x10000 + i * 64);
+        many_entries[i] = (many_local_entry){locals, i};
+        assert(fdn_local_find(locals->keys[i], false) == 0);
+        locals->cells[i] = fdn_local_install(locals->keys[i], false, &many_entries[i], NULL,
+                                             record_many_drop);
+        assert(locals->cells[i] > 2);
+        for (int j = 0; j <= i; j += 7) {
+            assert(fdn_local_find(locals->keys[j], false) == locals->cells[j]);
+        }
+    }
+    for (int i = 0; i < many_local_count; ++i) {
+        assert(fdn_local_find(locals->keys[i], false) == locals->cells[i]);
+        assert(fdn_local_environment(locals->cells[i]) == &many_entries[i]);
+    }
+    assert(fdn_local_find((uintptr_t)0x7fff0, false) == 0);
+    return 0;
+}
+
+static void test_many_locals(void) {
+    static many_locals locals;
+#if defined(_WIN32)
+    HANDLE thread = CreateThread(NULL, 0, many_local_worker, &locals, 0, NULL);
+    assert(thread != NULL);
+    assert(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    assert(CloseHandle(thread));
+#else
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, many_local_worker, &locals) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+#endif
+    assert(locals.dropped == many_local_count);
+    for (int i = 0; i < many_local_count; ++i) {
+        assert(locals.order[i] == many_local_count - 1 - i);
+    }
+}
+
 static void test_locals(void) {
     local_trace workers[2] = {0};
     local_trace first = {0};
@@ -268,6 +332,7 @@ static void test_locals(void) {
 
 int main(void) {
     test_locals();
+    test_many_locals();
     int polls = 0;
     int32_t result = 0;
     bool cancellation_seen = false;

@@ -34,6 +34,9 @@ typedef struct fdn_local_cell {
 
 typedef struct fdn_local_table {
     fdn_local_cell *cells;
+    fdn_local_cell **index;
+    size_t index_capacity;
+    size_t index_count;
     uintptr_t *pending;
     size_t pending_count;
     size_t pending_capacity;
@@ -1081,6 +1084,10 @@ static FDN_THREAD_LOCAL bool fdn_locals_closed;
 
 static void fdn_local_table_close(fdn_local_table *table) {
     table->closed = true;
+    free(table->index);
+    table->index = NULL;
+    table->index_capacity = 0;
+    table->index_count = 0;
     while (table->cells != NULL) {
         fdn_local_cell *cell = table->cells;
         if (cell->borrows != 0) {
@@ -1169,12 +1176,54 @@ static fdn_local_table *fdn_local_select(bool task_local) {
     return fdn_task_current->locals;
 }
 
+static size_t fdn_local_slot(uintptr_t key, size_t capacity) {
+    uint64_t mixed = (uint64_t)key * UINT64_C(0x9E3779B97F4A7C15);
+    return (size_t)(mixed ^ (mixed >> 29)) & (capacity - 1);
+}
+
+static void fdn_local_index_put(fdn_local_cell **index, size_t capacity, fdn_local_cell *cell) {
+    size_t slot = fdn_local_slot(cell->key, capacity);
+    while (index[slot] != NULL) slot = (slot + 1) & (capacity - 1);
+    index[slot] = cell;
+}
+
+static void fdn_local_index_add(fdn_local_table *table, fdn_local_cell *cell) {
+    if ((table->index_count + 1) * 2 > table->index_capacity) {
+        const size_t capacity = table->index_capacity == 0 ? 64 : table->index_capacity * 2;
+        fdn_local_cell **index = calloc(capacity, sizeof(*index));
+        if (index == NULL) fdn_panic_cstr("out of memory");
+        for (size_t slot = 0; slot < table->index_capacity; ++slot) {
+            if (table->index[slot] != NULL) fdn_local_index_put(index, capacity, table->index[slot]);
+        }
+        free(table->index);
+        table->index = index;
+        table->index_capacity = capacity;
+    }
+    fdn_local_index_put(table->index, table->index_capacity, cell);
+    table->index_count += 1;
+}
+
+static fdn_local_cell *fdn_local_lookup(const fdn_local_table *table, uintptr_t key) {
+    if (table->index == NULL) {
+        for (fdn_local_cell *cell = table->cells; cell != NULL; cell = cell->next) {
+            if (cell->key == key) return cell;
+        }
+        return NULL;
+    }
+    size_t slot = fdn_local_slot(key, table->index_capacity);
+    for (;;) {
+        fdn_local_cell *cell = table->index[slot];
+        if (cell == NULL) return NULL;
+        if (cell->key == key) return cell;
+        slot = (slot + 1) & (table->index_capacity - 1);
+    }
+}
+
 uintptr_t fdn_local_find(uintptr_t key, bool task_local) {
     fdn_local_table *table = fdn_local_select(task_local);
     if (table == NULL) return 2;
-    for (fdn_local_cell *cell = table->cells; cell != NULL; cell = cell->next) {
-        if (cell->key == key) return (uintptr_t)cell;
-    }
+    fdn_local_cell *found = fdn_local_lookup(table, key);
+    if (found != NULL) return (uintptr_t)found;
     if (table->closed) return 2;
     for (size_t index = 0; index < table->pending_count; ++index) {
         if (table->pending[index] == key) return 1;
@@ -1205,6 +1254,7 @@ uintptr_t fdn_local_install(uintptr_t key, bool task_local, void *environment,
     fdn_local_cell *cell = fdn_alloc(sizeof(*cell));
     *cell = (fdn_local_cell){table->cells, key, environment, invoke, drop, 0};
     table->cells = cell;
+    fdn_local_index_add(table, cell);
     return (uintptr_t)cell;
 }
 
