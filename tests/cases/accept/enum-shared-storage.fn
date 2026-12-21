@@ -1,0 +1,80 @@
+import std.format
+import std.text
+
+@layout(c)
+@align(16)
+struct pixel {
+    red f32
+    green f32
+}
+
+struct wide {
+    numbers [40]u64
+    name String
+}
+
+struct labelled {
+    name String
+    color pixel
+}
+
+enum shape {
+    Empty
+    Small(u8)
+    Named(String)
+    Wide(wide)
+    Tinted(labelled)
+    Boxed(own wide)
+    Nested(Result<String, u32>)
+}
+
+fn wideOf(seed u64, name String) wide {
+    var numbers = [seed, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, seed + 1]
+    wide { numbers = numbers name = text.Copy(name) }
+}
+
+fn describe(value shape) String {
+    match value {
+        Empty: "empty"
+        Small(number): "small " + format.U64(u64.From(number))
+        Named(name): "named " + name
+        Wide(record): "wide " + format.U64(record.numbers[0] + record.numbers[39]) + " " + record.name
+        Tinted(record): "tinted " + record.name + (if record.color.green == 0.5 { " half" } else { " wrong" })
+        Boxed(record): "boxed " + record.name
+        Nested(outcome): match outcome {
+            Ok(name): "ok " + name
+            Err(code): "err " + format.U64(u64.From(code))
+        }
+    }
+}
+
+fn load(fail bool) Result<wide, String> {
+    if fail return .Err("missing")
+    .Ok(wideOf(20, "loaded"))
+}
+
+fn main() i32 {
+    print(describe(.Empty))
+    print(describe(.Small(7)))
+    print(describe(.Named("line")))
+    print(describe(.Wide(wideOf(3, "forty"))))
+    print(describe(.Tinted(labelled { name = "sky" color = pixel { red = 0.25 green = 0.5 } })))
+    print(describe(.Boxed(own wideOf(1, "heap"))))
+    print(describe(.Nested(.Ok("inner"))))
+    print(describe(.Nested(.Err(404))))
+    var slot shape = .Named("first")
+    const before = replace slot with .Wide(wideOf(5, "second"))
+    print(describe(before) + ", " + describe(slot))
+    const loaded = load(false) else error {
+        print(error)
+        return 1
+    }
+    print(loaded.name + " " + format.U64(loaded.numbers[39]))
+    const missing = load(true) else error {
+        print("error " + error)
+        return 0
+    }
+    print(missing.name)
+    1
+}

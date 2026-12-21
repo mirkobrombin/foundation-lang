@@ -259,3 +259,131 @@ fn llvmEmitBitfieldStore(
     llvmInstruction(&builder, &state, "store " + storage + " " + merged + ", ptr " + address +
         ", align 1")
 }
+
+/// An upper bound for the size and alignment LLVM gives a value. Explicit layouts count their
+/// members again, because their physical size measures strings and enums as one pointer.
+fn llvmStorageBound(&program firProgram, &type semanticType) llvmDebugLayout {
+    if type.kind.Matches("Array") && type.arguments.len() == 1 {
+        var element = semanticTypeArgument(&type, 0)
+        const bound = llvmStorageBound(&program, &element)
+        const length u64 = if type.declaration == 0 { 1 } else { type.declaration }
+        return llvmDebugLayout { size = bound.size * length alignment = bound.alignment }
+    }
+    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+        return llvmEnumStorage(&program, type.declaration)
+    }
+    if !type.kind.Matches("StructValue") || type.declaration >= program.structs.len() {
+        return llvmDebugLayoutOf(&program, &type)
+    }
+    var layout = firComputeStructLayout(&program, type.declaration)
+    var declaration = cStructAt(&program, type.declaration)
+    var size u64 = if monomorphU64Present(declaration.dropFunction) { 1 } else { 0 }
+    var alignment = layout.alignment
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        const bound = llvmStorageBound(&program, &field.type)
+        declaration.fields.restore(index, $field)
+        size = llvmAlignUp(size, bound.alignment) + bound.size + cU64At(&layout.fieldPadding, index)
+        if bound.alignment > alignment { alignment = bound.alignment }
+        index += 1
+    }
+    size += layout.tailPadding
+    if size < layout.size { size = layout.size }
+    if size == 0 { size = 1 }
+    llvmDebugLayout { size = llvmAlignUp(size, alignment) alignment = alignment }
+}
+
+/// The storage the payloads of an enum share, or none when at most one variant carries a payload
+/// and the variants keep a member each.
+fn llvmEnumUnion(&program firProgram, id u64) Option<llvmDebugLayout> {
+    const name = format.U64(id)
+    match findSemanticTableSymbol(&program.enumUnions, name) {
+        Some(known): {
+            if known == 0 return .None
+            return .Some(llvmDebugLayout { size = known / 256 alignment = known % 256 })
+        }
+        None: {}
+    }
+    const shared = llvmMeasureEnumUnion(&program, id)
+    match shared {
+        Some(layout): {
+            if layout.alignment > 255 { panic("LLVM enum payload alignment is too large") }
+            discard addSemanticTableSymbol(&program.enumUnions, name, layout.size * 256 + layout.alignment)
+            .Some(layout)
+        }
+        None: {
+            discard addSemanticTableSymbol(&program.enumUnions, name, 0)
+            .None
+        }
+    }
+}
+
+fn llvmMeasureEnumUnion(&program firProgram, id u64) Option<llvmDebugLayout> {
+    var declaration = cEnumAt(&program, id)
+    var payloads u64 = 0
+    var size u64 = 1
+    var alignment u64 = 1
+    var variant u64 = 0
+    while variant < declaration.variants.len() {
+        var selected = match declaration.variants.take(variant) {
+            None: panic("FIR enum variant slot is empty")
+            Some(found): found
+        }
+        match replace selected.payload with .None {
+            None: {}
+            Some(payload): {
+                var value = payload
+                const bound = llvmStorageBound(&program, &value)
+                payloads += 1
+                if bound.size > size { size = bound.size }
+                if bound.alignment > alignment { alignment = bound.alignment }
+                selected.payload = .Some(value)
+            }
+        }
+        declaration.variants.restore(variant, $selected)
+        variant += 1
+    }
+    if payloads < 2 return .None
+    .Some(llvmDebugLayout { size = llvmAlignUp(size, alignment) alignment = alignment })
+}
+
+fn llvmEnumStorage(&program firProgram, id u64) llvmDebugLayout {
+    match llvmEnumUnion(&program, id) {
+        Some(shared): {
+            const alignment u64 = if shared.alignment > 4 { shared.alignment } else { 4 }
+            llvmDebugLayout {
+                size = llvmAlignUp(llvmAlignUp(4, shared.alignment) + shared.size, alignment)
+                alignment = alignment
+            }
+        }
+        None: {
+            var declaration = cEnumAt(&program, id)
+            var size u64 = 4
+            var alignment u64 = 4
+            var variant u64 = 0
+            while variant < declaration.variants.len() {
+                var selected = match declaration.variants.take(variant) {
+                    None: panic("FIR enum variant slot is empty")
+                    Some(found): found
+                }
+                match replace selected.payload with .None {
+                    None: { size += 1 }
+                    Some(payload): {
+                        var value = payload
+                        const bound = llvmStorageBound(&program, &value)
+                        size = llvmAlignUp(size, bound.alignment) + bound.size
+                        if bound.alignment > alignment { alignment = bound.alignment }
+                        selected.payload = .Some(value)
+                    }
+                }
+                declaration.variants.restore(variant, $selected)
+                variant += 1
+            }
+            llvmDebugLayout { size = llvmAlignUp(size, alignment) alignment = alignment }
+        }
+    }
+}

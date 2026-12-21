@@ -181,6 +181,20 @@ fn llvmDebugStructRecord(&program firProgram, id u64) llvmDebugRecord {
 
 fn llvmDebugEnumRecord(&program firProgram, id u64) llvmDebugRecord {
     var declaration = cEnumAt(&program, id)
+    match llvmEnumUnion(&program, id) {
+        Some(shared): {
+            const storage = llvmEnumStorage(&program, id)
+            var offsets = newArena<u64>()
+            discard offsets.add(0)
+            var index u64 = 0
+            while index < declaration.variants.len() {
+                discard offsets.add(llvmAlignUp(4, shared.alignment))
+                index += 1
+            }
+            return llvmDebugRecord { size = storage.size alignment = storage.alignment offsets = offsets }
+        }
+        None: {}
+    }
     var members = newArena<llvmDebugLayout>()
     discard members.add(llvmDebugScalar(4))
     var variant u64 = 0

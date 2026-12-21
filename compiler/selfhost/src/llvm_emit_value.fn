@@ -50,6 +50,15 @@ fn llvmTransferWidth(&program firProgram, &type semanticType) u64 {
             index += 1
         }
     } else {
+        match llvmEnumUnion(&program, type.declaration) {
+            Some(shared): {
+                width = 1 + shared.size / shared.alignment
+                if width > 64 { width = 65 }
+                discard addSemanticTableSymbol(&program.transferWidths, name, width)
+                return width
+            }
+            None: {}
+        }
         var declaration = cEnumAt(&program, type.declaration)
         width = 1
         while index < declaration.variants.len() && width <= 64 {
@@ -254,10 +263,17 @@ fn llvmEnumPayloadAddress(
     &type semanticType,
     variant u64
 ) String {
+    const member u64 = match llvmEnumUnion(&program, type.declaration) {
+        Some(shared): {
+            discard shared
+            1
+        }
+        None: variant + 1
+    }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = getelementptr inbounds " +
         llvmTypeName(&program, &type) + ", ptr " + base + ", i32 0, i32 " +
-        format.U64(variant + 1))
+        format.U64(member))
     result
 }
 

@@ -337,6 +337,15 @@ fn llvmEmitEnumType(
     &program firProgram,
     id u64
 ) void {
+    match llvmEnumUnion(&program, id) {
+        Some(shared): {
+            llvmWrite(&builder, "%fdn.enum." + format.U64(id) + " = type { i32, [" +
+                format.U64(shared.size / shared.alignment) + " x " +
+                llvmAlignmentCarrier(shared.alignment) + "] }\n")
+            return
+        }
+        None: {}
+    }
     var declaration = cEnumAt(&program, id)
     llvmWrite(&builder, "%fdn.enum." + format.U64(id) + " = type { i32")
     var variant u64 = 0
