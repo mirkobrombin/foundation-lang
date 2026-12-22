@@ -445,16 +445,6 @@ static void fdn_task_run_one(void) {
         if (task != NULL) {
             break;
         }
-        if (fdn_task_transfer_target != NULL) {
-            const uint64_t now = fdn_monotonic_nanoseconds();
-            const uint64_t interval = UINT64_C(10000000);
-            const uint64_t cancellation_deadline =
-                now > UINT64_MAX - interval ? UINT64_MAX : now + interval;
-            if (!has_deadline || cancellation_deadline < deadline) {
-                deadline = cancellation_deadline;
-                has_deadline = true;
-            }
-        }
         if (fdn_task_poll_idle_sources()) {
             task = fdn_task_dequeue();
         } else if (fdn_task_external_current != NULL) {
@@ -582,8 +572,8 @@ void fdn_task_transfer_out(fdn_task *task) {
 }
 
 void fdn_task_run_transferred(fdn_task *task, fdn_task_cancel_check_fn cancel,
-                              void *context) {
-    if (task == NULL || !task->transferred || cancel == NULL ||
+                              fdn_task_transfer_attach_fn attach, void *context) {
+    if (task == NULL || !task->transferred || cancel == NULL || attach == NULL ||
         fdn_task_queue_head != NULL || fdn_task_queue_tail != NULL ||
         fdn_task_count != 0 || fdn_task_current != NULL ||
         fdn_task_transfer_target != NULL || fdn_task_transfer_cancel != NULL ||
@@ -597,7 +587,9 @@ void fdn_task_run_transferred(fdn_task *task, fdn_task_cancel_check_fn cancel,
     fdn_task_transfer_target = task;
     fdn_task_transfer_cancel = cancel;
     fdn_task_transfer_context = context;
+    attach(context, task->executor->source);
     fdn_task_run_until(task);
+    attach(context, NULL);
     fdn_task_transfer_target = NULL;
     fdn_task_transfer_cancel = NULL;
     fdn_task_transfer_context = NULL;

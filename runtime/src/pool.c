@@ -19,6 +19,8 @@ struct fdn_parallel_job {
     fdn_parallel_job *pending_next;
     fdn_parallel_job *all_next;
     fdn_task *task;
+    fdn_parallel_pool *pool;
+    fdn_task_external_source *source;
 #if defined(_WIN32)
     volatile LONG cancellation_requested;
 #else
@@ -105,6 +107,16 @@ static void fdn_parallel_request_cancellation(fdn_parallel_job *job) {
 #else
     atomic_store_explicit(&job->cancellation_requested, true, memory_order_release);
 #endif
+    if (job->source != NULL) {
+        fdn_task_external_source_notify(job->source);
+    }
+}
+
+static void fdn_parallel_attach(void *context, fdn_task_external_source *source) {
+    fdn_parallel_job *job = context;
+    fdn_parallel_lock(job->pool);
+    job->source = source;
+    fdn_parallel_unlock(job->pool);
 }
 
 static bool fdn_parallel_cancellation_requested(void *context) {
@@ -173,7 +185,8 @@ static void *fdn_parallel_worker(void *context)
             fdn_panic_cstr("parallel pool lost pending work");
         }
 
-        fdn_task_run_transferred(job->task, fdn_parallel_cancellation_requested, job);
+        fdn_task_run_transferred(job->task, fdn_parallel_cancellation_requested,
+                                 fdn_parallel_attach, job);
         job->task = NULL;
 
         fdn_parallel_lock(pool);
@@ -289,6 +302,8 @@ void foundation_runtime_pool_submit(uint64_t handle, fdn_task *task) {
     job->pending_next = NULL;
     job->all_next = NULL;
     job->task = task;
+    job->pool = pool;
+    job->source = NULL;
 #if defined(_WIN32)
     job->cancellation_requested = 0;
 #else
