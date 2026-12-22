@@ -1,0 +1,44 @@
+contract Named {
+    fn name(self) String
+    fn finish($self) String
+}
+
+struct Entry implements Named {
+    label String
+
+    fn name(self) String { self.label + " read" }
+    fn finish($self) String { self.label + " done" }
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+fn create(label String) own Named {
+    own Entry { label = label + "!" }
+}
+
+fn consume(value Named, number i32) i32 {
+    print(value.name())
+    number
+}
+
+fn visit(stop bool) i32 {
+    consume(create("item"), if true {
+        if stop return 1
+        2
+    } else {
+        0
+    })
+}
+
+fn main() i32 {
+    if visit(true) != 1 return 1
+    if visit(false) != 2 return 2
+    const source = create("first")
+    print(source.name())
+    print(source.finish())
+    print(create("second").name())
+    discard create("last")
+    0
+}

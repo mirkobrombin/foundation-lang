@@ -1,0 +1,157 @@
+package foundation.compiler
+
+import std.text
+
+fn nativeDataSections(&machine nativeMachine, first u64, &strings u64) u64 {
+    var count = first
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const selected = machine.globals.take(i) else { return 0 }
+        var item = selected
+        if item.section != "" {
+            item.sectionIndex = count
+            item.sectionName = strings + 0
+            strings += text.ByteLen(item.section) + 1
+            count += 1
+            if item.pointers.len() != 0 {
+                strings += text.ByteLen(item.section) + 6
+                count += 1
+            }
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    count
+}
+
+fn nativeDataOffsets(&machine nativeMachine, first u64) u64 {
+    var end = first
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const selected = machine.globals.take(i) else { return 0 }
+        var item = selected
+        if item.section != "" {
+            item.offset = firAlignUp(end, item.alignment)
+            item.relocations = firAlignUp(item.offset + item.size, 8)
+            end = item.relocations + item.pointers.len() * 24
+            if end > nativeCodeLimit() return 0
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    end
+}
+
+fn nativeGlobalSymbol(
+    &output nativeBuffer,
+    &machine nativeMachine,
+    name u64,
+    index u64
+) bool {
+    if index < machine.globalIds.len() {
+        const id = cU64At(&machine.globalIds, index)
+        if id != 0 {
+            const item = machine.globals.take(id - 1) else { return false }
+            nativeWord(&output, name, 4)
+            nativeWord(&output, if item.tls { 22 } else { 17 }, 1)
+            nativeWord(&output, 0, 1)
+            nativeWord(&output, item.sectionIndex, 2)
+            nativeWord(&output, 0, 8)
+            nativeWord(&output, if item.sectionIndex == 0 { 0 } else { item.size }, 8)
+            machine.globals.restore(id - 1, $item)
+            return true
+        }
+    }
+    nativeExternal(&output, name)
+    true
+}
+
+fn nativeGlobalTLS(&machine nativeMachine, index u64) bool {
+    if index >= machine.globalIds.len() return false
+    const id = cU64At(&machine.globalIds, index)
+    if id == 0 return false
+    const item = machine.globals.take(id - 1) else { return false }
+    const tls = item.tls
+    machine.globals.restore(id - 1, $item)
+    tls
+}
+
+fn nativeDataNames(&machine nativeMachine, &output nativeBuffer) bool {
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const item = machine.globals.take(i) else { return false }
+        if item.section != "" {
+            nativeTerminatedText(&output, item.section)
+            if item.pointers.len() != 0 {
+                nativeTerminatedText(&output, ".rela" + item.section)
+            }
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    !output.failed
+}
+
+fn nativeDataSymbolIndex(&machine nativeMachine, name String) Option<u64> {
+    if !machine.library && name == "main" return .Some(1)
+    var i u64 = 0
+    while i < machine.exports.len() {
+        const item = machine.exports.take(i) else { return .None }
+        const same = name == item.name
+        machine.exports.restore(i, $item)
+        if same return .Some(machine.sites.calls.names.len() + 2 + i)
+        i += 1
+    }
+    const index = findSemanticTableSymbol(&machine.sites.calls.names, name) else { return .None }
+    .Some(index + 2)
+}
+
+fn nativeWriteData(&machine nativeMachine, &output nativeBuffer) bool {
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const selected = machine.globals.take(i) else { return false }
+        var item = selected
+        if item.section != "" {
+            const current = output.len()
+            if current > item.offset return false
+            nativeWord(&output, 0, item.offset - current)
+            const image = replace item.image with .None else { return false }
+            output.data.Write(image) else error {
+                output.reject(error)
+                return false
+            }
+            nativeWord(&output, 0, item.relocations - item.offset - item.size)
+            var k u64 = 0
+            while k < item.pointers.len() {
+                const link = item.pointers.take(k) else { return false }
+                const index = nativeDataSymbolIndex(&machine, link.symbol) else { return false }
+                nativeWord(&output, link.offset, 8)
+                nativeWord(&output, 1, 4)
+                nativeWord(&output, index, 4)
+                nativeWord(&output, link.addend, 8)
+                k += 1
+            }
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    !output.failed
+}
+
+fn nativeDataHeaders(&machine nativeMachine, &output nativeBuffer) bool {
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const item = machine.globals.take(i) else { return false }
+        if item.section != "" {
+            nativeSection(&output, item.sectionName, 1, item.flags, item.offset,
+                item.size, 0, 0, item.alignment, 0)
+            if item.pointers.len() != 0 {
+                const name = item.sectionName + text.ByteLen(item.section) + 1
+                nativeSection(&output, name, 4, 64, item.relocations,
+                    item.pointers.len() * 24, 2, item.sectionIndex, 8, 24)
+            }
+        }
+        i += 1
+    }
+    !output.failed
+}

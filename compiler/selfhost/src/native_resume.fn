@@ -1,0 +1,109 @@
+package foundation.compiler
+
+/// The task header owns the result and the resume number. Locals use the
+/// same negative offsets as ordinary functions, relative to the frame end.
+struct nativeResume {
+    reactors own arena<nativeReactorTarget> = newArena<nativeReactorTarget>()
+    reactorInit u64 = 0
+    reactorRelease u64 = 0
+    resident bool = false
+    allocation u64 = 0
+    parameterBase u64 = 0
+    width u64 = 0
+    indirect bool = false
+    dispatch u64 = 0
+    graph firResumeGraph = firResumeGraph {}
+    sites own arena<u64> = newArena<u64>()
+}
+
+fn nativePollEnter(&machine nativeMachine) void {
+    x64(&machine, 0x55, 1)
+    x64(&machine, 0xaf8d48, 3)
+    machine.frameOperand = machine.stream.len()
+    x64(&machine, 0, 4)
+    x64(&machine, 0xa58948, 3)
+    x64(&machine, 4294967296 - 160, 4)
+    x64(&machine, 0xbd8948, 3)
+    x64(&machine, 4294967296 - 168, 4)
+    x64(&machine, 0x08478d48, 4)
+    x64(&machine, 0x858948, 3)
+    x64(&machine, 4294967296 - 152, 4)
+}
+
+fn nativePollReturn(&machine nativeMachine, ready bool) void {
+    x64(&machine, 0xa58b48, 3)
+    x64(&machine, 4294967296 - 160, 4)
+    if ready { x64(&machine, 0x01b8, 5) } else { x64(&machine, 0xc031, 2) }
+    x64(&machine, 0xc35d, 2)
+}
+
+fn nativePollResult(&machine nativeMachine) void {
+    const width = machine.resume.width
+    if !machine.resume.indirect && width != 0 {
+        x64(&machine, 0x8d8b48, 3)
+        x64(&machine, 4294967296 - 152, 4)
+        x64(&machine, 0x018948, 3)
+        if width == 16 { x64(&machine, 0x08518948, 4) }
+    }
+    nativePollReturn(&machine, true)
+}
+
+fn nativePollHeader(&machine nativeMachine) void {
+    x64(&machine, 0x858b48, 3)
+    x64(&machine, 4294967296 - 168, 4)
+}
+
+fn nativeResumePoint(&machine nativeMachine) void {
+    nativePollHeader(&machine)
+    const state = machine.resume.graph.suspend()
+    x64(&machine, 0x0440c7, 3)
+    x64(&machine, state, 4)
+    const address = machine.stream.len()
+    discard machine.resume.sites.add(address)
+}
+
+fn nativePollReady(&machine nativeMachine) void {
+    x64(&machine, 0xc084, 2)
+    const ready = x64Branch(&machine, 0x85)
+    x64(&machine, 0xd07d8d48, 4)
+    x64Call(&machine, "fdn_frame_leave")
+    nativePreserve(&machine, true, false)
+    nativePollReturn(&machine, false)
+    x64PatchHere(&machine, ready)
+}
+
+fn nativeFinishResume(&machine nativeMachine, peak u64) void {
+    const total = firAlignUp(machine.resume.width + 8, 16) + peak
+    const allocation = machine.resume.allocation
+    const frame = machine.frameOperand
+    x64PatchWord(&machine, allocation, total)
+    const parameterBase = machine.resume.parameterBase
+    if parameterBase != 0 { x64PatchWord(&machine, parameterBase, total) }
+    x64PatchWord(&machine, frame, total)
+    if machine.resume.reactors.len() != 0 {
+        const init = machine.resume.reactorInit
+        const releaseAt = machine.resume.reactorRelease
+        x64PatchWord(&machine, init, total - 184)
+        x64PatchWord(&machine, releaseAt, total - 184)
+    }
+    const dispatch = machine.resume.dispatch
+    x64PatchHere(&machine, dispatch)
+    nativePollHeader(&machine)
+    x64(&machine, 0x04408b, 3)
+    const plan = machine.resume.graph.dispatch()
+    if plan.limit != machine.resume.sites.len() + 1 { panic("missing native resume site") }
+    var state u64 = 0
+    while state < plan.limit {
+        const edge = plan.edge(state)
+        const address = if edge.block == 0 { dispatch + 4 } else {
+            cU64At(&machine.resume.sites, edge.block - 1)
+        }
+        x64(&machine, 0x3d, 1)
+        x64(&machine, edge.value, 4)
+        const branch = x64Branch(&machine, 0x84)
+        x64Relative(&machine, branch, address)
+        state += 1
+    }
+    x64(&machine, 0x0b0f, 2)
+    machine.resume = nativeResume {}
+}

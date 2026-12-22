@@ -1,0 +1,14 @@
+fn main() i32 {
+    var bytes [6]u8 = [1, 2, 3, 4, 5, 6]
+    const input [3]u8 = [8, 9, 10]
+    // SAFETY: All byte ranges are within the arrays and the copies are disjoint.
+    unsafe {
+        copyMemory(addressOf(bytes[1]), addressOf(input[0]), 3)
+        setMemory(addressOf(bytes[4]), 255, 1)
+        copyMemory(addressOf(bytes[0]), addressOf(input[1]), 0)
+    }
+    if bytes[0] != 1 || bytes[1] != 8 || bytes[2] != 9 || bytes[3] != 10 return 1
+    if bytes[4] != 255 || bytes[5] != 6 return 2
+    print("ok")
+    0
+}

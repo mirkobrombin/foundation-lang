@@ -1,0 +1,32 @@
+struct Holder {
+    label String
+    value i32
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+fn make() own Holder {
+    own Holder { label = "own" + "ed" value = 42 }
+}
+
+fn extract(value Holder) i32 {
+    value.value
+}
+
+fn show(values [String]) usize {
+    for value in values {
+        print(value)
+    }
+    len(values)
+}
+
+fn main() i32 {
+    const empty [0]String = []
+    if show(empty) != 0 return 1
+    if show(["ab" + "cd", "xy" + "z"]) != 2 return 2
+    if extract(make()) != 42 return 3
+    print("ok")
+    0
+}

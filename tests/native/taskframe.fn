@@ -1,0 +1,43 @@
+struct Packet {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+task number() i32 {
+    21
+}
+
+task message() String {
+    "mes" + "sage"
+}
+
+task packet() Packet {
+    Packet { label = "dr" + "op" }
+}
+
+task finish() void {
+    print("finish")
+}
+
+fn abandon() void {
+    const unused = spawn packet()
+}
+
+fn main() i32 {
+    const one = spawn number()
+    const two = spawn number()
+    if $one.wait() + $two.wait() != 42 return 1
+    const textJob = spawn message()
+    const value = $textJob.wait()
+    print(value)
+    const item = spawn packet()
+    const stored = $item.wait()
+    if stored.label != "drop" return 2
+    abandon()
+    const last = spawn finish()
+    $last.wait()
+    0
+}

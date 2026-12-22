@@ -1,0 +1,30 @@
+fn valid(items [String]) bool {
+    len(items) == 3 && items[0] == "one" && items[2] == "three"
+}
+
+fn check(early bool) i32 {
+    const words = own ["o" + "ne", "tw" + "o", "th" + "ree"]
+    if !valid(words) return 1
+    if early return 0
+    const moved = $words
+    if !valid(moved) return 2
+    discard moved
+    0
+}
+
+fn read(values [u8]) u8 {
+    values[2]
+}
+
+test "owned arrays release managed elements" {
+    expect(check(true) == 0)
+    expect(check(false) == 0)
+}
+
+test "owned arrays preserve narrow element stride" {
+    const first u8 = 4
+    const second u8 = 2
+    const last u8 = 1
+    const data = own [first, second, last]
+    expect(read(data) == 1)
+}

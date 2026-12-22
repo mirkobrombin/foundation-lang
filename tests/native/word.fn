@@ -1,0 +1,37 @@
+struct Header {
+    level u32
+    valid bool
+}
+
+fn verify(value u32, count u32) bool {
+    if value >> count != 1 || value << 0 != value return false
+    if value / 2 != 2147483647 || value % 10 != 5 return false
+    if value - 1 != 4294967294 || value <= 2147483648 return false
+    if ~value != 0 || (value ^ 2147483647) != 2147483648 return false
+    u64.From(value) == 4294967295
+}
+
+fn narrow(value u64) u32 {
+    const n = u32.From(value) else { return 7 }
+    n
+}
+
+fn bump(&level u32) void {
+    level += 1
+}
+
+fn main() i32 {
+    var header = Header { level = 2147483647 valid = true }
+    header.level += 1
+    const Header { valid level } = $header
+    if !valid || level != 2147483648 return 1
+    var words [2]u32 = [level, 65535]
+    var word = words[1] * 65537
+    if !verify(word, 31) return 2
+    word -= 1
+    bump(&word)
+    if narrow(4294967295) != word || narrow(4294967296) != 7 return 3
+    if narrow(18446744073709551615) != 7 return 4
+    print("ok")
+    0
+}

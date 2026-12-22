@@ -1,0 +1,148 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+struct nativeUnitWriter {
+    data own bytes.Builder
+    layout nativeUnitLayout
+
+    fn word(&self, value u64) bool {
+        if value > 0xffffffff return false
+        var rest = value
+        var i u64 = 0
+        while i < 4 {
+            self.data.WriteByte(rest % 256) else error { discard error return false }
+            rest = rest / 256
+            i += 1
+        }
+        true
+    }
+
+    fn string(&self, value String) bool {
+        const length = text.ByteLen(value)
+        if length > nativeUnitLimit() || !self.word(length) return false
+        const encoded = bytes.FromText(value)
+        self.data.Write(encoded) else error { discard error return false }
+        true
+    }
+
+    fn count(&self, length u64) bool {
+        self.layout.begin(length) && self.word(length)
+    }
+
+    fn references(&self, code bytes.Bytes, &refs nativeReferences, literal bool) bool {
+        if !self.count(refs.uses.len()) return false
+        const ordinary nativeUnitOperand = if literal {.Literal } else {.Call }
+        var names u64 = 0
+        var i u64 = 0
+        while i < refs.uses.len() {
+            const site = refs.uses.take(i) else { return false }
+            refs.uses.restore(i, site)
+            if literal && site.got return false
+            const kind = if site.got { nativeUnitOperand.Global } else { ordinary }
+            if site.index > names || !self.layout.rel32(code, site.offset, kind) return false
+            const tag u64 = if site.got { 0x80000000 } else { 0 }
+            if !self.word(site.offset) || !self.word(site.index | tag) return false
+            if site.index == names {
+                const symbol = refs.names.take(names) else { return false }
+                const ok = symbol.id == names && nativeUnitName(names, symbol.name, literal) &&
+                    self.string(symbol.name)
+                refs.names.restore(names, $symbol)
+                if !ok return false
+                names += 1
+            }
+            i += 1
+        }
+        names == refs.names.len()
+    }
+
+    fn direct(&self, code bytes.Bytes, site nativeDirectSite, &keys firCacheIndex) bool {
+        var flags u64 = 0
+        if site.indirect { flags += 1 }
+        if site.taskFactory { flags += 2 }
+        if site.worker { flags += 4 }
+        if site.addressOnly { flags += 8 }
+        if !nativeUnitCall(site.count, flags) return false
+        const kind nativeUnitOperand = if site.addressOnly {.Address } else {.Call }
+        if !self.layout.rel32(code, site.offset, kind) return false
+        const name = keys.functions.name(site.function) else { return false }
+        if !name return false
+        self.word(site.offset) && self.word(site.count) && self.word(flags) && self.string(name)
+    }
+
+    fn dropCall(&self, code bytes.Bytes, site nativeDropSite, &keys firCacheIndex) bool {
+        if !self.layout.rel32(code, site.offset, .Call) return false
+        const tag u64 = match site.kind { Variant: 0 Pointer: 1 Embedded: 2 }
+        const selected = if tag == 0 {
+            keys.variants.name(site.declaration)
+        } else {
+            keys.records.name(site.declaration)
+        }
+        const name = selected else { return false }
+        if !name return false
+        self.word(site.offset) && self.word(tag) && self.string(name)
+    }
+
+    fn trap(&self, code bytes.Bytes, trap nativeTrap) bool {
+        if !self.layout.rel32(code, trap.branch, .Guard) || !trap.message return false
+        const span = trap.position
+        if span.offset > 0xffffffff || span.length > 0xffffffff - span.offset return false
+        self.word(trap.branch) && self.word(span.offset) && self.word(span.length) &&
+            self.word(span.line) && self.word(span.column) && self.word(span.source) &&
+            self.string(trap.message)
+    }
+
+    fn sites(&self, code bytes.Bytes, &sites nativeSites, &keys firCacheIndex) bool {
+        if !self.references(code, &sites.calls, false) return false
+        if !self.references(code, &sites.literals, true) return false
+        if !self.count(sites.direct.len()) return false
+        var i u64 = 0
+        while i < sites.direct.len() {
+            const site = sites.direct.take(i) else { return false }
+            const ok = self.direct(code, site, &keys)
+            sites.direct.restore(i, $site)
+            if !ok return false
+            i += 1
+        }
+        if !self.count(sites.dropCalls.len()) return false
+        i = 0
+        while i < sites.dropCalls.len() {
+            const site = sites.dropCalls.take(i) else { return false }
+            const ok = self.dropCall(code, site, &keys)
+            sites.dropCalls.restore(i, $site)
+            if !ok return false
+            i += 1
+        }
+        if !self.count(sites.traps.len()) return false
+        i = 0
+        while i < sites.traps.len() {
+            const trap = sites.traps.take(i) else { return false }
+            const ok = self.trap(code, trap)
+            sites.traps.restore(i, $trap)
+            if !ok return false
+            i += 1
+        }
+        true
+    }
+}
+
+fn nativeEncodeUnit(&unit nativeUnit, &keys firCacheIndex) Option<own bytes.Bytes> {
+    const size = unit.code.Len() else error { discard error return .None }
+    if unit.entry >= size || size > nativeUnitLimit() return .None
+    const data = bytes.NewBuilder(nativeUnitLimit()) else error { discard error return .None }
+    var writer = nativeUnitWriter {
+        data = data
+        layout = nativeUnitLayout { size = size entry = unit.entry }
+    }
+    const factory u64 = if unit.factory { 1 } else { 0 }
+    if !writer.word(nativeUnitMagic()) || !writer.word(unit.entry) return .None
+    if !writer.word(factory) || !writer.word(size) return .None
+    writer.data.Write(unit.code) else error { discard error return .None }
+    var sites = replace unit.sites with nativeSites {}
+    const encoded = writer.sites(unit.code, &sites, &keys)
+    unit.sites = sites
+    if !encoded return .None
+    const result = writer.data.Finish() else error { discard error return .None }
+    .Some(result)
+}

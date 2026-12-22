@@ -1,0 +1,31 @@
+struct Trace {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+task number() i32 {
+    21
+}
+
+fn start() Task<i32> {
+    const trace = Trace { label = "st" + "art" }
+    const pending = spawn number()
+    pending
+}
+
+fn direct() Task<i32> {
+    spawn number()
+}
+
+fn main() i32 {
+    const pending = start()
+    const next = $pending
+    if 1 + $direct().wait() != 22 return 1
+    if $next.wait() != 21 return 2
+    if $start().wait() != 21 return 3
+    print("done")
+    0
+}

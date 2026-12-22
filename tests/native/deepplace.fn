@@ -1,0 +1,55 @@
+struct Leaf {
+    label String
+    count i32
+
+    fn size(self) i32 {
+        self.count
+    }
+}
+
+struct Contents {
+    prefix u64
+    leaf own Leaf
+}
+
+struct Layer {
+    id i32
+    contents Contents
+}
+
+struct Root {
+    flag bool
+    loaded own Layer
+}
+
+fn build() own Root {
+    own Root {
+        flag = true
+        loaded = own Layer {
+            id = 13
+            contents = Contents {
+                prefix = 99
+                leaf = own Leaf { label = "le" + "af" count = 4 }
+            }
+        }
+    }
+}
+
+fn adjust(&value i32) void {
+    value += 3
+}
+
+fn inspect(root Root) i32 {
+    root.loaded.contents.leaf.size()
+}
+
+fn main() i32 {
+    var root = build()
+    if root.loaded.contents.leaf.size() != 4 return 1
+    adjust(&root.loaded.contents.leaf.count)
+    root.loaded.contents.leaf.count *= 6
+    if inspect(root) != 42 return 2
+    if root.loaded.id != 13 || root.loaded.contents.prefix != 99 return 3
+    print(root.loaded.contents.leaf.label)
+    0
+}

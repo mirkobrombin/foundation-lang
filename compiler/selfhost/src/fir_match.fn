@@ -165,6 +165,17 @@ fn firMatchRoute(
     .None
 }
 
+fn firMatchContractLoan(&localType semanticType, &payloadType semanticType) bool {
+    if !payloadType.kind.Matches("Own") || payloadType.arguments.len() != 1 return false
+    var target = semanticTypeArgument(&payloadType, 0)
+    if !target.kind.Matches("ContractValue") return false
+    if localType.kind.Matches("ContractValue") return sameSemanticType(&localType, &target)
+    const kind = firLoanKind(&localType) else { return false }
+    if !kind.Matches("ContractValue") return false
+    var borrowed = semanticTypeArgument(&localType, 0)
+    sameSemanticType(&borrowed, &target)
+}
+
 fn matchPayloadNeedsAddress(&localType semanticType, &payloadType semanticType) bool {
     if !localType.kind.Matches("View") return false
     if payloadType.kind.Matches("Own") && localType.arguments.len() == 1 {

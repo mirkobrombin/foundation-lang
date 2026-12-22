@@ -262,9 +262,11 @@ fn analyzeSemanticVariable(
         expected = expectedSemanticType(&declared)
     }
     const previousRoot = analyzer.state.taskWaitRoot
+    const previousVoid = analyzer.state.taskWaitVoidStatement
     const previousChannelRoot = analyzer.state.channelElseRoot
     if semanticFunctionTask(&source, analyzer.state.currentFunction) && !hasElse {
         analyzer.state.taskWaitRoot = .Some(variable.initializer)
+        analyzer.state.taskWaitVoidStatement = false
     }
     if semanticFunctionTask(&source, analyzer.state.currentFunction) && hasElse {
         analyzer.state.channelElseRoot = .Some(variable.initializer)
@@ -272,6 +274,7 @@ fn analyzeSemanticVariable(
     var initializer = analyzeSemanticExpression(
         &analyzer, &source, variable.initializer, $expected, .Consume)
     analyzer.state.taskWaitRoot = previousRoot
+    analyzer.state.taskWaitVoidStatement = previousVoid
     analyzer.state.channelElseRoot = previousChannelRoot
     if hasElse {
         const option = isSemanticOption(&source, &initializer)

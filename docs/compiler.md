@@ -88,7 +88,29 @@ keep their original test numbers.
 
 ## Build and output
 
-`build`, `run`, and `test` use the LLVM backend unless `--backend c` is given. For host builds,
+`build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
+`--backend forge` for Forge, the experimental Linux x86-64 backend. Forge emits
+ELF objects directly from FIR. It uses the host C toolchain for the runtime,
+explicit foreign inputs and linking, not for translating Foundation functions.
+Unsupported constructs report an error. The original `--backend native` spelling
+selects Forge and shares the same incremental cache.
+
+On Linux x86-64, use `build-library --backend forge --kind shared --abi c` to
+export a C interface. Use `--kind static` for an archive and add `--pic` to
+embed it in a shared library. Package libraries using `--abi fn` and shared
+package dependencies still require LLVM.
+
+`foundationc build program.fn --backend forge --incremental-cache .build/cache -o program`
+checks and lowers the program on every build. It reuses relocatable function
+bodies in `native-v1` when their FIR, diagnostic locations, compiler identity and
+referenced signatures and layouts match. References are rebound before linking.
+Unrepresentable fragments are compiled normally. A damaged entry is ignored;
+the checksum detects accidental damage, not malicious replacements. Use a
+private cache directory writable only by trusted build processes. Set
+`FOUNDATION_BUILD_TIMINGS=1` to see hits, misses, writes and skipped fragments.
+The LLVM parallel code generation controls do not apply to Forge.
+
+For LLVM host builds,
 the SDK uses Clang and `lld` from the same LLVM major version for link-time optimization when
 available. Otherwise, LLVM emits native objects and the host C compiler builds the runtime and
 links the program. `FOUNDATION_CLANG` explicitly selects the Clang driver for LTO.

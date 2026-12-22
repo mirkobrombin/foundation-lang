@@ -1,0 +1,24 @@
+enum Status {
+    First
+    Second
+}
+
+fn next(input Status) Result<Status, Status> {
+    match input {
+        First: .Ok(.Second)
+        Second: .Err(.First)
+    }
+}
+
+pipeline RoundTrip(input Status) Result<Status, Status> {
+    step one using next
+    step two using next
+}
+
+fn main() i32 {
+    const result = RoundTrip(.First)
+    match result {
+        Ok(value): match value { First: 1 Second: 2 }
+        Err(error): match error { First: 0 Second: 3 }
+    }
+}

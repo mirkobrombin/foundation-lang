@@ -1,0 +1,267 @@
+package foundation.compiler
+
+struct nativeCountedLoop {
+    counter u64
+    limit u64
+    update u64
+    scaleLocal u64 = 0
+    scaleUpdate u64 = 0
+    initial u64 = 0
+    factor u64 = 0
+}
+
+fn nativeLiteralUsize(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard span
+    if !type.kind.Matches("Usize") return .None
+    match value {
+        Integer(number): if number.negative {.None } else {.Some(number.magnitude) }
+        _: .None
+    }
+}
+
+fn nativeStatementAt(&function firFunction, id u64) firStatementValue {
+    const firStatement { value span } = cStatementAt(&function, id)
+    discard span
+    value
+}
+
+fn nativeInitial(
+    &function firFunction,
+    &block firBlock,
+    before u64,
+    local u64
+) Option<u64> {
+    var i = before
+    while i > 0 {
+        i -= 1
+        const id = cU64At(&block.statements, i)
+        match nativeStatementAt(&function, id) {
+            Variable(binding): {
+                if binding.local == local {
+                    return nativeLiteralUsize(&function, binding.initializer)
+                }
+            }
+            _: { return .None }
+        }
+    }
+    .None
+}
+
+// Other statements must neither exit early nor modify the induction variable.
+// Unsupported expressions still go through the ordinary checked emitter.
+fn nativeStablePrefix(
+    &function firFunction,
+    &block firBlock,
+    count u64,
+    local u64,
+    depth u64
+) bool {
+    if depth > 8 || count > 16 || block.drops.len() != 0 return false
+    var i u64 = 0
+    while i < count {
+        const id = cU64At(&block.statements, i)
+        match nativeStatementAt(&function, id) {
+            Variable(binding): {
+                if binding.local == local return false
+            }
+            Assignment(write): {
+                match nativeOperand(&function, write.target) {
+                    Local(target): { if target.local == local return false }
+                    Index(index): { discard index }
+                    _: { return false }
+                }
+            }
+            IfValue(branch): {
+                if match branch.elseBlock { None: false _: true } return false
+                var nested = cBlockAt(&function, branch.thenBlock)
+                const length = nested.statements.len()
+                if !nativeStablePrefix(&function, &nested, length, local, depth + 1) return false
+            }
+            _: { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+fn nativeScale(
+    &function firFunction,
+    &block firBlock,
+    before u64,
+    &body firBlock,
+    &plan nativeCountedLoop
+) void {
+    const length = body.statements.len()
+    if length < 2 || plan.limit > 8 return
+    const id = cU64At(&body.statements, length - 2)
+    const update = match nativeStatementAt(&function, id) {
+        Assignment(write): write
+        _: { return }
+    }
+    if !match update.operation { Multiply: true _: false } return
+    const local = nativeLocalID(&function, update.target) else { return }
+    if local == plan.counter return
+    const factor = nativeLiteralUsize(&function, update.value) else { return }
+    if factor < 2 return
+    const initial = nativeInitial(&function, &block, before, local) else { return }
+    if !nativeStablePrefix(&function, &body, length - 2, local, 0) return
+    // Include the final update, even if the result is never read.
+    const maxImmediate u64 = 2147483647
+    var product = initial
+    var i u64 = 0
+    while i < plan.limit {
+        if product > maxImmediate / factor return
+        product = product * factor
+        i += 1
+    }
+    plan.scaleLocal = local
+    plan.scaleUpdate = id
+    plan.initial = initial
+    plan.factor = factor
+}
+
+fn nativeCounted(
+    &function firFunction,
+    &block firBlock,
+    before u64,
+    loop firWhileStatement
+) Option<nativeCountedLoop> {
+    const test = match nativeOperand(&function, loop.condition) {
+        Binary(binary): binary
+        _: { return .None }
+    }
+    if !match test.operation { Less: true _: false } return .None
+    const limit = nativeLiteralUsize(&function, test.right) else { return .None }
+    if limit == 0 || limit > 4096 return .None
+    const local = nativeLocalID(&function, test.left) else { return .None }
+    const start = nativeInitial(&function, &block, before, local) else { return .None }
+    if start != 0 return .None
+    var body = cBlockAt(&function, loop.body)
+    const length = body.statements.len()
+    if length == 0 return .None
+    const last = cU64At(&body.statements, length - 1)
+    const update = match nativeStatementAt(&function, last) {
+        Assignment(write): write
+        _: { return .None }
+    }
+    if !match update.operation { Add: true _: false } return .None
+    const target = nativeLocalID(&function, update.target) else { return .None }
+    const step = nativeLiteralUsize(&function, update.value) else { return .None }
+    if target != local || step != 1 return .None
+    if !nativeStablePrefix(&function, &body, length - 1, local, 0) return .None
+    var plan = nativeCountedLoop { counter = local limit = limit update = last }
+    nativeScale(&function, &block, before, &body, &plan)
+    .Some(plan)
+}
+
+fn nativeFill(
+    &machine nativeMachine,
+    &function firFunction,
+    bodyID u64,
+    plan nativeCountedLoop
+) bool {
+    var body = cBlockAt(&function, bodyID)
+    if body.statements.len() != 2 return false
+    const first = cU64At(&body.statements, 0)
+    const write = match nativeStatementAt(&function, first) {
+        Assignment(found): found
+        _: { return false }
+    }
+    if !firPlainStore(write.operation) return false
+    const index = match nativeOperand(&function, write.target) {
+        Index(found): found
+        _: { return false }
+    }
+    const array = nativeLocalID(&function, index.base) else { return false }
+    const counter = nativeLocalID(&function, index.index) else { return false }
+    const value = nativeLiteralUsize(&function, write.value) else { return false }
+    var type = cLocalTypeAt(&function, array)
+    const stride = nativeArrayStride(&type) else { return false }
+    if stride != 8 || type.declaration < plan.limit || counter != plan.counter return false
+    const offset = nativeSlot(&machine, array)
+    // lea rdi,[rbp+disp32]; mov rax,value; mov ecx,count; rep stosq
+    x64(&machine, 0xbd8d48, 3)
+    x64(&machine, offset, 4)
+    x64LoadConstant(&machine, 0, value)
+    x64(&machine, 0xb9, 1)
+    x64(&machine, plan.limit, 4)
+    x64(&machine, 0xab48f3, 3)
+    true
+}
+
+fn nativeStoreConstant(&machine nativeMachine, local u64, bits u64) void {
+    const reg = nativeResident(&machine, local)
+    x64LoadConstant(&machine, reg, bits)
+    if reg == 0 { nativeTransfer(&machine, local, true, false) }
+}
+
+fn nativeExpand(
+    &machine nativeMachine,
+    &function firFunction,
+    loop firWhileStatement,
+    plan nativeCountedLoop,
+    depth u64,
+    live bool
+) Option<bool> {
+    if !nativeFill(&machine, &function, loop.body, plan) {
+        if plan.limit > 8 return .None
+        machine.induction = .Some(plan)
+        machine.product = plan.initial
+        var i u64 = 0
+        while i < plan.limit {
+            nativeForget(&machine.bounds, plan.counter)
+            if plan.factor != 0 { nativeForget(&machine.bounds, plan.scaleLocal) }
+            const mark = machine.bounds.trail.len()
+            machine.iteration = i
+            if !nativeBlock(&machine, &function, loop.body, depth + 1) {
+                return .Some(false)
+            }
+            nativeRestore(&machine.bounds, mark)
+            machine.product = machine.product * plan.factor
+            i += 1
+        }
+        machine.induction = .None
+        if live && plan.factor != 0 {
+            const product = machine.product
+            nativeStoreConstant(&machine, plan.scaleLocal, product)
+        }
+    }
+    if live { nativeStoreConstant(&machine, plan.counter, plan.limit) }
+    .Some(true)
+}
+
+fn nativeTerminalLoop(
+    &machine nativeMachine,
+    &function firFunction,
+    &block firBlock,
+    position u64,
+    depth u64
+) Option<bool> {
+    if match machine.induction { None: false _: true } return .None
+    const last = block.statements.len() - 1
+    const key = cU64At(&block.statements, last)
+    const loop = match nativeStatementAt(&function, key) {
+        WhileValue(found): found
+        _: { return .None }
+    }
+    const plan = nativeCounted(&function, &block, last, loop) else { return .None }
+    if plan.limit > 8 || nativeResident(&machine, plan.counter) == 0 return .None
+    if plan.factor != 0 && nativeResident(&machine, plan.scaleLocal) == 0 return .None
+    const count u64 = if plan.factor == 0 { 1 } else { 2 }
+    if last - position != count return .None
+    var i = position
+    while i < last {
+        const id = cU64At(&block.statements, i)
+        const local = match nativeStatementAt(&function, id) {
+            Variable(binding): binding.local
+            _: { return .None }
+        }
+        if local != plan.counter && (plan.factor == 0 || local != plan.scaleLocal) return .None
+        i += 1
+    }
+    const mark = machine.bounds.trail.len()
+    const result = nativeExpand(&machine, &function, loop, plan, depth, false)
+    nativeRestore(&machine.bounds, mark)
+    result
+}

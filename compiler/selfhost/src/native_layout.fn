@@ -1,0 +1,186 @@
+package foundation.compiler
+
+struct nativeRecordPlan {
+    byteAddressed bool = false
+    cUnion bool = false
+    physical bool = false
+    loanOnly bool = false
+    indirect bool = false
+    alignment u64 = 8
+    start u64
+    count u64
+    size u64
+    vectors u64
+    guarded bool
+    managed bool
+}
+
+enum nativeLayoutState {
+    Unknown
+    Computing
+    Unsupported
+    Ready(nativeRecordPlan)
+}
+
+fn nativeKnownRecord(&machine nativeMachine, id u64) Option<nativeRecordPlan> {
+    if id >= machine.records.len() return .None
+    const state = machine.records.take(id) else { return .None }
+    match state {
+        Ready(plan): {
+            machine.records.restore(id, .Ready(plan))
+            .Some(plan)
+        }
+        Unknown: {
+            machine.records.restore(id, .Unknown)
+            .None
+        }
+        Computing: {
+            machine.records.restore(id, .Computing)
+            .None
+        }
+        Unsupported: {
+            machine.records.restore(id, .Unsupported)
+            .None
+        }
+    }
+}
+
+fn nativeRecordLayout(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    depth u64
+) Option<nativeRecordPlan> {
+    if id >= program.structs.len() || depth > 64 return .None
+    while machine.records.len() <= id { discard machine.records.add(.Unknown) }
+    const state = machine.records.take(id) else { return .None }
+    match state {
+        Unknown: machine.records.restore(id, .Computing)
+        Ready(plan): {
+            machine.records.restore(id, .Ready(plan))
+            return .Some(plan)
+        }
+        Computing: {
+            machine.records.restore(id, .Computing)
+            return .None
+        }
+        Unsupported: {
+            machine.records.restore(id, .Unsupported)
+            return .None
+        }
+    }
+    const layout = nativeComputeRecord(&machine, &program, id, depth)
+    match layout {
+        None: {
+            setArenaValue<nativeLayoutState>(&machine.records, id, .Unsupported)
+            .None
+        }
+        Some(plan): {
+            setArenaValue<nativeLayoutState>(&machine.records, id, .Ready(plan))
+            .Some(plan)
+        }
+    }
+}
+
+/// Compute members before publishing their contiguous range. A pointer
+/// ends layout recursion; an embedded record needs its complete size.
+fn nativeComputeRecord(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    depth u64
+) Option<nativeRecordPlan> {
+    var record = cStructAt(&program, id)
+    var fields = newArena<nativeStorage>()
+    const guarded = monomorphU64Present(record.dropFunction)
+    var remaining = record.fields.len()
+    const managed = guarded || monomorphU64Present(firNextDropField(&program, &record, &remaining))
+    var physical = !managed
+    var byteAddressed = record.cUnion
+    var cursor = firRecordCursor {}
+    if guarded { cursor.end = 1 }
+    var i u64 = 0
+    while i < record.fields.len() {
+        const selected = record.fields.take(i) else { return .None }
+        var field = selected
+        const plan = nativeStorageFor(&machine, &program, &field.type, depth) else { return .None }
+        var storage = plan
+        storage.bits = field.bits
+        if field.bits > 64 || field.bits > plan.stride * 8 return .None
+        if field.bits != 0 {
+            byteAddressed = true
+            storage.signedBits = isSignedSemanticInteger(&field.type)
+        }
+        physical = physical && plan.physical
+        const size = plan.count * plan.stride
+        storage.offset = firPlaceField(&cursor, size, plan.alignment, field.alignment, record.packed)
+        if cursor.end > 32768 return .None
+        discard fields.add(storage)
+        i += 1
+    }
+    if (record.cLayout || byteAddressed) && !physical return .None
+    if !physical && cursor.alignment > 16 return .None
+    var layout = nativeRecordPlan {
+        start = machine.fields.len()
+        count = fields.len()
+        size = firAlignUp(cursor.end, if cursor.alignment > 8 { 16 } else { 8 })
+        alignment = if cursor.alignment > 8 { 16 } else { 8 }
+        vectors = 0
+        guarded = guarded
+        managed = managed
+    }
+    if physical {
+        if !nativePhysicalRecord(&program, id, &fields, &layout) return .None
+    } else {
+        layout.vectors = nativeRecordVectors(&fields, cursor.end, guarded)
+    }
+    i = 0
+    while i < fields.len() {
+        const field = fields.take(i) else { return .None }
+        discard machine.fields.add(field)
+        i += 1
+    }
+    .Some(layout)
+}
+
+fn nativePhysicalRecord(
+    &program firProgram,
+    id u64,
+    &fields arena<nativeStorage>,
+    &plan nativeRecordPlan
+) bool {
+    var record = cStructAt(&program, id)
+    var layout = firComputeStructLayout(&program, id)
+    if layout.size == 0 || layout.size > 32768 return false
+    plan.byteAddressed = layout.byteAddressed
+    plan.cUnion = record.cUnion
+    var i u64 = 0
+    while i < fields.len() {
+        const member = fields.take(i) else { return false }
+        var storage = member
+        const offset = cU64At(&layout.fieldOffsets, i)
+        if layout.byteAddressed {
+            storage.offset = offset
+            storage.bitOffset = cU64At(&layout.fieldBitOffsets, i) % 8
+        } else {
+            if member.offset != offset return false
+        }
+        fields.restore(i, storage)
+        i += 1
+    }
+    plan.physical = true
+    plan.alignment = layout.alignment
+    plan.loanOnly = firStructHasFlexible(&record) || layout.alignment > 16
+    plan.size = layout.size
+    plan.indirect = layout.size > 16
+    if plan.indirect || plan.loanOnly return true
+    var type = declaredSemanticType(.StructValue, id)
+    var pieces = firCPiecesFor(&program, &type)
+    const abi = firSysvLayoutFor(&pieces, layout.size)
+    plan.indirect = abi.indirect
+    if !abi.indirect {
+        if firVectorLane(abi.first) { plan.vectors = 1 }
+        if firVectorLane(abi.second) { plan.vectors += 2 }
+    }
+    true
+}

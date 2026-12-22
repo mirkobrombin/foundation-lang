@@ -1,0 +1,68 @@
+fn code(error NumberError) i32 {
+    match error {
+        OutOfRange: 1
+        NonFinite: 2
+        PrecisionLoss: 3
+    }
+}
+
+fn natural(value f64, expected u64) i32 {
+    const n = u64.From(value) else error { return code(error) }
+    if n != expected return 4
+    0
+}
+
+fn small(value f32, expected i8) i32 {
+    const n = i8.From(value) else error { return code(error) }
+    if n != expected return 4
+    0
+}
+
+fn rounded(value u64, expected f64) i32 {
+    const n = f64.From(value) else error { return code(error) }
+    if n != expected return 4
+    0
+}
+
+fn narrow(value f64, expected f32) i32 {
+    const n = f32.From(value) else error { return code(error) }
+    if n != expected return 4
+    const one f32 = 1.0
+    if n == 0.0 && one / n != one / expected return 5
+    0
+}
+
+fn single(value i64, expected f32) i32 {
+    const n = f32.From(value) else error { return code(error) }
+    if n != expected return 4
+    0
+}
+
+fn observe(&count usize) f64 {
+    count += 1
+    1.5
+}
+
+fn main() i32 {
+    if natural(-0.0, 0) != 0 || natural(-0.5, 0) != 1 return 1
+    if natural(9223372036854775808.0, 9223372036854775808) != 0 return 2
+    if natural(18446744073709549568.0, 18446744073709549568) != 0 return 3
+    if natural(18446744073709551616.0, 0) != 1 return 4
+    if natural(0.0 / 0.0, 0) != 2 || natural(-1.0 / 0.0, 0) != 2 return 5
+    if small(-128.0, -128) != 0 || small(127.0, 127) != 0 return 6
+    if small(-128.5, 0) != 1 || small(127.5, 0) != 3 || small(128.0, 0) != 1 return 7
+    if rounded(9007199254740993, 0.0) != 3 return 8
+    if rounded(9223372036854775808, 9223372036854775808.0) != 0 return 9
+    if rounded(18446744073709549568, 18446744073709549568.0) != 0 return 10
+    if rounded(18446744073709551614, 0.0) != 3 || rounded(18446744073709551615, 0.0) != 3 return 11
+    if narrow(-0.0, -0.0) != 0 || narrow(-1.25, -1.25) != 0 return 12
+    if narrow(1.0e40, 0.0) != 1 || narrow(1.0e-80, 0.0) != 3 return 13
+    if narrow(1.0 / 0.0, 0.0) != 2 || narrow(0.0 / 0.0, 0.0) != 2 return 14
+    if single(-9223372036854775808, -9223372036854775808.0) != 0 return 15
+    if single(9223372036854775807, 0.0) != 3 || single(16777217, 0.0) != 3 return 16
+    var count usize = 0
+    const n = f32.From(observe(&count)) else { return 17 }
+    if n != 1.5 || count != 1 return 18
+    print("ok")
+    0
+}

@@ -1,0 +1,27 @@
+@layout(c)
+struct Triple {
+    first u32
+    middle u32
+    last u32
+}
+
+fn read(&items [Triple]) u32 {
+    // SAFETY: both entries remain live for the duration of this call.
+    unsafe {
+        const second = items.pointer + 1
+        const first = second - 1
+        (*second).middle = 17
+        const value = *second
+        return (*first).first + value.middle + value.last
+    }
+}
+
+fn main() i32 {
+    var values [2]Triple = [
+        Triple { first = 5 middle = 0 last = 0 },
+        Triple { first = 1 middle = 2 last = 20 }
+    ]
+    if read(&values) != 42 return 1
+    if values[1].middle != 17 return 2
+    0
+}

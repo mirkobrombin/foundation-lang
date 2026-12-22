@@ -1,0 +1,22 @@
+import std.text as text
+
+fn visit(callback fn(String) void) void {
+    callback("first")
+    callback("last")
+}
+
+fn main() i32 {
+    var found Option<String> = .Some("start")
+    var count Option<i32> = .None
+    visit(fn(value String) void capture(&found, &count) {
+        visit(fn(inner String) void capture(&found) {
+                found = .Some(text.Copy(inner))
+            })
+        found = .Some(text.Copy(value))
+        count = .Some(42)
+    })
+    const value = found else { return 1 }
+    const number = count else { return 2 }
+    if value != "last" || number != 42 return 3
+    0
+}

@@ -1,0 +1,45 @@
+fn prepare(input String) Result<void, String> {
+    print(input)
+    .Ok
+}
+
+fn undoFirst(input String) Result<void, String> {
+    .Err(input + " first")
+}
+
+fn undoSecond(input String) Result<void, String> {
+    .Err(input + " second")
+}
+
+fn fail(input String) Result<i32, String> {
+    print("attempt")
+    .Err(input + " original")
+}
+
+saga Batch(input String) Result<i32, String> {
+    step first using prepare
+        compensate undoFirst
+    step second using prepare
+        compensate undoSecond
+    step last using fail retry exponential(max = 3)
+}
+
+fn main() i32 {
+    const outcome = Batch("batch")
+    match outcome {
+        Ok(value): value
+        Err(failure): match failure {
+            Step(error): {
+                print(error)
+                1
+            }
+            Compensation(details): {
+                if details.CompensationCount != 2 return 2
+                print(details.Original)
+                print(details.CompensationErrors[0])
+                print(details.CompensationErrors[1])
+                0
+            }
+        }
+    }
+}

@@ -1,0 +1,93 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// Keep nominal arguments before monomorphization replaces them with dense IDs.
+struct firInstanceNames {
+    enabled bool = false
+    functions own arena<String> = newArena<String>()
+    records own arena<String> = newArena<String>()
+    contracts own arena<String> = newArena<String>()
+    variants own arena<String> = newArena<String>()
+}
+
+fn firNamePart(value String) String {
+    format.U64(text.ByteLen(value)) + ":" + value
+}
+
+fn firInstanceArguments(&source firProgram, &arguments arena<semanticType>) String {
+    var result = format.U64(arguments.len()) + ":"
+    var i u64 = 0
+    while i < arguments.len() {
+        var item = semanticTypeArenaAt(&arguments, i)
+        result = result + firInstanceType(&source, &item)
+        i += 1
+    }
+    result
+}
+
+fn firInstanceType(&source firProgram, &value semanticType) String {
+    const name = match monomorphSourceDeclarationName(&source, &value) {
+        Some(found): found
+        None: semanticTypeName(value.kind) + ":" + format.U64(value.declaration)
+    }
+    firNamePart(name) + firInstanceArguments(&source, &value.arguments)
+}
+
+fn firInstanceFunction(
+    &source firProgram,
+    &function firFunction,
+    &arguments arena<semanticType>,
+    &receiver monomorphDefaultReceiver,
+    defaultMethod bool
+) String {
+    var name = firNamePart(function.packageName) + firNamePart(function.name) +
+        firInstanceArguments(&source, &arguments)
+    if defaultMethod {
+        name = name + "D" + firInstanceType(&source, &receiver.concrete) +
+            firInstanceType(&source, &receiver.contractType)
+    }
+    if function.closure || optionStringPresent(copyFirStringOption(function.testName)) {
+        name = name + "S" + firNamePart(function.sourcePath) +
+            format.U64(function.sourceSpan.line) + ":" + format.U64(function.sourceSpan.column)
+    }
+    name
+}
+
+/// An ambiguous name cannot be bound in either direction. Never pick the
+/// first match or attach a suffix based on traversal order.
+struct firCacheNames {
+    values own arena<String> = newArena<String>()
+    lookup own semanticSymbolTable = newSemanticSymbolTableWithBuckets(8)
+    unique own arena<bool> = newArena<bool>()
+
+    fn bind(&self, $names own arena<String>) void {
+        self.values = names
+        self.lookup = newSemanticSymbolTable(self.values.len())
+        var i u64 = 0
+        while i < self.values.len() {
+            const item = cStringAt(&self.values, i)
+            const usable = match insertSemanticSymbol(&self.lookup, item, i) {
+                None: true
+                Some(first): {
+                    setArenaValue<bool>(&self.unique, first, false)
+                    false
+                }
+            }
+            discard self.unique.add(usable)
+            i += 1
+        }
+    }
+
+    fn name(&self, id u64) Option<String> {
+        if !firBoolAt(&self.unique, id) return .None
+        .Some(cStringAt(&self.values, id))
+    }
+
+    fn resolve(&self, name String) Option<u64> {
+        const id = findSemanticTableSymbol(&self.lookup, name) else { return .None }
+        if !firBoolAt(&self.unique, id) return .None
+        .Some(id)
+    }
+}

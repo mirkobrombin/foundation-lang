@@ -1,0 +1,29 @@
+task child() String {
+    "va" + "lue"
+}
+
+task parent() String {
+    var count usize = 0
+    var sum usize = 0
+    while count < 8 {
+        const pending = spawn child()
+        const text = $pending.wait()
+        sum += len(text)
+        count += 1
+        if count < 8 continue
+        break
+    }
+    if sum != 40 return "wrong"
+    "do" + "ne"
+}
+
+fn main() i32 {
+    const first = spawn parent()
+    const second = spawn parent()
+    const a = $first.wait()
+    const b = $second.wait()
+    if a != "done" || b != "done" return 1
+    print(a)
+    print(b)
+    0
+}

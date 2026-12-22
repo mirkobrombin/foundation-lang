@@ -1,0 +1,52 @@
+struct Message {
+    text String
+
+    fn drop(&self) void {
+        print(self.text)
+    }
+}
+
+enum Envelope {
+    Reply(value Sender<i32>)
+    Empty
+}
+
+task queue($sender Sender<own Message>, $text String) void {
+    const item = own Message { text = text }
+    discard sender.send($item)
+}
+
+task read($receiver Receiver<own Message>) i32 {
+    const received = receiver.receive()
+    match received {
+        Ok(value): {
+            if value.text != "received" return 2
+            discard value
+            0
+        }
+        Err(error): {
+            discard error
+            1
+        }
+    }
+}
+
+fn main() i32 {
+    const Channel { sender receiver } = channel<own Message>(1)
+    const pending = spawn queue($sender, "queued")
+    $pending.wait()
+    discard receiver
+    const Channel { sender as other receiver as closed } = channel<own Message>(1)
+    discard closed
+    const failed = spawn queue($other, "closed")
+    $failed.wait()
+    const Channel { sender as reply receiver as inbox } = channel<i32>(1)
+    const envelope = Envelope.Reply($reply)
+    discard envelope
+    discard inbox
+    const Channel { sender as tx receiver as rx } = channel<own Message>(1)
+    const sent = spawn queue($tx, "received")
+    $sent.wait()
+    const reading = spawn read($rx)
+    $reading.wait()
+}

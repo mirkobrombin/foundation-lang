@@ -1,0 +1,105 @@
+package foundation.compiler
+
+// Closed, straight-line i32 expressions can be evaluated before instruction
+// selection. A failed operation is a runtime trap, never a wrapped constant.
+enum nativeTerminator {
+    ReturnI32(u64)
+    Overflow(sourceSpan)
+}
+
+struct nativeEvaluation {
+    locals own arena<Option<i64>>
+    failure Option<sourceSpan> = .None
+}
+
+fn nativeLocal(&state nativeEvaluation, id u64) Option<i64> {
+    const value = state.locals.take(id) else { return .None }
+    state.locals.restore(id, value)
+    value
+}
+
+fn nativeEvaluate(
+    &function firFunction,
+    &state nativeEvaluation,
+    id u64,
+    depth u64
+) Option<i64> {
+    if depth > 128 return .None
+    const expression = cExpressionAt(&function, id)
+    if !expression.type.kind.Matches("I32") return .None
+    const firExpression { value type span } = expression
+    discard type
+    match value {
+        Integer(integer): firSignedLiteral(integer)
+        Local(local): nativeLocal(&state, local.local)
+        Read(read): nativeLocal(&state, read.local)
+        Binary(binary): {
+            const left = nativeEvaluate(&function, &state, binary.left, depth + 1) else {
+                return .None
+            }
+            const right = nativeEvaluate(&function, &state, binary.right, depth + 1) else {
+                return .None
+            }
+            match firI32Operation(binary.operation, left, right) {
+                Value(result): .Some(result)
+                Unchanged: .None
+                Overflow: {
+                    state.failure = .Some(span)
+                    .None
+                }
+            }
+        }
+        _: .None
+    }
+}
+
+fn nativeFailure(&state nativeEvaluation) Option<nativeTerminator> {
+    match state.failure {
+        Some(span): .Some(.Overflow(span))
+        None: .None
+    }
+}
+
+fn nativeLowerEntry(&function firFunction) Option<nativeTerminator> {
+    if !function.hasBody || function.parameters.len() != 0 ||
+        !function.returnType.kind.Matches("I32") return .None
+    const body = function.body
+    var block = cBlockAt(&function, body)
+    if block.drops.len() != 0 return .None
+    var state = nativeEvaluation { locals = newArena<Option<i64>>() }
+    while state.locals.len() < function.locals.len() {
+        discard state.locals.add(.None)
+    }
+    var index u64 = 0
+    while index < block.statements.len() {
+        const statement = cStatementAt(&function, cU64At(&block.statements, index))
+        const firStatement { value span } = statement
+        discard span
+        index += 1
+        match value {
+            Variable(binding): {
+                const initial = nativeEvaluate(&function, &state, binding.initializer, 0) else {
+                    return nativeFailure(&state)
+                }
+                setArenaValue<Option<i64>>(&state.locals, binding.local, .Some(initial))
+            }
+            ReturnValue(returned): {
+                if index != block.statements.len() || returned.drops.len() != 0 return .None
+                const firReturnStatement { value as selected drops } = returned
+                discard drops
+                const id = selected else { return .None }
+                const result = nativeEvaluate(&function, &state, id, 0) else {
+                    return nativeFailure(&state)
+                }
+                const modulus i64 = 4294967296
+                const bits = u64.From((modulus + result) % modulus) else error {
+                    discard error
+                    return .None
+                }
+                return .Some(.ReturnI32(bits))
+            }
+            _: { return .None }
+        }
+    }
+    .None
+}

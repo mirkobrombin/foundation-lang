@@ -1,0 +1,288 @@
+package foundation.compiler
+
+fn firFingerprintExpression(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    $value firExpressionValue
+) firExpressionValue {
+    match value {
+        Integer(item): {
+            out.string("Integer")
+            out.number(item.magnitude)
+            out.flag(item.negative)
+            .Integer(item)
+        }
+        Floating(item): {
+            out.string("Floating")
+            out.string(item.text)
+            .Floating(item)
+        }
+        Boolean(item): {
+            out.string("Boolean")
+            out.flag(item.value)
+            .Boolean(item)
+        }
+        StringValue(item): {
+            out.string("StringValue")
+            out.string(item.value)
+            .StringValue(item)
+        }
+        Array(item): {
+            out.string("Array")
+            var array = item
+            out.numbers(&array.elements)
+            .Array(array)
+        }
+        Local(item): {
+            out.string("Local")
+            out.number(item.local)
+            .Local(item)
+        }
+        Read(item): {
+            out.string("Read")
+            out.number(item.local)
+            .Read(item)
+        }
+        Move(item): {
+            out.string("Move")
+            out.number(item.local)
+            .Move(item)
+        }
+        FunctionValue(item): {
+            out.string("FunctionValue")
+            var target = item
+            firFingerprintTarget(&out, &keys, target.function)
+            firFingerprintBodyTypes(&out, &keys, &target.typeArguments)
+            .FunctionValue(target)
+        }
+        Closure(item): {
+            out.string("Closure")
+            var closure = item
+            firFingerprintTarget(&out, &keys, closure.function)
+            firFingerprintCaptures(&out, &closure.captures)
+            .Closure(closure)
+        }
+        Unary(item): {
+            out.string("Unary")
+            match item.operation {
+                Negate: out.string("Negate")
+                Not: out.string("Not")
+                BitwiseNot: out.string("BitwiseNot")
+                Empty: out.string("Empty")
+                Dereference: out.string("Dereference")
+            }
+            out.number(item.operand)
+            .Unary(item)
+        }
+        Ownership(item): {
+            out.string("Ownership")
+            match item.operation {
+                Own: out.string("Own")
+                View: out.string("View")
+                Edit: out.string("Edit")
+            }
+            out.number(item.operand)
+            out.flag(item.implicitRead)
+            .Ownership(item)
+        }
+        Binary(item): {
+            out.string("Binary")
+            out.number(item.left)
+            firFingerprintBinary(&out, item.operation)
+            out.number(item.right)
+            .Binary(item)
+        }
+        Call(item): {
+            out.string("Call")
+            var call = item
+            firFingerprintCall(&out, &keys, &call)
+            .Call(call)
+        }
+        ContractValue(item): {
+            out.string("ContractValue")
+            var conversion = item
+            firFingerprintContract(&out, &keys, &conversion)
+            .ContractValue(conversion)
+        }
+        StructValue(item): {
+            out.string("StructValue")
+            var record = item
+            firFingerprintType(&out, &keys, &record.type)
+            firFingerprintFields(&out, &record.fields)
+            .StructValue(record)
+        }
+        Field(item): {
+            out.string("Field")
+            out.number(item.base)
+            out.number(item.field)
+            .Field(item)
+        }
+        Index(item): {
+            out.string("Index")
+            out.number(item.base)
+            out.number(item.index)
+            .Index(item)
+        }
+        RawPointer(item): {
+            out.string("RawPointer")
+            out.number(item.base)
+            .RawPointer(item)
+        }
+        ReplaceValue(item): {
+            out.string("ReplaceValue")
+            out.number(item.target)
+            out.number(item.value)
+            .ReplaceValue(item)
+        }
+        Spawn(item): {
+            out.string("Spawn")
+            out.number(item.call)
+            .Spawn(item)
+        }
+        TaskWait(item): {
+            out.string("TaskWait")
+            out.number(item.taskValue)
+            .TaskWait(item)
+        }
+        BlockingCall(item): {
+            out.string("BlockingCall")
+            var call = item
+            firFingerprintTarget(&out, &keys, call.function)
+            out.numbers(&call.arguments)
+            out.numbers(&call.argumentStorages)
+            out.optional(call.resultStorage)
+            out.numbers(&call.argumentParameters)
+            .BlockingCall(call)
+        }
+        CallbackCall(item): {
+            out.string("CallbackCall")
+            var call = item
+            firFingerprintTarget(&out, &keys, call.function)
+            out.numbers(&call.arguments)
+            out.numbers(&call.argumentStorages)
+            out.number(call.resultStorage)
+            out.numbers(&call.argumentParameters)
+            .CallbackCall(call)
+        }
+        ChannelValue(item): {
+            out.string("ChannelValue")
+            var channel = item
+            firFingerprintType(&out, &keys, &channel.payload)
+            out.number(channel.capacity)
+            .ChannelValue(channel)
+        }
+        ChannelSenderClone(item): {
+            out.string("ChannelSenderClone")
+            out.number(item.sender)
+            .ChannelSenderClone(item)
+        }
+        ChannelSend(item): {
+            out.string("ChannelSend")
+            out.number(item.sender)
+            out.optional(item.value)
+            out.optional(item.valueStorage)
+            out.number(item.resultStorage)
+            .ChannelSend(item)
+        }
+        ChannelReceive(item): {
+            out.string("ChannelReceive")
+            out.number(item.receiver)
+            out.number(item.resultStorage)
+            .ChannelReceive(item)
+        }
+        EnumValue(item): {
+            out.string("EnumValue")
+            var variant = item
+            firFingerprintType(&out, &keys, &variant.type)
+            out.number(variant.variant)
+            out.optional(variant.payload)
+            .EnumValue(variant)
+        }
+        MatchValue(item): {
+            out.string("MatchValue")
+            var choice = item
+            out.number(choice.value)
+            firFingerprintType(&out, &keys, &choice.type)
+            firFingerprintArms(&out, &choice.arms)
+            out.optional(choice.valueStorage)
+            .MatchValue(choice)
+        }
+        Conditional(item): {
+            out.string("Conditional")
+            out.number(item.condition)
+            out.number(item.thenBlock)
+            out.number(item.thenValue)
+            out.number(item.elseBlock)
+            out.number(item.elseValue)
+            .Conditional(item)
+        }
+    }
+}
+
+fn firFingerprintBinary(&out firFingerprint, operation firBinaryOperator) void {
+    match operation {
+        Add: out.string("Add")
+        Subtract: out.string("Subtract")
+        Multiply: out.string("Multiply")
+        Divide: out.string("Divide")
+        Remainder: out.string("Remainder")
+        ShiftLeft: out.string("ShiftLeft")
+        ShiftRight: out.string("ShiftRight")
+        BitwiseAnd: out.string("BitwiseAnd")
+        BitwiseXor: out.string("BitwiseXor")
+        BitwiseOr: out.string("BitwiseOr")
+        Equal: out.string("Equal")
+        NotEqual: out.string("NotEqual")
+        Less: out.string("Less")
+        LessEqual: out.string("LessEqual")
+        Greater: out.string("Greater")
+        GreaterEqual: out.string("GreaterEqual")
+        And: out.string("And")
+        Or: out.string("Or")
+    }
+}
+
+fn firFingerprintCaptures(&out firFingerprint, &captures arena<firClosureCapture>) void {
+    out.number(captures.len())
+    var i u64 = 0
+    while i < captures.len() && !out.failed {
+        const item = captures.take(i) else { out.failed = true return }
+        out.number(item.local)
+        firFingerprintCaptureMode(&out, item.mode)
+        captures.restore(i, item)
+        i += 1
+    }
+}
+
+fn firFingerprintFields(&out firFingerprint, &fields arena<firStructFieldValue>) void {
+    out.number(fields.len())
+    var i u64 = 0
+    while i < fields.len() && !out.failed {
+        const field = fields.take(i) else { out.failed = true return }
+        out.number(field.field)
+        out.number(field.value)
+        fields.restore(i, field)
+        i += 1
+    }
+}
+
+fn firFingerprintArms(&out firFingerprint, &arms arena<firMatchArm>) void {
+    out.number(arms.len())
+    var i u64 = 0
+    while i < arms.len() && !out.failed {
+        const selected = arms.take(i) else { out.failed = true return }
+        var arm = selected
+        out.flag(arm.wildcard)
+        out.number(arm.variant)
+        out.optional(arm.binding)
+        out.optional(arm.guardBinding)
+        out.optional(arm.valueStorage)
+        out.optional(arm.pattern)
+        out.optional(arm.guard)
+        out.number(arm.block)
+        out.optional(arm.expression)
+        out.numbers(&arm.drops)
+        arms.restore(i, $arm)
+        i += 1
+    }
+}

@@ -1,0 +1,1091 @@
+if(NOT COMPILER OR NOT CC OR NOT WORK OR NOT RUNTIME)
+    message(FATAL_ERROR "native object assertion requires COMPILER, CC, RUNTIME and WORK")
+endif()
+file(MAKE_DIRECTORY "${WORK}")
+set(cases "${CMAKE_CURRENT_LIST_DIR}/native")
+
+function(check_status expected)
+    execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${WORK}"
+        RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
+    if(NOT "${status}" STREQUAL "${expected}")
+        message(FATAL_ERROR "${ARGN}: expected ${expected}, got ${status}: ${errors}")
+    endif()
+    if(expected STREQUAL "0" AND errors)
+        message(FATAL_ERROR "${ARGN}: unexpected diagnostic: ${errors}")
+    endif()
+endfunction()
+
+function(check_entry name expected)
+    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o main.o)
+    check_status(0 "${CC}" main.o -o program)
+    check_status("${expected}" "${WORK}/program")
+endfunction()
+
+check_entry(answer 42)
+check_entry(zero 0)
+check_entry(maximum 255)
+check_entry(negative 249)
+check_entry(locals 42)
+function(check_large_stream)
+    string(REPEAT "abcdefgh" 16384 chunk)
+    file(WRITE "${WORK}/large.fn" "fn main() i32 {\n")
+    file(WRITE "${WORK}/large.expected" "")
+    foreach(i RANGE 1 128)
+        file(APPEND "${WORK}/large.fn" "    print(\"${i}:${chunk}\")\n")
+        file(APPEND "${WORK}/large.expected" "${i}:${chunk}\n")
+    endforeach()
+    file(APPEND "${WORK}/large.fn" "    0\n}\n")
+    check_status(0 "${COMPILER}" emit-native large.fn -o large.o)
+    file(SIZE "${WORK}/large.o" size)
+    if(size LESS_EQUAL 16777216)
+        message(FATAL_ERROR "large stream did not cross 16 MiB")
+    endif()
+    check_status(0 "${CC}" large.o "${RUNTIME}" -lm -pthread -o large)
+    execute_process(COMMAND "${WORK}/large" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_FILE "${WORK}/large.actual" TIMEOUT 10)
+    if(NOT status EQUAL 0 OR trace)
+        message(FATAL_ERROR "large native stream failed: ${status} ${trace}")
+    endif()
+    check_status(0 "${CMAKE_COMMAND}" -E compare_files large.expected large.actual)
+    file(REMOVE "${WORK}/large.fn" "${WORK}/large.o" "${WORK}/large"
+        "${WORK}/large.expected" "${WORK}/large.actual")
+endfunction()
+check_large_stream()
+
+function(check_native_program name expected text)
+    set(source "${cases}/${name}.fn")
+    set(native "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang" "${COMPILER}")
+    check_status(0 ${native} build "${source}" --backend forge -o program)
+    set(run "${WORK}/program")
+    if(name MATCHES "^channel-" AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        set(run "${CMAKE_COMMAND}" -E env "MALLOC_PERTURB_=77" "${WORK}/program")
+    endif()
+    execute_process(COMMAND ${run} RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL expected OR NOT output STREQUAL text OR trace)
+        message(FATAL_ERROR "${name}: status ${status}, stdout ${output}, stderr ${trace}")
+    endif()
+    check_status("${expected}" ${native} run "${source}" --backend native)
+endfunction()
+
+function(check_blocking_read)
+    set(source "${CMAKE_CURRENT_LIST_DIR}/cases/accept/filesystem-read-text")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+        "${COMPILER}" build "${source}.fn" --backend forge -o read-text)
+    execute_process(COMMAND "${WORK}/read-text" "${CMAKE_CURRENT_LIST_DIR}/fixtures/fs/lines.jsonl"
+        RESULT_VARIABLE status ERROR_VARIABLE trace OUTPUT_VARIABLE actual TIMEOUT 10)
+    file(READ "${source}.out" expected)
+    if(NOT status STREQUAL "0" OR NOT actual STREQUAL expected OR trace)
+        message(FATAL_ERROR "filesystem-read-text: ${status}, stdout ${actual}, stderr ${trace}")
+    endif()
+endfunction()
+check_blocking_read()
+
+function(check_native_import case fixture)
+    set(source "${CMAKE_CURRENT_LIST_DIR}/cases/accept/${case}")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+        "${COMPILER}" build "${source}.fn" --backend native
+        --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/${fixture}" -o mixed)
+    execute_process(COMMAND "${WORK}/mixed" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE actual TIMEOUT 10)
+    file(READ "${source}.out" expected)
+    if(NOT status STREQUAL "0" OR NOT actual STREQUAL expected OR trace)
+        message(FATAL_ERROR "${case}: ${status}, stdout ${actual}, stderr ${trace}")
+    endif()
+endfunction()
+check_native_import(native-systems native_systems.c)
+check_native_import(blocking-native blocking_native.c)
+check_native_import(callback-native callback_native.c)
+check_native_import(fs-watch watch_native.c)
+check_native_import(c-variadic c_variadic.c)
+check_native_import(c-variadic-pointer c_variadic.c)
+check_native_import(c-variadic-pointer-cast c_variadic.c)
+
+function(check_native_cache)
+    include("${CMAKE_CURRENT_LIST_DIR}/assert-native-cache.cmake")
+endfunction()
+check_native_cache()
+check_native_program(division 0 "")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+    "${COMPILER}" test "${cases}/runner.fn" --backend native --shard 2/2
+    OUTPUT_VARIABLE summary ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 30)
+if(NOT status EQUAL 0 OR errors OR NOT summary STREQUAL
+    "test owned\nok owned\ntest last\nok last\n2 passed; 0 failed\n")
+    message(FATAL_ERROR "unexpected native test selection: ${status}: ${summary} ${errors}")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+    "${COMPILER}" test "${cases}/ownedarrays.fn" --backend forge
+    OUTPUT_VARIABLE summary ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 30)
+if(NOT status EQUAL 0 OR errors OR NOT summary MATCHES "2 passed; 0 failed")
+    message(FATAL_ERROR "owned array cleanup: ${status}: ${summary} ${errors}")
+endif()
+function(check_arithmetic_panic name message)
+    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o main.o)
+    check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+        ERROR_VARIABLE diagnostic TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "arithmetic error: ${message}")
+        message(FATAL_ERROR "${name}: expected ${message}, got ${status}: ${diagnostic}")
+    endif()
+endfunction()
+check_native_program(logic 0 "called\ntrue\ncalled\n")
+check_native_program(booltrap 0 "")
+check_native_program(leaftrace 0 "")
+foreach(line IN ITEMS 10 11)
+    set(inputs one)
+    if(line EQUAL 11)
+        list(APPEND inputs two)
+    endif()
+    execute_process(COMMAND "${WORK}/program" ${inputs} RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES
+       "i32 overflow.*main.checked .*leaftrace.fn:2:6.*main.outer .*leaftrace.fn:6:5.*main.main .*leaftrace.fn:${line}:30")
+        message(FATAL_ERROR "incorrect leaf panic (${line}): ${trace}")
+    endif()
+endforeach()
+check_native_program(dropchain 0 "")
+check_native_program(strings 0 "hello\nhello!\nhello\n")
+check_native_program(stringmove 0 "hello world\n")
+check_native_program(stringreturn 0 "value: 42\nvalue: 28!\n-42\n")
+check_native_program(predicate 0 "first\nthird\nfirst\nthird\nfirst\nsecond\nthird\n")
+check_native_program(predpanic 0 "")
+check_status(0 "${COMPILER}" emit-native "${cases}/message.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "panic: -42.*message.fn:4:5")
+    message(FATAL_ERROR "incorrect formatted panic: ${diagnostic}")
+endif()
+check_status(0 "${COMPILER}" emit-native "${cases}/predfail.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "predicate failed.*predfail.fn:2:")
+    message(FATAL_ERROR "incorrect predicate panic: ${diagnostic}")
+endif()
+check_status(0 "${COMPILER}" emit-native "${cases}/taskpanic.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "panic: missing.*taskpanic[.]fn:2:5.*taskpanic[.]fn:7:5")
+    message(FATAL_ERROR "incorrect task panic: ${diagnostic}")
+endif()
+check_native_program(widecall 0 "18446744073709551615\n")
+check_native_program(shift 0 "")
+check_native_program(widths 0 "")
+check_native_program(choice 0 "")
+check_native_program(valuejoin 0 "")
+function(check_reference name expected)
+    set(backends c)
+    if(WITH_LLVM)
+        list(APPEND backends llvm)
+    endif()
+    foreach(backend IN LISTS backends)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/${name}.fn"
+            --backend "${backend}" -o program)
+        execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+            OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+        if(NOT status STREQUAL "0" OR NOT output STREQUAL expected OR trace)
+            message(FATAL_ERROR "${name} (${backend}): ${status}, ${output}, ${trace}")
+        endif()
+    endforeach()
+endfunction()
+function(check_evaluation name expected)
+    check_native_program("${name}" 0 "${expected}")
+    check_reference("${name}" "${expected}")
+endfunction()
+function(check_acceptance_cases)
+    set(cases "${CMAKE_CURRENT_LIST_DIR}/cases/accept")
+    foreach(sample IN ITEMS auth-web caching fsm-machine fsm-concurrent httpx-client shared-owner
+            adapters hosting service-actions workflows saga-runtime plugin-wasm-policy linux-syscall
+            worker-pool-function web-middleware web-routing checked-arithmetic channels cancellation tasks task-suspension
+            methods-contracts borrowed-values contract-owned-read-parameters
+            ownership-markers contract-constraints enum-shared-storage
+            generic-owned-payload contract-inheritance owned-temporary-borrows for-iterators
+            channel-close-cancel channel-operations channel-sender-clone
+            channel-else channel-else-fallback channel-select channel-select-match match-exits
+            aggregate-transfer function-values generic-copy-callback-option enum-equality named-enum-payloads field-borrows sequences match-read-parameter supervisor task-group
+            worker-pool worker-pool-channel task-function-value secrets-concurrent call-next-line raw-pointer-c-record)
+        file(READ "${cases}/${sample}.out" expected)
+        check_evaluation("${sample}" "${expected}")
+    endforeach()
+    check_evaluation(contract-default-managed-closure "")
+    check_evaluation(read-owned-generic "")
+    check_evaluation(named-arguments "")
+endfunction()
+check_acceptance_cases()
+check_evaluation(forward "drop guard\ndrop guard\ndrop guard\ndrop guard\nresult\ndrop result\n")
+check_evaluation(sequenceborrow "abcd\nxyz\ndrop owned\nok\n")
+check_evaluation(recordstride "")
+check_evaluation(loopscopes "")
+check_evaluation(terminalcount "")
+check_evaluation(workflowtag "")
+check_evaluation(workflowundo "batch
+batch
+attempt
+attempt
+attempt
+batch original
+batch second
+batch first
+")
+check_evaluation(functionrecord "")
+check_evaluation(functionfactory "")
+
+check_evaluation(temporaryslices "")
+check_evaluation(endpoints "")
+check_evaluation(publisher "")
+check_evaluation(taskrecord "")
+check_evaluation(emptyrecords "released\n")
+function(check_graph_cases name native)
+    set(backends c)
+    if(native)
+        list(APPEND backends native)
+    endif()
+    if(WITH_LLVM)
+        list(APPEND backends llvm)
+    endif()
+    foreach(backend IN LISTS backends)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build ${name}.fn
+            --backend "${backend}" -o ${name})
+        check_status(0 "${WORK}/${name}")
+        set(args "")
+        foreach(reason IN LISTS ARGN)
+            list(APPEND args x)
+            execute_process(COMMAND "${WORK}/${name}" ${args} RESULT_VARIABLE status
+                OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "^foundation panic: ${reason}\n")
+                message(FATAL_ERROR "${backend} ${args}: expected ${reason}, got ${status} ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+
+function(check_division_graph)
+    set(src "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src")
+    file(READ "${src}/fir_division.fn" division)
+    string(REGEX MATCH "enum firDivisionOpcode [^}]*}" source "${division}")
+    foreach(module fir_edge fir_guard)
+        file(READ "${src}/${module}.fn" definitions)
+        string(REPLACE "\r\n" "\n" definitions "${definitions}")
+        string(REGEX REPLACE "^package foundation[.]compiler\n\n" "" definitions "${definitions}")
+        string(APPEND source "\n\n${definitions}")
+    endforeach()
+    file(WRITE "${WORK}/guards.fn" "${source}\n" [=[
+fn main(args [String]) i32 {
+    const mode = len(args)
+    if mode == 0 {
+        discard firCheckedDivision(false, false)
+        discard firCheckedDivision(true, false)
+        discard firCheckedDivision(false, true)
+        discard firCheckedDivision(true, true)
+        print("valid")
+        return 0
+    }
+    var graph = lowerDivisionGuards(true, true)
+    const source = graph.extra else { return 1 }
+    var branch = match source.ending {
+        Branch(found): found
+        Jump(edge): { discard edge return 2 }
+    }
+    if mode == 1 { graph.result = 1 }
+    if mode == 2 { branch.condition = 4 }
+    if mode == 3 { branch.positive.argument = 2 }
+    if mode == 4 { branch.negative.argument = 0 }
+    if mode == 5 { branch.positive.argument = 1 }
+    if mode == 6 { graph.operation = .SignedDivide }
+    if mode == 7 { branch.negative.target = 9 }
+    if mode == 8 { graph.operation = .Mask }
+    graph.extra = .Some(firGuardBlock {
+        definition = source.definition
+        test = source.test
+        ending = .Branch(branch)
+    })
+    discard firValidateDivision(graph)
+    3
+}
+]=])
+    check_graph_cases(guards FALSE "invalid division topology" "invalid guard definition"
+                "redundant conditional branch" "invalid guard operand" "invalid guard exit"
+                "invalid guard exit" "invalid guard operand" "invalid checked division operation")
+endfunction()
+check_division_graph()
+
+function(check_predicate_graph)
+    set(src "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src")
+    file(READ "${src}/fir_edge.fn" edges)
+    file(READ "${src}/fir_predicate.fn" source)
+    string(REPLACE "\r\n" "\n" edges "${edges}")
+    string(REGEX REPLACE "^package foundation[.]compiler\n\n" "" edges "${edges}")
+    string(REPLACE "\r\n" "\n" source "${source}")
+    string(FIND "${source}" "fn predicateTarget(" start)
+    string(FIND "${source}" "fn predicateTake(" stop)
+    if(start LESS 0 OR stop LESS_EQUAL start)
+        message(FATAL_ERROR "missing predicate graph definitions")
+    endif()
+    math(EXPR length "${stop} - ${start}")
+    string(SUBSTRING "${source}" ${start} ${length} graph)
+    file(WRITE "${WORK}/edges.fn" "${edges}\n${graph}" [=[
+fn main(args [String]) i32 {
+    const good = predicateEdge(0, 3)
+    const next = predicateEdge(2, 3)
+    if len(args) == 1 { predicateValidate(predicateEdge(3, 3), 3, 1) }
+    if len(args) == 2 { predicateValidate(predicateEdge(0, 1), 3, 1) }
+    const jump = firLayoutTerminator(.Jump(good), 2)
+    const adjacent = firLayoutTerminator(.Jump(next), 2)
+    if jump.fallthrough || !adjacent.fallthrough || !firPassesValue(jump) return 2
+    if firPassesValue(adjacent) || jump.next.target != 0 return 3
+    if len(args) == 3 {
+        predicateValidate(firPrimitiveEdge { target = 2 argument = 3 }, 3, 1)
+    }
+    predicateValidate(predicateTarget(0, 3, 2), 3, 2)
+    if len(args) == 7 { predicateValidate(good, 3, 2) }
+    if len(args) == 8 { discard predicateTarget(0, 3, 3) }
+    const condition u64 = if len(args) == 4 { 0 } else { 3 }
+    const right = if len(args) == 5 { good } else { next }
+    const target u64 = if len(args) == 6 { 1 } else { 2 }
+    const layout = firLayoutTerminator(.Branch(firPrimitiveBranch {
+        condition = condition
+        positive = good
+        negative = right
+    }), target)
+    if !layout.onTrue || !firPassesValue(layout) return 1
+    0
+}
+]=])
+    check_graph_cases(edges TRUE "invalid predicate successor" "invalid predicate block argument"
+        "invalid predicate block argument" "missing branch condition" "redundant conditional branch"
+        "missing fallthrough successor" "invalid predicate block argument" "invalid predicate exits")
+endfunction()
+check_predicate_graph()
+
+function(check_resume_graph)
+    file(READ "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src/fir_dispatch.fn" source)
+    string(REPLACE "\r\n" "\n" source "${source}")
+    string(FIND "${source}" "struct firDispatchEdge" start)
+    string(FIND "${source}" "fn firDispatchPlan(" stop)
+    if(start LESS 0 OR stop LESS_EQUAL start)
+        message(FATAL_ERROR "missing resume graph definitions")
+    endif()
+    math(EXPR length "${stop} - ${start}")
+    string(SUBSTRING "${source}" ${start} ${length} graph)
+    file(WRITE "${WORK}/resume.fn" "${graph}" [=[
+fn main(args [String]) i32 {
+    const mode = len(args)
+    var graph = firResumeGraph {}
+    if graph.suspend() != 1 || graph.suspend() != 2 return 2
+    const plan = graph.dispatch()
+    if plan.limit != 3 || plan.edge(0).block != 0 || plan.edge(2).value != 2 return 3
+    var upper = firResumeGraph { count = 4294967294 }
+    if upper.suspend() != 4294967295 return 4
+    if mode == 1 { discard upper.suspend() }
+    if mode == 2 { discard graph.dispatch() }
+    if mode == 3 { discard graph.suspend() }
+    if mode == 4 { discard plan.edge(3) }
+    const last = upper.dispatch()
+    if last.limit != 4294967296 || last.edge(4294967295).block != 4294967295 return 5
+    print("valid")
+    0
+}
+]=])
+    check_graph_cases(resume TRUE "task state overflow" "duplicate resume dispatch"
+        "closed resume graph" "invalid task state")
+endfunction()
+check_resume_graph()
+
+function(check_compiler_arena)
+    file(READ "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src/arena.fn" source)
+    string(REPLACE "\r\n" "\n" source "${source}")
+    string(REGEX REPLACE "^package foundation[.]compiler\n\n" "" source "${source}")
+    set(cases "${WORK}")
+    file(WRITE "${cases}/arena.fn" "${source}\n\n" [=[
+struct Item {
+    id u64
+    text String
+}
+
+fn main() i32 {
+    var values = newArena<Item>()
+    var i u64 = 0
+    while i < 73 {
+        const id = values.add(Item { id = i text = "it" + "em" })
+        if id != i return 1
+        i += 1
+    }
+    if values.len() != 73 return 2
+    while i > 0 {
+        i -= 1
+        const item = values.take(i) else { return 3 }
+        if item.id != i || item.text != "item" return 4
+        match values.take(i) {
+            Some(other): { discard other return 5 }
+            None: {}
+        }
+        values.restore(i, $item)
+    }
+    values.truncate(9)
+    if values.len() != 9 return 6
+    const id = values.add(Item { id = 100 text = "ne" + "w" })
+    if id != 9 return 7
+    const item = values.take(9) else { return 8 }
+    if item.id != 100 return 9
+    const saved = values.take(1) else { return 11 }
+    const last = values.take(8) else { return 12 }
+    values.restore(1, $saved)
+    values.truncate(8)
+    if values.add($last) != 8 return 13
+    const first = values.take(0) else { return 14 }
+    if first.id != 0 return 15
+    const restored = values.take(8) else { return 16 }
+    if restored.id != 8 || restored.text != "item" return 17
+    print(item.text)
+    values.clear()
+    if values.len() != 0 return 10
+    0
+}
+]=])
+    check_evaluation(arena "new\n")
+    file(READ "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src/package_collection.fn" collection)
+    string(REPLACE "\r\n" "\n" collection "${collection}")
+    string(REGEX REPLACE "^package foundation[.]compiler\n\n" "" collection "${collection}")
+    file(WRITE "${cases}/sortarena.fn" "${source}\n${collection}\n" [=[
+struct Item {
+    id u64
+    text String
+}
+
+fn byKey(a Item, b Item) i32 {
+    if a.id % 7 < b.id % 7 return -1
+    if a.id % 7 > b.id % 7 return 1
+    0
+}
+
+fn verify(count u64) bool {
+    var values = newArena<Item>()
+    var i u64 = 0
+    while i < count {
+        discard values.add(Item { id = i text = "it" + "em" })
+        i += 1
+    }
+    sortArena<Item>(&values, byKey)
+    if values.len() != count return false
+    var key u64 = 0
+    var position u64 = 0
+    while key < 7 {
+        var expected = key
+        while expected < count {
+            const item = values.take(position) else { return false }
+            if item.id != expected || item.text != "item" return false
+            position += 1
+            expected += 7
+        }
+        key += 1
+    }
+    position == count
+}
+
+fn main() i32 {
+    if !verify(0) || !verify(1) || !verify(64) return 1
+    if !verify(65) || !verify(257) return 2
+    print("stable")
+    0
+}
+]=])
+    check_evaluation(sortarena "stable\n")
+endfunction()
+check_compiler_arena()
+check_reference(bitorder "index\nvalue\n")
+check_evaluation(closurestore "")
+check_evaluation(closureloan "")
+check_evaluation(closurevariant "")
+check_evaluation(closuretext "")
+check_evaluation(contractdispatch "")
+check_evaluation(contractdelegate "")
+check_evaluation(contractorigin "")
+check_evaluation(contractoption "read twice\nreleased\n")
+check_evaluation(genericview "")
+check_evaluation(capturedpair "")
+check_evaluation(capturedrecord "alpha\nalpha\ndrop alpha\ndone\n")
+check_evaluation(discardblocking "A\n")
+check_evaluation(fieldbeforemove "")
+check_evaluation(ownedchannel "queued\nclosed\nreceived\n")
+check_evaluation(nestedwait "")
+check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/blockingstack.fn"
+    --backend native --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/blocking_stack.c" -o blockingstack)
+check_status(0 "${WORK}/blockingstack")
+check_evaluation(capturedfield "captured!\ncaptured!\ncaptured!\n")
+check_evaluation(contractfield "read twice\nreleased\n")
+check_evaluation(contractreturn
+    "drop item!\nitem! read\ndrop item!\nfirst! read\ndrop first!\nfirst! done\nsecond! read\ndrop second!\ndrop last!\n")
+check_evaluation(ownerread "temporary\nafter\nlocal\n")
+check_evaluation(iteratordrop
+    "drop token\nread\ndrop token\nread\ndrop token\ndrop token\ndrop token\ndrop token\ndrop token\n")
+check_evaluation(variantalign "")
+check_reference(tagdrop "done\n")
+check_evaluation(flow "live\nnext\nnext\ntrue\nfalse\n")
+check_evaluation(argvlength "0\n")
+check_evaluation(argv "")
+check_evaluation(forargs "done\n")
+check_evaluation(sliceloop "ok\n")
+check_evaluation(editloop "ok\n")
+check_evaluation(enumcopy "rule\n")
+check_evaluation(splitrecord "payload\nnode\nlast\ndone\n")
+check_evaluation(integercast "once\nok\n")
+check_evaluation(word "ok\n")
+check_evaluation(wordcopy "")
+check_evaluation(signedwide "ok\n")
+check_evaluation(narrow "ok\n")
+check_evaluation(stringjoin "path\ndefault\nok:path\ndrop\npath\n")
+check_evaluation(polarity "no\nyes\n")
+check_evaluation(siblings "ok\n")
+check_evaluation(stringexit "early\nleft!\nok\n")
+check_evaluation(stringchain "a\na\nb\na\nb\nc\nd\np\np\np\nok\n")
+check_evaluation(payloadvalue "ok\n")
+check_evaluation(stringjump "left!\nok\n")
+check_evaluation(editindex "index\nadjust\n")
+check_evaluation(fixedshift "once\nok\n")
+check_evaluation(deepplace "leaf\n")
+check_reference(bitowner "")
+check_evaluation(nestedreject "")
+check_evaluation(recordexchange "second\nthird\ndone\nfourth\nfirst\n")
+check_evaluation(nestedvalue "value\ndrop\ndone\n")
+check_evaluation(taskframe "message\ndrop\nfinish\ndrop\n")
+check_evaluation(waitplan "finish\ndone\n")
+check_evaluation(tagstore "second\n")
+check_evaluation(pollframe "done\ndone\n")
+check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+    "${COMPILER}" build "${cases}/blockingline.fn" --backend native -o reader)
+foreach(input IN ITEMS "caffè\n" "")
+    file(WRITE "${WORK}/line.txt" "${input}")
+    execute_process(COMMAND "${WORK}/reader" INPUT_FILE "${WORK}/line.txt"
+        RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+    if(input STREQUAL "")
+        set(input "eof\n")
+    endif()
+    if(NOT status STREQUAL "0" OR NOT output STREQUAL "sibling\n${input}" OR trace)
+        message(FATAL_ERROR "Native stdin: ${status}, ${output}, ${trace}")
+    endif()
+endforeach()
+check_evaluation(waithandle "start\nstart\ndone\n")
+check_reference(suspendexit "")
+check_reference(suspendlive "")
+check_evaluation(offsetlimit "ok\n")
+check_evaluation(swapbuilder "first second\n")
+check_evaluation(swaptext "first!\nsecond\nnew\nfirst!\nthird\nend.\n")
+check_evaluation(swapword "value\nindex\ndone\n")
+check_evaluation(stringupdate "rhs\nold:suffix\nrowold:suffix!\nold:suffix\nearly\noriginal!!\n")
+check_evaluation(looptest "body\nbody\ndone\n")
+check_evaluation(fieldcopy "kept\n")
+check_evaluation(sliceresult "fè\n")
+check_evaluation(localresult "caffè!\n")
+check_evaluation(fallbackvalue "original\nkept\nerror\nsubstitute\nfresh\n")
+check_evaluation(effectedge "first\nsecond\nthird\nfourth\nouter\nlast\nfirst\nsecond\nthird\nfourth\nouter\ninner\nlast\n")
+check_evaluation(namedcode "ordered\n")
+check_evaluation(ownerswap "changed\nfirst!\ndone\nsecond!\nfourth!\nthird!\n")
+check_evaluation(spawnframe "seven\none\ndrop\ndone!\n")
+check_evaluation(spawnexit "drop\nagain\ncalled\ndrop\n")
+check_evaluation(lengthvalue "made\nmade\ncaffè\n")
+check_evaluation(fieldmeasure "a\nb\nb2\nb1\nok\na2\na1\n")
+check_evaluation(pooled "BB\nAa\nAa\nBB\ncaffè\ncaffè\nAa\n")
+check_evaluation(discardloan "index\ntemp\ndone\nitem\n")
+check_evaluation(restorevalue "first\nfirst!\nkept\nsecond\ndone\nfinal\n")
+check_evaluation(emptyvalue "row\nrow\nvalue\n")
+check_evaluation(enumtemp "first!\nfirst\ndone\n")
+check_evaluation(fieldorder "other\nselected\ndone\n")
+check_evaluation(fieldtext "ok\n")
+check_evaluation(ownstore "first\nnew\nfirst\nnew\nsecond!\ndone\nlast!\n")
+check_evaluation(projectscalar "left!\nright!\nleft!\nright!\nlast!\n")
+check_evaluation(smallclass "pair\npair\nok\n")
+check_evaluation(timer "state timeout ok\n")
+check_evaluation(syntheticbody "")
+check_evaluation(literalorder "live\ndone\n")
+check_evaluation(managedpair "return\nfirst\nsecond\nreturn\nthird\ndone\n")
+check_evaluation(transition "rejected\nclose\nstored\nclosed\ndone\n")
+check_evaluation(ownerpair "spill\ninside\nsome\nspill\nnone\ndefault\ninside\nsome\nkept\nsome\nunused\nother\ndone\n")
+check_evaluation(ownerjoin "none\ndefault\ninside\nsome\nkept\nsome\nunused\nother\ndone\n")
+check_evaluation(discardstorage "record\nowner\nfresh\nheap\nvariant\ndone\n")
+check_evaluation(memberlayout "test\n")
+check_evaluation(arrayplace "index\nindex\namount\n")
+check_evaluation(indexedplace "label\nindex\nold\nindex\nlabel\nnew\ndone\n")
+check_evaluation(unwrap "item\nok\n")
+check_evaluation(nextscalar "temp\ntemp\ntemp\ndone\nlocal\n")
+set(program_backends native c)
+if(WITH_LLVM)
+    list(APPEND program_backends llvm)
+endif()
+foreach(backend IN LISTS program_backends)
+    set(driver "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}")
+    check_status(0 ${driver} build "${cases}/forargs.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" "été" skip "" stop "ignored"
+        RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "0" OR NOT output STREQUAL "été\nété\n\ndone\n" OR trace)
+        message(FATAL_ERROR "forargs (${backend}): ${status}, ${output}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/indexedtrap.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status ERROR_VARIABLE trace OUTPUT_VARIABLE events TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "index out of bounds.*indexedtrap.fn:15:16" OR NOT events STREQUAL "")
+        message(FATAL_ERROR "indexed field (${backend}): ${status}, ${trace}, ${events}")
+    endif()
+    if(NOT backend STREQUAL "native")
+        check_status(0 ${driver} build "${cases}/minimumcast.fn" --backend "${backend}" -o program)
+        check_status(0 "${WORK}/program")
+    endif()
+    check_status(0 ${driver} build "${cases}/nevercall.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "bad input.*nevercall.fn:2:5.*nevercall.fn:7:9.*nevercall.fn:14:5")
+        message(FATAL_ERROR "never call (${backend}): ${status}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/rawbounds.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "index out of bounds.*rawbounds.fn:10:22")
+        message(FATAL_ERROR "raw bounds (${backend}): ${status}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/editbounds.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "index out of bounds.*editbounds.fn:10:22")
+        message(FATAL_ERROR "edit bounds (${backend}): ${status}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/slicetrap.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "index out of bounds.*slicetrap.fn:2:11")
+        message(FATAL_ERROR "slice bounds (${backend}): ${status}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/argv.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" "été" "" "third word"
+        RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "0" OR NOT output STREQUAL "été\n\nthird word\n" OR trace)
+        message(FATAL_ERROR "argv (${backend}): ${status}, ${output}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/argvbounds.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" "first" RESULT_VARIABLE status
+        ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "index out of bounds.*argvbounds.fn:2:15")
+        message(FATAL_ERROR "argv bounds (${backend}): ${status}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/dividendpanic.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "dividend.*dividendpanic[.]fn:2:")
+        message(FATAL_ERROR "discarded dividend (${backend}): ${status}, ${output}, ${trace}")
+    endif()
+    check_status(0 ${driver} build "${cases}/ordertrap.fn" --backend "${backend}" -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR output OR trace MATCHES "value evaluated" OR
+       NOT trace MATCHES "index out of bounds.*ordertrap[.]fn:11:10")
+        message(FATAL_ERROR "assignment order (${backend}): ${status}, ${output}, ${trace}")
+    endif()
+endforeach()
+check_evaluation(stride "")
+check_evaluation(divisor "once\nonce\n")
+check_evaluation(record "mark\n")
+check_evaluation(orderprobe "index\nvalue\n")
+check_evaluation(partialowner "hello\n")
+check_evaluation(matchowner "first\nlast\nfirst\nlast\n")
+check_evaluation(treeowner "node\nnode\nroot\n")
+check_evaluation(tagowner "ok\n")
+check_evaluation(slots "ok\n")
+check_evaluation(receiver "stack\nheap\n")
+check_evaluation(fresh "first\nouter\nlast\n")
+check_evaluation(hooks "local\nsecond\nfirst\nparent\nsecond\nfirst\nlocal\n")
+check_evaluation(exchange "heap\nclear\nend\nclear\n")
+check_evaluation(recordpayload "last\nfirst\nok\n")
+check_evaluation(resident "index\nok\n")
+check_evaluation(aggregateexit "second\nfirst\nagain\ncalled\nsecond\nfirst\n")
+check_evaluation(pairjoin "drop\ndrop\ndone\n")
+check_evaluation(matchphi "join\ndrop\ndrop\njoin\ndrop\njoin\n")
+check_evaluation(guardexit "guard\ndrop\nguard\ndrop\nguard\ndrop\ndone\n")
+check_evaluation(guardreturn "return\ndrop\ndone\n")
+check_evaluation(fieldloan "stack\nheap\nstack\nheap\n")
+check_evaluation(transferjumps "last\nmoved\nfirst\ncalled\nmoved\nlast\nfirst\nlast\nmoved\nfirst\n")
+check_evaluation(valueedges "scalar\nscalar\nstored\ntest\ndone\n")
+check_evaluation(permutation "nine\nthree\none\nseven\ndone\n")
+check_evaluation(memoryargs "send\nright\nleft\nitem\ndone\n")
+check_evaluation(aggregatemove "drop\nagain\ndrop\ndone\n")
+check_evaluation(recordjoin "drop\nother\ndrop\ndone\n")
+check_evaluation(moveexit "drop\nagain\ncalled\ndrop\n")
+check_evaluation(namedexit "drop\nagain\ncall\ndrop\n")
+check_evaluation(delivered "consume\ndrop\nconsume\ndrop\nshow\n")
+check_evaluation(nestedloan "relay\ntemp\nrelay\ntemp!?\ntemp\n")
+check_evaluation(freshmatch "guard\ndrop\nguard\naccepted\ndrop\nany\ndrop\nnone\ndone\n")
+check_evaluation(viewmatch "item\nitem\ntext\ntext\nnone\ndrop\n")
+check_evaluation(variantresult "ready\nlast\nfirst\nempty\nend\nlast\nfirst\n")
+check_evaluation(tagfield "ok\n")
+check_evaluation(regindex "ok\n")
+check_evaluation(enumloan "full\n")
+check_evaluation(enumstore "kept\nfirst\nchanged\nsecond\ndone\n")
+check_evaluation(stringplace "local\nnext\nfinal\nnext\nfinal\nnext\nfinal\n")
+check_evaluation(literalcall "called\ncalled\nlive\n")
+check_evaluation(loanexit "temp\nread\ntemp\n")
+foreach(case loanjump loanregs)
+    check_evaluation(${case} "last\nfirst\nread\nlast\nfirst\nlast\nfirst\n")
+endforeach()
+check_evaluation(loopedges "test\ntest\ntest\ntest\nbody\ntest\ntest\ntest\ntest\nbody\ntest\n")
+check_evaluation(recordloan "sum\nshow\nb2\na1\nsum\nd4\nc3\nshow\n")
+check_evaluation(largereturn "record\ntail\n")
+check_evaluation(jumpprefix "item\n")
+check_evaluation(jumpnested "inner\nouter\n")
+check_evaluation(pointed "last\nmiddle\nfirst\nlast\nmiddle\nfirst\n")
+check_evaluation(embedded "mark\nsecond\nfirst\nrow\nmark\nsecond\nfirst\n")
+check_evaluation(replaceexit "new\nnew\none\nnew\n")
+check_evaluation(armif "yes\nno\n")
+check_evaluation(fieldpair "once\nok\n")
+check_evaluation(arrayloop "a\na1\na3\nb\nb1\nc\nc1\n")
+check_evaluation(arraynested "x\nx1\nx12\nx2\nx21\n")
+check_evaluation(arrayabi "ok\n")
+check_evaluation(matchreplace "ok\n")
+check_evaluation(arraydiscard "a2\na1\nb2\nb1\n")
+check_evaluation(arraypending "a2\na1\nb2\nb1\n")
+check_evaluation(enumcompare "ordered\n")
+check_evaluation(arrayargs "ok\n")
+check_evaluation(arraytransfer "a2\na1\nb2\nb1\n")
+check_evaluation(singlearray "ok\n")
+check_evaluation(terminalmatch "a0\nbm\nb1\ncm\nc0\n")
+check_evaluation(mixedmatch "ok\n")
+check_native_program(floatcompare 7 "must not be discarded\n")
+check_evaluation(wordrule "ok\n")
+check_evaluation(floatrule "ok\n")
+check_evaluation(floatmath "ok\n")
+check_evaluation(floatparse "ok\n")
+check_evaluation(floatbits "ok\n")
+check_evaluation(floatwiden "ok\n")
+check_evaluation(floatchecked "ok\n")
+check_evaluation(floatabi "ok\n")
+function(check_native_inputs)
+    set(native "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang" "${COMPILER}")
+    file(WRITE "${WORK}/header.c" "#include \"foundation_abi.h\"\n")
+    check_status(0 "${CC}" -std=c11 -O2 -c "${cases}/floatforeign.c" -o foreign.o)
+    foreach(input IN ITEMS "${cases}/floatforeign.c" "${WORK}/foreign.o")
+        check_status(0 ${native} build "${cases}/floatforeign.fn" --backend native
+            --native "${input}" --native "${WORK}/header.c" -o foreign)
+        check_status(0 "${WORK}/foreign")
+    endforeach()
+endfunction()
+check_native_inputs()
+
+check_status(0 "${COMPILER}" emit-native "${cases}/floatforeign.fn" -o main.o)
+check_status(0 "${CC}" -std=c11 -O2 "${cases}/floatforeign.c" main.o "${RUNTIME}"
+    -lm -pthread -o program)
+check_status(0 "${WORK}/program")
+check_evaluation(rawcopy "ok\n")
+check_evaluation(layoutquery "ok\n")
+check_evaluation(pointerops "ok\n")
+check_evaluation(indexvariant "ok\n")
+foreach(backend IN LISTS program_backends)
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/callbackaddr.fn"
+        --backend "${backend}" --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/native_systems.c"
+        -o callback)
+    check_status(0 "${WORK}/callback")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/mixedcallback.fn"
+        --backend "${backend}" --native "${cases}/mixedcallback.c" -o callback)
+    check_status(0 "${WORK}/callback")
+endforeach()
+function(check_native_callbacks)
+    set(driver "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "${CMAKE_COMMAND}" "-DCOMPILER=${COMPILER}"
+        "-DCC=${CC}" "-DBACKEND=forge")
+    set(sample "${CMAKE_CURRENT_LIST_DIR}/cases/accept/c-callback")
+    check_status(0 ${driver} "-DSOURCE=${sample}.fn" "-DEXPECTED=${sample}.out"
+        "-DNATIVE=${CMAKE_CURRENT_LIST_DIR}/fixtures/c_callback.c"
+        -P "${CMAKE_CURRENT_LIST_DIR}/assert-run-native-single.cmake")
+    find_program(callback_pkg_config pkg-config)
+    if(callback_pkg_config)
+        execute_process(COMMAND "${callback_pkg_config}" --exists gio-2.0
+            RESULT_VARIABLE gio_result)
+        if(gio_result EQUAL 0)
+            check_status(0 ${driver} "-DWORK=${WORK}/callback-glib"
+                -P "${CMAKE_CURRENT_LIST_DIR}/assert-c-callback-glib.cmake")
+        endif()
+    endif()
+endfunction()
+check_native_callbacks()
+check_evaluation(ignoredscalar "ok\n")
+check_evaluation(ignoredvalue "ok\n")
+check_evaluation(arraydrops "a2\na1\nb3\nb2\nb1\n")
+check_evaluation(owner "hello\nhello\n")
+check_evaluation(ownerstack "packet\n")
+check_evaluation(fieldwrite "next\nnext\nabcd\n")
+check_evaluation(fielddrop "left\nright\nleft\nleft\nright\nleft\n")
+check_status(0 "${COMPILER}" emit-native "${cases}/nestedio.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+if(NOT status STREQUAL "0" OR output OR NOT trace STREQUAL "discardborrow")
+    message(FATAL_ERROR "nested I/O result: ${status}, ${output}, ${trace}")
+endif()
+check_evaluation(tags "temporary\nguard\npositive\nguard\n")
+check_evaluation(optioncall "")
+check_evaluation(tagstack "")
+check_arithmetic_panic(tagtrap "i32 overflow")
+check_arithmetic_panic(fieldtrap "i32 overflow")
+check_evaluation(fold "")
+check_arithmetic_panic(foldtrap "i32 overflow")
+check_arithmetic_panic(foldzero "division by zero")
+check_evaluation(generic "generic\n")
+check_evaluation(edgebody "selected\nother\n")
+check_evaluation(edgecounter "")
+check_evaluation(edgestring "hello!\nother\n")
+check_evaluation(edgeargs "")
+check_evaluation(argorder "first\nsecond\nC2\nB0\nA1\nB0\n")
+check_evaluation(stringargs "label\nlabel\nlabel\nanswer: 21\nanswer: 21\n")
+check_status(0 "${COMPILER}" emit-native "${cases}/joinpanic.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "selected edge.*joinpanic.fn:2:")
+    message(FATAL_ERROR "incorrect conditional panic: ${diagnostic}")
+endif()
+check_arithmetic_panic(widetrap "u64 overflow")
+check_arithmetic_panic(shiftloss "i32 overflow")
+check_arithmetic_panic(badshift "shift count out of range")
+check_arithmetic_panic(ushift "u64 overflow")
+check_arithmetic_panic(ushiftcount "shift count out of range")
+check_arithmetic_panic(negate "i32 overflow")
+check_status(0 "${COMPILER}" emit-native "${cases}/skipcheck.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "index out of bounds.*skipcheck.fn:7:13")
+    message(FATAL_ERROR "incorrect short-circuit bounds check: ${diagnostic}")
+endif()
+check_arithmetic_panic(divoverflow "i32 overflow")
+check_arithmetic_panic(divzero "division by zero")
+check_arithmetic_panic(remzero "remainder by zero")
+check_native_program(bitops 0 "")
+check_native_program(compare 0 "")
+check_status(0 "${COMPILER}" emit-native "${cases}/badcompare.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "index out of bounds.*badcompare.fn:5:")
+    message(FATAL_ERROR "incorrect comparison bounds check: ${diagnostic}")
+endif()
+check_native_program(recursive 120 "")
+check_native_program(stack 87 "")
+check_native_program(signed 9 "")
+check_native_program(preserve 0 "60\n")
+check_native_program(mutual 2 "")
+check_native_program(array 1 "-9\n")
+check_status(0 "${COMPILER}" emit-native "${cases}/panic.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic OUTPUT_VARIABLE output TIMEOUT 10)
+if(NOT status STREQUAL "1" OR output OR
+   NOT diagnostic MATCHES "foundation panic: échec.*main[.]check .*main[.]main ")
+    message(FATAL_ERROR "incorrect explicit panic: ${diagnostic}")
+endif()
+check_native_program(control 34 "résultat\n")
+check_native_program(effect 7 "side effect\n")
+
+check_status(0 "${COMPILER}" emit-native "${cases}/trace.fn" -o main.o)
+check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+if(NOT status STREQUAL "1" OR output OR
+   NOT trace MATCHES "i32 overflow.*main[.]product .*main[.]twice .*main[.]main ")
+    message(FATAL_ERROR "incorrect nested call trace: ${trace}")
+endif()
+foreach(name IN ITEMS add sub mul unused)
+    set(source "${cases}/${name}.fn")
+    check_status(0 "${COMPILER}" emit-native "${source}" -o main.o)
+    check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR output OR
+       NOT trace MATCHES "foundation panic: arithmetic error: i32 overflow" OR
+       NOT trace MATCHES "main.main .*${name}[.]fn:3:[0-9]+")
+        message(FATAL_ERROR "${name}: incorrect overflow diagnostic: ${trace}")
+    endif()
+endforeach()
+foreach(name IN ITEMS loop live bounds read scale underflow partial skips short overrun mask wide wrap)
+    set(source "${cases}/${name}.fn")
+    check_status(0 "${COMPILER}" emit-native "${source}" -o main.o)
+    check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(name MATCHES "^(loop|live|partial|skips|short|mask|wide)$")
+        set(expected "42\n")
+        if(name STREQUAL "live")
+            set(expected "15\n59\n")
+        elseif(name STREQUAL "partial")
+            set(expected "3\n11\n4\n")
+        elseif(name STREQUAL "skips")
+            set(expected "13\n3\n")
+        elseif(name STREQUAL "short")
+            set(expected "41\n5\n")
+        elseif(name STREQUAL "mask")
+            set(expected "173\n256\n")
+        elseif(name STREQUAL "wide")
+            set(expected "2147483648\n")
+        endif()
+        if(NOT status STREQUAL "0" OR trace OR NOT output STREQUAL expected)
+            message(FATAL_ERROR "${name}: incorrect output: ${output} ${trace}")
+        endif()
+    else()
+        set(message "usize overflow")
+        if(name MATCHES "^(bounds|read|overrun)$")
+            set(message "index out of bounds")
+        endif()
+        if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "${message}" OR
+           NOT trace MATCHES "main[.]main .*${name}[.]fn:[0-9]+:[0-9]+")
+            message(FATAL_ERROR "${name}: incorrect diagnostic: ${trace}")
+        endif()
+    endif()
+endforeach()
+function(check_bounds name expected diagnostic)
+    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o main.o)
+    check_status(0 "${CC}" main.o "${RUNTIME}" -lm -pthread -o program)
+    execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT output STREQUAL expected)
+        message(FATAL_ERROR "${name}: incorrect output: ${output}")
+    endif()
+    if(diagnostic STREQUAL "")
+        if(NOT status STREQUAL "0" OR trace)
+            message(FATAL_ERROR "${name}: unexpected failure: ${trace}")
+        endif()
+    elseif(NOT status STREQUAL "1" OR NOT trace MATCHES "${diagnostic}" OR
+           NOT trace MATCHES "main[.]main .*${name}[.]fn:[0-9]+:[0-9]+")
+        message(FATAL_ERROR "${name}: incorrect diagnostic: ${trace}")
+    endif()
+endfunction()
+check_bounds(variantbounds "" "index out of bounds.*variantbounds.fn:7:27")
+check_bounds(guarded "24\n" "")
+check_bounds(constant "8\n" "")
+check_bounds(mutable "9\n" "")
+check_bounds(offset "" "usize overflow")
+check_bounds(offsetunder "" "usize overflow")
+check_bounds(offsetwrite "" "index out of bounds")
+check_bounds(intermediate "" "usize overflow")
+check_bounds(reassign "" "index out of bounds")
+check_bounds(join "" "index out of bounds")
+check_bounds(wordtrap "" "u32 overflow")
+check_bounds(narrowtrap "" "i8 overflow")
+check_bounds(fixedtrap "" "i32 overflow")
+check_bounds(sibling "" "index out of bounds")
+check_bounds(repeat "" "index out of bounds")
+check_bounds(smaller "" "index out of bounds")
+check_bounds(backedge "" "index out of bounds")
+check_bounds(overwrite "" "usize overflow")
+function(check_native_exports)
+    find_program(gcc NAMES gcc REQUIRED)
+    find_program(objcopy NAMES objcopy REQUIRED)
+    find_program(readelf NAMES readelf REQUIRED)
+    check_status(0 "${COMPILER}" emit-native "${cases}/exportfunctions.fn" -o exports.o)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C "${readelf}" -WrsS exports.o
+        WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status OUTPUT_VARIABLE elf TIMEOUT 10)
+    if(NOT status STREQUAL "0" OR NOT elf MATCHES "[.]text +PROGBITS +[0-9a-f]+ +([0-9a-f]+)")
+        message(FATAL_ERROR "missing native text section: ${elf}")
+    endif()
+    set(text_offset "0x${CMAKE_MATCH_1}")
+    set(expected main exported_add exported_adjust exported_sum exported_measure exported_message)
+    string(REGEX MATCHALL "[0-9a-f]+ +[0-9]+ +FUNC +GLOBAL +DEFAULT +1 +[a-zA-Z0-9_]+"
+        definitions "${elf}")
+    set(next 0)
+    foreach(row IN LISTS definitions)
+        string(REGEX MATCH "^([0-9a-f]+) +([0-9]+) +FUNC +GLOBAL +DEFAULT +1 +(.+)$" match "${row}")
+        math(EXPR offset "0x${CMAKE_MATCH_1}")
+        set(size "${CMAKE_MATCH_2}")
+        set(name "${CMAKE_MATCH_3}")
+        list(FIND expected "${name}" index)
+        if(index LESS 0 OR NOT offset EQUAL next OR size LESS 2)
+            message(FATAL_ERROR "unexpected export or extent: ${row} in ${elf}")
+        endif()
+        list(REMOVE_ITEM expected "${name}")
+        math(EXPR next "${offset} + ${size}")
+        math(EXPR tail "${text_offset} + ${next} - 2")
+        file(READ "${WORK}/exports.o" ending OFFSET ${tail} LIMIT 2 HEX)
+        if(NOT ending STREQUAL "c9c3")
+            message(FATAL_ERROR "${name} does not end at leave/ret: ${row}")
+        endif()
+    endforeach()
+    string(REGEX MATCHALL "R_X86_64_PLT32 +[0-9a-f]+ +fdn_frame_enter_native " entries "${elf}")
+    string(REGEX MATCHALL "R_X86_64_PLT32 +[0-9a-f]+ +check_export_frame " probes "${elf}")
+    list(LENGTH entries boundaries)
+    list(LENGTH probes bodies)
+    if(expected OR NOT boundaries EQUAL 5 OR NOT bodies EQUAL 1)
+        message(FATAL_ERROR "missing native wrappers or duplicated body: ${elf}")
+    endif()
+    check_status(0 "${objcopy}" --redefine-sym main=foundation_entry exports.o caller.o)
+    check_status(0 "${gcc}" -std=c11 -O2 "-I${CMAKE_CURRENT_LIST_DIR}/../runtime/include"
+        "${cases}/exportfunctions.c" caller.o "${RUNTIME}" -lm -pthread -o caller)
+    check_status(0 "${WORK}/caller")
+    check_status(0 "${COMPILER}" emit-native "${cases}/exportresult.fn" -o result.o)
+    check_status(0 "${objcopy}" --redefine-sym main=foundation_entry result.o result-entry.o)
+    check_status(0 "${gcc}" -std=c11 -O2 -DCHECK_EXPORTS "${cases}/exportresult.c"
+        result-entry.o "${RUNTIME}" -lm -pthread -o result-caller)
+    check_status(0 "${WORK}/result-caller")
+endfunction()
+check_native_exports()
+
+function(check_native_data)
+    find_program(gcc NAMES gcc REQUIRED)
+    set(samples "${CMAKE_CURRENT_LIST_DIR}/cases/accept")
+    check_status(0 "${COMPILER}" emit-native "${samples}/c-data-header.fn" -o data-header.o)
+    check_status(0 "${gcc}" -std=c11 -O2 -Wall -Wextra -Werror -Wl,--wrap=main
+        -Wl,--fatal-warnings "${cases}/data.c" data-header.o "${RUNTIME}" -lm -pthread -o data-caller)
+    check_status(0 "${WORK}/data-caller")
+    check_native_program(exports 0 "")
+    set(cases "${samples}")
+    file(READ "${samples}/c-data-symbols.out" expected)
+    check_native_program(c-data-symbols 0 "${expected}")
+    check_status(0 "${COMPILER}" emit-native "${samples}/c-union-bitfield.fn" -o bits.o)
+    check_status(0 "${gcc}" -std=c11 -O2 "${CMAKE_CURRENT_LIST_DIR}/fixtures/c_union_bitfield.c"
+        bits.o "${RUNTIME}" -lm -pthread -o bits)
+    file(READ "${samples}/c-union-bitfield.out" expected)
+    execute_process(COMMAND "${WORK}/bits" RESULT_VARIABLE status
+        ERROR_VARIABLE errors OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "0" OR NOT output STREQUAL expected OR errors)
+        message(FATAL_ERROR "union and bitfield ABI: ${status}, ${output}, ${errors}")
+    endif()
+endfunction()
+check_native_data()
+
+check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/exports.fn"
+    --backend c -o program)
+check_status(0 "${WORK}/program")
+file(SHA256 "${WORK}/main.o" before)
+function(check_native_rejection name code)
+    execute_process(COMMAND "${COMPILER}" emit-native "${cases}/${name}.fn" -o main.o
+        WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
+    file(SHA256 "${WORK}/main.o" current)
+    if(NOT status STREQUAL "1" OR NOT errors MATCHES "${code}" OR NOT current STREQUAL before)
+        message(FATAL_ERROR "${name}: expected ${code} without replacing the object: ${errors}")
+    endif()
+endfunction()
+check_status(0 "${COMPILER}" check "${cases}/exportresult.fn")
+check_native_rejection(ignoredresult FDN2051)
+check_native_rejection(ignoredowner FDN2076)
+check_status(0 "${COMPILER}" check "${cases}/rejectreturn.fn")
+execute_process(COMMAND "${COMPILER}" emit-native "${cases}/rejectreturn.fn" -o main.o
+    WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
+string(REGEX MATCHALL "unsupported native statement" failures "${errors}")
+list(LENGTH failures count)
+if(NOT "${status}" STREQUAL "1" OR NOT count EQUAL 1 OR
+    NOT errors MATCHES "rejectreturn[.]fn:3:9")
+    message(FATAL_ERROR "expected the innermost return location: ${errors}")
+endif()
+file(SHA256 "${WORK}/main.o" after)
+if(NOT before STREQUAL after)
+    message(FATAL_ERROR "failed emission replaced an existing object")
+endif()
+file(MAKE_DIRECTORY "${WORK}/directory")
+check_status(1 "${COMPILER}" emit-native "${cases}/answer.fn" -o directory)
+file(GLOB staging "${WORK}/.foundationc-*")
+if(staging)
+    message(FATAL_ERROR "native object staging directories left behind: ${staging}")
+endif()

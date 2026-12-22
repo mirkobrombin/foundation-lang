@@ -1,0 +1,39 @@
+enum Reading {
+    Missing
+    Value(i32)
+    Flag(bool)
+}
+
+fn positive(n i32) bool {
+    print("guard")
+    n > 0
+}
+
+fn score($item Reading) i32 {
+    match item {
+        Missing if false: 99
+        Missing: 0
+        Value(n) if positive(n): {
+            const message = "pos" + "itive"
+            print(message)
+            n
+        }
+        Value(n): n - 1
+        Flag(flag): 1 if flag else 0
+    }
+}
+
+fn produce(label String, n i32) Reading {
+    print(label)
+    if n == 0 return .Missing
+    .Value(n)
+}
+
+fn main() i32 {
+    const sample = produce("temp" + "orary", 7)
+    if 2 + score($sample) != 9 return 1
+    if score(Reading.Value(-7)) != -8 return 2
+    if score(Reading.Missing) != 0 return 3
+    if score(Reading.Flag(true)) != 1 return 4
+    0
+}

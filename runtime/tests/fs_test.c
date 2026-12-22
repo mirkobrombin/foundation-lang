@@ -382,6 +382,8 @@ static int run_test(int argc, char **argv) {
         if (foundation_runtime_fs_root_open(&output_path, &root) != 0 || root == 0 ||
             foundation_runtime_fs_root_create_directory(root, &relative_directory) != 0 ||
             foundation_runtime_fs_root_write_file(root, &relative_file, read_payload, 0640) != 0 ||
+            foundation_runtime_fs_root_write_cache_file(0, &relative_file, read_payload) != 4 ||
+            foundation_runtime_fs_root_write_cache_file(root, &relative_file, read_payload) != 0 ||
             foundation_runtime_fs_root_set_permissions(root, &relative_file, 0601) != 0 ||
             foundation_runtime_fs_root_set_permissions(root, &relative_file, 512) != 3 ||
             foundation_runtime_fs_root_set_permissions(root, &invalid_relative, 0600) != 3 ||

@@ -1,0 +1,41 @@
+struct Packet {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+state_machine Queue {
+    state Empty
+    state Ready(item Packet)
+    state Closed
+
+    on Push($item Packet) from Empty to Ready(item)
+    on Close from Empty, Ready to Closed
+}
+
+fn rejected(&queue Queue, $item Packet) bool {
+    queue.Push($item) else error {
+        discard error
+        return true
+    }
+    false
+}
+
+fn main() i32 {
+    var queue Queue = .Empty
+    queue.Push(Packet { label = "sto" + "red" }) else error {
+        discard error
+        return 1
+    }
+    if !rejected(&queue, Packet { label = "rej" + "ected" }) return 2
+    print("close")
+    queue.Close() else error {
+        discard error
+        return 3
+    }
+    if !rejected(&queue, Packet { label = "clo" + "sed" }) return 4
+    print("done")
+    0
+}

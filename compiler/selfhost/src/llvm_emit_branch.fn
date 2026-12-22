@@ -174,7 +174,10 @@ fn llvmEmitMatchBinding(
         llvmInstruction(&builder, &state, "store ptr " + payload +
             ", ptr " + localAddress)
     } else {
-        const value = llvmLoad(&program, &builder, &state, &payloadType, payload)
+        var value = llvmLoad(&program, &builder, &state, &payloadType, payload)
+        if firMatchContractLoan(&localType, &payloadType) {
+            value = llvmLoad(&program, &builder, &state, &localType, value)
+        }
         const localAddress = llvmLocal(&state, local)
         llvmStore(&program, &builder, &state, &localType, value,
             localAddress)

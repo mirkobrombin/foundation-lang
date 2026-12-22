@@ -1,0 +1,150 @@
+package foundation.compiler
+
+fn firRecordShape(&keys firCacheIndex, &record firStruct) firCacheShape {
+    var out = firFingerprint {}
+    out.string("record")
+    out.string(record.name)
+    out.flag(record.cLayout)
+    out.flag(record.cUnion)
+    out.flag(record.packed)
+    out.flag(record.serviceType)
+    out.number(record.alignment)
+    if firStructHasFlexible(&record) { out.failed = true }
+    match record.dropFunction {
+        None: out.flag(false)
+        Some(id): {
+            out.flag(true)
+            firFingerprintTarget(&out, &keys, id)
+        }
+    }
+    out.number(record.fields.len())
+    var i u64 = 0
+    while i < record.fields.len() && !out.failed {
+        const item = record.fields.take(i) else { out.failed = true break }
+        var field = item
+        out.string(field.name)
+        out.number(field.alignment)
+        out.number(field.bits)
+        firFingerprintType(&out, &keys, &field.type)
+        record.fields.restore(i, $field)
+        i += 1
+    }
+    out.shape()
+}
+
+fn firVariantShape(&keys firCacheIndex, &declaration firEnum) firCacheShape {
+    var out = firFingerprint {}
+    out.string("enum")
+    out.string(declaration.name)
+    out.flag(declaration.builtin)
+    out.flag(declaration.stateMachine)
+    out.number(declaration.variants.len())
+    var i u64 = 0
+    while i < declaration.variants.len() && !out.failed {
+        const item = declaration.variants.take(i) else { out.failed = true break }
+        var variant = item
+        out.string(variant.name)
+        match replace variant.payload with .None {
+            None: out.flag(false)
+            Some(found): {
+                var payload = found
+                out.flag(true)
+                firFingerprintType(&out, &keys, &payload)
+                variant.payload = .Some(payload)
+            }
+        }
+        declaration.variants.restore(i, $variant)
+        i += 1
+    }
+    out.shape()
+}
+
+fn firContractShape(&keys firCacheIndex, &declaration firContract) firCacheShape {
+    var out = firFingerprint {}
+    out.string("contract")
+    out.string(declaration.name)
+    out.number(declaration.methodList.len())
+    var i u64 = 0
+    while i < declaration.methodList.len() && !out.failed {
+        const selected = declaration.methodList.take(i) else { out.failed = true break }
+        var method = selected
+        out.string(method.name)
+        match method.receiver {
+            View: out.string("view")
+            Edit: out.string("edit")
+            Own: out.string("own")
+        }
+        out.flags(&method.readParameters)
+        firFingerprintBodyTypes(&out, &keys, &method.parameters)
+        firFingerprintType(&out, &keys, &method.returnType)
+        declaration.methodList.restore(i, $method)
+        i += 1
+    }
+    out.shape()
+}
+
+/// Build all shapes before removing the entry function from the program.
+/// Each shape records direct edges only, so recursive records need no ordering.
+fn firIndexInstances(&program firProgram) Option<own firCacheIndex> {
+    if !program.instances.enabled return .None
+    const names = replace program.instances with firInstanceNames {}
+    if names.functions.len() != program.functions.len() ||
+        names.records.len() != program.structs.len() ||
+        names.contracts.len() != program.contracts.len() ||
+        names.variants.len() != program.enums.len() return .None
+    var keys = own firCacheIndex {}
+    const firInstanceNames { functions records variants contracts enabled } = names
+    discard enabled
+    keys.functions.bind($functions)
+    keys.records.bind($records)
+    keys.variants.bind($variants)
+    keys.contracts.bind($contracts)
+    var i u64 = 0
+    while i < program.functions.len() {
+        const selected = program.functions.take(i) else { return .None }
+        var function = selected
+        var out = firFingerprint {}
+        firFingerprintSignature(&out, &keys, &function)
+        program.functions.restore(i, $function)
+        discard keys.signatures.add(out.shape())
+        i += 1
+    }
+    i = 0
+    while i < program.structs.len() {
+        const selected = program.structs.take(i) else { return .None }
+        var record = selected
+        const shape = firRecordShape(&keys, &record)
+        program.structs.restore(i, $record)
+        discard keys.layouts.add($shape)
+        i += 1
+    }
+    i = 0
+    while i < program.enums.len() {
+        const selected = program.enums.take(i) else { return .None }
+        var declaration = selected
+        const shape = firVariantShape(&keys, &declaration)
+        program.enums.restore(i, $declaration)
+        discard keys.tags.add($shape)
+        i += 1
+    }
+    i = 0
+    while i < program.contracts.len() {
+        const selected = program.contracts.take(i) else { return .None }
+        var declaration = selected
+        const shape = firContractShape(&keys, &declaration)
+        program.contracts.restore(i, $declaration)
+        discard keys.contractLayouts.add($shape)
+        i += 1
+    }
+    i = 0
+    while i < program.dataSymbols.len() {
+        const symbol = program.dataSymbols.take(i) else { return .None }
+        discard keys.globals.add(firDataKey {
+            name = "" + symbol.cSymbol
+            threadLocal = symbol.threadLocal
+        })
+        program.dataSymbols.restore(i, $symbol)
+        i += 1
+    }
+    .Some(keys)
+}

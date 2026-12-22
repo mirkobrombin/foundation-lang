@@ -1,0 +1,39 @@
+contract Meter {
+    fn read(self) i32
+    fn add(&self, n i32) void
+    fn label(self) String
+}
+
+struct Counter implements Meter {
+    current i32
+
+    fn read(self) i32 { self.current }
+    fn add(&self, n i32) void { self.current += n }
+    fn label(self) String { "counter" }
+}
+
+struct DoubleMeter implements Meter {
+    current i32
+
+    fn read(self) i32 { self.current * 2 }
+    fn add(&self, n i32) void { self.current += n }
+    fn label(self) String { "double" }
+}
+
+fn describe(meter Meter) String {
+    meter.label()
+}
+
+fn advance(&meter Meter, n i32) i32 {
+    meter.add(n)
+    meter.read()
+}
+
+fn main() i32 {
+    var one = Counter { current = 40 }
+    var two = DoubleMeter { current = 19 }
+    if advance(&one, 2) != 42 || one.current != 42 return 1
+    if advance(&two, 2) != 42 || two.current != 21 return 2
+    if describe(one) != "counter" || describe(two) != "double" return 3
+    0
+}

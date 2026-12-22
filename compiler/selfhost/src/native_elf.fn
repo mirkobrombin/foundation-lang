@@ -1,0 +1,241 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+// Capped buffers keep partial objects private on any encoding failure.
+struct nativeBuffer {
+    data own bytes.Builder
+    failed bool = false
+
+    fn reject(&self, error bytes.Error) void {
+        if self.failed return
+        self.failed = true
+        match error {
+            TooLarge: compilerProcessFailure("native output exceeds its encoding limit")
+            _: compilerProcessFailure("cannot write native output buffer")
+        }
+    }
+
+    fn len(self) u64 {
+        const size = self.data.Len() else error {
+            discard error
+            panic("closed native buffer")
+        }
+        size
+    }
+}
+
+/// Code and the literal pool share one section. Keeping its entire span
+/// within signed rel32 range covers both forward and backward references.
+fn nativeCodeLimit() u64 {
+    0x7fffffff
+}
+
+fn nativeWord(&output nativeBuffer, value u64, width u64) void {
+    var rest = value
+    var i u64 = 0
+    while i < width && !output.failed {
+        output.data.WriteByte(rest % 256) else error {
+            output.reject(error)
+            return
+        }
+        rest = rest / 256
+        i += 1
+    }
+    if rest != 0 { output.failed = true }
+}
+
+fn nativeTerminatedText(&output nativeBuffer, name String) void {
+    const encoded = bytes.FromText(name)
+    output.data.Write(encoded) else error {
+        output.reject(error)
+        return
+    }
+    nativeWord(&output, 0, 1)
+}
+
+fn nativeSection(
+    &output nativeBuffer,
+    name u64,
+    kind u64,
+    flags u64,
+    offset u64,
+    size u64,
+    link u64,
+    info u64,
+    alignment u64,
+    stride u64
+) void {
+    nativeWord(&output, name, 4)
+    nativeWord(&output, kind, 4)
+    nativeWord(&output, flags, 8)
+    nativeWord(&output, 0, 8)
+    nativeWord(&output, offset, 8)
+    nativeWord(&output, size, 8)
+    nativeWord(&output, link, 4)
+    nativeWord(&output, info, 4)
+    nativeWord(&output, alignment, 8)
+    nativeWord(&output, stride, 8)
+}
+
+fn nativeSymbolName(&symbols semanticSymbolTable, index u64) String {
+    const symbol = symbols.take(index) else { panic("missing native symbol") }
+    const name = text.Copy(symbol.name)
+    symbols.restore(index, $symbol)
+    name
+}
+
+fn nativeExternal(&output nativeBuffer, name u64) void {
+    nativeWord(&output, name, 4)
+    nativeWord(&output, 18, 1)
+    nativeWord(&output, 0, 19)
+}
+
+fn nativeDefinition(&output nativeBuffer, name u64, offset u64, size u64) void {
+    nativeWord(&output, name, 4)
+    nativeWord(&output, 18, 1)
+    nativeWord(&output, 0, 1)
+    nativeWord(&output, 1, 2)
+    nativeWord(&output, offset, 8)
+    nativeWord(&output, size, 8)
+}
+
+fn nativeCallRelocation(&output nativeBuffer, site nativeReference, tls bool) void {
+    nativeWord(&output, site.offset, 8)
+    const kind u64 = if tls { 22 } else { if site.got { 9 } else { 4 } }
+    nativeWord(&output, kind, 4)
+    nativeWord(&output, site.index + 2, 4)
+    // R_X86_64_GOTPCREL and R_X86_64_PLT32 use a four-byte displacement.
+    nativeWord(&output, 0xfffffffc, 4)
+    nativeWord(&output, 0xffffffff, 4)
+}
+
+// ELF64 ET_REL. Section names and symbol names share one string table.
+fn nativeElfObject(
+    code bytes.Bytes,
+    mainSize u64,
+    &machine nativeMachine
+) Option<own bytes.Bytes> {
+    const length = code.Len() else error { discard error return .None }
+    if length > nativeCodeLimit() return .None
+    const symbols u64 = (length + 64 + 7) / 8 * 8
+    const linked = machine.sites.calls.uses.len() != 0
+    const symSize = (machine.sites.calls.names.len() + machine.exports.len() + 2) * 24
+    const firstName u64 = if linked { 55 } else { 44 }
+    var strSize = firstName
+    var i u64 = 0
+    while i < machine.sites.calls.names.len() {
+        strSize += text.ByteLen(nativeSymbolName(&machine.sites.calls.names, i)) + 1
+        i += 1
+    }
+    i = 0
+    while i < machine.exports.len() {
+        const symbol = machine.exports.take(i) else { return .None }
+        strSize += text.ByteLen(symbol.name) + 1
+        machine.exports.restore(i, $symbol)
+        i += 1
+    }
+    const first u64 = if linked { 6 } else { 5 }
+    const count = nativeDataSections(&machine, first, &strSize)
+    if count == 0 || count >= 0xff00 return .None
+    const relocationSize = machine.sites.calls.uses.len() * 24
+    const strings = symbols + symSize
+    const relocations = (strings + strSize + 7) / 8 * 8
+    const headers = nativeDataOffsets(&machine, relocations + relocationSize)
+    if headers == 0 return .None
+    const buffer = bytes.NewBuilder(headers + count * 64) else error {
+        discard error
+        return .None
+    }
+    var output = nativeBuffer { data = buffer }
+    nativeWord(&output, 1179403647, 4)
+    nativeWord(&output, 2, 1)
+    nativeWord(&output, 1, 1)
+    nativeWord(&output, 1, 1)
+    nativeWord(&output, 0, 9)
+    nativeWord(&output, 1, 2)
+    nativeWord(&output, 62, 2)
+    nativeWord(&output, 1, 4)
+    nativeWord(&output, 0, 16)
+    nativeWord(&output, headers, 8)
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, 64, 2)
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, 64, 2)
+    nativeWord(&output, count, 2)
+    nativeWord(&output, 3, 2)
+    output.data.Write(code) else error {
+        output.reject(error)
+        return .None
+    }
+    nativeWord(&output, 0, symbols - 64 - length)
+    nativeWord(&output, 0, 24)
+    var firstGlobal u64 = 1
+    if machine.library {
+        nativeWord(&output, 0, 4)
+        nativeWord(&output, 3, 1)
+        nativeWord(&output, 0, 1)
+        nativeWord(&output, 1, 2)
+        nativeWord(&output, 0, 16)
+        firstGlobal = 2
+    } else {
+        nativeDefinition(&output, 39, 0, mainSize)
+    }
+    var offset = firstName
+    i = 0
+    while i < machine.sites.calls.names.len() {
+        if !nativeGlobalSymbol(&output, &machine, offset, i) return .None
+        offset += text.ByteLen(nativeSymbolName(&machine.sites.calls.names, i)) + 1
+        i += 1
+    }
+    i = 0
+    while i < machine.exports.len() {
+        const symbol = machine.exports.take(i) else { return .None }
+        nativeDefinition(&output, offset, symbol.offset, symbol.size)
+        offset += text.ByteLen(symbol.name) + 1
+        machine.exports.restore(i, $symbol)
+        i += 1
+    }
+    nativeTerminatedText(&output, "")
+    nativeTerminatedText(&output, ".text")
+    nativeTerminatedText(&output, ".symtab")
+    nativeTerminatedText(&output, ".strtab")
+    nativeTerminatedText(&output, ".note.GNU-stack")
+    nativeTerminatedText(&output, if machine.library { ".lib" } else { "main" })
+    if linked { nativeTerminatedText(&output, ".rela.text") }
+    i = 0
+    while i < machine.sites.calls.names.len() {
+        nativeTerminatedText(&output, nativeSymbolName(&machine.sites.calls.names, i))
+        i += 1
+    }
+    i = 0
+    while i < machine.exports.len() {
+        const symbol = machine.exports.take(i) else { return .None }
+        nativeTerminatedText(&output, symbol.name)
+        machine.exports.restore(i, $symbol)
+        i += 1
+    }
+    if !nativeDataNames(&machine, &output) return .None
+    nativeWord(&output, 0, relocations - strings - strSize)
+    i = 0
+    while i < machine.sites.calls.uses.len() {
+        const call = machine.sites.calls.uses.take(i) else { return .None }
+        const tls = nativeGlobalTLS(&machine, call.index)
+        nativeCallRelocation(&output, call, tls)
+        i += 1
+    }
+    if !nativeWriteData(&machine, &output) return .None
+    nativeWord(&output, 0, 64)
+    nativeSection(&output, 1, 1, 6, 64, length, 0, 0, 16, 0)
+    nativeSection(&output, 7, 2, 0, symbols, symSize, 3, firstGlobal, 8, 24)
+    nativeSection(&output, 15, 3, 0, strings, strSize, 0, 0, 1, 0)
+    nativeSection(&output, 23, 1, 0, headers, 0, 0, 0, 1, 0)
+    if linked {
+        nativeSection(&output, 44, 4, 64, relocations, relocationSize, 2, 1, 8, 24)
+    }
+    if !nativeDataHeaders(&machine, &output) return .None
+    if output.failed return .None
+    const result = output.data.Finish() else error { discard error return .None }
+    .Some(result)
+}

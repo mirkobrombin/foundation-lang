@@ -1,0 +1,27 @@
+task child() i32 {
+    21
+}
+
+task finish() void {
+    print("finish")
+}
+
+task parent() i32 {
+    const first = spawn child()
+    const value = $first.wait()
+    const last = spawn finish()
+    $last.wait()
+    value + 1
+}
+
+fn start() Task<i32> {
+    spawn child()
+}
+
+fn main() i32 {
+    const pending = spawn parent()
+    if $pending.wait() != 22 return 1
+    if $start().wait() != 21 return 2
+    print("done")
+    0
+}

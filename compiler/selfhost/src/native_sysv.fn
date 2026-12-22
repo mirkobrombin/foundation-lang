@@ -1,0 +1,101 @@
+package foundation.compiler
+
+struct nativeRegisterClasses {
+    integers u64 = 0
+    vectors u64 = 0
+}
+
+fn nativeClassifyMember(&classes nativeRegisterClasses, field nativeStorage) void {
+    var element u64 = 0
+    while element < field.count {
+        const start = field.offset + element * field.stride
+        var part u64 = 0
+        while part < field.stride {
+            const lane u64 = if start + part < 8 { 1 } else { 2 }
+            const bit u64 = if part == 0 { 1 } else { 2 }
+            if (field.vectors & bit) != 0 {
+                classes.vectors = classes.vectors | lane
+            } else {
+                classes.integers = classes.integers | lane
+            }
+            part += 8
+        }
+        element += 1
+    }
+}
+
+/// One bit per eightbyte. Only lanes containing exclusively floating
+/// members use the SSE bank; an integer member wins even when it is narrow.
+fn nativeRecordVectors(&fields arena<nativeStorage>, size u64, guarded bool) u64 {
+    if size > 16 return 0
+    var classes = nativeRegisterClasses {}
+    if guarded { classes.integers = 1 }
+    var i u64 = 0
+    while i < fields.len() {
+        const field = fields.take(i) else { panic("missing record member") }
+        fields.restore(i, field)
+        nativeClassifyMember(&classes, field)
+        i += 1
+    }
+    classes.vectors & (classes.integers ^ 3)
+}
+
+fn nativeVectors(&type semanticType, storage nativeStorage) u64 {
+    if firFloatingKind(type.kind) return 1
+    if storage.stride * storage.count > 16 return 0
+    if storage.count == 1 return storage.vectors
+    if storage.vectors == 0 return 0
+    if storage.stride * storage.count > 8 return 3
+    1
+}
+
+fn nativeRegisterPart(slot nativeArgument, part u64) u64 {
+    const second = part != 0
+    const bit u64 = if second { 2 } else { 1 }
+    const vector = (slot.vectors & bit) != 0
+    const advance u64 = if second && (slot.vectors == 0 || slot.vectors == 3) { 1 } else { 0 }
+    if vector return 16 + slot.vector + advance
+    nativeArgumentRegister(slot.position + advance)
+}
+
+fn nativeSaveRegister(&machine nativeMachine, register u64) void {
+    if register >= 16 {
+        x64(&machine, 0xd60f66, 3)
+    } else {
+        x64(&machine, 0x48 + (register / 8) * 4, 1)
+        x64(&machine, 0x89, 1)
+    }
+    x64(&machine, 0x85 + (register % 8) * 8, 1)
+}
+
+fn nativeLoadArguments(&machine nativeMachine, &layout nativeArguments) void {
+    var i u64 = 0
+    while i < layout.slots.len() {
+        const slot = nativeSlotAt(&layout, i)
+        i += 1
+        if slot.memory continue
+        var part u64 = 0
+        while part < slot.width {
+            const register = nativeRegisterPart(slot, part)
+            if register >= 16 {
+                x64(&machine, 0x7e0ff3, 3)
+            } else {
+                x64(&machine, 0x48 + (register / 8) * 4, 1)
+                x64(&machine, 0x8b, 1)
+            }
+            x64(&machine, 0x84 + (register % 8) * 8, 1)
+            x64(&machine, 0x24, 1)
+            x64(&machine, layout.stack + slot.offset + part, 4)
+            part += 8
+        }
+    }
+}
+
+/// Keep return values in RAX:RDX inside the emitter, including across drops.
+fn nativeResultRegisters(&machine nativeMachine, vectors u64, outgoing bool) void {
+    if vectors == 0 return
+    if vectors == 1 && !outgoing { x64(&machine, 0xc28948, 3) }
+    if (vectors & 1) != 0 { x64FloatMove(&machine, true, outgoing, 0, 0) }
+    if vectors == 1 && outgoing { x64(&machine, 0xd08948, 3) }
+    if (vectors & 2) != 0 { x64FloatMove(&machine, true, outgoing, vectors & 1, 2) }
+}

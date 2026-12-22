@@ -1,0 +1,36 @@
+struct Item {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+struct Box {
+    item own Item
+}
+
+fn fresh(label String) own Item {
+    print("new")
+    own Item { label = label + "!" }
+}
+
+fn update(&box Box, stop bool) i32 {
+    box.item = if stop {
+        return 1
+        fresh("unused")
+    } else {
+        fresh("second")
+    }
+    0
+}
+
+fn main() i32 {
+    var box = Box { item = own Item { label = "fir" + "st" } }
+    if update(&box, true) != 1 return 1
+    print(box.item.label)
+    if update(&box, false) != 0 return 2
+    box.item = fresh("last")
+    print("done")
+    0
+}

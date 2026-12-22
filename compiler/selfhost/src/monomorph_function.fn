@@ -1011,6 +1011,11 @@ fn instantiateMonomorphFunctionSpecialized(
     }
     source.functions.restore(function, $original)
     var instance = functionCopy
+    if state.result.instances.enabled {
+        const name = firInstanceFunction(
+            &source, &instance, &arguments, &receiver, receiverPresent)
+        discard state.result.instances.functions.add($name)
+    }
     instance.generic = instance.generic || receiverPresent
     if instance.generic {
         const start = text.ByteLen(monomorphUnsigned(function))

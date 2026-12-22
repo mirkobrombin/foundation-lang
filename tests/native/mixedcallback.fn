@@ -1,0 +1,55 @@
+extern c fn invoke(
+    callback extern c fn(
+        i32, i32, *void, i32, i32, i32, i32, i32, i32,
+        f64, f64, f64, f64, f64, f64, f64, f64, f64
+    ) f64,
+    data *void
+) f64 as invoke_mixed
+
+extern c fn repeatCall(
+    callback extern c fn(i32, i32, i32, i32, i32, i32, *void, i32, f32) f32,
+    data *void,
+    destroy extern c fn(*void) void
+) f32 as repeat_mixed
+
+fn main() i32 {
+    const saved f64 = 10.5
+    const callback = cCallback<extern c fn(
+        i32, i32, *void, i32, i32, i32, i32, i32, i32,
+        f64, f64, f64, f64, f64, f64, f64, f64, f64
+    ) f64>(
+        fn(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q) capture(saved) {
+            if a != 1 || b != 2 || c != 3 || d != 4 return 0.0
+            if e != 5 || f != 6 || g != 7 || h != 8 return 0.0
+            if i != 1.5 || j != 2.5 || k != 3.5 || l != 4.5 return 0.0
+            if m != 5.5 || n != 6.5 || o != 7.5 || p != 8.5 return 0.0
+            q + saved
+        },
+        userData = 3
+    )
+    const target = $callback.IntoNativeOnce()
+    var result f64 = 0.0
+    // SAFETY: the fixture invokes the transferred callback exactly once.
+    unsafe {
+        result = invoke(target.Function, target.Data)
+    }
+    if result != 20.0 return 1
+    const offset f32 = 1.5
+    const repeat = cCallback<extern c fn(
+        i32, i32, i32, i32, i32, i32, *void, i32, f32
+    ) f32>(
+        fn(a, b, c, d, e, f, g, value) capture(offset) {
+            if a != 1 || b != 2 || c != 3 || d != 4 return 0.0
+            if e != 5 || f != 6 || g != 7 return 0.0
+            value + offset
+        }
+    )
+    const next = $repeat.IntoNative()
+    var total f32 = 0.0
+    // SAFETY: the fixture destroys the transferred data after both calls.
+    unsafe {
+        total = repeatCall(next.Function, next.Data, next.Destroy)
+    }
+    if total != 7.0 return 2
+    0
+}

@@ -1,0 +1,30 @@
+contract Reading {
+    fn number(self) i32
+}
+
+struct Number implements Reading {
+    value i32
+
+    fn number(self) i32 { self.value }
+    fn drop(&self) void { print("released") }
+}
+
+fn produce(n i32) own Reading {
+    own Number { value = n }
+}
+
+fn read(value Option<own Reading>) i32 {
+    match value {
+        Some(item): item.number()
+        None: 0
+    }
+}
+
+fn main() i32 {
+    const some Option<own Reading> = .Some(produce(42))
+    const none Option<own Reading> = .None
+    if read(some) != 42 || read(none) != 0 return 1
+    if read(some) != 42 return 2
+    print("read twice")
+    0
+}

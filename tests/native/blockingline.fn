@@ -1,0 +1,18 @@
+import std.io
+
+task sibling() i32 {
+    print("sibling")
+    42
+}
+
+fn main() i32 {
+    const pending = spawn io.ReadStdinLine()
+    const other = spawn sibling()
+    const line = $pending.wait() else { return 1 }
+    if $other.wait() != 42 return 2
+    match line {
+        None: { print("eof") }
+        Some(value): { print(value) }
+    }
+    0
+}

@@ -1003,11 +1003,11 @@ fn cEmitTaskSupportPrototypes(
 ) void {
     if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
-    cWrite(&builder, "static fdn_task_poll " + cTaskPollName(&program, id) +
+    cWrite(&builder, "static FDN_MAYBE_UNUSED fdn_task_poll " + cTaskPollName(&program, id) +
         "(void *, bool);\n")
-    cWrite(&builder, "static void " + cTaskMoveResultName(&program, id) +
+    cWrite(&builder, "static FDN_MAYBE_UNUSED void " + cTaskMoveResultName(&program, id) +
         "(void *, void *);\n")
-    cWrite(&builder, "static void " + cTaskDropFrameName(&program, id) +
+    cWrite(&builder, "static FDN_MAYBE_UNUSED void " + cTaskDropFrameName(&program, id) +
         "(void *);\n")
 }
 
@@ -1292,7 +1292,7 @@ fn cEmitTaskPoll(
         cWrite(&builder, "#pragma warning(disable : 4702)\n")
         cWrite(&builder, "#endif\n")
     }
-    cWrite(&builder, "static fdn_task_poll " + cTaskPollName(&program, id) +
+    cWrite(&builder, "static FDN_MAYBE_UNUSED fdn_task_poll " + cTaskPollName(&program, id) +
         "(void *fdn_raw, bool fdn_cancellation_requested) {\n")
     cWrite(&builder, "    struct " + frame +
         " *fdn_frame = (struct " + frame + " *)fdn_raw;\n")
@@ -1407,7 +1407,7 @@ fn cEmitTaskMoveResult(
     if !cIsTaskFunction(&program, id) return
     var function = cFunctionAt(&program, id)
     const frame = cTaskFrameName(&program, id)
-    cWrite(&builder, "static void " + cTaskMoveResultName(&program, id) +
+    cWrite(&builder, "static FDN_MAYBE_UNUSED void " + cTaskMoveResultName(&program, id) +
         "(void *fdn_raw, void *fdn_raw_result) {\n")
     cWrite(&builder, "    struct " + frame +
         " *fdn_frame = (struct " + frame + " *)fdn_raw;\n")
@@ -1440,7 +1440,7 @@ fn cEmitTaskDropFrame(
     var function = cFunctionAt(&program, id)
     const frame = cTaskFrameName(&program, id)
     const suspensions = firTaskSuspensionCount(&function)
-    cWrite(&builder, "static void " + cTaskDropFrameName(&program, id) +
+    cWrite(&builder, "static FDN_MAYBE_UNUSED void " + cTaskDropFrameName(&program, id) +
         "(void *fdn_raw) {\n")
     cWrite(&builder, "    struct " + frame +
         " *fdn_frame = (struct " + frame + " *)fdn_raw;\n")

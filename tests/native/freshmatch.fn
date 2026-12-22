@@ -1,0 +1,46 @@
+struct Item {
+    label String
+    code i32
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+fn produce(code i32) Option<Item> {
+    if code == 0 return .None
+    .Some(Item { label = "dr" + "op" code = code })
+}
+
+fn accept(item Item) bool {
+    print("guard")
+    item.code == 9
+}
+
+fn read(code i32) i32 {
+    match produce(code) {
+        None: 0
+        Some(value) if accept(value): {
+            print("accepted")
+            return value.code
+        }
+        Some(value): value.code + 1
+    }
+}
+
+fn ignore(code i32) void {
+    match produce(code) {
+        None: { print("none") }
+        _: { print("any") }
+    }
+}
+
+fn main() i32 {
+    if read(7) != 8 return 1
+    if read(9) != 9 return 2
+    if read(0) != 0 return 3
+    ignore(7)
+    ignore(0)
+    print("done")
+    0
+}

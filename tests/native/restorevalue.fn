@@ -1,0 +1,38 @@
+struct Label {
+    text String
+
+    fn drop(&self) void {
+        print(self.text)
+    }
+}
+
+struct Box {
+    label Label
+}
+
+fn renamed($label Label) Label {
+    Label { text = label.text + "!" }
+}
+
+fn update(&box Box, stop bool) i32 {
+    box.label = if stop {
+        return 1
+        Label { text = "unused" }
+    } else {
+        Label { text = "fi" + "nal" }
+    }
+    0
+}
+
+fn main() i32 {
+    var label = Label { text = "fir" + "st" }
+    label = renamed($label)
+    if label.text != "first!" return 1
+    label = Label { text = "se" + "cond" }
+    var box = Box { label = $label }
+    if update(&box, true) != 1 return 2
+    print("kept")
+    if update(&box, false) != 0 return 3
+    print("done")
+    0
+}

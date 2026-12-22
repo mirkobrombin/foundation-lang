@@ -1,0 +1,39 @@
+package foundation.compiler
+
+fn nativeExtendOpcode(kind semanticTypeKind) u64 {
+    match kind {
+        I8: 0xbe0f
+        U8: 0xb60f
+        I16: 0xbf0f
+        U16: 0xb70f
+        _: 0
+    }
+}
+
+/// A narrow result fits exactly when extending its low bits reproduces
+/// the original value. The comparison leaves the result in EAX.
+fn nativeCheckNarrow(&machine nativeMachine, kind semanticTypeKind, span sourceSpan) void {
+    const opcode = nativeExtendOpcode(kind)
+    if opcode == 0 return
+    x64(&machine, opcode, 2)
+    x64(&machine, 0xd0, 1)
+    x64(&machine, 0xd039, 2)
+    nativeGuard(&machine, 0x84, span, firIntegerOverflow(kind))
+}
+
+fn nativeNarrowConversion(
+    &machine nativeMachine,
+    target semanticTypeKind,
+    signed bool
+) u64 {
+    if !signed && semanticSignedKind(target) {
+        x64(&machine, 0x3d48, 2)
+        x64(&machine, if target.Matches("I8") { 127 } else { 32767 }, 4)
+        return x64Branch(&machine, 0x87)
+    }
+    x64(&machine, 0x48, 1)
+    x64(&machine, nativeExtendOpcode(target), 2)
+    x64(&machine, 0xd0, 1)
+    x64(&machine, 0xd03948, 3)
+    x64Branch(&machine, 0x85)
+}

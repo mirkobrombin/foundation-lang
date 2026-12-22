@@ -143,9 +143,21 @@ fn resolveBackendTarget(
 ) Option<own compilerBuildTarget> {
     const local = compilerTargetOptionsEmpty(options.target) && !options.target.sixNative
     match options.backend {
-        Llvm: {}
+        Llvm: {
+            if !compilerHasLlvm() {
+                compilerProcessFailure("LLVM backend is not available in this compiler")
+                return .None
+            }
+        }
         C: {
             if local return .Some(compilerHostSelection(""))
+        }
+        Native: {
+            if !local || !nativeHostSupported() {
+                compilerProcessFailure("native requires Linux x86-64 without target overrides")
+                return .None
+            }
+            return .Some(compilerHostSelection(""))
         }
     }
     resolveCompilerBuildTarget(input, options.target)

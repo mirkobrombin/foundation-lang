@@ -1,0 +1,34 @@
+struct Item {
+    label String
+    code i32
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+fn produce(code i32) Option<Item> {
+    if code == 0 return .None
+    .Some(Item { label = "dr" + "op" code = code })
+}
+
+fn read(code i32) i32 {
+    const item = match produce(code) {
+        None: { return 0 }
+        Some(value): value
+    }
+    const selected = if code == 7 {
+        item
+    } else {
+        Item { label = "oth" + "er" code = 8 }
+    }
+    selected.code
+}
+
+fn main() i32 {
+    if read(7) != 7 return 1
+    if read(9) != 8 return 2
+    if read(0) != 0 return 3
+    print("done")
+    0
+}

@@ -1,0 +1,106 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+/// FNU, version 1. Words are little-endian u32, including byte lengths and counts.
+/// Each reference table introduces its names at the first use of each local index.
+fn nativeUnitMagic() u64 {
+    0x01554e46
+}
+
+fn nativeUnitLimit() u64 {
+    16777216
+}
+
+fn nativeUnitName(index u64, name String, literal bool) bool {
+    if index >= 4096 || text.ByteLen(name) > nativeUnitLimit() return false
+    if literal return true
+    if !name return false
+    var i u64 = 0
+    while i < text.ByteLen(name) {
+        const value = text.ByteAt(name, i) else error { discard error return false }
+        if value == 0 return false
+        i += 1
+    }
+    true
+}
+
+/// Only ordinary calls and function addresses can carry an indirect result.
+/// Workers pass at most six arguments in registers and task factories return a handle.
+fn nativeUnitCall(count u64, flags u64) bool {
+    if flags == 4 return count <= 6
+    if count > 128 return false
+    flags == 0 || flags == 1 || flags == 2 || flags == 8 || flags == 9
+}
+
+enum nativeUnitOperand {
+    Call
+    Address
+    Global
+    Literal
+    Guard
+}
+
+fn nativeUnitByte(code bytes.Bytes, at u64) u64 {
+    const value = code.At(at) else error { discard error return 256 }
+    value
+}
+
+fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
+    if at == 0 return false
+    const last = nativeUnitByte(code, at - 1)
+    match kind {
+        Call: { return last == 0xe8 }
+        Global: {
+            return at >= 3 && last == 0x05 && nativeUnitByte(code, at - 2) == 0x8b &&
+                nativeUnitByte(code, at - 3) == 0x48
+        }
+        Guard: {
+            return at >= 2 && last >= 0x80 && last <= 0x8f &&
+                nativeUnitByte(code, at - 2) == 0x0f
+        }
+        Address: { if last != 0x05 return false }
+        Literal: {
+            if last != 0x05 && last != 0x0d && last != 0x15 &&
+                last != 0x35 && last != 0x3d return false
+        }
+    }
+    at >= 3 && nativeUnitByte(code, at - 2) == 0x8d && nativeUnitByte(code, at - 3) == 0x48
+}
+
+/// The byte before each rel32 must be nonzero and the operand must still be zero.
+/// Thus two overlapping operands can only start at the same byte, even across tables.
+struct nativeUnitLayout {
+    size u64 = 0
+    entry u64 = 0
+    remaining u64 = 65536
+    next u64 = 0
+    occupied own arena<u64> = newArena<u64>()
+
+    fn begin(&self, count u64) bool {
+        if count > self.remaining || count > self.size / 5 return false
+        self.remaining -= count
+        self.next = 0
+        true
+    }
+
+    fn rel32(&self, code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
+        if at < self.next || at >= self.size || self.size - at < 4 return false
+        if self.entry >= at && self.entry < at + 4 return false
+        if !nativeUnitOpcode(code, at, kind) return false
+        var i = at
+        while i < at + 4 {
+            if nativeUnitByte(code, i) != 0 return false
+            i += 1
+        }
+        const slot = at / 64
+        const one u64 = 1
+        const bit = one << (at % 64)
+        while self.occupied.len() <= slot { discard self.occupied.add(0) }
+        const used = self.occupied.take(slot) else { return false }
+        self.occupied.restore(slot, used | bit)
+        self.next = at + 4
+        (used & bit) == 0
+    }
+}

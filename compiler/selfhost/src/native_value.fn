@@ -1,0 +1,726 @@
+package foundation.compiler
+
+import std.text
+
+fn nativeOperand(&function firFunction, id u64) firExpressionValue {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    value
+}
+
+fn nativeLocalID(&function firFunction, id u64) Option<u64> {
+    match nativeOperand(&function, id) {
+        Local(local): .Some(local.local)
+        Read(local): {
+            var type = cLocalTypeAt(&function, local.local)
+            if nativeScalarLoan(&type) return .None
+            .Some(local.local)
+        }
+        _: .None
+    }
+}
+
+fn nativeSlot(&machine nativeMachine, local u64) u64 {
+    cU64At(&machine.slots, local)
+}
+
+fn nativeGuard(&machine nativeMachine, success u64, span sourceSpan, message String) void {
+    const branch = x64Branch(&machine, success ^ 1)
+    discard machine.sites.traps.add(nativeTrap {
+        branch = branch
+        position = span
+        message = text.Copy(message)
+    })
+}
+
+fn nativeIndex(
+    &machine nativeMachine,
+    &function firFunction,
+    index firIndexExpression,
+    span sourceSpan,
+    depth u64
+) Option<nativeAddress> {
+    const local = nativeLocalID(&function, index.base) else {
+        var type = cExpressionTypeAt(&function, index.base)
+        const stride = nativeArrayStride(&type) else { return .None }
+        const field = nativeFieldIndex(&machine, &function, index, span, depth) else {
+            return .None
+        }
+        if field.stride != stride return .None
+        return .Some(field)
+    }
+    var sequence = cLocalTypeAt(&function, local)
+    match firSliceElement(&sequence) {
+        Some(element): {
+            if !nativeValueWord(element) return .None
+            const width = firScalarBytes(element, 64) else { return .None }
+            if !nativeValue(&machine, &function, index.index, depth + 1) return .None
+            const base = nativeSlot(&machine, local)
+            nativeSliceBounds(&machine, base, span)
+            return .Some(nativeAddress { offset = base stride = width indirect = true })
+        }
+        None: {}
+    }
+    const stride = nativeArrayStride(&sequence) else { return .None }
+    match machine.induction {
+        Some(plan): {
+            match nativeLocalID(&function, index.index) {
+                Some(counter): {
+                    if counter == plan.counter && plan.limit <= sequence.declaration {
+                        const offset = nativeSlot(&machine, local)
+                        x64(&machine, 0xc031, 2)
+                        return .Some(nativeAddress {
+                            offset = offset + machine.iteration * stride
+                            stride = stride
+                        })
+                    }
+                }
+                None: {}
+            }
+        }
+        None: {}
+    }
+    const reg u64 = match nativeLocalID(&function, index.index) {
+        Some(id): nativeResident(&machine, id)
+        None: 0
+    }
+    if reg == 0 && !nativeValue(&machine, &function, index.index, depth + 1) return .None
+    if nativeCheckNeeded(&machine.bounds, &function, index.index, sequence.declaration) {
+        if reg == 0 {
+            x64(&machine, 0x3d48, 2)
+        } else {
+            x64(&machine, 0x8149, 2)
+            x64(&machine, 0xf8 + reg % 8, 1)
+        }
+        x64(&machine, sequence.declaration, 4)
+        nativeGuard(&machine, 0x82, span, "index out of bounds")
+    }
+    .Some(nativeAddress { offset = nativeSlot(&machine, local) stride = stride index = reg })
+}
+
+// The left operand is in RCX and the right operand is in RAX.
+fn nativeLiteralDivision(
+    &machine nativeMachine,
+    step firDivisionStep,
+    kind semanticTypeKind
+) void {
+    match step.operation {
+        LogicalShift: {
+            const count = step.operand
+            if count != 0 {
+                x64(&machine, 0xe8c148, 3)
+                x64(&machine, count, 1)
+            }
+            return
+        }
+        Mask: {
+            const mask = step.operand
+            if mask <= 2147483647 {
+                x64(&machine, 0x2548, 2)
+                x64(&machine, mask, 4)
+            } else {
+                x64(&machine, 0xb948, 2)
+                x64(&machine, mask, 8)
+                x64(&machine, 0xc82148, 3)
+            }
+            return
+        }
+        _: {}
+    }
+    const word = firIntegerBits(kind, 64) <= 32
+    if !word { x64(&machine, 0x48, 1) }
+    x64(&machine, 0xb9, 1)
+    x64(&machine, step.operand, if word { 4 } else { 8 })
+    nativeQuotient(&machine, kind, firRemainderOpcode(step.operation))
+}
+
+fn nativeQuotient(&machine nativeMachine, kind semanticTypeKind, remainder bool) void {
+    const wide = firIntegerBits(kind, 64) == 64
+    const signed = semanticSignedKind(kind)
+    if signed {
+        if wide { x64(&machine, 0x48, 1) }
+        x64(&machine, 0x99, 1)
+    } else {
+        x64(&machine, 0xd231, 2)
+    }
+    if wide { x64(&machine, 0x48, 1) }
+    x64(&machine, if signed { 0xf9f7 } else { 0xf1f7 }, 2)
+    if remainder { x64(&machine, 0xd08948, 3) }
+}
+
+fn nativeDivision(
+    &machine nativeMachine,
+    kind semanticTypeKind,
+    remainder bool,
+    span sourceSpan
+) bool {
+    const region = firCheckedDivision(semanticSignedKind(kind), remainder)
+    const wide = firIntegerBits(kind, 64) == 64
+    if wide { x64(&machine, 0x48, 1) }
+    x64(&machine, 0x91, 1)
+    var id u64 = 0
+    while id < region.result {
+        const block = firGuardAt(region, id)
+        id = block.next
+        if wide { x64(&machine, 0x48, 1) }
+        match block.test {
+            RightZero: {
+                x64(&machine, 0xc985, 2)
+                nativeGuard(&machine, 0x85, span, firZeroDivisor(remainder))
+            }
+            MinimumAndNegativeOne: {
+                x64(&machine, 0xfff983, 3)
+                const ordinary = x64Branch(&machine, 0x85)
+                if wide {
+                    x64(&machine, 0xba48, 2)
+                    x64(&machine, 9223372036854775808, 8)
+                    x64(&machine, 0xd03948, 3)
+                } else {
+                    x64(&machine, 0x3d, 1)
+                    x64(&machine, 0x80000000, 4)
+                }
+                nativeGuard(&machine, 0x85, span, firIntegerOverflow(kind))
+                x64PatchHere(&machine, ordinary)
+            }
+            RightNegativeOne: {
+                x64(&machine, 0xfff983, 3)
+                const ordinary = x64Branch(&machine, 0x85)
+                x64(&machine, 0x01b9, 5)
+                x64PatchHere(&machine, ordinary)
+            }
+        }
+    }
+    nativeQuotient(&machine, kind, firRemainderOpcode(region.operation))
+    !machine.failed
+}
+
+fn nativeBinary(
+    &machine nativeMachine,
+    op firBinaryOperator,
+    span sourceSpan,
+    kind semanticTypeKind
+) bool {
+    if firFloatingKind(kind) { return nativeFloatBinary(&machine, op, kind.Matches("F64")) }
+    if !nativeScalar(kind) || !nativeArithmetic(&machine, op, span, kind) return false
+    nativeCheckNarrow(&machine, kind, span)
+    !machine.failed
+}
+
+fn nativeArithmetic(
+    &machine nativeMachine,
+    op firBinaryOperator,
+    span sourceSpan,
+    kind semanticTypeKind
+) bool {
+    const signed = semanticSignedKind(kind)
+    match op {
+        ShiftLeft: { return nativeShift(&machine, kind, true, span) }
+        ShiftRight: { return nativeShift(&machine, kind, false, span) }
+        Divide: { return nativeDivision(&machine, kind, false, span) }
+        Remainder: { return nativeDivision(&machine, kind, true, span) }
+        _: {}
+    }
+    const wide = firIntegerBits(kind, 64) == 64
+    if wide { x64(&machine, 0x48, 1) }
+    match op {
+        Add: x64(&machine, 0xc801, 2)
+        Subtract: {
+            x64(&machine, 0xc129, 2)
+            if wide { x64(&machine, 0x48, 1) }
+            x64(&machine, 0xc889, 2)
+        }
+        Multiply: {
+            if signed { x64(&machine, 0xc1af0f, 3) } else { x64(&machine, 0xe1f7, 2) }
+        }
+        BitwiseOr: { x64(&machine, 0xc809, 2) return true }
+        BitwiseXor: { x64(&machine, 0xc831, 2) return true }
+        BitwiseAnd: { x64(&machine, 0xc821, 2) return true }
+        _: { return false }
+    }
+    nativeGuard(&machine, if signed { 0x81 } else { 0x83 }, span, firIntegerOverflow(kind))
+    true
+}
+
+fn nativeOffset(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    subtract u64,
+    span sourceSpan
+) bool {
+    const sum = match nativeOperand(&function, id) {
+        Binary(found): found
+        _: { return false }
+    }
+    if !match sum.operation { Add: true _: false } return false
+    const base = nativeLocalID(&function, sum.left) else { return false }
+    const limit = nativeLimit(&machine.bounds, base)
+    if limit == 0 || limit > 4294967296 return false
+    const add = nativeConstant(&machine, &function, sum.right) else { return false }
+    if add > 2147483647 return false
+    // The original sum fits in 33 bits. Only the subtraction can still fail.
+    nativeTransfer(&machine, base, false, false)
+    if add < subtract {
+        x64(&machine, 0x2d48, 2)
+        x64(&machine, subtract - add, 4)
+        nativeGuard(&machine, 0x83, span, "arithmetic error: usize overflow")
+    }
+    if add > subtract {
+        x64(&machine, 0x0548, 2)
+        x64(&machine, add - subtract, 4)
+    }
+    true
+}
+
+fn nativeImmediate(
+    &machine nativeMachine,
+    &function firFunction,
+    binary firBinaryExpression,
+    span sourceSpan,
+    depth u64
+) Option<bool> {
+    const immediate = nativeConstant(&machine, &function, binary.right) else { return .None }
+    if immediate > 2147483647 return .None
+    const opcode u64 = match binary.operation {
+        Add: 0x0548
+        Subtract: 0x2d48
+        BitwiseAnd: 0x2548
+        _: { return .None }
+    }
+    if opcode == 0x2d48 && nativeOffset(&machine, &function, binary.left, immediate, span) {
+        return .Some(true)
+    }
+    if !nativeValue(&machine, &function, binary.left, depth + 1) return .Some(false)
+    x64(&machine, opcode, 2)
+    x64(&machine, immediate, 4)
+    if opcode != 0x2548 {
+        nativeGuard(&machine, 0x83, span, "arithmetic error: usize overflow")
+    }
+    .Some(true)
+}
+
+fn nativePair(
+    &machine nativeMachine,
+    &function firFunction,
+    left u64,
+    right u64,
+    depth u64
+) bool {
+    if !machine.expressionWrites {
+        match nativeLocalID(&function, left) {
+            Some(local): {
+                const type = cLocalTypeAt(&function, local)
+                if !nativeValueWord(type.kind) return false
+                if nativeExtendOpcode(type.kind) == 0 {
+                    if !nativeValue(&machine, &function, right, depth + 1) return false
+                    nativeTransfer(&machine, local, false, true)
+                    return true
+                }
+            }
+            None: {}
+        }
+    }
+    if !nativeValue(&machine, &function, left, depth + 1) return false
+    x64(&machine, 0x50, 1)
+    if !nativeValue(&machine, &function, right, depth + 1) return false
+    x64(&machine, 0x59, 1)
+    true
+}
+
+fn nativeValue(&machine nativeMachine, &function firFunction, id u64, depth u64) bool {
+    if depth > 128 || machine.failed return false
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    const opcode = nativeExtendOpcode(type.kind)
+    if !nativeEmitValue(&machine, &function, $value, $type, span, depth) return false
+    if opcode != 0 {
+        x64(&machine, opcode, 2)
+        x64(&machine, 0xc0, 1)
+    }
+    !machine.failed
+}
+
+fn nativeEmitValue(
+    &machine nativeMachine,
+    &function firFunction,
+    $value firExpressionValue,
+    $type semanticType,
+    span sourceSpan,
+    depth u64
+) bool {
+    const signed = semanticSignedKind(type.kind)
+    if !nativeValueWord(type.kind) {
+        var signature = type
+        if !isCSemanticFunction(&signature) return false
+        return nativeFunctionPointer(&machine, &function, $value, &signature, depth)
+    }
+    match value {
+        Ownership(loan): {
+            if !firOwnershipView(loan.operation) return false
+            var operand = cExpressionTypeAt(&function, loan.operand)
+            var target = type
+            if !sameSemanticType(&operand, &target) return false
+            return nativeValue(&machine, &function, loan.operand, depth + 1)
+        }
+        ReplaceValue(operation): {
+            return nativeExchangeScalar(&machine, &function, operation, type.kind, depth)
+        }
+        TaskWait(wait): {
+            const saved = machine.frameBytes
+            const slot = nativeReserve(&machine, 8) else { return false }
+            if !nativeTaskWait(&machine, &function, wait, slot) return false
+            nativeLoadField(&machine, slot, 8)
+            machine.frameBytes = saved
+        }
+        RawPointer(pointer): { return nativeSequence(&machine, &function, pointer.base) }
+        Floating(literal): {
+            const bits = firFloatingBits(type.kind, literal.text) else { return false }
+            const wide = type.kind.Matches("F64")
+            x64(&machine, if wide { 0xb848 } else { 0xb8 }, if wide { 2 } else { 1 })
+            x64(&machine, bits, if wide { 8 } else { 4 })
+        }
+        Boolean(literal): {
+            x64(&machine, 0xb8, 1)
+            x64(&machine, if literal.value { 1 } else { 0 }, 4)
+        }
+        Unary(unary): {
+            if firEmptyTest(unary.operation) {
+                const query = firMeasureValue(&function, unary.operand, true)
+                return nativeMeasure(&machine, &function, query, depth)
+            }
+            if !nativeValue(&machine, &function, unary.operand, depth + 1) return false
+            return nativeUnary(&machine, type.kind, unary.operation, span)
+        }
+        Field(field): {
+            const width = firScalarBytes(type.kind, 64) else { return false }
+            if !firIsPlaceExpression(&function, field.base) {
+                return nativeProjectTemporary(&machine, &function, field, width, .Scalar)
+            }
+            match nativeFieldAddress(&machine, &function, field) {
+                Some(offset): nativeLoadField(&machine, offset, width)
+                None: {
+                    const member = nativeFieldPlace(&machine, &function, field) else {
+                        return false
+                    }
+                    if member.stride != width return false
+                    nativeReadMember(&machine, member)
+                }
+            }
+        }
+        MatchValue(found): {
+            var selection = found
+            return nativeMatch(&machine, &function, &selection, span, depth, false, 0)
+        }
+        Conditional(choice): {
+            return nativeChoice(&machine, &function, choice, .Scalar, 0, depth)
+        }
+        Integer(integer): {
+            if type.kind.Matches("I32") {
+                const modulus u64 = 4294967296
+                if integer.magnitude > 2147483648 return false
+                const bits = if integer.negative {
+                    (modulus - integer.magnitude) % modulus
+                } else { integer.magnitude }
+                x64(&machine, 0xb8, 1)
+                x64(&machine, bits, 4)
+            } else {
+                if integer.negative && !signed return false
+                const maximum u64 = 18446744073709551615
+                const bits u64 = if integer.negative && integer.magnitude != 0 {
+                    maximum - (integer.magnitude - 1)
+                } else { integer.magnitude }
+                x64LoadConstant(&machine, 0, bits)
+            }
+        }
+        Call(found): {
+            var call = found
+            match call.kind {
+                Syscall: { return nativeSyscall(&machine, &function, &call, depth) }
+                DataAddress: { return nativeDataAddress(&machine, call.function) }
+                CString: {
+                    if call.arguments.len() != 1 return false
+                    const id = cU64At(&call.arguments, 0)
+                    match nativeOperand(&function, id) {
+                        StringValue(literal): {
+                            x64String(&machine, 0x058d48, literal.value)
+                            return !machine.failed
+                        }
+                        _: { return false }
+                    }
+                }
+                VolatileRead: {
+                    if call.arguments.len() != 1 return false
+                    const address = cU64At(&call.arguments, 0)
+                    if !nativeValue(&machine, &function, address, depth + 1) return false
+                    const width = firScalarBytes(type.kind, 64) else { return false }
+                    nativeReadPointer(&machine, width)
+                    return !machine.failed
+                }
+                AddressOf: {
+                    if call.arguments.len() != 1 return false
+                    return nativeScalarPointer(&machine, &function, cU64At(&call.arguments, 0))
+                }
+                _: {}
+            }
+            match firPointerOperation(&call) {
+                Some(op): { return nativePointerValue(&machine, &function, &call, op, depth) }
+                None: {}
+            }
+            match firMeasureCall(&function, &call) {
+                Some(query): { return nativeMeasure(&machine, &function, query, depth) }
+                None: {}
+            }
+            if cCallKindNumericConversion(call.kind) {
+                return nativeNumericConversion(&machine, &function, &call, false, depth)
+            }
+            const mask u64 = if firFloatingKind(type.kind) { 1 } else { 0 }
+            if !nativeDirect(&machine, &function, &call, span, depth, .Registers(mask)) {
+                return false
+            }
+            if type.kind.Matches("U32") { x64(&machine, 0xc089, 2) }
+            if type.kind.Matches("Bool") { x64(&machine, 0xc0b60f, 3) }
+            return !machine.failed
+        }
+        Read(local): {
+            var storage = cLocalTypeAt(&function, local.local)
+            if !nativeScalarLoan(&storage) return false
+            const width = firScalarBytes(type.kind, 64) else { return false }
+            nativeTransfer(&machine, local.local, false, false)
+            nativeReadPointer(&machine, width)
+        }
+        Local(local): {
+            nativeTransfer(&machine, local.local, false, false)
+        }
+        Move(source): {
+            const localType = cLocalTypeAt(&function, source.local)
+            if !nativeValueWord(localType.kind) return false
+            nativeTransfer(&machine, source.local, false, false)
+        }
+        Index(index): {
+            const offset = nativeIndex(&machine, &function, index, span, depth) else {
+                return false
+            }
+            x64Indexed(&machine, offset, .Load(0))
+        }
+        Binary(binary): {
+            if type.kind.Matches("Bool") {
+                if firLogical(binary.operation) {
+                    return nativeLogical(&machine, &function, binary, depth)
+                }
+                const test = nativeComparison(&machine, &function, binary, depth) else {
+                    return false
+                }
+                x64(&machine, 0x0f, 1)
+                x64(&machine, test + 16, 1)
+                x64(&machine, 0xc0, 1)
+                x64(&machine, 0xc0b60f, 3)
+                return true
+            }
+            if firFloatingKind(type.kind) {
+                if !nativePair(&machine, &function, binary.left, binary.right, depth) return false
+                return nativeFloatBinary(&machine, binary.operation, type.kind.Matches("F64"))
+            }
+            if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+                var pointer = type
+                return nativePointerOffset(&machine, &function, binary, &pointer, depth)
+            }
+            match firLiteralShift(&function, binary, type.kind, 64) {
+                Some(plan): {
+                    if !nativeValue(&machine, &function, binary.left, depth + 1) return false
+                    nativeConstantShift(&machine, plan, type.kind, span)
+                    return !machine.failed
+                }
+                None: {}
+            }
+            match firLiteralDivision(&function, binary, signed) {
+                Some(step): {
+                    if !nativeValue(&machine, &function, binary.left, depth + 1) return false
+                    nativeLiteralDivision(&machine, step, type.kind)
+                    return !machine.failed
+                }
+                None: {}
+            }
+            if type.kind.Matches("Usize") {
+                match nativeImmediate(&machine, &function, binary, span, depth) {
+                    Some(emitted): { return emitted }
+                    None: {}
+                }
+            }
+            if !nativePair(&machine, &function, binary.left, binary.right, depth) return false
+            return nativeBinary(&machine, binary.operation, span, type.kind)
+        }
+        _: { return false }
+    }
+    true
+}
+
+fn nativeMaskTest(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64
+) Option<bool> {
+    const plan = machine.induction else { return .None }
+    if plan.factor == 0 return .None
+    const binary = match nativeOperand(&function, id) {
+        Binary(found): found
+        _: { return .None }
+    }
+    if !match binary.operation { BitwiseAnd: true _: false } return .None
+    const local = nativeLocalID(&function, binary.right) else { return .None }
+    if local != plan.scaleLocal return .None
+    const bits = machine.product
+    match nativeLocalID(&function, binary.left) {
+        Some(source): {
+            const register = nativeRegister(&machine, source)
+            if register != 0 && bits <= 255 && source != plan.counter &&
+                source != plan.scaleLocal {
+                x64(&machine, 0xf641, 2)
+                x64(&machine, 0xc0 + register - 1, 1)
+                x64(&machine, bits, 1)
+                return .Some(true)
+            }
+        }
+        None: {}
+    }
+    if !nativeValue(&machine, &function, binary.left, 0) return .Some(false)
+    x64(&machine, 0xa948, 2)
+    x64(&machine, bits, 4)
+    .Some(true)
+}
+
+fn nativeCompareLiteral(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    immediate u64,
+    depth u64
+) bool {
+    if immediate <= 127 {
+        const firExpression { value type span } = cExpressionAt(&function, id)
+        discard type
+        match value {
+            Index(index): {
+                const offset = nativeIndex(&machine, &function, index, span, depth) else {
+                    return false
+                }
+                if offset.stride != 8 return false
+                x64Indexed(&machine, offset, .Compare(immediate))
+                return true
+            }
+            Local(local): {
+                const register = nativeRegister(&machine, local.local)
+                if register != 0 && match machine.induction { None: true _: false } {
+                    x64(&machine, 0x8349, 2)
+                    x64(&machine, 0xf8 + register - 1, 1)
+                    x64(&machine, immediate, 1)
+                    return true
+                }
+            }
+            _: {}
+        }
+    }
+    if !nativeValue(&machine, &function, id, depth + 1) return false
+    if immediate == 0 {
+        x64(&machine, 0xc08548, 3)
+    } else {
+        x64(&machine, 0x3d48, 2)
+        x64(&machine, immediate, 4)
+    }
+    true
+}
+
+fn nativeCompareRegisters(
+    &machine nativeMachine,
+    &function firFunction,
+    binary firBinaryExpression
+) bool {
+    const left = nativeLocalID(&function, binary.left) else { return false }
+    const right = nativeLocalID(&function, binary.right) else { return false }
+    const a = nativeResident(&machine, left)
+    const b = nativeResident(&machine, right)
+    if a == 0 || b == 0 return false
+    x64(&machine, 0x394d, 2)
+    x64(&machine, 0xc0 + (b % 8) * 8 + a % 8, 1)
+    true
+}
+
+fn nativeComparison(
+    &machine nativeMachine,
+    &function firFunction,
+    binary firBinaryExpression,
+    depth u64
+) Option<u64> {
+    const operand = cExpressionTypeAt(&function, binary.left)
+    if operand.kind.Matches("EnumValue") {
+        if !firBoolAt(&machine.tagOnly, operand.declaration) return .None
+        if !nativeVariant(&machine, &function, binary.left, depth + 1) return .None
+        const base = machine.frameBytes
+        const saved = nativeReserve(&machine, 8) else { return .None }
+        x64InitializeElement(&machine, saved, 8)
+        if !nativeVariant(&machine, &function, binary.right, depth + 1) return .None
+        x64(&machine, 0x853948, 3)
+        x64(&machine, saved, 4)
+        machine.frameBytes = base
+        return match binary.operation {
+            Equal: .Some(0x84)
+            NotEqual: .Some(0x85)
+            _: .None
+        }
+    }
+    if operand.kind.Matches("StringValue") {
+        return nativeStringComparison(&machine, &function, binary, depth)
+    }
+    if firFloatingKind(operand.kind) {
+        if !nativePair(&machine, &function, binary.left, binary.right, depth) return .None
+        return nativeFloatCompare(&machine, binary.operation, operand.kind.Matches("F64"))
+    }
+    if semanticSignedKind(operand.kind) {
+        if !nativePair(&machine, &function, binary.left, binary.right, depth) return .None
+        if firIntegerBits(operand.kind, 64) == 64 { x64(&machine, 0x48, 1) }
+        x64(&machine, 0xc139, 2)
+        return match binary.operation {
+            Equal: .Some(0x84)
+            NotEqual: .Some(0x85)
+            Less: .Some(0x8c)
+            LessEqual: .Some(0x8e)
+            Greater: .Some(0x8f)
+            GreaterEqual: .Some(0x8d)
+            _: .None
+        }
+    }
+    const immediate = match nativeLiteralUsize(&function, binary.right) {
+        Some(found): found
+        None: 2147483648
+    }
+    if immediate == 0 {
+        const equality = match binary.operation { Equal: true NotEqual: true _: false }
+        if equality {
+            match nativeMaskTest(&machine, &function, binary.left) {
+                Some(emitted): {
+                    if !emitted return .None
+                    return match binary.operation { Equal: .Some(0x84) _: .Some(0x85) }
+                }
+                None: {}
+            }
+        }
+    }
+    if immediate <= 2147483647 {
+        if !nativeCompareLiteral(&machine, &function, binary.left, immediate, depth) {
+            return .None
+        }
+    } else {
+        if !nativeCompareRegisters(&machine, &function, binary) {
+            if !nativePair(&machine, &function, binary.left, binary.right, depth) return .None
+            x64(&machine, 0xc13948, 3)
+        }
+    }
+    match binary.operation {
+        Equal: .Some(0x84)
+        NotEqual: .Some(0x85)
+        Less: .Some(0x82)
+        LessEqual: .Some(0x86)
+        Greater: .Some(0x87)
+        GreaterEqual: .Some(0x83)
+        _: .None
+    }
+}

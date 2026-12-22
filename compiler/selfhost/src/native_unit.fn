@@ -1,0 +1,188 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+/// All unresolved references in a unit are relative to its first byte.
+/// External symbols and literals are indexed in first-use order within this unit.
+struct nativeSites {
+    direct own arena<nativeDirectSite> = newArena<nativeDirectSite>()
+    traps own arena<nativeTrap> = newArena<nativeTrap>()
+    calls nativeReferences = nativeReferences {}
+    literals nativeReferences = nativeReferences {}
+    dropCalls own arena<nativeDropSite> = newArena<nativeDropSite>()
+}
+
+struct nativeReference {
+    got bool = false
+    offset u64
+    index u64
+}
+
+struct nativeReferences {
+    names own semanticSymbolTable = newSemanticSymbolTableWithBuckets(8)
+    uses own arena<nativeReference> = newArena<nativeReference>()
+
+    fn add(&self, name String, offset u64) void {
+        const index = internSemanticName(&self.names, name)
+        discard self.uses.add(nativeReference { offset = offset index = index })
+    }
+
+    fn append(&self, &source nativeReferences, base u64) bool {
+        if source.uses.len() == 0 return true
+        var indices = newArena<u64>()
+        var i u64 = 0
+        while i < source.names.len() {
+            const symbol = source.names.take(i) else { return false }
+            discard indices.add(internSemanticName(&self.names, symbol.name))
+            i += 1
+        }
+        i = 0
+        while i < source.uses.len() {
+            const site = source.uses.take(i) else { return false }
+            if site.index >= indices.len() return false
+            discard self.uses.add(nativeReference {
+                offset = base + site.offset
+                got = site.got
+                index = cU64At(&indices, site.index)
+            })
+            i += 1
+        }
+        true
+    }
+}
+
+struct nativeUnit {
+    code own bytes.Bytes
+    sites nativeSites
+    entry u64
+    factory bool
+}
+
+fn nativeEmitUnit(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    input String,
+    &target nativeCallTarget
+) bool {
+    const selected = replace machine.cache with .None
+    const found = selected else {
+        return nativeCompileFunction(&machine, &program, &function, input, &target)
+    }
+    var cache = found
+    const unit = nativeCachedUnit(&machine, &program, &function, id, input, &cache)
+    machine.cache = .Some(cache)
+    const loaded = unit else { return false }
+    var body = loaded
+    nativeAppendUnit(&machine, &body, &target)
+}
+
+fn nativeCachedUnit(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    input String,
+    &cache nativeCache
+) Option<nativeUnit> {
+    const context = text.Copy(cache.context)
+    const key = firFunctionFingerprint(&cache.keys, &function, id, input, context)
+    if !key {
+        cache.skipped += 1
+        return nativeBuildUnit(&machine, &program, &function, input)
+    }
+    const directory = text.Copy(cache.directory)
+    match nativeReadUnit(directory, key, &cache.keys) {
+        Some(found): {
+            if found.factory == function.taskFunction {
+                cache.hits += 1
+                return .Some(found)
+            }
+        }
+        None: {}
+    }
+    cache.misses += 1
+    const emitted = nativeBuildUnit(&machine, &program, &function, input) else { return .None }
+    var unit = emitted
+    match nativeEncodeUnit(&unit, &cache.keys) {
+        None: { cache.skipped += 1 }
+        Some(payload): {
+            if nativeWriteUnit(cache.root, key, payload) {
+                cache.writes += 1
+            } else {
+                cache.skipped += 1
+            }
+        }
+    }
+    .Some(unit)
+}
+
+fn nativeBuildUnit(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    input String
+) Option<nativeUnit> {
+    const bytesLeft = nativeCodeLimit() - machine.stream.len()
+    const builder = bytes.NewBuilder(bytesLeft) else error { discard error return .None }
+    const parent = replace machine.stream with nativeBuffer { data = builder }
+    const previous = replace machine.sites with nativeSites {}
+    var target = nativeCallTarget { address = 1 }
+    const ok = nativeCompileFunction(&machine, &program, &function, input, &target)
+    var output = replace machine.stream with $parent
+    const sites = replace machine.sites with $previous
+    if !ok || output.failed || target.address == 0 return .None
+    const code = output.data.Finish() else error { discard error return .None }
+    .Some(nativeUnit {
+        code = code
+        sites = sites
+        entry = target.address - 1
+        factory = target.taskFactory
+    })
+}
+
+fn nativeAppendUnit(&machine nativeMachine, &unit nativeUnit, &target nativeCallTarget) bool {
+    const base = machine.stream.len()
+    const size = unit.code.Len() else error { discard error return false }
+    if unit.entry >= size || size > nativeCodeLimit() - base return false
+    machine.stream.data.Write(unit.code) else error {
+        machine.stream.reject(error)
+        return false
+    }
+    target.address = base + unit.entry + 1
+    target.taskFactory = unit.factory
+    if unit.factory { target.indirect = false }
+    nativeAppendSites(&machine.sites, &unit.sites, base)
+}
+
+fn nativeAppendSites(&output nativeSites, &sites nativeSites, base u64) bool {
+    var i u64 = 0
+    while i < sites.direct.len() {
+        const item = sites.direct.take(i) else { return false }
+        var site = item
+        site.offset += base
+        discard output.direct.add($site)
+        i += 1
+    }
+    if !output.calls.append(&sites.calls, base) return false
+    i = 0
+    while i < sites.dropCalls.len() {
+        const item = sites.dropCalls.take(i) else { return false }
+        var site = item
+        site.offset += base
+        discard output.dropCalls.add($site)
+        i += 1
+    }
+    if !output.literals.append(&sites.literals, base) return false
+    i = 0
+    while i < sites.traps.len() {
+        const item = sites.traps.take(i) else { return false }
+        var site = item
+        site.branch += base
+        discard output.traps.add($site)
+        i += 1
+    }
+    true
+}

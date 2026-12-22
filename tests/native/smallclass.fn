@@ -1,0 +1,43 @@
+struct One {
+    value u64
+}
+
+struct Two {
+    low u64
+    high u64
+}
+
+struct Marker {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+fn one(item One) One {
+    One { value = item.value + 1 }
+}
+
+fn pair(left One, right One) Two {
+    const marker = Marker { label = "pa" + "ir" }
+    Two { low = left.value high = right.value }
+}
+
+fn spill(a u64, b u64, c u64, d u64, e u64, item Two, tail u64) u64 {
+    a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * item.low + 7 * item.high + 8 * tail
+}
+
+fn score(item Two, tail u64) u64 {
+    item.low * 100 + item.high * 10 + tail
+}
+
+fn main() i32 {
+    const left = one(One { value = 5 })
+    const value = pair(left, one(left))
+    if spill(1, 2, 3, 4, 5, value, 8) != 204 return 1
+    if score(value, 8) != 678 return 2
+    if score(pair(left, one(left)), 9) != 679 return 3
+    print("ok")
+    0
+}

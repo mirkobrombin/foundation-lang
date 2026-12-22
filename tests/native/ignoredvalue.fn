@@ -1,0 +1,43 @@
+struct Packet {
+    a u64
+    b u64
+    c u64
+}
+
+fn take(&state u64) Option<u64> {
+    const old = state + 0
+    state = 0
+    if old == 0 return .None
+    .Some(old)
+}
+
+fn packet(&state u64) Packet {
+    state += 1
+    Packet { a = state + 0 b = 2 c = 3 }
+}
+
+fn choose(&state u64) Option<Packet> {
+    .Some(packet(&state))
+}
+
+fn words(&state u64) [3]u64 {
+    state += 1
+    const second u64 = 2
+    const third u64 = 3
+    [state + 0, second, third]
+}
+
+fn main() i32 {
+    var state u64 = 42
+    take(&state)
+    if state != 0 return 1
+    take(&state)
+    packet(&state)
+    if state != 1 return 2
+    choose(&state)
+    if state != 2 return 3
+    words(&state)
+    if state != 3 return 4
+    print("ok")
+    0
+}

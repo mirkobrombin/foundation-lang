@@ -1,0 +1,159 @@
+package foundation.compiler
+
+fn nativeWorkerString(&machine nativeMachine, &function firFunction, id u64) bool {
+    const source = match nativeOperand(&function, id) {
+        Ownership(loan): {
+            if !firOwnershipView(loan.operation) return false
+            loan.operand
+        }
+        _: id
+    }
+    match nativeOperand(&function, source) {
+        Field(field): {
+            if !firIsPlaceExpression(&function, field.base) return false
+            const slot = nativeFieldPlace(&machine, &function, field) else { return false }
+            if slot.count != 1 || slot.stride != 24 return false
+            return match slot.cleanup { StringValue: true _: false }
+        }
+        _: {}
+    }
+    const local = nativeLocalID(&function, source) else { return false }
+    var type = cLocalTypeAt(&function, local)
+    if !type.kind.Matches("StringValue") && !nativeStringLoanType(&type) return false
+    const indirect = nativeStringLoanType(&type) || nativeAlias(&machine, local)
+    x64(&machine, if indirect { 0x858b48 } else { 0x858d48 }, 3)
+    const offset = nativeSlot(&machine, local)
+    x64(&machine, offset, 4)
+    !machine.failed
+}
+
+fn nativeWorkerArguments(
+    &machine nativeMachine,
+    &function firFunction,
+    &blocking firBlockingCallExpression
+) bool {
+    var storages = replace blocking.argumentStorages with newArena<u64>()
+    var parameters = replace blocking.argumentParameters with newArena<u64>()
+    var ordered = firSuspensionArguments(&blocking.arguments, &storages, &parameters)
+    blocking.argumentStorages = storages
+    var i u64 = 0
+    while i < ordered.len() {
+        const input = ordered.take(i) else { return false }
+        var type = cLocalTypeAt(&function, input.storage)
+        if firStringView(&type) {
+            if !nativeWorkerString(&machine, &function, input.expression) return false
+            const slot = nativeSlot(&machine, input.storage)
+            x64InitializeElement(&machine, slot, 8)
+            i += 1
+            continue
+        }
+        if nativeWordEdit(&type) {
+            if !nativeScalarPointer(&machine, &function, input.expression) return false
+        } else {
+            if !nativeScalar(type.kind) && !isCSemanticFunction(&type) return false
+            if !nativeValue(&machine, &function, input.expression, 0) return false
+        }
+        const target = nativeSlot(&machine, input.storage)
+        x64InitializeElement(&machine, target, 8)
+        i += 1
+    }
+    true
+}
+
+fn nativeWorkerRegisters(
+    &machine nativeMachine,
+    &blocking firBlockingCallExpression,
+    first u64
+) void {
+    var i u64 = 0
+    while i < blocking.argumentStorages.len() {
+        const local = cU64At(&blocking.argumentStorages, i)
+        const offset = nativeSlot(&machine, local)
+        if i + first >= 6 {
+            x64(&machine, 0x838b48, 3)
+            x64(&machine, offset, 4)
+            x64(&machine, 0x24848948, 4)
+            x64(&machine, (i + first - 6) * 8, 4)
+            i += 1
+            continue
+        }
+        const register = nativeArgumentRegister(i + first)
+        x64(&machine, 0x48 + (register / 8) * 4, 1)
+        x64(&machine, 0x8b, 1)
+        x64(&machine, 0x83 + (register % 8) * 8, 1)
+        x64(&machine, offset, 4)
+        i += 1
+    }
+}
+
+fn nativeWorker(
+    &machine nativeMachine,
+    &blocking firBlockingCallExpression,
+    target u64,
+    indirect bool
+) void {
+    x64(&machine, 0xfb894853, 4)
+    var first u64 = 0
+    if indirect {
+        x64(&machine, 0xbb8d48, 3)
+        x64(&machine, target, 4)
+        first = 1
+    }
+    const count = blocking.argumentStorages.len() + first
+    var spill u64 = 0
+    if count > 6 {
+        spill = firAlignUp((count - 6) * 8, 16)
+        x64(&machine, 0xec8148, 3)
+        x64(&machine, spill, 4)
+    }
+    nativeWorkerRegisters(&machine, &blocking, first)
+    x64(&machine, 0xe8, 1)
+    discard machine.sites.direct.add(nativeDirectSite {
+        offset = machine.stream.len()
+        function = blocking.function
+        count = blocking.argumentStorages.len()
+        indirect = indirect
+        worker = true
+    })
+    x64(&machine, 0, 4)
+    if spill != 0 {
+        x64(&machine, 0xc48148, 3)
+        x64(&machine, spill, 4)
+    }
+    if !indirect && target != 0 {
+        x64(&machine, 0x838948, 3)
+        x64(&machine, target, 4)
+    }
+    x64(&machine, 0xc35b, 2)
+}
+
+fn nativeBlockingPoll(
+    &machine nativeMachine,
+    &function firFunction,
+    $input firBlockingCallExpression,
+    span sourceSpan,
+    target u64,
+    indirect bool
+) bool {
+    if machine.resume.allocation == 0 return false
+    var blocking = input
+    if blocking.arguments.len() > 128 return false
+    if indirect && blocking.arguments.len() == 128 return false
+    if !nativeWorkerArguments(&machine, &function, &blocking) return false
+    const skip = x64Branch(&machine, 0xe9)
+    const worker = machine.stream.len()
+    nativeWorker(&machine, &blocking, target, indirect)
+    x64PatchHere(&machine, skip)
+    x64(&machine, 0x85c748, 3)
+    x64(&machine, 4294967296 - 176, 4)
+    x64(&machine, 0, 4)
+    nativeResumePoint(&machine)
+    x64Location(&machine, span)
+    x64(&machine, 0xbd8d48, 3)
+    x64(&machine, 4294967296 - 176, 4)
+    x64(&machine, 0xee8948, 3)
+    nativeTaskAddress(&machine, 0x158d48, worker)
+    x64Call(&machine, "fdn_blocking_poll")
+    nativePollReady(&machine)
+    !machine.failed
+}

@@ -1,0 +1,491 @@
+package foundation.compiler
+
+enum nativeCleanup {
+    Contract(u64)
+    Closure
+    Trivial
+    Task
+    Sender
+    Receiver
+    StringValue
+    Variant(u64)
+    Pointer(u64)
+    Embedded(u64)
+}
+
+struct nativeStorage {
+    bits u64 = 0
+    bitOffset u64 = 0
+    signedBits bool = false
+    physical bool = false
+    memory bool = false
+    alignment u64 = 8
+    vectors u64 = 0
+    offset u64 = 0
+    stride u64
+    count u64 = 1
+    cleanup nativeCleanup = .Trivial
+}
+
+fn nativeStagingStorage(
+    &machine nativeMachine,
+    &type semanticType
+) Option<nativeStorage> {
+    match nativeContractOwner(&type) {
+        Some(id): { return .Some(nativeStorage { stride = 8 cleanup = .Contract(id) }) }
+        None: {}
+    }
+    const storage = match type.kind {
+        Function: nativeStorage { stride = 8 cleanup = .Closure }
+        Task: nativeStorage { stride = 8 cleanup = .Task }
+        Sender: nativeStorage { stride = 8 cleanup = .Sender }
+        Receiver: nativeStorage { stride = 8 cleanup = .Receiver }
+        StringValue: nativeStorage { stride = 24 cleanup = .StringValue }
+        Own: {
+            const id = nativeRecordOwner(&type) else { return .None }
+            nativeStorage { stride = 8 cleanup = .Pointer(id) }
+        }
+        StructValue: {
+            const plan = nativeKnownRecord(&machine, type.declaration) else { return .None }
+            if plan.loanOnly return .None
+            nativeStorage {
+                physical = plan.physical
+                alignment = plan.alignment
+                memory = plan.indirect
+                stride = plan.size
+                vectors = plan.vectors
+                cleanup = .Embedded(type.declaration)
+            }
+        }
+        EnumValue: nativeStorage {
+            stride = cU64At(&machine.variantBytes, type.declaration)
+            alignment = cU64At(&machine.variantOffsets, type.declaration)
+            cleanup = .Variant(type.declaration)
+        }
+        _: { return .None }
+    }
+    if storage.stride == 0 return .None
+    .Some(storage)
+}
+
+fn nativeKnownArray(&machine nativeMachine, &type semanticType) Option<nativeStorage> {
+    if !type.kind.Matches("Array") || type.arguments.len() != 1 ||
+        type.declaration == 0 || type.declaration > 4096 return .None
+    var element = semanticTypeArgument(&type, 0)
+    var storage = match nativeMemberWidth(&element) {
+        Some(width): nativeStorage {
+            stride = width
+            vectors = if firFloatingKind(element.kind) { 1 } else { 0 }
+        }
+        None: {
+            const found = nativeStagingStorage(&machine, &element) else { return .None }
+            found
+        }
+    }
+    storage.count = type.declaration
+    if storage.stride > 32768 / storage.count return .None
+    .Some(storage)
+}
+
+fn nativeFieldAt(&machine nativeMachine, index u64) nativeStorage {
+    const field = machine.fields.take(index) else { panic("missing native field layout") }
+    machine.fields.restore(index, field)
+    field
+}
+
+struct nativeVariantInfo {
+    alignment u64 = 8
+    managed bool = false
+    stride u64 = 16
+    pair bool = true
+}
+
+fn nativeMemberWidth(&type semanticType) Option<u64> {
+    if isCSemanticFunction(&type) || nativeCodeType(&type) return .Some(8)
+    firScalarBytes(type.kind, 64)
+}
+
+fn nativePayloadWidth(&program firProgram, &type semanticType) Option<u64> {
+    if nativeEndpoint(type.kind) || type.kind.Matches("Task") return .Some(8)
+    if type.kind.Matches("StringValue") return .Some(24)
+    if type.kind.Matches("Own") {
+        if !monomorphU64Present(nativeRecordOwner(&type)) &&
+            !monomorphU64Present(nativeContractOwner(&type)) return .None
+        return .Some(8)
+    }
+    if type.kind.Matches("EnumValue") {
+        if !firTagOnly(&program, type.declaration) return .None
+        return .Some(8)
+    }
+    if type.kind.Matches("Invalid") || type.kind.Matches("Void") return .Some(0)
+    nativeMemberWidth(&type)
+}
+
+enum nativeVariantState {
+    Unknown
+    Computing
+    Unsupported
+    Ready(nativeVariantInfo)
+}
+
+fn nativeVariantLayout(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    depth u64
+) Option<nativeVariantInfo> {
+    if id >= program.enums.len() || depth > 64 return .None
+    while machine.variants.len() <= id { discard machine.variants.add(.Unknown) }
+    const state = machine.variants.take(id) else { return .None }
+    match state {
+        Unknown: machine.variants.restore(id, .Computing)
+        Ready(plan): {
+            machine.variants.restore(id, .Ready(plan))
+            return .Some(plan)
+        }
+        Computing: {
+            machine.variants.restore(id, .Computing)
+            return .None
+        }
+        Unsupported: {
+            machine.variants.restore(id, .Unsupported)
+            return .None
+        }
+    }
+    const layout = nativeComputeVariant(&machine, &program, id, depth)
+    match layout {
+        None: {
+            setArenaValue<nativeVariantState>(&machine.variants, id, .Unsupported)
+            .None
+        }
+        Some(plan): {
+            setArenaValue<nativeVariantState>(&machine.variants, id, .Ready(plan))
+            .Some(plan)
+        }
+    }
+}
+
+fn nativeComputeVariant(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    depth u64
+) Option<nativeVariantInfo> {
+    if id >= program.enums.len() || depth > 64 return .None
+    const count = firEnumVariantCount(&program, id)
+    var tag u64 = 0
+    var layout = nativeVariantInfo {}
+    while tag < count {
+        var type = firEnumPayloadType(&program, id, tag)
+        if firTypeRequiresDrop(&program, &type) { layout.managed = true }
+        const width = if type.kind.Matches("StructValue") {
+            const plan = nativeRecordLayout(&machine, &program, type.declaration, depth + 1) else {
+                return .None
+            }
+            if plan.loanOnly return .None
+            if plan.alignment > layout.alignment { layout.alignment = plan.alignment }
+            layout.pair = false
+            plan.size
+        } else {
+            if type.kind.Matches("EnumValue") && !firTagOnly(&program, type.declaration) {
+                const child = nativeVariantLayout(
+                    &machine, &program, type.declaration, depth + 1) else { return .None }
+                layout.pair = false
+                if child.alignment > layout.alignment { layout.alignment = child.alignment }
+                child.stride
+            } else {
+                const bytes = nativePayloadWidth(&program, &type) else { return .None }
+                bytes
+            }
+        }
+        if width > 32760 return .None
+        const size = firAlignUp(8 + width, 8)
+        if size > layout.stride { layout.stride = size }
+        if nativeEndpoint(type.kind) || type.kind.Matches("Task") ||
+            type.kind.Matches("Own") ||
+            type.kind.Matches("StringValue") {
+            layout.pair = false
+        }
+        tag += 1
+    }
+    layout.stride = layout.alignment + firAlignUp(layout.stride - 8, layout.alignment)
+    if layout.stride > 32768 return .None
+    .Some(layout)
+}
+
+fn nativeStorageFor(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    depth u64
+) Option<nativeStorage> {
+    const array = type.kind.Matches("Array")
+    const count u64 = if array { type.declaration } else { 1 }
+    if count == 0 || count > 4096 || (array && type.arguments.len() != 1) return .None
+    var element = if array { semanticTypeArgument(&type, 0) } else { copySemanticType(&type) }
+    if element.kind.Matches("StructValue") {
+        const id = element.declaration
+        const plan = nativeRecordLayout(&machine, &program, id, depth + 1) else { return .None }
+        if plan.loanOnly return .None
+        return .Some(nativeStorage {
+            physical = plan.physical
+            memory = plan.indirect
+            alignment = plan.alignment
+            stride = plan.size
+            count = count
+            vectors = plan.vectors
+            cleanup = .Embedded(id)
+        })
+    }
+    match nativeContractOwner(&element) {
+        Some(id): {
+            return .Some(nativeStorage { stride = 8 count = count cleanup = .Contract(id) })
+        }
+        None: {}
+    }
+    if element.kind.Matches("Own") {
+        const id = nativeRecordOwner(&element) else { return .None }
+        return .Some(nativeStorage { stride = 8 count = count cleanup = .Pointer(id) })
+    }
+    if element.kind.Matches("EnumValue") {
+        const layout = nativeVariantLayout(
+            &machine, &program, element.declaration, depth + 1) else { return .None }
+        const stride = layout.stride
+        return .Some(nativeStorage {
+            stride = stride
+            alignment = layout.alignment
+            count = count
+            cleanup = .Variant(element.declaration)
+        })
+    }
+    if nativeEndpoint(element.kind) || element.kind.Matches("Task") {
+        const found = nativeStagingStorage(&machine, &element) else { return .None }
+        var handle = found
+        handle.count = count
+        return .Some(handle)
+    }
+    if element.kind.Matches("StringValue") {
+        return .Some(nativeStorage { stride = 24 count = count cleanup = .StringValue })
+    }
+    if nativeCodeType(&element) {
+        return .Some(nativeStorage { stride = 8 count = count cleanup = .Closure })
+    }
+    const width = nativeMemberWidth(&element) else { return .None }
+    .Some(nativeStorage {
+        physical = true
+        alignment = width
+        stride = width
+        count = count
+        vectors = if firFloatingKind(element.kind) { 1 } else { 0 }
+    })
+}
+
+fn nativeStoreVariant(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    target u64
+) bool {
+    const firExpression { value type as result span } = firExpressionAt(&function, id)
+    const payloadAt = target + cU64At(&machine.variantOffsets, result.declaration)
+    match nativeOperand(&function, id) {
+        ChannelSend(send): {
+            return nativeChannelSend(&machine, &function, send, span, target)
+        }
+        ChannelReceive(receive): {
+            const start = cU64At(&machine.payloadStarts, result.declaration)
+            const payload = machine.payloadTypes.take(start) else { return false }
+            const empty = payload.kind.Matches("Invalid") || payload.kind.Matches("Void")
+            machine.payloadTypes.restore(start, $payload)
+            const address u64 = if empty { 0 } else { payloadAt }
+            return nativeChannelPoll(&machine, receive.receiver, address,
+                false, .Trivial, span, target)
+        }
+        TaskWait(wait): { return nativeTaskWait(&machine, &function, wait, target) }
+        ReplaceValue(operation): {
+            const size = cU64At(&machine.variantBytes, result.declaration)
+            return nativeExchangeStorage(&machine, &function, operation, target, size)
+        }
+        _: {}
+    }
+    if firBoolAt(&machine.variantLayouts, result.declaration) {
+        if !nativeVariant(&machine, &function, id, 0) return false
+        nativeVariantAt(&machine, target, true)
+        return !machine.failed
+    }
+    const item = match value {
+        Field(field): {
+            return nativeCopyField(&machine, &function, field, result.declaration, true, target)
+        }
+        MatchValue(found): {
+            var selection = found
+            return nativeMatch(&machine, &function, &selection, span, 0, false, target)
+        }
+        Conditional(choice): {
+            return nativeChoice(&machine, &function, choice, .Storage, target, 0)
+        }
+        Local(found): {
+            const width = cU64At(&machine.variantBytes, result.declaration)
+            return nativeTransferStorage(&machine, found.local, target, width, false)
+        }
+        Move(found): {
+            const size = cU64At(&machine.variantBytes, result.declaration)
+            return nativeTransferStorage(&machine, found.local, target, size, true)
+        }
+        Call(found): {
+            var call = found
+            const width = cU64At(&machine.variantBytes, result.declaration)
+            if width == 16 {
+                if !nativeDirect(&machine, &function, &call, span, 0, .Direct) return false
+                nativeVariantAt(&machine, target, true)
+                return !machine.failed
+            }
+            if width < 16 return false
+            return nativeDirect(&machine, &function, &call, span, 0, .RecordSlot(target))
+        }
+        EnumValue(found): found
+        _: { return false }
+    }
+    match item.payload {
+        Some(arg): {
+            const type = cExpressionTypeAt(&function, arg)
+            const nested = type.kind.Matches("EnumValue") &&
+                !firBoolAt(&machine.tagOnly, type.declaration)
+            if nativeEndpoint(type.kind) || type.kind.Matches("Task") {
+                if !nativeRegisterResult(&machine, &function, arg, 0) return false
+                x64InitializeElement(&machine, payloadAt, 8)
+                x64LoadConstant(&machine, 0, item.variant)
+                x64InitializeElement(&machine, target, 8)
+                return !machine.failed
+            }
+            if nested || type.kind.Matches("StringValue") || type.kind.Matches("StructValue") {
+                const mark = machine.construction.mark()
+                if !nativeStoreElement(&machine, &function, arg, payloadAt, 0) return false
+                machine.construction.complete(mark)
+                x64(&machine, 0x85c748, 3)
+                x64(&machine, target, 4)
+                x64(&machine, item.variant, 4)
+                return !machine.failed
+            }
+        }
+        None: {}
+    }
+    if !nativeConstructor(&machine, &function, item, 0) return false
+    x64(&machine, 0x858948, 3)
+    x64(&machine, target, 4)
+    x64(&machine, 0x958948, 3)
+    x64(&machine, payloadAt, 4)
+    !machine.failed
+}
+
+fn nativeStoreElement(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    target u64,
+    stride u64
+) bool {
+    if machine.aggregateDepth >= 64 return false
+    machine.aggregateDepth += 1
+    const ok = nativeInitializeElement(&machine, &function, id, target, stride)
+    machine.aggregateDepth -= 1
+    ok
+}
+
+fn nativeInitializeElement(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    target u64,
+    stride u64
+) bool {
+    var type = cExpressionTypeAt(&function, id)
+    if nativeCodeType(&type) {
+        if stride != 8 || !nativeCodeValue(&machine, &function, id, 0) return false
+        x64InitializeElement(&machine, target, 8)
+        return !machine.failed
+    }
+    if nativeEndpoint(type.kind) || type.kind.Matches("Task") {
+        if stride != 8 || !nativeRegisterResult(&machine, &function, id, 0) return false
+        x64InitializeElement(&machine, target, stride)
+        machine.construction.remember($firPendingField { expression = id offset = target })
+        return !machine.failed
+    }
+    match type.kind {
+        StructValue: {
+            const plan = nativeKnownRecord(&machine, type.declaration) else { return false }
+            if !nativeInitializeRecord(&machine, &function, id, plan, target) return false
+        }
+        EnumValue: {
+            if !nativeStoreVariant(&machine, &function, id, target) return false
+        }
+        Own: {
+            if !nativeOwnerValue(&machine, &function, id, 0) return false
+            x64InitializeElement(&machine, target, stride)
+        }
+        StringValue: {
+            if !nativeStoreString(&machine, &function, id, target, false) return false
+        }
+        _: {
+            if !nativeValueWord(type.kind) && !isCSemanticFunction(&type) return false
+            if !nativeValue(&machine, &function, id, 0) return false
+            x64InitializeElement(&machine, target, stride)
+            return true
+        }
+    }
+    machine.construction.remember($firPendingField { expression = id offset = target })
+    true
+}
+
+fn nativeStoreField(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    base u64,
+    storage nativeStorage
+) bool {
+    const target = base + storage.offset
+    if storage.bits != 0 {
+        if !nativeValue(&machine, &function, id, 0) return false
+        x64(&machine, 0x8d8d48, 3)
+        x64(&machine, target, 4)
+        nativeBitField(&machine, storage, true)
+        return !machine.failed
+    }
+    const type = cExpressionTypeAt(&function, id)
+    if !type.kind.Matches("Array") {
+        return nativeStoreElement(&machine, &function, id, target, storage.stride)
+    }
+    const firExpression { value type as source span } = firExpressionAt(&function, id)
+    const size = storage.count * storage.stride
+    var array = match value {
+        Call(found): {
+            var call = found
+            var arrayType = source
+            const vectors = nativeVectors(&arrayType, storage)
+            if !nativeAggregateCall(
+                &machine, &function, &call, span, target, size, vectors, storage.memory) {
+                return false
+            }
+            machine.construction.remember($firPendingField { expression = id offset = target })
+            return true
+        }
+        Move(found): {
+            if !nativeTransferStorage(&machine, found.local, target, size, true) return false
+            machine.construction.remember($firPendingField { expression = id offset = target })
+            return true
+        }
+        Local(found): { return nativeTransferStorage(&machine, found.local, target, size, false) }
+        Array(found): found
+        _: { return false }
+    }
+    if array.elements.len() != storage.count return false
+    var i u64 = 0
+    while i < storage.count {
+        const value = cU64At(&array.elements, i)
+        const offset = target + i * storage.stride
+        if !nativeStoreElement(&machine, &function, value, offset, storage.stride) return false
+        i += 1
+    }
+    true
+}

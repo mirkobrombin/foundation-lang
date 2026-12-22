@@ -1,0 +1,210 @@
+package foundation.compiler
+
+fn nativeSelectDeadline(
+    &machine nativeMachine,
+    &function firFunction,
+    &choice firSelectStatement
+) bool {
+    const target = nativeSlot(&machine, choice.deadlineStorage)
+    match choice.timeoutArm {
+        None: x64LoadConstant(&machine, 0, 0xffffffffffffffff)
+        Some(timer): {
+            match timer.duration {
+                None: x64LoadConstant(&machine, 0, timer.nanoseconds)
+                Some(id): {
+                    if !nativeValue(&machine, &function, id, 0) return false
+                }
+            }
+            x64InitializeElement(&machine, target, 8)
+            x64Call(&machine, "fdn_monotonic_nanoseconds")
+            x64(&machine, 0x850348, 3)
+            x64(&machine, target, 4)
+            const fits = x64Branch(&machine, 0x83)
+            x64LoadConstant(&machine, 0, 0xffffffffffffffff)
+            x64PatchHere(&machine, fits)
+        }
+    }
+    x64InitializeElement(&machine, target, 8)
+    !machine.failed
+}
+
+fn nativeSelectCase(
+    &machine nativeMachine,
+    &function firFunction,
+    arm firSelectOperationArm,
+    offset u64
+) bool {
+    var address u64 = 0
+    if arm.send {
+        match arm.value {
+            None: {}
+            Some(id): {
+                const local = arm.valueStorage else { return false }
+                address = nativeSlot(&machine, local)
+                if !nativeSendPayload(&machine, &function, id, local) return false
+            }
+        }
+    } else {
+        const result = cLocalTypeAt(&function, arm.resultStorage)
+        const size = cU64At(&machine.variantBytes, result.declaration)
+        if size < 16 return false
+        const slot = nativeSlot(&machine, arm.resultStorage)
+        nativeClearWords(&machine, slot, size)
+        const start = cU64At(&machine.payloadStarts, result.declaration)
+        const payload = machine.payloadTypes.take(start) else { return false }
+        if !payload.kind.Matches("Invalid") && !payload.kind.Matches("Void") {
+            address = slot + cU64At(&machine.variantOffsets, result.declaration)
+        }
+        machine.payloadTypes.restore(start, $payload)
+    }
+    const endpoint = nativeSlot(&machine, arm.endpoint)
+    nativeLoadField(&machine, endpoint, 8)
+    x64InitializeElement(&machine, offset, 8)
+    if address == 0 {
+        x64(&machine, 0xc031, 2)
+    } else {
+        x64(&machine, 0x858d48, 3)
+        x64(&machine, address, 4)
+    }
+    x64InitializeElement(&machine, offset + 8, 8)
+    x64LoadConstant(&machine, 0, if arm.send { 1 } else { 2 })
+    x64InitializeElement(&machine, offset + 16, 8)
+    !machine.failed
+}
+
+fn nativeSelectCleanup(
+    &machine nativeMachine,
+    &function firFunction,
+    &choice firSelectStatement,
+    selected u64
+) void {
+    var i u64 = 0
+    while i < choice.operations.len() {
+        const arm = cSelectOperationAt(&choice, i)
+        const index = i
+        i += 1
+        const local = arm.valueStorage else { continue }
+        var type = cLocalTypeAt(&function, local)
+        const payload = nativeChannelStorage(&machine, &type) else { continue }
+        if match payload.cleanup { Trivial: true _: false } continue
+        x64(&machine, 0xbd8148, 3)
+        x64(&machine, selected, 4)
+        x64(&machine, index, 4)
+        const keep = x64Branch(&machine, 0x84)
+        const address = nativeSlot(&machine, local)
+        x64(&machine, 0xbd8d48, 3)
+        x64(&machine, address, 4)
+        nativeDropAt(&machine, payload)
+        x64PatchHere(&machine, keep)
+    }
+}
+
+fn nativeSelectPoll(
+    &machine nativeMachine,
+    &function firFunction,
+    &choice firSelectStatement,
+    span sourceSpan,
+    selected u64
+) bool {
+    const cases = selected + 16
+    var i u64 = 0
+    while i < choice.operations.len() {
+        const arm = cSelectOperationAt(&choice, i)
+        if !nativeSelectCase(&machine, &function, arm, cases + i * 24) return false
+        i += 1
+    }
+    if !nativeSelectDeadline(&machine, &function, &choice) return false
+    nativeResumePoint(&machine)
+    x64Location(&machine, span)
+    nativePollHeader(&machine)
+    x64(&machine, 0xc78948, 3)
+    x64(&machine, 0xb58d48, 3)
+    x64(&machine, cases, 4)
+    x64LoadConstant(&machine, 2, choice.operations.len())
+    const deadline = nativeSlot(&machine, choice.deadlineStorage)
+    x64(&machine, 0x8d8b48, 3)
+    x64(&machine, deadline, 4)
+    x64(&machine, 0x858d4c, 3)
+    x64(&machine, selected, 4)
+    x64Call(&machine, "fdn_channel_poll_select")
+    nativePollReady(&machine)
+    x64InitializeElement(&machine, selected + 8, 4)
+    x64(&machine, 0x01f883, 3)
+    const ready = x64Branch(&machine, 0x84)
+    x64LoadConstant(&machine, 0, 0xffffffffffffffff)
+    x64InitializeElement(&machine, selected, 8)
+    x64PatchHere(&machine, ready)
+    nativeSelectCleanup(&machine, &function, &choice, selected)
+    !machine.failed
+}
+
+fn nativeSelect(
+    &machine nativeMachine,
+    &function firFunction,
+    &choice firSelectStatement,
+    span sourceSpan,
+    depth u64,
+    &ended bool
+) bool {
+    const count = choice.operations.len()
+    if machine.resume.allocation == 0 || count == 0 || count > 1364 return false
+    const base = machine.frameBytes
+    const selected = nativeReserve(&machine, count * 24 + 16) else { return false }
+    if !nativeSelectPoll(&machine, &function, &choice, span, selected) return false
+    const mark = machine.bounds.trail.len()
+    var exits = newArena<u64>()
+    var i u64 = 0
+    while i < count {
+        const arm = cSelectOperationAt(&choice, i)
+        x64(&machine, 0xbd8148, 3)
+        x64(&machine, selected, 4)
+        x64(&machine, i, 4)
+        const miss = x64Branch(&machine, 0x85)
+        if !arm.send {
+            const result = cLocalTypeAt(&function, arm.resultStorage)
+            const storage = nativeMatchStorage {
+                temporary = nativeSlot(&machine, arm.resultStorage)
+                payloadOffset = cU64At(&machine.variantOffsets, result.declaration)
+                size = cU64At(&machine.variantBytes, result.declaration)
+            }
+            if !nativeTakePayload(&machine, &function, arm.binding, .None, storage) return false
+        }
+        var exitsArm = false
+        if !nativeFlowBlock(&machine, &function, arm.body, depth + 1, &exitsArm) return false
+        if !exitsArm { discard exits.add(x64Branch(&machine, 0xe9)) }
+        nativeRestore(&machine.bounds, mark)
+        x64PatchHere(&machine, miss)
+        i += 1
+    }
+    nativeLoadField(&machine, selected + 8, 4)
+    match choice.timeoutArm {
+        None: {}
+        Some(timer): {
+            x64(&machine, 0x04f883, 3)
+            const skip = x64Branch(&machine, 0x85)
+            var exitsTimer = false
+            if !nativeFlowBlock(&machine, &function, timer.body, depth + 1, &exitsTimer) {
+                return false
+            }
+            if !exitsTimer { discard exits.add(x64Branch(&machine, 0xe9)) }
+            nativeRestore(&machine.bounds, mark)
+            x64PatchHere(&machine, skip)
+        }
+    }
+    x64(&machine, 0x02e883, 3)
+    const errorSlot = nativeSlot(&machine, choice.errorLocal)
+    x64InitializeElement(&machine, errorSlot, 8)
+    var exitsError = false
+    if !nativeFlowBlock(&machine, &function, choice.errorBlock, depth + 1, &exitsError) {
+        return false
+    }
+    ended = exitsError && exits.len() == 0
+    nativeRestore(&machine.bounds, mark)
+    i = 0
+    while i < exits.len() {
+        x64PatchHere(&machine, cU64At(&exits, i))
+        i += 1
+    }
+    machine.frameBytes = base
+    !machine.failed
+}

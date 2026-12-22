@@ -1,0 +1,20 @@
+@blocking
+extern c fn seven(a i32, b i32, c i32, d i32, e i32, f i32, g i32) i32 as seven
+
+@blocking
+extern c fn nine(
+    a i32, b i32, c i32, d i32, e i32, f i32, g i32, h i32, i i32
+) String as nine
+
+task worker() i32 {
+    const code = seven(1, 2, 3, 4, 5, 6, 7)
+    if code != 42 return 1
+    const text = nine(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    if text != "stack" return 2
+    0
+}
+
+fn main() i32 {
+    const pending = spawn worker()
+    $pending.wait()
+}

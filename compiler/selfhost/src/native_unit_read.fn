@@ -1,0 +1,188 @@
+package foundation.compiler
+
+import std.bytes
+
+struct nativeUnitReader {
+    limit u64
+    cursor u64 = 0
+    layout nativeUnitLayout = nativeUnitLayout {}
+
+    fn word(&self, data bytes.Bytes) Option<u64> {
+        if self.limit - self.cursor < 4 return .None
+        var value u64 = 0
+        var shift u64 = 0
+        while shift < 32 {
+            const byte = data.At(self.cursor) else error { discard error return .None }
+            value = value | (byte << shift)
+            self.cursor += 1
+            shift += 8
+        }
+        .Some(value)
+    }
+
+    fn blob(&self, data bytes.Bytes) Option<own bytes.Bytes> {
+        const length = self.word(data) else { return .None }
+        if length > self.limit - self.cursor return .None
+        const end = self.cursor + length
+        const value = data.Slice(self.cursor, end) else error { discard error return .None }
+        self.cursor = end
+        .Some(value)
+    }
+
+    fn string(&self, data bytes.Bytes) Option<String> {
+        const value = self.blob(data) else { return .None }
+        const decoded = value.Text() else error { discard error return .None }
+        .Some(decoded)
+    }
+
+    fn count(&self, data bytes.Bytes, width u64) Option<u64> {
+        const length = self.word(data) else { return .None }
+        if length > (self.limit - self.cursor) / width || !self.layout.begin(length) return .None
+        .Some(length)
+    }
+
+    fn references(
+        &self,
+        data bytes.Bytes,
+        code bytes.Bytes,
+        &refs nativeReferences,
+        literal bool
+    ) bool {
+        const count = self.count(data, 8) else { return false }
+        const ordinary nativeUnitOperand = if literal {.Literal } else {.Call }
+        while refs.uses.len() < count {
+            const offset = self.word(data) else { return false }
+            const tagged = self.word(data) else { return false }
+            const got = tagged >= 0x80000000
+            if literal && got return false
+            const index = tagged & 0x7fffffff
+            const kind = if got { nativeUnitOperand.Global } else { ordinary }
+            if index > refs.names.len() || !self.layout.rel32(code, offset, kind) return false
+            if index == refs.names.len() {
+                const name = self.string(data) else { return false }
+                if !nativeUnitName(index, name, literal) return false
+                if !addSemanticTableSymbol(&refs.names, name, index) return false
+            }
+            discard refs.uses.add(nativeReference { offset = offset index = index got = got })
+        }
+        true
+    }
+
+    fn direct(
+        &self,
+        data bytes.Bytes,
+        code bytes.Bytes,
+        &keys firCacheIndex
+    ) Option<nativeDirectSite> {
+        const offset = self.word(data) else { return .None }
+        const count = self.word(data) else { return .None }
+        const flags = self.word(data) else { return .None }
+        if !nativeUnitCall(count, flags) return .None
+        const addressOnly = (flags & 8) != 0
+        const kind nativeUnitOperand = if addressOnly {.Address } else {.Call }
+        if !self.layout.rel32(code, offset, kind) return .None
+        const name = self.string(data) else { return .None }
+        if !name return .None
+        const id = keys.functions.resolve(name) else { return .None }
+        .Some(nativeDirectSite {
+            offset = offset
+            function = id
+            count = count
+            indirect = (flags & 1) != 0
+            taskFactory = (flags & 2) != 0
+            worker = (flags & 4) != 0
+            addressOnly = addressOnly
+        })
+    }
+
+    fn dropCall(
+        &self,
+        data bytes.Bytes,
+        code bytes.Bytes,
+        &keys firCacheIndex
+    ) Option<nativeDropSite> {
+        const offset = self.word(data) else { return .None }
+        if !self.layout.rel32(code, offset, .Call) return .None
+        const tag = self.word(data) else { return .None }
+        if tag > 2 return .None
+        const name = self.string(data) else { return .None }
+        if !name return .None
+        const selected = if tag == 0 {
+            keys.variants.resolve(name)
+        } else {
+            keys.records.resolve(name)
+        }
+        const id = selected else { return .None }
+        const kind nativeDropKind = if tag == 0 {
+            .Variant
+        } else {
+            if tag == 1 {.Pointer } else {.Embedded }
+        }
+        .Some(nativeDropSite { offset = offset declaration = id kind = kind })
+    }
+
+    fn trap(&self, data bytes.Bytes, code bytes.Bytes) Option<nativeTrap> {
+        const branch = self.word(data) else { return .None }
+        if !self.layout.rel32(code, branch, .Guard) return .None
+        const offset = self.word(data) else { return .None }
+        const length = self.word(data) else { return .None }
+        if length > 0xffffffff - offset return .None
+        const line = self.word(data) else { return .None }
+        const column = self.word(data) else { return .None }
+        const source = self.word(data) else { return .None }
+        const message = self.string(data) else { return .None }
+        if !message return .None
+        .Some(nativeTrap {
+            branch = branch
+            position = sourceSpan {
+                offset = offset
+                length = length
+                line = line
+                column = column
+                source = source
+            }
+            message = message
+        })
+    }
+
+    fn sites(&self, data bytes.Bytes, code bytes.Bytes, &keys firCacheIndex) Option<nativeSites> {
+        var sites = nativeSites {}
+        if !self.references(data, code, &sites.calls, false) return .None
+        if !self.references(data, code, &sites.literals, true) return .None
+        const direct = self.count(data, 16) else { return .None }
+        while sites.direct.len() < direct {
+            const site = self.direct(data, code, &keys) else { return .None }
+            discard sites.direct.add($site)
+        }
+        const drops = self.count(data, 12) else { return .None }
+        while sites.dropCalls.len() < drops {
+            const site = self.dropCall(data, code, &keys) else { return .None }
+            discard sites.dropCalls.add($site)
+        }
+        const traps = self.count(data, 28) else { return .None }
+        while sites.traps.len() < traps {
+            const trap = self.trap(data, code) else { return .None }
+            discard sites.traps.add($trap)
+        }
+        .Some(sites)
+    }
+}
+
+fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex) Option<nativeUnit> {
+    const length = data.Len() else error { discard error return .None }
+    if length > nativeUnitLimit() return .None
+    var reader = nativeUnitReader { limit = length }
+    const magic = reader.word(data) else { return .None }
+    if magic != nativeUnitMagic() return .None
+    const entry = reader.word(data) else { return .None }
+    const factory = reader.word(data) else { return .None }
+    if factory > 1 return .None
+    const code = reader.blob(data) else { return .None }
+    const size = code.Len() else error { discard error return .None }
+    if entry >= size return .None
+    reader.layout.size = size
+    reader.layout.entry = entry
+    const sites = reader.sites(data, code, &keys) else { return .None }
+    if reader.cursor != length return .None
+    .Some(nativeUnit { code = code sites = sites entry = entry factory = factory == 1 })
+}

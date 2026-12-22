@@ -1,0 +1,109 @@
+package foundation.compiler
+
+fn nativeDiscardStorage(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    storage nativeStorage,
+    site Option<sourceSpan>
+) bool {
+    const base = machine.frameBytes
+    const mark = machine.construction.mark()
+    const size = firAlignUp(storage.count * storage.stride, 8)
+    const moved = match nativeOperand(&function, id) {
+        Move(found): Option<u64>.Some(found.local)
+        _: Option<u64>.None
+    }
+    const offset = match moved {
+        Some(local): nativeSlot(&machine, local)
+        None: {
+            const slot = nativeReserve(&machine, size) else { return false }
+            if !nativeStoreField(&machine, &function, id, slot, storage) return false
+            machine.construction.complete(mark)
+            slot
+        }
+    }
+    if match storage.cleanup { Task: true _: false } {
+        match site {
+            Some(span): x64Location(&machine, span)
+            None: {}
+        }
+    }
+    nativeDropTemporary(&machine, offset, storage)
+    if monomorphU64Present(moved) { nativeClearWords(&machine, offset, size) }
+    machine.frameBytes = base
+    !machine.failed
+}
+
+fn nativeExchangeScalar(
+    &machine nativeMachine,
+    &function firFunction,
+    operation firReplaceExpression,
+    kind semanticTypeKind,
+    depth u64
+) bool {
+    const width = firScalarBytes(kind, 64) else { return false }
+    if !nativeValue(&machine, &function, operation.value, depth + 1) return false
+    match nativeLocalID(&function, operation.target) {
+        Some(local): {
+            nativeTransfer(&machine, local, false, true)
+            nativeTransfer(&machine, local, true, false)
+            nativeForget(&machine.bounds, local)
+            x64(&machine, 0xc88948, 3)
+        }
+        None: {
+            const base = machine.frameBytes
+            const slot = nativeReserve(&machine, 8) else { return false }
+            x64InitializeElement(&machine, slot, 8)
+            if !nativeScalarPointer(&machine, &function, operation.target) return false
+            x64(&machine, 0xc18948, 3)
+            x64(&machine, 0x958b48, 3)
+            x64(&machine, slot, 4)
+            nativeReadPointer(&machine, width)
+            nativeStorePointer(&machine, width, 2)
+            machine.frameBytes = base
+        }
+    }
+    !machine.failed
+}
+
+/// Construct into fresh storage before resolving the destination exactly once.
+fn nativeExchangeStorage(
+    &machine nativeMachine,
+    &function firFunction,
+    operation firReplaceExpression,
+    target u64,
+    size u64
+) bool {
+    if size == 0 || size > 32768 return false
+    const mark = machine.construction.mark()
+    if !nativeStoreElement(&machine, &function, operation.value, target, size) {
+        return false
+    }
+    if !nativeDestination(&machine, &function, operation.target) return false
+    machine.construction.complete(mark)
+    var part u64 = 0
+    while part + 8 <= size {
+        x64(&machine, 0x888b48, 3)
+        x64(&machine, part, 4)
+        x64(&machine, 0x958b48, 3)
+        x64(&machine, target + part, 4)
+        x64(&machine, 0x908948, 3)
+        x64(&machine, part, 4)
+        x64(&machine, 0x8d8948, 3)
+        x64(&machine, target + part, 4)
+        part += 8
+    }
+    while part < size {
+        x64(&machine, 0x888a, 2)
+        x64(&machine, part, 4)
+        x64(&machine, 0x958a, 2)
+        x64(&machine, target + part, 4)
+        x64(&machine, 0x9088, 2)
+        x64(&machine, part, 4)
+        x64(&machine, 0x8d88, 2)
+        x64(&machine, target + part, 4)
+        part += 1
+    }
+    !machine.failed
+}

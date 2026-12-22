@@ -1,0 +1,177 @@
+package foundation.compiler
+
+import std.bytes
+import std.format
+import std.text
+
+enum firCacheEdge {
+    Function(u64)
+    Record(u64)
+    Variant(u64)
+    Contract(u64)
+}
+
+struct firCacheShape {
+    digest String
+    dependencies own arena<firCacheEdge>
+    epoch u64 = 0
+}
+
+struct firDataKey {
+    name String
+    threadLocal bool
+}
+
+struct firCacheIndex {
+    globals own arena<firDataKey> = newArena<firDataKey>()
+    functions firCacheNames = firCacheNames {}
+    records firCacheNames = firCacheNames {}
+    contracts firCacheNames = firCacheNames {}
+    contractLayouts own arena<firCacheShape> = newArena<firCacheShape>()
+    variants firCacheNames = firCacheNames {}
+    signatures own arena<firCacheShape> = newArena<firCacheShape>()
+    layouts own arena<firCacheShape> = newArena<firCacheShape>()
+    tags own arena<firCacheShape> = newArena<firCacheShape>()
+    epoch u64 = 0
+}
+
+/// Numbers are delimited and strings are byte counted. Dense IDs are
+/// meaningful only inside a single body and never identify dependencies.
+struct firFingerprint {
+    hash own bytes.Sha256 = bytes.NewSha256()
+    edges own arena<firCacheEdge> = newArena<firCacheEdge>()
+    failed bool = false
+
+    fn number(&self, value u64) void {
+        if self.failed return
+        const part = if value == 0 { "0:" } else {
+            if value == 1 { "1:" } else { format.U64(value) + ":" }
+        }
+        if !writeDigestText(&self.hash, part) { self.failed = true }
+    }
+
+    fn flag(&self, value bool) void {
+        self.number(if value { 1 } else { 0 })
+    }
+
+    fn string(&self, value String) void {
+        self.number(text.ByteLen(value))
+        if !self.failed && !writeDigestText(&self.hash, value) { self.failed = true }
+    }
+
+    fn position(&self, value sourceSpan) void {
+        self.number(value.line)
+        self.number(value.column)
+    }
+
+    fn optional(&self, value Option<u64>) void {
+        match value {
+            None: self.flag(false)
+            Some(found): {
+                self.flag(true)
+                self.number(found)
+            }
+        }
+    }
+
+    fn numbers(&self, &values arena<u64>) void {
+        self.number(values.len())
+        var i u64 = 0
+        while i < values.len() {
+            self.number(cU64At(&values, i))
+            i += 1
+        }
+    }
+
+    fn flags(&self, &values arena<bool>) void {
+        self.number(values.len())
+        var i u64 = 0
+        while i < values.len() {
+            self.flag(firBoolAt(&values, i))
+            i += 1
+        }
+    }
+
+    fn reference(&self, $name Option<String>, edge firCacheEdge) void {
+        const key = name else { self.failed = true return }
+        self.string(key)
+        discard self.edges.add(edge)
+    }
+
+    fn finish(&self) String {
+        if self.failed return ""
+        const digest = self.hash.Finish() else error { discard error return "" }
+        packageDigestHex(digest)
+    }
+
+    fn shape(&self) firCacheShape {
+        const digest = self.finish()
+        const dependencies = replace self.edges with newArena<firCacheEdge>()
+        firCacheShape { digest = digest dependencies = dependencies }
+    }
+}
+
+fn firFingerprintTarget(&out firFingerprint, &keys firCacheIndex, id u64) void {
+    out.reference($keys.functions.name(id), .Function(id))
+}
+
+fn firFingerprintType(&out firFingerprint, &keys firCacheIndex, &type semanticType) void {
+    out.string(semanticTypeName(type.kind))
+    const id = type.declaration
+    match type.kind {
+        StructValue: out.reference($keys.records.name(id), .Record(id))
+        EnumValue: out.reference($keys.variants.name(id), .Variant(id))
+        ContractValue: out.reference($keys.contracts.name(id), .Contract(id))
+        Parameter: { out.failed = true }
+        _: out.number(id)
+    }
+    out.number(type.arguments.len())
+    var i u64 = 0
+    while i < type.arguments.len() && !out.failed {
+        var child = semanticTypeArgument(&type, i)
+        firFingerprintType(&out, &keys, &child)
+        i += 1
+    }
+}
+
+fn firIncludeShape(
+    &out firFingerprint,
+    &shapes arena<firCacheShape>,
+    id u64,
+    epoch u64
+) void {
+    const found = shapes.take(id) else { out.failed = true return }
+    var shape = found
+    if shape.epoch != epoch {
+        shape.epoch = epoch
+        if shape.digest == "" { out.failed = true }
+        out.string(shape.digest)
+        var i u64 = 0
+        while i < shape.dependencies.len() {
+            const edge = shape.dependencies.take(i) else { out.failed = true break }
+            discard out.edges.add(edge)
+            shape.dependencies.restore(i, edge)
+            i += 1
+        }
+    }
+    shapes.restore(id, $shape)
+}
+
+/// Each reachable layout or signature contributes once, in first-use order.
+/// A recursive type may point back to a shape already visited in this walk.
+fn firFinishFingerprint(&out firFingerprint, &keys firCacheIndex) String {
+    keys.epoch += 1
+    const epoch = keys.epoch
+    var i u64 = 0
+    while i < out.edges.len() && !out.failed {
+        const edge = out.edges.take(i) else { return "" }
+        match edge {
+            Function(id): firIncludeShape(&out, &keys.signatures, id, epoch)
+            Record(id): firIncludeShape(&out, &keys.layouts, id, epoch)
+            Contract(id): firIncludeShape(&out, &keys.contractLayouts, id, epoch)
+            Variant(id): firIncludeShape(&out, &keys.tags, id, epoch)
+        }
+        i += 1
+    }
+    out.finish()
+}

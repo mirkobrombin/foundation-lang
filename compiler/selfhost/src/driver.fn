@@ -6,7 +6,10 @@ import std.parse
 import std.text
 
 fn compilerUsage() String {
-    "usage:\n" +
+    const profile = if compilerHasLlvm() { "" } else {
+        "Host-only compiler: native by default, C with --backend c. No LLVM or JIT.\n"
+    }
+    profile + "usage:\n" +
         "  foundationc cc <clang-option>...\n" +
         "  foundationc c++ <clang-option>...\n" +
         "  foundationc check <source-or-project> " +
@@ -26,6 +29,8 @@ fn compilerUsage() String {
         "[--target <platform>]\n" +
         "  foundationc emit-app-host <source-or-project> " +
         "-o <output.fn> [--target <platform>]\n" +
+        "  foundationc emit-native <source-or-project> -o <output.o> " +
+        "(experimental, Linux x86-64)\n" +
         "  foundationc emit-llvm <source-or-project> -o <output.ll> " +
         "[<target-option>]...\n" +
         "  foundationc emit-metadata <source-or-project> -o <output.json> " +
@@ -40,21 +45,21 @@ fn compilerUsage() String {
         "  foundationc emit-openapi <source-or-project> -o <output.json> " +
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
-        "[--backend <llvm|c>] [--resident] [--incremental-cache <directory>] " +
+        "[--backend <llvm|c|forge|native>] [--resident] [--incremental-cache <directory>] " +
         "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--max-errors <count>] " +
         "[--report <path>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
-        "--kind <static|shared> [--abi <c|fn>] [--pic] [--backend <llvm|c>] " +
+        "--kind <static|shared> [--abi <c|fn>] [--pic] [--backend <llvm|c|forge|native>] " +
         "[--native <input>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc run <source-or-project> " +
-        "[--backend <llvm|c>] [--native <input>] " +
+        "[--backend <llvm|c|forge|native>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]... [-- <argument>...]\n" +
         "  foundationc test <source-or-project> " +
-        "[--backend <llvm|c>] [--native <input>] " +
+        "[--backend <llvm|c|forge|native>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]... [--shard <index/count>] [--no-run -o <directory>]\n" +
         "  foundationc package " +
@@ -77,6 +82,7 @@ fn parseCompilerTarget(value String) Option<targetPlatform> {
 }
 
 fn parseCompilerBackend(value String) Option<compilerBackend> {
+    if value == "forge" || value == "native" return .Some(.Native)
     if value == "llvm" return .Some(.Llvm)
     if value == "c" return .Some(.C)
     .None
@@ -492,6 +498,10 @@ fn runCompilerCommand(args [String]) Option<i32> {
         return .Some(0)
     }
     if command == "cc" || command == "c++" {
+        if !compilerHasLlvm() {
+            compilerProcessFailure("the Clang driver requires a compiler built with LLVM")
+            return .Some(2)
+        }
         return .Some(runCompilerClang(args, command == "c++"))
     }
     if command == "package" {
@@ -674,6 +684,9 @@ fn runCompilerCommand(args [String]) Option<i32> {
             }
         }
     }
+    if command == "emit-native" && len(args) == 4 && compilerArgument(args, 2) == "-o" {
+        return .Some(runCompilerEmitNative(compilerArgument(args, 1), compilerArgument(args, 3)))
+    }
     if command == "emit-llvm" {
         match parseCompilerOutputTargetOptions(args) {
             None: {
@@ -712,6 +725,10 @@ fn runCompilerCommand(args [String]) Option<i32> {
                 return .None
             }
             Some(found): found
+        }
+        if request.fnLibrary && match options.backend { Native: true _: false } {
+            compilerProcessFailure("package shared libraries require the LLVM backend")
+            return .Some(2)
         }
         if request.fnLibrary {
             return .Some(runCompilerBuildFnLibrary(

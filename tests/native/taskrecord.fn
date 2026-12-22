@@ -1,0 +1,19 @@
+struct Pending {
+    job Task<i32>
+}
+
+task number() i32 {
+    42
+}
+
+fn start() Pending {
+    Pending { job = spawn number() }
+}
+
+fn main() i32 {
+    const Pending { job } = start()
+    if $job.wait() != 42 return 1
+    const unused = start()
+    discard unused
+    0
+}

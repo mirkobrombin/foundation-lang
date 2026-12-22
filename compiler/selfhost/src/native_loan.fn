@@ -1,0 +1,114 @@
+package foundation.compiler
+
+struct nativeTemporary {
+    cleanup nativeCleanup
+    offset u64
+    arrayCount u64 = 0
+    arrayStride u64 = 0
+}
+
+fn nativeBorrowedField(&function firFunction, id u64) bool {
+    var base = id
+    var depth u64 = 0
+    while depth < 64 {
+        depth += 1
+        match nativeOperand(&function, base) {
+            Field(field): { base = field.base }
+            Ownership(loan): {
+                return base != id && !firOwnershipOwn(loan.operation) &&
+                    firIsPlaceExpression(&function, loan.operand)
+            }
+            _: { return false }
+        }
+    }
+    false
+}
+
+fn nativeAggregateLoan(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64
+) bool {
+    const source = match nativeOperand(&function, id) {
+        Ownership(found): {
+            var loan = found
+            if !firTemporaryBorrow(&function, &loan) || nativeBorrowedField(&function, loan.operand) {
+                return nativeLoanAddress(&machine, &function, id)
+            }
+            loan.operand
+        }
+        _: { return nativeLoanAddress(&machine, &function, id) }
+    }
+    var type = cExpressionTypeAt(&function, source)
+    const owned = type.kind.Matches("Own")
+    if !owned && !type.kind.Matches("StructValue") && !type.kind.Matches("EnumValue") {
+        return false
+    }
+    const storage = nativeStagingStorage(&machine, &type) else { return false }
+    const offset = nativeReserve(&machine, storage.stride) else { return false }
+    if !nativeStoreElement(&machine, &function, source, offset, storage.stride) return false
+    discard machine.loans.add(nativeTemporary { cleanup = storage.cleanup offset = offset })
+    machine.construction.remember($firPendingField { expression = source offset = offset })
+    x64(&machine, if owned { 0x858b48 } else { 0x858d48 }, 3)
+    x64(&machine, offset, 4)
+    !machine.failed
+}
+
+fn nativeStringArgument(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    depth u64
+) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    if !type.kind.Matches("StringValue") return false
+    match value {
+        Call(found): {
+            x64(&machine, 0x20ec8348, 4)
+            var call = found
+            return nativeDirect(&machine, &function, &call, span, depth, .StringArgument)
+        }
+        _: { return nativeStringValue(&machine, &function, id, depth) }
+    }
+}
+
+fn nativeStringLoan(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    depth u64
+) bool {
+    const offset = nativeReserve(&machine, 24) else { return false }
+    if !nativeStringArgument(&machine, &function, id, depth) return false
+    nativePopString(&machine, offset)
+    discard machine.loans.add(nativeTemporary { cleanup = .StringValue offset = offset })
+    machine.construction.remember($firPendingField { expression = id offset = offset })
+    x64(&machine, 0x858d48, 3)
+    x64(&machine, offset, 4)
+    !machine.failed
+}
+
+/// The caller's argument area is still live and aligned. Save both result
+/// words before running destructors, including those from nested calls.
+fn nativeReleaseLoans(&machine nativeMachine, first u64) void {
+    if machine.loans.len() == first return
+    x64(&machine, 0x5250, 2)
+    var i = machine.loans.len()
+    while i > first {
+        i -= 1
+        const loan = machine.loans.take(i) else { panic("missing argument temporary") }
+        if loan.arrayCount != 0 {
+            nativeDropOwnedArray(&machine, loan.offset, nativeStorage {
+                stride = loan.arrayStride
+                count = loan.arrayCount
+                cleanup = loan.cleanup
+            })
+            continue
+        }
+        x64(&machine, 0xbd8d48, 3)
+        x64(&machine, loan.offset, 4)
+        nativeDropOne(&machine, loan.cleanup)
+    }
+    machine.loans.truncate(first)
+    x64(&machine, 0x585a, 2)
+}

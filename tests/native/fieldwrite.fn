@@ -1,0 +1,40 @@
+struct State {
+    active bool
+    code i32
+    text String
+    count u64
+    last bool
+}
+
+fn next(n i32) i32 {
+    print("next")
+    n + 2
+}
+
+fn main() i32 {
+    var state = own State {
+        active = false
+        code = 8
+        text = "ab" + "cd"
+        count = 18446744073709551615
+        last = true
+    }
+    const last = state.last
+    state.active = last
+    const original = state.code
+    state.code -= next(original)
+    state.count -= 5
+    state.last = false
+    if !state.active || state.last || state.code != -2 return 1
+    if state.count != 18446744073709551610 || state.text != "abcd" return 2
+    state.count = 42
+    const updated = state.code
+    state.code = next(updated)
+    if state.count != 42 || state.code != 0 return 3
+    var plain = State { active = true code = 21 text = "ok" count = 6 last = false }
+    plain.code *= 2
+    plain.count += 1
+    if plain.code != 42 || plain.count != 7 || !plain.active || plain.last return 4
+    print(state.text)
+    0
+}

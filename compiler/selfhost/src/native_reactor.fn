@@ -1,0 +1,132 @@
+package foundation.compiler
+
+struct nativeReactorTarget {
+    id u64
+    start String
+    cancel Option<String>
+}
+
+fn nativePlanReactors(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const id = i
+        i += 1
+        if !firExpressionTypeKind(&function, id).Matches("I32") continue
+        const target = match nativeOperand(&function, id) {
+            CallbackCall(call): call.function
+            _: { continue }
+        }
+        var callee = cFunctionAt(&program, target)
+        if !callee.callback || callee.variadic || !callee.returnType.kind.Matches("I32") {
+            return false
+        }
+        const symbol = firExternalSymbol(&callee) else { return false }
+        const cancel = replace callee.callbackCancelSymbol with .None
+        discard machine.resume.reactors.add(nativeReactorTarget {
+            id = target
+            start = symbol
+            cancel = cancel
+        })
+    }
+    true
+}
+
+fn nativeReactorPoll(
+    &machine nativeMachine,
+    &function firFunction,
+    $input firCallbackCallExpression,
+    span sourceSpan,
+    target u64
+) bool {
+    var call = input
+    if call.arguments.len() > 5 || machine.resume.allocation == 0 return false
+    var i u64 = 0
+    while i < machine.resume.reactors.len() {
+        const entry = machine.resume.reactors.take(i) else { return false }
+        if entry.id == call.function {
+            var plan = entry
+            const ok = nativeReactorSite(&machine, &function, $call, span, target, &plan)
+            machine.resume.reactors.restore(i, $plan)
+            return ok
+        }
+        machine.resume.reactors.restore(i, $entry)
+        i += 1
+    }
+    false
+}
+
+fn nativeReactorSite(
+    &machine nativeMachine,
+    &function firFunction,
+    $input firCallbackCallExpression,
+    span sourceSpan,
+    target u64,
+    &plan nativeReactorTarget
+) bool {
+    var call = input
+    var work = firBlockingCallExpression {
+        function = call.function
+        arguments = replace call.arguments with newArena<u64>()
+        argumentStorages = replace call.argumentStorages with newArena<u64>()
+        argumentParameters = replace call.argumentParameters with newArena<u64>()
+        resultStorage = .Some(call.resultStorage)
+    }
+    if !nativeWorkerArguments(&machine, &function, &work) return false
+    const skip = x64Branch(&machine, 0xe9)
+    const start = machine.stream.len()
+    x64(&machine, 0xfb894853, 4)
+    x64(&machine, 0xf08948, 3)
+    nativeWorkerRegisters(&machine, &work, 0)
+    const reg = nativeArgumentRegister(work.argumentStorages.len())
+    x64(&machine, 0x48 + reg / 8, 1)
+    x64(&machine, 0x89, 1)
+    x64(&machine, 0xc0 + reg % 8, 1)
+    x64Call(&machine, plan.start)
+    x64(&machine, 0xc35b, 2)
+    const cancelAt = machine.stream.len()
+    const cancel = replace plan.cancel with .None
+    const cancellable = match cancel {
+        Some(symbol): {
+            x64(&machine, 0xbf8b48, 3)
+            x64(&machine, 4294967296 - 184, 4)
+            x64(&machine, 0xff8548, 3)
+            const ready = x64Branch(&machine, 0x85)
+            x64(&machine, 0x50, 1)
+            x64String(&machine, 0x3d8d48, "callback cancellation has no operation")
+            x64Call(&machine, "fdn_panic_cstr")
+            x64(&machine, 0x0b0f, 2)
+            x64PatchHere(&machine, ready)
+            x64(&machine, 0x50, 1)
+            x64Call(&machine, symbol)
+            x64(&machine, 0xc358, 2)
+            plan.cancel = .Some(symbol)
+            true
+        }
+        None: false
+    }
+    x64PatchHere(&machine, skip)
+    nativeResumePoint(&machine)
+    x64Location(&machine, span)
+    x64(&machine, 0xbd8d48, 3)
+    x64(&machine, 4294967296 - 184, 4)
+    x64(&machine, 0xee8948, 3)
+    nativeTaskAddress(&machine, 0x158d48, start)
+    if cancellable {
+        nativeTaskAddress(&machine, 0x0d8d48, cancelAt)
+    } else {
+        x64(&machine, 0xc931, 2)
+    }
+    x64(&machine, 0x858d4c, 3)
+    const status = nativeSlot(&machine, call.resultStorage)
+    x64(&machine, status, 4)
+    x64Call(&machine, "fdn_reactor_poll")
+    nativePollReady(&machine)
+    nativeLoadField(&machine, status, 4)
+    nativeTransfer(&machine, target, true, false)
+    nativeForget(&machine.bounds, target)
+    !machine.failed
+}

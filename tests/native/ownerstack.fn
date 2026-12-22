@@ -1,0 +1,21 @@
+struct Packet {
+    label String
+    code i32
+}
+
+fn transfer(a i32, b i32, c i32, d i32, e i32, f i32, $packet own Packet) own Packet {
+    if a + b + c + d + e + f != packet.code { panic("bad arguments") }
+    print(packet.label)
+    $packet
+}
+
+fn consume($packet own Packet) i32 {
+    if packet.label != "packet" return 1
+    packet.code - 21
+}
+
+fn main() i32 {
+    const packet = own Packet { label = "pac" + "ket" code = 21 }
+    const received = transfer(1, 2, 3, 4, 5, 6, $packet)
+    consume($received)
+}

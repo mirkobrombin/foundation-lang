@@ -1,0 +1,41 @@
+struct Page {
+    taken [3]bool
+    data [3]i16
+    guard usize
+}
+
+fn next(&calls usize) usize {
+    calls += 1
+    print("index")
+    calls + 0
+}
+
+fn adjust(&value i16) void {
+    value += 7
+}
+
+fn amount() i16 {
+    print("amount")
+    5
+}
+
+fn update(&page Page, start usize) i32 {
+    var calls = start
+    if !page.taken[next(&calls)] return 1
+    page.taken[1] = false
+    page.data[next(&calls)] += amount()
+    adjust(&page.data[2])
+    if page.taken[1] || !page.taken[2] || calls != 2 return 2
+    if page.data[0] != -123 || page.data[1] != 33 || page.data[2] != -8 return 3
+    if page.guard != 12345 return 4
+    0
+}
+
+fn main(args [String]) i32 {
+    var page = own Page {
+        taken = [false, true, true]
+        data = [-123, 33, -20]
+        guard = 12345
+    }
+    update(&page, len(args))
+}

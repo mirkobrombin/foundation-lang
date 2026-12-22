@@ -1,0 +1,257 @@
+package foundation.compiler
+
+struct nativeWorkflowInput {
+    slot u64
+    borrowed bool
+    compact bool = false
+}
+
+fn nativeWorkflowCall(
+    &machine nativeMachine,
+    &target firFunction,
+    id u64,
+    input nativeWorkflowInput,
+    result u64
+) bool {
+    if target.parameters.len() != 1 return false
+    const indirect = nativeIndirectResult(&machine, &target.returnType)
+    var layout = nativeArguments {}
+    if indirect { layout.next = 1 }
+    const local = cU64At(&target.parameters, 0)
+    var type = cLocalTypeAt(&target, local)
+    const slot = nativeClassify(&machine, &layout, &type)
+    discard layout.slots.add(slot)
+    const size = firAlignUp(slot.width, 16)
+    x64(&machine, 0xec8148, 3)
+    x64(&machine, size, 4)
+    if type.kind.Matches("View") && !input.borrowed {
+        x64(&machine, 0x858d48, 3)
+        x64(&machine, input.slot, 4)
+        x64(&machine, 0x24048948, 4)
+    } else {
+        if input.borrowed && !type.kind.Matches("View") return false
+        x64(&machine, 0xb58d48, 3)
+        x64(&machine, input.slot, 4)
+        x64(&machine, 0xe78948, 3)
+        if input.compact {
+            if slot.width != 16 return false
+            nativeCopyWords(&machine, 8)
+            x64(&machine, 0xc031, 2)
+            x64(&machine, 0xab48, 2)
+        } else {
+            nativeCopyWords(&machine, slot.width)
+        }
+    }
+    if indirect {
+        x64(&machine, 0xbd8d48, 3)
+        x64(&machine, result, 4)
+    }
+    nativeLoadArguments(&machine, &layout)
+    nativeQueueCall(&machine, id, 1, indirect, false)
+    x64(&machine, 0xc48148, 3)
+    x64(&machine, size, 4)
+    if !indirect { nativeVariantAt(&machine, result, true) }
+    !machine.failed
+}
+
+fn nativeWorkflowSuccess(&machine nativeMachine, result u64) u64 {
+    x64(&machine, 0xbd8348, 3)
+    x64(&machine, result, 4)
+    x64(&machine, 0, 1)
+    x64Branch(&machine, 0x84)
+}
+
+fn nativeWorkflowStep(
+    &machine nativeMachine,
+    &target firFunction,
+    &step firWorkflowStep,
+    input nativeWorkflowInput,
+    result u64,
+    attempt u64
+) bool {
+    if step.attempts <= 1 {
+        return nativeWorkflowCall(&machine, &target, step.function, input, result)
+    }
+    if step.attempts > 4294967295 return false
+    nativeClearWords(&machine, attempt, 8)
+    const start = machine.stream.len()
+    if !nativeWorkflowCall(&machine, &target, step.function, input, result) return false
+    const success = nativeWorkflowSuccess(&machine, result)
+    x64(&machine, 0xbd81, 2)
+    x64(&machine, attempt, 4)
+    x64(&machine, step.attempts - 1, 4)
+    const exhausted = x64Branch(&machine, 0x83)
+    nativeDropAddress(&machine, false, result, 0)
+    nativeDropOne(&machine, .Variant(target.returnType.declaration))
+    x64(&machine, 0xbd8b, 2)
+    x64(&machine, attempt, 4)
+    x64Call(&machine, "fdn_retry_wait")
+    x64(&machine, 0x85ff, 2)
+    x64(&machine, attempt, 4)
+    const again = x64Branch(&machine, 0xe9)
+    x64Relative(&machine, again, start)
+    x64PatchHere(&machine, exhausted)
+    x64PatchHere(&machine, success)
+    !machine.failed
+}
+
+fn nativeWorkflowTag(&machine nativeMachine, result u64) void {
+    x64(&machine, 0x85c748, 3)
+    x64(&machine, result, 4)
+    x64(&machine, 1, 4)
+}
+
+fn nativeWorkflowUnwind(
+    &machine nativeMachine,
+    &program firProgram,
+    &workflow firWorkflowFunction,
+    &failures arena<u64>,
+    input nativeWorkflowInput,
+    failure u64,
+    scratch u64
+) bool {
+    const plan = nativeKnownRecord(&machine, workflow.failureDetailsType.declaration) else {
+        return false
+    }
+    if plan.count != 3 return false
+    const original = nativeFieldAt(&machine, plan.start)
+    const count = nativeFieldAt(&machine, plan.start + 1)
+    const errors = nativeFieldAt(&machine, plan.start + 2)
+    if original.offset != 0 || count.stride != 8 || original.stride != errors.stride return false
+    const compact = workflow.errorType.kind.Matches("EnumValue") &&
+        firBoolAt(&machine.tagOnly, workflow.errorType.declaration)
+    const details = failure + cU64At(&machine.variantOffsets, workflow.failureType.declaration)
+    var index = failures.len()
+    var maximum u64 = 0
+    while index != 0 {
+        index -= 1
+        x64PatchHere(&machine, cU64At(&failures, index))
+        if index == 0 break
+        const step = cWorkflowStepAt(&workflow, index - 1)
+        const id = step.compensation else { continue }
+        maximum += 1
+        if maximum > errors.count return false
+        var target = cFunctionAt(&program, id)
+        if !nativeWorkflowCall(&machine, &target, id, input, scratch) return false
+        const ok = nativeWorkflowSuccess(&machine, scratch)
+        nativeWorkflowTag(&machine, failure)
+        const payload = scratch + cU64At(&machine.variantOffsets, target.returnType.declaration)
+        x64(&machine, 0x858b48, 3)
+        x64(&machine, details + count.offset, 4)
+        x64(&machine, 0x85ff48, 3)
+        x64(&machine, details + count.offset, 4)
+        x64(&machine, 0xc06948, 3)
+        x64(&machine, errors.stride, 4)
+        x64(&machine, 0x05bc8d48, 4)
+        x64(&machine, details + errors.offset, 4)
+        x64(&machine, 0xb58d48, 3)
+        x64(&machine, payload, 4)
+        nativeCopyBytes(&machine, if compact { 8 } else { errors.stride })
+        x64PatchHere(&machine, ok)
+    }
+    !machine.failed
+}
+
+fn nativeWorkflowWidth(
+    &machine nativeMachine,
+    &program firProgram,
+    &workflow firWorkflowFunction
+) u64 {
+    var width u64 = 0
+    var i u64 = 0
+    while i < workflow.steps.len() {
+        const step = cWorkflowStepAt(&workflow, i)
+        const target = cFunctionAt(&program, step.function)
+        const size = cU64At(&machine.variantBytes, target.returnType.declaration)
+        if size == 0 return 0
+        if size > width { width = size }
+        match step.compensation {
+            Some(id): {
+                const undo = cFunctionAt(&program, id)
+                const bytes = cU64At(&machine.variantBytes, undo.returnType.declaration)
+                if bytes == 0 return 0
+                if bytes > width { width = bytes }
+            }
+            None: {}
+        }
+        i += 1
+    }
+    width
+}
+
+fn nativeWorkflow(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &workflow firWorkflowFunction
+) bool {
+    if function.parameters.len() != 1 || workflow.steps.len() == 0 return false
+    const isSaga = match workflow.kind { Saga: true Pipeline: false }
+    const local = cU64At(&function.parameters, 0)
+    const parameter = cLocalTypeAt(&function, local)
+    var input = nativeWorkflowInput {
+        slot = nativeSlot(&machine, local)
+        borrowed = parameter.kind.Matches("View")
+    }
+    const width = nativeWorkflowWidth(&machine, &program, &workflow)
+    const first = nativeReserve(&machine, width) else { return false }
+    const second = if isSaga || workflow.steps.len() == 1 { first } else {
+        const found = nativeReserve(&machine, width) else { return false }
+        found
+    }
+    const attempt = nativeReserve(&machine, 8) else { return false }
+    const size = cU64At(&machine.variantBytes, function.returnType.declaration)
+    const output = nativeReserve(&machine, size) else { return false }
+    nativeClearWords(&machine, output, size)
+    const data = output + cU64At(&machine.variantOffsets, function.returnType.declaration)
+    const errorAt = if isSaga {
+        data + cU64At(&machine.variantOffsets, workflow.failureType.declaration)
+    } else { data }
+    const error = nativeStorageFor(&machine, &program, &workflow.errorType, 0) else {
+        return false
+    }
+    const errorWidth u64 = if workflow.errorType.kind.Matches("EnumValue") &&
+        firBoolAt(&machine.tagOnly, workflow.errorType.declaration) { 8 } else { error.stride }
+    var previous = nativeStorage { stride = 0 }
+    var failures = newArena<u64>()
+    var index u64 = 0
+    while index < workflow.steps.len() {
+        var step = cWorkflowStepAt(&workflow, index)
+        var target = cFunctionAt(&program, step.function)
+        const result = if index % 2 == 0 { first } else { second }
+        if !nativeWorkflowStep(&machine, &target, &step, input, result, attempt) return false
+        if previous.stride != 0 { nativeDropTemporary(&machine, input.slot, previous) }
+        const payload = result + cU64At(&machine.variantOffsets, target.returnType.declaration)
+        const ok = nativeWorkflowSuccess(&machine, result)
+        nativeWorkflowTag(&machine, output)
+        if !nativeTransferBytes(&machine, payload, errorAt, errorWidth, false) return false
+        discard failures.add(x64Branch(&machine, 0xe9))
+        x64PatchHere(&machine, ok)
+        index += 1
+        var success = firEnumPayloadType(&program, target.returnType.declaration, 0)
+        if success.kind.Matches("Invalid") || success.kind.Matches("Void") { continue }
+        const storage = nativeStorageFor(&machine, &program, &success, 0) else { return false }
+        const compact = success.kind.Matches("EnumValue") &&
+            firBoolAt(&machine.tagOnly, success.declaration)
+        if index == workflow.steps.len() {
+            const length u64 = if compact { 8 } else { storage.stride }
+            if !nativeTransferBytes(&machine, payload, data, length, false) return false
+            break
+        }
+        if isSaga return false
+        input = nativeWorkflowInput { slot = payload borrowed = false compact = compact }
+        if compact { previous = nativeStorage { stride = 0 } } else { previous = storage }
+    }
+    if isSaga {
+        const done = x64Branch(&machine, 0xe9)
+        if !nativeWorkflowUnwind(
+            &machine, &program, &workflow, &failures, input, data, first) return false
+        x64PatchHere(&machine, done)
+    } else {
+        while index != 0 {
+            index -= 1
+            x64PatchHere(&machine, cU64At(&failures, index))
+        }
+    }
+    nativeResultExit(&machine, size > 16, true, nativeResultSlot { offset = output size = size })
+}

@@ -1,0 +1,236 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+struct nativeDataPointer {
+    offset u64
+    symbol String
+    addend u64 = 0
+}
+
+struct nativeGlobal {
+    name String
+    tls bool
+    alignment u64
+    section String
+    flags u64
+    size u64
+    image Option<own bytes.Bytes> = .None
+    pointers own arena<nativeDataPointer> = newArena<nativeDataPointer>()
+    index u64 = 0
+    sectionIndex u64 = 0
+    sectionName u64 = 0
+    offset u64 = 0
+    relocations u64 = 0
+}
+
+struct nativeDataWriter {
+    buffer nativeBuffer
+    last u64 = 0
+    byte u64 = 0
+}
+
+fn nativeDataBits(
+    &writer nativeDataWriter,
+    start u64,
+    width u64,
+    value u64
+) bool {
+    if width > 64 || start + width > writer.buffer.len() * 8 return false
+    var i u64 = 0
+    while i < width {
+        const bit = start + i
+        const at = bit / 8
+        if at != writer.last {
+            writer.last = at
+            writer.byte = 0
+        }
+        const count = if width - i < 8 - bit % 8 { width - i } else { 8 - bit % 8 }
+        const mask u64 = (1 << count) - 1
+        writer.byte = writer.byte | (((value >> i) & mask) << (bit % 8))
+        writer.buffer.data.SetByte(at, writer.byte) else error {
+            discard error
+            return false
+        }
+        i += count
+    }
+    true
+}
+
+fn nativeDataConstant(
+    &machine nativeMachine,
+    &program firProgram,
+    &item nativeGlobal,
+    &writer nativeDataWriter,
+    &constant firConstant,
+    start u64,
+    width u64
+) bool {
+    match constant.kind {
+        Zero: { return true }
+        Null: { return true }
+        Boolean: {
+            return nativeDataBits(&writer, start, width, if constant.boolean { 1 } else { 0 })
+        }
+        Integer: {
+            var value = constant.magnitude
+            if constant.negative && value != 0 {
+                value = 18446744073709551615 - value + 1
+            }
+            return nativeDataBits(&writer, start, width, value)
+        }
+        Floating: {
+            const value = firFloatingBits(constant.type.kind, constant.text) else { return false }
+            return nativeDataBits(&writer, start, width, value)
+        }
+        CString: {
+            if width != 64 || start % 8 != 0 return false
+            const position = machine.stream.len()
+            nativeTerminatedText(&machine.stream, constant.text)
+            discard item.pointers.add(nativeDataPointer {
+                offset = start / 8
+                symbol = "main"
+                addend = position
+            })
+            return !machine.stream.failed
+        }
+        Function: {
+            if width != 64 || start % 8 != 0 return false
+            const name = cDataFunctionSymbol(&program, constant.function)
+            match nativeDataSymbolIndex(&machine, name) {
+                Some(index): { discard index }
+                None: { discard internSemanticName(&machine.sites.calls.names, name) }
+            }
+            discard item.pointers.add(nativeDataPointer { offset = start / 8 symbol = name })
+            return true
+        }
+        Array: {
+            var element = semanticTypeArgument(&constant.type, 0)
+            const bits = firMemberSize(&program, &element) * 8
+            var i u64 = 0
+            while i < constant.elements.len() {
+                const selected = constant.elements.take(i) else { return false }
+                var child = selected
+                if !nativeDataConstant(&machine, &program, &item, &writer, &child,
+                    start + i * bits, bits) return false
+                i += 1
+            }
+            return true
+        }
+        Struct: {
+            var layout = firComputeStructLayout(&program, constant.type.declaration)
+            var record = cStructAt(&program, constant.type.declaration)
+            var i u64 = 0
+            while i < constant.elements.len() {
+                const field = record.fields.take(i) else { return false }
+                const selected = constant.elements.take(i) else { return false }
+                var child = selected
+                const bits = if field.bits != 0 { field.bits } else {
+                    firMemberSize(&program, &child.type) * 8
+                }
+                const position = if field.bits == 0 {
+                    cU64At(&layout.fieldOffsets, i) * 8
+                } else { cU64At(&layout.fieldBitOffsets, i) }
+                if !nativeDataConstant(&machine, &program, &item, &writer, &child,
+                    start + position, bits) return false
+                i += 1
+            }
+            return true
+        }
+    }
+}
+
+fn nativeDataAddress(&machine nativeMachine, index u64) bool {
+    const item = machine.globals.take(index) else { return false }
+    const symbol = internSemanticName(&machine.sites.calls.names, item.name)
+    x64(&machine, 0x058b48, 3)
+    const at = machine.stream.len()
+    x64(&machine, 0, 4)
+    discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
+    if item.tls {
+        x64(&machine, 0x2504034864, 5)
+        x64(&machine, 0, 4)
+    }
+    machine.globals.restore(index, $item)
+    !machine.failed
+}
+
+fn nativePlanData(&machine nativeMachine, &program firProgram) bool {
+    var i u64 = 0
+    var total u64 = 0
+    while i < program.dataSymbols.len() {
+        var symbol = firDataSymbolAt(&program.dataSymbols, i)
+        const size = firMemberSize(&program, &symbol.type)
+        const align = firMemberAlignment(&program, &symbol.type)
+        const mutable = !symbol.kind.Matches("Constant")
+        var section = ""
+        if !symbol.kind.Matches("Import") {
+            if size > nativeCodeLimit() - total || align == 0 return false
+            total += size
+            section = match replace symbol.section with .None {
+                Some(name): name
+                None: {
+                    if symbol.threadLocal { ".tdata" } else {
+                        if mutable { ".data" } else { ".rodata" }
+                    }
+                }
+            }
+        }
+        const flags u64 = if symbol.threadLocal { 1027 } else { if mutable { 3 } else { 2 } }
+        discard machine.globals.add(nativeGlobal {
+            name = text.Copy(symbol.cSymbol)
+            tls = symbol.threadLocal
+            alignment = align
+            section = section
+            flags = flags
+            size = size
+        })
+        i += 1
+    }
+    true
+}
+
+fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const selected = machine.globals.take(i) else { return false }
+        var item = selected
+        item.index = internSemanticName(&machine.sites.calls.names, item.name)
+        while machine.globalIds.len() <= item.index {
+            discard machine.globalIds.add(0)
+        }
+        setArenaValue<u64>(&machine.globalIds, item.index, i + 1)
+        if item.section != "" {
+            var symbol = firDataSymbolAt(&program.dataSymbols, i)
+            const target = bytes.NewBuilder(item.size) else error {
+                discard error
+                return false
+            }
+            var writer = nativeDataWriter { buffer = nativeBuffer { data = target } }
+            nativeWord(&writer.buffer, 0, item.size)
+            if writer.buffer.failed return false
+            match replace symbol.initializer with .None {
+                None: {}
+                Some(value): {
+                    var constant = value
+                    const width = item.size * 8
+                    if !nativeDataConstant(&machine, &program, &item, &writer,
+                        &constant, 0, width) return false
+                }
+            }
+            const image = writer.buffer.data.Finish() else error {
+                discard error
+                return false
+            }
+            item.image = .Some(image)
+            if item.pointers.len() != 0 && item.section == ".rodata" {
+                item.section = ".data.rel.ro"
+                item.flags = 3
+            }
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    true
+}

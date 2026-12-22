@@ -1,0 +1,145 @@
+package foundation.compiler
+
+fn nativeArrayStorage(&machine nativeMachine, local u64, count u64) nativeStorage {
+    nativeStorage { count = count stride = cU64At(&machine.fieldStarts, local) }
+}
+
+fn nativeFieldIndex(
+    &machine nativeMachine,
+    &function firFunction,
+    index firIndexExpression,
+    span sourceSpan,
+    depth u64
+) Option<nativeAddress> {
+    const type = cExpressionTypeAt(&function, index.base)
+    if !type.kind.Matches("Array") return .None
+    const layout = match nativeOperand(&function, index.base) {
+        Field(field): {
+            const member = nativeFieldPlace(&machine, &function, field) else { return .None }
+            member
+        }
+        Local(local): {
+            const offset = nativeSlot(&machine, local.local)
+            x64(&machine, 0x858d48, 3)
+            x64(&machine, offset, 4)
+            nativeArrayStorage(&machine, local.local, type.declaration)
+        }
+        _: { return .None }
+    }
+    if layout.count != type.declaration || layout.stride > 32768 return .None
+    const base = machine.frameBytes
+    const address = nativeReserve(&machine, 8) else { return .None }
+    x64InitializeElement(&machine, address, 8)
+    if !nativeValue(&machine, &function, index.index, depth + 1) return .None
+    x64(&machine, 0x3d48, 2)
+    x64(&machine, layout.count, 4)
+    nativeGuard(&machine, 0x82, span, "index out of bounds")
+    machine.frameBytes = base
+    .Some(nativeAddress { offset = address stride = layout.stride indirect = true })
+}
+
+fn nativeIndexedField(
+    &machine nativeMachine,
+    &function firFunction,
+    index firIndexExpression,
+    span sourceSpan
+) bool {
+    const layout = nativeFieldIndex(&machine, &function, index, span, 0) else { return false }
+    if layout.stride != 1 {
+        x64(&machine, 0xc06948, 3)
+        x64(&machine, layout.stride, 4)
+    }
+    x64(&machine, 0x850348, 3)
+    x64(&machine, layout.offset, 4)
+    !machine.failed
+}
+
+fn nativeDestination(&machine nativeMachine, &function firFunction, id u64) bool {
+    const firExpression { value type as result span } = firExpressionAt(&function, id)
+    discard result
+    match value {
+        Index(index): { return nativeIndexedField(&machine, &function, index, span) }
+        Field(field): { return nativeFieldPointer(&machine, &function, field) }
+        _: {}
+    }
+    const local = nativeLocalID(&function, id) else { return false }
+    const type = cLocalTypeAt(&function, local)
+    const indirect = match type.kind {
+        Edit: true
+        Function: false
+        StringValue: nativeAlias(&machine, local)
+        EnumValue: nativeAlias(&machine, local)
+        StructValue: nativeAlias(&machine, local)
+        Own: false
+        _: { return false }
+    }
+    const offset = nativeSlot(&machine, local)
+    x64(&machine, if indirect { 0x858b48 } else { 0x858d48 }, 3)
+    x64(&machine, offset, 4)
+    !machine.failed
+}
+
+fn nativeStringUpdate(
+    &machine nativeMachine,
+    &function firFunction,
+    value u64,
+    slot u64,
+    address u64,
+    span sourceSpan
+) bool {
+    if !nativeStringValue(&machine, &function, value, 0) return false
+    nativePreserve(&machine, false, true)
+    x64Location(&machine, span)
+    x64(&machine, 0xbd8d48, 3)
+    x64(&machine, slot, 4)
+    x64(&machine, 0xb58b48, 3)
+    x64(&machine, address, 4)
+    x64(&machine, 0xe28948, 3)
+    x64Call(&machine, "fdn_abi_string_concat")
+    x64(&machine, 0xe78948, 3)
+    x64Call(&machine, "fdn_string_drop")
+    x64(&machine, 0x20c48348, 4)
+    nativePreserve(&machine, false, false)
+    !machine.failed
+}
+
+/// The destination stays live while the initializer runs. Only a completed
+/// initializer can replace it, including when a nested block exits early.
+fn nativeOverwrite(
+    &machine nativeMachine,
+    &function firFunction,
+    assignment firAssignmentStatement,
+    &type semanticType,
+    span sourceSpan
+) bool {
+    const storage = nativeStagingStorage(&machine, &type) else { return false }
+    const size = storage.stride
+    const base = machine.frameBytes
+    if size == 0 || !nativeDestination(&machine, &function, assignment.target) return false
+    const slot = nativeReserve(&machine, size + 8) else { return false }
+    const address = slot + size
+    x64(&machine, 0x858948, 3)
+    x64(&machine, address, 4)
+    const mark = machine.construction.mark()
+    if firPlainStore(assignment.operation) {
+        if !nativeStoreElement(&machine, &function, assignment.value, slot, size) return false
+    } else {
+        const update = firPlanUpdate(assignment.operation, type.kind)
+        if !update.releaseCurrent return false
+        if !nativeStringUpdate(
+            &machine, &function, assignment.value, slot, address, span) return false
+    }
+    machine.construction.complete(mark)
+    machine.frameBytes = base
+    nativePreserve(&machine, false, true)
+    x64(&machine, 0xbd8b48, 3)
+    x64(&machine, address, 4)
+    nativeDropOne(&machine, storage.cleanup)
+    x64(&machine, 0xbd8b48, 3)
+    x64(&machine, address, 4)
+    x64(&machine, 0xb58d48, 3)
+    x64(&machine, slot, 4)
+    nativeCopyBytes(&machine, size)
+    nativePreserve(&machine, false, false)
+    !machine.failed
+}

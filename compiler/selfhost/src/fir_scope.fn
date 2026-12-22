@@ -1,0 +1,80 @@
+package foundation.compiler
+
+/// A binding lives at most until its declaring block exits. Sibling
+/// subtrees cannot overlap, even when a loop visits them repeatedly.
+struct firScopeTree {
+    parents own arena<u64> = newArena<u64>()
+    depths own arena<u64> = newArena<u64>()
+    scopes own arena<u64> = newArena<u64>()
+    deepest u64 = 0
+}
+
+fn firScopeTreeFor(&function firFunction) own firScopeTree {
+    var tree = own firScopeTree {}
+    discard tree.parents.add(0)
+    discard tree.depths.add(0)
+    var local u64 = 0
+    while local < function.locals.len() {
+        discard tree.scopes.add(0)
+        local += 1
+    }
+    const body = function.body
+    firVisitScope(&tree, &function, body, 0, 1, 0)
+    tree
+}
+
+fn firVisitScope(
+    &tree firScopeTree,
+    &function firFunction,
+    id u64,
+    parent u64,
+    depth u64,
+    level u64
+) void {
+    if level > 64 return
+    var scope = tree.parents.add(parent)
+    var afterLoop = false
+    var splits u64 = 0
+    discard tree.depths.add(depth)
+    if depth > tree.deepest { tree.deepest = depth }
+    var block = firBlockAt(&function, id)
+    var index u64 = 0
+    while index < block.statements.len() {
+        const key = cU64At(&block.statements, index)
+        index += 1
+        const firStatement { value span } = firStatementAt(&function, key)
+        discard span
+        match value {
+            Variable(binding): {
+                if afterLoop && splits < 8 {
+                    scope = tree.parents.add(scope)
+                    discard tree.depths.add(depth)
+                    splits += 1
+                    afterLoop = false
+                }
+                setArenaValue<u64>(&tree.scopes, binding.local, scope)
+            }
+            WhileValue(loop): {
+                firVisitScope(&tree, &function, loop.body, scope, depth + 1, level + 1)
+                afterLoop = true
+            }
+            ScopedBlock(body): {
+                firVisitScope(&tree, &function, body, scope, depth, level + 1)
+            }
+            ForValue(loop): {
+                firVisitScope(&tree, &function, loop.body, scope, depth + 1, level + 1)
+                afterLoop = true
+            }
+            IfValue(branch): {
+                firVisitScope(&tree, &function, branch.thenBlock, scope, depth, level + 1)
+                match branch.elseBlock {
+                    None: {}
+                    Some(other): {
+                        firVisitScope(&tree, &function, other, scope, depth, level + 1)
+                    }
+                }
+            }
+            _: {}
+        }
+    }
+}

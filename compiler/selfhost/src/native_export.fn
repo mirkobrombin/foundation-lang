@@ -1,0 +1,158 @@
+package foundation.compiler
+
+struct nativeExport {
+    name String
+    offset u64
+    size u64
+}
+
+fn nativeExportArguments(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &layout nativeArguments
+) bool {
+    if function.closure || function.sharedImport || function.parameters.len() > 128 ||
+        !nativeCFunction(&machine, &program, &function, false) {
+        return false
+    }
+    if nativeIndirectResult(&machine, &function.returnType) { layout.next = 1 }
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        const slot = nativeClassify(&machine, &layout, &type)
+        if slot.width != 8 return false
+        discard layout.slots.add(slot)
+        i += 1
+    }
+    true
+}
+
+/// The outgoing stack arguments start at RSP. The staged register bank
+/// follows them, below the saved result pointer and the frame at RBP-48.
+fn nativeSaveExportArguments(
+    &machine nativeMachine,
+    &function firFunction,
+    &layout nativeArguments,
+    size u64,
+    indirect bool
+) void {
+    x64(&machine, 0xe5894855, 4)
+    x64(&machine, 0xec8148, 3)
+    x64(&machine, size, 4)
+    if indirect { x64(&machine, 0xc87d8948, 4) }
+    var i u64 = 0
+    while i < layout.slots.len() {
+        const slot = nativeSlotAt(&layout, i)
+        const offset u64 = 4294967296 - size + nativeArgumentOffset(&layout, slot)
+        if slot.memory {
+            nativeIncomingStack(&machine, false, slot.offset)
+        } else {
+            nativeSaveRegister(&machine, nativeRegisterPart(slot, 0))
+        }
+        x64(&machine, offset, 4)
+        const local = cU64At(&function.parameters, i)
+        const type = cLocalTypeAt(&function, local)
+        if type.kind.Matches("Bool") {
+            nativeLoadField(&machine, offset, 1)
+            x64InitializeElement(&machine, offset, 8)
+        }
+        i += 1
+    }
+}
+
+fn nativeExportEnter(
+    &machine nativeMachine,
+    &function firFunction,
+    name String,
+    input String
+) void {
+    x64(&machine, 0xd07d8d48, 4)
+    x64String(&machine, 0x358d48, name)
+    if function.sourcePath == "" {
+        x64String(&machine, 0x158d48, input)
+    } else {
+        x64String(&machine, 0x158d48, function.sourcePath)
+    }
+    x64(&machine, 0xb9, 1)
+    x64(&machine, function.sourceSpan.line, 4)
+    x64(&machine, 0xb841, 2)
+    x64(&machine, function.sourceSpan.column, 4)
+    x64Call(&machine, "fdn_frame_enter_native")
+}
+
+fn nativeExportExit(&machine nativeMachine, &function firFunction, indirect bool) void {
+    if function.diverges {
+        x64(&machine, 0x0b0f, 2)
+        return
+    }
+    const result = function.returnType.kind
+    const storage = nativeStagedAggregate(&machine, &function.returnType)
+    const vectors = nativeVectors(&function.returnType, storage)
+    const pair = !indirect && storage.stride > 8
+    if !indirect && !result.Matches("Void") {
+        nativeResultRegisters(&machine, vectors, false)
+        x64(&machine, 0xc8458948, 4)
+        if pair { x64(&machine, 0xc0558948, 4) }
+    }
+    x64(&machine, 0xd07d8d48, 4)
+    x64Call(&machine, "fdn_frame_leave")
+    if !result.Matches("Void") {
+        x64(&machine, 0xc8458b48, 4)
+        if pair { x64(&machine, 0xc0558b48, 4) }
+        nativeResultRegisters(&machine, vectors, true)
+    }
+    x64(&machine, 0xc3c9, 2)
+}
+
+fn nativeEmitExport(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    input String
+) bool {
+    const name = copyFirStringOption(function.cSymbol) else { return false }
+    var layout = nativeArguments {}
+    if !nativeExportArguments(&machine, &program, &function, &layout) {
+        compilerProcessFailure("unsupported native C ABI export signature: " + name)
+        return false
+    }
+    const size = firAlignUp(64 + layout.stack + layout.staged, 16)
+    if size > 32768 return false
+    const offset = machine.stream.len()
+    const indirect = nativeIndirectResult(&machine, &function.returnType)
+    nativeSaveExportArguments(&machine, &function, &layout, size, indirect)
+    nativeExportEnter(&machine, &function, name, input)
+    if indirect { x64(&machine, 0xc87d8b48, 4) }
+    nativeLoadArguments(&machine, &layout)
+    nativeQueueCall(&machine, id, function.parameters.len(), indirect, false)
+    nativeExportExit(&machine, &function, indirect)
+    if machine.failed return false
+    discard machine.exports.add(nativeExport {
+        name = name
+        offset = offset
+        size = machine.stream.len() - offset
+    })
+    true
+}
+
+fn nativeEmitExports(
+    &machine nativeMachine,
+    &program firProgram,
+    &exports arena<u64>,
+    input String
+) bool {
+    var i u64 = 0
+    while i < exports.len() {
+        const id = cU64At(&exports, i)
+        const selected = program.functions.take(id) else { return false }
+        var function = selected
+        const ok = nativeEmitExport(&machine, &program, &function, id, input)
+        program.functions.restore(id, $function)
+        if !ok return false
+        i += 1
+    }
+    true
+}

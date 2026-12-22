@@ -1,0 +1,172 @@
+package foundation.compiler
+
+fn firFingerprintCaptureMode(&out firFingerprint, mode firCaptureMode) void {
+    match mode {
+        Copy: out.string("Copy")
+        Own: out.string("Own")
+        View: out.string("View")
+        Edit: out.string("Edit")
+    }
+}
+
+fn firFingerprintSymbol(&out firFingerprint, symbol Option<String>) void {
+    match symbol {
+        None: out.flag(false)
+        Some(name): {
+            out.flag(true)
+            out.string(name)
+        }
+    }
+}
+
+fn firFingerprintSignature(&out firFingerprint, &keys firCacheIndex, &function firFunction) void {
+    out.string("signature")
+    out.flag(function.hasBody)
+    out.flag(function.variadic)
+    out.flag(function.diverges)
+    out.flag(function.taskFunction)
+    out.flag(function.blocking)
+    out.flag(function.callback)
+    out.flag(function.closure)
+    out.flag(function.method)
+    out.flag(function.constructor)
+    out.flag(function.actionFunction)
+    out.flag(function.exported)
+    out.flag(function.sharedImport)
+    out.flag(function.sharedExport)
+    out.flag(function.sessionDefinition)
+    out.flag(function.sessionImport)
+    firFingerprintSymbol(&out, function.cSymbol)
+    firFingerprintSymbol(&out, function.callbackCancelSymbol)
+    match function.receiver {
+        None: out.string("none")
+        Some(kind): {
+            match kind {
+                View: out.string("view")
+                Edit: out.string("edit")
+                Own: out.string("own")
+            }
+        }
+    }
+    firFingerprintType(&out, &keys, &function.returnType)
+    out.flags(&function.readParameters)
+    out.number(function.parameters.len())
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const id = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, id)
+        firFingerprintType(&out, &keys, &type)
+        i += 1
+    }
+}
+
+fn firFingerprintSynthetic(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    &function firFunction
+) void {
+    match replace function.stateTransition with .None {
+        None: out.flag(false)
+        Some(found): {
+            var step = found
+            out.flag(true)
+            out.numbers(&step.sourceVariants)
+            out.number(step.destinationVariant)
+            out.optional(step.destinationParameter)
+            out.optional(step.timeoutNanoseconds)
+            function.stateTransition = .Some(step)
+        }
+    }
+    match replace function.stateTimeout with .None {
+        None: out.flag(false)
+        Some(found): {
+            var timer = found
+            out.flag(true)
+            out.numbers(&timer.sourceVariants)
+            out.number(timer.nanoseconds)
+            function.stateTimeout = .Some(timer)
+        }
+    }
+    match replace function.workflow with .None {
+        None: {}
+        Some(found): {
+            var workflow = found
+            out.string("workflow")
+            match workflow.kind {
+                Pipeline: out.string("pipeline")
+                Saga: {
+                    out.string("saga")
+                    firFingerprintType(&out, &keys, &workflow.failureType)
+                    firFingerprintType(&out, &keys, &workflow.failureDetailsType)
+                }
+            }
+            firFingerprintType(&out, &keys, &workflow.inputType)
+            firFingerprintType(&out, &keys, &workflow.successType)
+            firFingerprintType(&out, &keys, &workflow.errorType)
+            out.number(workflow.steps.len())
+            var i u64 = 0
+            while i < workflow.steps.len() && !out.failed {
+                var current = cWorkflowStepAt(&workflow, i)
+                out.string(current.name)
+                out.number(current.attempts)
+                firFingerprintTarget(&out, &keys, current.function)
+                firFingerprintBodyTypes(&out, &keys, &current.typeArguments)
+                match current.compensation {
+                    None: out.flag(false)
+                    Some(id): {
+                        out.flag(true)
+                        firFingerprintTarget(&out, &keys, id)
+                        firFingerprintBodyTypes(&out, &keys, &current.compensationTypeArguments)
+                    }
+                }
+                i += 1
+            }
+            function.workflow = .Some(workflow)
+        }
+    }
+}
+
+fn firFingerprintLocals(&out firFingerprint, &keys firCacheIndex, &function firFunction) void {
+    out.numbers(&function.parameters)
+    out.number(function.locals.len())
+    var i u64 = 0
+    while i < function.locals.len() && !out.failed {
+        const selected = function.locals.take(i) else { out.failed = true return }
+        var local = selected
+        out.string(local.name)
+        firFingerprintType(&out, &keys, &local.type)
+        out.flag(local.mutableBinding)
+        out.flag(local.captured)
+        firFingerprintCaptureMode(&out, local.captureMode)
+        out.flag(local.borrowedClosure)
+        out.string(local.sessionSlot)
+        out.flag(local.sessionImport)
+        function.locals.restore(i, $local)
+        i += 1
+    }
+}
+
+fn firFunctionFingerprint(
+    &keys firCacheIndex,
+    &function firFunction,
+    id u64,
+    input String,
+    context String
+) String {
+    var out = firFingerprint {}
+    out.string(context)
+    firFingerprintTarget(&out, &keys, id)
+    out.string(function.name)
+    out.string(function.packageName)
+    if function.sourcePath == "" { out.string(input) } else { out.string(function.sourcePath) }
+    out.position(function.sourceSpan)
+    firFingerprintSymbol(&out, function.testName)
+    out.flag(function.generic)
+    out.number(function.typeParameterCount)
+    out.number(function.body)
+    out.flags(&function.provedChecks)
+    firFingerprintSynthetic(&out, &keys, &function)
+    firFingerprintLocals(&out, &keys, &function)
+    firFingerprintBody(&out, &keys, &function)
+    firFinishFingerprint(&out, &keys)
+}

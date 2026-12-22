@@ -1,0 +1,27 @@
+struct Item {
+    value String
+}
+
+enum Slot {
+    Missing
+    Number(i32)
+    First(own Item)
+    Second(own Item)
+}
+
+struct Pair {
+    slot Slot
+    code i32
+}
+
+fn main() i32 {
+    const item = own Item { value = "ab" + "cd" }
+    const other = own Item { value = "ef" + "gh" }
+    const first = Pair { slot = .First($item) code = 1 }
+    const second = Pair { slot = .Second($other) code = 2 }
+    const scalar = Pair { slot = .Number(123) code = 4 }
+    const empty = Pair { slot = .Missing code = 8 }
+    if first.code + second.code + scalar.code + empty.code != 15 return 1
+    print("ok")
+    0
+}

@@ -1,0 +1,27 @@
+contract Readable {
+    fn number(self) i32
+}
+
+struct Number implements Readable {
+    value i32
+
+    fn number(self) i32 { self.value }
+    fn drop(&self) void { print("released") }
+}
+
+struct Holder {
+    member own Readable
+}
+
+fn read(box Holder) i32 {
+    box.member.number()
+}
+
+fn main() i32 {
+    const value own Readable = own Number { value = 42 }
+    const holder = Holder { member = value }
+    if read(holder) != 42 return 1
+    if holder.member.number() != 42 return 2
+    print("read twice")
+    0
+}

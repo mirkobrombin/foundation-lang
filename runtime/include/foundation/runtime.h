@@ -368,6 +368,8 @@ int32_t foundation_runtime_fs_root_create_directory_entry(
 int32_t foundation_runtime_fs_root_write_file(
     uint64_t handle, const fdn_string *relative_path, uint64_t bytes_handle,
     uint32_t permissions);
+int32_t foundation_runtime_fs_root_write_cache_file(
+    uint64_t handle, const fdn_string *relative_path, uint64_t bytes_handle);
 int32_t foundation_runtime_fs_root_create_symbolic_link(
     uint64_t handle, const fdn_string *relative_path,
     const fdn_string *target, bool directory);

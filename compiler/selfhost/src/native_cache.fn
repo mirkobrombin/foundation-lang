@@ -1,0 +1,85 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.format
+import std.fs
+import std.io
+import std.path
+import std.process
+import std.text
+
+/// The caller selects a trusted local build directory. The checksum binds a
+/// fragment to its key and detects damaged or misplaced files before decoding.
+fn nativeUnitChecksum(key String, payload bytes.Bytes) Option<String> {
+    var hash = bytes.NewSha256()
+    if !writeDigestText(&hash, key) || !writeDigestBytes(&hash, payload) return .None
+    const digest = hash.Finish() else error { discard error return .None }
+    .Some(packageDigestHex(digest))
+}
+
+fn nativeReadUnit(directory String, key String, &keys firCacheIndex) Option<nativeUnit> {
+    const file = path.Join(directory, key + ".fnu")
+    const data = fs.ReadBytesSync(file, nativeUnitLimit() + 64) else { return .None }
+    const length = data.Len() else { return .None }
+    if length <= 64 return .None
+    const header = data.Slice(0, 64) else { return .None }
+    const stored = header.Text() else { return .None }
+    const payload = data.Slice(64, length) else { return .None }
+    const expected = nativeUnitChecksum(key, payload) else { return .None }
+    if stored != expected return .None
+    nativeDecodeUnit(payload, &keys)
+}
+
+fn nativeWriteUnit(root fs.RootWriter, key String, payload bytes.Bytes) bool {
+    const checksum = nativeUnitChecksum(key, payload) else { return false }
+    const header = bytes.FromText(checksum)
+    const opened = bytes.NewBuilder(nativeUnitLimit() + 64) else { return false }
+    var data = opened
+    data.Write(header) else { return false }
+    data.Write(payload) else { return false }
+    const file = data.Finish() else { return false }
+    root.WriteCacheFile(key + ".fnu", file) else { return false }
+    true
+}
+
+struct nativeCache {
+    directory String
+    root own fs.RootWriter
+    context String
+    keys own firCacheIndex
+    hits u64 = 0
+    misses u64 = 0
+    writes u64 = 0
+    skipped u64 = 0
+
+    fn report(self) void {
+        if !compilerTimingEnabled() return
+        discard io.WriteStderrText("foundationc: native cache hits " + format.U64(self.hits) +
+            " misses " + format.U64(self.misses) + " writes " + format.U64(self.writes) +
+            " skipped " + format.U64(self.skipped) + "\n")
+    }
+}
+
+fn nativeOpenCache(&program firProgram, directory String) Option<own nativeCache> {
+    if text.IsEmpty(directory) return .None
+    const location = path.Join(directory, "native-v1")
+    if compilerPathIsSymbolicLink(location) return .None
+    const root = fs.OpenRoot(location) else { return .None }
+    const compiler = process.Executable() else { return .None }
+    var identity = firFingerprint {}
+    identity.string("native-v1/linux-x86_64-sysv-align16")
+    identity.string(program.targetArchitecture)
+    identity.flag(program.targetWindows)
+    identity.number(program.pointerBits)
+    if !fnshcache.DigestCompiler(&identity.hash, compiler) return .None
+    const context = identity.finish()
+    if !context return .None
+    const keys = firIndexInstances(&program) else { return .None }
+    .Some(own nativeCache {
+        directory = location
+        root = root
+        context = context
+        keys = keys
+    })
+}

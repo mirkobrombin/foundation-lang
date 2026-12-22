@@ -1,0 +1,53 @@
+struct Item {
+    label String
+    value i32
+}
+
+struct Options {
+    first u64
+    output Option<String>
+    inlineItem Item
+    extra own Item
+    last u64
+}
+
+fn read(value Option<String>) i32 {
+    match value {
+        None: 0
+        Some(found): {
+            print(found)
+            1
+        }
+    }
+}
+
+fn code(item Item) i32 {
+    item.value
+}
+
+fn inspect(options Options) i32 {
+    if options.first != 11 || options.last != 22 return 7
+    if code(options.inlineItem) != 4 return 8
+    if code(options.extra) != 6 return 9
+    read(options.output)
+}
+
+fn main() i32 {
+    const local = Options {
+        first = 11
+        output = .Some("sta" + "ck")
+        inlineItem = Item { label = "it" + "em" value = 4 }
+        extra = own Item { label = "it" + "em" value = 6 }
+        last = 22
+    }
+    const heap = own Options {
+        first = 11
+        output = .Some("he" + "ap")
+        inlineItem = Item { label = "it" + "em" value = 4 }
+        extra = own Item { label = "it" + "em" value = 6 }
+        last = 22
+    }
+    if read(local.output) != 1 || read(heap.output) != 1 return 1
+    if inspect(local) != 1 || inspect(heap) != 1 return 2
+    0
+}

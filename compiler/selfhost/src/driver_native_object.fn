@@ -1,0 +1,129 @@
+package foundation.compiler
+
+import std.bytes
+import std.fs
+import std.path
+
+enum nativeObjectLifetime {
+    Published
+    LinkInput
+}
+
+fn nativeStageObject(
+    directory String,
+    object bytes.Bytes,
+    lifetime nativeObjectLifetime
+) bool {
+    const opened = fs.OpenRoot(directory) else error { discard error return false }
+    var root = opened
+    const written = match lifetime {
+        Published: root.WriteFile("program.o", object, 420)
+        LinkInput: root.WriteCacheFile("program.o", object)
+    }
+    match written {
+        Ok: {}
+        Err(error): { discard error return false }
+    }
+    const closed = root.Close() else error { discard error return false }
+    closed
+}
+
+fn nativePublishObject(
+    destination String,
+    object bytes.Bytes,
+    lifetime nativeObjectLifetime
+) bool {
+    const parent = path.Parent(destination)
+    fs.CreateDirectory(parent) else error { discard error return false }
+    const directory = fs.CreateTempDirectory(parent, ".foundationc") else error {
+        discard error
+        return false
+    }
+    const written = nativeStageObject(directory, object, lifetime)
+    var published = false
+    if written {
+        match fs.Replace(path.Join(directory, "program.o"), destination) {
+            Ok: { published = true }
+            Err(error): { discard error }
+        }
+    }
+    if !published { discard fs.RemoveFile(path.Join(directory, "program.o")) }
+    fs.RemoveEmptyDirectory(directory) else error {
+        discard error
+        compilerProcessFailure("cannot remove native object staging directory")
+        return false
+    }
+    published
+}
+
+fn runCompilerEmitNative(input String, outputPath String) i32 {
+    if !nativeHostSupported() {
+        compilerProcessFailure("emit-native requires a Linux x86-64 host")
+        return 2
+    }
+    const selected = loadLoweredProgram(input, true, .Production, hostTargetPlatform()) else {
+        return 1
+    }
+    var lowered = selected
+    if !writeNativeObject(&lowered.program, input, outputPath, .None, .None, .Published, .None) return 1
+    0
+}
+
+fn writeNativeObject(
+    &source firProgram,
+    input String,
+    outputPath String,
+    testEntry Option<u64>,
+    cacheDirectory Option<String>,
+    lifetime nativeObjectLifetime,
+    library Option<String>
+) bool {
+    const isLibrary = optionStringPresent(library)
+    const selected = match testEntry { None: source.main Some(id): id }
+    if !isLibrary && selected >= source.functions.len() {
+        compilerProcessFailure("missing native entry point")
+        return false
+    }
+    source.instances.enabled = optionStringPresent(cacheDirectory)
+    var program = firBackendProgram(&source, testEntry, library, 0, false)
+    source.instances.enabled = false
+    const testing = monomorphU64Present(testEntry)
+    const teardown = testing && firProgramUsesLocals(&program)
+    var exports = newArena<u64>()
+    var variadics = newArena<u64>()
+    var i u64 = 0
+    while i < program.functions.len() {
+        const target = program.functions.take(i) else { return false }
+        if target.hasBody && optionStringPresent(target.cSymbol) {
+            discard exports.add(i)
+        }
+        if target.variadic && !target.hasBody {
+            discard variadics.add(i)
+            discard variadics.add(target.parameters.len())
+        }
+        program.functions.restore(i, $target)
+        i += 1
+    }
+    var cache Option<own nativeCache> = .None
+    match cacheDirectory {
+        None: {}
+        Some(directory): {
+            const active = nativeOpenCache(&program, directory) else {
+                compilerProcessFailure("cannot initialize native cache: " + directory)
+                return false
+            }
+            cache = .Some(active)
+        }
+    }
+    const result = nativeObject(&program, &exports, $variadics, input,
+        testing, teardown, isLibrary, $cache)
+    const object = result else {
+        compilerProcessFailure("unsupported operation or encoding limit in native program")
+        return false
+    }
+    if !nativePublishObject(outputPath, object, lifetime) {
+        compilerProcessFailure("cannot write " + outputPath)
+        return false
+    }
+    true
+}

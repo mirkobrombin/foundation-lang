@@ -1,0 +1,37 @@
+struct Token {
+    label String
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+struct Packet {
+    token Token
+    fields [20]i64
+}
+
+fn buildPacket(value i64) Packet {
+    Packet {
+        token = Token { label = "res" + "ult" }
+        fields = [value, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+            10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    }
+}
+
+fn recurse(value i64) Packet {
+    const guard = Token { label = "gu" + "ard" }
+    if value == 0 return buildPacket(42)
+    recurse(value - 1)
+}
+
+fn through(operation fn(i64) Packet, value i64) Packet {
+    operation(value)
+}
+
+fn main() i32 {
+    const result = through(recurse, 3)
+    print(result.token.label)
+    if result.fields[0] != 42 || result.fields[19] != 19 return 1
+    0
+}

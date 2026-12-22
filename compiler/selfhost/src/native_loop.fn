@@ -1,0 +1,296 @@
+package foundation.compiler
+
+struct nativeLoopTarget {
+    active bool = false
+    checkpoint u64 = 0
+}
+
+struct nativeLoopEdge {
+    offset u64
+    again bool
+}
+
+/// Entry and continue reach the same test. Body fallthrough does not branch.
+fn nativeRotatedLoop(
+    &machine nativeMachine,
+    &function firFunction,
+    loop firWhileStatement,
+    &region predicateRegion,
+    mark u64,
+    depth u64
+) bool {
+    const outer = replace machine.loopEdges with newArena<nativeLoopEdge>()
+    const unconditional = region.blocks.len() == 0
+    const entry u64 = if unconditional { 0 } else { x64Branch(&machine, 0xe9) }
+    const body = machine.stream.len()
+    machine.bounds.epoch += 1
+    nativeTrueEdge(&machine.bounds, &function, loop.condition)
+    if !nativeLoopBody(&machine, &function, loop.body, depth) return false
+    nativeRestore(&machine.bounds, mark)
+    const test = machine.stream.len()
+    var edges = replace machine.loopEdges with $outer
+    if unconditional {
+        const back = x64Branch(&machine, 0xe9)
+        x64Relative(&machine, back, body)
+    } else {
+        if !nativePredicateBlocks(&machine, &function, &region, body, 0) return false
+        x64Relative(&machine, entry, test)
+    }
+    const ok = nativePatchLoop(&machine, &edges, test)
+    nativeRestore(&machine.bounds, mark)
+    ok
+}
+
+fn nativePatchLoop(&machine nativeMachine, &edges arena<nativeLoopEdge>, latch u64) bool {
+    const exit = machine.stream.len()
+    var i u64 = 0
+    while i < edges.len() {
+        const edge = edges.take(i) else { return false }
+        x64Relative(&machine, edge.offset, if edge.again { latch } else { exit })
+        i += 1
+    }
+    !machine.failed
+}
+
+fn nativeIterationSource(
+    &machine nativeMachine,
+    &function firFunction,
+    loop firForStatement,
+    test firIterationTest
+) bool {
+    var sequence = cLocalTypeAt(&function, loop.sequenceStorage)
+    const base = nativeSlot(&machine, loop.sequenceStorage)
+    match test {
+        Next(id): {
+            discard id
+            if loop.ownsSequence {
+                if !sequence.kind.Matches("StructValue") return false
+                const plan = nativeKnownRecord(&machine, sequence.declaration) else { return false }
+                return nativeInitializeRecord(&machine, &function, loop.sequence, plan, base)
+            }
+            if !firRecordLoan(&sequence) return false
+            if !nativeLoanAddress(&machine, &function, loop.sequence) return false
+        }
+        Indexed(address): {
+            discard address
+            if !nativeSliceType(&sequence) return false
+            if !nativeSequence(&machine, &function, loop.sequence) return false
+            x64(&machine, 0x958948, 3)
+            x64(&machine, base + 8, 4)
+        }
+    }
+    x64(&machine, 0x858948, 3)
+    x64(&machine, base, 4)
+    !machine.failed
+}
+
+fn nativeIterationValue(
+    &machine nativeMachine,
+    &function firFunction,
+    loop firForStatement,
+    test firIterationTest
+) bool {
+    var element = cLocalTypeAt(&function, loop.value)
+    const address = match test {
+        Next(id): {
+            discard id
+            if !nativeValueWord(element.kind) return false
+            x64(&machine, 0xd08948, 3)
+            return true
+        }
+        Indexed(borrowed): borrowed
+    }
+    var sequence = cLocalTypeAt(&function, loop.sequenceStorage)
+    const base = nativeSlot(&machine, loop.sequenceStorage)
+    if address && firStringView(&element) {
+        nativeSliceElement(&machine, base)
+    } else {
+        const kind = firSliceElement(&sequence) else { return false }
+        if !nativeValueWord(kind) return false
+        const width = firScalarBytes(kind, 64) else { return false }
+        x64Indexed(&machine, nativeAddress {
+            offset = base
+            stride = width
+            indirect = true
+        }, if address { nativeAccess.Address } else { nativeAccess.Load(0) })
+    }
+    !machine.failed
+}
+
+fn nativeIterationStorage(
+    &machine nativeMachine,
+    &function firFunction,
+    loop firForStatement,
+    test firIterationTest
+) Option<nativeMatchStorage> {
+    const id = match test {
+        Next(found): found
+        Indexed(_): { return .Some(nativeMatchStorage {}) }
+    }
+    const element = cLocalTypeAt(&function, loop.value)
+    if nativeValueWord(element.kind) return .Some(nativeMatchStorage {})
+    const type = cExpressionTypeAt(&function, id)
+    if !type.kind.Matches("EnumValue") return .None
+    const size = cU64At(&machine.variantBytes, type.declaration)
+    if size < 16 return .None
+    const slot = nativeReserve(&machine, size) else { return .None }
+    .Some(nativeMatchStorage {
+        temporary = slot
+        size = size
+        payloadOffset = cU64At(&machine.variantOffsets, type.declaration)
+    })
+}
+
+fn nativeFor(
+    &machine nativeMachine,
+    &function firFunction,
+    loop firForStatement,
+    span sourceSpan,
+    depth u64
+) bool {
+    const baseFrame = machine.frameBytes
+    const test = firIteration(&function, loop)
+    const storage = nativeIterationStorage(&machine, &function, loop, test) else { return false }
+    if !nativeIterationSource(&machine, &function, loop, test) return false
+    const mark = machine.bounds.trail.len()
+    const outer = replace machine.loopEdges with newArena<nativeLoopEdge>()
+    x64(&machine, 0xc031, 2)
+    nativeTransfer(&machine, loop.index, true, false)
+    const entry = x64Branch(&machine, 0xe9)
+    const body = machine.stream.len()
+    if storage.size == 0 {
+        if !nativeIterationValue(&machine, &function, loop, test) return false
+        nativeTransfer(&machine, loop.value, true, false)
+    } else {
+        if !nativeTakePayload(&machine, &function, .Some(loop.value), .None, storage) {
+            return false
+        }
+    }
+    machine.bounds.epoch += 1
+    if !nativeLoopBody(&machine, &function, loop.body, depth) return false
+    const latch = machine.stream.len()
+    nativeTransfer(&machine, loop.index, false, false)
+    x64(&machine, 0x01c08348, 4)
+    if firCheckedLatch(test) {
+        nativeGuard(&machine, 0x83, span, "arithmetic error: usize overflow")
+    }
+    nativeTransfer(&machine, loop.index, true, false)
+    x64PatchHere(&machine, entry)
+    nativeRestore(&machine.bounds, mark)
+    var edges = replace machine.loopEdges with $outer
+    const code u64 = match test {
+        Next(id): {
+            if storage.size == 0 {
+                if !nativeVariant(&machine, &function, id, depth + 1) return false
+            } else {
+                if !nativeStoreVariant(&machine, &function, id, storage.temporary) return false
+                nativeLoadField(&machine, storage.temporary, 8)
+            }
+            x64(&machine, 0x01f883, 3)
+            nativeGuard(&machine, 0x86, span, "invalid enum tag")
+            0x84
+        }
+        Indexed(address): {
+            discard address
+            const base = nativeSlot(&machine, loop.sequenceStorage)
+            x64(&machine, 0x853b48, 3)
+            x64(&machine, base + 8, 4)
+            0x82
+        }
+    }
+    const back = x64Branch(&machine, code)
+    x64Relative(&machine, back, body)
+    if !nativePatchLoop(&machine, &edges, latch) return false
+    machine.frameBytes = baseFrame
+    if !loop.ownsSequence return true
+    var drops = newArena<u64>()
+    discard drops.add(loop.sequenceStorage)
+    nativeDrops(&machine, &drops)
+}
+
+fn nativeLoopBody(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    depth u64
+) bool {
+    const saved = machine.loopTarget
+    const base = machine.frameBytes
+    var checkpoint u64 = 0
+    if machine.embeddedStatements {
+        const slot = nativeReserve(&machine, 8) else { return false }
+        checkpoint = slot
+        if machine.resume.allocation != 0 {
+            x64(&machine, 0xe08948, 3)
+            x64(&machine, 0x852b48, 3)
+            x64(&machine, 4294967296 - 160, 4)
+            x64(&machine, 0x858948, 3)
+        } else {
+            x64(&machine, 0xa58948, 3)
+        }
+        x64(&machine, checkpoint, 4)
+    }
+    machine.loopTarget = nativeLoopTarget {
+        active = true
+        checkpoint = checkpoint
+    }
+    const outer = machine.construction.enterLoop()
+    const ok = nativeBlock(&machine, &function, id, depth)
+    machine.construction.leaveLoop(outer)
+    machine.loopTarget = saved
+    machine.frameBytes = base
+    ok
+}
+
+fn nativeConditionalJump(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    test u64
+) bool {
+    if !machine.loopTarget.active || machine.loopTarget.checkpoint != 0 return false
+    if machine.construction.mark() != machine.construction.loopStart return false
+    var block = cBlockAt(&function, id)
+    if block.statements.len() != 1 || block.drops.len() != 0 return false
+    const statement = cU64At(&block.statements, 0)
+    const again = match nativeStatementAt(&function, statement) {
+        ContinueValue(next): {
+            if next.drops.len() != 0 return false
+            true
+        }
+        BreakValue(stop): {
+            if stop.drops.len() != 0 return false
+            false
+        }
+        _: { return false }
+    }
+    const offset = x64Branch(&machine, test)
+    discard machine.loopEdges.add(nativeLoopEdge { offset = offset again = again })
+    true
+}
+
+fn nativeLoopJump(
+    &machine nativeMachine,
+    &function firFunction,
+    &drops arena<u64>,
+    again bool
+) bool {
+    const loop = machine.loopTarget
+    if !loop.active return false
+    if loop.checkpoint != 0 {
+        if machine.resume.allocation != 0 {
+            x64(&machine, 0x858b48, 3)
+            x64(&machine, loop.checkpoint, 4)
+            x64(&machine, 0x850348, 3)
+            x64(&machine, 4294967296 - 160, 4)
+            x64(&machine, 0xc48948, 3)
+        } else {
+            x64(&machine, 0xa58b48, 3)
+            x64(&machine, loop.checkpoint, 4)
+        }
+    }
+    if !nativeExitDrops(&machine, &function, &drops, true) return false
+    const offset = x64Branch(&machine, 0xe9)
+    discard machine.loopEdges.add(nativeLoopEdge { offset = offset again = again })
+    !machine.failed
+}

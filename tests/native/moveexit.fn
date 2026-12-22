@@ -1,0 +1,30 @@
+struct Packet {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+fn consume($packet own Packet, n i32) i32 {
+    print("called")
+    n
+}
+
+fn visit(stop bool) i32 {
+    const packet = own Packet { label = "dr" + "op" }
+    const result = consume($packet, if true {
+        if stop return 1
+        2
+    } else {
+        0
+    })
+    result
+}
+
+fn main() i32 {
+    if visit(true) != 1 return 1
+    print("again")
+    if visit(false) != 2 return 2
+    0
+}

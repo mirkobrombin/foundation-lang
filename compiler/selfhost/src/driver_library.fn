@@ -348,8 +348,7 @@ fn compileCompilerLibraryNativeInputs(
     true
 }
 
-// Writes the object of the generated library unit: LLVM emits it for the target, or the target C
-// compiler compiles the generated C.
+// Writes the object of the generated library unit.
 fn compileCompilerLibraryUnit(
     input String,
     &build compilerLibraryBuild,
@@ -363,6 +362,10 @@ fn compileCompilerLibraryUnit(
     const freestanding = sameTarget(target.platform, .Freestanding)
     const llvmBackend = match options.backend {
         Llvm: true
+        Native: {
+            return writeNativeObject(&lowered.program, identity, object, .None,
+                .None, .LinkInput, .Some(text.Copy(packageName)))
+        }
         C: false
     }
     if llvmBackend {
@@ -673,6 +676,7 @@ fn runCompilerBuildFnLibrary(
         return 2
     }
     match options.backend {
+        Native: { return 2 }
         C: {
             compilerProcessFailure("package shared libraries require the LLVM backend")
             return 2
@@ -775,6 +779,10 @@ fn runCompilerBuildLibrary(
     if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
     if options.sharedPackages.len() != 0 {
         match options.backend {
+            Native: {
+                compilerProcessFailure("shared package dependencies require the LLVM backend")
+                return 2
+            }
             C: {
                 compilerProcessFailure("shared package dependencies require the LLVM backend")
                 return 2

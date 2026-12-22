@@ -202,6 +202,9 @@ fn cEmitMatchExpression(
                 }
                 const localValue = cLocalValue(&function, local, state.taskPoll)
                 cWrite(&builder, localValue + " = ")
+                if firMatchContractLoan(&localType, &payloadType) {
+                    cWrite(&builder, "*")
+                }
                 if matchPayloadNeedsAddress(&localType, &payloadType) {
                     cWrite(&builder, "&(" + payload + ")")
                 } else {
@@ -248,6 +251,9 @@ fn cEmitMatchExpression(
                     assigned = "" + moved.value
                     movedPayload = true
                 } else {
+                    if firMatchContractLoan(&localType, &payloadType) {
+                        assigned = "*(" + payload + ")"
+                    }
                     if matchPayloadNeedsAddress(&localType, &payloadType) {
                         assigned = "&(" + payload + ")"
                     }

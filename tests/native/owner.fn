@@ -1,0 +1,38 @@
+struct Message {
+    active bool
+    code i32
+    text String
+    count u64
+}
+
+struct Counter {
+    value i32
+}
+
+fn read(stop bool) i32 {
+    var i i32 = 0
+    while i < 3 {
+        const counter = own Counter { value = i }
+        const created = own Message {
+            active = true
+            code = counter.value
+            text = "he" + "llo"
+            count = 18446744073709551615
+        }
+        const moved = $created
+        const item = $moved
+        i += 1
+        if !item.active || item.count != 18446744073709551615 return 1
+        if item.code == 0 continue
+        print(item.text)
+        if item.text != "hello" return 2
+        if stop return 0
+        break
+    }
+    0
+}
+
+fn main() i32 {
+    if read(true) != 0 return 3
+    read(false)
+}

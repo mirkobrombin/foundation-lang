@@ -1,0 +1,12 @@
+extern c fn symbol() *void as foundation_native_symbol
+
+fn main() i32 {
+    // SAFETY: The fixture returns a live C function with the exact signature used below.
+    unsafe {
+        const callback = pointerCast<extern c fn(i32) i32>(symbol())
+        if isNull(callback) return 1
+        const copy = pointerFromAddress<extern c fn(i32) i32>(pointerAddress(callback))
+        if isNull(copy) || copy(41) != 42 return 2
+    }
+    0
+}

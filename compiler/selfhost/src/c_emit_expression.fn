@@ -836,6 +836,31 @@ fn cEmitFieldExpression(
     result
 }
 
+fn cStringStorage(
+    &builder text.Builder,
+    temporary String,
+    value String,
+    depth u64
+) String {
+    const length = text.ByteLen(value)
+    if length <= 4095 return cStringLiteral(value)
+    const name = temporary + "_bytes"
+    const indent = cIndent(depth)
+    cWrite(&builder, indent + "static const unsigned char " + name + "[] = {")
+    var index u64 = 0
+    while index < length {
+        if index % 20 == 0 { cWrite(&builder, "\n" + indent + "    ") }
+        const byte = text.ByteAt(value, index) else error {
+            discard error
+            panic("invalid string byte offset")
+        }
+        cWrite(&builder, format.U64(byte) + ", ")
+        index += 1
+    }
+    cWrite(&builder, "0\n" + indent + "};\n")
+    "(const char *)" + name
+}
+
 fn cEmitExpression(
     &builder text.Builder,
     &program firProgram,
@@ -855,8 +880,9 @@ fn cEmitExpression(
         Boolean(boolean): cEmitted(if boolean.value { "true" } else { "false" }, false)
         StringValue(string): {
             const temporary = cNextTemporary(&state)
+            const data = cStringStorage(&builder, temporary, string.value, depth)
             cWrite(&builder, cIndent(depth) + "fdn_string " + temporary +
-                " = fdn_string_static(" + cStringLiteral(string.value) + ", " +
+                " = fdn_string_static(" + data + ", " +
                 format.U64(text.ByteLen(string.value)) + ");\n")
             cEmitted($temporary, false)
         }

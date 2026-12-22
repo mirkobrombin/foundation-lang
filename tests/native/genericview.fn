@@ -1,0 +1,30 @@
+struct State<T> {
+    cloneValue fn(T) T
+    current T
+}
+
+fn cloneValue<T>(clone fn(T) T, item T) T {
+    clone(item)
+}
+
+fn copy<T>(&current State<T>) Option<T> {
+    var result Option<T> = .None
+    result = .Some(cloneValue<T>(current.cloneValue, current.current))
+    result
+}
+
+fn increment(value i32) i32 { value + 1 }
+
+fn create<T>($clone fn(T) T, $item T) State<T> {
+    State<T> {
+        cloneValue = clone
+        current = item
+    }
+}
+
+fn main() i32 {
+    var holder = create<i32>(increment, 41)
+    const value = copy<i32>(&holder) else { return 1 }
+    if value != 42 return 2
+    0
+}

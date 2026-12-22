@@ -3301,7 +3301,8 @@ static int32_t fdn_posix_read_file(int file, uint64_t max_length,
 static int32_t fdn_posix_write_root_file(fdn_fs_root *root,
                                          const fdn_string *path,
                                          uint64_t bytes_handle,
-                                         uint32_t permissions) {
+                                         uint32_t permissions,
+                                         bool durable) {
     static atomic_uint_fast64_t sequence = 0;
     const uint8_t *data;
     size_t length;
@@ -3396,7 +3397,7 @@ static int32_t fdn_posix_write_root_file(fdn_fs_root *root,
         status = fdn_fs_status(errno);
         goto cleanup;
     }
-    if (fsync(file) != 0) {
+    if (durable && fsync(file) != 0) {
         status = fdn_fs_status(errno);
         goto cleanup;
     }
@@ -3407,7 +3408,7 @@ static int32_t fdn_posix_write_root_file(fdn_fs_root *root,
     }
     file = -1;
     if (renameat(directory, temporary, directory, name) != 0 ||
-        (fsync(directory) != 0
+        (durable && fsync(directory) != 0
 #if defined(__APPLE__)
          && errno != EINVAL && errno != ENOTSUP
 #endif
@@ -4039,7 +4040,20 @@ int32_t foundation_runtime_fs_root_write_file(
                                        permissions);
 #else
     return fdn_posix_write_root_file(root, relative_path, bytes_handle,
-                                     permissions);
+                                     permissions, true);
+#endif
+}
+
+int32_t foundation_runtime_fs_root_write_cache_file(
+    uint64_t handle, const fdn_string *relative_path, uint64_t bytes_handle) {
+#if defined(_WIN32)
+    return foundation_runtime_fs_root_write_file(handle, relative_path, bytes_handle, 0600);
+#else
+    fdn_fs_root *root = (fdn_fs_root *)(uintptr_t)handle;
+    if (root == NULL) {
+        return 4;
+    }
+    return fdn_posix_write_root_file(root, relative_path, bytes_handle, 0600, false);
 #endif
 }
 

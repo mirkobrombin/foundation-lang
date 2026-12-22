@@ -64,16 +64,45 @@ task serveOtlp($listener own net.TcpListener) own net.TcpListener {
         return Listener
     }
     const net.StreamPair { Reader Writer } = split
-    discard Reader
+    var stream = Reader
+    var first = true
+    while true {
+        const reading = spawn net.ReadLine($stream)
+        const received = $reading.wait()
+        const net.ReadLineOutcome { Reader as next Value as line } = received
+        stream = next
+        const present = line else error {
+            discard error
+            panic("OTLP request read failed")
+        }
+        const header = present else { panic("truncated OTLP request") }
+        if first {
+            if header != "POST /v1/traces HTTP/1.1" { panic("unexpected OTLP request") }
+            first = false
+        }
+        if header == "" break
+    }
+    const body = spawn net.ReadExact($stream, 7)
+    const received = $body.wait()
+    const net.ReadOutcome { Reader as consumed Value as data } = received
+    discard consumed
+    const payload = data else error {
+        discard error
+        panic("missing OTLP payload")
+    }
+    if payload != "payload" { panic("unexpected OTLP payload") }
     const writing = spawn net.WriteAll(
         $Writer,
         "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: application/json\r\n" +
-            "Content-Length: 0\r\n\r\n"
+        "Content-Type: application/json\r\n" +
+        "Content-Length: 0\r\n\r\n"
     )
     const written = $writing.wait()
     const net.WriteOutcome { Writer as returned Value as outcome } = written
     discard returned
-    discard outcome
+    outcome else error {
+        discard error
+        panic("OTLP response failed")
+    }
     Listener
 }

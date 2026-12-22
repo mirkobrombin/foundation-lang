@@ -1,0 +1,42 @@
+fn observe(pointer *i32, &calls usize) *i32 {
+    calls += 1
+    pointer
+}
+
+fn write(&values [i32], &calls usize) void {
+    // SAFETY: The caller provides three live elements and all offsets stay in that slice.
+    unsafe {
+        const first = observe(values.pointer, &calls)
+        const last = first + 2
+        *last = 30
+        *(last - 1) += 7
+        const bits = pointerAddress(observe(first, &calls))
+        const again = pointerFromAddress<*i32>(bits)
+        volatileWrite(again, volatileRead(again) + 1)
+        if isNull(observe(again, &calls)) { panic("null") }
+    }
+}
+
+fn main() i32 {
+    var calls usize = 0
+    var words [3]i32 = [1, 2, 3]
+    write(&words, &calls)
+    if calls != 3 || words[0] != 2 || words[1] != 9 || words[2] != 30 return 1
+    var bytes [2]u8 = [2, 3]
+    var halves [2]i16 = [-1, -2]
+    var wide [2]u64 = [11, 12]
+    // SAFETY: Each pointer stays within its live two-element array and retains its alignment.
+    unsafe {
+        *(addressOf(bytes[0]) + 1) = 42
+        const negative = *(addressOf(halves[0]) + 1)
+        if negative != -2 return 2
+        const end = addressOf(wide[1])
+        *(end - 1) = 4294967297
+        const raw = pointerCast<*u8>(end)
+        if pointerAddress(raw) != pointerAddress(end) return 3
+        if !isNull(pointerCast<*const u8>(null<*void>())) return 4
+    }
+    if bytes[1] != 42 || wide[0] != 4294967297 || wide[1] != 12 return 5
+    print("ok")
+    0
+}

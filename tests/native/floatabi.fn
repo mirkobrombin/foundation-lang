@@ -1,0 +1,80 @@
+struct Left {
+    value f64
+    tag i64
+}
+
+struct Right {
+    tag i64
+    value f64
+}
+
+struct Packed {
+    first f32
+    second f32
+    last f64
+}
+
+struct Shared {
+    value f32
+    tag i32
+}
+
+fn flip(item Left, delta f64) Right {
+    Right { tag = item.tag + 1 value = item.value - delta }
+}
+
+fn back(item Right, delta f64) Left {
+    Left { tag = item.tag - 1 value = item.value + delta }
+}
+
+fn scale(item Packed, factor f32) Packed {
+    Packed { first = item.first * factor second = item.second + factor last = -item.last }
+}
+
+fn shared(item Shared) Shared {
+    Shared { value = -item.value tag = item.tag + 1 }
+}
+
+fn spill(
+    a f64,
+    b f64,
+    c f64,
+    d f64,
+    e f64,
+    f f64,
+    g f64,
+    pair Packed,
+    h f64,
+    i f64,
+    tail i64
+) f64 {
+    if tail != 12 || pair.first != 6.0 || pair.second != 5.0 return 0.0
+    a + b + c + d + e + f + g + pair.last + h * 2.0 + i * 3.0
+}
+
+fn full(a i64, b i64, c i64, d i64, e i64, f i64, item Left, next f64) f64 {
+    if a + b + c + d + e + f != 21 || item.tag != 7 return 0.0
+    item.value - next
+}
+
+fn borrowed(text String, value f64) f64 {
+    if text != "hello" return 0.0
+    value * 2.0
+}
+
+fn main() i32 {
+    const item = Left { value = 5.25 tag = 7 }
+    const first = flip(item, 1.0)
+    if first.value != 4.25 || first.tag != 8 return 1
+    const second = back(first, 1.0)
+    if second.value != 5.25 || second.tag != 7 return 2
+    const pair = scale(Packed { first = 3.0 second = 3.0 last = 1.0 }, 2.0)
+    if pair.first != 6.0 || pair.second != 5.0 || pair.last != -1.0 return 3
+    const mixed = shared(Shared { value = 1.5 tag = 7 })
+    if mixed.value != -1.5 || mixed.tag != 8 return 4
+    if spill(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, pair, 8.0, 9.0, 12) != 70.0 return 5
+    if full(1, 2, 3, 4, 5, 6, item, 1.25) != 4.0 return 6
+    if borrowed("hel" + "lo", 3.0) != 6.0 return 7
+    print("ok")
+    0
+}

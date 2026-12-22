@@ -1,0 +1,50 @@
+struct Plain {
+    number u64
+}
+
+struct Values {
+    first String
+    a String
+    b String
+    c String
+    d String
+    e String
+    last String
+
+    fn drop(&self) void {
+        print(self.last)
+        print(self.first)
+    }
+}
+
+struct Box {
+    slot Option<Values>
+    guard u64
+
+    fn clear(&self) void {
+        const previous = replace self.slot with .None
+        discard previous
+    }
+}
+
+fn main() i32 {
+    var plain Option<Plain> = .Some(Plain { number = 42 })
+    plain = .None
+    var box = own Box {
+        slot = .Some(Values {
+            first = "fir" + "st"
+            a = "a"
+            b = "b"
+            c = "c"
+            d = "d"
+            e = "e"
+            last = "la" + "st"
+        })
+        guard = 117
+    }
+    box.clear()
+    box.clear()
+    if box.guard != 117 return 1
+    print("ok")
+    0
+}

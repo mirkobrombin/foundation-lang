@@ -1,0 +1,33 @@
+enum Level {
+    Off
+    Warning
+    Error
+}
+
+struct Setting {
+    code String
+    level Level
+    value Option<u64>
+    sentinel u64
+}
+
+fn check($item Setting) i32 {
+    if item.sentinel != 91 return 1
+    print(item.code)
+    match item.level {
+        Warning: {}
+        _: { return 2 }
+    }
+    match item.value {
+        Some(n): { if n != 4294967297 return 3 }
+        None: { return 4 }
+    }
+    0
+}
+
+fn main() i32 {
+    const level Level = .Warning
+    const code = "ru" + "le"
+    const value Option<u64> = .Some(4294967297)
+    check(Setting { code = code level = level value = value sentinel = 91 })
+}

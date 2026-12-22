@@ -1,0 +1,90 @@
+@layout(c)
+struct Pair {
+    Left i32
+    Right i32
+}
+
+extern c fn MakePair(left i32, right i32) Pair as exported_pair {
+    Pair { Left = left Right = right }
+}
+
+@layout(c)
+struct RealFirst {
+    Real f64
+    Code i32
+}
+
+@layout(c)
+struct IntegerFirst {
+    Code i64
+    Real f64
+}
+
+@layout(c)
+struct Triple {
+    A f32
+    B f32
+    C f32
+}
+
+@layout(c)
+@packed
+struct Packet {
+    Tag u8
+    Count i32
+    End u16
+}
+
+@layout(c)
+struct Envelope {
+    Lead u8
+    Payload Packet
+    Tail u8
+}
+
+extern c fn importedPacket(code i32) Packet as imported_packet
+extern c fn importedReal(code i32) RealFirst as imported_real
+
+extern c fn MakeReal(code i32) RealFirst as exported_real {
+    RealFirst { Real = 2.25 Code = code }
+}
+
+extern c fn MakeInteger(code i64) IntegerFirst as exported_integer {
+    IntegerFirst { Code = code Real = -3.5 }
+}
+
+extern c fn MakeTriple(seed i32) Triple as exported_triple {
+    discard seed
+    Triple { A = 0.5 B = 2.25 C = -4.5 }
+}
+
+extern c fn MakePacket(
+    a i32,
+    b i32,
+    c i32,
+    d i32,
+    e i32,
+    f i32,
+    g i32
+) Packet as exported_packet {
+    Packet { Tag = 7 Count = a + b + c + d + e + f + g End = 513 }
+}
+
+task packetJob(code i32) Packet {
+    importedPacket(code)
+}
+
+fn main() i32 {
+    const mixed = importedReal(-17)
+    if mixed.Code != -17 || mixed.Real != -1.75 return 1
+    var item = Envelope { Lead = 51 Payload = importedPacket(80) Tail = 170 }
+    if item.Lead != 51 || item.Tail != 170 || item.Payload.Count != 80 return 2
+    const old = replace item.Payload with importedPacket(23)
+    if old.Count != 80 || item.Payload.Count != 23 || item.Tail != 170 return 3
+    item.Payload.Count += 19
+    if item.Payload.Count != 42 || item.Payload.End != 258 return 4
+    const job = spawn packetJob(-212)
+    item.Payload = $job.wait()
+    if item.Payload.Count != -212 || item.Lead != 51 || item.Tail != 170 return 5
+    0
+}

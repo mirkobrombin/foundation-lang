@@ -1,0 +1,41 @@
+enum Mode {
+    First
+    Second
+}
+
+struct Options {
+    mode Mode
+    seen bool
+    data [2]Option<i32>
+    guard usize
+}
+
+fn update(&options Options, selected Option<Mode>) void {
+    match selected {
+        None: { return }
+        Some(mode): {
+            options.mode = mode
+            options.seen = true
+        }
+    }
+    options.data[1] = .Some(42)
+}
+
+fn main() i32 {
+    var options = Options {
+        mode = .First
+        seen = false
+        data = [.Some(7), .None]
+        guard = 12345
+    }
+    update(&options, .Some(.Second))
+    if !options.seen || options.guard != 12345 return 1
+    match options.mode {
+        First: { return 2 }
+        Second: { print("second") }
+    }
+    const before = replace options.data[1] with .None
+    const code = before else { return 3 }
+    if code != 42 return 4
+    0
+}

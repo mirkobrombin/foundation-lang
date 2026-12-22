@@ -1,0 +1,33 @@
+struct Item {
+    label String
+
+    fn drop(&self) void {
+        print(self.label)
+    }
+}
+
+fn pick(value Option<i32>, prefix String) own Item {
+    var result = own Item { label = prefix + "0" }
+    match value {
+        None: { return result }
+        Some(n): {
+            const marker = Item { label = prefix + "m" }
+            var other Option<i32> = .None
+            if n > 0 { other = .Some(n) }
+            match replace other with .None {
+                Some(code): {
+                    if code == 1 { result.label = prefix + "1" }
+                    return result
+                }
+                None: { return result }
+            }
+        }
+    }
+}
+
+fn main() i32 {
+    discard pick(.None, "a")
+    discard pick(.Some(1), "b")
+    discard pick(.Some(0), "c")
+    0
+}

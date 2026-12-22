@@ -117,16 +117,26 @@ int32_t foundation_watch_fixture_prepare(fdn_string *path) {
     }
     *path = (fdn_string){utf8, (size_t)utf8_length - 1, 1};
 #else
-    char pattern[] = "/tmp/foundation-watch-XXXXXX";
+    const char *directory = getenv("TMPDIR");
+    if (directory == NULL || directory[0] == '\0') {
+        directory = "/tmp";
+    }
+    const char suffix[] = "/foundation-watch-XXXXXX";
+    const size_t prefix = strlen(directory);
+    if (prefix > SIZE_MAX - sizeof(suffix)) {
+        return 1;
+    }
+    char *pattern = fdn_alloc(prefix + sizeof(suffix));
+    memcpy(pattern, directory, prefix);
+    memcpy(pattern + prefix, suffix, sizeof(suffix));
     const int file = mkstemp(pattern);
     if (file < 0) {
+        fdn_dealloc(pattern);
         return 1;
     }
     close(file);
-    const size_t length = strlen(pattern);
-    foundation_watch_path = fdn_alloc(length + 1);
-    memcpy(foundation_watch_path, pattern, length + 1);
-    fdn_string source = fdn_string_static(pattern, length);
+    foundation_watch_path = pattern;
+    fdn_string source = fdn_string_static(pattern, prefix + sizeof(suffix) - 1);
     *path = foundation_runtime_string_copy(&source);
 #endif
     static const char initial[] = "initial";

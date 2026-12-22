@@ -138,14 +138,8 @@ struct arena<T> {
         self.length
     }
 
-    fn selectPage(&self, key u64) own arenaPage<T> {
+    fn changePage(&self, key u64) own arenaPage<T> {
         const page = replace self.root with .None
-        if key == self.current {
-            match page {
-                Some(found): { return found }
-                None: { return newArenaPage<T>() }
-            }
-        }
         var pages = match replace self.pages with .None {
             Some(found): found
             None: own arenaIndex<own arenaPage<T>> { root = .None length = 0 }
@@ -178,7 +172,13 @@ struct arena<T> {
 
     fn take(&self, id u64) Option<T> {
         if id >= self.length return .None
-        var page = self.selectPage(id / 8)
+        const key = id / 8
+        var page = if key == self.current {
+            match replace self.root with .None {
+                Some(found): found
+                None: newArenaPage<T>()
+            }
+        } else { self.changePage(key) }
         const value = replace page.values[usize.From(id % 8)] with .None
         self.root = .Some(page)
         value
@@ -188,11 +188,17 @@ struct arena<T> {
         if id >= self.length {
             arenaFailure("arena restore index out of bounds")
         }
-        var page = self.selectPage(id / 8)
+        const key = id / 8
+        var page = if key == self.current {
+            match replace self.root with .None {
+                Some(found): found
+                None: newArenaPage<T>()
+            }
+        } else { self.changePage(key) }
         const slot = usize.From(id % 8)
-        const previous = replace page.values[slot] with .None
+        const previous = replace page.values[slot] with .Some(value)
         match previous {
-            None: { page.values[slot] = .Some(value) }
+            None: {}
             Some(existing): {
                 discard existing
                 arenaFailure("arena slot is occupied")

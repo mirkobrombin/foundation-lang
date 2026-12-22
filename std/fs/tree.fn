@@ -63,6 +63,11 @@ extern c fn writeRootFileNative(
     bytesHandle u64,
     permissions u32
 ) i32 as foundation_runtime_fs_root_write_file
+extern c fn writeRootCacheFileNative(
+    handle u64,
+    path String,
+    bytesHandle u64
+) i32 as foundation_runtime_fs_root_write_cache_file
 extern c fn createRootSymbolicLinkNative(
     handle u64,
     path String,
@@ -272,6 +277,15 @@ struct RootWriter {
             bytes.RuntimeHandle(value),
             permissions
         )
+        if status == 0 return .Ok
+        .Err(treeErrorFor(status))
+    }
+
+    /// Atomically replaces a private, disposable cache entry. Validate it on
+    /// read and rebuild on failure. A successful write need not survive a crash.
+    fn WriteCacheFile(self, path String, value bytes.Bytes) Result<void, Error> {
+        if self.handle == 0 return .Err(.Closed)
+        const status = writeRootCacheFileNative(self.handle, path, bytes.RuntimeHandle(value))
         if status == 0 return .Ok
         .Err(treeErrorFor(status))
     }

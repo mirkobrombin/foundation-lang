@@ -1,0 +1,469 @@
+package foundation.compiler
+
+// Internal scalar variants use two integer words, tag followed by payload.
+// They do not define a C ABI for Foundation enums.
+fn nativeVariantType(&machine nativeMachine, &type semanticType) bool {
+    type.kind.Matches("EnumValue") && firBoolAt(&machine.variantLayouts, type.declaration)
+}
+
+fn nativeVariantLoan(&machine nativeMachine, &type semanticType) bool {
+    if !firEnumLoan(&type) return false
+    const target = semanticTypeArgument(&type, 0)
+    cU64At(&machine.variantBytes, target.declaration) != 0
+}
+
+fn nativeIndirectVariant(&machine nativeMachine, local u64, store bool) void {
+    const offset = nativeSlot(&machine, local)
+    x64(&machine, 0x8d8b48, 3)
+    x64(&machine, offset, 4)
+    x64(&machine, if store { 0x018948 } else { 0x018b48 }, 3)
+    x64(&machine, if store { 0x08518948 } else { 0x08518b48 }, 4)
+}
+
+fn nativeVariantLayouts(&machine nativeMachine, &program firProgram) void {
+    var i u64 = 0
+    while i < program.enums.len() {
+        discard machine.tagOnly.add(firTagOnly(&program, i))
+        discard machine.unwraps.add(firUnwrapPlan(&program, i))
+        discard machine.payloadStarts.add(machine.payloadTypes.len())
+        const count = firEnumVariantCount(&program, i)
+        var tag u64 = 0
+        while tag < count {
+            const payload = firEnumPayloadType(&program, i, tag)
+            discard machine.payloadTypes.add($payload)
+            tag += 1
+        }
+        const info = nativeVariantLayout(&machine, &program, i, 0)
+        match info {
+            Some(layout): {
+                discard machine.variantLayouts.add(layout.pair)
+                discard machine.variantOffsets.add(layout.alignment)
+                discard machine.variantBytes.add(layout.stride)
+            }
+            None: {
+                discard machine.variantLayouts.add(false)
+                discard machine.variantOffsets.add(0)
+                discard machine.variantBytes.add(0)
+            }
+        }
+        i += 1
+    }
+}
+
+fn nativeVariantSlot(&machine nativeMachine, local u64, store bool) void {
+    const offset = nativeSlot(&machine, local)
+    if nativeAlias(&machine, local) {
+        nativeIndirectVariant(&machine, local, store)
+        return
+    }
+    nativeVariantAt(&machine, offset, store)
+}
+
+fn nativeReadVariant(&machine nativeMachine) void {
+    x64(&machine, 0x08508b48, 4)
+    x64(&machine, 0x008b48, 3)
+}
+
+fn nativeVariantAt(&machine nativeMachine, offset u64, store bool) void {
+    x64(&machine, if store { 0x858948 } else { 0x858b48 }, 3)
+    x64(&machine, offset, 4)
+    x64(&machine, if store { 0x958948 } else { 0x958b48 }, 3)
+    x64(&machine, offset + 8, 4)
+}
+
+fn nativeConstructor(
+    &machine nativeMachine,
+    &function firFunction,
+    item firEnumExpression,
+    depth u64
+) bool {
+    match item.payload {
+        None: x64(&machine, 0xd231, 2)
+        Some(arg): {
+            var child = cExpressionTypeAt(&function, arg)
+            const ok = match child.kind {
+                Own: nativeOwnerValue(&machine, &function, arg, depth + 1)
+                EnumValue: nativeVariant(&machine, &function, arg, depth + 1)
+                Function: {
+                    if nativeCodeType(&child) {
+                        nativeCodeValue(&machine, &function, arg, depth + 1)
+                    } else { nativeValue(&machine, &function, arg, depth + 1) }
+                }
+                _: nativeValue(&machine, &function, arg, depth + 1)
+            }
+            if !ok return false
+            x64(&machine, 0xc28948, 3)
+        }
+    }
+    x64(&machine, 0xb8, 1)
+    x64(&machine, item.variant, 4)
+    !machine.failed
+}
+
+fn nativeVariant(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    depth u64
+) bool {
+    if depth > 64 return false
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    if !type.kind.Matches("EnumValue") return false
+    if !firBoolAt(&machine.variantLayouts, type.declaration) {
+        compilerProcessFailure("unsupported native enum payload in " + function.name)
+        return false
+    }
+    match value {
+        ChannelSend(send): {
+            discard send
+            return nativeStoredPair(&machine, &function, id)
+        }
+        ChannelReceive(receive): {
+            discard receive
+            return nativeStoredPair(&machine, &function, id)
+        }
+        TaskWait(wait): {
+            discard wait
+            return nativeStoredPair(&machine, &function, id)
+        }
+        ReplaceValue(operation): {
+            discard operation
+            return nativeStoredPair(&machine, &function, id)
+        }
+        MatchValue(found): {
+            var selection = found
+            return nativeMatch(&machine, &function, &selection, span, depth + 1, false, 0)
+        }
+        Conditional(choice): {
+            return nativeChoice(&machine, &function, choice, .Scalar, 0, depth + 1)
+        }
+        EnumValue(item): { return nativeConstructor(&machine, &function, item, depth) }
+        Read(source): {
+            var local = cLocalTypeAt(&function, source.local)
+            if !firEnumLoan(&local) return false
+            nativeIndirectVariant(&machine, source.local, false)
+        }
+        Local(source): nativeVariantSlot(&machine, source.local, false)
+        Move(source): nativeVariantSlot(&machine, source.local, false)
+        Field(field): {
+            if !firIsPlaceExpression(&function, field.base) {
+                const base = machine.frameBytes
+                const slot = nativeReserve(&machine, 16) else { return false }
+                if !nativeProjectTemporary(&machine, &function, field, 16, .Record(slot)) {
+                    return false
+                }
+                nativeVariantAt(&machine, slot, false)
+                machine.frameBytes = base
+                return !machine.failed
+            }
+            if !nativeFieldPointer(&machine, &function, field) return false
+            nativeReadVariant(&machine)
+        }
+        Index(index): {
+            if !nativeIndexedField(&machine, &function, index, span) return false
+            nativeReadVariant(&machine)
+        }
+        Call(found): {
+            var call = found
+            if cCallKindNumericConversion(call.kind) {
+                return nativeNumericConversion(&machine, &function, &call, true, depth)
+            }
+            return nativeDirect(&machine, &function, &call, span, depth, .Direct)
+        }
+        _: { return false }
+    }
+    !machine.failed
+}
+
+fn nativeOwnerView(&type semanticType) bool {
+    if !type.kind.Matches("View") return false
+    const kind = firLoanKind(&type) else { return false }
+    kind.Matches("Own")
+}
+
+fn nativePayloadBinding(
+    &machine nativeMachine,
+    &function firFunction,
+    binding Option<u64>,
+    storage nativeMatchStorage
+) bool {
+    const local = binding else { return true }
+    var type = cLocalTypeAt(&function, local)
+    if type.kind.Matches("View") && nativeScalarLoan(&type) {
+        x64(&machine, if storage.addressed { 0x0824448b48 } else { 0x0824448d48 }, 5)
+        const target = nativeSlot(&machine, local)
+        x64InitializeElement(&machine, target, 8)
+        return !machine.failed
+    }
+    x64(&machine, 0x0824448b48, 5)
+    if !storage.addressed {
+        return nativeBindPayloadWord(&machine, local, &type)
+    }
+    const selected = machine.payloadTypes.take(storage.payload) else { return false }
+    var payload = selected
+    const address = matchPayloadNeedsAddress(&type, &payload)
+    const contractLoan = firMatchContractLoan(&type, &payload)
+    const pointer = payload.kind.Matches("Own")
+    const copy = sameSemanticType(&type, &payload)
+    machine.payloadTypes.restore(storage.payload, $payload)
+    if pointer && address && nativeOwnerView(&type) {
+        const target = nativeSlot(&machine, local)
+        x64InitializeElement(&machine, target, 8)
+        return !machine.failed
+    }
+    if copy { return nativeCopyPayload(&machine, local, &type) }
+    if !contractLoan && !firRecordLoan(&type) && !firStringView(&type) &&
+        !firEnumLoan(&type) return false
+    if !address && !pointer return false
+    if !address { x64(&machine, 0x008b48, 3) }
+    x64(&machine, 0x858948, 3)
+    const offset = nativeSlot(&machine, local)
+    x64(&machine, offset, 4)
+    !machine.failed
+}
+
+fn nativeBindPayloadWord(&machine nativeMachine, local u64, &type semanticType) bool {
+    if type.kind.Matches("EnumValue") {
+        if !firBoolAt(&machine.tagOnly, type.declaration) return false
+        x64(&machine, 0xd231, 2)
+        nativeVariantSlot(&machine, local, true)
+        return !machine.failed
+    }
+    if nativeCodeType(&type) {
+        const offset = nativeSlot(&machine, local)
+        x64InitializeElement(&machine, offset, 8)
+        return !machine.failed
+    }
+    if !nativeValueWord(type.kind) return false
+    nativeTransfer(&machine, local, true, false)
+    nativeForget(&machine.bounds, local)
+    !machine.failed
+}
+
+fn nativeCopyPayload(&machine nativeMachine, local u64, &type semanticType) bool {
+    if nativeValueWord(type.kind) {
+        const width = firScalarBytes(type.kind, 64) else { return false }
+        nativeReadPointer(&machine, width)
+        return nativeBindPayloadWord(&machine, local, &type)
+    }
+    const variant = type.kind.Matches("EnumValue")
+    if variant && firBoolAt(&machine.tagOnly, type.declaration) {
+        nativeReadPointer(&machine, 8)
+        return nativeBindPayloadWord(&machine, local, &type)
+    }
+    const storage = nativeStagingStorage(&machine, &type) else { return false }
+    const size = nativePlainSize(&machine, storage, type.declaration, variant) else { return false }
+    const target = nativeSlot(&machine, local)
+    nativeCopyToSlot(&machine, target, size)
+}
+
+fn nativeMatchArm(
+    &machine nativeMachine,
+    &function firFunction,
+    &arm firMatchArm,
+    storage nativeMatchStorage,
+    empty bool,
+    depth u64
+) bool {
+    if storage.temporary != 0 {
+        if !nativeTakeMatch(&machine, &function, &arm, storage) return false
+    } else {
+        if !nativePayloadBinding(&machine, &function, arm.binding, storage) return false
+        match arm.valueStorage {
+            Some(local): {
+                if storage.addressed return false
+                x64(&machine, 0x24048b48, 4)
+                x64(&machine, 0x0824548b48, 5)
+                nativeVariantSlot(&machine, local, true)
+            }
+            None: {}
+        }
+    }
+    var block = firBlockAt(&function, arm.block)
+    block.drops = copyFirU64Arena(&arm.drops)
+    var mode = if empty { firJoinMode.Empty } else { firJoinMode.Scalar }
+    if storage.destination != 0 { mode = .Storage }
+    const result = match arm.expression {
+        Some(id): Option<nativeOutgoing>.Some(nativeOutgoing {
+            edge = firEdgeResult { argument = id mode = mode }
+            destination = storage.destination
+        })
+        None: Option<nativeOutgoing>.None
+    }
+    if machine.resume.allocation != 0 { x64(&machine, 0x1024648b48, 5) }
+    var ended = false
+    if !nativeBlockBody(&machine, &function, &block, depth + 1, result, &ended) {
+        return false
+    }
+    empty || ended || monomorphU64Present(arm.expression)
+}
+
+fn nativeMatch(
+    &machine nativeMachine,
+    &function firFunction,
+    &selection firMatchExpression,
+    span sourceSpan,
+    depth u64,
+    empty bool,
+    destination u64
+) bool {
+    var subject = cExpressionTypeAt(&function, selection.value)
+    if !selection.type.kind.Matches("EnumValue") ||
+        selection.type.declaration >= machine.variantLayouts.len() return false
+    const base = machine.frameBytes
+    var storage = nativeMatchStorage {}
+    if !firBoolAt(&machine.variantLayouts, selection.type.declaration) {
+        const size = cU64At(&machine.variantBytes, selection.type.declaration)
+        const found = nativeMatchStorageAt(
+            &machine, &function, selection.value, size, &subject) else { return false }
+        storage = found
+        storage.payloadOffset = cU64At(&machine.variantOffsets, selection.type.declaration)
+        x64(&machine, 0x508d48, 3)
+        x64(&machine, storage.payloadOffset, 1)
+        x64(&machine, 0x008b48, 3)
+    } else {
+        if !nativeMatchPair(&machine, &function, &selection, &subject, depth) return false
+    }
+    storage.destination = destination
+    const ok = nativeMatchEdges(&machine, &function, &selection, span, depth, empty, storage)
+    machine.frameBytes = base
+    ok
+}
+
+fn nativeMatchPair(
+    &machine nativeMachine,
+    &function firFunction,
+    &selection firMatchExpression,
+    &subject semanticType,
+    depth u64
+) bool {
+    if firEnumLoan(&subject) {
+        if !nativeLoanAddress(&machine, &function, selection.value) return false
+        nativeReadVariant(&machine)
+    } else {
+        if !nativeVariant(&machine, &function, selection.value, depth + 1) return false
+    }
+    !machine.failed
+}
+
+fn nativeMatchLiteral(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    addressed bool,
+    depth u64
+) bool {
+    match nativeOperand(&function, id) {
+        StringValue(item): {
+            discard item
+            if !addressed return false
+            if !nativeStringValue(&machine, &function, id, depth + 1) return false
+            nativePreserve(&machine, false, true)
+            x64(&machine, 0x28247c8b48, 5)
+            x64(&machine, 0xe68948, 3)
+            x64Call(&machine, "fdn_abi_string_equal")
+            x64(&machine, 0x20c48348, 4)
+            nativePreserve(&machine, false, false)
+            x64(&machine, 0x01f880, 3)
+            return !machine.failed
+        }
+        Boolean(item): { discard item }
+        Integer(item): { discard item }
+        _: { return false }
+    }
+    const type = cExpressionTypeAt(&function, id)
+    const width = firScalarBytes(type.kind, 64) else { return false }
+    if !nativeValue(&machine, &function, id, depth + 1) return false
+    if addressed {
+        x64(&machine, 0x0824548b48, 5)
+    } else {
+        x64(&machine, 0x0824548d48, 5)
+    }
+    if width == 8 { x64(&machine, 0x48, 1) }
+    if width == 2 { x64(&machine, 0x66, 1) }
+    if width == 1 {
+        x64(&machine, 0x0238, 2)
+    } else {
+        x64(&machine, 0x0239, 2)
+    }
+    !machine.failed
+}
+
+fn nativeMatchEdges(
+    &machine nativeMachine,
+    &function firFunction,
+    &selection firMatchExpression,
+    span sourceSpan,
+    depth u64,
+    empty bool,
+    storage nativeMatchStorage
+) bool {
+    // Keep the subject live across guard calls. The selected edge can reuse
+    // the payload word for a scalar result during its final cleanups.
+    x64(&machine, 0xe18948, 3)
+    x64(&machine, 0xf0e48348, 4)
+    x64(&machine, 0x20ec8348, 4)
+    x64(&machine, 0x24048948, 4)
+    x64(&machine, 0x0824548948, 5)
+    x64(&machine, 0x10244c8948, 5)
+    const mark = machine.bounds.trail.len()
+    var cursor u64 = 0
+    var exits = newArena<u64>()
+    while cursor < selection.arms.len() {
+        const routed = firMatchRoute(&function, &selection.arms, &cursor) else { break }
+        var arm = routed
+        var miss u64 = 0
+        if !arm.wildcard {
+            x64(&machine, 0x243c81, 3)
+            x64(&machine, arm.variant, 4)
+            miss = x64Branch(&machine, 0x85)
+        }
+        var current = storage
+        if storage.addressed && !arm.wildcard {
+            current.payload = cU64At(&machine.payloadStarts, selection.type.declaration) +
+                arm.variant
+        }
+        var mismatch u64 = 0
+        match arm.pattern {
+            None: {}
+            Some(id): {
+                if !nativeMatchLiteral(&machine, &function, id, current.addressed, depth) {
+                    return false
+                }
+                mismatch = x64Branch(&machine, 0x85)
+            }
+        }
+        var reject u64 = 0
+        match arm.guard {
+            None: {}
+            Some(id): {
+                if !nativePayloadBinding(
+                    &machine, &function, arm.guardBinding, current) {
+                    return false
+                }
+                const prefix = machine.construction.guardSubject(
+                    selection.value, "", storage.temporary, storage.temporary == 0)
+                const condition = nativeCondition(&machine, &function, id)
+                machine.construction.complete(prefix)
+                const test = condition else { return false }
+                reject = x64Branch(&machine, test ^ 1)
+            }
+        }
+        if !nativeMatchArm(&machine, &function, &arm, current, empty, depth) return false
+        discard exits.add(x64Branch(&machine, 0xe9))
+        if miss != 0 { x64PatchHere(&machine, miss) }
+        if mismatch != 0 { x64PatchHere(&machine, mismatch) }
+        if reject != 0 { x64PatchHere(&machine, reject) }
+        nativeRestore(&machine.bounds, mark)
+    }
+    x64Location(&machine, span)
+    x64Call(&machine, "fdn_invalid_enum_tag")
+    x64(&machine, 0x0b0f, 2)
+    var i u64 = 0
+    while i < exits.len() {
+        x64PatchHere(&machine, cU64At(&exits, i))
+        i += 1
+    }
+    if machine.resume.allocation == 0 { x64(&machine, 0x1024648b48, 5) }
+    !machine.failed
+}

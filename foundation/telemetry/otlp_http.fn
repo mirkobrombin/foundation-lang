@@ -133,35 +133,21 @@ task serveHttpOtlp(
                     $request,
                     maximumPayloadSize,
                     maximumResponseSize
-                )
-                match prepared {
-                    Err(error): {
-                        discard reply.send(.Failed(error = error))
-                    }
-                    Ok(prepared): {
-                        const httpOtlpPrepared { Request Encoding } = prepared
-                        const Channel { sender receiver as restored } =
-                            channel<own httpx.Client<httpx.NetworkError>>(1)
-                        const pending = spawn executeHttpOtlp(
-                            $client,
-                            $Request,
-                            Encoding,
-                            $reply,
-                            $sender,
-                            maximumResponseSize
-                        )
-                        $pending.wait()
-                        select {
-                            const returned = restored.receive(): {
-                                client = returned
-                            }
-                            else error: {
-                                discard error
-                                panic("OTLP client worker ended without restoring its client")
-                            }
-                        }
-                    }
+                ) else error {
+                    discard reply.send(.Failed(error = error))
+                    continue
                 }
+                const httpOtlpPrepared { Request Encoding } = prepared
+                const pending = spawn executeHttpOtlp(
+                    $client,
+                    $Request,
+                    Encoding,
+                    maximumResponseSize
+                )
+                const completed = $pending.wait()
+                const httpOtlpCompletion { returned outcome } = completed
+                client = returned
+                discard reply.send(outcome)
             }
             else error: {
                 discard error
@@ -172,14 +158,17 @@ task serveHttpOtlp(
     panic("OTLP actor loop ended unexpectedly")
 }
 
+struct httpOtlpCompletion {
+    returned own httpx.Client<httpx.NetworkError>
+    outcome httpOtlpReply
+}
+
 task executeHttpOtlp(
     $client own httpx.Client<httpx.NetworkError>,
     $request httpx.Request,
     encoding OtlpEncoding,
-    $reply Sender<httpOtlpReply>,
-    $restored Sender<own httpx.Client<httpx.NetworkError>>,
     maximumResponseSize u64
-) void {
+) httpOtlpCompletion {
     const pending = client.Do($request)
     const completed = $pending.wait()
     const httpx.DoOutcome { Client Value } = completed
@@ -187,8 +176,10 @@ task executeHttpOtlp(
         Ok(response): otlpResponse($response, encoding, maximumResponseSize)
         Err(error): .Err(otlpClientError(error))
     }
-    discard reply.send(httpOtlpReplyFor(result))
-    discard restored.send($Client)
+    httpOtlpCompletion {
+        returned = Client
+        outcome = httpOtlpReplyFor(result)
+    }
 }
 
 fn httpOtlpReplyFor(value Result<void, OtlpError>) httpOtlpReply {

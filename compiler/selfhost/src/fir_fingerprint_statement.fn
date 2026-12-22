@@ -1,0 +1,163 @@
+package foundation.compiler
+
+fn firFingerprintStatement(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    $value firStatementValue
+) firStatementValue {
+    match value {
+        Variable(item): {
+            out.string("Variable")
+            out.number(item.local)
+            out.number(item.initializer)
+            .Variable(item)
+        }
+        LetElse(item): {
+            out.string("LetElse")
+            out.number(item.local)
+            out.number(item.initializer)
+            out.number(item.errorLocal)
+            out.number(item.elseBlock)
+            out.optional(item.fallback)
+            .LetElse(item)
+        }
+        ResultElse(item): {
+            out.string("ResultElse")
+            out.number(item.expression)
+            out.number(item.errorLocal)
+            out.number(item.elseBlock)
+            .ResultElse(item)
+        }
+        StructDestructure(item): {
+            out.string("StructDestructure")
+            var split = item
+            out.number(split.initializer)
+            firFingerprintType(&out, &keys, &split.type)
+            out.flag(split.owned)
+            firFingerprintBindings(&out, &split.bindings)
+            .StructDestructure(split)
+        }
+        Assignment(item): {
+            out.string("Assignment")
+            out.number(item.target)
+            match firStoreUpdate(item.operation) {
+                None: out.string("Assign")
+                Some(operation): firFingerprintBinary(&out, operation)
+            }
+            out.number(item.value)
+            .Assignment(item)
+        }
+        Expression(item): {
+            out.string("Expression")
+            out.number(item.expression)
+            out.flag(item.display)
+            .Expression(item)
+        }
+        Discard(item): {
+            out.string("Discard")
+            out.number(item.expression)
+            .Discard(item)
+        }
+        ReturnValue(item): {
+            out.string("ReturnValue")
+            var exit = item
+            out.optional(exit.value)
+            out.numbers(&exit.drops)
+            .ReturnValue(exit)
+        }
+        IfValue(item): {
+            out.string("IfValue")
+            out.number(item.condition)
+            out.number(item.thenBlock)
+            out.optional(item.elseBlock)
+            .IfValue(item)
+        }
+        WhileValue(item): {
+            out.string("WhileValue")
+            out.number(item.condition)
+            out.number(item.body)
+            .WhileValue(item)
+        }
+        ForValue(item): {
+            out.string("ForValue")
+            out.number(item.sequence)
+            out.number(item.sequenceStorage)
+            out.number(item.index)
+            out.number(item.value)
+            out.number(item.body)
+            out.optional(item.next)
+            out.flag(item.ownsSequence)
+            .ForValue(item)
+        }
+        BreakValue(item): {
+            out.string("BreakValue")
+            var exit = item
+            out.numbers(&exit.drops)
+            .BreakValue(exit)
+        }
+        ContinueValue(item): {
+            out.string("ContinueValue")
+            var exit = item
+            out.numbers(&exit.drops)
+            .ContinueValue(exit)
+        }
+        SelectValue(item): {
+            out.string("SelectValue")
+            var choice = item
+            firFingerprintSelect(&out, &choice)
+            .SelectValue(choice)
+        }
+        ScopedBlock(body): {
+            out.string("ScopedBlock")
+            out.number(body)
+            .ScopedBlock(body)
+        }
+        UnsafeValue(item): {
+            out.string("UnsafeValue")
+            out.number(item.body)
+            .UnsafeValue(item)
+        }
+    }
+}
+
+fn firFingerprintBindings(&out firFingerprint, &bindings arena<firStructBinding>) void {
+    out.number(bindings.len())
+    var i u64 = 0
+    while i < bindings.len() && !out.failed {
+        const binding = bindings.take(i) else { out.failed = true return }
+        out.number(binding.field)
+        out.number(binding.local)
+        bindings.restore(i, binding)
+        i += 1
+    }
+}
+
+fn firFingerprintSelect(&out firFingerprint, &choice firSelectStatement) void {
+    out.number(choice.operations.len())
+    var i u64 = 0
+    while i < choice.operations.len() && !out.failed {
+        const arm = choice.operations.take(i) else { out.failed = true return }
+        out.flag(arm.send)
+        out.number(arm.endpoint)
+        out.optional(arm.value)
+        out.optional(arm.valueStorage)
+        out.number(arm.resultStorage)
+        out.optional(arm.binding)
+        out.number(arm.body)
+        out.position(arm.span)
+        choice.operations.restore(i, arm)
+        i += 1
+    }
+    match choice.timeoutArm {
+        None: out.flag(false)
+        Some(timer): {
+            out.flag(true)
+            out.number(timer.nanoseconds)
+            out.optional(timer.duration)
+            out.number(timer.body)
+        }
+    }
+    out.number(choice.errorLocal)
+    out.number(choice.errorBlock)
+    out.number(choice.deadlineStorage)
+}

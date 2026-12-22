@@ -1,0 +1,37 @@
+enum Mode {
+    Plus
+    Twice
+}
+
+fn plus(value i32) i32 {
+    value + 1
+}
+
+fn twice(value i32) i32 {
+    value * 2
+}
+
+fn selectMode(mode Mode) fn(i32) i32 {
+    match mode {
+        Plus: plus
+        Twice: twice
+    }
+}
+
+fn choose(flag bool) fn(i32) i32 {
+    if flag { plus } else { twice }
+}
+
+fn forward(flag bool) fn(i32) i32 {
+    choose(flag)
+}
+
+fn main() i32 {
+    const first = selectMode(Mode.Plus)
+    const second = selectMode(Mode.Twice)
+    const third = forward(true)
+    const fourth = forward(false)
+    if first(41) != 42 || second(21) != 42 return 1
+    if third(40) != 41 || fourth(21) != 42 return 2
+    0
+}

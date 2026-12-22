@@ -1,0 +1,32 @@
+struct Meter {
+    label String
+    value i32
+
+    fn inspect(self) i32 {
+        print(self.label)
+        self.value
+    }
+
+    fn add(&self, delta i32) void {
+        self.value += delta
+    }
+
+    fn twice(&self, delta i32) void {
+        self.add(delta)
+        self.add(delta)
+    }
+}
+
+fn update(a i32, b i32, c i32, d i32, e i32, f i32, &meter Meter) void {
+    meter.twice(a + b + c + d + e + f)
+}
+
+fn main() i32 {
+    var stack = Meter { label = "st" + "ack" value = 0 }
+    update(1, 2, 3, 4, 5, 6, &stack)
+    if stack.inspect() != 42 return 1
+    var heap = own Meter { label = "he" + "ap" value = 1 }
+    heap.twice(7)
+    if heap.inspect() != 15 return 2
+    0
+}

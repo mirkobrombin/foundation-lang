@@ -1,0 +1,40 @@
+@layout(c)
+@align(16)
+struct Point {
+    x u64
+    y u64
+}
+
+enum Sample {
+    Empty
+    PointValue(Point)
+    Number(u64)
+    Text(String)
+}
+
+fn check(data Sample) i32 {
+    match data {
+        PointValue(value): {
+            // SAFETY: The address is inspected only while the payload is borrowed.
+            unsafe {
+                if pointerAddress(addressOf(value.x)) % 16 != 0 return 4
+            }
+            if value.x != 1 || value.y != 2 return 5
+            0
+        }
+        Number(n): if n == 7 { 0 } else { 6 }
+        Text(value): if value == "text" { 0 } else { 7 }
+        Empty: 0
+    }
+}
+
+fn main() i32 {
+    var sample Sample = .PointValue(Point { x = 1 y = 2 })
+    if check(sample) != 0 return 1
+    sample = .Number(7)
+    if check(sample) != 0 return 2
+    sample = .Text("text")
+    if check(sample) != 0 return 3
+    sample = .PointValue(Point { x = 1 y = 2 })
+    check(sample)
+}

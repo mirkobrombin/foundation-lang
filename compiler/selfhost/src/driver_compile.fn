@@ -598,6 +598,18 @@ fn emitCompilerProgram(
     bitcode bool
 ) Option<String> {
     const llvmBackend = match options.backend {
+        Native: {
+            if target.cross || !sameTarget(target.platform, .Linux) ||
+                target.toolchain || bitcode {
+                compilerProcessFailure("native requires Linux x86-64 without target overrides")
+                return .None
+            }
+            const object = path.Join(directory, name + ".o")
+            if !writeNativeObject(
+                &program, input, object, testEntry, options.incrementalCache, .LinkInput, .None
+            ) return .None
+            return .Some(object)
+        }
         Llvm: true
         C: false
     }
@@ -689,9 +701,19 @@ fn prepareCompilerExecutable(
     target targetPlatform,
     &options compilerNativeOptions
 ) i32 {
+    if match options.backend { Native: true _: false } {
+        if options.codegenJobs != 0 || options.codegenMemoryMiB != 0 {
+            compilerProcessFailure("parallel code generation controls require the LLVM backend")
+            return 2
+        }
+    }
     if !addCompilerPackageNativeOptions(input, mode, target, &options) return 1
     if options.sharedPackages.len() != 0 {
         match options.backend {
+            Native: {
+                compilerProcessFailure("native does not support shared packages")
+                return 2
+            }
             C: {
                 compilerProcessFailure("shared package dependencies require the LLVM backend")
                 return 2
@@ -788,7 +810,8 @@ fn linkCompilerProgram(
             }
         }
     }
-    if optionStringPresent(options.incrementalCache) &&
+    const nativeBackend = match options.backend { Native: true _: false }
+    if !nativeBackend && optionStringPresent(options.incrementalCache) &&
         (text.IsEmpty(ltoClang) || sameTarget(target.platform, .Windows)) {
         removeCompilerTempDirectory(temporary)
         compilerProcessFailure("LLVM incremental builds require matching Clang and LLD on Linux or macOS")

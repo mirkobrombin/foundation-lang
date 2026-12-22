@@ -1,0 +1,47 @@
+if(NOT COMPILER OR NOT WORK OR NOT RUNTIME OR NOT CC)
+    message(FATAL_ERROR "host profile test requires COMPILER, WORK, RUNTIME and CC")
+endif()
+file(MAKE_DIRECTORY "${WORK}")
+set(input "${CMAKE_CURRENT_LIST_DIR}/native/strings.fn")
+set(ENV{FOUNDATION_C_RUNTIME_ARCHIVE} "${RUNTIME}")
+set(ENV{FOUNDATION_C_COMPILER} "${CC}")
+set(ENV{FOUNDATION_CLANG} "${WORK}/no-clang")
+
+foreach(backend IN ITEMS default native c)
+    set(options)
+    if(NOT backend STREQUAL "default")
+        list(APPEND options --backend "${backend}")
+    endif()
+    set(program "${WORK}/${backend}")
+    execute_process(COMMAND "${COMPILER}" build "${input}" ${options} -o "${program}"
+        RESULT_VARIABLE status TIMEOUT 60)
+    if(NOT status STREQUAL "0")
+        message(FATAL_ERROR "${backend} build failed: ${status}")
+    endif()
+    execute_process(COMMAND "${program}" RESULT_VARIABLE status OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "0" OR NOT output STREQUAL "hello\nhello!\nhello\n")
+        message(FATAL_ERROR "${backend}: ${status}: ${output}")
+    endif()
+endforeach()
+
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${WORK}/default" "${WORK}/native"
+    COMMAND_ERROR_IS_FATAL ANY)
+
+set(destination "${WORK}/sentinel")
+function(reject)
+    file(WRITE "${destination}" "untouched")
+    execute_process(COMMAND "${COMPILER}" ${ARGN}
+        RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 10)
+    file(READ "${destination}" contents)
+    if(NOT status MATCHES "^[12]$" OR NOT diagnostic MATCHES "LLVM" OR
+       NOT contents STREQUAL "untouched")
+        message(FATAL_ERROR "expected LLVM rejection: ${ARGN}: ${status}: ${diagnostic}")
+    endif()
+endfunction()
+
+reject(build "${input}" --backend llvm -o "${destination}")
+reject(emit-llvm "${input}" -o "${destination}")
+reject(shell-session --batch)
+reject(cc --version)
+reject(c++ --version)
+reject(build-library "${input}" --kind shared --abi fn --backend llvm -o "${destination}")

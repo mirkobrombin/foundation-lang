@@ -1,0 +1,51 @@
+enum Op {
+    Add
+    Divide
+}
+
+struct Binary {
+    left u64
+    operation Op
+    right u64
+}
+
+enum Expr {
+    Binary(Binary)
+    Number(i16)
+    Symbol(Op)
+    Index(Option<i32>)
+    Label(String)
+}
+
+fn sum(value Expr) bool {
+    match value {
+        Binary(binary): match binary.operation { Add: true _: false }
+        _: false
+    }
+}
+
+fn read(value Expr) i32 {
+    match value {
+        Binary(item) if item.left == item.right: 1
+        Binary(item): if item.right == 42 { 2 } else { 3 }
+        Number(item): if item == -123 { 4 } else { 5 }
+        Symbol(item): match item { Divide: 6 _: 7 }
+        Index(item): match item { Some(n): n None: 8 }
+        Label(item): if item == "label" { 9 } else { 10 }
+    }
+}
+
+fn main() i32 {
+    const value = Expr.Binary(Binary { left = 1 operation = .Add right = 42 })
+    if !sum(value) return 1
+    if read(value) != 2 return 2
+    if !sum(value) return 3
+    if read(.Binary(Binary { left = 8 operation = .Divide right = 8 })) != 1 return 4
+    if read(.Number(-123)) != 4 return 5
+    if read(.Symbol(.Divide)) != 6 return 6
+    if read(.Index(.Some(42))) != 42 return 7
+    if read(.Index(.None)) != 8 return 8
+    if read(.Label("la" + "bel")) != 9 return 9
+    print("ok")
+    0
+}

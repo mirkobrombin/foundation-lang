@@ -1,0 +1,233 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+struct nativeTrap {
+    branch u64
+    position sourceSpan
+    message String
+}
+
+struct nativeMachine {
+    library bool = false
+    environment u64 = 0
+    captureGuard bool = false
+    captureWrites own arena<nativeCaptureWord> = newArena<nativeCaptureWord>()
+    variadics own arena<u64>
+    globalIds own arena<u64> = newArena<u64>()
+    globals own arena<nativeGlobal> = newArena<nativeGlobal>()
+    cache Option<own nativeCache> = .None
+    entry u64 = 0
+    entryParameters u64 = 0
+    sites nativeSites = nativeSites {
+        calls = nativeReferences { names = newSemanticSymbolTable(64) }
+        literals = nativeReferences { names = newSemanticSymbolTable(256) }
+    }
+    bounds nativeBounds = nativeBounds {}
+    induction Option<nativeCountedLoop> = .None
+    iteration u64 = 0
+    product u64 = 0
+    registers own arena<u64> = newArena<u64>()
+    stream nativeBuffer
+    exports own arena<nativeExport> = newArena<nativeExport>()
+    slots own arena<u64> = newArena<u64>()
+    payloadStarts own arena<u64> = newArena<u64>()
+    payloadTypes own arena<semanticType> = newArena<semanticType>()
+    aggregateDepth u64 = 0
+    variants own arena<nativeVariantState> = newArena<nativeVariantState>()
+    tagOnly own arena<bool> = newArena<bool>()
+    variantLayouts own arena<bool> = newArena<bool>()
+    unwraps own arena<Option<firUnwrap>> = newArena<Option<firUnwrap>>()
+    contractStarts own arena<u64> = newArena<u64>()
+    contractNames own arena<String> = newArena<String>()
+    contractMethods own arena<nativeContractMethod> = newArena<nativeContractMethod>()
+    variantOffsets own arena<u64> = newArena<u64>()
+    variantBytes own arena<u64> = newArena<u64>()
+    ownerSizes own arena<u64> = newArena<u64>()
+    records own arena<nativeLayoutState> = newArena<nativeLayoutState>()
+    deferTrace bool = false
+    frameBytes u64 = 0
+    peakBytes u64 = 0
+    frameOperand u64 = 0
+    resume nativeResume = nativeResume {}
+    loopTarget nativeLoopTarget = nativeLoopTarget {}
+    loopEdges own arena<nativeLoopEdge> = newArena<nativeLoopEdge>()
+    loans own arena<nativeTemporary> = newArena<nativeTemporary>()
+    // Per local: first field for records, element stride for fixed arrays.
+    fieldStarts own arena<u64> = newArena<u64>()
+    fields own arena<nativeStorage> = newArena<nativeStorage>()
+    dropStarts own arena<u64> = newArena<u64>()
+    dropSteps own arena<nativeDropStep> = newArena<nativeDropStep>()
+    construction firConstruction = firConstruction {}
+    embeddedStatements bool = false
+    expressionWrites bool = false
+    failed bool = false
+    reported bool = false
+}
+
+fn x64(&machine nativeMachine, encoding u64, width u64) void {
+    if machine.failed return
+    nativeWord(&machine.stream, encoding, width)
+    machine.failed = machine.stream.failed
+}
+
+fn x64LoadConstant(&machine nativeMachine, reg u64, bits u64) void {
+    const wide = bits > 4294967295
+    if reg >= 8 || wide {
+        const base u64 = if wide { 0x48 } else { 0x40 }
+        x64(&machine, base + (reg >> 3), 1)
+    }
+    x64(&machine, 0xb8 + (reg & 7), 1)
+    x64(&machine, bits, if wide { 8 } else { 4 })
+}
+
+fn x64Relative(&machine nativeMachine, at u64, target u64) void {
+    if machine.failed return
+    // The entire stream fits in a signed rel32 displacement.
+    if target > machine.stream.len() || at > nativeCodeLimit() {
+        machine.failed = true
+        return
+    }
+    const wrap u64 = 4294967296
+    x64PatchWord(&machine, at, (wrap + target - at - 4) % wrap)
+}
+
+fn x64PatchWord(&machine nativeMachine, at u64, value u64) void {
+    if machine.failed return
+    if at > nativeCodeLimit() || at + 4 > machine.stream.len() || value > 0xffffffff {
+        machine.failed = true
+        return
+    }
+    var word = value
+    var i u64 = 0
+    while i < 4 {
+        machine.stream.data.SetByte(at + i, word % 256) else error {
+            discard error
+            machine.failed = true
+            return
+        }
+        word = word / 256
+        i += 1
+    }
+}
+
+fn x64PatchHere(&machine nativeMachine, at u64) void {
+    const target = machine.stream.len()
+    x64Relative(&machine, at, target)
+}
+
+fn x64Branch(&machine nativeMachine, opcode u64) u64 {
+    if opcode == 0xe9 {
+        x64(&machine, opcode, 1)
+    } else {
+        x64(&machine, 0x0f, 1)
+        x64(&machine, opcode, 1)
+    }
+    const at = machine.stream.len()
+    x64(&machine, 0, 4)
+    at
+}
+
+fn x64RelocateCall(&machine nativeMachine, name String, at u64) void {
+    machine.sites.calls.add(name, at)
+}
+
+fn x64Call(&machine nativeMachine, name String) void {
+    x64(&machine, 0xe8, 1)
+    const at = machine.stream.len()
+    x64RelocateCall(&machine, name, at)
+    x64(&machine, 0, 4)
+}
+
+fn x64String(&machine nativeMachine, opcode u64, value String) void {
+    x64(&machine, opcode, 3)
+    const at = machine.stream.len()
+    machine.sites.literals.add(value, at)
+    x64(&machine, 0, 4)
+}
+
+fn x64Location(&machine nativeMachine, span sourceSpan) void {
+    if machine.deferTrace return
+    // The fdn_frame begins at rbp-48. Line and column occupy bytes 32..39.
+    x64(&machine, 0xf045c7, 3)
+    x64(&machine, span.line, 4)
+    x64(&machine, 0xf445c7, 3)
+    x64(&machine, span.column, 4)
+}
+
+fn x64Panic(&machine nativeMachine, span sourceSpan, message String) void {
+    x64Location(&machine, span)
+    x64String(&machine, 0x3d8d48, message)
+    x64Call(&machine, "fdn_panic_cstr")
+    x64(&machine, 0x0b0f, 2)
+}
+
+fn x64Enter(&machine nativeMachine, &function firFunction, input String, size u64) void {
+    machine.frameBytes = size
+    machine.peakBytes = size
+    if machine.resume.allocation != 0 {
+        nativePollEnter(&machine)
+    } else {
+        x64(&machine, 0xe5894855, 4)
+        x64(&machine, 0xec8148, 3)
+        machine.frameOperand = machine.stream.len()
+        x64(&machine, firAlignUp(size, 16), 4)
+        if machine.environment != 0 {
+            x64(&machine, 0x95894c, 3)
+            const environment = machine.environment
+            x64(&machine, environment, 4)
+        }
+        nativeIncoming(&machine, &function, false)
+    }
+    if !machine.deferTrace { x64TraceEnter(&machine, &function, input) }
+}
+
+fn x64TraceEnter(&machine nativeMachine, &function firFunction, input String) void {
+    const module = if function.packageName == "" { "main" } else { text.Copy(function.packageName) }
+    const file = if function.sourcePath == "" { text.Copy(input) } else {
+        text.Copy(function.sourcePath)
+    }
+    x64(&machine, 0xd07d8d48, 4)
+    x64String(&machine, 0x358d48, module)
+    x64String(&machine, 0x158d48, cTraceFunctionName(&function))
+    x64String(&machine, 0x0d8d48, file)
+    x64(&machine, 0xb841, 2)
+    x64(&machine, function.sourceSpan.line, 4)
+    x64(&machine, 0xb941, 2)
+    x64(&machine, function.sourceSpan.column, 4)
+    x64Call(&machine, "fdn_frame_enter")
+}
+
+fn x64Finish(&machine nativeMachine, mainSize u64) Option<own bytes.Bytes> {
+    if machine.failed return .None
+    var trapIndex u64 = 0
+    while trapIndex < machine.sites.traps.len() {
+        const trap = machine.sites.traps.take(trapIndex) else { return .None }
+        x64PatchHere(&machine, trap.branch)
+        // Nested expressions may have pushed an odd number of operands.
+        x64(&machine, 0xf0e48348, 4)
+        x64Panic(&machine, trap.position, trap.message)
+        trapIndex += 1
+    }
+    var offsets = newArena<u64>()
+    var i u64 = 0
+    while i < machine.sites.literals.names.len() {
+        const literal = machine.sites.literals.names.take(i) else { return .None }
+        discard offsets.add(machine.stream.len())
+        nativeTerminatedText(&machine.stream, literal.name)
+        if machine.stream.failed return .None
+        i += 1
+    }
+    i = 0
+    while i < machine.sites.literals.uses.len() {
+        const site = machine.sites.literals.uses.take(i) else { return .None }
+        if site.index >= offsets.len() return .None
+        x64Relative(&machine, site.offset, cU64At(&offsets, site.index))
+        if machine.failed return .None
+        i += 1
+    }
+    if machine.failed return .None
+    const code = machine.stream.data.Finish() else error { discard error return .None }
+    nativeElfObject(code, mainSize, &machine)
+}

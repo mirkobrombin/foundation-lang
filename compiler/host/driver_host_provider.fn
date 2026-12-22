@@ -1,0 +1,77 @@
+package foundation.compiler
+
+fn compilerDefaultBackend() compilerBackend {
+    .Native
+}
+
+fn compilerHasLlvm() bool {
+    false
+}
+
+fn hostCompilerBuildTarget() own compilerBuildTarget {
+    compilerHostSelection("")
+}
+
+fn resolveCompilerBuildTarget(
+    input String,
+    options compilerTargetOptions
+) Option<own compilerBuildTarget> {
+    discard input
+    if compilerTargetOptionsEmpty(options) && !options.sixNative {
+        return .Some(hostCompilerBuildTarget())
+    }
+    compilerProcessFailure("this compiler supports only the host target")
+    .None
+}
+
+fn compilerHostLtoClang(
+    sdkRoot String,
+    &target compilerBuildTarget,
+    backend compilerBackend,
+    incremental bool
+) String {
+    discard sdkRoot
+    discard target
+    discard backend
+    discard incremental
+    ""
+}
+
+fn writeCompilerObject(
+    input String,
+    &target compilerBuildTarget,
+    $module String,
+    output String,
+    positionIndependent bool,
+    bitcode bool,
+    incremental bool,
+    batched bool,
+    optimize bool
+) bool {
+    discard input
+    discard target
+    discard module
+    discard output
+    discard positionIndependent
+    discard bitcode
+    discard incremental
+    discard batched
+    discard optimize
+    compilerProcessFailure("LLVM object generation is not available in this compiler")
+    false
+}
+
+fn runCompilerEmitLlvm(input String, outputPath String, options compilerTargetOptions) i32 {
+    discard input
+    discard outputPath
+    discard options
+    compilerProcessFailure("emit-llvm requires a compiler built with LLVM")
+    2
+}
+
+fn runShellSession(batch bool, login bool) i32 {
+    discard batch
+    discard login
+    compilerProcessFailure("interactive sessions require a compiler built with LLVM")
+    2
+}

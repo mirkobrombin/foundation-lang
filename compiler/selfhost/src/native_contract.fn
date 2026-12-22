@@ -1,0 +1,457 @@
+package foundation.compiler
+
+struct nativeContractMethod {
+    count u64
+    indirect bool
+    consumes bool
+}
+
+fn nativeContractLayouts(&machine nativeMachine, &program firProgram) bool {
+    var id u64 = 0
+    while id < program.contracts.len() {
+        const selected = program.contracts.take(id) else { return false }
+        var declaration = selected
+        discard machine.contractStarts.add(machine.contractMethods.len())
+        var index u64 = 0
+        while index < declaration.methodList.len() {
+            const member = declaration.methodList.take(index) else { return false }
+            var method = member
+            if method.returnType.kind.Matches("StructValue") {
+                discard nativeRecordLayout(&machine, &program, method.returnType.declaration, 0)
+            }
+            const indirect = nativeIndirectResult(&machine, &method.returnType)
+            discard machine.contractNames.add("" + method.name)
+            discard machine.contractMethods.add(nativeContractMethod {
+                count = method.parameters.len() + 1
+                indirect = indirect
+                consumes = cReceiverOwn(method.receiver)
+            })
+            declaration.methodList.restore(index, $method)
+            index += 1
+        }
+        program.contracts.restore(id, $declaration)
+        id += 1
+    }
+    discard machine.contractStarts.add(machine.contractMethods.len())
+    true
+}
+
+fn nativeBorrowedContract(&type semanticType) bool {
+    if type.kind.Matches("ContractValue") return true
+    const kind = firLoanKind(&type) else { return false }
+    kind.Matches("ContractValue")
+}
+
+struct nativeContractOrigin {
+    id u64
+    slot u64
+}
+
+fn nativeOriginSlot(
+    &machine nativeMachine,
+    &origins arena<nativeContractOrigin>,
+    id u64
+) Option<u64> {
+    var index u64 = 0
+    while index < origins.len() {
+        const entry = origins.take(index) else { return .None }
+        origins.restore(index, entry)
+        if entry.id == id return .Some(entry.slot)
+        index += 1
+    }
+    if id + 1 >= machine.contractStarts.len() return .None
+    const start = cU64At(&machine.contractStarts, id)
+    const count = cU64At(&machine.contractStarts, id + 1) - start
+    const slot = nativeReserve(&machine, count * 16 + 8) else { return .None }
+    discard origins.add(nativeContractOrigin { id = id slot = slot })
+    .Some(slot)
+}
+
+fn nativeProjectContract(
+    &machine nativeMachine,
+    origin nativeContractOrigin,
+    slot u64,
+    start u64,
+    count u64
+) bool {
+    nativeLoadField(&machine, slot, 8)
+    x64InitializeElement(&machine, origin.slot, 8)
+    const first = cU64At(&machine.contractStarts, origin.id)
+    const end = cU64At(&machine.contractStarts, origin.id + 1)
+    var i = first
+    while i < end {
+        const name = cStringAt(&machine.contractNames, i)
+        var j u64 = 0
+        while j < count && cStringAt(&machine.contractNames, start + j) != name {
+            j += 1
+        }
+        if j == count return false
+        const destination = origin.slot + 16 * (i - first)
+        nativeLoadField(&machine, slot + 8 + 16 * j, 8)
+        x64InitializeElement(&machine, destination + 8, 8)
+        nativeLoadField(&machine, slot + 16 + 16 * j, 8)
+        x64InitializeElement(&machine, destination + 16, 8)
+        i += 1
+    }
+    !machine.failed
+}
+
+fn nativeMethodReceiver(
+    &machine nativeMachine,
+    &origins arena<nativeContractOrigin>,
+    &target firContractMethodTarget,
+    &conversion firContractExpression,
+    slot u64
+) bool {
+    if target.contractDefault {
+        const id = target.defaultContract.declaration
+        var receiver = slot
+        if id != conversion.contractType.declaration {
+            const found = nativeOriginSlot(&machine, &origins, id) else { return false }
+            receiver = found
+        }
+        x64(&machine, 0x858d48, 3)
+        x64(&machine, receiver, 4)
+        return true
+    }
+    nativeLoadField(&machine, slot, 8)
+    var record = conversion.concreteType.declaration
+    var i u64 = 0
+    while i < target.delegatePath.len() {
+        const field = cU64At(&target.delegatePath, i)
+        const plan = nativeKnownRecord(&machine, record) else { return false }
+        if field >= plan.count return false
+        const storage = nativeFieldAt(&machine, plan.start + field)
+        if storage.count != 1 return false
+        discard nativeOffsetField(&machine, storage)
+        record = match storage.cleanup {
+            Embedded(id): id
+            Pointer(id): {
+                x64(&machine, 0x008b48, 3)
+                id
+            }
+            _: { return false }
+        }
+        i += 1
+    }
+    !machine.failed
+}
+
+fn nativeContractArgument(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64
+) bool {
+    const source = match nativeOperand(&function, id) {
+        Ownership(loan): {
+            if firOwnershipOwn(loan.operation) return false
+            loan.operand
+        }
+        _: id
+    }
+    match nativeOperand(&function, source) {
+        Field(field): {
+            const storage = nativeFieldPlace(&machine, &function, field) else { return false }
+            if storage.count != 1 || storage.stride != 8 || storage.bits != 0 return false
+            const contractID = match storage.cleanup {
+                Contract(found): found
+                _: { return false }
+            }
+            var declared = cExpressionTypeAt(&function, source)
+            const owner = nativeContractOwner(&declared) else { return false }
+            if owner != contractID return false
+            x64(&machine, 0x008b48, 3)
+            return !machine.failed
+        }
+        _: {}
+    }
+    var sourceType = cExpressionTypeAt(&function, source)
+    match nativeContractOwner(&sourceType) {
+        Some(contractID): {
+            match nativeLocalID(&function, source) {
+                Some(local): {
+                    const home = nativeSlot(&machine, local)
+                    nativeLoadField(&machine, home, 8)
+                }
+                None: {
+                    if firIsPlaceExpression(&function, source) return false
+                    const home = nativeReserve(&machine, 8) else { return false }
+                    if !nativeOwnerValue(&machine, &function, source, 0) return false
+                    x64InitializeElement(&machine, home, 8)
+                    machine.construction.remember($firPendingField {
+                        expression = source
+                        offset = home
+                    })
+                    discard machine.loans.add(nativeTemporary {
+                        cleanup = .Contract(contractID)
+                        offset = home
+                    })
+                }
+            }
+            return !machine.failed
+        }
+        None: {}
+    }
+    var conversion = match nativeOperand(&function, source) {
+        ContractValue(value): value
+        _: {
+            const local = nativeLocalID(&function, source) else { return false }
+            var type = cLocalTypeAt(&function, local)
+            if !nativeBorrowedContract(&type) &&
+                !monomorphU64Present(nativeContractOwner(&type)) return false
+            const slot = nativeSlot(&machine, local)
+            nativeLoadField(&machine, slot, 8)
+            return !machine.failed
+        }
+    }
+    nativeBuildContract(&machine, &function, &conversion, false, 0)
+}
+
+fn nativeBuildContract(
+    &machine nativeMachine,
+    &function firFunction,
+    &conversion firContractExpression,
+    owned bool,
+    depth u64
+) bool {
+    const contractID = conversion.contractType.declaration
+    if contractID + 1 >= machine.contractStarts.len() return false
+    const start = cU64At(&machine.contractStarts, contractID)
+    const count = cU64At(&machine.contractStarts, contractID + 1) - start
+    if count != conversion.methodTargets.len() return false
+    const size = count * 16 + if owned { 16 } else { 8 }
+    const slot = nativeReserve(&machine, size) else { return false }
+    if owned {
+        if !conversion.concreteType.kind.Matches("StructValue") return false
+        if !nativeOwnerValue(&machine, &function, conversion.value, depth + 1) return false
+    } else {
+        if !nativeAggregateLoan(&machine, &function, conversion.value) return false
+    }
+    x64InitializeElement(&machine, slot, 8)
+    var origins = newArena<nativeContractOrigin>()
+    var defaults = newArena<nativeContractDefault>()
+    var i u64 = 0
+    while i < count {
+        const selected = conversion.methodTargets.take(i) else { return false }
+        var target = selected
+        if !nativeMethodReceiver(&machine, &origins, &target, &conversion, slot) return false
+        x64InitializeElement(&machine, slot + 16 + i * 16, 8)
+        const method = machine.contractMethods.take(start + i) else { return false }
+        machine.contractMethods.restore(start + i, method)
+        if owned && target.contractDefault {
+            discard defaults.add(nativeContractDefault {
+                index = i
+                id = target.defaultContract.declaration
+            })
+        }
+        if owned && method.consumes && (target.contractDefault || target.delegatePath.len() != 0) {
+            return false
+        }
+        if method.consumes && !owned {
+            x64(&machine, 0xc031, 2)
+        } else {
+            x64(&machine, 0x058d48, 3)
+            discard machine.sites.direct.add(nativeDirectSite {
+                offset = machine.stream.len()
+                function = target.function
+                count = method.count
+                indirect = method.indirect
+                addressOnly = true
+            })
+            x64(&machine, 0, 4)
+        }
+        x64InitializeElement(&machine, slot + 8 + i * 16, 8)
+        i += 1
+    }
+    if owned {
+        return nativePublishContract(&machine, &origins, &defaults,
+            conversion.concreteType.declaration, contractID, slot, start, count)
+    }
+    var index u64 = 0
+    while index < origins.len() {
+        const origin = origins.take(index) else { return false }
+        if !nativeProjectContract(&machine, origin, slot, start, count) return false
+        index += 1
+    }
+    x64(&machine, 0x858d48, 3)
+    x64(&machine, slot, 4)
+    !machine.failed
+}
+
+fn nativeSelectedMethod(
+    &machine nativeMachine,
+    &call firCallExpression
+) Option<nativeContractMethod> {
+    if call.contractID + 1 >= machine.contractStarts.len() return .None
+    const start = cU64At(&machine.contractStarts, call.contractID)
+    const end = cU64At(&machine.contractStarts, call.contractID + 1)
+    if call.method >= end - start return .None
+    const method = machine.contractMethods.take(start + call.method) else { return .None }
+    machine.contractMethods.restore(start + call.method, method)
+    .Some(method)
+}
+
+fn nativeStageReceiver(
+    &machine nativeMachine,
+    &function firFunction,
+    &call firCallExpression,
+    id u64,
+    offset u64,
+    depth u64
+) bool {
+    const method = nativeSelectedMethod(&machine, &call) else { return false }
+    if method.consumes {
+        var type = cExpressionTypeAt(&function, id)
+        const owner = nativeContractOwner(&type) else { return false }
+        if owner != call.contractID return false
+        if !nativeOwnerValue(&machine, &function, id, depth + 1) return false
+    } else {
+        if !nativeContractArgument(&machine, &function, id) return false
+    }
+    x64(&machine, 0x24848948, 4)
+    x64(&machine, offset, 4)
+    !machine.failed
+}
+
+fn nativeInvokeContract(&machine nativeMachine, &call firCallExpression, indirect bool) bool {
+    const method = nativeSelectedMethod(&machine, &call) else { return false }
+    if method.indirect != indirect || method.count != call.arguments.len() {
+        return false
+    }
+    if method.consumes {
+        const home = nativeReserve(&machine, 8) else { return false }
+        x64(&machine, if indirect { 0xb58948 } else { 0xbd8948 }, 3)
+        x64(&machine, home, 4)
+        x64(&machine, if indirect { 0x06c748 } else { 0x07c748 }, 3)
+        x64(&machine, 0, 4)
+        discard machine.loans.add(nativeTemporary {
+            offset = home
+            cleanup = .Contract(call.contractID)
+        })
+    }
+    x64(&machine, if indirect { 0x868b48 } else { 0x878b48 }, 3)
+    x64(&machine, 8 + call.method * 16, 4)
+    x64(&machine, if indirect { 0xb68b48 } else { 0xbf8b48 }, 3)
+    x64(&machine, 16 + call.method * 16, 4)
+    x64(&machine, 0xd0ff, 2)
+    !machine.failed
+}
+
+struct nativeContractDefault {
+    index u64
+    id u64
+}
+
+fn nativeContractOwner(&type semanticType) Option<u64> {
+    if !type.kind.Matches("Own") || type.arguments.len() != 1 return .None
+    const target = semanticTypeArgument(&type, 0)
+    if !target.kind.Matches("ContractValue") return .None
+    .Some(target.declaration)
+}
+
+fn nativeContractBytes(&machine nativeMachine, id u64) u64 {
+    if id + 1 >= machine.contractStarts.len() {
+        machine.failed = true
+        return 0
+    }
+    const start = cU64At(&machine.contractStarts, id)
+    const end = cU64At(&machine.contractStarts, id + 1)
+    8 + (end - start) * 16
+}
+
+fn nativeDropContract(&machine nativeMachine, id u64) void {
+    const size = nativeContractBytes(&machine, id)
+    x64(&machine, 0x3f8b48, 3)
+    x64(&machine, 0xff8548, 3)
+    const empty = x64Branch(&machine, 0x84)
+    x64(&machine, 0x97ff, 2)
+    x64(&machine, size, 4)
+    x64PatchHere(&machine, empty)
+}
+
+fn nativeContractDestructor(&machine nativeMachine, record u64, slot u64) void {
+    const after = x64Branch(&machine, 0xe9)
+    const destructor = machine.stream.len()
+    x64(&machine, 0x53, 1)
+    x64(&machine, 0xfb8948, 3)
+    nativeDropOne(&machine, .Pointer(record))
+    x64(&machine, 0xdf8948, 3)
+    x64Call(&machine, "fdn_dealloc")
+    x64(&machine, 0xc35b, 2)
+    x64PatchHere(&machine, after)
+    x64(&machine, 0x058d48, 3)
+    const at = machine.stream.len()
+    x64(&machine, 0, 4)
+    x64Relative(&machine, at, destructor)
+    x64InitializeElement(&machine, slot, 8)
+}
+
+fn nativePublishContract(
+    &machine nativeMachine,
+    &origins arena<nativeContractOrigin>,
+    &defaults arena<nativeContractDefault>,
+    record u64,
+    contractID u64,
+    slot u64,
+    start u64,
+    count u64
+) bool {
+    const size = nativeContractBytes(&machine, contractID) + 8
+    nativeContractDestructor(&machine, record, slot + size - 8)
+    var total = size
+    var i u64 = 0
+    while i < origins.len() {
+        const origin = origins.take(i) else { return false }
+        origins.restore(i, origin)
+        total += nativeContractBytes(&machine, origin.id)
+        i += 1
+    }
+    nativePreserve(&machine, false, true)
+    x64(&machine, 0xe08948, 3)
+    x64(&machine, 0xf0e48348, 4)
+    x64(&machine, 0x5050, 2)
+    x64(&machine, 0xbf, 1)
+    x64(&machine, total, 4)
+    x64Call(&machine, "fdn_alloc")
+    x64(&machine, 0x24248b48, 4)
+    nativePreserve(&machine, false, false)
+    x64(&machine, 0xc78948, 3)
+    i = 0
+    while i < defaults.len() {
+        const method = defaults.take(i) else { return false }
+        var offset u64 = 0
+        if method.id != contractID {
+            offset = size
+            var j u64 = 0
+            while j < origins.len() {
+                const origin = origins.take(j) else { return false }
+                origins.restore(j, origin)
+                if origin.id == method.id break
+                offset += nativeContractBytes(&machine, origin.id)
+                j += 1
+            }
+            if j == origins.len() return false
+        }
+        x64(&machine, 0x878d48, 3)
+        x64(&machine, offset, 4)
+        x64InitializeElement(&machine, slot + 16 + method.index * 16, 8)
+        i += 1
+    }
+    x64(&machine, 0xf88948, 3)
+    x64(&machine, 0xb58d48, 3)
+    x64(&machine, slot, 4)
+    nativeCopyWords(&machine, size)
+    i = 0
+    while i < origins.len() {
+        const origin = origins.take(i) else { return false }
+        x64(&machine, 0x50, 1)
+        if !nativeProjectContract(&machine, origin, slot, start, count) return false
+        x64(&machine, 0x58, 1)
+        x64(&machine, 0xb58d48, 3)
+        x64(&machine, origin.slot, 4)
+        const width = nativeContractBytes(&machine, origin.id)
+        nativeCopyWords(&machine, width)
+        i += 1
+    }
+    !machine.failed
+}

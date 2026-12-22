@@ -1,0 +1,67 @@
+package foundation.compiler
+
+fn nativeUnwrap(
+    &machine nativeMachine,
+    &function firFunction,
+    binding firUnwrapSite,
+    span sourceSpan,
+    depth u64
+) bool {
+    const type = cExpressionTypeAt(&function, binding.expression)
+    if !type.kind.Matches("EnumValue") return false
+    const selected = machine.unwraps.take(type.declaration) else { return false }
+    machine.unwraps.restore(type.declaration, selected)
+    const plan = selected else { return false }
+    const base = machine.frameBytes
+    const size = cU64At(&machine.variantBytes, type.declaration)
+    if size < 16 return false
+    const slot = nativeReserve(&machine, size) else { return false }
+    if !nativeStoreVariant(&machine, &function, binding.expression, slot) return false
+    const storage = nativeMatchStorage {
+        temporary = slot
+        size = size
+        payloadOffset = cU64At(&machine.variantOffsets, type.declaration)
+    }
+    nativeLoadField(&machine, slot, 8)
+    x64(&machine, 0x01f88348, 4)
+    nativeGuard(&machine, 0x86, span, "invalid enum tag")
+    const success = x64Branch(&machine, if plan.success == 1 { 0x84 } else { 0x85 })
+    const mark = machine.bounds.trail.len()
+    if plan.bindsError {
+        if !nativeTakePayload(&machine, &function, .Some(binding.errorLocal), .None, storage) {
+            return false
+        }
+    }
+    var done u64 = 0
+    match firFallbackEdge(binding.elseBlock, binding.fallback, binding.successLocal) {
+        None: {
+            var ended = false
+            if !nativeFlowBlock(&machine, &function, binding.elseBlock, depth + 1, &ended) {
+                return false
+            }
+            if !ended return false
+        }
+        Some(edge): {
+            const output = binding.successLocal else { return false }
+            var local = cLocalTypeAt(&function, output)
+            if nativeValueWord(local.kind) || local.kind.Matches("Own") {
+                if !nativeEdge(&machine, &function, edge, .Scalar, 0, depth) return false
+                nativeTransfer(&machine, output, true, false)
+            } else {
+                const storage = nativeStagingStorage(&machine, &local) else { return false }
+                if storage.stride > size - 8 return false
+                const target = nativeSlot(&machine, output)
+                if !nativeEdge(&machine, &function, edge, .Storage, target, depth) return false
+            }
+            done = x64Branch(&machine, 0xe9)
+        }
+    }
+    nativeRestore(&machine.bounds, mark)
+    x64PatchHere(&machine, success)
+    if !nativeTakePayload(&machine, &function, binding.successLocal, .None, storage) {
+        return false
+    }
+    if done != 0 { x64PatchHere(&machine, done) }
+    machine.frameBytes = base
+    !machine.failed
+}

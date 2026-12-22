@@ -1,0 +1,20 @@
+task answer() i32 {
+    42
+}
+
+task read(flag Option<i32>) i32 {
+    match flag {
+        Some(value): {
+            const pending = spawn answer()
+            const result = $pending.wait()
+            if value != result return 1
+        }
+        None: { return 2 }
+    }
+    0
+}
+
+fn main() i32 {
+    const pending = spawn read(.Some(42))
+    $pending.wait()
+}

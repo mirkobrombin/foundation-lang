@@ -1,8 +1,22 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(foundation_lang VERSION 1.6.1 LANGUAGES C CXX)
+option(FOUNDATION_WITH_LLVM "Build the LLVM backend and interactive sessions" ON)
+set(FOUNDATION_HOST_BOOTSTRAP_BACKEND "c" CACHE STRING
+    "Backend used by the bootstrap compiler for the Linux host profile")
+set_property(CACHE FOUNDATION_HOST_BOOTSTRAP_BACKEND PROPERTY STRINGS c native)
+if(NOT FOUNDATION_HOST_BOOTSTRAP_BACKEND MATCHES "^(c|native)$")
+    message(FATAL_ERROR "FOUNDATION_HOST_BOOTSTRAP_BACKEND must be c or native")
+endif()
+if(FOUNDATION_WITH_LLVM AND FOUNDATION_HOST_BOOTSTRAP_BACKEND STREQUAL "native")
+    message(FATAL_ERROR "Native host bootstrap requires FOUNDATION_WITH_LLVM=OFF")
+endif()
+project(foundation_lang VERSION 1.6.1 LANGUAGES C)
+if(FOUNDATION_WITH_LLVM)
+    enable_language(CXX)
+endif()
 
 find_package(Threads REQUIRED)
+if(FOUNDATION_WITH_LLVM)
 find_package(LLVM 21.1 CONFIG QUIET)
 if(NOT LLVM_FOUND)
     find_program(FOUNDATION_LLVM_CONFIG NAMES llvm-config llvm-config-21 REQUIRED)
@@ -57,6 +71,8 @@ if(MSVC AND TARGET LLVMDebugInfoPDB)
             "${FOUNDATION_LLVM_PDB_REPAIRED_LINKS}")
     endif()
 endif()
+
+endif() # FOUNDATION_WITH_LLVM
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -136,6 +152,11 @@ if(WIN32)
     target_link_libraries(foundation_runtime PUBLIC bcrypt gdi32 iphlpapi user32 ws2_32)
 elseif(APPLE)
     target_link_libraries(foundation_runtime PUBLIC "-framework ApplicationServices")
+endif()
+
+if(NOT FOUNDATION_WITH_LLVM)
+    include(compiler/host/Build.cmake)
+    return()
 endif()
 
 if(FOUNDATION_WAMR_SANITIZERS AND FOUNDATION_WAMR_TSAN)
@@ -964,10 +985,10 @@ if(MSVC)
     target_compile_options(foundation-ls PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
     target_compile_options(foundation-mcp PRIVATE /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE
-        /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>
+        /W4 /bigobj $<$<NOT:$<CONFIG:Debug>>:/O2>
     )
     target_compile_options(foundationc PRIVATE
-        /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>
+        /W4 /bigobj $<$<NOT:$<CONFIG:Debug>>:/O2>
     )
     if(FOUNDATION_WARNINGS_AS_ERRORS)
         target_compile_options(foundation_runtime PRIVATE /WX)
@@ -3273,6 +3294,27 @@ if(BUILD_TESTING)
             -DBACKEND=llvm
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        add_test(
+            NAME compiler.emit.native-object
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                -DRUNTIME=$<TARGET_FILE:foundation_runtime>
+                -DWITH_LLVM=ON
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
+        )
+        add_test(
+            NAME compiler.build.forge-library
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
+        )
+    endif()
     add_test(
         NAME compiler.run.checked-arithmetic
         COMMAND ${CMAKE_COMMAND}
@@ -8990,6 +9032,19 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-plain.cmake
     )
     if(NOT MSVC)
+        string(REPEAT "abcd" 1024 long_literal)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/long-literal.fn"
+            "fn main() i32 {\n    print(\"${long_literal}\")\n    0\n}\n")
+        add_test(
+            NAME compiler.emit-c.long-literal
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_BINARY_DIR}/long-literal.fn
+                -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/long-literal.c
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
+        )
         add_test(
             NAME compiler.emit-c.let-else-unused
             COMMAND ${CMAKE_COMMAND}
@@ -8997,6 +9052,16 @@ if(BUILD_TESTING)
                 -DC_COMPILER=${CMAKE_C_COMPILER}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/let-else-unused.fn
                 -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/let-else-unused.c
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
+        )
+        add_test(
+            NAME compiler.emit-c.tasks
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/tasks.fn
+                -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/tasks.c
                 -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
         )

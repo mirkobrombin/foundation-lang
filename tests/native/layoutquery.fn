@@ -1,0 +1,87 @@
+@layout(c)
+@packed
+struct Header {
+    Tag u8
+    Length u32
+    Kind u16
+}
+
+@layout(c)
+@packed
+struct Marked {
+    Tag u8
+    @align(4) Value u32
+    Tail u8
+}
+
+@layout(c)
+@align(16)
+struct Wide {
+    Small u8
+    Inner Header
+}
+
+@layout(c)
+struct Event {
+    Kind u16
+    @flexible Values [0]u32
+}
+
+@layout(c)
+struct Point {
+    X i32
+    Y i32
+}
+
+@layout(c)
+union Payload {
+    Pair Point
+    Real f64
+    Data [12]u8
+}
+
+@layout(c)
+struct Tagged {
+    Code u8
+    Item Payload
+}
+
+@layout(c)
+struct Flags {
+    A u8
+    @bits(3) Mode u32
+    @bits(5) Level i32
+    Tail u16
+    Value u32
+}
+
+@layout(c)
+struct Bundle {
+    Count u8
+    Items [2]Header
+}
+
+fn main() i32 {
+    if sizeOf<Header>() != 7 return 1
+    if alignOf<Header>() != 1 return 2
+    if offsetOf<Header>("Length") != 1 return 3
+    if offsetOf<Header>("Kind") != 5 return 4
+    if sizeOf<Marked>() != 12 return 5
+    if offsetOf<Marked>("Value") != 4 return 6
+    if sizeOf<Wide>() != 16 return 7
+    if alignOf<Wide>() != 16 return 8
+    if offsetOf<Wide>("Inner.Kind") != 6 return 9
+    if sizeOf<Event>() != 4 return 10
+    if offsetOf<Event>("Values") != 4 return 11
+    if sizeOf<Payload>() != 16 return 12
+    if alignOf<Payload>() != 8 return 13
+    if offsetOf<Tagged>("Item.Pair.Y") != 12 return 14
+    if sizeOf<Flags>() != 8 return 15
+    if offsetOf<Flags>("Tail") != 2 return 16
+    if sizeOf< [2] [3]u16>() != 12 return 17
+    if alignOf< [2] [3]u16>() != 2 return 18
+    if sizeOf<Bundle>() != 15 return 19
+    if offsetOf<Bundle>("Items") != 1 return 20
+    print("ok")
+    0
+}

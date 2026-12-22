@@ -1,0 +1,44 @@
+package foundation.compiler
+
+fn firLayoutOffset(
+    &program firProgram,
+    &type semanticType,
+    &path arena<u64>
+) Option<u64> {
+    if path.len() == 0 || !type.kind.Matches("StructValue") ||
+        !firStructIsCLayout(&program, type.declaration) return .None
+    var current = copySemanticType(&type)
+    var offset u64 = 0
+    var i u64 = 0
+    while i < path.len() {
+        const field = cU64At(&path, i)
+        offset += firStructFieldOffset(&program, current.declaration, field)
+        i += 1
+        if i < path.len() {
+            current = firStructFieldType(&program, &current, field)
+            if !current.kind.Matches("StructValue") return .None
+        }
+    }
+    .Some(offset)
+}
+
+fn firLayoutQuery(&program firProgram, &call firCallExpression) Option<u64> {
+    if call.typeArguments.len() != 1 || call.arguments.len() != 0 return .None
+    const alignment = match call.kind {
+        SizeOf: false
+        AlignOf: true
+        OffsetOf: {
+            var record = semanticTypeArenaAt(&call.typeArguments, 0)
+            return firLayoutOffset(&program, &record, &call.fieldPath)
+        }
+        _: { return .None }
+    }
+    var type = semanticTypeArenaAt(&call.typeArguments, 0)
+    var element = semanticArrayElementType(&type)
+    if !monomorphU64Present(firScalarBytes(element.kind, program.pointerBits)) &&
+        !isCSemanticFunction(&element) &&
+        !(element.kind.Matches("StructValue") &&
+        firStructIsCLayout(&program, element.declaration)) return .None
+    const member = firPhysicalMember(&program, &type)
+    .Some(member.alignment if alignment else member.size)
+}

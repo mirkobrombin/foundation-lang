@@ -208,6 +208,7 @@ fn cArithmeticUnchecked(
 // emitting a later operand that may write through the same place.
 fn cSnapshotOperand(
     &builder text.Builder,
+    &program firProgram,
     &function firFunction,
     &state cFunctionEmissionState,
     id u64,
@@ -216,7 +217,10 @@ fn cSnapshotOperand(
 ) void {
     if !firIsPlaceExpression(&function, id) return
     var type = cExpressionTypeAt(&function, id)
-    if !isSemanticNumeric(&type) && !type.kind.Matches("Bool") return
+    if !isSemanticNumeric(&type) && !type.kind.Matches("Bool") {
+        if !type.kind.Matches("EnumValue") && !type.kind.Matches("StructValue") return
+        if cTypeRequiresDrop(&program, &type) return
+    }
     const temporary = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&type) + " " +
         temporary + " = " + emitted.value + ";\n")
@@ -279,7 +283,7 @@ fn cEmitBinaryStep(
         state.construction.complete(mark)
         return result
     }
-    cSnapshotOperand(&builder, &function, &state, binary.left, &left, depth)
+    cSnapshotOperand(&builder, &program, &function, &state, binary.left, &left, depth)
     var right = cEmitExpression(
         &builder, &program, &function, &state, binary.right, depth)
     state.construction.complete(mark)

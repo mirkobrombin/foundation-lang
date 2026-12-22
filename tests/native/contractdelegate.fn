@@ -1,0 +1,34 @@
+contract Reading {
+    fn read(self) i32
+    fn bump(&self) void
+    fn twice(&self) i32 {
+        self.bump()
+        self.bump()
+        self.read()
+    }
+}
+
+struct Counter implements Reading {
+    current i32
+
+    fn read(self) i32 { self.current }
+    fn bump(&self) void { self.current += 1 }
+}
+
+struct Wrapper implements Reading {
+    padding usize
+    inner Counter
+
+    delegate inner as Reading
+}
+
+fn update(&meter Reading) i32 {
+    meter.twice()
+}
+
+fn main() i32 {
+    var wrapped = Wrapper { padding = 7 inner = Counter { current = 40 } }
+    if update(&wrapped) != 42 return 1
+    if wrapped.padding != 7 || wrapped.inner.current != 42 return 2
+    0
+}

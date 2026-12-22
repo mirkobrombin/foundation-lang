@@ -1,0 +1,141 @@
+package foundation.compiler
+
+fn firFingerprintBody(&out firFingerprint, &keys firCacheIndex, &function firFunction) void {
+    out.string("expressions")
+    out.number(function.expressions.len())
+    var i u64 = 0
+    while i < function.expressions.len() && !out.failed {
+        const node = function.expressions.take(i) else { out.failed = true return }
+        const firExpression { value type span } = node
+        var concrete = type
+        out.position(span)
+        firFingerprintType(&out, &keys, &concrete)
+        const restored = firFingerprintExpression(&out, &keys, $value)
+        function.expressions.restore(i, $firExpression {
+            value = restored
+            type = concrete
+            span = span
+        })
+        i += 1
+    }
+    out.string("statements")
+    out.number(function.statements.len())
+    i = 0
+    while i < function.statements.len() && !out.failed {
+        const node = function.statements.take(i) else { out.failed = true return }
+        const firStatement { value span } = node
+        out.position(span)
+        const restored = firFingerprintStatement(&out, &keys, $value)
+        function.statements.restore(i, $firStatement { value = restored span = span })
+        i += 1
+    }
+    out.string("blocks")
+    out.number(function.blocks.len())
+    i = 0
+    while i < function.blocks.len() && !out.failed {
+        const node = function.blocks.take(i) else { out.failed = true return }
+        var block = node
+        out.numbers(&block.statements)
+        out.numbers(&block.drops)
+        function.blocks.restore(i, $block)
+        i += 1
+    }
+}
+
+fn firFingerprintBodyTypes(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    &types arena<semanticType>
+) void {
+    out.number(types.len())
+    var i u64 = 0
+    while i < types.len() && !out.failed {
+        const selected = types.take(i) else { out.failed = true return }
+        var type = selected
+        firFingerprintType(&out, &keys, &type)
+        types.restore(i, $type)
+        i += 1
+    }
+}
+
+fn firFingerprintContract(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    &contractValue firContractExpression
+) void {
+    out.number(contractValue.value)
+    firFingerprintType(&out, &keys, &contractValue.concreteType)
+    firFingerprintType(&out, &keys, &contractValue.contractType)
+    out.number(contractValue.methodTargets.len())
+    var i u64 = 0
+    while i < contractValue.methodTargets.len() && !out.failed {
+        const selected = contractValue.methodTargets.take(i) else { out.failed = true return }
+        var target = selected
+        firFingerprintTarget(&out, &keys, target.function)
+        firFingerprintBodyTypes(&out, &keys, &target.typeArguments)
+        out.flag(target.contractDefault)
+        firFingerprintType(&out, &keys, &target.defaultContract)
+        out.numbers(&target.delegatePath)
+        contractValue.methodTargets.restore(i, $target)
+        i += 1
+    }
+}
+
+fn firFingerprintCall(&out firFingerprint, &keys firCacheIndex, &call firCallExpression) void {
+    match call.kind {
+        Function: {
+            out.string("Function")
+            firFingerprintTarget(&out, &keys, call.function)
+        }
+        FunctionValue: {
+            out.string("FunctionValue")
+            out.number(call.local)
+        }
+        ContractValue: {
+            out.string("ContractValue")
+            var receiver = declaredSemanticType(.ContractValue, call.contractID)
+            firFingerprintType(&out, &keys, &receiver)
+            out.number(call.method)
+        }
+        Constrained: { out.failed = true }
+        Print: out.string("Print")
+        Panic: out.string("Panic")
+        Len: out.string("Len")
+        Null: out.string("Null")
+        IsNull: out.string("IsNull")
+        CString: out.string("CString")
+        SizeOf: out.string("SizeOf")
+        AlignOf: out.string("AlignOf")
+        OffsetOf: out.string("OffsetOf")
+        PointerCast: out.string("PointerCast")
+        Syscall: out.string("Syscall")
+        AddressOf: out.string("AddressOf")
+        VolatileRead: out.string("VolatileRead")
+        VolatileWrite: out.string("VolatileWrite")
+        PointerFromAddress: out.string("PointerFromAddress")
+        PointerAddress: out.string("PointerAddress")
+        CopyMemory: out.string("CopyMemory")
+        SetMemory: out.string("SetMemory")
+        DataAddress: {
+            const symbol = keys.globals.take(call.function) else { out.failed = true return }
+            out.string("DataAddress")
+            out.string(symbol.name)
+            out.flag(symbol.threadLocal)
+            keys.globals.restore(call.function, $symbol)
+        }
+        CCallback: {
+            out.string("CCallback")
+            out.number(call.local)
+        }
+        NumericConversion: out.string("NumericConversion")
+    }
+    if out.failed return
+    firFingerprintBodyTypes(&out, &keys, &call.typeArguments)
+    out.numbers(&call.arguments)
+    out.flags(&call.argumentDrops)
+    out.numbers(&call.argumentParameters)
+    out.flag(call.argumentsChecked)
+    out.numbers(&call.argumentSources)
+    firFingerprintType(&out, &keys, &call.constrainedType)
+    out.numbers(&call.fieldPath)
+}

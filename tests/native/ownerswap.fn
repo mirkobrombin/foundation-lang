@@ -1,0 +1,39 @@
+struct Item {
+    name String
+
+    fn drop(&self) void {
+        print(self.name)
+    }
+}
+
+struct Box {
+    item own Item
+}
+
+fn make(name String) own Item {
+    own Item { name = name + "!" }
+}
+
+fn swap(&box Box, stop bool) i32 {
+    const prior = replace box.item with if stop {
+        return 7
+        make("unused")
+    } else {
+        make("second")
+    }
+    if prior.name != "first!" || box.item.name != "second!" return 1
+    print("changed")
+    0
+}
+
+fn main() i32 {
+    var box = own Box { item = make("first") }
+    if swap(&box, true) != 7 return 1
+    if box.item.name != "first!" return 2
+    if swap(&box, false) != 0 return 3
+    var local = replace box.item with make("third")
+    const prior = replace local with make("fourth")
+    if prior.name != "second!" || local.name != "fourth!" return 4
+    print("done")
+    0
+}

@@ -1,0 +1,59 @@
+contract Prefix {
+    fn prefix(self) i32
+}
+
+contract Counting {
+    fn increment(&self) void
+    fn current(self) i32
+    fn twice(&self) void {
+        self.increment()
+        self.increment()
+    }
+    fn finish(&self) i32 {
+        self.twice()
+        self.current()
+    }
+}
+
+contract Extended extends Prefix, Counting {}
+
+struct Counter implements Extended {
+    n i32
+
+    fn prefix(self) i32 { 99 }
+    fn increment(&self) void { self.n += 1 }
+    fn current(self) i32 { self.n }
+}
+
+struct Custom implements Extended {
+    n i32
+
+    fn prefix(self) i32 { 99 }
+    fn increment(&self) void { self.n += 1 }
+    fn current(self) i32 { self.n }
+    fn twice(&self) void { self.n += 5 }
+}
+
+struct Wrapped implements Extended {
+    offset usize
+    inner Counter
+
+    delegate inner as Extended
+}
+
+fn update(&value Extended) i32 {
+    if value.prefix() != 99 return 0
+    value.finish()
+}
+
+fn main() i32 {
+    var counter = Counter { n = 40 }
+    if update(&counter) != 42 return 1
+    if counter.n != 42 return 2
+    var custom = Custom { n = 37 }
+    if update(&custom) != 42 || custom.n != 42 return 3
+    var wrapped = Wrapped { offset = 123 inner = Counter { n = 40 } }
+    if update(&wrapped) != 42 || wrapped.inner.n != 42 return 4
+    if wrapped.offset != 123 return 5
+    0
+}

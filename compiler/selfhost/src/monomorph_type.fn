@@ -324,6 +324,9 @@ fn instantiateMonomorphContract(
     const id = state.result.contracts.len()
     discard addSemanticTableSymbol(&state.contracts, key, id)
     discard state.result.contracts.add(emptyFirContract())
+    if state.result.instances.enabled {
+        discard state.result.instances.contracts.add(firInstanceType(&source, &value))
+    }
     const selected = match source.contracts.take(value.declaration) {
         None: panic("source contract slot is empty")
         Some(found): found
@@ -443,6 +446,9 @@ fn instantiateMonomorphStruct(
     const id = state.result.structs.len()
     discard addSemanticTableSymbol(&state.structs, key, id)
     discard state.result.structs.add(emptyFirStruct())
+    if state.result.instances.enabled {
+        discard state.result.instances.records.add(firInstanceType(&source, &value))
+    }
     const selected = match source.structs.take(value.declaration) {
         None: panic("source struct slot is empty")
         Some(found): found
@@ -533,6 +539,9 @@ fn instantiateMonomorphEnum(
     const id = state.result.enums.len()
     discard addSemanticTableSymbol(&state.enums, key, id)
     discard state.result.enums.add(emptyFirEnum())
+    if state.result.instances.enabled {
+        discard state.result.instances.variants.add(firInstanceType(&source, &value))
+    }
     const selected = match source.enums.take(value.declaration) {
         None: panic("source enum slot is empty")
         Some(found): found
