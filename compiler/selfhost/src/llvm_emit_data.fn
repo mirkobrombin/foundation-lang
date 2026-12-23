@@ -37,7 +37,7 @@ fn llvmAddDataBit(&leaves arena<llvmDataLeaf>, bit u64) void {
 }
 
 fn llvmCollectDataBitfield(&constant firConstant, start u64, width u64, &leaves arena<llvmDataLeaf>) void {
-    if !constant.kind.Matches("Integer") return
+    if constant.kind != .Integer return
     var value = constant.magnitude
     if constant.negative {
         var mask u64 = 18446744073709551615
@@ -86,7 +86,7 @@ fn llvmCollectDataConstant(
         Floating: {
             llvmAddDataLeaf(&leaves, offset, firMemberSize(&program, &constant.type),
                 llvmTypeName(&program, &constant.type),
-                llvmFloatingConstant(constant.text, constant.type.kind.Matches("F32")))
+                llvmFloatingConstant(constant.text, constant.type.kind == .F32))
         }
         Boolean: {
             llvmAddDataLeaf(&leaves, offset, 1, "i8", "1" if constant.boolean else "0")
@@ -207,12 +207,12 @@ fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
     while index < program.dataSymbols.len() {
         var symbol = firDataSymbolAt(&program.dataSymbols, index)
         var storage = llvmTypeName(&program, &symbol.type)
-        if symbol.type.kind.Matches("Bool") {
+        if symbol.type.kind == .Bool {
             storage = "i8"
         }
         const alignment = ", align " + format.U64(firMemberAlignment(&program, &symbol.type))
         const threadLocal = "thread_local " if symbol.threadLocal else ""
-        if symbol.kind.Matches("Import") {
+        if symbol.kind == .Import {
             llvmWrite(&module.globals, "@" + symbol.cSymbol + " = external " + threadLocal +
                 "global " + storage + alignment + "\n")
         } else {
@@ -231,7 +231,7 @@ fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
                 None: {}
                 Some(value): { section = ", section \"" + value + "\"" }
             }
-            const kind = "constant " if symbol.kind.Matches("Constant") else "global "
+            const kind = "constant " if symbol.kind == .Constant else "global "
             llvmWrite(&module.globals, "@" + symbol.cSymbol + " = " + threadLocal + kind +
                 initializer + section + alignment + "\n")
             used = used + (", " if usedCount != 0 else "") + "ptr @" + symbol.cSymbol

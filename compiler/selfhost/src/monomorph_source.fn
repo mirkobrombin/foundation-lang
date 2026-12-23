@@ -13,13 +13,13 @@ fn compareMonomorphSourceStruct(left monomorphSourceStruct, right monomorphSourc
 }
 
 fn monomorphSourceDeclarationName(&source firProgram, &value semanticType) Option<String> {
-    if value.kind.Matches("StructValue") && value.declaration < source.structs.len() {
+    if value.kind == .StructValue && value.declaration < source.structs.len() {
         return .Some("struct:" + goStructDeclarationName(&source, value.declaration))
     }
-    if value.kind.Matches("EnumValue") && value.declaration < source.enums.len() {
+    if value.kind == .EnumValue && value.declaration < source.enums.len() {
         return .Some("enum:" + goEnumDeclarationName(&source, value.declaration))
     }
-    if value.kind.Matches("ContractValue") && value.declaration < source.contracts.len() {
+    if value.kind == .ContractValue && value.declaration < source.contracts.len() {
         return .Some("contract:" + goContractDeclarationName(&source, value.declaration))
     }
     .None
@@ -28,7 +28,7 @@ fn monomorphSourceDeclarationName(&source firProgram, &value semanticType) Optio
 // Keys a type by declaration name. A copyable view parameter keys as its
 // target, the way a monomorphized parameter drops the view.
 fn monomorphSourceTypeKey(&source firProgram, &value semanticType) String {
-    if value.kind.Matches("View") && value.declaration == 1 && value.arguments.len() == 1 {
+    if value.kind == .View && value.declaration == 1 && value.arguments.len() == 1 {
         var target = semanticTypeArgument(&value, 0)
         if monomorphSourceTypeCopy(&source, &target) {
             return monomorphSourceTypeKey(&source, &target)
@@ -79,7 +79,7 @@ fn collectMonomorphSourceStructs(
         collectMonomorphSourceStructs(&source, &argument, &types)
         index += 1
     }
-    if value.kind.Matches("StructValue") && value.declaration < source.structs.len() {
+    if value.kind == .StructValue && value.declaration < source.structs.len() {
         const key = monomorphSourceTypeKey(&source, &value)
         if monomorphSourceStructKnown(&types, key) return
         discard types.add(monomorphSourceStruct { key = key type = copySemanticType(&value) })
@@ -94,7 +94,7 @@ fn collectMonomorphSourceStructs(
         }
         return
     }
-    if !value.kind.Matches("EnumValue") || value.declaration >= source.enums.len() return
+    if value.kind != .EnumValue || value.declaration >= source.enums.len() return
     var declaration = goEnumDeclaration(&source, value.declaration)
     if value.arguments.len() != declaration.typeParameterCount return
     var variant u64 = 0
@@ -218,12 +218,12 @@ fn copyMonomorphArguments(&values arena<semanticType>) own arena<semanticType> {
 fn copyMonomorphSourceDeclarations(&state monomorphizer, &source firProgram) void {
     var index u64 = 0
     while index < source.structs.len() {
-        discard state.result.structs.add(goStructDeclaration(&source, index))
+        discard state.result.structs.add(own goStructDeclaration(&source, index))
         index += 1
     }
     index = 0
     while index < source.enums.len() {
-        discard state.result.enums.add(goEnumDeclaration(&source, index))
+        discard state.result.enums.add(own goEnumDeclaration(&source, index))
         index += 1
     }
     index = 0

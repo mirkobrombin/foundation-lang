@@ -205,7 +205,7 @@ fn cEmitSliceDefinitions(
         var element = semanticTypeArgument(&slice, 0)
         const name = cSliceName(&value)
         cWrite(&builder, "typedef struct " + name + " {\n    ")
-        const qualifier = " const" if value.kind.Matches("View") else ""
+        const qualifier = " const" if value.kind == .View else ""
         cWrite(&builder, cTypeName(&element) + qualifier + " *fdn_data;\n")
         cWrite(&builder, "    size_t fdn_length;\n} " + name + ";\n\n")
         collected.slices.restore(index, $value)
@@ -220,15 +220,15 @@ fn cInlineTypeReady(
     &arrayReady arena<bool>,
     &arrays arena<semanticType>
 ) bool {
-    if value.kind.Matches("StructValue") {
+    if value.kind == .StructValue {
         return value.declaration < structReady.len() &&
             firBoolAt(&structReady, value.declaration)
     }
-    if value.kind.Matches("EnumValue") {
+    if value.kind == .EnumValue {
         return value.declaration < enumReady.len() &&
             firBoolAt(&enumReady, value.declaration)
     }
-    if value.kind.Matches("Array") {
+    if value.kind == .Array {
         var index u64 = 0
         while index < arrays.len() {
             var candidate = match arrays.take(index) {
@@ -295,12 +295,12 @@ fn cEnumReady(
 }
 
 fn cFieldDeclarator(&type semanticType, name String, nativeArrays bool) String {
-    if !nativeArrays || !type.kind.Matches("Array") {
+    if !nativeArrays || type.kind != .Array {
         return cTypeName(&type) + " " + name
     }
     var dimensions = ""
     var element = copySemanticType(&type)
-    while element.kind.Matches("Array") && element.arguments.len() == 1 {
+    while element.kind == .Array && element.arguments.len() == 1 {
         dimensions = dimensions + "[" + format.U64(element.declaration) + "]"
         element = semanticTypeArgument(&element, 0)
     }

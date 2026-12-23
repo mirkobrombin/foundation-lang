@@ -1,0 +1,460 @@
+package foundation.compiler
+
+import std.text
+
+enum irArgument {
+    Word(irValue)
+    Record(u64)
+    Pointer(u64)
+}
+
+struct irPassed {
+    argument irArgument
+    edits bool = false
+    loan bool = false
+    kind semanticTypeKind
+    declaration u64 = 0
+}
+
+fn irFrameSize() u64 { 48 }
+
+fn irFrameOffset(storage u64) u64 {
+    const maximum u64 = 18446744073709551615
+    maximum - (96 + storage) + 1
+}
+
+fn irReadPassed(&values arena<irPassed>, index u64) irPassed {
+    const found = values.take(index) else { panic("lowered argument is missing") }
+    values.restore(index, found)
+    found
+}
+
+fn irCallWord(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    id u64,
+    kind semanticTypeKind,
+    span sourceSpan
+) Option<irValue> {
+    discard id
+    if cCallKindFunction(call.kind) {
+        return irCallFunction(&b, &machine, &program, &function, &call, 0, kind, span)
+    }
+    if cCallKindNumericConversion(call.kind) {
+        return irConversion(&b, &machine, &program, &function, &call)
+    }
+    const operation = firPointerOperation(&call) else { return .None }
+    if match operation { Null: true _: false } return .Some(irValue {})
+    const argument = cU64At(&call.arguments, 0)
+    const value = irWord(&b, &machine, &program, &function, argument) else { return .None }
+    if !match operation { IsNull: true _: false } return .Some(value)
+    if value.register == 0 return .Some(irValue { literal = if value.literal == 0 { 1 } else { 0 } })
+    .Some(b.define(irInstruction {
+        operation = .Set
+        condition = 0x84
+        left = value.register
+    }))
+}
+
+fn irLowerArgument(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    last bool
+) Option<irPassed> {
+    var type = cExpressionTypeAt(&function, id)
+    if irWordKind(type.kind) {
+        const value = irWord(&b, &machine, &program, &function, id) else { return .None }
+        const kept = if last { value } else { b.hold(value) }
+        return .Some(irPassed { argument = .Word(kept) kind = type.kind })
+    }
+    if type.kind == .StructValue {
+        const plan = irRecordPlan(&machine, &program, &type) else { return .None }
+        const first = irAllocateRecord(&b, plan.count)
+        if !irRecord(&b, &machine, &program, &function, id, first) return .None
+        return .Some(irPassed {
+            argument = .Record(first)
+            kind = type.kind
+            declaration = type.declaration
+        })
+    }
+    const kind = firLoanKind(&type) else { return .None }
+    const target = semanticTypeArgument(&type, 0)
+    const place = irPeel(&function, id)
+    const local = irLocalOf(&function, place) else { return .None }
+    const argument irArgument = match b.binding(local) {
+        Word(value): {
+            if value.register == 0 return .None
+            .Word(value)
+        }
+        Record(first): .Record(first)
+        Pointer(pointer): .Pointer(pointer)
+        Unset: { return .None }
+    }
+    .Some(irPassed {
+        argument = argument
+        edits = type.kind == .Edit
+        loan = true
+        kind = kind
+        declaration = target.declaration
+    })
+}
+
+fn irAllocateRecord(&b irBuilder, count u64) u64 {
+    const first = b.unit.registers + 1
+    b.unit.registers += count
+    first
+}
+
+/// Accepting an inlined body accepted every call in it, and calls written in
+/// the function itself share one answer per callee.
+fn irInlines(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    &callee firFunction
+) bool {
+    if b.depth != 0 return true
+    var i u64 = 0
+    while i < b.judged.len() {
+        const known = cU64At(&b.judged, i)
+        if known / 2 == id return known % 2 == 1
+        i += 1
+    }
+    const accepted = irInlinable(&machine, &program, &callee, 1)
+    discard b.judged.add(id * 2 + (if accepted { 1 } else { 0 }))
+    accepted
+}
+
+fn irCallFunction(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    record u64,
+    kind semanticTypeKind,
+    span sourceSpan
+) Option<irValue> {
+    const count = call.arguments.len()
+    var quiet = count
+    while quiet > 0 {
+        if !irQuiet(&function, cU64At(&call.arguments, quiet - 1), 0) break
+        quiet -= 1
+    }
+    var values = newArena<irPassed>()
+    var i u64 = 0
+    while i < count {
+        discard values.add(irPassed { argument = .Pointer(0) kind = kind })
+        i += 1
+    }
+    i = 0
+    while i < count {
+        const id = cU64At(&call.arguments, i)
+        const parameter = firArgumentParameter(&call, i)
+        if parameter >= count return .None
+        // Later operands with an effect end at position quiet - 1.
+        const found = irLowerArgument(
+            &b, &machine, &program, &function, id, i + 1 >= quiet) else { return .None }
+        setArenaValue<irPassed>(&values, parameter, found)
+        i += 1
+    }
+    if !b.open return .Some(irValue {})
+    const leaf = irRuntimeLeaf(&program, call.function, function.packageName)
+    const selected = program.functions.take(call.function) else {
+        // The slot of a function being compiled is empty, so this call recurs.
+        return irDirectCall(&b, &machine, &program, &call, &values, record, kind, false, true, span)
+    }
+    var callee = selected
+    var type = copySemanticType(&callee.returnType)
+    const known = irOrdinaryFunction(&callee) &&
+        (callee.hasBody || type.kind != .StructValue) &&
+        (record == 0 || nativeIndirectResult(&machine, &type))
+    const inline = callee.hasBody && b.depth < 4 && b.unit.instructions.len() < 6000 &&
+        irInlines(&b, &machine, &program, call.function, &callee)
+    var result Option<irValue> = .None
+    if inline {
+        discard b.unit.inlined.add(call.function)
+        result = irInlineCall(&b, &machine, &program, &function, &callee, &values, record, span)
+    }
+    const body = callee.hasBody
+    program.functions.restore(call.function, $callee)
+    if inline return result
+    if !known return .None
+    irDirectCall(&b, &machine, &program, &call, &values, record, kind, leaf, body, span)
+}
+
+fn irMayEdit(&values arena<irPassed>) bool {
+    var i u64 = 0
+    while i < values.len() {
+        if irReadPassed(&values, i).edits return true
+        i += 1
+    }
+    false
+}
+
+/// Lower the callee in place. Loans bind to the registers of the caller.
+fn irInlineCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &callee firFunction,
+    &values arena<irPassed>,
+    record u64,
+    span sourceSpan
+) Option<irValue> {
+    if callee.parameters.len() != values.len() return .None
+    const edited = irMayEdit(&values)
+    const base = b.bindings.len()
+    var i u64 = 0
+    while i < callee.locals.len() {
+        discard b.bindings.add(.Unset)
+        i += 1
+    }
+    i = 0
+    while i < values.len() {
+        const passed = irReadPassed(&values, i)
+        const local = cU64At(&callee.parameters, i)
+        const declaration = cLocalAt(&callee, local)
+        const binding irBinding = match passed.argument {
+            Record(first): .Record(first)
+            Pointer(pointer): .Pointer(pointer)
+            Word(value): {
+                if passed.loan || value.register == 0 && !declaration.mutableBinding {
+                    irBinding.Word(value)
+                } else {
+                    const plain = irValue { register = value.register literal = value.literal }
+                    if edited || declaration.mutableBinding {
+                        const copy = b.register()
+                        b.move(copy, value)
+                        irBinding.Word(irValue { register = copy })
+                    } else {
+                        irBinding.Word(plain)
+                    }
+                }
+            }
+        }
+        setArenaValue<irBinding>(&b.bindings, base + local, binding)
+        i += 1
+    }
+    const caller = b.site(span, "")
+    const scope = b.unit.scopes.add(irScope {
+        caller = caller
+        module = text.Copy(callee.packageName)
+        name = cTraceFunctionName(&callee)
+        file = text.Copy(callee.sourcePath)
+        position = callee.sourceSpan
+    }) + 1
+    const word = irWordKind(callee.returnType.kind)
+    const result = if word { b.register() } else { record }
+    const exit = b.reserve(b.weight, false)
+    const outerBase = replace b.base with base
+    const outerScope = replace b.scope with scope
+    const outerExit = replace b.exit with exit
+    const outerResult = replace b.result with result
+    const outerGuard = replace b.guarded with irGuardedEntry(&callee)
+    const outerNext = replace b.next with 0
+    const outerStop = replace b.stop with 0
+    b.depth += 1
+    const body = callee.body
+    const lowered = irStatements(&b, &machine, &program, &callee, body)
+    b.jump(exit)
+    b.begin(exit)
+    b.depth -= 1
+    b.base = outerBase
+    b.scope = outerScope
+    b.exit = outerExit
+    b.result = outerResult
+    b.guarded = outerGuard
+    b.next = outerNext
+    b.stop = outerStop
+    b.bindings.truncate(base)
+    if !lowered return .None
+    if !word return .Some(irValue {})
+    .Some(irValue { register = result temporary = true })
+}
+
+fn irLoanStorage(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    passed irPassed,
+    storage u64,
+    store bool
+) bool {
+    const offset = irFrameOffset(storage)
+    match passed.argument {
+        Word(value): {
+            const slot = irMemory { frame = true displacement = offset }
+            if store {
+                irStore(&b, slot, irWidth(passed.kind), value)
+            } else {
+                const loaded = irLoad(&b, slot, passed.kind)
+                b.move(value.register, loaded)
+            }
+        }
+        Record(first): {
+            var type = declaredSemanticType(.StructValue, passed.declaration)
+            const plan = irRecordPlan(&machine, &program, &type) else { return false }
+            var i u64 = 0
+            while i < plan.count {
+                const field = irFieldAt(&machine, plan, i)
+                const kind = irFieldKind(&program, passed.declaration, i)
+                const slot = irMemory { frame = true displacement = offset + field.offset }
+                if store {
+                    irStore(&b, slot, irWidth(kind), irValue { register = first + i })
+                } else {
+                    const loaded = irLoad(&b, slot, kind)
+                    b.move(first + i, loaded)
+                }
+                i += 1
+            }
+        }
+        Pointer(pointer): { discard pointer }
+    }
+    true
+}
+
+fn irStorageFor(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64,
+    record bool
+) Option<u64> {
+    var size u64 = 16
+    if record {
+        var type = declaredSemanticType(.StructValue, declaration)
+        const plan = irRecordPlan(&machine, &program, &type) else { return .None }
+        size = firAlignUp(plan.size, 16)
+    }
+    b.unit.storage += size
+    if b.unit.storage > 16384 return .None
+    .Some(b.unit.storage)
+}
+
+/// Loans of register records go through the frame for the length of the call.
+fn irDirectCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &call firCallExpression,
+    &values arena<irPassed>,
+    record u64,
+    kind semanticTypeKind,
+    leaf bool,
+    body bool,
+    span sourceSpan
+) Option<irValue> {
+    if b.scope != 0 && !leaf {
+        if body || b.unit.library return .None
+        if b.unit.frames == 0 {
+            b.unit.storage += irFrameSize() * 4
+            b.unit.frames = b.unit.storage
+        }
+    }
+    const count = values.len()
+    var stored = newWordTable()
+    var words = irValues {}
+    var returned u64 = 0
+    if record != 0 {
+        if !body return .None
+        const declaration = b.recordType
+        const slot = irStorageFor(&b, &machine, &program, declaration, true) else {
+            return .None
+        }
+        returned = slot
+        discard words.add(irAddress(&b, irMemory {
+            frame = true
+            displacement = irFrameOffset(slot)
+        }))
+    }
+    var i u64 = 0
+    while i < count {
+        const passed = irReadPassed(&values, i)
+        i += 1
+        const direct Option<irValue> = match passed.argument {
+            Word(value): { if passed.loan { Option<irValue>.None } else {.Some(value) } }
+            Pointer(pointer): .Some(irValue { register = pointer })
+            Record(first): {
+                discard first
+                if !passed.loan return .None
+                Option<irValue>.None
+            }
+        }
+        match direct {
+            Some(value): {
+                discard words.add(value)
+                discard stored.add(0)
+                continue
+            }
+            None: {}
+        }
+        const compound = passed.kind == .StructValue
+        const slot = irStorageFor(&b, &machine, &program, passed.declaration, compound) else {
+            return .None
+        }
+        if !irLoanStorage(&b, &machine, &program, passed, slot, true) return .None
+        discard stored.add(slot)
+        discard words.add(irAddress(&b, irMemory {
+            frame = true
+            displacement = irFrameOffset(slot)
+        }))
+    }
+    if words.len() > 13 return .None
+    const first = b.unit.arguments.len()
+    i = 0
+    while i < words.len() {
+        const word = words.at(i)
+        discard b.unit.arguments.add(word)
+        i += 1
+    }
+    if !leaf { b.unit.traced = true }
+    const index = b.unit.calls.add(irCall {
+        function = call.function
+        first = first
+        count = words.len()
+        declared = count
+        indirect = record != 0
+        leaf = leaf
+    })
+    const site = b.site(span, "")
+    const invoke = irInstruction { operation = .Call call = index site = site }
+    var result = irValue {}
+    if irWordKind(kind) && record == 0 {
+        result = b.define(invoke)
+    } else {
+        b.emit(invoke)
+    }
+    if kind == .Never {
+        b.emit(irInstruction { operation = .Panic })
+        b.finish()
+        return .Some(irValue {})
+    }
+    const word = if irWordKind(kind) && record == 0 { irNormalize(&b, kind, result) } else { result }
+    i = 0
+    while i < count {
+        const passed = irReadPassed(&values, i)
+        const slot = stored.at(i)
+        if slot != 0 && passed.edits {
+            if !irLoanStorage(&b, &machine, &program, passed, slot, false) return .None
+        }
+        i += 1
+    }
+    if record != 0 {
+        const passed = irPassed {
+            argument = .Record(record)
+            kind = kind
+            declaration = b.recordType
+        }
+        if !irLoanStorage(&b, &machine, &program, passed, returned, false) return .None
+    }
+    .Some(word)
+}

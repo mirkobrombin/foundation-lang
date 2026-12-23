@@ -19,9 +19,9 @@ fn nativeNumericConversion(
     if checked == semanticNumericConversionIsInfallible(&source, &target) return false
     if !checked return nativeExactFloat(&machine, &source, &target)
     if isSemanticInteger(&source) {
-        return nativeCheckedIntegerFloat(&machine, &source, target.kind.Matches("F64"))
+        return nativeCheckedIntegerFloat(&machine, &source, target.kind == .F64)
     }
-    nativeCheckedFloat(&machine, source.kind.Matches("F64"), &target)
+    nativeCheckedFloat(&machine, source.kind == .F64, &target)
 }
 
 fn nativeIntegerConversion(
@@ -73,12 +73,12 @@ fn nativeConversionFailure(
     if !word && narrow {
         // Compare with the extension of the low word. Unsigned sources
         // narrowing to signed must also reject the entire negative half.
-        if target.Matches("I32") && !range.signed {
+        if target == .I32 && !range.signed {
             x64(&machine, 0x3d48, 2)
             x64(&machine, 2147483647, 4)
             failure = x64Branch(&machine, 0x87)
         } else {
-            if target.Matches("I32") {
+            if target == .I32 {
                 x64(&machine, 0xd06348, 3)
             } else {
                 x64(&machine, 0xc289, 2)

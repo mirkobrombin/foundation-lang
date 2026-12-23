@@ -164,6 +164,18 @@ struct nativeUnitReader {
             const trap = self.trap(data, code) else { return .None }
             discard sites.traps.add($trap)
         }
+        const origin = self.word(data) else { return .None }
+        sites.lineOrigin = origin
+        const lines = self.count(data, 8) else { return .None }
+        while sites.lines.len() < lines {
+            const offset = self.word(data) else { return .None }
+            if !self.layout.rel32(code, offset, .SourceLine) return .None
+            const line = self.word(data) else { return .None }
+            discard sites.lines.add(nativeSourceLine {
+                offset = offset
+                line = line
+            })
+        }
         .Some(sites)
     }
 }
@@ -177,6 +189,8 @@ fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex) Option<nativeUnit> {
     const entry = reader.word(data) else { return .None }
     const factory = reader.word(data) else { return .None }
     if factory > 1 return .None
+    const lined = reader.word(data) else { return .None }
+    if lined > 1 return .None
     const code = reader.blob(data) else { return .None }
     const size = code.Len() else error { discard error return .None }
     if entry >= size return .None
@@ -184,5 +198,11 @@ fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex) Option<nativeUnit> {
     reader.layout.entry = entry
     const sites = reader.sites(data, code, &keys) else { return .None }
     if reader.cursor != length return .None
-    .Some(nativeUnit { code = code sites = sites entry = entry factory = factory == 1 })
+    .Some(nativeUnit {
+        code = code
+        sites = sites
+        entry = entry
+        factory = factory == 1
+        lined = lined == 1
+    })
 }

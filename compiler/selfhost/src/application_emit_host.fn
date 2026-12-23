@@ -13,7 +13,7 @@ fn applicationHasLifetime(
             None: panic("application serviceID plan slot is empty")
             Some(value): value
         }
-        const found = plan.lifetime.Matches(lifetime.Name())
+        const found = plan.lifetime == lifetime
         model.services.restore(index, $plan)
         if found return true
         index += 1
@@ -38,11 +38,11 @@ fn applicationRequiresScopeFrom(
         None: panic("application serviceID plan slot is empty")
         Some(value): value
     }
-    if plan.lifetime.Matches("Scoped") {
+    if plan.lifetime == .Scoped {
         model.services.restore(planIndex, $plan)
         return true
     }
-    if plan.lifetime.Matches("Singleton") {
+    if plan.lifetime == .Singleton {
         model.services.restore(planIndex, $plan)
         return false
     }
@@ -95,7 +95,7 @@ fn applicationCommonFallibleError(
             None: panic("application serviceID plan slot is empty")
             Some(value): value
         }
-        if plan.lifetime.Matches(lifetime.Name()) && plan.fallible {
+        if plan.lifetime == lifetime && plan.fallible {
             var function = match program.functions.take(plan.constructor) {
                 None: panic("constructor function slot is empty")
                 Some(value): value
@@ -176,7 +176,7 @@ fn applicationEmitStoredStructs(
             Some(value): value
         }
         model.order.restore(index, serviceID)
-        if applicationServiceLifetimeAt(&model, serviceID).Matches("Singleton") {
+        if applicationServiceLifetimeAt(&model, serviceID) == .Singleton {
             var type = declaredSemanticType(.StructValue, serviceID)
             applicationAppend(
                 &output,
@@ -197,7 +197,7 @@ fn applicationEmitStoredStructs(
             Some(value): value
         }
         model.order.restore(index, serviceID)
-        if applicationServiceLifetimeAt(&model, serviceID).Matches("Scoped") {
+        if applicationServiceLifetimeAt(&model, serviceID) == .Scoped {
             var type = declaredSemanticType(.StructValue, serviceID)
             applicationAppend(
                 &output,
@@ -248,7 +248,7 @@ fn applicationEmitBuilder(
             Some(value): value
         }
         model.order.restore(index, serviceID)
-        if applicationServiceLifetimeAt(&model, serviceID).Matches("Singleton") {
+        if applicationServiceLifetimeAt(&model, serviceID) == .Singleton {
             const name = applicationStoredFieldName(
                 &program, &model, serviceID, .Singleton)
             discard applicationEmitConstruction(
@@ -308,7 +308,7 @@ fn applicationEmitBuilder(
             Some(value): value
         }
         model.order.restore(index, serviceID)
-        if applicationServiceLifetimeAt(&model, serviceID).Matches("Singleton") {
+        if applicationServiceLifetimeAt(&model, serviceID) == .Singleton {
             const field = applicationStoredFieldName(
                 &program, &model, serviceID, .Singleton)
             applicationAppend(&output, " " + field + " = " + field)
@@ -340,7 +340,7 @@ fn applicationEmitScopeBuilder(
             Some(value): value
         }
         model.order.restore(index, serviceID)
-        if applicationServiceLifetimeAt(&model, serviceID).Matches("Scoped") {
+        if applicationServiceLifetimeAt(&model, serviceID) == .Scoped {
             const name = applicationStoredFieldName(
                 &program, &model, serviceID, .Scoped)
             discard applicationEmitConstruction(
@@ -386,7 +386,7 @@ fn applicationEmitScopeBuilder(
             Some(value): value
         }
         model.order.restore(index, serviceID)
-        if applicationServiceLifetimeAt(&model, serviceID).Matches("Scoped") {
+        if applicationServiceLifetimeAt(&model, serviceID) == .Scoped {
             const field = applicationStoredFieldName(
                 &program, &model, serviceID, .Scoped)
             applicationAppend(&output, " " + field + " = " + field)
@@ -442,8 +442,8 @@ fn applicationEmitActionMethods(
         }
         const receiver = applicationReceiver(&function)
         const lifetime = applicationServiceLifetimeAt(&model, actionPlan.serviceID)
-        const transient = lifetime.Matches("Transient")
-        const scoped = lifetime.Matches("Scoped")
+        const transient = lifetime == .Transient
+        const scoped = lifetime == .Scoped
         const scopedAction = applicationRequiresScope(&model, actionPlan.serviceID)
         var activation = newApplicationConstruction("        ")
         activation.applicationReceiver = true
@@ -462,8 +462,8 @@ fn applicationEmitActionMethods(
             parameterIndex += 1
         }
         var parameters = newArena<String>()
-        const receiverText = "&self" if lifetime.Matches("Singleton") &&
-            receiver.Matches("Edit") else "self"
+        const receiverText = "&self" if lifetime == .Singleton &&
+            receiver == .Edit else "self"
         discard parameters.add(text.Copy(receiverText))
         var scopeName = ""
         if scopedAction {
@@ -471,7 +471,7 @@ fn applicationEmitActionMethods(
                 &activation, "foundationScope")
             activation.scopeReceiver = true
             activation.scopeName = text.Copy(scopeName)
-            const marker = "&" if scoped && receiver.Matches("Edit") else ""
+            const marker = "&" if scoped && receiver == .Edit else ""
             discard parameters.add(marker + scopeName + " FoundationScope")
         }
         var target = ""
@@ -482,7 +482,7 @@ fn applicationEmitActionMethods(
                 actionPlan.serviceID,
                 &activation,
                 .None,
-                receiver.Matches("Edit")
+                receiver == .Edit
             )
         } else {
             if scoped {
@@ -572,7 +572,7 @@ fn applicationEmitActionMethods(
             activation.body + "        "
         )
         var invocation = ""
-        if transient && receiver.Matches("Own") {
+        if transient && receiver == .Own {
             invocation = "$"
         }
         invocation = invocation + target + "." +
@@ -611,9 +611,9 @@ fn applicationEmitActionMethods(
             executionError = executionError
             activationError = activationError
             scoped = scopedAction
-            scopeEdit = scoped && receiver.Matches("Edit")
-            receiverEdit = lifetime.Matches("Singleton") &&
-                receiver.Matches("Edit")
+            scopeEdit = scoped && receiver == .Edit
+            receiverEdit = lifetime == .Singleton &&
+                receiver == .Edit
         })
         if actionIndex + 1 != model.actions.len() {
             applicationAppend(&output, "\n")

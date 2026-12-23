@@ -93,7 +93,7 @@ fn analyzeSemanticContractMethod(
     var contractType = copySemanticType(&base)
     var constrained = false
     var constrainedType = invalidSemanticType()
-    if base.kind.Matches("Parameter") {
+    if base.kind == .Parameter {
         match semanticFunctionConstraint(&analyzer, base.declaration) {
             None: {
                 analyzer.diagnostics.reportError(
@@ -107,7 +107,7 @@ fn analyzeSemanticContractMethod(
             }
         }
     }
-    if !contractType.kind.Matches("ContractValue") {
+    if contractType.kind != .ContractValue {
         analyzer.diagnostics.reportError(
             "FDN2050", "method call requires a contract", span)
         return invalidSemanticType()
@@ -128,17 +128,17 @@ fn analyzeSemanticContractMethod(
         analyzer.diagnostics.reportError(
             "FDN3008", "method " + member.member + " is not exported", span)
     }
-    const ownedSource = sourceType.kind.Matches("Own")
-    if semantic.receiver.Matches("Edit") &&
-        (sourceType.kind.Matches("View") || (!sourceType.kind.Matches("Edit") && !ownedSource) ||
+    const ownedSource = sourceType.kind == .Own
+    if semantic.receiver == .Edit &&
+        (sourceType.kind == .View || (sourceType.kind != .Edit && !ownedSource) ||
         (ownedSource && !semanticMemberBaseEditable(&analyzer, &source, &member))) {
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
-    if !semantic.receiver.Matches("Own") {
+    if semantic.receiver != .Own {
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
-    if semantic.receiver.Matches("Own") {
+    if semantic.receiver == .Own {
         match member.base {
             None: {}
             Some(baseExpression): {
@@ -238,10 +238,10 @@ fn analyzeSemanticContractMethod(
     // A constrained view receiver borrows the argument itself, so it stays a
     // pointer even when the concrete type is copyable; an own receiver moves it.
     var receiverTarget = copySemanticType(&constrainedType)
-    if constrained && semantic.receiver.Matches("View") && !sourceType.kind.Matches("View") {
+    if constrained && semantic.receiver == .View && sourceType.kind != .View {
         target.receiverType = unarySemanticType(.View, $receiverTarget)
     } else {
-        if constrained && semantic.receiver.Matches("Own") {
+        if constrained && semantic.receiver == .Own {
             target.receiverType = unarySemanticType(.Own, $receiverTarget)
         } else {
             discard receiverTarget

@@ -1,0 +1,640 @@
+package foundation.compiler
+
+import std.memory
+import std.text
+
+extern c fn mapObjectFile(file String, &size u64) u64 as foundation_object_map
+extern c fn unmapObjectFile(address u64, size u64) void as foundation_object_unmap
+extern c fn writeObjectFile(file String, address u64, size u64) bool as foundation_object_write
+
+/// Links the objects of one program with the runtime archive and the C library
+/// into a position independent executable for Linux x86-64. Whatever lies
+/// outside of that sets failed, and the C compiler links instead: it also
+/// words every error.
+struct nativeLink {
+    failed bool = false
+    // Address and size of each mapped file and of each copied archive member.
+    maps wordTable = newWordTable()
+    blocks wordTable = newWordTable()
+    objects wordTable = newWordTable()
+    sections wordTable = newWordTable()
+    // Global number plus one of each symbol of each object, zero for a local one.
+    symbols wordTable = newWordTable()
+    globals wordTable = newWordTable()
+    table wordTable = newWordTable()
+    libraries wordTable = newWordTable()
+
+    fn drop(&self) void {
+        var i u64 = 0
+        while i < self.maps.len() {
+            unmapObjectFile(self.maps.at(i), self.maps.at(i + 1))
+            i += 2
+        }
+        i = 0
+        while i < self.blocks.len() {
+            const size = usize.From(self.blocks.at(i + 1))
+            // SAFETY: Each block was allocated with the size kept beside it.
+            unsafe { memory.Release(linkPointer(self.blocks.at(i)), size) }
+            i += 2
+        }
+    }
+}
+
+/// Fields of an object: address, sections, their count, symbol table, symbol
+/// count, first global symbol, string table, its size, place in the symbols.
+fn linkObjectFields() u64 { 9 }
+
+/// Fields of a section: address, size, kind, alignment, relocations, their
+/// count, final address, flags.
+fn linkSectionFields() u64 { 8 }
+
+/// Fields of a global: name, its length, its hash, state, object, symbol,
+/// visibility, library plus one, library symbol, GOT slot plus one, stub plus
+/// one, copy plus one, dynamic number, next global with the same hash plus one.
+fn linkGlobalFields() u64 { 14 }
+
+/// Fields of a library: address, symbols, count, strings, hash table,
+/// versions, version definitions, whether the program needs it.
+fn linkLibraryFields() u64 { 8 }
+
+fn linkFail(&link nativeLink) void {
+    link.failed = true
+}
+
+fn linkPointer(address u64) *void {
+    // SAFETY: Callers pass addresses of live maps and blocks only.
+    unsafe { return pointerFromAddress<*void>(usize.From(address)) }
+}
+
+fn linkByte(address u64) u64 {
+    // SAFETY: Callers check the address against the size of its file.
+    unsafe { return u64.From(*pointerFromAddress<*const u8>(usize.From(address))) }
+}
+
+fn linkHalf(address u64) u64 {
+    linkByte(address) | (linkByte(address + 1) << 8)
+}
+
+fn linkWord(address u64) u64 {
+    if address % 4 != 0 return linkHalf(address) | (linkHalf(address + 2) << 16)
+    // SAFETY: The address is aligned, and callers check it against its file.
+    unsafe { return u64.From(*pointerFromAddress<*const u32>(usize.From(address))) }
+}
+
+fn linkLong(address u64) u64 {
+    if address % 8 != 0 return linkWord(address) | (linkWord(address + 4) << 32)
+    // SAFETY: The address is aligned, and callers check it against its file.
+    unsafe { return *pointerFromAddress<*const u64>(usize.From(address)) }
+}
+
+fn linkBigWord(address u64) u64 {
+    (linkByte(address) << 24) | (linkByte(address + 1) << 16) |
+        (linkByte(address + 2) << 8) | linkByte(address + 3)
+}
+
+/// Length of a string that must end before a limit.
+fn linkNameLength(address u64, limit u64) Option<u64> {
+    var at = address
+    while at < limit {
+        if linkByte(at) == 0 return .Some(at - address)
+        at += 1
+    }
+    .None
+}
+
+fn linkSameName(left u64, right u64, length u64) bool {
+    var i u64 = 0
+    while i < length {
+        if linkByte(left + i) != linkByte(right + i) return false
+        i += 1
+    }
+    true
+}
+
+/// Whether a name starts with a text.
+fn linkStarts(address u64, length u64, prefix String) bool {
+    const size = text.ByteLen(prefix)
+    if length < size return false
+    var i u64 = 0
+    while i < size {
+        if linkByte(address + i) != packageByteAt(prefix, i) return false
+        i += 1
+    }
+    true
+}
+
+fn linkNamed(address u64, length u64, name String) bool {
+    length == text.ByteLen(name) && linkStarts(address, length, name)
+}
+
+fn linkHash(address u64, length u64) u64 {
+    var hash u64 = 5381
+    var i u64 = 0
+    while i < length {
+        hash = (hash * 33 + linkByte(address + i)) & 0xffffffff
+        i += 1
+    }
+    hash
+}
+
+fn linkMap(&link nativeLink, file String) u64 {
+    var size u64 = 0
+    const address = mapObjectFile(file, &size)
+    if address == 0 {
+        linkFail(&link)
+        return link.maps.len()
+    }
+    const at = link.maps.add(address)
+    discard link.maps.add(size)
+    at
+}
+
+fn linkReadMapped(&link nativeLink, map u64, archive bool) void {
+    const address = link.maps.at(map)
+    const size = link.maps.at(map + 1)
+    if archive {
+        linkReadArchive(&link, address, size)
+    } else {
+        linkReadSections(&link, address, size)
+    }
+}
+
+fn linkBuckets() u64 { 4096 }
+
+/// Find a global by name, or None without one.
+fn linkFind(&link nativeLink, name u64, length u64, hash u64) Option<u64> {
+    var next = link.table.at(hash % linkBuckets())
+    while next != 0 {
+        const at = (next - 1) * linkGlobalFields()
+        if link.globals.at(at + 2) == hash && link.globals.at(at + 1) == length &&
+            linkSameName(link.globals.at(at), name, length) return .Some(next - 1)
+        next = link.globals.at(at + 13)
+    }
+    .None
+}
+
+/// States of a global: named by a weak reference alone, named by a reference,
+/// defined weakly, defined.
+fn linkIntern(&link nativeLink, name u64, length u64) u64 {
+    const hash = linkHash(name, length)
+    match linkFind(&link, name, length, hash) {
+        Some(found): { return found }
+        None: {}
+    }
+    const id = link.globals.len() / linkGlobalFields()
+    discard link.globals.add(name)
+    discard link.globals.add(length)
+    discard link.globals.add(hash)
+    var i u64 = 3
+    while i < 13 {
+        discard link.globals.add(0)
+        i += 1
+    }
+    discard link.globals.add(link.table.at(hash % linkBuckets()))
+    link.table.set(hash % linkBuckets(), id + 1)
+    id
+}
+
+fn linkGlobal(&link nativeLink, id u64, field u64) u64 {
+    link.globals.at(id * linkGlobalFields() + field)
+}
+
+fn linkSetGlobal(&link nativeLink, id u64, field u64, value u64) void {
+    link.globals.set(id * linkGlobalFields() + field, value)
+}
+
+/// Kinds of input sections in the order of the output. Zero is not loaded.
+enum linkKind {
+    None
+    TextUnlikely
+    TextExit
+    TextStartup
+    TextHot
+    Text
+    ReadOnly
+    Frames
+    ThreadData
+    ThreadZero
+    Constructors
+    Destructors
+    Relocated
+    Data
+    Zero
+}
+
+fn linkKindNumber(kind linkKind) u64 {
+    match kind {
+        None: 0
+        TextUnlikely: 1
+        TextExit: 2
+        TextStartup: 3
+        TextHot: 4
+        Text: 5
+        ReadOnly: 6
+        Frames: 7
+        ThreadData: 8
+        ThreadZero: 9
+        Constructors: 10
+        Destructors: 11
+        Relocated: 12
+        Data: 13
+        Zero: 14
+    }
+}
+
+/// Choose the output of a section by its type, flags and name. None stands for
+/// a section this linker does not know how to place.
+fn linkSectionKind(kind u64, flags u64, name u64, length u64) Option<linkKind> {
+    // Groups, link order, compression and processor flags beyond write, load,
+    // execute, merge, strings, information and threads.
+    if (flags | 0x477) != 0x477 && (flags & 2) != 0 return .None
+    if (flags & 2) == 0 {
+        // Debugging data and code for link time optimization need a full linker.
+        if linkStarts(name, length, ".debug") || linkStarts(name, length, ".zdebug") ||
+            linkStarts(name, length, ".gnu.") || linkStarts(name, length, ".stab") || kind == 17 return .None
+        if linkNamed(name, length, ".note.GNU-stack") && (flags & 4) != 0 return .None
+        return .Some(.None)
+    }
+    if (flags & 0x400) != 0 {
+        if linkStarts(name, length, ".tdata") && kind == 1 return .Some(.ThreadData)
+        if linkStarts(name, length, ".tbss") && kind == 8 return .Some(.ThreadZero)
+        return .None
+    }
+    if kind == 14 && length == 11 return .Some(.Constructors)
+    if kind == 15 && length == 11 return .Some(.Destructors)
+    if linkNamed(name, length, ".note.gnu.property") return .Some(.None)
+    if linkNamed(name, length, ".eh_frame") return .Some(.Frames)
+    if kind == 8 && (flags & 1) != 0 return .Some(.Zero)
+    if kind != 1 return .None
+    if (flags & 4) != 0 {
+        if !linkStarts(name, length, ".text") || (flags & 1) != 0 return .None
+        if linkStarts(name, length, ".text.unlikely") return .Some(.TextUnlikely)
+        if linkStarts(name, length, ".text.exit") return .Some(.TextExit)
+        if linkStarts(name, length, ".text.startup") return .Some(.TextStartup)
+        if linkStarts(name, length, ".text.hot") return .Some(.TextHot)
+        return .Some(.Text)
+    }
+    if (flags & 1) == 0 {
+        if linkStarts(name, length, ".rodata") return .Some(.ReadOnly)
+        return .None
+    }
+    if linkStarts(name, length, ".data.rel.ro") return .Some(.Relocated)
+    if linkStarts(name, length, ".data") return .Some(.Data)
+    .None
+}
+
+/// Read the section headers of an object and choose where each section goes.
+fn linkReadSections(&link nativeLink, address u64, size u64) void {
+    if size < 64 || address % 8 != 0 || linkWord(address) != 0x464c457f ||
+        linkHalf(address + 4) != 0x102 || linkHalf(address + 16) != 1 || linkHalf(address + 18) != 62 {
+        linkFail(&link)
+        return
+    }
+    const headers = linkLong(address + 40)
+    const count = linkHalf(address + 60)
+    const names = linkHalf(address + 62)
+    if headers % 8 != 0 || headers > size || count == 0 || count * 64 > size - headers || names >= count {
+        linkFail(&link)
+        return
+    }
+    const nameHeader = address + headers + names * 64
+    const nameStart = linkLong(nameHeader + 24)
+    const nameSize = linkLong(nameHeader + 32)
+    if nameStart > size || nameSize > size - nameStart {
+        linkFail(&link)
+        return
+    }
+    const first = link.sections.len() / linkSectionFields()
+    var table u64 = 0
+    var executableStack = true
+    var i u64 = 0
+    while i < count {
+        const header = address + headers + i * 64
+        const kind = linkWord(header + 4)
+        const flags = linkLong(header + 8)
+        const start = linkLong(header + 24)
+        const length = linkLong(header + 32)
+        const align = linkLong(header + 48)
+        if kind != 8 && (start > size || length > size - start) {
+            linkFail(&link)
+            return
+        }
+        const name = address + nameStart + linkWord(header)
+        const nameLength = linkNameLength(name, address + nameStart + nameSize) else {
+            linkFail(&link)
+            return
+        }
+        if kind == 2 {
+            if table != 0 || start % 8 != 0 {
+                linkFail(&link)
+                return
+            }
+            table = i
+        }
+        if linkNamed(name, nameLength, ".note.GNU-stack") { executableStack = false }
+        const chosen = linkSectionKind(kind, flags, name, nameLength) else {
+            linkFail(&link)
+            return
+        }
+        if align > 4096 || align != 0 && (align & (align - 1)) != 0 {
+            linkFail(&link)
+            return
+        }
+        discard link.sections.add(address + start)
+        discard link.sections.add(length)
+        discard link.sections.add(linkKindNumber(chosen))
+        discard link.sections.add(if align == 0 { 1 } else { align })
+        discard link.sections.add(0)
+        discard link.sections.add(0)
+        discard link.sections.add(0)
+        discard link.sections.add(flags)
+        i += 1
+    }
+    if table == 0 || executableStack {
+        linkFail(&link)
+        return
+    }
+    i = 0
+    while i < count {
+        const header = address + headers + i * 64
+        const kind = linkWord(header + 4)
+        const target = linkWord(header + 44)
+        if kind == 9 {
+            linkFail(&link)
+            return
+        }
+        if kind == 4 {
+            const start = linkLong(header + 24)
+            if target == 0 || target >= count || start % 8 != 0 || linkWord(header + 40) != table {
+                linkFail(&link)
+                return
+            }
+            const at = (first + target) * linkSectionFields()
+            if link.sections.at(at + 5) != 0 {
+                linkFail(&link)
+                return
+            }
+            link.sections.set(at + 4, address + start)
+            link.sections.set(at + 5, linkLong(header + 32) / 24)
+        }
+        i += 1
+    }
+    linkReadSymbols(&link, address, size, address + headers + table * 64, first, count)
+}
+
+fn linkReadSymbols(&link nativeLink, address u64, size u64, header u64, first u64, count u64) void {
+    const strings = linkWord(header + 40)
+    if strings >= count {
+        linkFail(&link)
+        return
+    }
+    const stringAt = (first + strings) * linkSectionFields()
+    const stringStart = link.sections.at(stringAt)
+    const stringSize = link.sections.at(stringAt + 1)
+    const start = address + linkLong(header + 24)
+    const total = linkLong(header + 32) / 24
+    const firstGlobal = linkWord(header + 44)
+    if firstGlobal > total {
+        linkFail(&link)
+        return
+    }
+    const object = link.objects.len() / linkObjectFields()
+    discard link.objects.add(address)
+    discard link.objects.add(first)
+    discard link.objects.add(count)
+    discard link.objects.add(start)
+    discard link.objects.add(total)
+    discard link.objects.add(firstGlobal)
+    discard link.objects.add(stringStart)
+    discard link.objects.add(stringSize)
+    discard link.objects.add(link.symbols.len())
+    var i u64 = 0
+    while i < firstGlobal {
+        discard link.symbols.add(0)
+        i += 1
+    }
+    while i < total {
+        const symbol = start + i * 24
+        const name = stringStart + linkWord(symbol)
+        const length = linkNameLength(name, stringStart + stringSize) else {
+            linkFail(&link)
+            return
+        }
+        const bind = linkByte(symbol + 4) >> 4
+        const visibility = linkByte(symbol + 5) & 3
+        const section = linkHalf(symbol + 6)
+        if bind != 1 && bind != 2 || length == 0 || section >= count {
+            linkFail(&link)
+            return
+        }
+        const id = linkIntern(&link, name, length)
+        discard link.symbols.add(id + 1)
+        const state = linkGlobal(&link, id, 3)
+        const found u64 = if section == 0 { 2 - bind } else { 4 - bind }
+        // Two definitions of one name are an error to report.
+        if found == 3 && state == 3 {
+            linkFail(&link)
+            return
+        }
+        if visibility != 0 { linkSetGlobal(&link, id, 6, visibility) }
+        if found > state {
+            linkSetGlobal(&link, id, 3, found)
+            linkSetGlobal(&link, id, 4, object)
+            linkSetGlobal(&link, id, 5, symbol)
+        }
+        i += 1
+    }
+}
+
+/// Load the members of an archive that define a name still missing.
+fn linkReadArchive(&link nativeLink, address u64, size u64) void {
+    if size < 72 || linkLong(address) != 0x0a3e686372613c21 || linkHalf(address + 8) != 0x202f {
+        linkFail(&link)
+        return
+    }
+    const index = address + 68
+    const count = linkBigWord(index)
+    if count > (size - 72) / 5 {
+        linkFail(&link)
+        return
+    }
+    var loaded = true
+    while loaded && !link.failed {
+        loaded = false
+        var name = index + 4 + count * 4
+        var i u64 = 0
+        while i < count && !link.failed {
+            const length = linkNameLength(name, address + size) else {
+                linkFail(&link)
+                return
+            }
+            match linkFind(&link, name, length, linkHash(name, length)) {
+                None: {}
+                Some(id): {
+                    if linkGlobal(&link, id, 3) == 1 {
+                        linkReadMember(&link, address, size, linkBigWord(index + 4 + i * 4))
+                        if linkGlobal(&link, id, 3) == 1 { linkFail(&link) }
+                        loaded = true
+                    }
+                }
+            }
+            name += length + 1
+            i += 1
+        }
+    }
+}
+
+fn linkReadMember(&link nativeLink, address u64, size u64, offset u64) void {
+    if offset > size || size - offset < 60 {
+        linkFail(&link)
+        return
+    }
+    const header = address + offset
+    var length u64 = 0
+    var i u64 = 48
+    while i < 58 && linkByte(header + i) != 32 {
+        const digit = linkByte(header + i)
+        if digit < 48 || digit > 57 {
+            linkFail(&link)
+            return
+        }
+        length = length * 10 + digit - 48
+        i += 1
+    }
+    if length == 0 || length > size - offset - 60 {
+        linkFail(&link)
+        return
+    }
+    // Members start at even addresses, while their contents expect eight bytes.
+    const room = usize.From(length)
+    // SAFETY: The block is new and holds the whole member.
+    unsafe {
+        const block = memory.Allocate(room)
+        if isNull(block) {
+            linkFail(&link)
+            return
+        }
+        copyMemory(block, linkPointer(header + 60), room)
+        const copied = u64.From(pointerAddress(block))
+        discard link.blocks.add(copied)
+        discard link.blocks.add(length)
+        linkReadSections(&link, copied, length)
+    }
+}
+
+/// Read the tables that a shared library offers to other files.
+fn linkReadLibrary(&link nativeLink, file String) void {
+    const map = linkMap(&link, file)
+    if link.failed return
+    const address = link.maps.at(map)
+    const size = link.maps.at(map + 1)
+    if size < 64 || linkWord(address) != 0x464c457f || linkHalf(address + 4) != 0x102 ||
+        linkHalf(address + 16) != 3 || linkHalf(address + 18) != 62 {
+        linkFail(&link)
+        return
+    }
+    const headers = linkLong(address + 40)
+    const count = linkHalf(address + 60)
+    if headers % 8 != 0 || headers > size || count * 64 > size - headers {
+        linkFail(&link)
+        return
+    }
+    var symbols u64 = 0
+    var symbolCount u64 = 0
+    var strings u64 = 0
+    var hashes u64 = 0
+    var versions u64 = 0
+    var definitions u64 = 0
+    var i u64 = 0
+    while i < count {
+        const header = address + headers + i * 64
+        const kind = linkWord(header + 4)
+        const start = address + linkLong(header + 24)
+        if kind != 8 && (start - address > size || linkLong(header + 32) > size - (start - address)) {
+            linkFail(&link)
+            return
+        }
+        if kind == 11 {
+            symbols = start
+            symbolCount = linkLong(header + 32) / 24
+            const table = linkWord(header + 40)
+            if table >= count {
+                linkFail(&link)
+                return
+            }
+            strings = address + linkLong(address + headers + table * 64 + 24)
+        }
+        if kind == 0x6ffffff6 { hashes = start }
+        if kind == 0x6fffffff { versions = start }
+        if kind == 0x6ffffffd { definitions = start }
+        i += 1
+    }
+    if symbols == 0 || hashes == 0 || versions == 0 || definitions == 0 {
+        linkFail(&link)
+        return
+    }
+    discard link.libraries.add(address)
+    discard link.libraries.add(symbols)
+    discard link.libraries.add(symbolCount)
+    discard link.libraries.add(strings)
+    discard link.libraries.add(hashes)
+    discard link.libraries.add(versions)
+    discard link.libraries.add(definitions)
+    discard link.libraries.add(0)
+}
+
+/// Find the default version of a name in a library, or zero.
+fn linkLibrarySymbol(&link nativeLink, library u64, name u64, length u64, hash u64) u64 {
+    const at = library * linkLibraryFields()
+    const symbols = link.libraries.at(at + 1)
+    const count = link.libraries.at(at + 2)
+    const strings = link.libraries.at(at + 3)
+    const table = link.libraries.at(at + 4)
+    const versions = link.libraries.at(at + 5)
+    const buckets = linkWord(table)
+    const offset = linkWord(table + 4)
+    const filters = linkWord(table + 8)
+    if buckets == 0 || filters == 0 return 0
+    const filter = linkLong(table + 16 + hash / 64 % filters * 8)
+    const mask = (irBit() << (hash % 64)) | (irBit() << ((hash >> linkWord(table + 12)) % 64))
+    if (filter & mask) != mask return 0
+    const heads = table + 16 + filters * 8
+    const chains = heads + buckets * 4
+    var symbol = linkWord(heads + hash % buckets * 4)
+    if symbol < offset return 0
+    while symbol < count {
+        const value = linkWord(chains + (symbol - offset) * 4)
+        if (value | 1) == (hash | 1) && linkHalf(versions + symbol * 2) < 0x8000 {
+            const found = strings + linkWord(symbols + symbol * 24)
+            if linkSameName(found, name, length) && linkByte(found + length) == 0 return symbol
+        }
+        if (value & 1) != 0 return 0
+        symbol += 1
+    }
+    0
+}
+
+/// Find a global that no object defines in the libraries. Return whether one has it.
+fn linkShared(&link nativeLink, id u64) bool {
+    if linkGlobal(&link, id, 7) != 0 return true
+    const name = linkGlobal(&link, id, 0)
+    const length = linkGlobal(&link, id, 1)
+    const hash = linkGlobal(&link, id, 2)
+    var library u64 = 0
+    while library * linkLibraryFields() < link.libraries.len() {
+        const symbol = linkLibrarySymbol(&link, library, name, length, hash)
+        if symbol != 0 {
+            linkSetGlobal(&link, id, 7, library + 1)
+            linkSetGlobal(&link, id, 8, symbol)
+            link.libraries.set(library * linkLibraryFields() + 7, 1)
+            return true
+        }
+        library += 1
+    }
+    false
+}
+
+fn linkSharedSymbol(&link nativeLink, id u64) u64 {
+    const at = (linkGlobal(&link, id, 7) - 1) * linkLibraryFields()
+    link.libraries.at(at + 1) + linkGlobal(&link, id, 8) * 24
+}

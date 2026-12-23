@@ -16,7 +16,9 @@ struct cFunctionEmissionState {
     resumes firResumeGraph
     taskPoll bool
     argumentExit bool = false
-    frameless bool = false
+    framing cFraming = .Eager
+    // Where a drop shows up in a trace: the innermost statement or expression.
+    place sourceSpan = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
 }
 
 fn cCaptureModeView(value firCaptureMode) bool {
@@ -70,11 +72,13 @@ fn cExpressionAt(&function firFunction, id u64) firExpression {
 }
 
 fn cExpressionTypeAt(&function firFunction, id u64) semanticType {
-    const expression = cExpressionAt(&function, id)
-    const firExpression { value type span } = expression
-    discard value
-    discard span
-    type
+    var selected = match function.expressions.take(id) {
+        None: panic("FIR expression slot is empty")
+        Some(found): found
+    }
+    const result = copySemanticType(&selected.type)
+    function.expressions.restore(id, $selected)
+    result
 }
 
 fn cFunctionAt(&program firProgram, id u64) firFunction {
@@ -149,41 +153,22 @@ fn cLocalValue(
 }
 
 fn cLocalTypeAt(&function firFunction, local u64) semanticType {
-    const declaration = cLocalAt(&function, local)
-    const firLocal {
-        name type mutableBinding captured captureMode borrowedClosure sessionSlot sessionImport
-    } = declaration
-    discard name
-    discard mutableBinding
-    discard captured
-    discard captureMode
-    discard borrowedClosure
-    discard sessionSlot
-    discard sessionImport
-    type
+    var selected = match function.locals.take(local) {
+        None: panic("FIR local slot is empty")
+        Some(found): found
+    }
+    const result = copySemanticType(&selected.type)
+    function.locals.restore(local, $selected)
+    result
 }
 
 fn cLocalActive(local u64) String {
     "fdn_frame->fdn_local_" + format.U64(local) + "_active"
 }
 
-fn cEmitLocation(
-    &builder text.Builder,
-    span sourceSpan,
-    depth u64
-) void {
-    cWrite(&builder, cIndent(depth) +
-        "fdn_frame_location(&fdn_frame_current, " + format.U64(span.line) +
-        ", " + format.U64(span.column) + ");\n")
-}
-
-fn cLocationArguments(span sourceSpan) String {
-    ", &fdn_frame_current, " + format.U64(span.line) + ", " + format.U64(span.column)
-}
-
 fn cArithmeticCalls(operation firBinaryOperator, &valueType semanticType) bool {
     match operation {
-        Add: valueType.kind.Matches("StringValue")
+        Add: valueType.kind == .StringValue
         _: false
     }
 }
@@ -209,15 +194,15 @@ fn cIntegerConstant(
     &valueType semanticType
 ) String {
     if value.negative && value.magnitude == 9223372036854775808 {
-        if valueType.kind.Matches("Isize") return "((intptr_t)INT64_MIN)"
-        if valueType.kind.Matches("I64") return "INT64_MIN"
+        if valueType.kind == .Isize return "((intptr_t)INT64_MIN)"
+        if valueType.kind == .I64 return "INT64_MIN"
     }
     const magnitude = format.U64(value.magnitude)
     const constant = cIntegerMacro(&valueType) + "(" + magnitude + ")"
-    if valueType.kind.Matches("Usize") {
+    if valueType.kind == .Usize {
         return "((size_t)" + constant + ")"
     }
-    if valueType.kind.Matches("Isize") {
+    if valueType.kind == .Isize {
         if value.negative return "((intptr_t)-" + constant + ")"
         return "((intptr_t)" + constant + ")"
     }
@@ -228,6 +213,7 @@ fn cIntegerConstant(
 fn cEmitCleanups(
     &builder text.Builder,
     &program firProgram,
+    &state cFunctionEmissionState,
     &expression cEmittedExpression,
     depth u64
 ) void {
@@ -240,7 +226,7 @@ fn cEmitCleanups(
         }
         var cleanupType = copySemanticType(&cleanup.type)
         const cleanupValue = "" + cleanup.address
-        cEmitDropValue(&builder, &program, &cleanupType, cleanupValue, depth)
+        cEmitFunctionDrop(&builder, &program, &state, &cleanupType, cleanupValue, depth)
         expression.cleanups.restore(index, $cleanup)
     }
 }
@@ -271,15 +257,16 @@ fn cEmitDropInspectedTemporary(
     &builder text.Builder,
     &program firProgram,
     &function firFunction,
+    &state cFunctionEmissionState,
     id u64,
     &expression cEmittedExpression,
     depth u64
 ) void {
-    cEmitCleanups(&builder, &program, &expression, depth)
+    cEmitCleanups(&builder, &program, &state, &expression, depth)
     var valueType = cExpressionTypeAt(&function, id)
     if !firIsPlaceExpression(&function, id) &&
         cTypeRequiresDrop(&program, &valueType) {
-        cEmitDropValue(&builder, &program, &valueType, expression.value, depth)
+        cEmitFunctionDrop(&builder, &program, &state, &valueType, expression.value, depth)
     }
 }
 
@@ -291,10 +278,11 @@ fn cEmitMoveValue(
     source String,
     depth u64
 ) cEmittedExpression {
-    if valueType.kind.Matches("Void") return cEmitted("", false)
+    if valueType.kind == .Void return cEmitted("", false)
     const temporary = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
         ";\n")
+    cEmitMoveNeed(&builder, &program, &state, &valueType, source, depth)
     cEmitMoveAssignment(&builder, &program, &valueType, temporary, source, depth)
     cEmitted($temporary, false)
 }
@@ -401,7 +389,7 @@ fn cEmitMeasure(
     const suffix = if query.empty { " == 0" } else { "" }
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
         " = " + length + suffix + ";\n")
-    cEmitDropInspectedTemporary(&builder, &program, &function, query.source, &operand, depth)
+    cEmitDropInspectedTemporary(&builder, &program, &function, &state, query.source, &operand, depth)
     cEmitted($temporary, false)
 }
 
@@ -439,7 +427,7 @@ fn cEmitUnaryExpression(
                     operand.value + ")"
             } else {
                 result = "fdn_" + cTypeTag(&valueType) + "_negate_at(" +
-                    operand.value + cLocationArguments(span) + ")"
+                    operand.value + cLocationArguments(&state, span) + ")"
             }
         }
     } else {
@@ -473,7 +461,7 @@ fn cEmitOwnershipExpression(
     var operandType = cExpressionTypeAt(&function, ownership.operand)
     if firOwnershipOwn(ownership.operation) {
         const temporary = cNextTemporary(&state)
-        cEmitLocation(&builder, span, depth)
+        cEmitLocation(&builder, &state, span, depth)
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
             " = fdn_alloc(sizeof(*" + temporary + "));\n")
         cWrite(&builder, cIndent(depth) + "*" + temporary + " = " +
@@ -488,28 +476,28 @@ fn cEmitOwnershipExpression(
             address = "" + operand.value
         })
     }
-    if firOwnershipView(ownership.operation) && !valueType.kind.Matches("View") return operand
+    if firOwnershipView(ownership.operation) && valueType.kind != .View return operand
     if valueType.arguments.len() == 1 {
         var target = semanticTypeArgument(&valueType, 0)
-        if target.kind.Matches("Own") && operandType.kind.Matches("Own") {
+        if target.kind == .Own && operandType.kind == .Own {
             operand.value = "&" + operand.value
             return operand
         }
-        if target.kind.Matches("ContractValue") &&
-            operandType.kind.Matches("ContractValue") {
+        if target.kind == .ContractValue &&
+            operandType.kind == .ContractValue {
             return operand
         }
-        if target.kind.Matches("Slice") {
-            if operandType.kind.Matches("Slice") return operand
-            if (operandType.kind.Matches("View") ||
-                operandType.kind.Matches("Edit")) &&
+        if target.kind == .Slice {
+            if operandType.kind == .Slice return operand
+            if (operandType.kind == .View ||
+                operandType.kind == .Edit) &&
                 operandType.arguments.len() == 1 {
                 var borrowed = semanticTypeArgument(&operandType, 0)
-                if borrowed.kind.Matches("Slice") return operand
+                if borrowed.kind == .Slice return operand
             }
             var arrayType = copySemanticType(&operandType)
             var pointer = false
-            if arrayType.kind.Matches("Own") && arrayType.arguments.len() == 1 {
+            if arrayType.kind == .Own && arrayType.arguments.len() == 1 {
                 arrayType = semanticTypeArgument(&arrayType, 0)
                 pointer = true
             }
@@ -526,11 +514,11 @@ fn cEmitOwnershipExpression(
             return operand
         }
     }
-    if operandType.kind.Matches("Own") || operandType.kind.Matches("View") ||
-        operandType.kind.Matches("Edit") {
-        if operandType.kind.Matches("Own") && operandType.arguments.len() == 1 {
+    if operandType.kind == .Own || operandType.kind == .View ||
+        operandType.kind == .Edit {
+        if operandType.kind == .Own && operandType.arguments.len() == 1 {
             var owned = semanticTypeArgument(&operandType, 0)
-            if owned.kind.Matches("ContractValue") {
+            if owned.kind == .ContractValue {
                 operand.value = "*" + operand.value
             }
         }
@@ -541,7 +529,7 @@ fn cEmitOwnershipExpression(
 }
 
 fn cStructFieldBits(&program firProgram, &type semanticType, field u64) u64 {
-    if !type.kind.Matches("StructValue") || type.declaration >= program.structs.len() return 0
+    if type.kind != .StructValue || type.declaration >= program.structs.len() return 0
     var declaration = match program.structs.take(type.declaration) {
         None: panic("FIR struct slot is empty")
         Some(found): found
@@ -567,8 +555,8 @@ fn cBitfieldWidth(&program firProgram, &function firFunction, id u64) u64 {
     match value {
         Field(field): {
             var base = cExpressionTypeAt(&function, field.base)
-            if (base.kind.Matches("Own") || base.kind.Matches("View") ||
-                base.kind.Matches("Edit")) && base.arguments.len() == 1 {
+            if (base.kind == .Own || base.kind == .View ||
+                base.kind == .Edit) && base.arguments.len() == 1 {
                 base = semanticTypeArgument(&base, 0)
             }
             cStructFieldBits(&program, &base, field.field)
@@ -579,6 +567,7 @@ fn cBitfieldWidth(&program firProgram, &function firFunction, id u64) u64 {
 
 fn cEmitBitfieldCheck(
     &builder text.Builder,
+    &state cFunctionEmissionState,
     &type semanticType,
     bits u64,
     value String,
@@ -594,7 +583,7 @@ fn cEmitBitfieldCheck(
         cWrite(&builder, cIndent(depth) + "if ((uint64_t)(" + value + ") > (UINT64_C(1) << " +
             format.U64(bits) + ") - 1) {\n")
     }
-    cEmitLocation(&builder, span, depth + 1)
+    cEmitLocation(&builder, &state, span, depth + 1)
     cWrite(&builder, cIndent(depth + 1) +
         "fdn_panic_cstr(\"arithmetic error: bitfield overflow\");\n")
     cWrite(&builder, cIndent(depth) + "}\n")
@@ -643,7 +632,7 @@ fn cEmitStructExpression(
     const temporary = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&literal.type) + " " +
         temporary + " = {0};\n")
-    if literal.type.kind.Matches("StructValue") &&
+    if literal.type.kind == .StructValue &&
         literal.type.declaration < program.structs.len() {
         var declaration = match program.structs.take(literal.type.declaration) {
             None: panic("FIR struct slot is empty")
@@ -678,7 +667,8 @@ fn cEmitStructExpression(
                 Some(found): found
             }
             spans.restore(index, fieldSpan)
-            cEmitBitfieldCheck(&builder, &fieldType, bits, selected, fieldSpan, depth)
+            cEmitBitfieldCheck(
+                &builder, &state, &fieldType, bits, selected, fieldSpan, depth)
         }
         cWrite(&builder, cIndent(depth) + temporary + "." + cFieldName(field) +
             " = " + selected + ";\n")
@@ -728,45 +718,82 @@ fn cEmitIndexExpression(
     &function firFunction,
     &state cFunctionEmissionState,
     indexValue firIndexExpression,
+    &valueType semanticType,
     span sourceSpan,
     depth u64,
     proved bool
 ) cEmittedExpression {
-    const base = cEmitExpression(
+    var base = cEmitExpression(
         &builder, &program, &function, &state, indexValue.base, depth)
     if base.diverges return base
-    const index = cEmitExpression(
+    var index = cEmitExpression(
         &builder, &program, &function, &state, indexValue.index, depth)
     if index.diverges return index
     var sequence = cExpressionTypeAt(&function, indexValue.base)
+    var baseType = copySemanticType(&sequence)
+    const operation = firIndexAccess(&program, &function, indexValue, &baseType, &valueType)
     var access = "" + base.value
-    if sequence.kind.Matches("Own") && sequence.arguments.len() == 1 {
+    if sequence.kind == .Own && sequence.arguments.len() == 1 {
         sequence = semanticTypeArgument(&sequence, 0)
         access = access + "->fdn_data"
     } else {
         var separator = ".fdn_data"
-        if (sequence.kind.Matches("View") || sequence.kind.Matches("Edit")) &&
+        if (sequence.kind == .View || sequence.kind == .Edit) &&
             sequence.arguments.len() == 1 {
             sequence = semanticTypeArgument(&sequence, 0)
-            if sequence.kind.Matches("Array") {
+            if sequence.kind == .Array {
                 separator = "->fdn_data"
             }
         }
         access = access + separator
     }
-    const length = if sequence.kind.Matches("Array") {
+    const length = if sequence.kind == .Array {
         format.U64(sequence.declaration)
     } else {
         base.value + ".fdn_length"
     }
-    if proved {
-        return cEmitted(access + "[(size_t)(" + index.value + ")]", false)
+    var place = "(size_t)(" + index.value + ")"
+    if !proved {
+        place = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + "size_t " + place +
+            " = fdn_bounds_check_at(" + index.value + ", " + length +
+            cLocationArguments(&state, span) + ");\n")
     }
-    const checked = cNextTemporary(&state)
-    cWrite(&builder, cIndent(depth) + "size_t " + checked +
-        " = fdn_bounds_check_at(" + index.value + ", " + length +
-        cLocationArguments(span) + ");\n")
-    cEmitted(access + "[" + checked + "]", false)
+    access = access + "[" + place + "]"
+    cMoveCleanups(&base, &index)
+    if match operation { Address: true _: false } {
+        base.value = access
+        return base
+    }
+    cReadProjection(&builder, &program, &state, &base, &baseType, &valueType,
+        operation, access, depth)
+}
+
+/// Read a member of a temporary into its own storage, then release the temporary.
+fn cReadProjection(
+    &builder text.Builder,
+    &program firProgram,
+    &state cFunctionEmissionState,
+    &base cEmittedExpression,
+    &baseType semanticType,
+    &valueType semanticType,
+    operation firProjectionOp,
+    access String,
+    depth u64
+) cEmittedExpression {
+    const result = match operation {
+        Address: panic("cannot load an address as a projection")
+        Take: cEmitMoveValue(&builder, &program, &state, &valueType, access, depth)
+        Load: {
+            const temporary = cNextTemporary(&state)
+            cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
+                temporary + " = " + access + ";\n")
+            cEmitted($temporary, false)
+        }
+    }
+    cEmitFunctionDrop(&builder, &program, &state, &baseType, base.value, depth)
+    cEmitCleanups(&builder, &program, &state, &base, depth)
+    result
 }
 
 fn cEmitReplaceExpression(
@@ -795,6 +822,8 @@ fn cEmitReplaceExpression(
     const previous = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + previous +
         ";\n")
+    cEmitMoveNeed(&builder, &program, &state, &valueType, target.value, depth)
+    cEmitMoveNeed(&builder, &program, &state, &valueType, value.value, depth)
     cEmitMoveAssignment(&builder, &program, &valueType,
         previous, target.value, depth)
     cEmitMoveAssignment(&builder, &program, &valueType,
@@ -818,22 +847,12 @@ fn cEmitFieldExpression(
     const plan = firFieldAccess(&program, &function, field, &baseType, &valueType)
     const access = base.value + if plan.indirect { "->" } else { "." } +
         cFieldName(field.field)
-    var result = match plan.operation {
-        Address: {
-            base.value = access
-            return base
-        }
-        Take: cEmitMoveValue(&builder, &program, &state, &valueType, access, depth)
-        Load: {
-            const temporary = cNextTemporary(&state)
-            cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
-                temporary + " = " + access + ";\n")
-            cEmitted($temporary, false)
-        }
+    if match plan.operation { Address: true _: false } {
+        base.value = access
+        return base
     }
-    cEmitDropValue(&builder, &program, &baseType, base.value, depth)
-    cEmitCleanups(&builder, &program, &base, depth)
-    result
+    cReadProjection(&builder, &program, &state, &base, &baseType, &valueType,
+        plan.operation, access, depth)
 }
 
 fn cStringStorage(
@@ -869,14 +888,29 @@ fn cEmitExpression(
     id u64,
     depth u64
 ) cEmittedExpression {
+    const outer = state.place
+    const result = cEmitExpressionValue(&builder, &program, &function, &state, id, depth)
+    state.place = outer
+    result
+}
+
+fn cEmitExpressionValue(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    id u64,
+    depth u64
+) cEmittedExpression {
     const expression = cExpressionAt(&function, id)
     const firExpression { value type span } = expression
+    if span.line != 0 { state.place = span }
     const proved = firExpressionProved(&function, id)
     var valueType = type
     match value {
         Integer(integer): cEmitted(cIntegerConstant(integer, &valueType), false)
         Floating(floating): cEmitted(floating.text +
-            if valueType.kind.Matches("F32") { "f" } else { "" }, false)
+            if valueType.kind == .F32 { "f" } else { "" }, false)
         Boolean(boolean): cEmitted(if boolean.value { "true" } else { "false" }, false)
         StringValue(string): {
             const temporary = cNextTemporary(&state)
@@ -895,10 +929,10 @@ fn cEmitExpression(
         Read(read): {
             var localType = cLocalTypeAt(&function, read.local)
             const localValue = cLocalValue(&function, read.local, state.taskPoll)
-            if localType.kind.Matches("View") && localType.arguments.len() == 1 {
+            if localType.kind == .View && localType.arguments.len() == 1 {
                 var target = semanticTypeArgument(&localType, 0)
-                if target.kind.Matches("Slice") ||
-                    target.kind.Matches("ContractValue") {
+                if target.kind == .Slice ||
+                    target.kind == .ContractValue {
                     return cEmitted($localValue, false)
                 }
             }
@@ -943,7 +977,7 @@ fn cEmitExpression(
         Field(field): cEmitFieldExpression(&builder, &program, &function,
             &state, field, &valueType, depth)
         Index(index): cEmitIndexExpression(&builder, &program, &function,
-            &state, index, span, depth, proved)
+            &state, index, &valueType, span, depth, proved)
         RawPointer(pointer): {
             var base = cEmitExpression(&builder, &program, &function,
                 &state, pointer.base, depth)

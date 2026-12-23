@@ -49,7 +49,7 @@ fn cHeaderDataSymbols(&program firProgram, packageName Option<String>) own arena
             None: true
             Some(name): name == symbol.packageName
         }
-        if matched && !symbol.kind.Matches("Import") {
+        if matched && symbol.kind != .Import {
             discard result.add(cHeaderExport { symbol = text.Copy(symbol.cSymbol) function = index })
         }
         program.dataSymbols.restore(index, $symbol)
@@ -95,7 +95,7 @@ fn cEmitHeaderDataDeclarations(
         }
         var dimensions = ""
         var element = copySemanticType(&symbol.type)
-        while element.kind.Matches("Array") && element.arguments.len() == 1 {
+        while element.kind == .Array && element.arguments.len() == 1 {
             dimensions = dimensions + "[" + format.U64(element.declaration) + "]"
             element = semanticTypeArgument(&element, 0)
         }
@@ -103,7 +103,7 @@ fn cEmitHeaderDataDeclarations(
         cPackagePublicType(&program, &element, library)
         const api = "" if text.IsEmpty(library) else "FOUNDATION_LIBRARY_API "
         const threadLocal = "FOUNDATION_HEADER_THREAD_LOCAL " if symbol.threadLocal else ""
-        const qualifier = "const " if symbol.kind.Matches("Constant") else ""
+        const qualifier = "const " if symbol.kind == .Constant else ""
         cWrite(&builder, "extern " + api + threadLocal + qualifier + named + " " +
             symbol.cSymbol + dimensions + ";\n")
         program.dataSymbols.restore(selected.function, $symbol)

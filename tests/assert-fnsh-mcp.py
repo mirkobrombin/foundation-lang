@@ -117,6 +117,14 @@ with subprocess.Popen(
         assert output["stdout"]["text"] == "mcp\n", output
         output = run(source="interactive() || login()")
         assert output["stdout"]["text"] == "false\n", output
+        run(source="""fn resultProbe(ok bool) Result<i32, String> {
+            if ok return .Ok(73)
+            .Err("missing")
+        }""")
+        output = run(source="resultProbe(true)")
+        assert output["stdout"]["text"] == "73\n" and not output["stderr"]["text"], output
+        output = run(source="resultProbe(false)")
+        assert output["stderr"]["text"] == "error: missing\n" and not output["stdout"]["text"], output
         probe = 'import os\ntry:\n    os.open("/dev/tty", os.O_RDONLY)\nexcept OSError:\n    exit(0)\nexit(1)'
         output = run(source=f"run({json.dumps(sys.executable)}, [\"-c\", {json.dumps(probe)}])")
         assert output["status"] == 0, output

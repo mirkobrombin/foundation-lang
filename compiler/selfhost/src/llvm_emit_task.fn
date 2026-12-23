@@ -60,7 +60,7 @@ fn llvmTaskResultActiveField(&function firFunction) u64 {
 
 fn llvmTaskArgumentsActiveField(&function firFunction) u64 {
     function.parameters.len() +
-        if function.returnType.kind.Matches("Void") { 0 } else { 2 }
+        if function.returnType.kind == .Void { 0 } else { 2 }
 }
 
 fn llvmTaskStateField(&function firFunction) u64 {
@@ -176,7 +176,7 @@ fn llvmEmitTaskFrameTypes(
                 wrote = true
                 parameter += 1
             }
-            if !function.returnType.kind.Matches("Void") {
+            if function.returnType.kind != .Void {
                 if wrote { llvmWrite(&builder, ", ") }
                 llvmWrite(&builder,
                     llvmTypeName(&program, &function.returnType) + ", i1")
@@ -370,7 +370,7 @@ fn llvmEmitChannelExpression(
     llvmInstruction(&builder, &state, receiver +
         " = getelementptr inbounds %fdn.channel, ptr " + result +
         ", i32 0, i32 1")
-    const payloadSize = if channel.payload.kind.Matches("Void") {
+    const payloadSize = if channel.payload.kind == .Void {
         "0"
     } else {
         llvmSizeOf(&program, &builder, &state, &channel.payload)
@@ -816,7 +816,7 @@ fn llvmEmitChannelSuspension(
             var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
             var payloadAddress = "null"
-            if !payload.kind.Matches("Invalid") {
+            if payload.kind != .Invalid {
                 const resultAddress = llvmLocal(&state, resultStorage)
                 payloadAddress = llvmEnumPayloadAddress(&program, &builder, &state,
                     resultAddress, &resultType, 0)
@@ -1216,7 +1216,7 @@ fn llvmEmitSelectStatement(
             var resultType = llvmLocalTypeAt(&function, arm.resultStorage)
             var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
-            if !payload.kind.Matches("Invalid") {
+            if payload.kind != .Invalid {
                 const resultAddress = llvmLocal(
                     &state, arm.resultStorage)
                 valueAddress = llvmEnumPayloadAddress(&program, &builder, &state,
@@ -1558,7 +1558,7 @@ fn llvmEmitTaskPoll(
             llvmInstruction(&builder, &state, "unreachable")
             state.terminated = true
         } else {
-            if function.returnType.kind.Matches("Void") {
+            if function.returnType.kind == .Void {
                 llvmInstruction(&builder, &state, invocation)
             } else {
                 const result = llvmNextTemporary(&state)
@@ -1622,7 +1622,7 @@ fn llvmEmitTaskPoll(
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, body)
     if !exits && !state.terminated {
-        if function.returnType.kind.Matches("Void") {
+        if function.returnType.kind == .Void {
             llvmTaskComplete(&builder, &module, &state)
         } else {
             const missingMessage = llvmStringConstantName(&module,
@@ -1706,7 +1706,7 @@ fn llvmEmitBlockingWork(
         parameter += 1
     }
     invocation = invocation + ")"
-    if target.returnType.kind.Matches("Void") || indirect {
+    if target.returnType.kind == .Void || indirect {
         llvmInstruction(&builder, &state, invocation)
     } else {
         const result = llvmNextTemporary(&state)
@@ -1902,7 +1902,7 @@ fn llvmEmitTaskMoveResult(
         "(ptr %fdn_frame, ptr %fdn_result) {\n")
     var state = newLlvmFunctionEmission(id, 0)
     llvmBlock(&builder, &state, "entry")
-    if function.returnType.kind.Matches("Void") {
+    if function.returnType.kind == .Void {
         llvmInstruction(&builder, &state, "ret void")
         llvmWrite(&builder, "}\n\n")
         llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
@@ -1986,7 +1986,7 @@ fn llvmEmitTaskDropFrame(
                 &function, &state, local)
         }
     }
-    if !function.returnType.kind.Matches("Void") {
+    if function.returnType.kind != .Void {
         const activeAddress = llvmTaskFrameField(&builder, &program, &state,
             id, "%fdn_frame", llvmTaskResultActiveField(&function))
         const active = llvmLoad(&program, &builder, &state, &boolean, activeAddress)

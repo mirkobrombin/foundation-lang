@@ -8,7 +8,7 @@ fn nativeUnwrap(
     depth u64
 ) bool {
     const type = cExpressionTypeAt(&function, binding.expression)
-    if !type.kind.Matches("EnumValue") return false
+    if type.kind != .EnumValue return false
     const selected = machine.unwraps.take(type.declaration) else { return false }
     machine.unwraps.restore(type.declaration, selected)
     const plan = selected else { return false }
@@ -44,9 +44,14 @@ fn nativeUnwrap(
         Some(edge): {
             const output = binding.successLocal else { return false }
             var local = cLocalTypeAt(&function, output)
-            if nativeValueWord(local.kind) || local.kind.Matches("Own") {
+            const tag = local.kind == .EnumValue && firBoolAt(&machine.tagOnly, local.declaration)
+            if nativeValueWord(local.kind) || local.kind == .Own || nativeCodeType(&local) || tag {
                 if !nativeEdge(&machine, &function, edge, .Scalar, 0, depth) return false
-                nativeTransfer(&machine, output, true, false)
+                if tag {
+                    if !nativeBindPayloadWord(&machine, output, &local) return false
+                } else {
+                    nativeTransfer(&machine, output, true, false)
+                }
             } else {
                 const storage = nativeStagingStorage(&machine, &local) else { return false }
                 if storage.stride > size - 8 return false

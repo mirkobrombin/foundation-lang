@@ -55,7 +55,7 @@ fn goForwarderCall(
     var step u64 = 0
     while step < target.delegatePath.len() {
         const field = goU64At(&target.delegatePath, step)
-        if !owner.kind.Matches("StructValue") || owner.declaration >= program.structs.len() {
+        if owner.kind != .StructValue || owner.declaration >= program.structs.len() {
             goSourceFail(&emitter, "go-source found an invalid contract delegate path", span)
             return .None
         }
@@ -216,9 +216,9 @@ fn goScanContract(
 ) bool {
     var concrete = copySemanticType(&conversion.concreteType)
     var contractType = copySemanticType(&conversion.contractType)
-    const valid = concrete.kind.Matches("StructValue") &&
+    const valid = concrete.kind == .StructValue &&
         concrete.declaration < program.structs.len() &&
-        contractType.kind.Matches("ContractValue") &&
+        contractType.kind == .ContractValue &&
         contractType.declaration < program.contracts.len() &&
         conversion.methodTargets.len() == goContractMethodCount(&program, contractType.declaration)
     if !valid {

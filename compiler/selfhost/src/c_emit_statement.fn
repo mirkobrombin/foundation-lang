@@ -21,11 +21,11 @@ fn cEmitLocalDrop(
     var valueType = cLocalTypeAt(&function, local)
     const value = cLocalValue(&function, local, state.taskPoll)
     if !state.taskPoll || !cTypeRequiresDrop(&program, &valueType) {
-        cEmitDropValue(&builder, &program, &valueType, value, depth)
+        cEmitFunctionDrop(&builder, &program, &state, &valueType, value, depth)
         return
     }
     cWrite(&builder, cIndent(depth) + "if (" + cLocalActive(local) + ") {\n")
-    cEmitDropValue(&builder, &program, &valueType, value, depth + 1)
+    cEmitFunctionDrop(&builder, &program, &state, &valueType, value, depth + 1)
     cWrite(&builder, cIndent(depth + 1) + cLocalActive(local) + " = false;\n")
     cWrite(&builder, cIndent(depth) + "}\n")
 }
@@ -108,7 +108,7 @@ fn cEmitVariableStatement(
         if text.ByteLen(initializer.value) > 0 {
             cWrite(&builder, cIndent(depth) + "(void)(" + initializer.value + ");\n")
         }
-        cEmitCleanups(&builder, &program, &initializer, depth)
+        cEmitCleanups(&builder, &program, &state, &initializer, depth)
         return false
     }
     cWrite(&builder, cIndent(depth))
@@ -120,7 +120,7 @@ fn cEmitVariableStatement(
     cActivateLocal(
         &builder, &program, &function, &state, variable.local, depth)
     cWrite(&builder, cIndent(depth) + "(void)" + local + ";\n")
-    cEmitCleanups(&builder, &program, &initializer, depth)
+    cEmitCleanups(&builder, &program, &state, &initializer, depth)
     false
 }
 
@@ -135,7 +135,7 @@ fn cEmitLetElseStatement(
     var initializer = cEmitExpression(&builder, &program, &function,
         &state, binding.initializer, depth)
     if initializer.diverges return true
-    cEmitCleanups(&builder, &program, &initializer, depth)
+    cEmitCleanups(&builder, &program, &state, &initializer, depth)
     var resultType = cExpressionTypeAt(&function, binding.initializer)
     const plan = firUnwrapPlan(&program, resultType.declaration) else {
         panic("invalid binding initializer")
@@ -200,7 +200,7 @@ fn cEmitResultElseStatement(
     var initializer = cEmitExpression(&builder, &program, &function,
         &state, binding.expression, depth)
     if initializer.diverges return true
-    cEmitCleanups(&builder, &program, &initializer, depth)
+    cEmitCleanups(&builder, &program, &state, &initializer, depth)
     var resultType = cExpressionTypeAt(&function, binding.expression)
     cWrite(&builder, cIndent(depth) + "if (" + initializer.value +
         ".fdn_tag == " + cEnumTag(resultType.declaration, 1) + ") {\n")
@@ -252,9 +252,9 @@ fn cEmitStructDestructureStatement(
         index += 1
     }
     var initializerType = cExpressionTypeAt(&function, destructure.initializer)
-    cEmitDropValue(&builder, &program, &initializerType,
+    cEmitFunctionDrop(&builder, &program, &state, &initializerType,
         initializer.value, depth)
-    cEmitCleanups(&builder, &program, &initializer, depth)
+    cEmitCleanups(&builder, &program, &state, &initializer, depth)
     false
 }
 
@@ -280,13 +280,13 @@ fn cEmitBitfieldAssignment(
         const previous = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + previous + " = " +
             target.value + ";\n")
-        cEmitLocation(&builder, span, depth)
+        cEmitLocation(&builder, &state, span, depth)
         result = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result + " = " +
             cArithmeticValue(firUpdateOperator(assignment.operation), &valueType, previous,
-                value.value, cLocationArguments(span)) + ";\n")
+                value.value, cLocationArguments(&state, span)) + ";\n")
     }
-    cEmitBitfieldCheck(&builder, &valueType, bits, result, span, depth)
+    cEmitBitfieldCheck(&builder, &state, &valueType, bits, result, span, depth)
     cWrite(&builder, cIndent(depth) + target.value + " = " + result + ";\n")
     false
 }
@@ -320,14 +320,14 @@ fn cEmitPackedAssignment(
         cWrite(&builder, indent + "fdn_memory_copy(&" + previous + ", " + address +
             ", sizeof(" + previous + "));\n")
         const op = firUpdateOperator(assignment.operation)
-        if cArithmeticCalls(op, &type) { cEmitLocation(&builder, span, depth) }
-        incoming = cArithmeticValue(op, &type, previous, value.value, cLocationArguments(span))
+        if cArithmeticCalls(op, &type) { cEmitLocation(&builder, &state, span, depth) }
+        incoming = cArithmeticValue(op, &type, previous, value.value, cLocationArguments(&state, span))
     }
     cWrite(&builder, indent + name + " " + result + " = " + incoming + ";\n")
     cWrite(&builder, indent + "fdn_memory_copy(" + address + ", &" + result +
         ", sizeof(" + result + "));\n")
-    cEmitCleanups(&builder, &program, &value, depth)
-    cEmitCleanups(&builder, &program, &target, depth)
+    cEmitCleanups(&builder, &program, &state, &value, depth)
+    cEmitCleanups(&builder, &program, &state, &target, depth)
     false
 }
 
@@ -365,11 +365,11 @@ fn cEmitAssignmentStatement(
     if !firPlainStore(assignment.operation) {
         const update = firPlanUpdate(assignment.operation, valueType.kind)
         if cArithmeticCalls(update.operation, &valueType) {
-            cEmitLocation(&builder, span, depth)
+            cEmitLocation(&builder, &state, span, depth)
         }
         const result = cNextTemporary(&state)
         var arithmetic = cArithmeticValue(
-            update.operation, &valueType, "*" + address, value.value, cLocationArguments(span))
+            update.operation, &valueType, "*" + address, value.value, cLocationArguments(&state, span))
         if firExpressionProved(&function, assignment.target) {
             const unchecked = cArithmeticUnchecked(
                 update.operation, &valueType, "*" + address, value.value)
@@ -380,21 +380,21 @@ fn cEmitAssignmentStatement(
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
             " = " + arithmetic + ";\n")
         if update.releaseCurrent {
-            cEmitDropValue(
-                &builder, &program, &valueType, "*" + address, depth)
+            cEmitFunctionDrop(
+                &builder, &program, &state, &valueType, "*" + address, depth)
         }
         cWrite(&builder, cIndent(depth) + "*" + address + " = " + result +
             ";\n")
-        cEmitDropInspectedTemporary(&builder, &program, &function,
+        cEmitDropInspectedTemporary(&builder, &program, &function, &state,
             assignment.value, &value, depth)
-        cEmitCleanups(&builder, &program, &target, depth)
+        cEmitCleanups(&builder, &program, &state, &target, depth)
         return false
     }
     const destination = "(*" + address + ")"
-    cEmitDropValue(&builder, &program, &valueType, destination, depth)
+    cEmitFunctionDrop(&builder, &program, &state, &valueType, destination, depth)
     cWrite(&builder, cIndent(depth) + destination + " = " + value.value + ";\n")
-    cEmitCleanups(&builder, &program, &value, depth)
-    cEmitCleanups(&builder, &program, &target, depth)
+    cEmitCleanups(&builder, &program, &state, &value, depth)
+    cEmitCleanups(&builder, &program, &state, &target, depth)
     false
 }
 
@@ -410,7 +410,7 @@ fn cReleaseConstruction(
     while cursor != 0 {
         const field = state.construction.previous(&cursor, jump) else { break }
         var type = cExpressionTypeAt(&function, field.expression)
-        cEmitDropValue(&builder, &program, &type, field.address, depth)
+        cEmitFunctionDrop(&builder, &program, &state, &type, field.address, depth)
     }
 }
 
@@ -439,10 +439,7 @@ fn cEmitReturnStatement(
                 return true
             }
             cReleaseCaptures(&builder, &function, depth)
-            if !state.frameless {
-                cWrite(&builder, cIndent(depth) +
-                    "fdn_frame_pop(&fdn_frame_current);\n")
-            }
+            cEmitFrameExit(&builder, state.framing, depth)
             cWrite(&builder, cIndent(depth) + "return;\n")
         }
         Some(expression): {
@@ -456,7 +453,7 @@ fn cEmitReturnStatement(
                 cWrite(&builder, cIndent(depth) + cTypeName(&resultType) + " " +
                     result + " = " + emitted.value + ";\n")
             }
-            cEmitCleanups(&builder, &program, &emitted, depth)
+            cEmitCleanups(&builder, &program, &state, &emitted, depth)
             cReleaseConstruction(&builder, &program, &function, &state, depth, false)
             cEmitDrops(
                 &builder, &program, &function, &state, &dropValues, depth)
@@ -474,10 +471,7 @@ fn cEmitReturnStatement(
                 return true
             }
             cReleaseCaptures(&builder, &function, depth)
-            if !state.frameless {
-                cWrite(&builder, cIndent(depth) +
-                    "fdn_frame_pop(&fdn_frame_current);\n")
-            }
+            cEmitFrameExit(&builder, state.framing, depth)
             cWrite(&builder, cIndent(depth) + "return " + result + ";\n")
         }
     }
@@ -494,7 +488,7 @@ fn cFinishCondition(
     if condition.cleanups.len() == 0 return "" + condition.value
     const saved = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "bool " + saved + " = " + condition.value + ";\n")
-    cEmitCleanups(&builder, &program, &condition, depth)
+    cEmitCleanups(&builder, &program, &state, &condition, depth)
     saved
 }
 
@@ -623,13 +617,13 @@ fn cEmitForStatement(
             var optionType = cExpressionTypeAt(&function, nextExpression)
             cWrite(&builder, cIndent(depth + 1) + "if (" + nextValue.value +
                 ".fdn_tag == " + cEnumTag(optionType.declaration, 0) + ") {\n")
-            cEmitDropValue(&builder, &program, &optionType,
+            cEmitFunctionDrop(&builder, &program, &state, &optionType,
                 nextValue.value, depth + 2)
             cWrite(&builder, cIndent(depth + 2) + "break;\n")
             cWrite(&builder, cIndent(depth + 1) + "}\n")
             cWrite(&builder, cIndent(depth + 1) + "if (" + nextValue.value +
                 ".fdn_tag != " + cEnumTag(optionType.declaration, 1) + ") {\n")
-            cEmitLocation(&builder, span, depth + 2)
+            cEmitLocation(&builder, &state, span, depth + 2)
             cWrite(&builder, cIndent(depth + 2) + "fdn_invalid_enum_tag();\n")
             cWrite(&builder, cIndent(depth + 1) + "}\n")
             var valueType = cLocalTypeAt(&function, value)
@@ -646,7 +640,7 @@ fn cEmitForStatement(
                 cWrite(&builder, cTypeName(&valueType) + " ")
             }
             cWrite(&builder, valueLocal + " = " + assigned + ";\n")
-            cEmitDropValue(&builder, &program, &optionType,
+            cEmitFunctionDrop(&builder, &program, &state, &optionType,
                 nextValue.value, depth + 1)
             cWrite(&builder, cIndent(depth + 1) + "(void)" + valueLocal + ";\n")
             cEmitLoopBody(
@@ -679,7 +673,7 @@ fn cEmitForStatement(
         cEmitLocalDrop(&builder, &program, &function,
             &state, sequenceStorage, depth)
     }
-    cEmitCleanups(&builder, &program, &emitted, depth)
+    cEmitCleanups(&builder, &program, &state, &emitted, depth)
     false
 }
 
@@ -691,8 +685,23 @@ fn cEmitStatement(
     id u64,
     depth u64
 ) bool {
+    const outer = state.place
+    const result = cEmitStatementValue(&builder, &program, &function, &state, id, depth)
+    state.place = outer
+    result
+}
+
+fn cEmitStatementValue(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    id u64,
+    depth u64
+) bool {
     const statement = cStatementAt(&function, id)
     const firStatement { value span } = statement
+    if span.line != 0 { state.place = span }
     match value {
         Variable(variable): cEmitVariableStatement(&builder, &program,
             &function, &state, variable, depth)
@@ -712,7 +721,7 @@ fn cEmitStatement(
                 &state, expression.expression, depth)
             if emitted.diverges return true
             cEmitDiscardValue(&builder, &emitted, depth)
-            cEmitCleanups(&builder, &program, &emitted, depth)
+            cEmitCleanups(&builder, &program, &state, &emitted, depth)
             false
         }
         Discard(discarded): {
@@ -721,11 +730,11 @@ fn cEmitStatement(
             if emitted.diverges return true
             var valueType = cExpressionTypeAt(&function, discarded.expression)
             if cTypeRequiresDrop(&program, &valueType) {
-                cEmitDropValue(&builder, &program, &valueType, emitted.value, depth)
+                cEmitFunctionDrop(&builder, &program, &state, &valueType, emitted.value, depth)
             } else {
                 cEmitDiscardValue(&builder, &emitted, depth)
             }
-            cEmitCleanups(&builder, &program, &emitted, depth)
+            cEmitCleanups(&builder, &program, &state, &emitted, depth)
             false
         }
         ReturnValue(returned): cEmitReturnStatement(&builder, &program,

@@ -22,7 +22,7 @@ fn cDataFunctionSymbol(&program firProgram, function u64) String {
 fn cDataConstant(&program firProgram, &constant firConstant) String {
     match constant.kind {
         Zero: {
-            if constant.type.kind.Matches("StructValue") || constant.type.kind.Matches("Array") {
+            if constant.type.kind == .StructValue || constant.type.kind == .Array {
                 return "{0}"
             }
             "0"
@@ -31,7 +31,7 @@ fn cDataConstant(&program firProgram, &constant firConstant) String {
             firIntegerExpression { magnitude = constant.magnitude negative = constant.negative },
             &constant.type)
         Floating: {
-            if constant.type.kind.Matches("F32") return constant.text + "f"
+            if constant.type.kind == .F32 return constant.text + "f"
             text.Copy(constant.text)
         }
         Boolean: "true" if constant.boolean else "false"
@@ -65,7 +65,7 @@ fn cDataConstant(&program firProgram, &constant firConstant) String {
                     None: panic("constant element slot is empty")
                     Some(value): value
                 }
-                if !element.kind.Matches("Zero") {
+                if element.kind != .Zero {
                     result = result + ("." if first else ", .") + cFieldName(field) + " = " +
                         cDataConstant(&program, &element)
                     first = false
@@ -98,7 +98,7 @@ fn cEmitDataSymbols(&builder text.Builder, &program firProgram) void {
             Some(value): value
         }
         const threadLocal = "FDN_DATA_THREAD_LOCAL " if symbol.threadLocal else ""
-        if symbol.kind.Matches("Import") {
+        if symbol.kind == .Import {
             cWrite(&builder, "extern " + threadLocal + cTypeName(&symbol.type) + " " +
                 symbol.cSymbol + ";\n")
         } else {
@@ -118,7 +118,7 @@ fn cEmitDataSymbols(&builder text.Builder, &program firProgram) void {
                     symbol.initializer = .Some(constant)
                 }
             }
-            const qualifier = "const " if symbol.kind.Matches("Constant") else ""
+            const qualifier = "const " if symbol.kind == .Constant else ""
             cWrite(&builder, threadLocal + "FDN_DATA_USED " + qualifier +
                 cTypeName(&symbol.type) + " " + symbol.cSymbol + " = " + initializer + ";\n")
         }

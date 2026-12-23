@@ -1,6 +1,8 @@
 package foundation.compiler
 
 struct nativeRecordPlan {
+    boundaryStart u64 = 0
+    boundaryCount u64 = 0
     byteAddressed bool = false
     cUnion bool = false
     physical bool = false
@@ -114,7 +116,7 @@ fn nativeComputeRecord(
         physical = physical && plan.physical
         const size = plan.count * plan.stride
         storage.offset = firPlaceField(&cursor, size, plan.alignment, field.alignment, record.packed)
-        if cursor.end > 32768 return .None
+        if cursor.end > nativeStorageLimit() return .None
         discard fields.add(storage)
         i += 1
     }
@@ -151,7 +153,7 @@ fn nativePhysicalRecord(
 ) bool {
     var record = cStructAt(&program, id)
     var layout = firComputeStructLayout(&program, id)
-    if layout.size == 0 || layout.size > 32768 return false
+    if layout.size == 0 || layout.size > nativeStorageLimit() return false
     plan.byteAddressed = layout.byteAddressed
     plan.cUnion = record.cUnion
     var i u64 = 0

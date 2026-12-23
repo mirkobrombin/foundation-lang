@@ -321,12 +321,12 @@ fn llvmEmitOwnershipExpression(
             type = copySemanticType(&operandType)
         })
     }
-    if firOwnershipView(ownership.operation) && !valueType.kind.Matches("View") {
+    if firOwnershipView(ownership.operation) && valueType.kind != .View {
         var value = llvmEnsureValue(&program, &builder, &state, &operand)
-        if operandType.kind.Matches("Own") &&
+        if operandType.kind == .Own &&
             operandType.arguments.len() == 1 {
             var target = semanticTypeArgument(&operandType, 0)
-            if target.kind.Matches("ContractValue") {
+            if target.kind == .ContractValue {
                 value = llvmLoad(&program, &builder, &state, &target, value)
             }
         }
@@ -337,27 +337,27 @@ fn llvmEmitOwnershipExpression(
     }
     if valueType.arguments.len() == 1 {
         var target = semanticTypeArgument(&valueType, 0)
-        if target.kind.Matches("Own") && operandType.kind.Matches("Own") {
+        if target.kind == .Own && operandType.kind == .Own {
             operand.value = llvmEnsureAddress(&program, &builder, &state, &operand)
             operand.type = copySemanticType(&valueType)
             operand.address = false
             return operand
         }
-        if target.kind.Matches("ContractValue") &&
-            operandType.kind.Matches("ContractValue") {
+        if target.kind == .ContractValue &&
+            operandType.kind == .ContractValue {
             discard llvmEnsureValue(&program, &builder, &state, &operand)
             operand.type = copySemanticType(&valueType)
             return operand
         }
-        if target.kind.Matches("Slice") {
+        if target.kind == .Slice {
             var borrowedSlice = false
-            if (operandType.kind.Matches("View") ||
-                operandType.kind.Matches("Edit")) &&
+            if (operandType.kind == .View ||
+                operandType.kind == .Edit) &&
                 operandType.arguments.len() == 1 {
                 var borrowedTarget = semanticTypeArgument(&operandType, 0)
-                borrowedSlice = borrowedTarget.kind.Matches("Slice")
+                borrowedSlice = borrowedTarget.kind == .Slice
             }
-            if operandType.kind.Matches("Slice") ||
+            if operandType.kind == .Slice ||
                 borrowedSlice {
                 const value = llvmEnsureValue(&program, &builder, &state, &operand)
                 operand.value = "" + value
@@ -369,7 +369,7 @@ fn llvmEmitOwnershipExpression(
             var arrayAddress = llvmEnsureAddress(
                 &program,
                 &builder, &state, &operand)
-            if arrayType.kind.Matches("Own") &&
+            if arrayType.kind == .Own &&
                 arrayType.arguments.len() == 1 {
                 arrayType = semanticTypeArgument(&arrayType, 0)
                 arrayAddress = llvmEnsureValue(&program, &builder, &state, &operand)
@@ -392,14 +392,14 @@ fn llvmEmitOwnershipExpression(
             return operand
         }
     }
-    if operandType.kind.Matches("Own") ||
-        operandType.kind.Matches("View") ||
-        operandType.kind.Matches("Edit") {
+    if operandType.kind == .Own ||
+        operandType.kind == .View ||
+        operandType.kind == .Edit {
         var value = llvmEnsureValue(&program, &builder, &state, &operand)
-        if operandType.kind.Matches("Own") &&
+        if operandType.kind == .Own &&
             operandType.arguments.len() == 1 {
             var target = semanticTypeArgument(&operandType, 0)
-            if target.kind.Matches("ContractValue") {
+            if target.kind == .ContractValue {
                 value = llvmLoad(&program, &builder, &state, &target, value)
             }
         }
@@ -482,15 +482,17 @@ fn llvmEmitIndexExpression(
     if emittedIndex.diverges return emittedIndex
     const index = llvmEnsureValue(&program, &builder, &state, &emittedIndex)
     var sequence = llvmExpressionTypeAt(&function, indexValue.base)
+    var baseType = copySemanticType(&sequence)
+    const operation = firIndexAccess(&program, &function, indexValue, &baseType, &valueType)
     var sequenceAddress = ""
-    if sequence.kind.Matches("Own") {
+    if sequence.kind == .Own {
         sequenceAddress = llvmEnsureValue(&program, &builder, &state, &base)
         sequence = semanticTypeArgument(&sequence, 0)
     } else {
-        if (sequence.kind.Matches("View") || sequence.kind.Matches("Edit")) &&
+        if (sequence.kind == .View || sequence.kind == .Edit) &&
             sequence.arguments.len() == 1 {
             var target = semanticTypeArgument(&sequence, 0)
-            if target.kind.Matches("Slice") {
+            if target.kind == .Slice {
                 sequence = target
                 sequenceAddress = llvmEnsureAddress(&program, &builder, &state, &base)
             } else {
@@ -503,11 +505,11 @@ fn llvmEmitIndexExpression(
     }
     var length = ""
     var data = ""
-    if sequence.kind.Matches("Array") {
+    if sequence.kind == .Array {
         length = format.U64(sequence.declaration)
         data = sequenceAddress
     } else {
-        if !sequence.kind.Matches("Slice") || sequence.arguments.len() != 1 {
+        if sequence.kind != .Slice || sequence.arguments.len() != 1 {
             panic("LLVM index base is not an array or slice")
         }
         const value = llvmLoad(&program, &builder, &state, &sequence, sequenceAddress)
@@ -523,7 +525,7 @@ fn llvmEmitIndexExpression(
     if !proved {
         llvmEmitBoundsCheck(&program, &builder, &module, &state, index, length)
     }
-    const result = if sequence.kind.Matches("Array") {
+    const result = if sequence.kind == .Array {
         llvmArrayElementAddress(
             &builder, &program, &state, data, &sequence, index)
     } else {
@@ -532,7 +534,18 @@ fn llvmEmitIndexExpression(
             &program,
             &builder, &state, data, &element, index)
     }
-    llvmEmitted(result, copySemanticType(&valueType), true, false)
+    llvmMoveCleanups(&base, &emittedIndex)
+    if match operation { Address: true _: false } {
+        base.value = result
+        base.type = copySemanticType(&valueType)
+        base.address = true
+        return base
+    }
+    const value = llvmReadProjection(&builder, &program, &state, &valueType, result, operation)
+    const owner = llvmEnsureAddress(&program, &builder, &state, &base)
+    llvmEmitDropAddress(&builder, &module, &program, &state, &baseType, owner)
+    llvmEmitCleanups(&builder, &module, &program, &state, &base)
+    llvmEmitted(value, copySemanticType(&valueType), false, false)
 }
 
 fn llvmEmitMoveExpression(
@@ -641,7 +654,7 @@ fn llvmEmitExpressionValue(
             llvmIntegerConstant(integer), copySemanticType(&valueType), false,
             false)
         Floating(floating): llvmEmitted(
-            llvmFloatingConstant(floating.text, valueType.kind.Matches("F32")),
+            llvmFloatingConstant(floating.text, valueType.kind == .F32),
             copySemanticType(&valueType),
             false, false)
         Boolean(boolean): llvmEmitted(
@@ -661,11 +674,11 @@ fn llvmEmitExpressionValue(
         Read(read): {
             var localType = llvmLocalTypeAt(&function, read.local)
             const local = llvmLocal(&state, read.local)
-            if localType.kind.Matches("View") &&
+            if localType.kind == .View &&
                 localType.arguments.len() == 1 {
                 var target = semanticTypeArgument(&localType, 0)
-                if target.kind.Matches("Slice") ||
-                    target.kind.Matches("ContractValue") {
+                if target.kind == .Slice ||
+                    target.kind == .ContractValue {
                     const loaded = llvmLoad(
                         &program,
                         &builder, &state, &localType, local)

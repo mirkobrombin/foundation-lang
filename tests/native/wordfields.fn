@@ -1,0 +1,30 @@
+struct Pair {
+    first usize
+    second usize
+}
+
+fn next(&p Pair) usize {
+    p.second += 1
+    p.first + p.second
+}
+
+fn combine(&p Pair, &other Pair) void {
+    p.first = next(&other) + p.second
+    other.first = p.first + other.second
+}
+
+fn main() i32 {
+    var p = Pair { first = 2 second = 3 }
+    var q = Pair { first = 5 second = 7 }
+    combine(&p, &q)
+    if p.first != 16 || q.first != 24 return 1
+    p.second = next(&q) + p.first
+    if p.second != 49 || q.second != 9 return 2
+    if p.second - q.first != 25 return 3
+    if next(&q) + (p.first + 127) != 177 return 4
+    if next(&q) + (p.second - 1) != 83 return 5
+    if next(&q) + (p.first & 15) != 36 return 6
+    if next(&q) + (p.first + 128) != 181 return 7
+    if next(&q) + (p.first + 2147483647) != 2147483701 return 8
+    0
+}

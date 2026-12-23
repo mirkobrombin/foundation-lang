@@ -16,7 +16,7 @@ fn validatePiiFunctionPart(&part piiType, result bool, &reason String) bool {
     }
     var ownership piiOwnership = .Value
     if piiKindIs(part.kind, "string") {
-        ownership = if result { .CallerOwnedResult } else { .Borrowed }
+        ownership = if result {.CallerOwnedResult } else {.Borrowed }
     }
     if piiKindIs(part.kind, "raw") || piiKindIs(part.kind, "raw_const") {
         ownership = .RawUnmanaged
@@ -100,7 +100,7 @@ fn validatePiiFunction(&function piiFunction, &found diagnostics, span sourceSpa
             found.reportError(
                 "FDN2120",
                 "C ABI v1 cannot lower parameter " + name + " of " +
-                    function.foundationName + ": " + reason,
+                function.foundationName + ": " + reason,
                 piiCopySpan(span)
             )
         }
@@ -335,7 +335,7 @@ fn buildPackageInterface(
     while index < program.dataSymbols.len() {
         var symbol = firDataSymbolAt(&program.dataSymbols, index)
         index += 1
-        if symbol.kind.Matches("Import") || symbol.packageName != packageName continue
+        if symbol.kind == .Import || symbol.packageName != packageName continue
         const span = piiCopySpan(symbol.span)
         collectPiiBoundaryLayouts(&program, &symbol.type, library, &result.layouts,
             &publicStates, &found, span)
@@ -343,7 +343,7 @@ fn buildPackageInterface(
             foundationName = semanticDataSymbolKey(symbol.packageName, symbol.name)
             cSymbol = text.Copy(symbol.cSymbol)
             type = piiTypeFor(&program, &symbol.type)
-            constant = symbol.kind.Matches("Constant")
+            constant = symbol.kind == .Constant
             threadLocal = symbol.threadLocal
             section = copyFirStringOption(symbol.section)
         })

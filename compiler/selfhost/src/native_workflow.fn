@@ -24,12 +24,12 @@ fn nativeWorkflowCall(
     const size = firAlignUp(slot.width, 16)
     x64(&machine, 0xec8148, 3)
     x64(&machine, size, 4)
-    if type.kind.Matches("View") && !input.borrowed {
+    if type.kind == .View && !input.borrowed {
         x64(&machine, 0x858d48, 3)
         x64(&machine, input.slot, 4)
         x64(&machine, 0x24048948, 4)
     } else {
-        if input.borrowed && !type.kind.Matches("View") return false
+        if input.borrowed && type.kind != .View return false
         x64(&machine, 0xb58d48, 3)
         x64(&machine, input.slot, 4)
         x64(&machine, 0xe78948, 3)
@@ -118,7 +118,7 @@ fn nativeWorkflowUnwind(
     const count = nativeFieldAt(&machine, plan.start + 1)
     const errors = nativeFieldAt(&machine, plan.start + 2)
     if original.offset != 0 || count.stride != 8 || original.stride != errors.stride return false
-    const compact = workflow.errorType.kind.Matches("EnumValue") &&
+    const compact = workflow.errorType.kind == .EnumValue &&
         firBoolAt(&machine.tagOnly, workflow.errorType.declaration)
     const details = failure + cU64At(&machine.variantOffsets, workflow.failureType.declaration)
     var index = failures.len()
@@ -191,7 +191,7 @@ fn nativeWorkflow(
     const parameter = cLocalTypeAt(&function, local)
     var input = nativeWorkflowInput {
         slot = nativeSlot(&machine, local)
-        borrowed = parameter.kind.Matches("View")
+        borrowed = parameter.kind == .View
     }
     const width = nativeWorkflowWidth(&machine, &program, &workflow)
     const first = nativeReserve(&machine, width) else { return false }
@@ -210,7 +210,7 @@ fn nativeWorkflow(
     const error = nativeStorageFor(&machine, &program, &workflow.errorType, 0) else {
         return false
     }
-    const errorWidth u64 = if workflow.errorType.kind.Matches("EnumValue") &&
+    const errorWidth u64 = if workflow.errorType.kind == .EnumValue &&
         firBoolAt(&machine.tagOnly, workflow.errorType.declaration) { 8 } else { error.stride }
     var previous = nativeStorage { stride = 0 }
     var failures = newArena<u64>()
@@ -229,9 +229,9 @@ fn nativeWorkflow(
         x64PatchHere(&machine, ok)
         index += 1
         var success = firEnumPayloadType(&program, target.returnType.declaration, 0)
-        if success.kind.Matches("Invalid") || success.kind.Matches("Void") { continue }
+        if success.kind == .Invalid || success.kind == .Void { continue }
         const storage = nativeStorageFor(&machine, &program, &success, 0) else { return false }
-        const compact = success.kind.Matches("EnumValue") &&
+        const compact = success.kind == .EnumValue &&
             firBoolAt(&machine.tagOnly, success.declaration)
         if index == workflow.steps.len() {
             const length u64 = if compact { 8 } else { storage.stride }

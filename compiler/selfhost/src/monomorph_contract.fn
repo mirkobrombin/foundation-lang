@@ -54,21 +54,11 @@ fn monomorphExpressionRootLocal(
     expression u64
 ) Option<u64> {
     if expression >= function.expressions.len() return .None
-    const selected = match function.expressions.take(expression) {
-        None: panic("FIR expression slot is empty")
-        Some(found): found
-    }
-    const firExpressionCopy { original value as copy } = copyFirExpression($selected)
-    function.expressions.restore(expression, $original)
-    const firExpression { value type span } = copy
-    discard type
-    discard span
-    match value {
-        Local(payload): .Some(payload.local)
-        Read(payload): .Some(payload.local)
-        Ownership(payload): monomorphExpressionRootLocal(
-            &function, payload.operand)
-        _: .None
+    const glance = firGlanceAt(&function, expression)
+    match glance.operand {
+        Some(operand): monomorphExpressionRootLocal(&function, operand)
+        // A moved local is no root: only a name or a read keeps the binding.
+        None: if glance.moved { Option<u64>.None } else { glance.local }
     }
 }
 
@@ -77,19 +67,8 @@ fn monomorphExpressionContractOperand(
     expression u64
 ) Option<u64> {
     if expression >= function.expressions.len() return .None
-    const selected = match function.expressions.take(expression) {
-        None: panic("FIR expression slot is empty")
-        Some(found): found
-    }
-    const firExpressionCopy { original value as copy } = copyFirExpression($selected)
-    function.expressions.restore(expression, $original)
-    const firExpression { value type span } = copy
-    discard type
-    discard span
-    match value {
-        ContractValue(payload): .Some(payload.value)
-        _: .None
-    }
+    const glance = firGlanceAt(&function, expression)
+    glance.contractOperand
 }
 
 fn monomorphExpressionImplicitRead(
@@ -97,23 +76,9 @@ fn monomorphExpressionImplicitRead(
     expression u64
 ) Option<u64> {
     if expression >= function.expressions.len() return .None
-    const selected = match function.expressions.take(expression) {
-        None: panic("FIR expression slot is empty")
-        Some(found): found
-    }
-    const firExpressionCopy { original value as copy } = copyFirExpression($selected)
-    function.expressions.restore(expression, $original)
-    const firExpression { value type span } = copy
-    discard type
-    discard span
-    match value {
-        Ownership(payload): if payload.implicitRead {
-            .Some(payload.operand)
-        } else {
-            .None
-        }
-        _: .None
-    }
+    const glance = firGlanceAt(&function, expression)
+    if !glance.implicitRead return .None
+    glance.operand
 }
 
 fn monomorphReplaceReadWithLocal(
@@ -144,7 +109,7 @@ fn monomorphReplaceReadWithLocal(
         None: panic("read local slot is empty")
         Some(found): found
     }
-    const borrowed = (binding.type.kind.Matches("View") || binding.type.kind.Matches("Edit")) &&
+    const borrowed = (binding.type.kind == .View || binding.type.kind == .Edit) &&
         binding.type.arguments.len() == 1
     if reborrowed {
         if !borrowed {
@@ -207,7 +172,7 @@ fn implementedMonomorphContract(
     &concrete semanticType,
     contractID u64
 ) Option<monomorphImplementationMatch> {
-    if !concrete.kind.Matches("StructValue") ||
+    if concrete.kind != .StructValue ||
         concrete.declaration >= source.structs.len() {
         return .None
     }
@@ -231,7 +196,7 @@ fn implementedMonomorphContract(
             delegateID = monomorphOptionalIDCopy(selected)
             declaration.implementationDelegates.restore(index, $selected)
         }
-        if implementation.kind.Matches("ContractValue") {
+        if implementation.kind == .ContractValue {
             discard pending.add(monomorphPendingImplementation {
                 contractType = substituteSemanticType(
                     &implementation, &concrete.arguments)
@@ -312,7 +277,7 @@ fn findMonomorphConcreteMethod(
     &concrete semanticType,
     methodName String
 ) Option<u64> {
-    if !concrete.kind.Matches("StructValue") ||
+    if concrete.kind != .StructValue ||
         concrete.declaration >= source.structs.len() {
         return .None
     }
@@ -368,9 +333,9 @@ fn monomorphStaticContractTarget(
     method u64,
     &active arena<String>
 ) Option<monomorphStaticContractTarget> {
-    if !concrete.kind.Matches("StructValue") ||
+    if concrete.kind != .StructValue ||
         concrete.declaration >= source.structs.len() ||
-        !contractTypeValue.kind.Matches("ContractValue") ||
+        contractTypeValue.kind != .ContractValue ||
         contractTypeValue.declaration >= source.contracts.len() {
         return .None
     }

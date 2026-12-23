@@ -86,7 +86,7 @@ fn goScanFunctionValueCall(
     }
     var localType = cLocalTypeAt(&function, call.local)
     var callable = goWithoutLoan(&localType)
-    if !callable.kind.Matches("Function") || isCSemanticFunction(&callable) ||
+    if callable.kind != .Function || isCSemanticFunction(&callable) ||
         callable.arguments.len() != arguments.len() + 1 {
         goSourceFail(&emitter, "go-source found an invalid function value call", span)
         return false
@@ -144,7 +144,7 @@ fn goValidContractCall(
     method u64,
     argumentCount u64
 ) bool {
-    if !receiver.kind.Matches("ContractValue") || receiver.declaration >= program.contracts.len() {
+    if receiver.kind != .ContractValue || receiver.declaration >= program.contracts.len() {
         return false
     }
     if method >= goContractMethodCount(&program, receiver.declaration) return false

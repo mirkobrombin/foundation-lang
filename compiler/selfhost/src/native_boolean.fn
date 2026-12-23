@@ -1,9 +1,9 @@
 package foundation.compiler
 
 fn nativeScalar(kind semanticTypeKind) bool {
-    nativeExtendOpcode(kind) != 0 || kind.Matches("I32") || kind.Matches("U32") ||
-        kind.Matches("Usize") || kind.Matches("U64") || kind.Matches("I64") ||
-        kind.Matches("Isize") || kind.Matches("Bool")
+    nativeExtendOpcode(kind) != 0 || kind == .I32 || kind == .U32 ||
+        kind == .Usize || kind == .U64 || kind == .I64 ||
+        kind == .Isize || kind == .Bool
 }
 
 fn nativeTerminalEffect(
@@ -12,7 +12,7 @@ fn nativeTerminalEffect(
     id u64,
     depth u64
 ) bool {
-    if !firExpressionTypeKind(&function, id).Matches("Never") return false
+    if firExpressionTypeKind(&function, id) != .Never return false
     var ended = false
     if !nativeEffect(&machine, &function, id, depth, &ended) || !ended {
         machine.failed = true

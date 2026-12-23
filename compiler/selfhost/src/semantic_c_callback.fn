@@ -6,9 +6,9 @@ struct semanticCCallbackSignature {
 }
 
 fn semanticCCallbackDataParameter(&type semanticType) bool {
-    if !type.kind.Matches("Raw") || type.arguments.len() != 1 return false
+    if type.kind != .Raw || type.arguments.len() != 1 return false
     const pointee = semanticTypeArgument(&type, 0)
-    pointee.kind.Matches("Void")
+    pointee.kind == .Void
 }
 
 fn resolveSemanticCCallbackSignature(
@@ -126,10 +126,10 @@ fn semanticReadOnlyCallbackField(
 ) bool {
     if name != "Function" && name != "Data" && name != "Destroy" return false
     var type = semanticExpressionType(&analyzer, base)
-    while (type.kind.Matches("Own") || type.kind.Matches("View") ||
-        type.kind.Matches("Edit")) && type.arguments.len() == 1 {
+    while (type.kind == .Own || type.kind == .View ||
+        type.kind == .Edit) && type.arguments.len() == 1 {
         type = semanticTypeArgument(&type, 0)
     }
-    type.kind.Matches("StructValue") &&
+    type.kind == .StructValue &&
         semanticStructName(&source, type.declaration) == "std.prelude.CCallback"
 }

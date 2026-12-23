@@ -1,0 +1,21 @@
+package consumer
+
+import producer
+
+fn checkLabels() i32 {
+    const label = producer.MakeLabel("sample")
+    if label.Text != "sample-tag" return 54
+    var item = producer.NewItem("sample")
+    if !producer.ValidItem(item) return 55
+    producer.Retitle(&item)
+    if item.Title != "new-sample-item" return 56
+    const packet = producer.Enclose($item)
+    const result = producer.Deliver($packet)
+    if result.First != 11 || result.Last != 93 return 57
+    if result.Inner.Title != "new-sample-item" return 58
+    const ticket = producer.Issue("ticket")
+    const delivered = producer.RelayTicket($ticket)
+    if delivered.Name != "ticket-once" return 59
+    if !delivered.IsValid() return 60
+    0
+}

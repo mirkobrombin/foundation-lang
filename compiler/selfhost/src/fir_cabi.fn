@@ -19,7 +19,7 @@ fn firCPiecesFor(&program firProgram, &type semanticType) firCPieces {
 }
 
 fn firCFlatten(&program firProgram, &type semanticType, base u64, &pieces firCPieces) void {
-    if type.kind.Matches("Array") {
+    if type.kind == .Array {
         if type.arguments.len() != 1 return
         var element = semanticTypeArgument(&type, 0)
         const stride = firMemberSize(&program, &element)
@@ -30,7 +30,7 @@ fn firCFlatten(&program firProgram, &type semanticType, base u64, &pieces firCPi
         }
         return
     }
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
         var declaration = cStructAt(&program, type.declaration)
         var layout = firComputeStructLayout(&program, type.declaration)
         var index u64 = 0
@@ -52,7 +52,7 @@ fn firCFlatten(&program firProgram, &type semanticType, base u64, &pieces firCPi
         return
     }
     var floating u64 = 0
-    if type.kind.Matches("F32") || type.kind.Matches("F64") {
+    if type.kind == .F32 || type.kind == .F64 {
         floating = 1
     }
     firCAddPiece(&pieces, base, firMemberSize(&program, &type), floating)

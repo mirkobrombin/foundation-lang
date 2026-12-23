@@ -1,10 +1,8 @@
 package foundation.compiler
 
 struct nativeTemporary {
-    cleanup nativeCleanup
+    storage nativeStorage
     offset u64
-    arrayCount u64 = 0
-    arrayStride u64 = 0
 }
 
 fn nativeBorrowedField(&function firFunction, id u64) bool {
@@ -40,14 +38,14 @@ fn nativeAggregateLoan(
         _: { return nativeLoanAddress(&machine, &function, id) }
     }
     var type = cExpressionTypeAt(&function, source)
-    const owned = type.kind.Matches("Own")
-    if !owned && !type.kind.Matches("StructValue") && !type.kind.Matches("EnumValue") {
+    const owned = type.kind == .Own
+    if !owned && type.kind != .StructValue && type.kind != .EnumValue {
         return false
     }
     const storage = nativeStagingStorage(&machine, &type) else { return false }
     const offset = nativeReserve(&machine, storage.stride) else { return false }
     if !nativeStoreElement(&machine, &function, source, offset, storage.stride) return false
-    discard machine.loans.add(nativeTemporary { cleanup = storage.cleanup offset = offset })
+    discard machine.loans.add(nativeTemporary { storage = storage offset = offset })
     machine.construction.remember($firPendingField { expression = source offset = offset })
     x64(&machine, if owned { 0x858b48 } else { 0x858d48 }, 3)
     x64(&machine, offset, 4)
@@ -61,7 +59,7 @@ fn nativeStringArgument(
     depth u64
 ) bool {
     const firExpression { value type span } = firExpressionAt(&function, id)
-    if !type.kind.Matches("StringValue") return false
+    if type.kind != .StringValue return false
     match value {
         Call(found): {
             x64(&machine, 0x20ec8348, 4)
@@ -81,7 +79,10 @@ fn nativeStringLoan(
     const offset = nativeReserve(&machine, 24) else { return false }
     if !nativeStringArgument(&machine, &function, id, depth) return false
     nativePopString(&machine, offset)
-    discard machine.loans.add(nativeTemporary { cleanup = .StringValue offset = offset })
+    discard machine.loans.add(nativeTemporary {
+        storage = nativeStorage { stride = 24 cleanup = .StringValue }
+        offset = offset
+    })
     machine.construction.remember($firPendingField { expression = id offset = offset })
     x64(&machine, 0x858d48, 3)
     x64(&machine, offset, 4)
@@ -97,17 +98,9 @@ fn nativeReleaseLoans(&machine nativeMachine, first u64) void {
     while i > first {
         i -= 1
         const loan = machine.loans.take(i) else { panic("missing argument temporary") }
-        if loan.arrayCount != 0 {
-            nativeDropOwnedArray(&machine, loan.offset, nativeStorage {
-                stride = loan.arrayStride
-                count = loan.arrayCount
-                cleanup = loan.cleanup
-            })
-            continue
-        }
         x64(&machine, 0xbd8d48, 3)
         x64(&machine, loan.offset, 4)
-        nativeDropOne(&machine, loan.cleanup)
+        nativeDropAt(&machine, loan.storage)
     }
     machine.loans.truncate(first)
     x64(&machine, 0x585a, 2)

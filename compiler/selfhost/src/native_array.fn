@@ -1,0 +1,76 @@
+package foundation.compiler
+
+/// Write an array value of any form to a slot.
+fn nativeInitializeArray(
+    &machine nativeMachine,
+    &function firFunction,
+    id u64,
+    target u64
+) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    var array = type
+    const layout = nativeKnownArray(&machine, &array) else { return false }
+    const size = layout.stride * layout.count
+    const trivial = !nativeManaged(&machine, layout.cleanup)
+    var literal = match value {
+        Array(found): found
+        Call(found): {
+            var call = found
+            return nativeAggregateCall(&machine, &function, &call, span, target, size,
+                nativeVectors(&array, layout), layout.memory)
+        }
+        Move(found): {
+            return nativeTransferStorage(&machine, found.local, target, size, true)
+        }
+        Local(found): {
+            return nativeTransferStorage(&machine, found.local, target, size, false)
+        }
+        MatchValue(found): {
+            var selection = found
+            return nativeMatch(&machine, &function, &selection, span, 0, false, target)
+        }
+        Conditional(choice): {
+            return nativeChoice(&machine, &function, choice, .Storage, target, 0)
+        }
+        ReplaceValue(operation): {
+            return nativeExchangeStorage(&machine, &function, operation, target, size)
+        }
+        TaskWait(wait): { return nativeTaskWait(&machine, &function, wait, target) }
+        Unary(unary): {
+            if !match unary.operation { Dereference: true _: false } || !trivial return false
+            if !nativeValue(&machine, &function, unary.operand, 0) return false
+            return nativeCopyToSlot(&machine, target, size)
+        }
+        Ownership(loan): {
+            if !firOwnershipView(loan.operation) || !trivial return false
+            return nativeInitializeArray(&machine, &function, loan.operand, target)
+        }
+        Field(field): {
+            if !firIsPlaceExpression(&function, field.base) {
+                return nativeProjectTemporary(&machine, &function, field, size, .Record(target))
+            }
+            if !trivial || !nativeFieldPointer(&machine, &function, field) return false
+            return nativeCopyToSlot(&machine, target, size)
+        }
+        Index(index): {
+            if !trivial {
+                return nativeTemporaryValue(&function, index.base) &&
+                    nativeProjectElement(&machine, &function, index, span, target)
+            }
+            if !nativeIndexedField(&machine, &function, index, span) return false
+            return nativeCopyToSlot(&machine, target, size)
+        }
+        _: { return false }
+    }
+    if literal.elements.len() != layout.count return false
+    const mark = machine.construction.mark()
+    var i u64 = 0
+    while i < layout.count {
+        const element = cU64At(&literal.elements, i)
+        const offset = target + i * layout.stride
+        if !nativeStoreElement(&machine, &function, element, offset, layout.stride) return false
+        i += 1
+    }
+    machine.construction.complete(mark)
+    true
+}

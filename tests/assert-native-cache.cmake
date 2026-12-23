@@ -13,6 +13,8 @@ set(native_build "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTI
 
 function(check_reuse hits misses result)
     set(expected_output "${ARGV3}")
+    # The functions are the subject here, so no build may reuse a whole result.
+    file(REMOVE_RECURSE "${cache}/result-v1")
     execute_process(COMMAND ${native_build} --incremental-cache "${cache}" -o "${output}"
         WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 60)
     if(NOT status EQUAL 0 OR NOT trace MATCHES
@@ -26,7 +28,31 @@ function(check_reuse hits misses result)
     endif()
 endfunction()
 
+# A function inlined into its caller has no fragment. Its body belongs to the key of the caller.
+set(inlined [=[fn leaf(n i32) i32 {
+    n + 2
+}
+
+fn main() i32 {
+    leaf(7)
+}
+]=])
+file(WRITE "${input}" "${inlined}")
+check_reuse(0 1 9)
+check_reuse(1 0 9)
+string(REPLACE "n + 2" "n + 5" edited "${inlined}")
+file(WRITE "${input}" "${edited}")
+check_reuse(0 1 12)
+string(REPLACE "    leaf(7)" "    leaf(6) + 1" edited "${edited}")
+file(WRITE "${input}" "${edited}")
+check_reuse(0 1 12)
+file(WRITE "${input}" "${inlined}")
+check_reuse(1 0 9)
+file(REMOVE_RECURSE "${cache}")
+
+# Recursive functions keep their own fragments.
 set(source [=[fn leaf(n i32) i32 {
+    if n > 1000 return leaf(n - 1)
     n + 2
 }
 
@@ -35,6 +61,7 @@ fn wrap(n i32) i32 {
 }
 
 fn other(n i32) i32 {
+    if n > 1000 return other(n - 1)
     n + 4
 }
 
@@ -44,7 +71,7 @@ fn main() i32 {
 ]=])
 file(WRITE "${input}" "${source}")
 check_reuse(0 4 17)
-file(GLOB fragments "${cache}/native-v1/*.fnu")
+file(GLOB fragments "${cache}/native-v2/*.fnu")
 list(LENGTH fragments count)
 if(NOT count EQUAL 4)
     message(FATAL_ERROR "expected four native fragments, found ${count}")
@@ -77,10 +104,12 @@ set(record [=[struct Pair {
 }
 
 fn get(pair Pair) i32 {
+    if pair.first > 1000 return get(pair)
     pair.first
 }
 
 fn stable(n i32) i32 {
+    if n > 1000 return stable(n - 1)
     n - 1
 }
 
@@ -191,6 +220,7 @@ function(check_cached_callback)
     file(READ "${CMAKE_CURRENT_LIST_DIR}/fixtures/c_variadic.c" provider)
     foreach(pass RANGE 0 1)
         file(WRITE "${WORK}/provider.c" "${provider}")
+        file(REMOVE_RECURSE "${cache}-callback/result-v1")
         execute_process(COMMAND "${CMAKE_COMMAND}" -E env
             "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}" "FOUNDATION_C_COMPILER=${CC}"
             "FOUNDATION_BUILD_TIMINGS=1" "${COMPILER}" build "${source}.fn"
@@ -239,6 +269,12 @@ fn main() i32 {
     check_reuse(1 1 29)
 endfunction()
 check_cached_data()
+function(check_fresh_binary)
+    execute_process(COMMAND ${native_build} -o "${output}-direct" WORKING_DIRECTORY "${WORK}"
+        COMMAND_ERROR_IS_FATAL ANY ERROR_QUIET TIMEOUT 60)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${output}" "${output}-direct"
+        COMMAND_ERROR_IS_FATAL ANY)
+endfunction()
 function(check_cached_contract)
     set(cache "${cache}-contract")
     file(READ "${CMAKE_CURRENT_LIST_DIR}/native/contractdelegate.fn" source)
@@ -248,7 +284,8 @@ function(check_cached_contract)
     string(REPLACE "padding usize" "padding usize\n    extra usize" edited "${source}")
     string(REPLACE "padding = 7" "padding = 7\n        extra = 15" edited "${edited}")
     file(WRITE "${input}" "${edited}")
-    check_reuse(3 2 0)
+    check_reuse(4 1 0)
+    check_fresh_binary()
     string(REPLACE "fn read(self) i32\n    fn bump(&self) void"
         "fn bump(&self) void\n    fn read(self) i32" edited "${source}")
     set(cache "${cache}-order")
@@ -273,7 +310,8 @@ function(check_cached_owned_contract)
     string(REPLACE "    value i32" "    pad usize\n    value i32" edited "${source}")
     string(REPLACE "value = n" "pad = 17 value = n" edited "${edited}")
     file(WRITE "${input}" "${edited}")
-    check_reuse(0 5 0 "${expected}")
+    check_reuse(2 3 0 "${expected}")
+    check_fresh_binary()
     file(WRITE "${input}" "${source}")
     check_reuse(5 0 0 "${expected}")
 endfunction()
@@ -313,4 +351,161 @@ function(check_cached_workflow)
     check_reuse(6 0 0 "${expected}")
 endfunction()
 check_cached_workflow()
+function(check_guarded_call)
+    set(original [=[struct Data {
+    length usize
+    limit usize
+}
+
+fn update(&d Data, n usize) void {
+    if d.length == d.limit {
+        d.length = 5
+    }
+    const next = d.length + n
+    d.length = next + 1
+}
+
+fn main() i32 {
+    var d = Data { length = 9 limit = 9 }
+    const n usize = 2
+    update(&d, n)
+    if d.length == 8 return 8
+    if d.length == 6 return 6
+    0
+}
+]=])
+    string(REPLACE "length = 5" "length = 3" cold "${original}")
+    string(REPLACE "next + 1" "next + 3" hot "${cold}")
+    set(cache "${cache}-whole")
+    file(WRITE "${input}" "${original}")
+    check_reuse(0 1 8)
+    check_reuse(1 0 8)
+    file(WRITE "${input}" "${cold}")
+    check_reuse(0 1 6)
+    file(WRITE "${input}" "${hot}")
+    check_reuse(0 1 8)
+    file(WRITE "${input}" "${original}")
+    check_reuse(1 0 8)
+
+    # A caller that prints inlines the hot path and keeps a call for the cold one.
+    set(cache "${cache}-guard")
+    foreach(program IN ITEMS original cold hot)
+        string(REPLACE "    update(&d, n)" "    update(&d, n)\n    print(\"updated\")"
+            ${program} "${${program}}")
+    endforeach()
+    file(WRITE "${input}" "${original}")
+    check_reuse(0 2 8 "updated\n")
+    check_reuse(2 0 8 "updated\n")
+    file(WRITE "${input}" "${cold}")
+    check_reuse(1 1 6 "updated\n")
+    file(WRITE "${input}" "${hot}")
+    check_reuse(0 2 8 "updated\n")
+    file(WRITE "${input}" "${original}")
+    check_reuse(2 0 8 "updated\n")
+endfunction()
+check_guarded_call()
+function(check_shifted_trace label units body)
+    set(cache "${cache}-lines-${label}")
+    set(hits 0)
+    set(misses ${units})
+    foreach(lines IN ITEMS 3 0 7)
+        string(REPEAT "\n" ${lines} prefix)
+        file(WRITE "${input}" "${prefix}${body}")
+        execute_process(COMMAND ${native_build} --incremental-cache "${cache}" -o "${output}"
+            WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 60)
+        if(NOT status EQUAL 0 OR NOT trace MATCHES
+            "native cache hits ${hits} misses ${misses} writes ${misses} skipped 0")
+            message(FATAL_ERROR "shifted function reuse failed: ${trace}")
+        endif()
+        check_fresh_binary()
+        execute_process(COMMAND "${output}" RESULT_VARIABLE result ERROR_VARIABLE panic TIMEOUT 10)
+        math(EXPR inner "11 + ${lines}")
+        math(EXPR outer "17 + ${lines}")
+        if(NOT result STREQUAL "1" OR NOT panic MATCHES
+            "usize overflow.*main[.]update .*incremental[.]fn:${inner}:16.*main[.]main .*incremental[.]fn:${outer}:5")
+            message(FATAL_ERROR "shifted panic locations: ${panic}")
+        endif()
+        set(hits ${units})
+        set(misses 0)
+    endforeach()
+endfunction()
+file(READ "${CMAKE_CURRENT_LIST_DIR}/native/inlinetrap.fn" trap)
+check_shifted_trace(whole 1 "${trap}")
+string(REPLACE "    0\n}" "    print(\"unreachable\")\n    0\n}" guarded "${trap}")
+check_shifted_trace(guard 2 "${guarded}")
+
+function(check_nested_layout)
+    set(cache "${cache}-nested")
+    set(body [=[struct Leaf {
+    first i32
+    other i32
+
+    fn drop(&self) void {
+        if self.first == 0 { print("zero") }
+    }
+}
+
+struct Branch {
+    leaf Leaf
+}
+
+struct Root {
+    branch Branch
+}
+
+fn read(root Root) i32 {
+    root.branch.leaf.first
+}
+
+fn stable() i32 {
+    4
+}
+
+fn main() i32 {
+    const leaf = Leaf { first = 3 other = 8 }
+    const branch = Branch { leaf = leaf }
+    const root = Root { branch = branch }
+    read(root) + stable()
+}
+]=])
+    file(WRITE "${input}" "${body}")
+    check_reuse(0 4 7)
+    check_reuse(4 0 7)
+    string(REPLACE "first i32\n    other i32" "other i32\n    first i32" swapped "${body}")
+    file(WRITE "${input}" "${swapped}")
+    check_reuse(1 3 7)
+    check_fresh_binary()
+    string(REPLACE "leaf.first" "leaf.other" edited "${swapped}")
+    file(WRITE "${input}" "${edited}")
+    check_reuse(3 1 12)
+    check_fresh_binary()
+endfunction()
+check_nested_layout()
+
+# A layout query in a callee must not make inlining depend on which fragments were reused.
+function(check_layout_query)
+    file(REMOVE_RECURSE "${cache}")
+    file(WRITE "${input}" [=[fn width(n usize) usize {
+    n * sizeOf<usize>()
+}
+
+fn count(n usize) usize {
+    if n > 1000 return count(n - 1)
+    width(n) + 1
+}
+
+fn main() i32 {
+    if width(2) + count(3) == 41 return 5
+    1
+}
+]=])
+    check_reuse(0 2 5)
+    check_reuse(2 0 5)
+    check_fresh_binary()
+endfunction()
+check_layout_query()
+
+include("${CMAKE_CURRENT_LIST_DIR}/check-test-cache.cmake")
+check_test_cache(forge "native-v2/*.fnu")
+include("${CMAKE_CURRENT_LIST_DIR}/assert-build-result.cmake")
 message(STATUS "native function cache verified")

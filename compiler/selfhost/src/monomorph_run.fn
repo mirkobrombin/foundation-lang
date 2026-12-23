@@ -29,7 +29,7 @@ fn monomorphizeProgramEntry(
     &source firProgram,
     entry u64
 ) own firProgram {
-    var state = newMonomorphizerWithBuckets(symbolBucketCount(source.functions.len(), 4096))
+    var state = newMonomorphizer()
     state.result.instances.enabled = source.instances.enabled
     instantiateMonomorphDataSymbols(&state, &source, false, "")
     var arguments = newArena<semanticType>()
@@ -45,9 +45,9 @@ fn monomorphizeProgramEntry(
         index += 1
     }
     if source.consumeBodies {
-        source.functions = newArena<firFunction>()
-        source.structs = newArena<firStruct>()
-        source.enums = newArena<firEnum>()
+        source.functions = newArena<own firFunction>()
+        source.structs = newArena<own firStruct>()
+        source.enums = newArena<own firEnum>()
         source.contracts = newArena<firContract>()
         source.dataSymbols = newArena<firDataSymbol>()
     }
@@ -85,10 +85,9 @@ fn monomorphizeSharedPackageProgram(
     &source firProgram,
     packageName String,
     firstRoot u64,
-    smallModule bool,
     &roots arena<String>
 ) own firProgram {
-    var state = newMonomorphizerWithBuckets(64 if smallModule else 4096)
+    var state = newMonomorphizer()
     instantiateMonomorphDataSymbols(&state, &source, true, packageName)
     var index = firstRoot
     while index < source.functions.len() {
@@ -122,11 +121,9 @@ fn monomorphizeSharedPackageProgram(
 fn monomorphizeLibraryProgram(
     &source firProgram,
     packageName String,
-    firstRoot u64,
-    smallModule bool
+    firstRoot u64
 ) own firProgram {
-    var result = monomorphizePackageInterfaceWithBuckets(
-        &source, packageName, firstRoot, 64 if smallModule else 4096)
+    var result = monomorphizePackageInterface(&source, packageName, firstRoot)
     result.main = result.functions.len()
     result
 }
@@ -136,16 +133,7 @@ fn monomorphizePackageInterface(
     packageName String,
     firstRoot u64
 ) own firProgram {
-    monomorphizePackageInterfaceWithBuckets(&source, packageName, firstRoot, 4096)
-}
-
-fn monomorphizePackageInterfaceWithBuckets(
-    &source firProgram,
-    packageName String,
-    firstRoot u64,
-    bucketCount u64
-) own firProgram {
-    var state = newMonomorphizerWithBuckets(bucketCount)
+    var state = newMonomorphizer()
     instantiateMonomorphDataSymbols(&state, &source, true, packageName)
     var index = firstRoot
     while index < source.functions.len() {
@@ -178,7 +166,7 @@ fn instantiateMonomorphDataSymbols(
     var index u64 = 0
     while index < source.dataSymbols.len() {
         var symbol = firDataSymbolAt(&source.dataSymbols, index)
-        if restricted && !symbol.kind.Matches("Import") && symbol.packageName != packageName {
+        if restricted && symbol.kind != .Import && symbol.packageName != packageName {
             symbol.kind = .Import
             symbol.initializer = .None
             symbol.section = .None
@@ -203,7 +191,7 @@ fn instantiateMonomorphConstant(
     &constant firConstant
 ) void {
     constant.type = instantiateMonomorphType(&state, &source, &constant.type)
-    if constant.kind.Matches("Function") {
+    if constant.kind == .Function {
         var arguments = newArena<semanticType>()
         constant.function = instantiateMonomorphFunction(
             &state, &source, constant.function, &arguments)

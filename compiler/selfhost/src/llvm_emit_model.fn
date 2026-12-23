@@ -69,6 +69,7 @@ struct llvmFunctionEmission {
     stackSlots own arena<String> = newArena<String>()
     deferredFrame llvmDeferredFrame = llvmDeferredFrame {}
     frameLocation String = ""
+    rareGuard bool = false
     narrowAccumulation Option<u64> = .None
     locationLine u64 = 0
     locationColumn u64 = 0
@@ -88,16 +89,11 @@ struct llvmDeferredFrame {
     guardedCallee Option<u64> = .None
 }
 
-fn newLlvmModuleEmission(functionCount u64) own llvmModuleEmission {
-    var buckets u64 = 64
-    while buckets < functionCount && buckets < 16384 {
-        buckets *= 2
-    }
-    const externalBuckets u64 = if buckets > 4096 { 4096 } else { buckets }
+fn newLlvmModuleEmission() own llvmModuleEmission {
     own llvmModuleEmission {
         externals = newArena<llvmExternalDeclaration>()
-        externalNames = newSemanticSymbolTableWithBuckets(externalBuckets)
-        strings = newSemanticSymbolTableWithBuckets(buckets)
+        externalNames = newSemanticSymbolTable()
+        strings = newSemanticSymbolTable()
         globals = text.NewBuilder()
         functions = text.NewBuilder()
     }
@@ -289,11 +285,22 @@ fn llvmConditionalBranch(
     thenBlock String,
     elseBlock String
 ) void {
+    llvmWeightedBranch(&builder, &state, condition, thenBlock, elseBlock, "")
+}
+
+fn llvmWeightedBranch(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    condition String,
+    thenBlock String,
+    elseBlock String,
+    weights String
+) void {
     llvmInstruction(
         &builder,
         &state,
         "br i1 " + condition + ", label %" + thenBlock +
-        ", label %" + elseBlock
+        ", label %" + elseBlock + weights
     )
     state.terminated = true
 }

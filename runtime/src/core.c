@@ -23,6 +23,14 @@
 #else
 #define FDN_PANIC_PATH
 #endif
+#define FDN_COLD_PATH FDN_PANIC_PATH
+#if defined(__GNUC__) || defined(__clang__)
+#define FDN_LIKELY(condition) __builtin_expect(!!(condition), 1)
+#define FDN_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#define FDN_LIKELY(condition) (condition)
+#define FDN_ALWAYS_INLINE inline
+#endif
 
 #if defined(FOUNDATION_FREESTANDING)
 #include "foundation/freestanding.h"
@@ -571,7 +579,7 @@ static void fdn_resolve_libc_thread_flag(void) {
 static inline size_t fdn_increment_allocation_counter(atomic_size_t *counter, memory_order order) {
 #if defined(FDN_HAVE_LIBC_THREAD_FLAG)
     const char *flag = atomic_load_explicit(&fdn_libc_thread_flag, memory_order_relaxed);
-    if (*flag != 0) {
+    if (FDN_LIKELY(*flag != 0)) {
         const size_t previous = atomic_load_explicit(counter, memory_order_relaxed);
         atomic_store_explicit(counter, previous + 1, memory_order_relaxed);
         return previous;
@@ -743,19 +751,23 @@ static void fdn_byte_cache_destroy(void *context) {
     for (unsigned index = 0; index < FDN_BYTE_CACHE_COUNT; ++index) free(pending[index]);
 }
 
-static void fdn_byte_cache_init(void) {
-    // A destructor registered by an unloadable shared object could outlive its code.
+/* A destructor registered by an unloadable shared object could outlive its code. */
+static bool fdn_runtime_in_executable(const void *symbol) {
     void *process = dlopen(NULL, RTLD_LAZY);
-    if (process == NULL) return;
+    if (process == NULL) return false;
     struct link_map *process_map = NULL;
     void *runtime_map = NULL;
     Dl_info info;
     const bool executable = dlinfo(process, RTLD_DI_LINKMAP, &process_map) == 0 &&
-        dladdr1(&fdn_byte_cache_key, &info, &runtime_map, RTLD_DL_LINKMAP) != 0 &&
+        dladdr1(symbol, &info, &runtime_map, RTLD_DL_LINKMAP) != 0 &&
         process_map == runtime_map;
     dlclose(process);
-    fdn_byte_cache_available =
-        executable && pthread_key_create(&fdn_byte_cache_key, fdn_byte_cache_destroy) == 0;
+    return executable;
+}
+
+static void fdn_byte_cache_init(void) {
+    fdn_byte_cache_available = fdn_runtime_in_executable(&fdn_byte_cache_key) &&
+        pthread_key_create(&fdn_byte_cache_key, fdn_byte_cache_destroy) == 0;
 }
 
 #if defined(__clang__)
@@ -824,6 +836,181 @@ void fdn_dealloc_cached_bytes(void *value, fdn_byte_cache_class bin) {
     *slot = value;
 }
 #endif
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define FDN_MEMORY_SANITIZED 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define FDN_MEMORY_SANITIZED 1
+#endif
+#if defined(FDN_BYTE_THREAD_CACHE) && !defined(FDN_MEMORY_SANITIZED)
+#define FDN_MEMORY_THREAD_CACHE 1
+#endif
+
+enum {
+    FDN_MEMORY_STEP = 16,
+    FDN_MEMORY_CLASSES = 64,
+    FDN_MEMORY_LARGEST = FDN_MEMORY_STEP * FDN_MEMORY_CLASSES,
+    FDN_MEMORY_DEPTH = 16,
+};
+
+static inline size_t fdn_memory_class(size_t size) {
+    return (size - (size != 0)) / FDN_MEMORY_STEP;
+}
+
+#if defined(FDN_MEMORY_THREAD_CACHE)
+typedef struct fdn_memory_block {
+    struct fdn_memory_block *next;
+    const void *owner;
+} fdn_memory_block;
+
+typedef struct fdn_memory_bin {
+    fdn_memory_block *head;
+    size_t count;
+} fdn_memory_bin;
+
+typedef struct fdn_memory_cache {
+    fdn_memory_bin bins[FDN_MEMORY_CLASSES];
+    bool registered;
+} fdn_memory_cache;
+
+/* Every cached block came from malloc, so another runtime or thread may free it. */
+static _Thread_local fdn_memory_cache fdn_cached_memory;
+static pthread_once_t fdn_memory_cache_once = PTHREAD_ONCE_INIT;
+static pthread_key_t fdn_memory_cache_key;
+static bool fdn_memory_cache_available;
+
+static void fdn_memory_cache_destroy(void *context) {
+    fdn_memory_cache *cache = context;
+    cache->registered = false;
+    for (size_t index = 0; index < FDN_MEMORY_CLASSES; ++index) {
+        fdn_memory_block *block = cache->bins[index].head;
+        cache->bins[index] = (fdn_memory_bin){0};
+        while (block != NULL) {
+            fdn_memory_block *next = block->next;
+            block->owner = NULL;
+            free(block);
+            block = next;
+        }
+    }
+}
+
+static void fdn_memory_cache_init(void) {
+    fdn_memory_cache_available = fdn_runtime_in_executable(&fdn_memory_cache_key) &&
+        pthread_key_create(&fdn_memory_cache_key, fdn_memory_cache_destroy) == 0;
+}
+
+FDN_COLD_PATH static bool fdn_memory_cache_register(void) {
+    if (pthread_once(&fdn_memory_cache_once, fdn_memory_cache_init) != 0 ||
+        !fdn_memory_cache_available ||
+        pthread_setspecific(fdn_memory_cache_key, &fdn_cached_memory) != 0) {
+        return false;
+    }
+    fdn_cached_memory.registered = true;
+    return true;
+}
+
+static inline void fdn_memory_cache_block(fdn_memory_bin *bin, fdn_memory_block *block) {
+    block->next = bin->head;
+    block->owner = &fdn_cached_memory;
+    bin->head = block;
+    bin->count += 1;
+}
+
+FDN_COLD_PATH static bool fdn_memory_cached(const fdn_memory_bin *bin, const void *value) {
+    for (const fdn_memory_block *block = bin->head; block != NULL; block = block->next) {
+        if (block == value) return true;
+    }
+    return false;
+}
+#endif
+
+FDN_COLD_PATH static void *fdn_memory_allocate_slow(size_t size) {
+    void *value;
+    if (size <= FDN_MEMORY_LARGEST) size = (fdn_memory_class(size) + 1) * FDN_MEMORY_STEP;
+    return fdn_try_alloc(size, &value) == FDN_ALLOCATION_OK ? value : NULL;
+}
+
+static FDN_ALWAYS_INLINE void *fdn_memory_allocate(size_t size) {
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    if (size <= FDN_MEMORY_LARGEST) {
+        fdn_memory_bin *bin = &fdn_cached_memory.bins[fdn_memory_class(size)];
+        fdn_memory_block *block = bin->head;
+        if (block != NULL && fdn_record_allocation()) {
+            bin->head = block->next;
+            bin->count -= 1;
+            block->owner = NULL;
+            return block;
+        }
+    }
+#endif
+    return fdn_memory_allocate_slow(size);
+}
+
+void *foundation_runtime_memory_allocate(size_t size) {
+    return fdn_memory_allocate(size);
+}
+
+/* Double releases, full bins, large blocks and the first release of a thread. */
+FDN_COLD_PATH static void fdn_memory_release_slow(void *value, size_t size) {
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    if (size <= FDN_MEMORY_LARGEST) {
+        fdn_memory_bin *bin = &fdn_cached_memory.bins[fdn_memory_class(size)];
+        fdn_memory_block *block = value;
+        if (block->owner == &fdn_cached_memory && fdn_memory_cached(bin, value)) {
+            fdn_panic_cstr("memory released twice");
+        }
+        if (bin->count < FDN_MEMORY_DEPTH &&
+            (fdn_cached_memory.registered || fdn_memory_cache_register())) {
+            if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
+            fdn_memory_cache_block(bin, block);
+            return;
+        }
+    }
+#else
+    (void)size;
+#endif
+    fdn_dealloc(value);
+}
+
+static FDN_ALWAYS_INLINE void fdn_memory_release(void *value, size_t size) {
+    if (value == NULL) return;
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
+        fdn_memory_bin *bin = &fdn_cached_memory.bins[fdn_memory_class(size)];
+        fdn_memory_block *block = value;
+        if (FDN_LIKELY(block->owner != &fdn_cached_memory && bin->count < FDN_MEMORY_DEPTH &&
+                       fdn_cached_memory.registered)) {
+            if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
+            fdn_memory_cache_block(bin, block);
+            return;
+        }
+    }
+#endif
+    fdn_memory_release_slow(value, size);
+}
+
+void foundation_runtime_memory_release(void *value, size_t size) {
+    fdn_memory_release(value, size);
+}
+
+void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size) {
+    if (value == NULL) return foundation_runtime_memory_allocate(size);
+    if (previous <= FDN_MEMORY_LARGEST && size <= FDN_MEMORY_LARGEST &&
+        fdn_memory_class(previous) == fdn_memory_class(size)) {
+        return value;
+    }
+#if !defined(FOUNDATION_FREESTANDING)
+    if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) return realloc(value, size);
+#endif
+    void *replacement = fdn_memory_allocate(size);
+    if (replacement == NULL) return NULL;
+    memcpy(replacement, value, previous < size ? previous : size);
+    fdn_memory_release(value, previous);
+    return replacement;
+}
 
 size_t fdn_total_allocations(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)

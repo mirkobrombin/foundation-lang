@@ -1,0 +1,37 @@
+struct Counter {
+    value usize
+}
+
+fn add(&counter Counter, amount usize) void {
+    counter.value += amount
+}
+
+fn adjust(&x usize) usize {
+    x += 2
+    x + 0
+}
+
+fn main() i32 {
+    var counter = Counter { value = 0 }
+    // SAFETY: The pointer refers to a live local throughout the loop.
+    unsafe {
+        var pinned usize = 2
+        const ptr = addressOf(pinned)
+        var i usize = 0
+        while i < 10 {
+            const before = pinned
+            *ptr += 1
+            const delta = pinned - before
+            if delta != 1 return 1
+            const sum = adjust(&pinned) + pinned
+            add(&counter, sum)
+            i += 1
+        }
+        if pinned != 32 || i != 10 return 2
+        if counter.value != 370 return 3
+        *ptr = i
+        *ptr -= 1
+        if pinned != 9 return 4
+    }
+    0
+}

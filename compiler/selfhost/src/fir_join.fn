@@ -62,7 +62,7 @@ fn firValuePath(region firValueRegion, edge firPrimitiveEdge) firValueEdge {
 }
 
 fn firJoinFor(&type semanticType) firJoinMode {
-    if type.kind.Matches("Void") || type.kind.Matches("Never") return .Empty
+    if type.kind == .Void || type.kind == .Never return .Empty
     if isSemanticMachineScalar(&type) return .Scalar
     .Storage
 }
@@ -79,11 +79,11 @@ fn firEffectsInFunction(&function firFunction) firExpressionEffects {
     while i < function.expressions.len() {
         const firExpression { value type span } = firExpressionAt(&function, i)
         discard span
-        if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+        if type.kind == .Raw || type.kind == .RawConst {
             effects.rawMemory = true
             effects.writes = true
         }
-        if type.kind.Matches("Edit") { effects.writes = true }
+        if type.kind == .Edit { effects.writes = true }
         match value {
             ReplaceValue(operation): { discard operation effects.writes = true }
             MatchValue(selection): { discard selection effects.statements = true }

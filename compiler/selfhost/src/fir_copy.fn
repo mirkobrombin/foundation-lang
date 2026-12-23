@@ -209,7 +209,7 @@ struct firExpressionValueCopy {
 }
 
 struct firExpressionCopy {
-    original firExpression
+    original own firExpression
     value firExpression
 }
 
@@ -452,8 +452,7 @@ fn copyFirExpressionValue(
     }
 }
 
-fn copyFirExpression($source firExpression) firExpressionCopy {
-    var original = source
+fn firCopyOperand(&original firExpression) firExpressionValue {
     const selected = replace original.value with .Integer(firIntegerExpression {
         magnitude = 0 negative = false
     })
@@ -462,6 +461,12 @@ fn copyFirExpression($source firExpression) firExpressionCopy {
         value as valueCopy
     } = copyFirExpressionValue($selected)
     original.value = originalValue
+    valueCopy
+}
+
+fn copyFirExpression($source own firExpression) firExpressionCopy {
+    var original = source
+    const valueCopy = firCopyOperand(&original)
     firExpressionCopy {
         value = firExpression {
             value = valueCopy
@@ -473,9 +478,9 @@ fn copyFirExpression($source firExpression) firExpressionCopy {
 }
 
 fn copyFirExpressionArena(
-    &source arena<firExpression>
-) own arena<firExpression> {
-    var result = newArena<firExpression>()
+    &source arena<own firExpression>
+) own arena<own firExpression> {
+    var result = newArena<own firExpression>()
     var index u64 = 0
     while index < source.len() {
         const value = match source.take(index) {
@@ -483,7 +488,7 @@ fn copyFirExpressionArena(
             Some(value): value
         }
         const firExpressionCopy { original value as copy } = copyFirExpression($value)
-        discard result.add($copy)
+        discard result.add($own copy)
         source.restore(index, $original)
         index += 1
     }
@@ -552,7 +557,7 @@ struct firStatementValueCopy {
 }
 
 struct firStatementCopy {
-    original firStatement
+    original own firStatement
     value firStatement
 }
 
@@ -684,7 +689,7 @@ fn copyFirStatementValue(
     }
 }
 
-fn copyFirStatement($source firStatement) firStatementCopy {
+fn copyFirStatement($source own firStatement) firStatementCopy {
     var original = source
     const selected = replace original.value with .Expression(firExpressionStatement {
         expression = 0
@@ -702,9 +707,9 @@ fn copyFirStatement($source firStatement) firStatementCopy {
 }
 
 fn copyFirStatementArena(
-    &source arena<firStatement>
-) own arena<firStatement> {
-    var result = newArena<firStatement>()
+    &source arena<own firStatement>
+) own arena<own firStatement> {
+    var result = newArena<own firStatement>()
     var index u64 = 0
     while index < source.len() {
         const value = match source.take(index) {
@@ -712,7 +717,7 @@ fn copyFirStatementArena(
             Some(value): value
         }
         const firStatementCopy { original value as copy } = copyFirStatement($value)
-        discard result.add($copy)
+        discard result.add($own copy)
         source.restore(index, $original)
         index += 1
     }
@@ -781,7 +786,7 @@ struct firWorkflowOptionCopy {
 }
 
 struct firFunctionCopy {
-    original firFunction
+    original own firFunction
     value firFunction
 }
 
@@ -791,12 +796,12 @@ struct firSemanticTypeOptionCopy {
 }
 
 struct firStructCopy {
-    original firStruct
+    original own firStruct
     value firStruct
 }
 
 struct firEnumCopy {
-    original firEnum
+    original own firEnum
     value firEnum
 }
 
@@ -900,11 +905,11 @@ fn copyFirReceiverOption(
     }
 }
 
-fn copyFirFunction($source firFunction) firFunctionCopy {
+fn copyFirFunction($source own firFunction) firFunctionCopy {
     copyFirFunctionParts($source, true)
 }
 
-fn copyFirFunctionParts($source firFunction, includeBody bool) firFunctionCopy {
+fn copyFirFunctionParts($source own firFunction, includeBody bool) firFunctionCopy {
     var original = source
     const withBody = includeBody || original.taskFunction
     const transitionSource = replace original.stateTransition with .None
@@ -937,8 +942,8 @@ fn copyFirFunctionParts($source firFunction, includeBody bool) firFunctionCopy {
         parameters = copyFirU64Arena(&original.parameters)
         readParameters = copyFirBoolArena(&original.readParameters)
         locals = copyFirLocalArena(&original.locals)
-        expressions = if withBody { copyFirExpressionArena(&original.expressions) } else { newArena<firExpression>() }
-        statements = if withBody { copyFirStatementArena(&original.statements) } else { newArena<firStatement>() }
+        expressions = if withBody { copyFirExpressionArena(&original.expressions) } else { newArena<own firExpression>() }
+        statements = if withBody { copyFirStatementArena(&original.statements) } else { newArena<own firStatement>() }
         blocks = if withBody { copyFirBlockArena(&original.blocks) } else { newArena<firBlock>() }
         body = original.body
         exported = original.exported
@@ -1015,7 +1020,7 @@ fn copyFirStructFieldArena(
     result
 }
 
-fn copyFirStruct($source firStruct) firStructCopy {
+fn copyFirStruct($source own firStruct) firStructCopy {
     var original = source
     const copy = firStruct {
         name = text.Copy(original.name)
@@ -1095,7 +1100,7 @@ fn copyFirEnumVariantArena(
     result
 }
 
-fn copyFirEnum($source firEnum) firEnumCopy {
+fn copyFirEnum($source own firEnum) firEnumCopy {
     var original = source
     const copy = firEnum {
         name = text.Copy(original.name)

@@ -124,7 +124,7 @@ fn llvmEmitFiniteCondition(
     value String,
     &valueType semanticType
 ) String {
-    const suffix = if valueType.kind.Matches("F32") { "f32" } else { "f64" }
+    const suffix = if valueType.kind == .F32 { "f32" } else { "f64" }
     const name = "llvm.is.fpclass." + suffix
     llvmRequireExternal(&module, name, "i1 @" + name + "(" +
         llvmTypeName(&program, &valueType) + ", i32)")
@@ -470,13 +470,13 @@ fn llvmPromoteVariadic(
     value String
 ) String {
     const name = llvmTypeName(&program, &type)
-    if type.kind.Matches("F32") {
+    if type.kind == .F32 {
         const promoted = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, promoted + " = fpext float " + value + " to double")
         return "double " + promoted
     }
     if name != "i1" && name != "i8" && name != "i16" return name + " " + value
-    const extension = if type.kind.Matches("I8") || type.kind.Matches("I16") {
+    const extension = if type.kind == .I8 || type.kind == .I16 {
         "sext"
     } else {
         "zext"
@@ -582,7 +582,7 @@ fn llvmEmitDirectCall(
     const callText = llvmFinish(&invocation)
     var frame = ""
     var previous = ""
-    if !target.hasBody && !firFrameStringRead(&program, call.function, callerPackage) {
+    if !target.hasBody && !firFrameRuntimeLeaf(&program, call.function, callerPackage) {
         frame = llvmNextTemporary(&state)
         llvmStackSlot(&state, frame, "%fdn.frame")
         const symbolName = llvmStringConstantName(&module, symbol)
@@ -591,7 +591,7 @@ fn llvmEmitDirectCall(
             symbolName, sourceName, target.sourceSpan, true)
     }
     var result = ""
-    if diverges || indirect || valueType.kind.Matches("Void") {
+    if diverges || indirect || valueType.kind == .Void {
         llvmInstruction(&builder, &state, callText)
     } else {
         result = llvmNextTemporary(&state)
@@ -609,7 +609,7 @@ fn llvmEmitDirectCall(
         const loaded = llvmLoad(&program, &builder, &state, &valueType, resultAddress)
         return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
     }
-    if valueType.kind.Matches("Void") return llvmVoidValue()
+    if valueType.kind == .Void return llvmVoidValue()
     if structResult.direct != "" {
         const coerced = llvmCCoerce(&builder, &state, text.Copy(structResult.direct), result,
             llvmTypeName(&program, &valueType), firMemberSize(&program, &valueType))
@@ -696,6 +696,7 @@ fn llvmEmitBuiltinCall(
     var argument = llvmEmitted(llvmOrderedArgument(&call, &values, 0),
         $stringType, false, false)
     const address = llvmEnsureAddress(&program, &builder, &state, &argument)
+    if diverges { discard llvmEmitDeferredFrame(&builder, &module, &state) }
     llvmRequireExternal(&module, symbol,
         "void @" + symbol + "(ptr)")
     llvmInstruction(&builder, &state, "call void @" + symbol +
@@ -767,7 +768,7 @@ fn llvmFinishArgumentLifetimes(
     llvmEmitArgumentDrops(&builder, &module, &program,
         &function, &state, &call, &arguments)
     llvmCollectArgumentCleanups(&result, &arguments)
-    if result.type.kind.Matches("Void") {
+    if result.type.kind == .Void {
         llvmEmitCleanups(&builder, &module, &program, &state, &result)
         result.cleanups = newArena<firExpressionCleanup>()
     }
@@ -840,7 +841,7 @@ fn llvmEmitCallExpression(
             !cContractCallConsumesReceiver(&program, &call) &&
             !firIsPlaceExpression(&function, expression) {
             var receiverType = llvmExpressionTypeAt(&function, expression)
-            if receiverType.kind.Matches("Own") {
+            if receiverType.kind == .Own {
                 const owner = llvmEnsureAddress(&program, &builder, &state, &emitted)
                 discard emitted.cleanups.add(firExpressionCleanup {
                     expression = expression
@@ -956,7 +957,7 @@ fn llvmSyscallWord(
     &type semanticType,
     value String
 ) String {
-    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+    if type.kind == .Raw || type.kind == .RawConst {
         const word = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, word + " = ptrtoint ptr " + value + " to i64")
         return word
@@ -1140,7 +1141,7 @@ fn llvmEmitLocalCall(
         const handle = llvmNextTemporary(&state)
         var initializerType = semanticTypeArenaAt(&types, 0)
         var initializer = "" + first
-        if initializerType.kind.Matches("View") || initializerType.kind.Matches("Edit") {
+        if initializerType.kind == .View || initializerType.kind == .Edit {
             initializer = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, initializer + " = load %fdn.function, ptr " + first)
         }

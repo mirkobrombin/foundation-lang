@@ -12,7 +12,7 @@ fn goIntegerBoundsOf(&emitter goSourceEmitter, &value semanticType) goIntegerBou
     discard goTextAdd(&emitter.imports, "math")
     const tag = goSourceTypeTag(&value)
     var bits = ""
-    if !value.kind.Matches("Isize") && !value.kind.Matches("Usize") {
+    if value.kind != .Isize && value.kind != .Usize {
         bits = applicationSlice(tag, 1, text.ByteLen(tag))
     }
     if isSignedSemanticInteger(&value) {
@@ -64,7 +64,7 @@ fn goConversionHelper(
     var output = "func " + helper + "(value " + sourceName + ") " + result + " {\n"
     if isSemanticFloating(&sourceType) {
         discard goTextAdd(&emitter.imports, "math")
-        const wide = "float64(value)" if sourceType.kind.Matches("F32") else "value"
+        const wide = "float64(value)" if sourceType.kind == .F32 else "value"
         output = output + "\tif math.IsNaN(" + wide + ") || math.IsInf(" + wide + ", 0) {\n" +
             goConversionFailure(&emitter, &program, &resultType, result, errorName, "1")
     }

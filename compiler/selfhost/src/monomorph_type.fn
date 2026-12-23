@@ -37,15 +37,15 @@ fn monomorphResultTypeCopyActive(
     &value semanticType,
     &active arena<String>
 ) bool {
-    if isSemanticMachineScalar(&value) && !value.kind.Matches("Void") &&
-        !value.kind.Matches("Never") {
+    if isSemanticMachineScalar(&value) && value.kind != .Void &&
+        value.kind != .Never {
         return true
     }
-    if value.kind.Matches("Raw") || value.kind.Matches("RawConst") {
+    if value.kind == .Raw || value.kind == .RawConst {
         return value.arguments.len() == 1
     }
     if isCSemanticFunction(&value) return true
-    if value.kind.Matches("Array") && value.arguments.len() == 1 {
+    if value.kind == .Array && value.arguments.len() == 1 {
         var element = match value.arguments.take(0) {
             None: panic("array element type is missing")
             Some(found): found
@@ -54,14 +54,14 @@ fn monomorphResultTypeCopyActive(
         value.arguments.restore(0, $element)
         return copy
     }
-    if !value.kind.Matches("StructValue") && !value.kind.Matches("EnumValue") {
+    if value.kind != .StructValue && value.kind != .EnumValue {
         return false
     }
     const key = monomorphTypeKey(&value)
     if arenaContainsString(&active, key) return false
     discard active.add(text.Copy(key))
     var copy = true
-    if value.kind.Matches("StructValue") {
+    if value.kind == .StructValue {
         if value.declaration >= program.structs.len() {
             copy = false
         } else {
@@ -134,15 +134,15 @@ fn monomorphSourceTypeCopyActive(
     &value semanticType,
     &active arena<String>
 ) bool {
-    if isSemanticMachineScalar(&value) && !value.kind.Matches("Void") &&
-        !value.kind.Matches("Never") {
+    if isSemanticMachineScalar(&value) && value.kind != .Void &&
+        value.kind != .Never {
         return true
     }
-    if value.kind.Matches("Raw") || value.kind.Matches("RawConst") {
+    if value.kind == .Raw || value.kind == .RawConst {
         return value.arguments.len() == 1
     }
     if isCSemanticFunction(&value) return true
-    if value.kind.Matches("Array") && value.arguments.len() == 1 {
+    if value.kind == .Array && value.arguments.len() == 1 {
         var element = match value.arguments.take(0) {
             None: panic("array element type is missing")
             Some(found): found
@@ -151,14 +151,14 @@ fn monomorphSourceTypeCopyActive(
         value.arguments.restore(0, $element)
         return copy
     }
-    if !value.kind.Matches("StructValue") && !value.kind.Matches("EnumValue") {
+    if value.kind != .StructValue && value.kind != .EnumValue {
         return false
     }
     const key = monomorphTypeKey(&value)
     if arenaContainsString(&active, key) return false
     discard active.add(text.Copy(key))
     var copy = true
-    if value.kind.Matches("StructValue") {
+    if value.kind == .StructValue {
         if value.declaration >= source.structs.len() {
             copy = false
         } else {
@@ -239,10 +239,10 @@ fn instantiateMonomorphType(
     &source firProgram,
     &value semanticType
 ) semanticType {
-    if value.kind.Matches("Parameter") || value.kind.Matches("Invalid") {
+    if value.kind == .Parameter || value.kind == .Invalid {
         panic("unresolved type reached monomorphization")
     }
-    if value.kind.Matches("Function") {
+    if value.kind == .Function {
         var result = declaredSemanticType(.Function, value.declaration)
         var index u64 = 0
         while index < value.arguments.len() {
@@ -257,8 +257,8 @@ fn instantiateMonomorphType(
         }
         return result
     }
-    if state.preserveSourceTypes && (value.kind.Matches("StructValue") ||
-        value.kind.Matches("EnumValue") || value.kind.Matches("ContractValue")) {
+    if state.preserveSourceTypes && (value.kind == .StructValue ||
+        value.kind == .EnumValue || value.kind == .ContractValue) {
         var result = declaredSemanticType(value.kind, value.declaration)
         var index u64 = 0
         while index < value.arguments.len() {
@@ -281,31 +281,31 @@ fn instantiateMonomorphType(
             None: panic("wrapper type argument is missing")
             Some(found): found
         }
-        const copyRead = value.kind.Matches("View") && value.declaration == 1 &&
+        const copyRead = value.kind == .View && value.declaration == 1 &&
             monomorphSourceTypeCopy(&source, &argument)
         const target = instantiateMonomorphType(&state, &source, &argument)
         value.arguments.restore(0, $argument)
         if copyRead return target
         return monomorphUnaryType(value.kind, value.declaration, $target)
     }
-    if value.kind.Matches("ContractValue") {
+    if value.kind == .ContractValue {
         return instantiateMonomorphContract(&state, &source, &value)
     }
-    if value.kind.Matches("StructValue") {
+    if value.kind == .StructValue {
         return instantiateMonomorphStruct(&state, &source, &value)
     }
-    if value.kind.Matches("EnumValue") {
+    if value.kind == .EnumValue {
         return instantiateMonomorphEnum(&state, &source, &value)
     }
     copySemanticType(&value)
 }
 
 fn monomorphWrapperType(kind semanticTypeKind) bool {
-    kind.Matches("Own") || kind.Matches("View") || kind.Matches("Edit") ||
-        kind.Matches("Array") || kind.Matches("Slice") || kind.Matches("Raw") ||
-        kind.Matches("RawConst") || kind.Matches("Task") ||
-        kind.Matches("Channel") || kind.Matches("Sender") ||
-        kind.Matches("Receiver")
+    kind == .Own || kind == .View || kind == .Edit ||
+        kind == .Array || kind == .Slice || kind == .Raw ||
+        kind == .RawConst || kind == .Task ||
+        kind == .Channel || kind == .Sender ||
+        kind == .Receiver
 }
 
 fn instantiateMonomorphContract(
@@ -387,7 +387,7 @@ fn instantiateMonomorphContract(
             var concrete = instantiateMonomorphType(
                 &state, &source, &substituted)
             const read = firBoolAt(&target.readParameters, parameterIndex)
-            if read && concrete.kind.Matches("View") &&
+            if read && concrete.kind == .View &&
                 concrete.arguments.len() == 1 {
                 var readTarget = match concrete.arguments.take(0) {
                     None: panic("read parameter target is missing")
@@ -445,7 +445,7 @@ fn instantiateMonomorphStruct(
     }
     const id = state.result.structs.len()
     discard addSemanticTableSymbol(&state.structs, key, id)
-    discard state.result.structs.add(emptyFirStruct())
+    discard state.result.structs.add(own emptyFirStruct())
     if state.result.instances.enabled {
         discard state.result.instances.records.add(firInstanceType(&source, &value))
     }
@@ -519,7 +519,7 @@ fn instantiateMonomorphStruct(
                     &state, &source, function, &value.arguments))
         }
     }
-    setArenaValue(&state.result.structs, id, $instance)
+    setArenaValue(&state.result.structs, id, $own instance)
     declaredSemanticType(.StructValue, id)
 }
 
@@ -538,7 +538,7 @@ fn instantiateMonomorphEnum(
     }
     const id = state.result.enums.len()
     discard addSemanticTableSymbol(&state.enums, key, id)
-    discard state.result.enums.add(emptyFirEnum())
+    discard state.result.enums.add(own emptyFirEnum())
     if state.result.instances.enabled {
         discard state.result.instances.variants.add(firInstanceType(&source, &value))
     }
@@ -568,7 +568,7 @@ fn instantiateMonomorphEnum(
                 var originalPayload = sourcePayload
                 var substituted = substituteSemanticType(
                     &originalPayload, &value.arguments)
-                if !instance.builtin || !substituted.kind.Matches("Void") {
+                if !instance.builtin || substituted.kind != .Void {
                     payload = .Some(instantiateMonomorphType(
                             &state, &source, &substituted))
                 }
@@ -582,6 +582,6 @@ fn instantiateMonomorphEnum(
         })
         variantIndex += 1
     }
-    setArenaValue(&state.result.enums, id, $instance)
+    setArenaValue(&state.result.enums, id, $own instance)
     declaredSemanticType(.EnumValue, id)
 }

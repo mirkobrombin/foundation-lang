@@ -13,7 +13,7 @@ fn newCCollectedTypes() cCollectedTypes {
         arrays = newArena<semanticType>()
         slices = newArena<semanticType>()
         functions = newArena<semanticType>()
-        functionTags = newSemanticSymbolTableWithBuckets(1024)
+        functionTags = newSemanticSymbolTable()
         channelPayloads = newArena<semanticType>()
     }
 }
@@ -28,7 +28,7 @@ fn cTypeArenaContains(
             None: panic("C type collection slot is empty")
             Some(found): found
         }
-        const same = if current.kind.Matches("Function") && value.kind.Matches("Function") {
+        const same = if current.kind == .Function && value.kind == .Function {
             cFunctionTypeTag(&current) == cFunctionTypeTag(&value)
         } else {
             sameSemanticType(&current, &value)
@@ -55,23 +55,23 @@ fn cCollectType(
         index += 1
     }
 
-    if value.kind.Matches("Array") {
+    if value.kind == .Array {
         if !cTypeArenaContains(&collected.arrays, &value) {
             discard collected.arrays.add(copySemanticType(&value))
         }
         return
     }
-    if value.kind.Matches("Function") {
+    if value.kind == .Function {
         if addSemanticTableSymbol(&collected.functionTags, cFunctionTypeTag(&value),
             0) {
             discard collected.functions.add(copySemanticType(&value))
         }
         return
     }
-    if (value.kind.Matches("View") || value.kind.Matches("Edit")) &&
+    if (value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1 {
         var target = semanticTypeArgument(&value, 0)
-        if target.kind.Matches("Slice") &&
+        if target.kind == .Slice &&
             !cTypeArenaContains(&collected.slices, &value) {
             discard collected.slices.add(copySemanticType(&value))
         }
@@ -236,7 +236,7 @@ fn cCollectFunctionTypes(
                 ChannelValue(channelValue): {
                     var channel = channelValue
                     cCollectType(&collected, &channel.payload)
-                    if !channel.payload.kind.Matches("Void") &&
+                    if channel.payload.kind != .Void &&
                         cTypeRequiresDrop(&program, &channel.payload) &&
                         !cTypeArenaContains(
                         &collected.channelPayloads, &channel.payload) {

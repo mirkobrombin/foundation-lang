@@ -4,12 +4,17 @@ import std.bytes
 import std.text
 
 struct nativeTrap {
+    deferred bool = false
     branch u64
     position sourceSpan
     message String
 }
 
 struct nativeMachine {
+    planned Option<irUnit> = .None
+    // The code emitted last expects to start on a cache line.
+    lined bool = false
+    paths own arena<nativeInlinePath> = newArena<nativeInlinePath>()
     library bool = false
     environment u64 = 0
     captureGuard bool = false
@@ -21,8 +26,8 @@ struct nativeMachine {
     entry u64 = 0
     entryParameters u64 = 0
     sites nativeSites = nativeSites {
-        calls = nativeReferences { names = newSemanticSymbolTable(64) }
-        literals = nativeReferences { names = newSemanticSymbolTable(256) }
+        calls = nativeReferences { names = newSemanticSymbolTable() }
+        literals = nativeReferences { names = newSemanticSymbolTable() }
     }
     bounds nativeBounds = nativeBounds {}
     induction Option<nativeCountedLoop> = .None
@@ -45,8 +50,10 @@ struct nativeMachine {
     variantOffsets own arena<u64> = newArena<u64>()
     variantBytes own arena<u64> = newArena<u64>()
     ownerSizes own arena<u64> = newArena<u64>()
+    owned own arena<nativeStorage> = newArena<nativeStorage>()
     records own arena<nativeLayoutState> = newArena<nativeLayoutState>()
     deferTrace bool = false
+    traceBlock Option<u64> = .None
     frameBytes u64 = 0
     peakBytes u64 = 0
     frameOperand u64 = 0
@@ -147,11 +154,24 @@ fn x64String(&machine nativeMachine, opcode u64, value String) void {
     x64(&machine, 0, 4)
 }
 
+fn x64SourceLine(&machine nativeMachine, line u64) void {
+    if machine.sites.lineOrigin == 0 {
+        x64(&machine, line, 4)
+        return
+    }
+    const offset = machine.stream.len()
+    discard machine.sites.lines.add(nativeSourceLine {
+        offset = offset
+        line = line
+    })
+    x64(&machine, 0, 4)
+}
+
 fn x64Location(&machine nativeMachine, span sourceSpan) void {
     if machine.deferTrace return
     // The fdn_frame begins at rbp-48. Line and column occupy bytes 32..39.
     x64(&machine, 0xf045c7, 3)
-    x64(&machine, span.line, 4)
+    x64SourceLine(&machine, span.line)
     x64(&machine, 0xf445c7, 3)
     x64(&machine, span.column, 4)
 }
@@ -193,7 +213,7 @@ fn x64TraceEnter(&machine nativeMachine, &function firFunction, input String) vo
     x64String(&machine, 0x158d48, cTraceFunctionName(&function))
     x64String(&machine, 0x0d8d48, file)
     x64(&machine, 0xb841, 2)
-    x64(&machine, function.sourceSpan.line, 4)
+    x64SourceLine(&machine, function.sourceSpan.line)
     x64(&machine, 0xb941, 2)
     x64(&machine, function.sourceSpan.column, 4)
     x64Call(&machine, "fdn_frame_enter")

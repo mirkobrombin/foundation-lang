@@ -158,6 +158,12 @@ void fdn_abi_panic(const fdn_string *message);
 size_t fdn_bounds_check(size_t index, size_t length);
 void *fdn_alloc(size_t size);
 void fdn_dealloc(void *value);
+
+/* Raw storage for unsafe code. The caller passes back the size it asked for. Allocation returns
+   NULL on failure. */
+void *foundation_runtime_memory_allocate(size_t size);
+void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size);
+void foundation_runtime_memory_release(void *value, size_t size);
 size_t fdn_total_allocations(void);
 size_t fdn_total_deallocations(void);
 size_t fdn_live_allocations(void);
@@ -271,10 +277,57 @@ static inline void fdn_frame_pop(fdn_frame *frame) {
 #endif
 }
 
+/* What a function shows in a trace, for a frame that is linked only when something
+   needs it. */
+typedef struct fdn_frame_site {
+    const char *package_name;
+    const char *function_name;
+    const char *source_file;
+    uint32_t line;
+    uint32_t column;
+} fdn_frame_site;
+
+/* The function that links the frame unlinks it before it returns, on a condition that the
+   compiler does not follow. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
+static inline void fdn_frame_need(fdn_frame *frame, bool *linked, const fdn_frame_site *site) {
+    if (*linked) return;
+#if defined(FOUNDATION_FREESTANDING)
+    fdn_frame_enter(frame, site->package_name, site->function_name, site->source_file,
+                    site->line, site->column);
+#else
+    frame->previous = fdn_frame_current_slot;
+    frame->package_name = site->package_name;
+    frame->function_name = site->function_name;
+    frame->source_file = site->source_file;
+    frame->line = site->line;
+    frame->column = site->column;
+    frame->native_boundary = 0;
+    fdn_frame_current_slot = frame;
+#endif
+    *linked = true;
+}
+
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+
+/* Locates a failure. The site is null when the frame is linked. */
+static inline void fdn_frame_fail(fdn_frame *frame, const fdn_frame_site *site, uint32_t line,
+                                  uint32_t column) {
+    bool linked = site == NULL;
+    fdn_frame_need(frame, &linked, site);
+    fdn_frame_location(frame, line, column);
+}
+
 static inline size_t fdn_bounds_check_at(size_t index, size_t length, fdn_frame *frame,
-                                         uint32_t line, uint32_t column) {
+                                         const fdn_frame_site *site, uint32_t line,
+                                         uint32_t column) {
     if (FDN_FRAME_UNLIKELY(index >= length)) {
-        fdn_frame_location(frame, line, column);
+        fdn_frame_fail(frame, site, line, column);
         return fdn_bounds_check(index, length);
     }
     return index;

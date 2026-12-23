@@ -26,7 +26,7 @@ fn nativeEvaluate(
 ) Option<i64> {
     if depth > 128 return .None
     const expression = cExpressionAt(&function, id)
-    if !expression.type.kind.Matches("I32") return .None
+    if expression.type.kind != .I32 return .None
     const firExpression { value type span } = expression
     discard type
     match value {
@@ -62,7 +62,7 @@ fn nativeFailure(&state nativeEvaluation) Option<nativeTerminator> {
 
 fn nativeLowerEntry(&function firFunction) Option<nativeTerminator> {
     if !function.hasBody || function.parameters.len() != 0 ||
-        !function.returnType.kind.Matches("I32") return .None
+        function.returnType.kind != .I32 return .None
     const body = function.body
     var block = cBlockAt(&function, body)
     if block.drops.len() != 0 return .None

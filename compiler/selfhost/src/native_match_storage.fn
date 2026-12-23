@@ -34,7 +34,7 @@ fn nativeMatchStorageAt(
         }
         _: {}
     }
-    if !subject.kind.Matches("EnumValue") return .None
+    if subject.kind != .EnumValue return .None
     const offset = nativeReserve(&machine, size) else { return .None }
     if !nativeStoreVariant(&machine, &function, id, offset) return .None
     x64(&machine, 0x858d48, 3)
@@ -64,7 +64,7 @@ fn nativeTakePayload(
         Some(id): {
             if monomorphU64Present(binding) return false
             const type = cLocalTypeAt(&function, id)
-            if !type.kind.Matches("EnumValue") return false
+            if type.kind != .EnumValue return false
             if cU64At(&machine.variantBytes, type.declaration) != size return false
             id
         }
@@ -77,13 +77,13 @@ fn nativeTakePayload(
                 nativeLoadField(&machine, source, width)
                 return nativeBindPayloadWord(&machine, id, &type)
             }
-            if type.kind.Matches("Own") || nativeCodeType(&type) {
+            if type.kind == .Own || nativeCodeType(&type) {
                 nativeLoadField(&machine, source, 8)
                 const target = nativeSlot(&machine, id)
                 x64InitializeElement(&machine, target, 8)
                 return !machine.failed
             }
-            if type.kind.Matches("EnumValue") && firBoolAt(&machine.tagOnly, type.declaration) {
+            if type.kind == .EnumValue && firBoolAt(&machine.tagOnly, type.declaration) {
                 nativeLoadField(&machine, source, 8)
                 return nativeBindPayloadWord(&machine, id, &type)
             }

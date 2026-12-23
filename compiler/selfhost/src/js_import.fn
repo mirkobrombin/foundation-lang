@@ -47,7 +47,7 @@ fn jsBoundary(&kind semanticType, value String) String {
     if isSemanticFloating(&kind) {
         return jsFloatValue(&kind, "fdnScalar(\"number\", " + value + ")")
     }
-    if kind.kind.Matches("StringValue") || kind.kind.Matches("Bool") {
+    if kind.kind == .StringValue || kind.kind == .Bool {
         return "fdnScalar(" + applicationJSONString(jsTypeScriptType(&kind)) + ", " + value + ")"
     }
     text.Copy(value)
@@ -62,7 +62,7 @@ fn jsEmitHostImport(
 ) void {
     var result = jsValueType(&function.returnType)
     const span = function.sourceSpan
-    if binding.module == "" || binding.name == "" || result.kind.Matches("Never") ||
+    if binding.module == "" || binding.name == "" || result.kind == .Never ||
         function.variadic || function.method || function.generic || function.taskFunction {
         discard jsFail(&state, "invalid JavaScript import signature", span)
         return
@@ -76,7 +76,7 @@ fn jsEmitHostImport(
     while index < function.parameters.len() {
         const local = goParameterAt(&function, index)
         var type = cLocalTypeAt(&function, local)
-        if type.kind.Matches("Edit") {
+        if type.kind == .Edit {
             discard jsFail(&state, "JavaScript imports cannot edit Foundation values", span)
             return
         }
@@ -101,7 +101,7 @@ fn jsEmitHostImport(
     }
     const call = "(0, " + moduleName + "[" + applicationJSONString(binding.name) + "])(" +
         arguments + ")"
-    if result.kind.Matches("Void") {
+    if result.kind == .Void {
         jsWrite(&state, indentation + call + ";\n")
     } else {
         if jsScalarType(&result) {

@@ -40,7 +40,7 @@ fn firI32Operation(operation firBinaryOperator, left i64, right i64) firI32Resul
 fn firI32LiteralAt(&function firFunction, id u64) Option<i64> {
     const firExpression { value type span } = firExpressionAt(&function, id)
     discard span
-    if !type.kind.Matches("I32") return .None
+    if type.kind != .I32 return .None
     match value {
         Integer(integer): firSignedLiteral(integer)
         _: .None
@@ -89,14 +89,14 @@ fn firFoldBinary(
     binary firBinaryExpression,
     &type semanticType
 ) firExpressionValue {
-    if type.kind.Matches("Bool") && !function.taskFunction {
+    if type.kind == .Bool && !function.taskFunction {
         if match binary.operation { And: true Or: true _: false } return .Binary(binary)
         const a = firIntegerLiteralAt(&function, binary.left) else { return .Binary(binary) }
         const b = firIntegerLiteralAt(&function, binary.right) else { return .Binary(binary) }
         const known = firCompareLiterals(binary.operation, a, b) else { return .Binary(binary) }
         return .Boolean(firBooleanExpression { value = known })
     }
-    if !type.kind.Matches("I32") return .Binary(binary)
+    if type.kind != .I32 return .Binary(binary)
     const left = firI32LiteralAt(&function, binary.left) else { return .Binary(binary) }
     const right = firI32LiteralAt(&function, binary.right) else { return .Binary(binary) }
     match firI32Operation(binary.operation, left, right) {

@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.text
 
 struct shellProject {
@@ -176,7 +177,7 @@ fn appendShellCell(
         contents = text.Copy(syntax)
         packageName = "fnsh"
     })
-    const scanResult { tokens diagnostics } = scan(text.Copy(syntax), sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(syntax), sourceID)
     const parseResult { program diagnostics as found } = parse($tokens, $diagnostics, false, target)
     var reported = found
     var file = own parsedProjectFile { program = program sourcePath = "<fnsh>" }

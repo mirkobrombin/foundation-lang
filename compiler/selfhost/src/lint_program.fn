@@ -27,8 +27,8 @@ fn lintExpressionShapeAt(&syntax program, id u64) lintExpressionShape {
     }
     const restored = match value {
         Unary(payload): {
-            if payload.operation.Matches("Not") || payload.operation.Matches("BitwiseNot") ||
-                payload.operation.Matches("Negate") {
+            if payload.operation == .Not || payload.operation == .BitwiseNot ||
+                payload.operation == .Negate {
                 shape.kind = 1
                 shape.first = payload.operand
             }
@@ -90,7 +90,7 @@ fn lintExpressionShapeAt(&syntax program, id u64) lintExpressionShape {
         MatchValue(payload): expressionValue.MatchValue(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    syntax.expressions.restore(id, $expressionNode { value = restored span = span })
+    syntax.expressions.restore(id, $own expressionNode { value = restored span = span })
     shape
 }
 
@@ -178,7 +178,7 @@ fn findLintUpperCaseBindings(
             Spawn(payload): expressionValue.Spawn(payload)
             FunctionValue(payload): expressionValue.FunctionValue(payload)
         }
-        syntax.expressions.restore(id, $expressionNode { value = restored span = span })
+        syntax.expressions.restore(id, $own expressionNode { value = restored span = span })
         id += 1
     }
 }
@@ -205,7 +205,7 @@ fn findLintArmBindings(
                         &findings,
                         "FCS8001",
                         "payload binding " + name +
-                            " starts with an upper-case letter and reads like a variant",
+                        " starts with an upper-case letter and reads like a variant",
                         span
                     )
                 }
@@ -323,7 +323,7 @@ fn lintStatementShapeAt(&syntax program, id u64) own lintStatementShape {
         AssumeValue(payload): statementValue.AssumeValue(payload)
         ProveValue(payload): statementValue.ProveValue(payload)
     }
-    syntax.statements.restore(id, $statementNode { value = restored span = span })
+    syntax.statements.restore(id, $own statementNode { value = restored span = span })
     shape
 }
 
@@ -432,7 +432,7 @@ fn lintResultType(&syntax program, &model semanticModel, expression u64) bool {
         Some(found): found
     }
     const declaration = type.declaration
-    const enumType = type.kind.Matches("EnumValue")
+    const enumType = type.kind == .EnumValue
     model.expressionTypes.restore(expression, $type)
     if !enumType || declaration >= syntax.enums.len() return false
     const value = match syntax.enums.take(declaration) {
@@ -454,7 +454,7 @@ fn lintDiscardReason(source String, span sourceSpan) bool {
         None: {}
         Some(comment): {
             if !text.IsEmpty(symbolTrim(
-                applicationSlice(current, comment + 2, text.ByteLen(current)))) {
+                    applicationSlice(current, comment + 2, text.ByteLen(current)))) {
                 return true
             }
         }

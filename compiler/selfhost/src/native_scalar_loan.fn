@@ -13,7 +13,7 @@ fn nativePinScalars(&machine nativeMachine, &function firFunction) void {
         const id = i
         i += 1
         const kind = firExpressionTypeKind(&function, id)
-        if kind.Matches("Function") {
+        if kind == .Function {
             var closure = match nativeOperand(&function, id) {
                 Closure(found): found
                 _: { continue }
@@ -28,7 +28,7 @@ fn nativePinScalars(&machine nativeMachine, &function firFunction) void {
             }
             continue
         }
-        if kind.Matches("Raw") || kind.Matches("RawConst") {
+        if kind == .Raw || kind == .RawConst {
             var call = match nativeOperand(&function, id) {
                 Call(found): found
                 _: { continue }
@@ -41,7 +41,7 @@ fn nativePinScalars(&machine nativeMachine, &function firFunction) void {
             setArenaValue<u64>(&machine.registers, local, 0)
             continue
         }
-        if !kind.Matches("Edit") continue
+        if kind != .Edit continue
         var type = cExpressionTypeAt(&function, id)
         if !nativeScalarLoan(&type) continue
         match nativeOperand(&function, id) {
@@ -81,10 +81,10 @@ fn nativeScalarPointer(&machine nativeMachine, &function firFunction, id u64) bo
         _: { return false }
     }
     var type = cLocalTypeAt(&function, local)
-    if type.kind.Matches("StructValue") || firRecordLoan(&type) {
+    if type.kind == .StructValue || firRecordLoan(&type) {
         return nativeLoanAddress(&machine, &function, source)
     }
-    if nativeValueWord(type.kind) || type.kind.Matches("StringValue") {
+    if nativeValueWord(type.kind) || type.kind == .StringValue || type.kind == .Function {
         if nativeRegister(&machine, local) != 0 return false
         nativeForget(&machine.bounds, local)
         if nativeAlias(&machine, local) {
@@ -93,7 +93,9 @@ fn nativeScalarPointer(&machine nativeMachine, &function firFunction, id u64) bo
             x64(&machine, 0x858d48, 3)
         }
     } else {
-        if !nativeWordEdit(&type) && !nativeScalarLoan(&type) return false
+        if !nativeWordEdit(&type) && !nativeScalarLoan(&type) && !nativeCodeEdit(&type) {
+            return false
+        }
         x64(&machine, 0x858b48, 3)
     }
     const offset = nativeSlot(&machine, local)

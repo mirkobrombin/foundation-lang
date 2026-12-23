@@ -1,0 +1,260 @@
+package foundation.compiler
+
+/// The tables of a register unit. Passes read their records far more often than
+/// they write them, so each record is packed into a few words of one block.
+fn irOperationCode(operation irOperation) u64 {
+    match operation {
+        Empty: 0
+        Copy: 1
+        Extend: 2
+        Add: 3
+        Subtract: 4
+        Multiply: 5
+        And: 6
+        Or: 7
+        Xor: 8
+        ShiftLeft: 9
+        ShiftRight: 10
+        Negate: 11
+        Not: 12
+        Divide: 13
+        Load: 14
+        Store: 15
+        Fill: 16
+        Address: 17
+        Set: 18
+        Check: 19
+        Call: 20
+        Enter: 21
+        Leave: 22
+        Branch: 23
+        Jump: 24
+        Return: 25
+        Panic: 26
+    }
+}
+
+/// The operations in the order of their codes.
+fn irOperationNames() [27]irOperation {
+    [
+        .Empty, .Copy, .Extend, .Add, .Subtract, .Multiply, .And,
+        .Or, .Xor, .ShiftLeft, .ShiftRight, .Negate, .Not, .Divide,
+        .Load, .Store, .Fill, .Address, .Set, .Check, .Call,
+        .Enter, .Leave, .Branch, .Jump, .Return, .Panic
+    ]
+}
+
+fn irFlag(value bool, bit u64) u64 {
+    if value { irBit() << bit } else { 0 }
+}
+
+/// Put two numbers into one word.
+fn irPair(low u64, high u64) u64 {
+    if low >> 32 != 0 || high >> 32 != 0 { panic("register unit is too large") }
+    low | (high << 32)
+}
+
+fn irLow(word u64) u64 { word & 0xffffffff }
+
+fn irSmall(value u64, bit u64) u64 {
+    if value > 255 { panic("register instruction field is too large") }
+    value << bit
+}
+
+struct irInstructions {
+    words wordTable = newWordTable()
+    names [27]irOperation = irOperationNames()
+
+    fn len(self) u64 { self.words.length / 7 }
+
+    fn at(&self, id u64) irInstruction {
+        const row = self.words.row(id * 7, 7)
+        // SAFETY: The table holds seven words from here on.
+        unsafe {
+            const shape = *row
+            const first = *(row + 1)
+            const second = *(row + 2)
+            const place = *(row + 5)
+            const next = *(row + 6)
+            return irInstruction {
+                operation = self.names[usize.From(shape & 255)]
+                wide = (shape & 256) != 0
+                signed = (shape & 512) != 0
+                remainder = (shape & 1024) != 0
+                frame = (shape & 2048) != 0
+                memory = (shape & 4096) != 0
+                target = irLow(first)
+                left = first >> 32
+                right = irLow(second)
+                literal = *(row + 3)
+                index = second >> 32
+                scale = (shape >> 40) & 255
+                displacement = *(row + 4)
+                width = (shape >> 16) & 255
+                condition = (shape >> 24) & 255
+                trap = (shape >> 32) & 255
+                site = irLow(place)
+                taken = irLow(next)
+                other = next >> 32
+                call = place >> 32
+            }
+        }
+    }
+
+    fn set(&self, id u64, item irInstruction) void {
+        const row = self.words.row(id * 7, 7)
+        const shape = irOperationCode(item.operation) | irFlag(item.wide, 8) | irFlag(item.signed, 9) |
+            irFlag(item.remainder, 10) | irFlag(item.frame, 11) | irFlag(item.memory, 12) |
+            irSmall(item.width, 16) | irSmall(item.condition, 24) | irSmall(item.trap, 32) |
+            irSmall(item.scale, 40)
+        // SAFETY: The table holds seven words from here on.
+        unsafe {
+            *row = shape
+            *(row + 1) = irPair(item.target, item.left)
+            *(row + 2) = irPair(item.right, item.index)
+            *(row + 3) = item.literal
+            *(row + 4) = item.displacement
+            *(row + 5) = irPair(item.site, item.call)
+            *(row + 6) = irPair(item.taken, item.other)
+        }
+    }
+
+    fn add(&self, item irInstruction) u64 {
+        const id = self.words.extend(7) / 7
+        self.set(id, item)
+        id
+    }
+}
+
+struct irBlocks {
+    words wordTable = newWordTable()
+
+    fn len(self) u64 { self.words.length / 5 }
+
+    fn at(&self, id u64) irBlock {
+        const row = self.words.row(id * 5, 5)
+        // SAFETY: The table holds five words from here on.
+        unsafe {
+            const flags = *(row + 4)
+            return irBlock {
+                start = *row
+                end = *(row + 1)
+                weight = *(row + 2)
+                cold = (flags & 1) != 0
+                aside = (flags & 2) != 0
+                begun = (flags & 4) != 0
+                referenced = (flags & 8) != 0
+                loop = *(row + 3)
+                kept = (flags & 16) != 0
+            }
+        }
+    }
+
+    fn set(&self, id u64, block irBlock) void {
+        const row = self.words.row(id * 5, 5)
+        // SAFETY: The table holds five words from here on.
+        unsafe {
+            *row = block.start
+            *(row + 1) = block.end
+            *(row + 2) = block.weight
+            *(row + 3) = block.loop
+            *(row + 4) = irFlag(block.cold, 0) | irFlag(block.aside, 1) | irFlag(block.begun, 2) |
+                irFlag(block.referenced, 3) | irFlag(block.kept, 4)
+        }
+    }
+
+    fn add(&self, block irBlock) u64 {
+        const id = self.words.extend(5) / 5
+        self.set(id, block)
+        id
+    }
+}
+
+struct irValues {
+    words wordTable = newWordTable()
+
+    fn len(self) u64 { self.words.length / 3 }
+
+    fn at(&self, id u64) irValue {
+        const row = self.words.row(id * 3, 3)
+        // SAFETY: The table holds three words from here on.
+        unsafe {
+            return irValue { register = *row literal = *(row + 1) temporary = *(row + 2) != 0 }
+        }
+    }
+
+    fn set(&self, id u64, value irValue) void {
+        const row = self.words.row(id * 3, 3)
+        // SAFETY: The table holds three words from here on.
+        unsafe {
+            *row = value.register
+            *(row + 1) = value.literal
+            *(row + 2) = irFlag(value.temporary, 0)
+        }
+    }
+
+    fn add(&self, value irValue) u64 {
+        const id = self.words.extend(3) / 3
+        self.set(id, value)
+        id
+    }
+}
+
+struct irCalls {
+    words wordTable = newWordTable()
+
+    fn len(self) u64 { self.words.length / 6 }
+
+    fn at(&self, id u64) irCall {
+        const row = self.words.row(id * 6, 6)
+        // SAFETY: The table holds six words from here on.
+        unsafe {
+            const flags = *(row + 5)
+            return irCall {
+                function = *row
+                symbol = *(row + 1)
+                first = *(row + 2)
+                count = *(row + 3)
+                declared = *(row + 4)
+                indirect = (flags & 1) != 0
+                leaf = (flags & 2) != 0
+            }
+        }
+    }
+
+    fn add(&self, call irCall) u64 {
+        const at = self.words.extend(6)
+        const row = self.words.row(at, 6)
+        // SAFETY: The table holds six words from here on.
+        unsafe {
+            *row = call.function
+            *(row + 1) = call.symbol
+            *(row + 2) = call.first
+            *(row + 3) = call.count
+            *(row + 4) = call.declared
+            *(row + 5) = irFlag(call.indirect, 0) | irFlag(call.leaf, 1)
+        }
+        at / 6
+    }
+}
+
+struct irLoopTable {
+    words wordTable = newWordTable()
+
+    fn len(self) u64 { self.words.length / 3 }
+
+    fn at(&self, id u64) irLoopEdges {
+        irLoopEdges {
+            parent = self.words.at(id * 3)
+            before = self.words.at(id * 3 + 1)
+            after = self.words.at(id * 3 + 2)
+        }
+    }
+
+    fn add(&self, edges irLoopEdges) u64 {
+        const at = self.words.add(edges.parent)
+        discard self.words.add(edges.before)
+        discard self.words.add(edges.after)
+        at / 3
+    }
+}

@@ -67,7 +67,7 @@ fn applicationCollectActivationError(
         None: panic("application service plan slot is empty")
         Some(value): value
     }
-    if !plan.lifetime.Matches("Transient") {
+    if plan.lifetime != .Transient {
         model.services.restore(planIndex, $plan)
         return
     }
@@ -260,7 +260,7 @@ fn applicationStoredFieldName(
             Some(value): value
         }
         model.order.restore(index, current)
-        if applicationServiceLifetimeAt(&model, current).Matches(lifetime.Name()) &&
+        if applicationServiceLifetimeAt(&model, current) == lifetime &&
             applicationServiceFieldName(&program, current) == base {
             occurrence += 1
         }
@@ -365,12 +365,12 @@ fn applicationEmitConstruction(
                 Some(value): value
             }
             const providerLifetime = applicationServiceLifetimeAt(&model, providerID)
-            if providerLifetime.Matches("Singleton") {
+            if providerLifetime == .Singleton {
                 value = ("self." if context.applicationReceiver else "") +
                     applicationStoredFieldName(
                     &program, &model, providerID, .Singleton)
             } else {
-                if providerLifetime.Matches("Scoped") {
+                if providerLifetime == .Scoped {
                     value = (context.scopeName + "." if context.scopeReceiver else "") +
                         applicationStoredFieldName(
                         &program, &model, providerID, .Scoped)
@@ -466,7 +466,7 @@ fn applicationIsResult(
     &program firProgram,
     &type semanticType
 ) bool {
-    if !type.kind.Matches("EnumValue") || type.arguments.len() != 2 ||
+    if type.kind != .EnumValue || type.arguments.len() != 2 ||
         type.declaration >= program.enums.len() {
         return false
     }
@@ -480,9 +480,9 @@ fn applicationIsResult(
 }
 
 fn applicationTypeIsVoid(&value semanticType) bool {
-    value.kind.Matches("Void")
+    value.kind == .Void
 }
 
 fn applicationTypeIsNever(&value semanticType) bool {
-    value.kind.Matches("Never")
+    value.kind == .Never
 }

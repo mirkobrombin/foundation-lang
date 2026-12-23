@@ -11,11 +11,11 @@ fn firPackedPlace(&program firProgram, &function firFunction, target u64) bool {
             Field(field): {
                 id = field.base
                 var base = cExpressionTypeAt(&function, id)
-                if (base.kind.Matches("Own") || base.kind.Matches("View") ||
-                    base.kind.Matches("Edit")) && base.arguments.len() == 1 {
+                if (base.kind == .Own || base.kind == .View ||
+                    base.kind == .Edit) && base.arguments.len() == 1 {
                     base = semanticTypeArgument(&base, 0)
                 }
-                if !base.kind.Matches("StructValue") return false
+                if base.kind != .StructValue return false
                 const record = cStructAt(&program, base.declaration)
                 if record.packed return true
             }
@@ -94,7 +94,7 @@ struct firUpdatePlan {
 
 fn firPlanUpdate(operation firAssignmentOperator, kind semanticTypeKind) firUpdatePlan {
     const binary = firUpdateOperator(operation)
-    const release = kind.Matches("StringValue")
+    const release = kind == .StringValue
     if release && !match binary { Add: true _: false } {
         panic("invalid string update")
     }

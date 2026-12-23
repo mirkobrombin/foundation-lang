@@ -198,8 +198,8 @@ fn lowerSemanticExpression(
                         &blockMap,
                         payload.operand
                     )
-                    const direct = payload.operation.Matches("Transfer") ||
-                        payload.operation.Matches("New")
+                    const direct = payload.operation == .Transfer ||
+                        payload.operation == .New
                     if direct {
                         lowered = operand
                     }
@@ -388,7 +388,7 @@ fn lowerSemanticExpression(
     if semanticProofSafeAt(&model, expression) {
         setFirExpressionProved(&function, lowered, true)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     setLowerMap(&expressionMap, expression, lowered)
@@ -418,7 +418,7 @@ fn lowerSemanticEmptyExpression(
     var receiver = lowerSemanticExpression(
         &source, &model, &function, &expressionMap,
         &statementMap, &blockMap, operand)
-    if target.kind.Matches("Len") {
+    if target.kind == .Len {
         var restored Option<callTarget> = .Some(target)
         model.callTargets.restore(expression, $restored)
         return addFirExpression(
@@ -430,9 +430,9 @@ fn lowerSemanticEmptyExpression(
             span
         )
     }
-    if (target.kind.Matches("Method") ||
-        target.kind.Matches("ConstrainedMethod")) &&
-        target.receiverType.kind.Matches("View") {
+    if (target.kind == .Method ||
+        target.kind == .ConstrainedMethod) &&
+        target.receiverType.kind == .View {
         receiver = addFirExpression(
             &function,
             $firExpressionValue.Ownership(firOwnershipExpression {
@@ -446,10 +446,10 @@ fn lowerSemanticEmptyExpression(
     discard arguments.add(receiver)
     var argumentParameters = newArena<u64>()
     discard argumentParameters.add(0)
-    const kind = if target.kind.Matches("ContractMethod") {
+    const kind = if target.kind == .ContractMethod {
         firCallKind.ContractValue
     } else {
-        if target.kind.Matches("ConstrainedMethod") {
+        if target.kind == .ConstrainedMethod {
             firCallKind.Constrained
         } else {
             firCallKind.Function
@@ -737,14 +737,14 @@ fn lowerSemanticCallExpression(
             implicitRead = true
         }), unarySemanticType(.View, stringSemanticType()), span))
     }
-    const lowersArguments = !target.kind.Matches("OffsetOf")
-    const skipsName = target.kind.Matches("Syscall") && target.fieldPath.len() != 0
+    const lowersArguments = target.kind != .OffsetOf
+    const skipsName = target.kind == .Syscall && target.fieldPath.len() != 0
     while lowersArguments && !call.arguments.IsEmpty() {
         const argument = match call.arguments.PopFront() {
             None: panic("call argument list invariant failed")
             Some(argument): argument
         }
-        if (skipsName && index == 0) || (target.kind.Matches("CCallback") && index == 1) {
+        if (skipsName && index == 0) || (target.kind == .CCallback && index == 1) {
             pending.PushFront(argument)
             index += 1
             continue
@@ -824,7 +824,7 @@ fn lowerSemanticCallExpression(
                 &model, &function, expression, $target, $value, span)
         }
     }
-    if target.kind.Matches("Channel") {
+    if target.kind == .Channel {
         var payload = invalidSemanticType()
         if target.typeArguments.len() != 0 {
             payload = lowerSemanticTypeAt(&target.typeArguments, 0)

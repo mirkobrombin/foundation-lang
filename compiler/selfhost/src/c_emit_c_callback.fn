@@ -15,7 +15,7 @@ fn cEmitCallbackThunk(
     once bool
 ) void {
     var result = semanticTypeArgument(&nativeType, 0)
-    const returnsVoid = result.kind.Matches("Void")
+    const returnsVoid = result.kind == .Void
     const resultName = cTypeName(&result)
     const name = cCallbackThunkName(&nativeType, dataParameter, once)
     cWrite(&builder, "static " + resultName + " " + name + "(")
@@ -145,7 +145,7 @@ fn cEmitCallbackValue(
     var owner = semanticTypeArgument(&valueType, 0)
     const indent = cIndent(depth)
     const value = cNextTemporary(&state)
-    cEmitLocation(&builder, span, depth)
+    cEmitLocation(&builder, &state, span, depth)
     cWrite(&builder, indent + cTypeName(&valueType) + " " + value +
         " = fdn_alloc(sizeof(*" + value + "));\n")
     cWrite(&builder, indent + "*" + value + " = (" + cTypeName(&owner) + "){0};\n")

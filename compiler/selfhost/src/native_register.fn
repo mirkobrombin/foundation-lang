@@ -37,6 +37,16 @@ fn nativeClaimRegister(
     rank
 }
 
+fn nativeWideInteger(kind semanticTypeKind) bool {
+    match kind {
+        Usize: true
+        Isize: true
+        U64: true
+        I64: true
+        _: false
+    }
+}
+
 fn nativeAllocate(&machine nativeMachine, &function firFunction) bool {
     var tree = firScopeTreeFor(&function)
     var masks = nativeScopeMasks {}
@@ -53,7 +63,7 @@ fn nativeAllocate(&machine nativeMachine, &function firFunction) bool {
         const scope = cU64At(&tree.scopes, local)
         if scope == 0 continue
         const type = cLocalTypeAt(&function, local)
-        if !type.kind.Matches("Usize") continue
+        if !nativeWideInteger(type.kind) continue
         const priority = cU64At(&tree.depths, scope)
         setArenaValue<u64>(&machine.registers, local, priority)
     }
@@ -187,7 +197,10 @@ fn nativeImmediateUpdate(
         Multiply: bounded
         _: false
     }
-    if !safe { nativeGuard(&machine, 0x83, span, "arithmetic error: usize overflow") }
+    if !safe {
+        const kind = cLocalTypeAt(&function, local).kind
+        nativeGuard(&machine, 0x83, span, firIntegerOverflow(kind))
+    }
     true
 }
 
@@ -195,7 +208,7 @@ fn nativeImmediateUpdate(
 fn nativePreserve(&machine nativeMachine, callee bool, save bool) void {
     var register u64 = if callee { 4 } else { 0 }
     var end = register + 4
-    if callee && machine.deferTrace {
+    if callee && machine.resume.allocation == 0 {
         end = register
         var local u64 = 0
         while local < machine.registers.len() {

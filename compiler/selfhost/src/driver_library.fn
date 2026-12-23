@@ -363,6 +363,12 @@ fn compileCompilerLibraryUnit(
     const llvmBackend = match options.backend {
         Llvm: true
         Native: {
+            if build.fnPackageLibrary {
+                var shared = monomorphizeSharedPackageProgram(
+                    &lowered.program, packageName, 0, &options.fnRoots)
+                return writeNativeProgramObject(&shared, identity, object,
+                    .None, .LinkInput, true, false)
+            }
             return writeNativeObject(&lowered.program, identity, object, .None,
                 .None, .LinkInput, .Some(text.Copy(packageName)))
         }
@@ -676,9 +682,9 @@ fn runCompilerBuildFnLibrary(
         return 2
     }
     match options.backend {
-        Native: { return 2 }
+        Native: {}
         C: {
-            compilerProcessFailure("package shared libraries require the LLVM backend")
+            compilerProcessFailure("shared exports need LLVM or Forge")
             return 2
         }
         Llvm: {}
@@ -779,12 +785,9 @@ fn runCompilerBuildLibrary(
     if !addCompilerPackageNativeOptions(input, .Production, target.platform, &options) return 1
     if options.sharedPackages.len() != 0 {
         match options.backend {
-            Native: {
-                compilerProcessFailure("shared package dependencies require the LLVM backend")
-                return 2
-            }
+            Native: {}
             C: {
-                compilerProcessFailure("shared package dependencies require the LLVM backend")
+                compilerProcessFailure("shared imports need LLVM or Forge")
                 return 2
             }
             Llvm: {}

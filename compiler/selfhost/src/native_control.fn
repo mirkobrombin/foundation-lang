@@ -21,7 +21,28 @@ fn nativeFlowBlock(
     &ended bool
 ) bool {
     var block = firBlockAt(&function, id)
-    nativeBlockBody(&machine, &function, &block, depth, .None, &ended)
+    const guarded = match machine.traceBlock {
+        Some(selected): id == selected
+        None: false
+    }
+    if guarded {
+        machine.deferTrace = false
+        nativePreserve(&machine, false, true)
+        x64TraceEnter(&machine, &function, "")
+        nativePreserve(&machine, false, false)
+    }
+    const ok = nativeBlockBody(
+        &machine, &function, &block, depth, .None, &ended)
+    if guarded {
+        if !ended {
+            nativePreserve(&machine, false, true)
+            x64(&machine, 0xd07d8d48, 4)
+            x64Call(&machine, "fdn_frame_leave")
+            nativePreserve(&machine, false, false)
+        }
+        machine.deferTrace = true
+    }
+    ok
 }
 
 fn nativeResultExit(
@@ -83,25 +104,33 @@ fn nativeEffect(
 ) bool {
     if depth > 64 return false
     const firExpression { value type span } = firExpressionAt(&function, id)
-    ended = type.kind.Matches("Never")
+    ended = type.kind == .Never
     match value {
         Conditional(choice): {
-            if !ended && !type.kind.Matches("Void") return false
+            if !ended && type.kind != .Void return false
             return nativeChoice(&machine, &function, choice, .Empty, 0, depth + 1)
         }
         MatchValue(found): {
-            if !ended && !type.kind.Matches("Void") return false
+            if !ended && type.kind != .Void return false
             var selection = found
             return nativeMatch(&machine, &function, &selection, span, depth, true, 0)
         }
         TaskWait(wait): {
-            if !type.kind.Matches("Void") return false
+            if type.kind != .Void return false
             nativeTaskWait(&machine, &function, wait, 0)
         }
         Call(call): {
             if !nativeEffectCall(&machine, &function, id) return false
             if firMessageDiverges(call.kind) { ended = true }
             !machine.failed
+        }
+        Local(found): {
+            discard found
+            type.kind == .Void
+        }
+        Move(found): {
+            discard found
+            type.kind == .Void
         }
         _: false
     }
@@ -146,6 +175,9 @@ fn nativeEmitStatement(
             var region = lowerLoopTest(&function, loop.condition)
             if firLoopSkipped(&region) return true
             const mark = machine.bounds.trail.len()
+            if nativeDynamicFill(&machine, &function, &block, position, loop) {
+                return !machine.failed
+            }
             const counted = if machine.expressionWrites {
                 Option<nativeCountedLoop>.None
             } else {
@@ -233,12 +265,12 @@ fn nativeEmitStatement(
             const firReturnStatement { value as selected drops } = returned
             var cleanups = drops
             const result = selected else {
-                if !function.returnType.kind.Matches("Void") return false
+                if function.returnType.kind != .Void return false
                 if !nativeExitDrops(&machine, &function, &cleanups, false) return false
                 return nativeVoidExit(&machine)
             }
             if nativeTerminalEffect(&machine, &function, result, depth) return !machine.failed
-            if function.returnType.kind.Matches("Void") {
+            if function.returnType.kind == .Void {
                 var terminal = false
                 if !nativeEffect(&machine, &function, result, depth, &terminal) return false
                 if terminal return true
@@ -246,10 +278,10 @@ fn nativeEmitStatement(
                 return nativeVoidExit(&machine)
             }
             const indirect = nativeIndirectResult(&machine, &function.returnType)
-            const variant = function.returnType.kind.Matches("EnumValue")
+            const variant = function.returnType.kind == .EnumValue
             var slot = nativeResultSlot { offset = 0 size = 0 }
-            if indirect || function.returnType.kind.Matches("StructValue") ||
-                function.returnType.kind.Matches("Array") {
+            if indirect || function.returnType.kind == .StructValue ||
+                function.returnType.kind == .Array {
                 const staged = nativeStageResult(&machine, &function, result) else {
                     return false
                 }
@@ -331,26 +363,28 @@ fn nativeBlockBody(
         None: {}
     }
     if !nativeDrops(&machine, &block.drops) return false
-    if depth == 0 && function.returnType.kind.Matches("Void") {
+    if depth == 0 && function.returnType.kind == .Void {
         return nativeVoidExit(&machine)
     }
     depth != 0
 }
 
 fn nativeLocalSize(&machine nativeMachine, &type semanticType) Option<u64> {
-    if type.kind.Matches("EnumValue") {
+    if type.kind == .EnumValue {
         const width = cU64At(&machine.variantBytes, type.declaration)
         if width == 0 return .None
         return .Some(width)
     }
-    if type.kind.Matches("Channel") return .Some(16)
+    if type.kind == .Void return .Some(0)
+    if type.kind == .Channel return .Some(16)
     if nativeEndpoint(type.kind) || nativeBorrowedContract(&type) return .Some(8)
-    if type.kind.Matches("Task") || nativeCodeType(&type) || isCSemanticFunction(&type) {
+    if type.kind == .Task || nativeCodeType(&type) || isCSemanticFunction(&type) {
         return .Some(8)
     }
-    if type.kind.Matches("StringValue") return .Some(24)
+    if type.kind == .StringValue return .Some(24)
     if nativeSliceType(&type) return .Some(16)
-    if nativeValueWord(type.kind) || nativeStringLoanType(&type) || nativeScalarLoan(&type) {
+    if nativeValueWord(type.kind) || nativeStringLoanType(&type) || nativeScalarLoan(&type) ||
+        nativeArrayLoan(&type) || nativeCodeEdit(&type) {
         return .Some(8)
     }
     .None
@@ -375,7 +409,7 @@ fn nativePlanLocal(
         }
         None: {}
     }
-    const owner = type.kind.Matches("Own")
+    const owner = type.kind == .Own
     const handle = nativeOwnerView(&type)
     const borrowed = handle || firRecordLoan(&type) || nativeVariantLoan(&machine, &type)
     var stored = if owner || borrowed {
@@ -384,16 +418,17 @@ fn nativePlanLocal(
         if handle {
             if payload.arguments.len() != 1 return .None
             payload = semanticTypeArgument(&payload, 0)
-            if !payload.kind.Matches("StructValue") return .None
+            if payload.kind != .StructValue {
+                discard machine.fieldStarts.add(0)
+                discard machine.ownerSizes.add(0)
+                discard machine.dropStarts.add(machine.dropSteps.len())
+                return .Some(8)
+            }
         }
-        if !payload.kind.Matches("StructValue") &&
-            !(owner && payload.kind.Matches("Array")) &&
-            !(borrowed && payload.kind.Matches("EnumValue")) {
-            return .None
-        }
+        if !owner && payload.kind != .StructValue && payload.kind != .EnumValue return .None
         payload
     } else { copySemanticType(&type) }
-    if stored.kind.Matches("Array") && stored.declaration == 0 {
+    if stored.kind == .Array && stored.declaration == 0 {
         if owner || borrowed || stored.arguments.len() != 1 return .None
         discard machine.fieldStarts.add(1)
         discard machine.ownerSizes.add(0)
@@ -402,7 +437,7 @@ fn nativePlanLocal(
         return .Some(8)
     }
     var start u64 = 0
-    const width = if stored.kind.Matches("StructValue") {
+    const width = if stored.kind == .StructValue {
         const plan = nativeRecordLayout(&machine, &program, stored.declaration, 0) else {
             return .None
         }
@@ -410,7 +445,7 @@ fn nativePlanLocal(
         start = plan.start
         plan.size
     } else {
-        if stored.kind.Matches("Array") {
+        if stored.kind == .Array {
             const layout = nativeStorageFor(&machine, &program, &stored, 0) else { return .None }
             start = layout.stride
             firAlignUp(layout.count * layout.stride, 8)
@@ -425,7 +460,7 @@ fn nativePlanLocal(
     discard machine.dropStarts.add(firstDrop)
     if borrowed return .Some(8)
     if nativeCodeType(&stored) {
-        if stored.kind.Matches("Function") {
+        if stored.kind == .Function {
             discard machine.dropSteps.add(.Member(nativeStorage { stride = 8 cleanup = .Closure }))
         }
         return .Some(8)
@@ -436,15 +471,15 @@ fn nativePlanLocal(
 }
 
 fn nativeLocalTypeName(&program firProgram, &type semanticType) String {
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
         const record = cStructAt(&program, type.declaration)
         return "struct " + record.name
     }
-    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+    if type.kind == .EnumValue && type.declaration < program.enums.len() {
         const declaration = cEnumAt(&program, type.declaration)
         return "enum " + declaration.name
     }
-    if type.kind.Matches("Own") && type.arguments.len() == 1 {
+    if type.kind == .Own && type.arguments.len() == 1 {
         var payload = semanticTypeArgument(&type, 0)
         return "own " + nativeLocalTypeName(&program, &payload)
     }
@@ -477,15 +512,15 @@ fn nativeStack(
             return .None
         }
         size += width
-        if width >= 16 && type.kind.Matches("StructValue") {
+        if width >= 16 && type.kind == .StructValue {
             const plan = nativeKnownRecord(&machine, type.declaration) else { return .None }
             if plan.alignment == 16 { size = firAlignUp(size, 16) }
         }
-        if type.kind.Matches("EnumValue") && cU64At(&machine.variantOffsets, type.declaration) == 16 {
+        if type.kind == .EnumValue && cU64At(&machine.variantOffsets, type.declaration) == 16 {
             size = firAlignUp(size, 16)
         }
-        if size > 32768 {
-            compilerProcessFailure("native stack frame exceeds 32768 bytes in " + function.name)
+        if size > nativeStorageLimit() {
+            compilerProcessFailure("native stack frame is too large in " + function.name)
             return .None
         }
         const wrap u64 = 4294967296
@@ -513,18 +548,18 @@ fn nativeProgramEntry(
 ) bool {
     if !function.hasBody || function.taskFunction || function.parameters.len() > 1 return false
     if testing {
-        if function.parameters.len() != 0 || !function.returnType.kind.Matches("Void") {
+        if function.parameters.len() != 0 || function.returnType.kind != .Void {
             return false
         }
         nativeTestEntry(&machine, teardown)
     } else {
-        if !function.returnType.kind.Matches("I32") return false
+        if function.returnType.kind != .I32 return false
     }
     if function.parameters.len() == 1 {
         const parameter = cU64At(&function.parameters, 0)
         var type = cLocalTypeAt(&function, parameter)
         if !firStringSlice(&type) return false
-        nativeArgumentEntry(&machine)
+        nativeMainEntry(&machine, true, teardown)
     }
     const closed = if !testing && machine.entryParameters == 0 && !hasExports {
         nativeLowerEntry(&function)
@@ -546,6 +581,7 @@ fn nativeProgramEntry(
         None: {
             nativeVariantLayouts(&machine, &program)
             if !nativeContractLayouts(&machine, &program) return false
+            if !testing && machine.entry == 0 { nativeMainEntry(&machine, false, teardown) }
             var entry = nativeCallTarget {}
             const id = program.main
             if !nativeEmitUnit(&machine, &program, &function, id, input, &entry) return false

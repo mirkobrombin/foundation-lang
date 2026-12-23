@@ -17,13 +17,12 @@ fn firBackendProgram(
     &source firProgram,
     testEntry Option<u64>,
     library Option<String>,
-    firstLibraryRoot u64,
-    smallLibraryModule bool
+    firstLibraryRoot u64
 ) own firProgram {
     match library {
         Some(packageName): {
             return monomorphizeLibraryProgram(
-                &source, packageName, firstLibraryRoot, smallLibraryModule)
+                &source, packageName, firstLibraryRoot)
         }
         None: {}
     }
@@ -49,7 +48,7 @@ fn firHasDataExports(&program firProgram) bool {
     var i u64 = 0
     while i < program.dataSymbols.len() {
         const symbol = program.dataSymbols.take(i) else { panic("missing data symbol") }
-        const imported = symbol.kind.Matches("Import")
+        const imported = symbol.kind == .Import
         program.dataSymbols.restore(i, $symbol)
         if !imported return true
         i += 1

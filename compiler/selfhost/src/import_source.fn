@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.text
 
 struct importRange {
@@ -29,7 +30,7 @@ fn importTokens(source String, sourceID u64) own arena<token> {
 
 fn parseToolingProgram(source String, sourceID u64, &found diagnostics) own program {
     var contents = text.Copy(source)
-    const scanResult { tokens diagnostics } = scan($contents, sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(contents), sourceID)
     var parsed = parse($tokens, $diagnostics, false, hostTargetPlatform())
     const parsedDiagnostics = replace parsed.diagnostics with newDiagnostics()
     mergeProjectDiagnostics($parsedDiagnostics, &found)

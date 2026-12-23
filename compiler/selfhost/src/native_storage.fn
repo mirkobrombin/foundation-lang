@@ -10,6 +10,7 @@ enum nativeCleanup {
     StringValue
     Variant(u64)
     Pointer(u64)
+    Owned(u64)
     Embedded(u64)
 }
 
@@ -24,7 +25,40 @@ struct nativeStorage {
     offset u64 = 0
     stride u64
     count u64 = 1
+    // Values with their own cleanup inside one element, for nested arrays.
+    leaves u64 = 1
     cleanup nativeCleanup = .Trivial
+}
+
+/// An array as one piece of storage.
+fn nativeWholeArray(array nativeStorage) nativeStorage {
+    var whole = array
+    whole.vectors = nativeArrayVectors(array)
+    whole.stride = array.stride * array.count
+    whole.leaves = array.leaves * array.count
+    whole.count = 1
+    whole
+}
+
+/// What an owner points to. A record has its own cleanup with the pointer.
+fn nativeOwnedStorage(&machine nativeMachine, payload nativeStorage) nativeStorage {
+    const id = machine.owned.add(if payload.count == 1 { payload } else {
+        nativeWholeArray(payload)
+    })
+    nativeStorage { stride = 8 cleanup = .Owned(id) }
+}
+
+/// The storage of any value that a slot, an owner, or a payload can hold.
+fn nativeValueStorage(&machine nativeMachine, &type semanticType) Option<nativeStorage> {
+    match nativeStagingStorage(&machine, &type) {
+        Some(found): { return .Some(found) }
+        None: {}
+    }
+    const width = nativeMemberWidth(&type) else { return .None }
+    .Some(nativeStorage {
+        stride = width
+        vectors = if firFloatingKind(type.kind) { 1 } else { 0 }
+    })
 }
 
 fn nativeStagingStorage(
@@ -42,8 +76,17 @@ fn nativeStagingStorage(
         Receiver: nativeStorage { stride = 8 cleanup = .Receiver }
         StringValue: nativeStorage { stride = 24 cleanup = .StringValue }
         Own: {
-            const id = nativeRecordOwner(&type) else { return .None }
+            const id = nativeRecordOwner(&type) else {
+                if type.arguments.len() != 1 return .None
+                var target = semanticTypeArgument(&type, 0)
+                const payload = nativeValueStorage(&machine, &target) else { return .None }
+                return .Some(nativeOwnedStorage(&machine, payload))
+            }
             nativeStorage { stride = 8 cleanup = .Pointer(id) }
+        }
+        Array: {
+            const array = nativeKnownArray(&machine, &type) else { return .None }
+            nativeWholeArray(array)
         }
         StructValue: {
             const plan = nativeKnownRecord(&machine, type.declaration) else { return .None }
@@ -68,9 +111,12 @@ fn nativeStagingStorage(
     .Some(storage)
 }
 
+/// Frame offsets are signed 32-bit displacements, so one value stays well below their range.
+fn nativeStorageLimit() u64 { 268435456 }
+
 fn nativeKnownArray(&machine nativeMachine, &type semanticType) Option<nativeStorage> {
-    if !type.kind.Matches("Array") || type.arguments.len() != 1 ||
-        type.declaration == 0 || type.declaration > 4096 return .None
+    if type.kind != .Array || type.arguments.len() != 1 ||
+        type.declaration == 0 || type.declaration > nativeStorageLimit() return .None
     var element = semanticTypeArgument(&type, 0)
     var storage = match nativeMemberWidth(&element) {
         Some(width): nativeStorage {
@@ -83,7 +129,7 @@ fn nativeKnownArray(&machine nativeMachine, &type semanticType) Option<nativeSto
         }
     }
     storage.count = type.declaration
-    if storage.stride > 32768 / storage.count return .None
+    if storage.stride > nativeStorageLimit() / storage.count return .None
     .Some(storage)
 }
 
@@ -106,18 +152,14 @@ fn nativeMemberWidth(&type semanticType) Option<u64> {
 }
 
 fn nativePayloadWidth(&program firProgram, &type semanticType) Option<u64> {
-    if nativeEndpoint(type.kind) || type.kind.Matches("Task") return .Some(8)
-    if type.kind.Matches("StringValue") return .Some(24)
-    if type.kind.Matches("Own") {
-        if !monomorphU64Present(nativeRecordOwner(&type)) &&
-            !monomorphU64Present(nativeContractOwner(&type)) return .None
-        return .Some(8)
-    }
-    if type.kind.Matches("EnumValue") {
+    if nativeEndpoint(type.kind) || type.kind == .Task return .Some(8)
+    if type.kind == .StringValue return .Some(24)
+    if type.kind == .Own return .Some(8)
+    if type.kind == .EnumValue {
         if !firTagOnly(&program, type.declaration) return .None
         return .Some(8)
     }
-    if type.kind.Matches("Invalid") || type.kind.Matches("Void") return .Some(0)
+    if type.kind == .Invalid || type.kind == .Void return .Some(0)
     nativeMemberWidth(&type)
 }
 
@@ -165,6 +207,23 @@ fn nativeVariantLayout(
     }
 }
 
+/// The bytes of one payload. A payload that is not one word changes the layout.
+fn nativePayloadBytes(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    &layout nativeVariantInfo,
+    depth u64
+) Option<u64> {
+    const wide = type.kind == .StructValue || type.kind == .Array ||
+        (type.kind == .EnumValue && !firTagOnly(&program, type.declaration))
+    if !wide return nativePayloadWidth(&program, &type)
+    layout.pair = false
+    const storage = nativeStorageFor(&machine, &program, &type, depth) else { return .None }
+    if storage.alignment > layout.alignment { layout.alignment = storage.alignment }
+    .Some(storage.stride * storage.count)
+}
+
 fn nativeComputeVariant(
     &machine nativeMachine,
     &program firProgram,
@@ -178,39 +237,37 @@ fn nativeComputeVariant(
     while tag < count {
         var type = firEnumPayloadType(&program, id, tag)
         if firTypeRequiresDrop(&program, &type) { layout.managed = true }
-        const width = if type.kind.Matches("StructValue") {
-            const plan = nativeRecordLayout(&machine, &program, type.declaration, depth + 1) else {
-                return .None
-            }
-            if plan.loanOnly return .None
-            if plan.alignment > layout.alignment { layout.alignment = plan.alignment }
-            layout.pair = false
-            plan.size
-        } else {
-            if type.kind.Matches("EnumValue") && !firTagOnly(&program, type.declaration) {
-                const child = nativeVariantLayout(
-                    &machine, &program, type.declaration, depth + 1) else { return .None }
-                layout.pair = false
-                if child.alignment > layout.alignment { layout.alignment = child.alignment }
-                child.stride
-            } else {
-                const bytes = nativePayloadWidth(&program, &type) else { return .None }
-                bytes
-            }
+        const width = nativePayloadBytes(&machine, &program, &type, &layout, depth) else {
+            return .None
         }
-        if width > 32760 return .None
+        if width > nativeStorageLimit() - 8 return .None
         const size = firAlignUp(8 + width, 8)
         if size > layout.stride { layout.stride = size }
-        if nativeEndpoint(type.kind) || type.kind.Matches("Task") ||
-            type.kind.Matches("Own") ||
-            type.kind.Matches("StringValue") {
+        if nativeEndpoint(type.kind) || type.kind == .Task ||
+            type.kind == .Own ||
+            type.kind == .StringValue {
             layout.pair = false
         }
         tag += 1
     }
     layout.stride = layout.alignment + firAlignUp(layout.stride - 8, layout.alignment)
-    if layout.stride > 32768 return .None
+    if layout.stride > nativeStorageLimit() return .None
     .Some(layout)
+}
+
+/// An enum can own itself, so its owner does not ask for the layout.
+fn nativeOwnedPayload(
+    &machine nativeMachine,
+    &program firProgram,
+    &owner semanticType,
+    depth u64
+) Option<nativeStorage> {
+    if owner.arguments.len() != 1 return .None
+    var target = semanticTypeArgument(&owner, 0)
+    if target.kind == .EnumValue {
+        return .Some(nativeStorage { stride = 8 cleanup = .Variant(target.declaration) })
+    }
+    nativeStorageFor(&machine, &program, &target, depth + 1)
 }
 
 fn nativeStorageFor(
@@ -219,11 +276,11 @@ fn nativeStorageFor(
     &type semanticType,
     depth u64
 ) Option<nativeStorage> {
-    const array = type.kind.Matches("Array")
+    const array = type.kind == .Array
     const count u64 = if array { type.declaration } else { 1 }
-    if count == 0 || count > 4096 || (array && type.arguments.len() != 1) return .None
+    if count == 0 || count > nativeStorageLimit() || (array && type.arguments.len() != 1) return .None
     var element = if array { semanticTypeArgument(&type, 0) } else { copySemanticType(&type) }
-    if element.kind.Matches("StructValue") {
+    if element.kind == .StructValue {
         const id = element.declaration
         const plan = nativeRecordLayout(&machine, &program, id, depth + 1) else { return .None }
         if plan.loanOnly return .None
@@ -237,17 +294,32 @@ fn nativeStorageFor(
             cleanup = .Embedded(id)
         })
     }
+    if element.kind == .Array {
+        const inner = nativeStorageFor(&machine, &program, &element, depth + 1) else {
+            return .None
+        }
+        var nested = nativeWholeArray(inner)
+        nested.count = count
+        return .Some(nested)
+    }
     match nativeContractOwner(&element) {
         Some(id): {
             return .Some(nativeStorage { stride = 8 count = count cleanup = .Contract(id) })
         }
         None: {}
     }
-    if element.kind.Matches("Own") {
-        const id = nativeRecordOwner(&element) else { return .None }
+    if element.kind == .Own {
+        const id = nativeRecordOwner(&element) else {
+            const payload = nativeOwnedPayload(&machine, &program, &element, depth) else {
+                return .None
+            }
+            var owner = nativeOwnedStorage(&machine, payload)
+            owner.count = count
+            return .Some(owner)
+        }
         return .Some(nativeStorage { stride = 8 count = count cleanup = .Pointer(id) })
     }
-    if element.kind.Matches("EnumValue") {
+    if element.kind == .EnumValue {
         const layout = nativeVariantLayout(
             &machine, &program, element.declaration, depth + 1) else { return .None }
         const stride = layout.stride
@@ -258,13 +330,13 @@ fn nativeStorageFor(
             cleanup = .Variant(element.declaration)
         })
     }
-    if nativeEndpoint(element.kind) || element.kind.Matches("Task") {
+    if nativeEndpoint(element.kind) || element.kind == .Task {
         const found = nativeStagingStorage(&machine, &element) else { return .None }
         var handle = found
         handle.count = count
         return .Some(handle)
     }
-    if element.kind.Matches("StringValue") {
+    if element.kind == .StringValue {
         return .Some(nativeStorage { stride = 24 count = count cleanup = .StringValue })
     }
     if nativeCodeType(&element) {
@@ -295,11 +367,11 @@ fn nativeStoreVariant(
         ChannelReceive(receive): {
             const start = cU64At(&machine.payloadStarts, result.declaration)
             const payload = machine.payloadTypes.take(start) else { return false }
-            const empty = payload.kind.Matches("Invalid") || payload.kind.Matches("Void")
+            const empty = payload.kind == .Invalid || payload.kind == .Void
             machine.payloadTypes.restore(start, $payload)
             const address u64 = if empty { 0 } else { payloadAt }
             return nativeChannelPoll(&machine, receive.receiver, address,
-                false, .Trivial, span, target)
+                false, nativeStorage { stride = 8 }, span, target)
         }
         TaskWait(wait): { return nativeTaskWait(&machine, &function, wait, target) }
         ReplaceValue(operation): {
@@ -315,7 +387,20 @@ fn nativeStoreVariant(
     }
     const item = match value {
         Field(field): {
+            if !firIsPlaceExpression(&function, field.base) {
+                const size = cU64At(&machine.variantBytes, result.declaration)
+                return nativeProjectTemporary(&machine, &function, field, size, .Record(target))
+            }
             return nativeCopyField(&machine, &function, field, result.declaration, true, target)
+        }
+        Index(index): {
+            const size = cU64At(&machine.variantBytes, result.declaration)
+            if nativeManaged(&machine, .Variant(result.declaration)) {
+                return nativeTemporaryValue(&function, index.base) &&
+                    nativeProjectElement(&machine, &function, index, span, target)
+            }
+            if !nativeIndexedField(&machine, &function, index, span) return false
+            return nativeCopyToSlot(&machine, target, size)
         }
         MatchValue(found): {
             var selection = found
@@ -349,16 +434,17 @@ fn nativeStoreVariant(
     match item.payload {
         Some(arg): {
             const type = cExpressionTypeAt(&function, arg)
-            const nested = type.kind.Matches("EnumValue") &&
+            const nested = type.kind == .EnumValue &&
                 !firBoolAt(&machine.tagOnly, type.declaration)
-            if nativeEndpoint(type.kind) || type.kind.Matches("Task") {
+            if nativeEndpoint(type.kind) || type.kind == .Task {
                 if !nativeRegisterResult(&machine, &function, arg, 0) return false
                 x64InitializeElement(&machine, payloadAt, 8)
                 x64LoadConstant(&machine, 0, item.variant)
                 x64InitializeElement(&machine, target, 8)
                 return !machine.failed
             }
-            if nested || type.kind.Matches("StringValue") || type.kind.Matches("StructValue") {
+            if nested || type.kind == .StringValue || type.kind == .StructValue ||
+                type.kind == .Array {
                 const mark = machine.construction.mark()
                 if !nativeStoreElement(&machine, &function, arg, payloadAt, 0) return false
                 machine.construction.complete(mark)
@@ -405,7 +491,7 @@ fn nativeInitializeElement(
         x64InitializeElement(&machine, target, 8)
         return !machine.failed
     }
-    if nativeEndpoint(type.kind) || type.kind.Matches("Task") {
+    if nativeEndpoint(type.kind) || type.kind == .Task {
         if stride != 8 || !nativeRegisterResult(&machine, &function, id, 0) return false
         x64InitializeElement(&machine, target, stride)
         machine.construction.remember($firPendingField { expression = id offset = target })
@@ -425,6 +511,10 @@ fn nativeInitializeElement(
         }
         StringValue: {
             if !nativeStoreString(&machine, &function, id, target, false) return false
+        }
+        Array: {
+            if type.declaration == 0 return true
+            if !nativeInitializeArray(&machine, &function, id, target) return false
         }
         _: {
             if !nativeValueWord(type.kind) && !isCSemanticFunction(&type) return false
@@ -452,40 +542,5 @@ fn nativeStoreField(
         nativeBitField(&machine, storage, true)
         return !machine.failed
     }
-    const type = cExpressionTypeAt(&function, id)
-    if !type.kind.Matches("Array") {
-        return nativeStoreElement(&machine, &function, id, target, storage.stride)
-    }
-    const firExpression { value type as source span } = firExpressionAt(&function, id)
-    const size = storage.count * storage.stride
-    var array = match value {
-        Call(found): {
-            var call = found
-            var arrayType = source
-            const vectors = nativeVectors(&arrayType, storage)
-            if !nativeAggregateCall(
-                &machine, &function, &call, span, target, size, vectors, storage.memory) {
-                return false
-            }
-            machine.construction.remember($firPendingField { expression = id offset = target })
-            return true
-        }
-        Move(found): {
-            if !nativeTransferStorage(&machine, found.local, target, size, true) return false
-            machine.construction.remember($firPendingField { expression = id offset = target })
-            return true
-        }
-        Local(found): { return nativeTransferStorage(&machine, found.local, target, size, false) }
-        Array(found): found
-        _: { return false }
-    }
-    if array.elements.len() != storage.count return false
-    var i u64 = 0
-    while i < storage.count {
-        const value = cU64At(&array.elements, i)
-        const offset = target + i * storage.stride
-        if !nativeStoreElement(&machine, &function, value, offset, storage.stride) return false
-        i += 1
-    }
-    true
+    nativeStoreElement(&machine, &function, id, target, storage.stride)
 }

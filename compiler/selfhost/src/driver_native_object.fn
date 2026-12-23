@@ -85,16 +85,30 @@ fn writeNativeObject(
         return false
     }
     source.instances.enabled = optionStringPresent(cacheDirectory)
-    var program = firBackendProgram(&source, testEntry, library, 0, false)
+    var program = firBackendProgram(&source, testEntry, library, 0)
     source.instances.enabled = false
     const testing = monomorphU64Present(testEntry)
-    const teardown = testing && firProgramUsesLocals(&program)
+    writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
+        lifetime, isLibrary, testing)
+}
+
+fn writeNativeProgramObject(
+    &program firProgram,
+    input String,
+    outputPath String,
+    cacheDirectory Option<String>,
+    lifetime nativeObjectLifetime,
+    isLibrary bool,
+    testing bool
+) bool {
+    const teardown = firProgramUsesLocals(&program)
     var exports = newArena<u64>()
     var variadics = newArena<u64>()
     var i u64 = 0
     while i < program.functions.len() {
         const target = program.functions.take(i) else { return false }
-        if target.hasBody && optionStringPresent(target.cSymbol) {
+        if target.hasBody &&
+            (target.sharedExport || optionStringPresent(target.cSymbol)) {
             discard exports.add(i)
         }
         if target.variadic && !target.hasBody {

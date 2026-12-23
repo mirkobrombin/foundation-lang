@@ -1,0 +1,64 @@
+package foundation.compiler
+
+import std.bytes
+import std.memory
+
+/// A growable table of bytes in one block. Every access checks its index.
+struct byteTable {
+    data *u8
+    length u64 = 0
+    capacity u64 = 0
+
+    fn at(self, index u64) u64 {
+        if index >= self.length { panic("byte table index out of bounds") }
+        // SAFETY: Every byte below the length is initialized.
+        unsafe { return u64.From(*(self.data + usize.From(index))) }
+    }
+
+    fn add(&self, value u8) void {
+        if self.length == self.capacity { self.grow(self.capacity * 2 + 64) }
+        // SAFETY: The block holds more bytes than the length.
+        unsafe { *(self.data + usize.From(self.length)) = value }
+        self.length += 1
+    }
+
+    fn grow(&self, capacity u64) void {
+        // SAFETY: The block was last given the previous size.
+        unsafe {
+            const block = memory.Resize(pointerCast<*void>(self.data), usize.From(self.capacity),
+                usize.From(capacity))
+            if isNull(block) { panic("out of memory") }
+            self.data = pointerCast<*u8>(block)
+        }
+        self.capacity = capacity
+    }
+
+    fn clear(&self) void { self.length = 0 }
+
+    fn drop(&self) void {
+        // SAFETY: The table owns its block and releases it once.
+        unsafe {
+            memory.Release(pointerCast<*void>(self.data), usize.From(self.capacity))
+            self.data = null<*u8>()
+        }
+        self.length = 0
+        self.capacity = 0
+    }
+}
+
+fn newByteTable() byteTable {
+    // SAFETY: A null block has no bytes.
+    unsafe { return byteTable { data = null<*u8>() } }
+}
+
+/// A copy of some bytes for reading them one by one.
+fn byteTableOf(value bytes.Bytes) byteTable {
+    const length = value.Len() else { panic("source bytes invariant failed") }
+    var table = newByteTable()
+    if length == 0 return table
+    table.grow(length)
+    // SAFETY: The block holds as many bytes as the value.
+    unsafe { value.CopyToRaw(table.data, length) else { panic("source bytes invariant failed") } }
+    table.length = length
+    table
+}

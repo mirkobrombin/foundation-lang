@@ -101,7 +101,20 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    const policy = firFunctionFramePolicy(&program, state.function, !module.freestanding, true)
+    const policy = firFunctionFramePolicy(
+        &program, state.function, !module.freestanding, true)
+    llvmEnterWithPolicy(
+        &builder, &module, policy, &function, &state, sourcePath)
+}
+
+fn llvmEnterWithPolicy(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    policy firFramePolicy,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    sourcePath String
+) void {
     if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
@@ -221,8 +234,139 @@ fn llvmArrayLeafExpression(value firExpressionValue) bool {
     }
 }
 
+fn llvmFastTail(
+    &function firFunction,
+    key u64,
+    depth u64,
+    &count u64
+) bool {
+    if depth > 8 return false
+    match llvmCountStatement(&function, key) {
+        UnsafeValue(found): {
+            var block = cBlockAt(&function, found.body)
+            if block.drops.len() != 0 return false
+            var i u64 = 0
+            while i < block.statements.len() {
+                const child = cU64At(&block.statements, i)
+                if !llvmFastTail(&function, child, depth + 1, &count) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        Variable(_): {}
+        Assignment(_): {}
+        _: { return false }
+    }
+    count += 1
+    count <= 4
+}
+
+fn llvmGuardTarget(&program firProgram, &callee firFunction) bool {
+    if callee.sessionImport || callee.sharedImport return false
+    if !callee.hasBody return true
+    if callee.returnType.kind != .Void ||
+        callee.statements.len() > 24 || callee.expressions.len() > 128 {
+        return false
+    }
+    var i u64 = 0
+    while i < callee.expressions.len() {
+        const firExpression { value type span } = llvmExpressionAt(&callee, i)
+        discard type
+        discard span
+        i += 1
+        const call = match value {
+            Call(found): found
+            _: { continue }
+        }
+        match call.kind {
+            Function: {
+                const id = call.function
+                const next = program.functions.take(id) else { return false }
+                const local = next.hasBody
+                program.functions.restore(id, $next)
+                if local return false
+            }
+            FunctionValue: { return false }
+            ContractValue: { return false }
+            Constrained: { return false }
+            _: {}
+        }
+    }
+    true
+}
+
+// Growth of raw storage sits behind the guard of an otherwise short function.
+fn llvmGuardedStorage(&program firProgram, &function firFunction) bool {
+    var index u64 = 0
+    while index < function.expressions.len() {
+        const firExpression { value type span } = llvmExpressionAt(&function, index)
+        discard type
+        discard span
+        const storage = match value {
+            Call(found): cCallKindFunction(found.kind) &&
+                firFrameMemoryCall(&program, found.function)
+            _: false
+        }
+        const body = function.body
+        if storage && firFrameGuardedCall(&function, body, index, false) return true
+        index += 1
+    }
+    false
+}
+
+fn llvmInlineGuarded(
+    &program firProgram,
+    &function firFunction,
+    policy firFramePolicy
+) bool {
+    if function.returnType.kind != .Void || function.exported ||
+        function.sharedExport || function.parameters.len() > 3 ||
+        function.statements.len() > 24 || function.expressions.len() > 128 {
+        return false
+    }
+    const root = function.body
+    var block = cBlockAt(&function, root)
+    if block.statements.len() == 1 {
+        const first = cU64At(&block.statements, 0)
+        const entry = llvmCountStatement(&function, first)
+        const body = match entry {
+            UnsafeValue(found): found.body
+            _: { return false }
+        }
+        block = cBlockAt(&function, body)
+    }
+    if block.statements.len() < 2 || block.statements.len() > 5 return false
+    const key = cU64At(&block.statements, 0)
+    match llvmCountStatement(&function, key) {
+        IfValue(found): {
+            if monomorphU64Present(found.elseBlock) return false
+        }
+        _: { return false }
+    }
+    var index u64 = 1
+    var count u64 = 0
+    while index < block.statements.len() {
+        const child = cU64At(&block.statements, index)
+        if !llvmFastTail(&function, child, 0, &count) return false
+        index += 1
+    }
+    if count == 0 return false
+    const target = match policy {
+        OnGuardedCall(found): found
+        OnCheckFailure: { return llvmGuardedStorage(&program, &function) }
+        _: { return false }
+    }
+    const selected = program.functions.take(target) else { return false }
+    var callee = selected
+    const eligible = llvmGuardTarget(&program, &callee)
+    program.functions.restore(target, $callee)
+    eligible
+}
+
 fn llvmInlineArrayTransform(&function firFunction) bool {
-    if !function.returnType.kind.Matches("Array") return false
+    if function.returnType.kind != .Array return false
     if function.exported || function.closure || function.taskFunction ||
         function.sharedExport || function.parameters.len() != 1 ||
         function.expressions.len() > 128 || function.statements.len() > 48 ||
@@ -232,7 +376,7 @@ fn llvmInlineArrayTransform(&function firFunction) bool {
     var input = llvmLocalTypeAt(&function, local)
     if !sameSemanticType(&input, &function.returnType) return false
     var element = semanticTypeArgument(&input, 0)
-    if !element.kind.Matches("Bool") && !isSemanticInteger(&element) &&
+    if element.kind != .Bool && !isSemanticInteger(&element) &&
         !isSemanticFloating(&element) return false
     var index u64 = 0
     while index < function.expressions.len() {
@@ -440,12 +584,12 @@ fn llvmEmitShortDecodeWrapper(
 // Only a wrapper that returns the successful digest unchanged can use the native fast path.
 fn llvmSha256Forwarder(&program firProgram, &function firFunction) bool {
     if function.closure || function.taskFunction return false
-    if function.parameters.len() != 1 || !function.returnType.kind.Matches("Array") ||
+    if function.parameters.len() != 1 || function.returnType.kind != .Array ||
         function.returnType.declaration != 32 || function.returnType.arguments.len() != 1 {
         return false
     }
     const element = semanticTypeArgument(&function.returnType, 0)
-    if !element.kind.Matches("U8") return false
+    if element.kind != .U8 return false
     const root = function.body
     var body = cBlockAt(&function, root)
     if body.statements.len() != 2 return false
@@ -475,9 +619,9 @@ fn llvmSha256Forwarder(&program firProgram, &function firFunction) bool {
     const parameter = cU64At(&function.parameters, 0)
     if !llvmViewsLocal(&function, cU64At(&call.arguments, 0), parameter) return false
     var input = llvmLocalTypeAt(&function, parameter)
-    if !input.kind.Matches("View") || input.arguments.len() != 1 return false
+    if input.kind != .View || input.arguments.len() != 1 return false
     var bytesType = semanticTypeArgument(&input, 0)
-    if !bytesType.kind.Matches("StructValue") || !llvmStackOwnerPayload(&program, &bytesType) {
+    if bytesType.kind != .StructValue || !llvmStackOwnerPayload(&program, &bytesType) {
         return false
     }
     var target = cFunctionAt(&program, call.function)
@@ -563,7 +707,7 @@ fn llvmEmitFunctionBody(
             Some(symbol): symbol == module.checkedShellEntry
         }
     }
-    if ownerSlot && function.returnType.kind.Matches("Own") {
+    if ownerSlot && function.returnType.kind == .Own {
         state.ownerSlotInitializer = llvmForwardedOwnerInitializer(&program, &function)
     }
     const shortBytes = llvmShortBytesForwarder(&program, &function, &state, module.shortByteOperations)
@@ -581,8 +725,15 @@ fn llvmEmitFunctionBody(
         llvmEmitSha256Wrapper(&module, &program, &function, id)
     }
     const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
+    const policy = firFunctionFramePolicy(
+        &program, id, !module.freestanding, true)
+    const guarded = !ownerSlot && !module.freestanding &&
+        llvmInlineGuarded(&program, &function, policy)
+    state.rareGuard = guarded
     const attributes = if shortDecodeFallback || fastSha { " noinline" } else {
-        if llvmInlineArrayTransform(&function) { " alwaysinline" } else { "" }
+        if llvmInlineArrayTransform(&function) || guarded {
+            " alwaysinline"
+        } else { "" }
     }
     const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
         if ownerSlot { ".owner_slot" } else { if fastSha { ".normal" } else { "" } }
@@ -605,8 +756,8 @@ fn llvmEmitFunctionBody(
     }
     llvmPrepareLocals(&builder, &module, &program, &function, &state)
     llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
-    llvmEmitFrameEnter(
-        &builder, &module, &program, &function, &state, sourcePath)
+    llvmEnterWithPolicy(
+        &builder, &module, policy, &function, &state, sourcePath)
     var synthetic = false
     match replace function.stateTransition with .None {
         None: {}
@@ -645,7 +796,7 @@ fn llvmEmitFunctionBody(
         const exits = llvmEmitBlock(&builder, &module, &program,
             &function, &state, body)
         if !exits && !state.terminated {
-            if function.returnType.kind.Matches("Void") {
+            if function.returnType.kind == .Void {
                 llvmEmitFrameLeave(&builder, &module, &state)
                 llvmInstruction(&builder, &state, "ret void")
                 state.terminated = true
@@ -724,7 +875,7 @@ fn llvmEmitExportedWrapper(
         llvmInstruction(&builder, &state, "call void " + target)
         llvmInstruction(&builder, &state, "unreachable")
     } else {
-        if function.returnType.kind.Matches("Void") {
+        if function.returnType.kind == .Void {
             llvmInstruction(&builder, &state, "call void " + target)
             llvmEmitFramePop(&builder, &module, &state, frame, "")
             llvmInstruction(&builder, &state, "ret void")
@@ -756,7 +907,7 @@ fn llvmEmitExportedWrapper(
 // Every supported C ABI returns the three-member string record in memory, through a
 // caller-provided result pointer.
 fn llvmCStringResult(&function firFunction) llvmCResult {
-    if !function.diverges && function.returnType.kind.Matches("StringValue") return llvmCIndirect()
+    if !function.diverges && function.returnType.kind == .StringValue return llvmCIndirect()
     llvmCDirect("")
 }
 
@@ -800,7 +951,7 @@ fn llvmEmitFunctionValueAdapter(
     if function.diverges {
         llvmWrite(&builder, "  " + invocation + "\n  unreachable\n")
     } else {
-        if function.returnType.kind.Matches("Void") {
+        if function.returnType.kind == .Void {
             llvmWrite(&builder, "  " + invocation + "\n  ret void\n")
         } else {
             llvmWrite(&builder, "  %result = " + invocation + "\n  ret " +

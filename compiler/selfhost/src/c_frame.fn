@@ -1,0 +1,398 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// When a generated C function links its trace frame. A deferred frame is
+/// linked by the first operation that a trace could show, so a path without
+/// one costs nothing.
+enum cFraming {
+    Omitted
+    Eager
+    Deferred
+}
+
+/// How far a stretch of code gets before it needs a frame.
+enum cFramePath {
+    Needs
+    Leaves
+    Continues
+}
+
+fn cFramingOf(&program firProgram, &function firFunction, id u64) cFraming {
+    if firFunctionOmitsFrame(&program, id) return .Omitted
+    if id == program.main || function.closure || function.taskFunction ||
+        function.diverges || function.blocking || function.actionFunction ||
+        firSynthetic(&function) || !cDefersFrame(&function) return .Eager
+    const body = function.body
+    if match cBlockFrame(&program, &function, body) { Needs: true _: false } return .Eager
+    .Deferred
+}
+
+/// Task, channel, and closure code links its frames itself.
+fn cDefersFrame(&function firFunction) bool {
+    var id u64 = 0
+    while id < function.expressions.len() {
+        const firExpression { value type span } = cExpressionAt(&function, id)
+        discard type
+        discard span
+        id += 1
+        const plain = match value {
+            Closure(item): { discard item false }
+            ContractValue(item): { discard item false }
+            Spawn(item): { discard item false }
+            TaskWait(item): { discard item false }
+            BlockingCall(item): { discard item false }
+            CallbackCall(item): { discard item false }
+            ChannelValue(item): { discard item false }
+            ChannelSenderClone(item): { discard item false }
+            ChannelSend(item): { discard item false }
+            ChannelReceive(item): { discard item false }
+            Call(item): match item.kind { CCallback: false Syscall: false _: true }
+            _: true
+        }
+        if !plain return false
+    }
+    id = 0
+    while id < function.statements.len() {
+        const firStatement { value span } = cStatementAt(&function, id)
+        discard span
+        id += 1
+        const plain = match value {
+            ForValue(item): { discard item false }
+            SelectValue(item): { discard item false }
+            _: true
+        }
+        if !plain return false
+    }
+    true
+}
+
+fn cBlockFrame(&program firProgram, &function firFunction, id u64) cFramePath {
+    var block = cBlockAt(&function, id)
+    var i u64 = 0
+    while i < block.statements.len() {
+        const statement = cU64At(&block.statements, i)
+        i += 1
+        const path = cStatementFrame(&program, &function, statement)
+        if !cContinues(path) return path
+    }
+    .Continues
+}
+
+fn cContinues(path cFramePath) bool { path == .Continues }
+
+fn cNeedsWhen(needs bool) cFramePath {
+    if needs return .Needs
+    .Continues
+}
+
+/// The path of a choice between two others.
+fn cEitherFrame(left cFramePath, right cFramePath) cFramePath {
+    if left == right return left
+    if left == .Leaves || right == .Leaves return .Leaves
+    .Continues
+}
+
+fn cStatementFrame(&program firProgram, &function firFunction, id u64) cFramePath {
+    const firStatement { value span } = cStatementAt(&function, id)
+    discard span
+    match value {
+        Variable(item): cExpressionFrame(&program, &function, item.initializer)
+        LetElse(item): {
+            const first = cExpressionFrame(&program, &function, item.initializer)
+            if !cContinues(first) return first
+            const other = cBlockFrame(&program, &function, item.elseBlock)
+            cEitherFrame(other, .Continues)
+        }
+        ResultElse(item): {
+            const first = cExpressionFrame(&program, &function, item.expression)
+            if !cContinues(first) return first
+            const other = cBlockFrame(&program, &function, item.elseBlock)
+            cEitherFrame(other, .Continues)
+        }
+        StructDestructure(item): cExpressionFrame(&program, &function, item.initializer)
+        Assignment(item): {
+            const first = cExpressionFrame(&program, &function, item.target)
+            if !cContinues(first) return first
+            cExpressionFrame(&program, &function, item.value)
+        }
+        Expression(item): cExpressionFrame(&program, &function, item.expression)
+        Discard(item): cExpressionFrame(&program, &function, item.expression)
+        ReturnValue(item): {
+            const returned = item.value else { return .Leaves }
+            const first = cExpressionFrame(&program, &function, returned)
+            if first == .Needs return first
+            .Leaves
+        }
+        IfValue(item): {
+            const first = cExpressionFrame(&program, &function, item.condition)
+            if !cContinues(first) return first
+            const yes = cBlockFrame(&program, &function, item.thenBlock)
+            const elseBlock = item.elseBlock else { return cEitherFrame(yes, .Continues) }
+            cEitherFrame(yes, cBlockFrame(&program, &function, elseBlock))
+        }
+        WhileValue(item): cExpressionFrame(&program, &function, item.condition)
+        ScopedBlock(item): cBlockFrame(&program, &function, item)
+        UnsafeValue(item): cBlockFrame(&program, &function, item.body)
+        _: .Continues
+    }
+}
+
+fn cExpressionsFrame(
+    &program firProgram,
+    &function firFunction,
+    &ids arena<u64>
+) cFramePath {
+    var i u64 = 0
+    while i < ids.len() {
+        const id = cU64At(&ids, i)
+        i += 1
+        const path = cExpressionFrame(&program, &function, id)
+        if !cContinues(path) return path
+    }
+    .Continues
+}
+
+fn cExpressionFrame(&program firProgram, &function firFunction, id u64) cFramePath {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard span
+    match value {
+        Array(item): {
+            var array = item
+            cExpressionsFrame(&program, &function, &array.elements)
+        }
+        Unary(item): cExpressionFrame(&program, &function, item.operand)
+        Ownership(item): {
+            if firOwnershipOwn(item.operation) return .Needs
+            cExpressionFrame(&program, &function, item.operand)
+        }
+        Binary(item): {
+            const first = cExpressionFrame(&program, &function, item.left)
+            if !cContinues(first) || firLogical(item.operation) return first
+            const second = cExpressionFrame(&program, &function, item.right)
+            if !cContinues(second) return second
+            var result = type
+            cNeedsWhen(cArithmeticCalls(item.operation, &result))
+        }
+        Call(item): {
+            var call = item
+            const first = cExpressionsFrame(&program, &function, &call.arguments)
+            if !cContinues(first) return first
+            cNeedsWhen(cCallNeedsFrame(&program, &call))
+        }
+        StructValue(item): {
+            var record = item
+            var i u64 = 0
+            while i < record.fields.len() {
+                const field = record.fields.take(i) else { panic("struct field slot is empty") }
+                record.fields.restore(i, field)
+                i += 1
+                const path = cExpressionFrame(&program, &function, field.value)
+                if !cContinues(path) return path
+            }
+            .Continues
+        }
+        Field(item): cExpressionFrame(&program, &function, item.base)
+        Index(item): {
+            const first = cExpressionFrame(&program, &function, item.base)
+            if !cContinues(first) return first
+            cExpressionFrame(&program, &function, item.index)
+        }
+        RawPointer(item): cExpressionFrame(&program, &function, item.base)
+        ReplaceValue(item): {
+            const first = cExpressionFrame(&program, &function, item.value)
+            if !cContinues(first) return first
+            cExpressionFrame(&program, &function, item.target)
+        }
+        EnumValue(item): {
+            const payload = item.payload else { return .Continues }
+            cExpressionFrame(&program, &function, payload)
+        }
+        MatchValue(item): {
+            var choice = item
+            const first = cExpressionFrame(&program, &function, choice.value)
+            if !cContinues(first) return first
+            cArmsFrame(&program, &function, &choice.arms)
+        }
+        Conditional(item): {
+            const first = cExpressionFrame(&program, &function, item.condition)
+            if !cContinues(first) return first
+            const yes = cValueFrame(&program, &function, item.thenBlock, .Some(item.thenValue))
+            const no = cValueFrame(&program, &function, item.elseBlock, .Some(item.elseValue))
+            cEitherFrame(yes, no)
+        }
+        _: .Continues
+    }
+}
+
+fn cValueFrame(
+    &program firProgram,
+    &function firFunction,
+    block u64,
+    value Option<u64>
+) cFramePath {
+    const first = cBlockFrame(&program, &function, block)
+    if !cContinues(first) return first
+    const last = value else { return .Continues }
+    cExpressionFrame(&program, &function, last)
+}
+
+fn cArmsFrame(
+    &program firProgram,
+    &function firFunction,
+    &arms arena<firMatchArm>
+) cFramePath {
+    var result cFramePath = .Continues
+    var i u64 = 0
+    while i < arms.len() {
+        const arm = arms.take(i) else { panic("match arm slot is empty") }
+        const path = cValueFrame(&program, &function, arm.block, arm.expression)
+        arms.restore(i, $arm)
+        result = if i == 0 { path } else { cEitherFrame(result, path) }
+        i += 1
+    }
+    result
+}
+
+fn cCallNeedsFrame(&program firProgram, &call firCallExpression) bool {
+    if cCallKindFunction(call.kind) {
+        return call.function >= program.functions.len() ||
+            !firFunctionOmitsFrame(&program, call.function)
+    }
+    if firRawMemoryCall(call.kind) return false
+    match call.kind {
+        Len: false
+        Null: false
+        IsNull: false
+        SizeOf: false
+        AlignOf: false
+        OffsetOf: false
+        PointerCast: false
+        PointerFromAddress: false
+        PointerAddress: false
+        DataAddress: false
+        NumericConversion: false
+        _: true
+    }
+}
+
+fn cFrameSite(&function firFunction, sourcePath String) String {
+    const packageName = if function.packageName == "" { "main" } else {
+        "" + function.packageName
+    }
+    const source = if function.sourcePath == "" { "" + sourcePath } else {
+        "" + function.sourcePath
+    }
+    cStringLiteral(packageName) + ", " + cStringLiteral(cTraceFunctionName(&function)) +
+        ", " + cStringLiteral(source) + ", " + format.U64(function.sourceSpan.line) + ", " +
+        format.U64(function.sourceSpan.column)
+}
+
+fn cEmitFrameEntry(
+    &builder text.Builder,
+    &function firFunction,
+    framing cFraming,
+    sourcePath String
+) void {
+    match framing {
+        Omitted: {}
+        Eager: cWrite(&builder, "    fdn_frame fdn_frame_current;\n" +
+            "    fdn_frame_push(&fdn_frame_current, " + cFrameSite(&function, sourcePath) +
+            ");\n")
+        Deferred: cWrite(&builder, "    fdn_frame fdn_frame_current;\n" +
+            "    bool fdn_frame_linked = false;\n" +
+            "    static const fdn_frame_site fdn_site = {" +
+            cFrameSite(&function, sourcePath) + "};\n    (void)fdn_site;\n")
+    }
+}
+
+fn cEmitFrameExit(&builder text.Builder, framing cFraming, depth u64) void {
+    match framing {
+        Omitted: {}
+        Eager: cWrite(&builder, cIndent(depth) + "fdn_frame_pop(&fdn_frame_current);\n")
+        Deferred: cWrite(&builder, cIndent(depth) +
+            "if (fdn_frame_linked) fdn_frame_pop(&fdn_frame_current);\n")
+    }
+}
+
+/// Link a deferred frame before something that a trace could show.
+fn cEmitFrameNeed(
+    &builder text.Builder,
+    &state cFunctionEmissionState,
+    condition String,
+    depth u64
+) void {
+    if state.framing != .Deferred return
+    const guard = if text.IsEmpty(condition) { "" } else { "if (" + condition + ") " }
+    cWrite(&builder, cIndent(depth) + guard +
+        "fdn_frame_need(&fdn_frame_current, &fdn_frame_linked, &fdn_site);\n")
+}
+
+fn cEmitLocation(
+    &builder text.Builder,
+    &state cFunctionEmissionState,
+    span sourceSpan,
+    depth u64
+) void {
+    if state.framing == .Omitted return
+    cEmitFrameNeed(&builder, &state, "", depth)
+    cWrite(&builder, cIndent(depth) +
+        "fdn_frame_location(&fdn_frame_current, " + format.U64(span.line) +
+        ", " + format.U64(span.column) + ");\n")
+}
+
+fn cLocationArguments(&state cFunctionEmissionState, span sourceSpan) String {
+    const site = if state.framing == .Deferred {
+        "fdn_frame_linked ? NULL : &fdn_site"
+    } else { "NULL" }
+    ", &fdn_frame_current, " + site + ", " + format.U64(span.line) + ", " +
+        format.U64(span.column)
+}
+
+/// Whether dropping a value does anything, as a C condition.
+fn cDropCondition(&type semanticType, value String) String {
+    if type.kind == .Own return "(" + value + ") != NULL"
+    if type.kind == .StringValue return "(" + value + ").owned"
+    if type.kind == .Function return "(" + value + ").fdn_drop != NULL"
+    if type.kind == .Array || type.kind == .StructValue || type.kind == .EnumValue {
+        return cLiveName(&type) + "(&" + value + ")"
+    }
+    "true"
+}
+
+/// Drop a value inside a function. A trace through the drop shows this place.
+fn cEmitFunctionDrop(
+    &builder text.Builder,
+    &program firProgram,
+    &state cFunctionEmissionState,
+    &type semanticType,
+    value String,
+    depth u64
+) void {
+    if !cTypeRequiresDrop(&program, &type) return
+    if state.framing != .Omitted {
+        const span = state.place
+        cWrite(&builder, cIndent(depth) + "if (" + cDropCondition(&type, value) + ") {\n")
+        cEmitLocation(&builder, &state, span, depth + 1)
+        cWrite(&builder, cIndent(depth) + "}\n")
+    }
+    cEmitDropValue(&builder, &program, &type, value, depth)
+}
+
+/// A move checks the tag of an enum and reports a broken one.
+fn cEmitMoveNeed(
+    &builder text.Builder,
+    &program firProgram,
+    &state cFunctionEmissionState,
+    &type semanticType,
+    source String,
+    depth u64
+) void {
+    if state.framing != .Deferred || type.kind != .EnumValue ||
+        !cTypeRequiresDrop(&program, &type) return
+    const limit = firEnumDropPlan(&program, type.declaration).dispatch.limit
+    if limit == 0 return
+    cEmitFrameNeed(&builder, &state,
+        "(unsigned)(" + source + ").fdn_tag >= " + format.U64(limit), depth)
+}

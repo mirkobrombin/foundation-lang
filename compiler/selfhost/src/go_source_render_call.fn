@@ -72,7 +72,7 @@ fn goRenderFunctionValueCall(
     }
     var localType = cLocalTypeAt(&function, call.local)
     var callable = goWithoutLoan(&localType)
-    if !callable.kind.Matches("Function") || callable.arguments.len() != arguments.len() + 1 {
+    if callable.kind != .Function || callable.arguments.len() != arguments.len() + 1 {
         goSourceFail(&emitter, "go-source cannot render a function value call", span)
         return .None
     }
@@ -202,7 +202,7 @@ fn goRenderCall(
         }
         var sourceType = semanticTypeArgumentOf(&call.typeArguments, 0)
         return .Some(goConversionHelper(&emitter, &program, &sourceType, &targetType,
-            &expressionType) + "(" + argument + ")")
+                &expressionType) + "(" + argument + ")")
     }
     if kind == "ContractValue" {
         return goRenderContractCall(&emitter, &program, &function, &call, &arguments, depth)

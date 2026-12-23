@@ -190,7 +190,7 @@ fn llvmCompleteOwnerReplacement(
         return llvmOwnerReplacement {}
     }
     var type = llvmLocalTypeAt(&function, local)
-    if !type.kind.Matches("Own") || type.arguments.len() != 1 return llvmOwnerReplacement {}
+    if type.kind != .Own || type.arguments.len() != 1 return llvmOwnerReplacement {}
     var payload = semanticTypeArgument(&type, 0)
     if !llvmStackOwnerPayload(&program, &payload) return llvmOwnerReplacement {}
     var initial u64 = 0
@@ -241,7 +241,7 @@ fn llvmPrepareOwnerReplacement(
         match llvmCountStatement(&function, cU64At(&root.statements, statement)) {
             Variable(value): {
                 const local = cLocalAt(&function, value.local)
-                if local.mutableBinding && local.type.kind.Matches("Own") {
+                if local.mutableBinding && local.type.kind == .Own {
                     candidate = true
                     break
                 }

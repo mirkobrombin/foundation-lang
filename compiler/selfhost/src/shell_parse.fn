@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.collections
 import std.text
 
@@ -17,7 +18,7 @@ fn parseShellBody($source String, sourceID u64) own shellBody {
 
 fn parseShellInput($source String, sourceID u64, allowDeclaration bool) own shellBody {
     const end = text.ByteLen(source)
-    const scanResult { tokens diagnostics } = scan($source, sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(source), sourceID)
     var state = newParser($tokens, $diagnostics, true, hostTargetPlatform())
     if allowDeclaration && startsShellDeclaration(&state) {
         state.parseProgram()

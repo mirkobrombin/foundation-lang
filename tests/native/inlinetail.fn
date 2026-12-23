@@ -1,0 +1,79 @@
+struct Counter {
+    used usize
+    limit usize
+    total usize
+}
+
+fn refill(&c Counter) void {
+    if c.total == 77 { panic("refill refused") }
+    c.limit = c.limit + 10
+}
+
+fn bump(&c Counter, by usize) void {
+    if c.used == c.limit { refill(&c) }
+    // SAFETY: plain counters.
+    unsafe {
+        const next = c.total + by
+        c.total = next
+        c.used += 1
+    }
+}
+
+fn hollow(&c Counter, by usize) void {
+    if c.used == by { refill(&c) }
+    // SAFETY: nothing to do.
+    unsafe {
+    }
+}
+
+fn long(&c Counter, by usize) void {
+    if c.used == c.limit { refill(&c) }
+    // SAFETY: plain counters.
+    unsafe {
+        c.total += by
+        c.total += by
+        // SAFETY: nested block.
+        unsafe {
+            c.total += by
+            c.total += by
+        }
+        c.used += 1
+    }
+}
+
+fn descend(&c Counter, depth usize) void {
+    if depth > 0 { descend(&c, depth - 1) }
+    c.total += 1
+}
+
+fn nested(&c Counter, depth usize) void {
+    if depth > 0 { descend(&c, 1) }
+    c.total += depth
+}
+
+fn main(args [String]) i32 {
+    var c = Counter { used = 0 limit = 0 total = 0 }
+    var i usize = 0
+    while i < 25 {
+        bump(&c, i)
+        hollow(&c, i)
+        long(&c, i)
+        i += 1
+    }
+    if len(args) == 1 {
+        if args[0] == "tail" { c.total = 18446744073709551615 }
+        if args[0] == "long" { c.total = 18446744073709551615 - 3 * i }
+        if args[0] == "refill" {
+            c.total = 77
+            c.limit = c.used
+        }
+        if args[0] == "long" { long(&c, i) }
+        bump(&c, i)
+        return 2
+    }
+    if c.used != 50 || c.total != 1500 return 1
+    if c.limit != 50 return 3
+    nested(&c, 1)
+    if c.total != 1503 return 4
+    0
+}

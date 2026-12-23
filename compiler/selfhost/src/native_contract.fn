@@ -16,7 +16,7 @@ fn nativeContractLayouts(&machine nativeMachine, &program firProgram) bool {
         while index < declaration.methodList.len() {
             const member = declaration.methodList.take(index) else { return false }
             var method = member
-            if method.returnType.kind.Matches("StructValue") {
+            if method.returnType.kind == .StructValue {
                 discard nativeRecordLayout(&machine, &program, method.returnType.declaration, 0)
             }
             const indirect = nativeIndirectResult(&machine, &method.returnType)
@@ -37,9 +37,9 @@ fn nativeContractLayouts(&machine nativeMachine, &program firProgram) bool {
 }
 
 fn nativeBorrowedContract(&type semanticType) bool {
-    if type.kind.Matches("ContractValue") return true
+    if type.kind == .ContractValue return true
     const kind = firLoanKind(&type) else { return false }
-    kind.Matches("ContractValue")
+    kind == .ContractValue
 }
 
 struct nativeContractOrigin {
@@ -183,7 +183,7 @@ fn nativeContractArgument(
                         offset = home
                     })
                     discard machine.loans.add(nativeTemporary {
-                        cleanup = .Contract(contractID)
+                        storage = nativeStorage { stride = 8 cleanup = .Contract(contractID) }
                         offset = home
                     })
                 }
@@ -222,7 +222,7 @@ fn nativeBuildContract(
     const size = count * 16 + if owned { 16 } else { 8 }
     const slot = nativeReserve(&machine, size) else { return false }
     if owned {
-        if !conversion.concreteType.kind.Matches("StructValue") return false
+        if conversion.concreteType.kind != .StructValue return false
         if !nativeOwnerValue(&machine, &function, conversion.value, depth + 1) return false
     } else {
         if !nativeAggregateLoan(&machine, &function, conversion.value) return false
@@ -326,7 +326,7 @@ fn nativeInvokeContract(&machine nativeMachine, &call firCallExpression, indirec
         x64(&machine, 0, 4)
         discard machine.loans.add(nativeTemporary {
             offset = home
-            cleanup = .Contract(call.contractID)
+            storage = nativeStorage { stride = 8 cleanup = .Contract(call.contractID) }
         })
     }
     x64(&machine, if indirect { 0x868b48 } else { 0x878b48 }, 3)
@@ -343,9 +343,9 @@ struct nativeContractDefault {
 }
 
 fn nativeContractOwner(&type semanticType) Option<u64> {
-    if !type.kind.Matches("Own") || type.arguments.len() != 1 return .None
+    if type.kind != .Own || type.arguments.len() != 1 return .None
     const target = semanticTypeArgument(&type, 0)
-    if !target.kind.Matches("ContractValue") return .None
+    if target.kind != .ContractValue return .None
     .Some(target.declaration)
 }
 

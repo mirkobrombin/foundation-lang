@@ -291,33 +291,33 @@ struct vTypeInfo {
 fn vTypeInfoFromSemantic(&value semanticType) vTypeInfo {
     const kind = value.kind
     const decl = value.declaration
-    if (kind.Matches("View") || kind.Matches("Edit") ||
-        kind.Matches("Own") || kind.Matches("Parameter")) &&
+    if (kind == .View || kind == .Edit ||
+        kind == .Own || kind == .Parameter) &&
         value.arguments.len() == 1 {
         var inner = semanticTypeArgument(&value, 0)
         return vTypeInfoFromSemantic(&inner)
     }
-    if kind.Matches("I8") return vTypeInfo { tag = .VSigned bits = 8 decl = 0 }
-    if kind.Matches("I16") return vTypeInfo { tag = .VSigned bits = 16 decl = 0 }
-    if kind.Matches("I32") return vTypeInfo { tag = .VSigned bits = 32 decl = 0 }
-    if kind.Matches("I64") return vTypeInfo { tag = .VSigned bits = 64 decl = 0 }
-    if kind.Matches("Isize") return vTypeInfo { tag = .VSigned bits = 64 decl = 0 }
-    if kind.Matches("U8") return vTypeInfo { tag = .VUnsigned bits = 8 decl = 0 }
-    if kind.Matches("U16") return vTypeInfo { tag = .VUnsigned bits = 16 decl = 0 }
-    if kind.Matches("U32") return vTypeInfo { tag = .VUnsigned bits = 32 decl = 0 }
-    if kind.Matches("U64") return vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }
-    if kind.Matches("Usize") return vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }
-    if kind.Matches("Bool") return vTypeInfo { tag = .VBool bits = 1 decl = 0 }
-    if kind.Matches("StringValue") return vTypeInfo { tag = .VString bits = 0 decl = 0 }
-    if kind.Matches("Slice") return vTypeInfo { tag = .VSlice bits = 0 decl = 0 }
-    if kind.Matches("Array") return vTypeInfo { tag = .VArray bits = 0 decl = 0 }
-    if kind.Matches("EnumValue") {
+    if kind == .I8 return vTypeInfo { tag = .VSigned bits = 8 decl = 0 }
+    if kind == .I16 return vTypeInfo { tag = .VSigned bits = 16 decl = 0 }
+    if kind == .I32 return vTypeInfo { tag = .VSigned bits = 32 decl = 0 }
+    if kind == .I64 return vTypeInfo { tag = .VSigned bits = 64 decl = 0 }
+    if kind == .Isize return vTypeInfo { tag = .VSigned bits = 64 decl = 0 }
+    if kind == .U8 return vTypeInfo { tag = .VUnsigned bits = 8 decl = 0 }
+    if kind == .U16 return vTypeInfo { tag = .VUnsigned bits = 16 decl = 0 }
+    if kind == .U32 return vTypeInfo { tag = .VUnsigned bits = 32 decl = 0 }
+    if kind == .U64 return vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }
+    if kind == .Usize return vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }
+    if kind == .Bool return vTypeInfo { tag = .VBool bits = 1 decl = 0 }
+    if kind == .StringValue return vTypeInfo { tag = .VString bits = 0 decl = 0 }
+    if kind == .Slice return vTypeInfo { tag = .VSlice bits = 0 decl = 0 }
+    if kind == .Array return vTypeInfo { tag = .VArray bits = 0 decl = 0 }
+    if kind == .EnumValue {
         return vTypeInfo { tag = .VEnumType bits = 0 decl = decl }
     }
-    if kind.Matches("StructValue") {
+    if kind == .StructValue {
         return vTypeInfo { tag = .VStruct bits = 0 decl = decl }
     }
-    if kind.Matches("Void") return vTypeInfo { tag = .VUnit bits = 0 decl = 0 }
+    if kind == .Void return vTypeInfo { tag = .VUnit bits = 0 decl = 0 }
     vTypeInfo { tag = .VOther bits = 0 decl = 0 }
 }
 
@@ -619,7 +619,7 @@ fn vSignedMin(bits u64) i64 {
     if bits == 8 return -128
     if bits == 16 return -32768
     if bits == 32 return -2147483648
-    -9223372036854775807
+    - 9223372036854775807
 }
 
 fn vSignedMax(bits u64) i64 {
@@ -660,7 +660,7 @@ fn vAddSymbolRangeFacts(
                 None: {}
                 Some(maximum): {
                     discard facts.add(vFormLe(
-                        &ctx, linear, vConstLinear(maximum)))
+                            &ctx, linear, vConstLinear(maximum)))
                 }
             }
         }
@@ -879,7 +879,7 @@ fn vCheckLinearCertificate(
     const goalForm = vFormAt(&ctx, goal)
     var negated = vEmptyLinear()
     if !contradiction {
-        if !goalForm.kind.Matches("VFLe") {
+        if goalForm.kind != .VFLe {
             ctx.certs.restore(certID, $cert)
             return false
         }
@@ -978,45 +978,45 @@ fn vCheckProof(
         VPTrue: goal == ctx.formTrue
         VPAndIntro(pair): {
             const form = vFormAt(&ctx, goal)
-            if !form.kind.Matches("VFAnd") return false
+            if form.kind != .VFAnd return false
             vCheckProof(&ctx, pair.left, &context, form.a) &&
                 vCheckProof(&ctx, pair.right, &context, form.b)
         }
         VPOrLeft(inner): {
             const form = vFormAt(&ctx, goal)
-            if !form.kind.Matches("VFOr") return false
+            if form.kind != .VFOr return false
             vCheckProof(&ctx, inner, &context, form.a)
         }
         VPOrRight(inner): {
             const form = vFormAt(&ctx, goal)
-            if !form.kind.Matches("VFOr") return false
+            if form.kind != .VFOr return false
             vCheckProof(&ctx, inner, &context, form.b)
         }
         VPAndElimLeft(payload): {
             if payload.hypothesis >= context.len() return false
             const form = vFormAt(&ctx, vContextAt(&context, payload.hypothesis))
-            if !form.kind.Matches("VFAnd") return false
+            if form.kind != .VFAnd return false
             var extended = vContextCopyPlus(&context, form.a, 0, false)
             vCheckProof(&ctx, payload.inner, &extended, goal)
         }
         VPAndElimRight(payload): {
             if payload.hypothesis >= context.len() return false
             const form = vFormAt(&ctx, vContextAt(&context, payload.hypothesis))
-            if !form.kind.Matches("VFAnd") return false
+            if form.kind != .VFAnd return false
             var extended = vContextCopyPlus(&context, form.b, 0, false)
             vCheckProof(&ctx, payload.inner, &extended, goal)
         }
         VPOrElim(payload): {
             if payload.hypothesis >= context.len() return false
             const form = vFormAt(&ctx, vContextAt(&context, payload.hypothesis))
-            if !form.kind.Matches("VFOr") return false
+            if form.kind != .VFOr return false
             var leftContext = vContextCopyPlus(&context, form.a, 0, false)
             var rightContext = vContextCopyPlus(&context, form.b, 0, false)
             vCheckProof(&ctx, payload.left, &leftContext, goal) &&
                 vCheckProof(&ctx, payload.right, &rightContext, goal)
         }
         VPLinear(certID): {
-            if !vFormAt(&ctx, goal).kind.Matches("VFLe") return false
+            if vFormAt(&ctx, goal).kind != .VFLe return false
             vCheckLinearCertificate(&ctx, &context, goal, certID, false)
         }
         VPContradiction(certID): {
@@ -1158,7 +1158,7 @@ fn vFmBuildCertificate(
     }
     if !contradiction {
         const goalForm = vFormAt(&ctx, goal)
-        if !goalForm.kind.Matches("VFLe") return .None
+        if goalForm.kind != .VFLe return .None
         const shifted = vLinearConstAdd(&ctx, goalForm.left, -1)
         const negated = vLinearSub(&ctx, shifted, goalForm.right)
         discard linearList.add(negated)
@@ -1196,7 +1196,7 @@ fn vFmBuildCertificate(
                     if constraint.linear.count == 0 &&
                         constraint.linear.constant < 0 {
                         selected = .Some(vFmAddCertificate(
-                            &ctx, &sources, &constraint.weights))
+                                &ctx, &sources, &constraint.weights))
                         selectedHere = true
                     }
                     constraints.restore(cursor, $constraint)
@@ -1258,7 +1258,7 @@ fn vFmBuildCertificate(
                                     var ownWeights = combinedWeights
                                     if combined.count == 0 && combined.constant < 0 {
                                         return .Some(vFmAddCertificate(
-                                            &ctx, &sources, &ownWeights))
+                                                &ctx, &sources, &ownWeights))
                                     }
                                     discard next.add(vFmConstraint {
                                         linear = combined
@@ -1311,7 +1311,7 @@ fn vProveSplitOr(
     while index < context.len() {
         const formula = vContextAt(&context, index)
         const form = vFormAt(&ctx, formula)
-        if form.kind.Matches("VFOr") &&
+        if form.kind == .VFOr &&
             !vContextHas(&context, form.a) &&
             !vContextHas(&context, form.b) {
             var leftContext = vContextCopyPlus(&context, form.a, 0, false)
@@ -1325,13 +1325,13 @@ fn vProveSplitOr(
                         None: { return .None }
                         Some(rightProof): {
                             return .Some(vAddProof(
-                                &ctx,
-                                .VPOrElim(vProofOrElim {
-                                    hypothesis = index
-                                    left = leftProof
-                                    right = rightProof
-                                }),
-                                goal))
+                                    &ctx,
+                                    .VPOrElim(vProofOrElim {
+                                hypothesis = index
+                                left = leftProof
+                                right = rightProof
+                            }),
+                                    goal))
                         }
                     }
                 }
@@ -1353,7 +1353,7 @@ fn vProve(
     while cursor < context.len() {
         const hypothesis = vContextAt(&context, cursor)
         const form = vFormAt(&ctx, hypothesis)
-        if form.kind.Matches("VFAnd") {
+        if form.kind == .VFAnd {
             const hasLeft = vContextHas(&context, form.a)
             const hasRight = vContextHas(&context, form.b)
             if !hasLeft && !hasRight {
@@ -1365,11 +1365,11 @@ fn vProve(
                     Some(proof): {
                         const inner = vAddProof(
                             &ctx, .VPAndElimRight(vProofElim {
-                                hypothesis = cursor
-                                inner = proof
-                            }), goal)
+                            hypothesis = cursor
+                            inner = proof
+                        }), goal)
                         return .Some(vAddProof(
-                            &ctx, .VPAndElimLeft(vProofElim {
+                                &ctx, .VPAndElimLeft(vProofElim {
                             hypothesis = cursor
                             inner = inner
                         }), goal))
@@ -1383,7 +1383,7 @@ fn vProve(
                     None: { return .None }
                     Some(proof): {
                         return .Some(vAddProof(
-                            &ctx, .VPAndElimLeft(vProofElim {
+                                &ctx, .VPAndElimLeft(vProofElim {
                             hypothesis = cursor
                             inner = proof
                         }), goal))
@@ -1397,10 +1397,10 @@ fn vProve(
                     None: { return .None }
                     Some(proof): {
                         return .Some(vAddProof(
-                            &ctx, .VPAndElimRight(vProofElim {
-                                hypothesis = cursor
-                                inner = proof
-                            }), goal))
+                                &ctx, .VPAndElimRight(vProofElim {
+                            hypothesis = cursor
+                            inner = proof
+                        }), goal))
                     }
                 }
             }
@@ -1428,12 +1428,12 @@ fn vProve(
                         None: .None
                         Some(rightProof): {
                             .Some(vAddProof(
-                                &ctx,
-                                .VPAndIntro(vProofPair {
-                                    left = leftProof
-                                    right = rightProof
-                                }),
-                                goal))
+                                    &ctx,
+                                    .VPAndIntro(vProofPair {
+                                left = leftProof
+                                right = rightProof
+                            }),
+                                    goal))
                         }
                     }
                 }

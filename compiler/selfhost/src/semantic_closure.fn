@@ -186,25 +186,25 @@ fn semanticSetClosureSignature(
         if parameter.inferred {
             var target = semanticTypeArgument(&contextual, index + 1)
             var inferred = copySemanticType(&target)
-            if parameter.mode.Matches("Read") &&
-                target.kind.Matches("View") && target.declaration == 1 &&
+            if parameter.mode == .Read &&
+                target.kind == .View && target.declaration == 1 &&
                 target.arguments.len() == 1 {
                 var inner = semanticTypeArgument(&target, 0)
                 inferred = unarySemanticType(.View, $inner)
             } else {
-                if parameter.mode.Matches("Read") &&
+                if parameter.mode == .Read &&
                     !isCopySemanticParameterType(&analyzer, &source, &target) {
                     inferred = invalidSemanticType()
                     modeMismatch = true
                 } else {
-                    if parameter.mode.Matches("Edit") &&
-                        !target.kind.Matches("Edit") {
+                    if parameter.mode == .Edit &&
+                        target.kind != .Edit {
                         inferred = invalidSemanticType()
                         modeMismatch = true
                     } else {
-                        if parameter.mode.Matches("Transfer") &&
-                            (target.kind.Matches("View") ||
-                            target.kind.Matches("Edit")) {
+                        if parameter.mode == .Transfer &&
+                            (target.kind == .View ||
+                            target.kind == .Edit) {
                             inferred = invalidSemanticType()
                             modeMismatch = true
                         }
@@ -376,7 +376,7 @@ fn analyzeSemanticClosureBody(
     const returns = analyzeSemanticBlock(&analyzer, &source, info.body, false)
     reportSemanticScopeAt(&analyzer, 0)
     var returnType = semanticCurrentReturnType(&analyzer)
-    if !returnType.kind.Matches("Void") && !returns {
+    if returnType.kind != .Void && !returns {
         analyzer.diagnostics.reportError(
             "FDN2008", "function does not return on every path", info.span)
     }
@@ -416,8 +416,8 @@ fn analyzeSemanticClosure(
     var hasContextual = expected.present
     if hasContextual {
         contextual = copySemanticType(&expected.type)
-        if (contextual.kind.Matches("View") ||
-            contextual.kind.Matches("Edit")) && contextual.arguments.len() == 1 {
+        if (contextual.kind == .View ||
+            contextual.kind == .Edit) && contextual.arguments.len() == 1 {
             contextual = semanticTypeArgument(&contextual, 0)
         }
     }
@@ -438,7 +438,7 @@ fn analyzeSemanticClosure(
         index += 1
     }
     if needsInference && (!hasContextual ||
-        !contextual.kind.Matches("Function")) {
+        contextual.kind != .Function) {
         analyzer.diagnostics.reportError(
             "FDN2184",
             "anonymous function signature requires an expected function type",
@@ -497,7 +497,7 @@ fn analyzeSemanticClosure(
                 None: panic("semantic closure parameter slot is empty")
                 Some(type): type
             }
-            if type.kind.Matches("Void") || type.kind.Matches("Never") {
+            if type.kind == .Void || type.kind == .Never {
                 analyzer.diagnostics.reportError(
                     "FDN2016",
                     "parameter cannot have type void or never",
@@ -608,7 +608,7 @@ fn analyzeSemanticClosure(
         }
         var mode = captureInfo.mode
         if semanticCaptureModeMatches(mode, "Copy") &&
-            (requiresSemanticDrop(&analyzer, &source, &type) || type.kind.Matches("View")) {
+            (requiresSemanticDrop(&analyzer, &source, &type) || type.kind == .View) {
             mode = .View
         }
         if captureInfo.mutableBinding &&
@@ -631,22 +631,22 @@ fn analyzeSemanticClosure(
         }
         if semanticCaptureModeMatches(mode, "Own") {
             const move = semanticMoveAt(&analyzer.state.moveStates, local)
-            if move.Matches("Moved") {
+            if move == .Moved {
                 analyzer.diagnostics.reportError(
                     "FDN2065",
                     "use of moved binding " + captureInfo.name,
                     captureInfo.span
                 )
             } else {
-                if move.Matches("MaybeMoved") {
+                if move == .MaybeMoved {
                     analyzer.diagnostics.reportError(
                         "FDN2066",
                         "binding may have moved " + captureInfo.name,
                         captureInfo.span
                     )
                 } else {
-                    if !semanticLoanAt(
-                        &analyzer.state.loanStates, local).Matches("None") {
+                    if semanticLoanAt(
+                        &analyzer.state.loanStates, local) != .None {
                         analyzer.diagnostics.reportError(
                             "FDN2067",
                             "cannot move borrowed binding " + captureInfo.name,
@@ -666,7 +666,7 @@ fn analyzeSemanticClosure(
             if !semanticCaptureModeMatches(mode, "Copy") {
                 const editCapture = semanticCaptureModeMatches(mode, "Edit")
                 if editCapture && !semanticLocalMutable(&analyzer, local) &&
-                    !type.kind.Matches("Edit") {
+                    type.kind != .Edit {
                     analyzer.diagnostics.reportError(
                         "FDN2124",
                         "edit capture requires a mutable binding",
@@ -674,15 +674,15 @@ fn analyzeSemanticClosure(
                     )
                 }
                 const loan = semanticLoanAt(&analyzer.state.loanStates, local)
-                if (!editCapture && loan.Matches("Edit")) ||
-                    (editCapture && !loan.Matches("None")) {
+                if (!editCapture && loan == .Edit) ||
+                    (editCapture && loan != .None) {
                     analyzer.diagnostics.reportError(
                         "FDN2125",
                         "conflicting capture of binding " + captureInfo.name,
                         captureInfo.span
                     )
                 } else {
-                    if editCapture || loan.Matches("None") {
+                    if editCapture || loan == .None {
                         setSemanticLoan(
                             &analyzer.state.loanStates,
                             local,
@@ -766,7 +766,7 @@ fn analyzeSemanticClosure(
 }
 
 fn semanticClosureInferenceHole(&contextual semanticType, &info semanticClosureInfo) bool {
-    if !contextual.kind.Matches("Function") return false
+    if contextual.kind != .Function return false
     var found = false
     var index u64 = 0
     while index < contextual.arguments.len() {

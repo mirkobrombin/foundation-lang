@@ -151,7 +151,7 @@ fn applicationDispatchParameterType(
     &parameter applicationDispatchParameter
 ) String {
     var base = applicationBaseType(&parameter.type)
-    if base.kind.Matches("ContractValue") && parameter.mode.Matches("Transfer") {
+    if base.kind == .ContractValue && parameter.mode == .Transfer {
         return "own " + applicationSourceTypeName(&program, &model, &base)
     }
     applicationSourceTypeName(&program, &model, &base)
@@ -177,9 +177,9 @@ fn applicationEmitDispatchTypes(
                 Some(value): value
             }
             const base = applicationBaseType(&parameter.type)
-            if base.kind.Matches("Slice") ||
-                (base.kind.Matches("ContractValue") &&
-                !parameter.mode.Matches("Transfer")) {
+            if base.kind == .Slice ||
+                (base.kind == .ContractValue &&
+                parameter.mode != .Transfer) {
                 diagnostics.reportError(
                     "FDN2341",
                     "dispatched action payload cannot store borrowed parameter " +
@@ -190,10 +190,10 @@ fn applicationEmitDispatchTypes(
             actionPlan.parameters.restore(parameterIndex, $parameter)
             parameterIndex += 1
         }
-        if actionPlan.successType.kind.Matches("View") ||
-            actionPlan.successType.kind.Matches("Edit") ||
-            actionPlan.successType.kind.Matches("Slice") ||
-            actionPlan.successType.kind.Matches("ContractValue") ||
+        if actionPlan.successType.kind == .View ||
+            actionPlan.successType.kind == .Edit ||
+            actionPlan.successType.kind == .Slice ||
+            actionPlan.successType.kind == .ContractValue ||
             (applicationTypeIsNever(&actionPlan.successType) &&
             applicationDispatchExecutionErrorPresent(&actionPlan)) {
             diagnostics.reportError(
@@ -587,7 +587,7 @@ fn applicationEmitDispatchHelpers(
                 None: panic("dispatch parameter slot is empty")
                 Some(value): value
             }
-            if parameter.mode.Matches("Edit") {
+            if parameter.mode == .Edit {
                 const local = "foundationDispatchEdit" + format.U64(parameterIndex)
                 applicationAppend(
                     &output,

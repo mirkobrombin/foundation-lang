@@ -245,7 +245,7 @@ fn vExpressionName(&source program, expression u64) Option<String> {
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored
         span = span
     })
@@ -269,7 +269,7 @@ fn vExpressionUsesExtern(
         Call(payload): {
             var current = payload
             const info = vSemanticCallInfo(&model, expression)
-            if info.found && info.kind.Matches("Function") &&
+            if info.found && info.kind == .Function &&
                 info.function < source.functions.len() {
                 var declaration = match source.functions.take(info.function) {
                     None: panic("function slot is empty")
@@ -398,7 +398,7 @@ fn vExpressionUsesExtern(
         MatchValue(payload): expressionValue.MatchValue(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored
         span = span
     })
@@ -455,7 +455,7 @@ fn vStatementAllowsAssume(
         AssumeValue(payload): statementValue.AssumeValue(payload)
         ProveValue(payload): statementValue.ProveValue(payload)
     }
-    source.statements.restore(id, $statementNode {
+    source.statements.restore(id, $own statementNode {
         value = restored
         span = span
     })
@@ -516,7 +516,7 @@ fn vExecWhile(
         diagnostics.reportError(
             "FDN2605",
             "loop in proved function " + cfg.functionName +
-                " requires an invariant",
+            " requires an invariant",
             span)
     }
     var headerEnv = vEnvCopy(&env)
@@ -608,7 +608,7 @@ fn vExecWhile(
                     discard vObligation(
                         &ctx, &facts, &checkPath, found,
                         "loop invariant preservation in " +
-                            cfg.functionName,
+                        cfg.functionName,
                         span, cfg.strict, cfg.functionIndex,
                         cfg.functionName, &report, &diagnostics)
                 }
@@ -877,7 +877,7 @@ fn vExecStatementImpl(
                         }
                         Some(name): {
                             var value = rightValue
-                            if !payload.operation.Matches("Assign") {
+                            if payload.operation != .Assign {
                                 const currentOption = vEnvLookup(&env, name)
                                 match currentOption {
                                     None: {
@@ -917,7 +917,7 @@ fn vExecStatementImpl(
                                 diagnostics.reportError(
                                     "FDN2612",
                                     "cannot assign to " + name +
-                                        " in verification",
+                                    " in verification",
                                     span)
                             }
                             next.PushFront($vExecState {
@@ -1300,7 +1300,7 @@ fn vExecStatementImpl(
         }
     }
     discard pushed
-    source.statements.restore(statement, $statementNode {
+    source.statements.restore(statement, $own statementNode {
         value = restored
         span = span
     })
@@ -1431,7 +1431,7 @@ fn vVerifyFunction(
             None: panic("function state list invariant failed")
             Some(found): found
         }
-        if returnInfo.tag.Matches("VUnit") {
+        if returnInfo.tag == .VUnit {
             var checkEnv = vEnvCopy(&state.env)
             var checkPath = vPathCopy(&state.path)
             const unit = vUnitValue(&ctx)
@@ -1439,12 +1439,12 @@ fn vVerifyFunction(
                 &ctx, &source, &model, &facts, &checkPath, &cfg, &report,
                 &diagnostics, &oldEnv, &checkEnv, unit, &ensures,
                 sourceSpan {
-                    offset = 0
-                    length = 0
-                    line = 1
-                    column = 1
-                    source = 0
-                },
+                offset = 0
+                length = 0
+                line = 1
+                column = 1
+                source = 0
+            },
                 32)
         }
     }
@@ -1489,14 +1489,14 @@ fn vVerifySpecFunction(
             diagnostics.reportError(
                 "FDN2602",
                 "spec fn " + functionName +
-                    " must have a single expression body",
+                " must have a single expression body",
                 sourceSpan {
-                    offset = 0
-                    length = 0
-                    line = 1
-                    column = 1
-                    source = 0
-                })
+                offset = 0
+                length = 0
+                line = 1
+                column = 1
+                source = 0
+            })
             return
         }
         Some(found): found
@@ -1614,7 +1614,7 @@ fn vScanStatementLanguage1(
             ContinueValue: statementValue.ContinueValue
             SelectValue(payload): statementValue.SelectValue(payload)
         }
-        source.statements.restore(id, $statementNode {
+        source.statements.restore(id, $own statementNode {
             value = restored
             span = span
         })
@@ -1738,7 +1738,7 @@ fn vStatementSafetyProof(
         AssumeValue(payload): statementValue.AssumeValue(payload)
         ProveValue(payload): statementValue.ProveValue(payload)
     }
-    source.statements.restore(id, $statementNode {
+    source.statements.restore(id, $own statementNode {
         value = restored
         span = span
     })
@@ -1758,7 +1758,7 @@ fn vCheckUnverifiedCallee(
     diagnostics.reportError(
         "FDN2605",
         "call to proved function with preconditions must be verified: " +
-            vFunctionNameAt(&source, function),
+        vFunctionNameAt(&source, function),
         span)
 }
 
@@ -1811,8 +1811,8 @@ fn vCheckUnverifiedCallExpression(
         Call(payload): {
             var current = payload
             const info = vSemanticCallInfo(&model, expression)
-            const userCall = info.kind.Matches("Function") ||
-                info.kind.Matches("Method")
+            const userCall = info.kind == .Function ||
+                info.kind == .Method
             if info.found && userCall {
                 vCheckUnverifiedCallee(
                     &source, &diagnostics, info.function, span)
@@ -1991,7 +1991,7 @@ fn vCheckUnverifiedCallExpression(
             expressionValue.FunctionValue(payload)
         }
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored
         span = span
     })
@@ -2180,7 +2180,7 @@ fn vCheckUnverifiedCallStatement(
         BreakValue: statementValue.BreakValue
         ContinueValue: statementValue.ContinueValue
     }
-    source.statements.restore(id, $statementNode {
+    source.statements.restore(id, $own statementNode {
         value = restored
         span = span
     })
@@ -2326,7 +2326,7 @@ fn verifyLanguageTwo(
                             diagnostics.reportWarning(
                                 "FDN2606",
                                 "open proof obligation in " + name +
-                                    " (ensures; function is not @proved)",
+                                " (ensures; function is not @proved)",
                                 expressionSpan)
                             vReportFunctionCount(
                                 &report, reportIndex, false)

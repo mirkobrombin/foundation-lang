@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.io
 import std.text
 
@@ -27,7 +28,7 @@ fn sameFormatTokens(&left arena<formatToken>, &right arena<token>) bool {
 // reproduce the original token stream, which reports FDN9996.
 fn formatSource(source String, sourceID u64) own formattedSource {
     var contents = text.Copy(source)
-    const scanResult { tokens diagnostics } = scan($contents, sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(contents), sourceID)
     var found = diagnostics
     if found.hasErrors() {
         return own formattedSource { contents = text.Copy(source) diagnostics = found }
@@ -65,12 +66,12 @@ fn formatSource(source String, sourceID u64) own formattedSource {
             "FDN9996",
             "formatter did not preserve the token stream",
             sourceSpan {
-                offset = 0
-                length = 0 if text.IsEmpty(source) else 1
-                line = 1
-                column = 1
-                source = sourceID
-            }
+            offset = 0
+            length = 0 if text.IsEmpty(source) else 1
+            line = 1
+            column = 1
+            source = sourceID
+        }
         )
         return own formattedSource { contents = text.Copy(source) diagnostics = found }
     }

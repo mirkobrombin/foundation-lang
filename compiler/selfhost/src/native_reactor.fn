@@ -15,13 +15,13 @@ fn nativePlanReactors(
     while i < function.expressions.len() {
         const id = i
         i += 1
-        if !firExpressionTypeKind(&function, id).Matches("I32") continue
+        if firExpressionTypeKind(&function, id) != .I32 continue
         const target = match nativeOperand(&function, id) {
             CallbackCall(call): call.function
             _: { continue }
         }
         var callee = cFunctionAt(&program, target)
-        if !callee.callback || callee.variadic || !callee.returnType.kind.Matches("I32") {
+        if !callee.callback || callee.variadic || callee.returnType.kind != .I32 {
             return false
         }
         const symbol = firExternalSymbol(&callee) else { return false }

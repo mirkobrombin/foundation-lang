@@ -10,12 +10,12 @@ struct firCallable {
 
 fn firCallablePlan($storage semanticType) firCallable {
     var signature = storage
-    const borrowed = signature.kind.Matches("View") || signature.kind.Matches("Edit")
+    const borrowed = signature.kind == .View || signature.kind == .Edit
     if borrowed {
         if signature.arguments.len() != 1 { panic("invalid callable loan") }
         signature = semanticTypeArgument(&signature, 0)
     }
-    if !signature.kind.Matches("Function") || signature.arguments.len() == 0 {
+    if signature.kind != .Function || signature.arguments.len() == 0 {
         panic("invalid function value")
     }
     const fixed = signature.arguments.len() - 1
@@ -202,27 +202,33 @@ fn firPendingTransfer(
     if !match call.kind { Function: true _: false } return false
     const id = cU64At(&call.arguments, index)
     const kind = firExpressionTypeKind(&function, id)
-    kind.Matches("Own") || kind.Matches("StringValue") ||
-        kind.Matches("StructValue") || kind.Matches("EnumValue") || kind.Matches("Array")
+    kind == .Own || kind == .StringValue ||
+        kind == .StructValue || kind == .EnumValue || kind == .Array
+}
+
+/// The element type of a slice loan.
+fn firSliceElementType(&type semanticType) semanticType {
+    var slice = semanticTypeArgument(&type, 0)
+    semanticTypeArgument(&slice, 0)
 }
 
 fn firSliceElement(&type semanticType) Option<semanticTypeKind> {
     const target = firLoanKind(&type) else { return .None }
-    if !target.Matches("Slice") return .None
+    if target != .Slice return .None
     var slice = semanticTypeArgument(&type, 0)
-    if !slice.kind.Matches("Slice") || slice.arguments.len() != 1 return .None
+    if slice.kind != .Slice || slice.arguments.len() != 1 return .None
     const element = semanticTypeArgument(&slice, 0)
     .Some(element.kind)
 }
 
 fn firStringSlice(&type semanticType) bool {
-    if !type.kind.Matches("View") return false
+    if type.kind != .View return false
     const kind = firSliceElement(&type) else { return false }
-    kind.Matches("StringValue")
+    kind == .StringValue
 }
 
 fn firLoanKind(&type semanticType) Option<semanticTypeKind> {
-    if !type.kind.Matches("View") && !type.kind.Matches("Edit") return .None
+    if type.kind != .View && type.kind != .Edit return .None
     if type.arguments.len() != 1 return .None
     const target = semanticTypeArgument(&type, 0)
     .Some(target.kind)
@@ -230,16 +236,16 @@ fn firLoanKind(&type semanticType) Option<semanticTypeKind> {
 
 fn firRecordLoan(&type semanticType) bool {
     const kind = firLoanKind(&type) else { return false }
-    kind.Matches("StructValue")
+    kind == .StructValue
 }
 
 fn firEnumLoan(&type semanticType) bool {
     const kind = firLoanKind(&type) else { return false }
-    kind.Matches("EnumValue")
+    kind == .EnumValue
 }
 
 fn firStringView(&type semanticType) bool {
-    if !type.kind.Matches("View") || type.arguments.len() != 1 return false
+    if type.kind != .View || type.arguments.len() != 1 return false
     const target = semanticTypeArgument(&type, 0)
-    target.kind.Matches("StringValue")
+    target.kind == .StringValue
 }

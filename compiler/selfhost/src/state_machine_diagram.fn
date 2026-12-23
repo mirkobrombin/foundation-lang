@@ -110,11 +110,11 @@ fn stateTransitionMachine(&program firProgram, &function firFunction) Option<u64
     const receiver = cU64At(&function.parameters, 0)
     if receiver >= function.locals.len() return .None
     var receiverType = cLocalTypeAt(&function, receiver)
-    if !receiverType.kind.Matches("Edit") || receiverType.arguments.len() != 1 {
+    if receiverType.kind != .Edit || receiverType.arguments.len() != 1 {
         return .None
     }
     var machineType = semanticTypeArgument(&receiverType, 0)
-    if !machineType.kind.Matches("EnumValue") ||
+    if machineType.kind != .EnumValue ||
         machineType.declaration >= program.enums.len() {
         return .None
     }

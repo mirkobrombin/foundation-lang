@@ -1,0 +1,90 @@
+extern c fn resizeBytes(p *void, n usize) *void as realloc
+extern c fn releaseBytes(p *void) void as free
+
+struct Ring {
+    data *usize
+    count usize
+    capacity usize
+}
+
+fn grow(p *void, size usize, mode usize) *void {
+    if mode == 3 { panic("callee failed") }
+    // SAFETY: the caller owns the allocation.
+    unsafe { return resizeBytes(p, size) }
+}
+
+fn push(&ring Ring, value usize) void {
+    // SAFETY: growth keeps capacity above count.
+    unsafe {
+        if ring.count == ring.capacity {
+            var capacity = ring.capacity * 2
+            if capacity < 4 { capacity = 4 }
+            const raw = resizeBytes(pointerCast<*void>(ring.data), capacity * 8)
+            if isNull(raw) { panic("allocation") }
+            ring.data = pointerCast<*usize>(raw)
+            var seen usize = 0
+            while seen < ring.count { seen += 1 }
+            ring.capacity = capacity
+        }
+        *(ring.data + ring.count) = value
+        ring.count += 1
+    }
+}
+
+fn reserve(&ring Ring, mode usize) void {
+    // SAFETY: growth keeps the allocation live.
+    unsafe {
+        if mode != 0 {
+            var size usize = 64
+            if mode == 2 { size = 18446744073709551615 }
+            size += 1
+            const raw = grow(pointerCast<*void>(ring.data), size * 8, mode)
+            if mode == 1 { panic("after call") }
+            ring.data = pointerCast<*usize>(raw)
+        }
+    }
+}
+
+fn increment(&ring Ring, by usize) void {
+    ring.count += by
+}
+
+fn check(value usize) usize {
+    if value > 9 { panic("value too large") }
+    value
+}
+
+fn main(args [String]) i32 {
+    // SAFETY: the ring owns its allocation until the final release.
+    unsafe {
+        var ring = Ring { data = null<*usize>() count = 0 capacity = 0 }
+        var i usize = 0
+        while i < 100 {
+            push(&ring, i)
+            i += 1
+        }
+        if len(args) == 1 {
+            if args[0] == "after" { reserve(&ring, 1) }
+            if args[0] == "overflow" { reserve(&ring, 2) }
+            if args[0] == "callee" { reserve(&ring, 3) }
+            if args[0] == "capacity" {
+                ring.count = 9223372036854775808
+                ring.capacity = ring.count
+                push(&ring, 1)
+            }
+            if args[0] == "allocation" {
+                ring.count = 1152921504606846975
+                ring.capacity = ring.count
+                push(&ring, 1)
+            }
+            if args[0] == "increment" { increment(&ring, 18446744073709551615) }
+            if args[0] == "check" { discard check(10) }
+            return 2
+        }
+        reserve(&ring, 4)
+        increment(&ring, 0)
+        if ring.count != 100 || *(ring.data + 63) != 63 || check(9) != 9 return 1
+        releaseBytes(pointerCast<*void>(ring.data))
+    }
+    0
+}

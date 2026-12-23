@@ -1,0 +1,59 @@
+import std.format
+import std.memory
+
+struct Stack {
+    data *u64
+    count usize
+    capacity usize
+}
+
+fn push(&stack Stack, value u64) void {
+    // SAFETY: Growth leaves a free slot at count.
+    unsafe {
+        if stack.count == stack.capacity {
+            var capacity = stack.capacity * 2
+            if capacity < 4 { capacity = 4 }
+            const width = sizeOf<u64>()
+            const block = memory.Resize(
+                pointerCast<*void>(stack.data), stack.capacity * width, capacity * width)
+            if isNull(block) { panic("allocation") }
+            stack.data = pointerCast<*u64>(block)
+            stack.capacity = capacity
+        }
+        *(stack.data + stack.count) = value
+        stack.count += 1
+    }
+}
+
+fn sum(length u64) u64 {
+    // SAFETY: Only the initialized slots below count are read, then the block is released once.
+    unsafe {
+        var stack = Stack { data = null<*u64>() count = 0 capacity = 0 }
+        var value u64 = 0
+        while value < length {
+            push(&stack, value)
+            value += 1
+        }
+        var total u64 = 0
+        while stack.count > 0 {
+            stack.count -= 1
+            total += *(stack.data + stack.count)
+        }
+        memory.Release(pointerCast<*void>(stack.data), stack.capacity * sizeOf<u64>())
+        return total
+    }
+}
+
+fn main() i32 {
+    var round u64 = 0
+    while round < 3 {
+        print(format.U64(sum(10)) + " " + format.U64(sum(1000)))
+        round += 1
+    }
+    // SAFETY: A null block is valid for release.
+    unsafe {
+        memory.Release(null<*void>(), 16)
+        if !isNull(memory.Allocate(18446744073709551615)) return 1
+    }
+    0
+}

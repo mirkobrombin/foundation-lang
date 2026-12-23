@@ -1,0 +1,180 @@
+package foundation.compiler
+
+/// The processor reads code by lines of 64 bytes. Padding before a loop moves
+/// its blocks to where they cost least: a short block that a jump leads to
+/// should not continue on the next line.
+struct irPlacement {
+    // Final size of every block, by its place in the order.
+    sizes wordTable = newWordTable()
+    // Weight of the jumps into every block, by its place in the order.
+    landings wordTable = newWordTable()
+    // Place of every loop head and the last place its loop reaches.
+    last wordTable = newWordTable()
+}
+
+/// Mark the first block of every loop outside of cold code.
+fn irLoopHeads(&unit irUnit) wordTable {
+    var heads = zeroWords(unit.blocks.len() + 1)
+    var i u64 = 0
+    while i < unit.heads.len() {
+        const head = unit.heads.at(i)
+        const block = irReadBlock(&unit, head)
+        i += 1
+        if !block.cold && !block.aside && block.loop == i { heads.set(head, i) }
+    }
+    heads
+}
+
+fn irHasLoops(&unit irUnit) bool {
+    var heads = irLoopHeads(&unit)
+    var i u64 = 0
+    while i < heads.len() {
+        if heads.at(i) != 0 return true
+        i += 1
+    }
+    false
+}
+
+/// Weight of the jumps into every block. Both sides of a branch count half
+/// unless one of them is rare.
+fn irLandings(&unit irUnit) wordTable {
+    var landings = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const next = if i < unit.order.len() { unit.order.at(i) } else { unit.blocks.len() }
+        const taken = irSuccessor(&unit, block, 0) else { continue }
+        const jumped = irReadBlock(&unit, taken).weight
+        var weight = if block.weight < jumped { block.weight } else { jumped }
+        match irSuccessor(&unit, block, 1) {
+            Some(other): {
+                const rest = irReadBlock(&unit, other).weight
+                if rest >= block.weight / 2 && jumped >= block.weight / 2 {
+                    weight = weight / 2
+                }
+                if other != next {
+                    const known = landings.at(other)
+                    landings.set(other, known + (if rest < weight { rest } else { weight }))
+                }
+            }
+            None: {}
+        }
+        if taken != next {
+            const known = landings.at(taken)
+            landings.set(taken, known + weight)
+        }
+    }
+    landings
+}
+
+fn irInsideLoop(&unit irUnit, loop u64, outer u64) bool {
+    var at = loop
+    while at != 0 {
+        if at == outer return true
+        at = irLoopAt(&unit, at).parent
+    }
+    false
+}
+
+/// Take the final sizes from the measured code and the bytes its jumps save.
+fn irMeasurePlaces(&w irWriter, &unit irUnit) irPlacement {
+    var placement = irPlacement {}
+    var landings = irLandings(&unit)
+    var jump u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const landing = landings.at(id)
+        discard placement.landings.add(landing)
+        i += 1
+        var end = w.finish
+        if i < unit.order.len() {
+            const next = unit.order.at(i)
+            end = w.estimates.at(next)
+            if w.heads.at(next) != 0 { end -= 63 }
+        }
+        var size = end - w.estimates.at(id)
+        while jump < w.measured.len() && w.measured.at(jump) < end {
+            const target = w.targets.at(jump)
+            if irShort(w.measured.at(jump), w.estimates.at(target)) {
+                size -= w.savings.at(jump)
+            }
+            jump += 1
+        }
+        discard placement.sizes.add(size)
+        var reach u64 = 0
+        const loop = w.heads.at(id)
+        if loop != 0 {
+            var k = i - 1
+            while k < unit.order.len() {
+                const other = unit.order.at(k)
+                const inner = irReadBlock(&unit, other)
+                if inner.cold || inner.aside || !irInsideLoop(&unit, inner.loop, loop) break
+                reach = k
+                k += 1
+            }
+        }
+        discard placement.last.add(reach)
+    }
+    placement
+}
+
+/// Size of a block and the next ones, or zero when it is not a short run.
+fn irShortRun(&placement irPlacement, first u64) u64 {
+    var total u64 = 0
+    var i = first
+    while i < placement.sizes.len() {
+        const size = placement.sizes.at(i)
+        if total + size > 16 return total
+        total += size
+        i += 1
+    }
+    total
+}
+
+/// Cost of the blocks of a loop when the first one starts at this position.
+fn irPlaceCost(&unit irUnit, &placement irPlacement, first u64, start u64) u64 {
+    var cost u64 = 0
+    var position = start
+    var i = first
+    const last = placement.last.at(first)
+    while i <= last {
+        const size = placement.sizes.at(i)
+        const id = unit.order.at(i)
+        const weight = irReadBlock(&unit, id).weight
+        if size != 0 {
+            const inside = position % 64
+            cost += (inside + size - 1) / 64 * weight
+            // A jump to a few instructions should find them on one line.
+            const landing = placement.landings.at(i)
+            if landing != 0 && inside + irShortRun(&placement, i) > 64 { cost += landing * 6 }
+        }
+        position += size
+        i += 1
+    }
+    cost
+}
+
+/// Bytes to skip before the loop at this place of the order.
+fn irPlacePadding(&unit irUnit, &placement irPlacement, first u64, at u64) u64 {
+    var best u64 = 0
+    var lowest u64 = 18446744073709551615
+    const entered = if first == 0 { irWeightUnit() } else {
+        const before = unit.order.at(first - 1)
+        irReadBlock(&unit, before).weight
+    }
+    var count u64 = 0
+    while count < 64 {
+        // One step fills eight bytes, and a fetch reads thirty-two.
+        const steps = (count + 7) / 8
+        const cost = irPlaceCost(&unit, &placement, first, at + count) * 4 + entered * steps
+        if cost < lowest {
+            lowest = cost
+            best = count
+        }
+        count += 1
+    }
+    best
+}

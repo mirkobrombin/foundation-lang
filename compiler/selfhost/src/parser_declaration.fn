@@ -86,7 +86,7 @@ methods parser {
                     .Action if self.check(.Action) else .Method
                     var declaration = self.parseMethod(name.text, &typeParameters, kind)
                     declaration.attributes = applications
-                    discard self.program.functions.add($declaration)
+                    discard self.program.functions.add($own declaration)
                     continue
                 }
                 if !self.check(.Identifier) {
@@ -117,7 +117,7 @@ methods parser {
                     const body = self.addBlock($statements, field.span)
                     const functionID = self.program.functions.len()
                     const returnType = copyTypeSyntax(&type)
-                    discard self.program.functions.add($functionDeclaration {
+                    discard self.program.functions.add($own functionDeclaration {
                         name = "$field_default." + name.text + "." + field.text
                         typeParameters = copyStringList(&typeParameters.names)
                         parameters = collections.NewList<parameter>()
@@ -188,8 +188,8 @@ methods parser {
 
     fn atUnionDeclaration(&self) bool {
         self.check(.Identifier) && self.currentToken().text == "union" &&
-            tokenCode(self.peekToken(1).kind) == tokenCode(.Identifier) &&
-            tokenCode(self.peekToken(2).kind) == tokenCode(.LeftBrace)
+            self.peekToken(1).kind == .Identifier &&
+            self.peekToken(2).kind == .LeftBrace
     }
 
     fn parseUnionDeclaration(&self) structDeclaration {
@@ -278,7 +278,7 @@ methods parser {
             .Action if self.check(.Action) else .Method
             var declaration = self.parseMethod(owner.text, &typeParameters, kind)
             declaration.attributes = applications
-            discard self.program.functions.add($declaration)
+            discard self.program.functions.add($own declaration)
         }
         discard self.expectToken(
             .RightBrace, "FDN1165", "expected } after methods block")
@@ -639,16 +639,16 @@ methods parser {
         const second = self.peekToken(1)
         const third = self.peekToken(2)
         if self.check(.Extern) {
-            return tokenCode(second.kind) == tokenCode(.Identifier) &&
-                tokenCode(third.kind) == tokenCode(.Var)
+            return second.kind == .Identifier &&
+                third.kind == .Var
         }
         self.check(.Identifier) && first.text == "export" &&
-            tokenCode(second.kind) == tokenCode(.Identifier) && second.text == "c"
+            second.kind == .Identifier && second.text == "c"
     }
 
     fn parseDataSymbol(&self) dataSymbolDeclaration {
         const start = self.advance()
-        const imported = tokenCode(start.kind) == tokenCode(.Extern)
+        const imported = start.kind == .Extern
         const abi = self.expectToken(
             .Identifier, "FDN1113",
             "expected c after extern" if imported else "expected c after export")
@@ -753,8 +753,8 @@ methods parser {
     fn atEllipsis(&self) bool {
         const second = self.peekToken(1)
         const third = self.peekToken(2)
-        self.check(.Dot) && tokenCode(second.kind) == tokenCode(.Dot) &&
-            tokenCode(third.kind) == tokenCode(.Dot)
+        self.check(.Dot) && second.kind == .Dot &&
+            third.kind == .Dot
     }
 
     fn parseTestDeclaration(&self) functionDeclaration {
@@ -994,7 +994,7 @@ methods parser {
             const body = self.parseBlock(returnType.name != "void")
             self.restoreGenericContext($previousContext)
             const functionID = self.program.functions.len()
-            discard self.program.functions.add($functionDeclaration {
+            discard self.program.functions.add($own functionDeclaration {
                 name = text.Copy(name.text)
                 typeParameters = copyStringList(&ownerTypeParameters.names)
                 parameters = functionParameters
@@ -1471,10 +1471,10 @@ methods parser {
                     name.text, &typeParameters.names, .Edit, name.span))
             const functionSources = copyU64List(&sourceVariants)
             const transitionRequires = replace transition.requires with
-                collections.NewList<u64>()
+            collections.NewList<u64>()
             const body = self.addBlock(
                 collections.NewList<u64>(), transition.event.span)
-            discard self.program.functions.add($functionDeclaration {
+            discard self.program.functions.add($own functionDeclaration {
                 name = text.Copy(transition.event.text)
                 typeParameters = copyStringList(&typeParameters.names)
                 parameters = functionParameters
@@ -1535,7 +1535,7 @@ methods parser {
                         "u64", transition.event.span))
                 const timeoutBody = self.addBlock(
                     collections.NewList<u64>(), transition.event.span)
-                discard self.program.functions.add($functionDeclaration {
+                discard self.program.functions.add($own functionDeclaration {
                     name = ("TimeoutFor" if isExportedName(transition.event.text) else
                         "timeoutFor") + transition.event.text
                     typeParameters = copyStringList(&typeParameters.names)
@@ -1582,7 +1582,7 @@ methods parser {
             }
         }
         discard timeoutSources
-        discard self.program.enums.add($enumDeclaration {
+        discard self.program.enums.add($own enumDeclaration {
             name = text.Copy(name.text)
             typeParameters = copyStringList(&typeParameters.names)
             variants = states
@@ -1605,7 +1605,7 @@ methods parser {
             payloadName = .None
             payloadNameSpan = .None
         })
-        discard self.program.enums.add($enumDeclaration {
+        discard self.program.enums.add($own enumDeclaration {
             name = errorName
             typeParameters = collections.NewList<String>()
             variants = errorVariants
@@ -1784,7 +1784,7 @@ methods parser {
                     "CompensationCount", namedType("usize", name.span), name.span))
             fields.PushFront($workflowStructField(
                     "CompensationErrors", $errorArray, name.span))
-            discard self.program.structs.add($structDeclaration {
+            discard self.program.structs.add($own structDeclaration {
                 name = text.Copy(detailsName)
                 typeParameters = copyStringList(&typeParameters.names)
                 implementations = collections.NewList<structImplementation>()
@@ -1809,7 +1809,7 @@ methods parser {
                     "Step", copyTypeSyntax(&errorType), "error", name.span))
             variants.PushFront($workflowEnumVariant(
                     "Compensation", $detailsType, "details", name.span))
-            discard self.program.enums.add($enumDeclaration {
+            discard self.program.enums.add($own enumDeclaration {
                 name = text.Copy(failureName)
                 typeParameters = copyStringList(&typeParameters.names)
                 variants = reverseList($variants)
@@ -1831,7 +1831,7 @@ methods parser {
             transferable as workflowTransferable
             constraints as workflowConstraints
         } = typeParameters
-        discard self.program.functions.add($functionDeclaration {
+        discard self.program.functions.add($own functionDeclaration {
             name = text.Copy(name.text)
             typeParameters = workflowTypeParameters
             parameters = reverseList($parameters)
@@ -1875,11 +1875,11 @@ methods parser {
         const span = sourceSpan {
             offset = 0 length = 0 line = 1 column = 1 source = 0
         }
-        discard self.program.enums.add($builtinOption(span))
-        discard self.program.enums.add($builtinResult(span))
-        discard self.program.enums.add($builtinSimpleEnum(
+        discard self.program.enums.add($own builtinOption(span))
+        discard self.program.enums.add($own builtinResult(span))
+        discard self.program.enums.add($own builtinSimpleEnum(
                 "ChannelError", .ChannelError, span, "Closed", "Cancelled", "Timeout"))
-        discard self.program.enums.add($builtinSimpleEnum(
+        discard self.program.enums.add($own builtinSimpleEnum(
                 "NumberError", .NumberError, span, "OutOfRange", "NonFinite", "PrecisionLoss"))
     }
 

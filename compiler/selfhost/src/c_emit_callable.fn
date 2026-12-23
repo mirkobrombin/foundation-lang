@@ -127,7 +127,7 @@ fn cEmitContractExpression(
     var contractType = copySemanticType(&contractValue.contractType)
     var concreteType = copySemanticType(&contractValue.concreteType)
     const table = cVtableName(&contractType, &concreteType)
-    if valueType.kind.Matches("Own") {
+    if valueType.kind == .Own {
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = fdn_alloc(sizeof(*" + temporary + "));\n")
         cWrite(&builder, cIndent(depth) + temporary +
@@ -165,13 +165,13 @@ fn cEmitChannelExpression(
     const result = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "fdn_channel_pair " + result +
         " = {NULL, NULL};\n")
-    const payloadSize = if payloadType.kind.Matches("Void") {
+    const payloadSize = if payloadType.kind == .Void {
         "0"
     } else {
         "sizeof(" + cTypeName(&payloadType) + ")"
     }
     var payloadDrop = "NULL"
-    if !payloadType.kind.Matches("Void") &&
+    if payloadType.kind != .Void &&
         cTypeRequiresDrop(&program, &payloadType) {
         payloadDrop = "&" + cChannelDropName(&payloadType)
     }
@@ -302,7 +302,7 @@ fn cEmitSpawnExpression(
             expressionID += 1
         }
     }
-    if !target.returnType.kind.Matches("Void") {
+    if target.returnType.kind != .Void {
         cWrite(&builder, cIndent(depth) + frame +
             "->fdn_result_active = false;\n")
     }

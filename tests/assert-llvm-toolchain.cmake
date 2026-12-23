@@ -377,6 +377,9 @@ exec "$FOUNDATION_TEST_CLANG" "$@"
     if(NOT status EQUAL 1 OR NOT replies STREQUAL "error\nerror\n")
         message(FATAL_ERROR "unexpected resident error result: ${status} ${replies}")
     endif()
+
+    include("${CMAKE_CURRENT_LIST_DIR}/check-test-cache.cmake")
+    check_test_cache(llvm "llvmcache-*")
 endif()
 
 message(STATUS "the LLVM backend links with Clang and lld, without a system C compiler")

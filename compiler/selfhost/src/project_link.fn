@@ -82,59 +82,21 @@ fn projectListContains(
     found
 }
 
-// Project declarations in insertion order, hashed by package, name, and
-// kind so that each lookup visits only the entries of one bucket. Each key is
-// stored once.
+// Project declarations in insertion order, found by package, name, and kind.
 struct projectSymbolTable {
     entries own arena<projectDeclaration>
-    buckets own arena<own arena<u64>>
+    index hashIndex
     packages own arena<String>
     lastPackage String
 }
 
 fn newProjectSymbolTable() own projectSymbolTable {
-    newProjectSymbolTableWithBuckets(16384)
-}
-
-fn newProjectSymbolTableWithBuckets(count u64) own projectSymbolTable {
-    var buckets = newArena<own arena<u64>>()
-    while buckets.len() < count {
-        discard buckets.add($newArena<u64>())
-    }
     own projectSymbolTable {
         entries = newArena<projectDeclaration>()
-        buckets = buckets
+        index = newHashIndex()
         packages = newArena<String>()
         lastPackage = ""
     }
-}
-
-// Hashes text into a running value kept below 1000003, so no step overflows.
-fn projectHashText(seed u64, value String) u64 {
-    var hash = seed
-    var index u64 = 0
-    while index < text.ByteLen(value) {
-        hash = (hash * 31 + applicationByteAt(value, index) + 1) % 1000003
-        index += 1
-    }
-    (hash * 31 + 1) % 1000003
-}
-
-fn projectSymbolBucket(
-    packageName String,
-    name String,
-    function bool,
-    attributeDeclaration bool
-) u64 {
-    var kind u64 = 0
-    if function {
-        kind += 1
-    }
-    if attributeDeclaration {
-        kind += 2
-    }
-    const hash = projectHashText(projectHashText(7, packageName), name)
-    (hash * 31 + kind) % 1000003
 }
 
 fn projectPackageKnown(
@@ -144,15 +106,6 @@ fn projectPackageKnown(
     arenaContainsString(&symbols.packages, packageName)
 }
 
-fn projectBucketEntry(&slot arena<u64>, index u64) u64 {
-    const value = match slot.take(index) {
-        None: panic("project symbol bucket slot is empty")
-        Some(found): found
-    }
-    slot.restore(index, value)
-    value
-}
-
 fn findProjectDeclaration(
     &symbols projectSymbolTable,
     packageName String,
@@ -160,39 +113,26 @@ fn findProjectDeclaration(
     function bool,
     attributeDeclaration bool
 ) projectDeclarationLookup {
-    const bucket = projectSymbolBucket(packageName, name, function, attributeDeclaration) %
-        symbols.buckets.len()
-    var slot = match symbols.buckets.take(bucket) {
-        None: panic("project symbol bucket is empty")
-        Some(found): found
-    }
-    var result = projectDeclarationLookup {
-        found = false internalName = "" packageName = "" exported = false
-    }
-    var index u64 = 0
-    while index < slot.len() {
-        const entry = projectBucketEntry(&slot, index)
-        const value = match symbols.entries.take(entry) {
-            None: panic("project symbol slot is empty")
-            Some(found): found
+    const hash = pairHash(packageName, name)
+    var position = symbols.index.first(hash)
+    while position != 0 {
+        const value = symbols.entries.take(position - 1) else {
+            panic("project symbol slot is empty")
         }
-        const found = value.packageName == packageName && value.name == name &&
-            value.function == function &&
-            value.attributeDeclaration == attributeDeclaration
-        if found {
-            result = projectDeclarationLookup {
-                found = true
-                internalName = text.Copy(value.internalName)
-                packageName = text.Copy(value.packageName)
-                exported = value.exported
-            }
+        const found = value.function == function &&
+            value.attributeDeclaration == attributeDeclaration && value.name == name &&
+            value.packageName == packageName
+        const result = projectDeclarationLookup {
+            found = found
+            internalName = if found { text.Copy(value.internalName) } else { "" }
+            packageName = if found { text.Copy(value.packageName) } else { "" }
+            exported = found && value.exported
         }
-        symbols.entries.restore(entry, $value)
-        if found break
-        index += 1
+        symbols.entries.restore(position - 1, $value)
+        if found return result
+        position = symbols.index.next(position, hash)
     }
-    symbols.buckets.restore(bucket, $slot)
-    result
+    projectDeclarationLookup { found = false internalName = "" packageName = "" exported = false }
 }
 
 fn findProjectAlias(
@@ -227,7 +167,7 @@ fn addProjectSymbol(
     const existing = findProjectDeclaration(
         &symbols, packageName, name, function, attributeDeclaration)
     if existing.found return
-    const entry = symbols.entries.add(projectDeclaration {
+    discard symbols.entries.add(projectDeclaration {
         packageName = text.Copy(packageName)
         name = text.Copy(name)
         internalName = "main" if function && name == "main" else
@@ -236,14 +176,7 @@ fn addProjectSymbol(
         function = function
         attributeDeclaration = attributeDeclaration
     })
-    const bucket = projectSymbolBucket(packageName, name, function, attributeDeclaration) %
-        symbols.buckets.len()
-    var slot = match symbols.buckets.take(bucket) {
-        None: panic("project symbol bucket is empty")
-        Some(found): found
-    }
-    discard slot.add(entry)
-    symbols.buckets.restore(bucket, $slot)
+    symbols.index.add(pairHash(packageName, name))
     if symbols.lastPackage != packageName {
         if !arenaContainsString(&symbols.packages, packageName) {
             discard symbols.packages.add(text.Copy(packageName))
@@ -255,7 +188,7 @@ fn addProjectSymbol(
 fn collectProjectSymbols(
     &files arena<own parsedProjectFile>
 ) own projectSymbolTable {
-    var result = newProjectSymbolTableWithBuckets(symbolBucketCount(files.len() * 64, 16384))
+    var result = newProjectSymbolTable()
     var fileIndex u64 = 0
     while fileIndex < files.len() {
         var file = match files.take(fileIndex) {
@@ -281,7 +214,7 @@ fn collectProjectSymbols(
                 None: panic("enum slot is empty")
                 Some(value): value
             }
-            if declaration.builtin.Matches("None") {
+            if declaration.builtin == .None {
                 addProjectSymbol(&result, packageName, declaration.name,
                     declaration.exported, false, false)
             }
@@ -554,7 +487,7 @@ fn projectExpressionName(
     match value {
         Name(payload): {
             const result = text.Copy(payload.name)
-            source.expressions.restore(expression, $expressionNode {
+            source.expressions.restore(expression, $own expressionNode {
                 value = .Name(payload) span = span
             })
             .Some(result)
@@ -602,7 +535,7 @@ fn restoreUnnamedProjectExpression(
     $value expressionValue,
     span sourceSpan
 ) Option<String> {
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = value span = span
     })
     .None
@@ -623,7 +556,7 @@ fn replaceProjectNameExpression(
         Name(payload): {
             var updated = payload
             updated.name = text.Copy(name)
-            source.expressions.restore(expression, $expressionNode {
+            source.expressions.restore(expression, $own expressionNode {
                 value = .Name(updated) span = span
             })
         }
@@ -798,7 +731,7 @@ fn linkProjectExpression(
         StringValue(payload): expressionValue.StringValue(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = linked span = span
     })
 }
@@ -1134,7 +1067,7 @@ fn linkProjectStatement(
             statementValue.ProveValue(payload)
         }
     }
-    source.statements.restore(statement, $statementNode {
+    source.statements.restore(statement, $own statementNode {
         value = linked span = span
     })
 }

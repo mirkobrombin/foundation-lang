@@ -11,9 +11,9 @@ fn goRejectOwnedPointerContract(
         const inner = semanticTypeArgument(&borrowed, 0)
         borrowed = inner
     }
-    if !borrowed.kind.Matches("Own") || borrowed.arguments.len() != 1 return false
+    if borrowed.kind != .Own || borrowed.arguments.len() != 1 return false
     var target = semanticTypeArgument(&borrowed, 0)
-    if !target.kind.Matches("ContractValue") || target.declaration >= program.contracts.len() ||
+    if target.kind != .ContractValue || target.declaration >= program.contracts.len() ||
         !goPointerContract(&program, &target) {
         return false
     }
@@ -35,7 +35,7 @@ fn goScanType(
     if goRejectOwnedPointerContract(&emitter, &program, &value, span) return false
     var selected = goOwnedValue(&value)
     if optionStringPresent(goScalarType(&selected)) return true
-    if selected.kind.Matches("ContractValue") {
+    if selected.kind == .ContractValue {
         return goScanContractType(&emitter, &program, &selected, span)
     }
     if goSequenceKind(&selected) {
@@ -46,7 +46,7 @@ fn goScanType(
         var element = semanticTypeArgument(&selected, 0)
         return goScanType(&emitter, &program, &element, span)
     }
-    if selected.kind.Matches("Function") {
+    if selected.kind == .Function {
         if isCSemanticFunction(&selected) || selected.arguments.len() == 0 {
             goSourceFail(&emitter, "go-source cannot translate this function type", span)
             return false
@@ -63,19 +63,19 @@ fn goScanType(
         }
         return true
     }
-    if selected.kind.Matches("EnumValue") {
+    if selected.kind == .EnumValue {
         return goScanEnumType(&emitter, &program, &selected, span)
     }
-    if selected.kind.Matches("Raw") || selected.kind.Matches("RawConst") {
+    if selected.kind == .Raw || selected.kind == .RawConst {
         goSourceFail(&emitter, "go-source cannot translate a raw pointer", span)
         return false
     }
-    if selected.kind.Matches("Task") || selected.kind.Matches("Channel") ||
-        selected.kind.Matches("Sender") || selected.kind.Matches("Receiver") {
+    if selected.kind == .Task || selected.kind == .Channel ||
+        selected.kind == .Sender || selected.kind == .Receiver {
         goSourceFail(&emitter, "go-source cannot translate a task or channel value", span)
         return false
     }
-    if !selected.kind.Matches("StructValue") || selected.declaration >= program.structs.len() {
+    if selected.kind != .StructValue || selected.declaration >= program.structs.len() {
         goSourceFail(&emitter, "go-source reached an unsupported type", span)
         return false
     }
@@ -120,7 +120,7 @@ fn goScanEnumType(
             Some(payload): {
                 var selected = payload
                 const barrier = emitter.ownerBarrier
-                if selected.kind.Matches("Own") {
+                if selected.kind == .Own {
                     emitter.ownerBarrier = emitter.scanDepth
                 }
                 const scanned = goScanType(&emitter, &program, &selected, span)

@@ -207,7 +207,7 @@ fn applicationAttributeString(
         Some(value): value
     }
     var result Option<String> = .None
-    if value.value.kind.Matches("StringValue") {
+    if value.value.kind == .StringValue {
         result = .Some(text.Copy(value.value.text))
     }
     use.arguments.restore(argument, $value)
@@ -241,8 +241,8 @@ fn applicationAttributeEnum(
         Some(value): value
     }
     var result Option<String> = .None
-    if value.value.kind.Matches("EnumValue") &&
-        value.value.type.kind.Matches("EnumValue") &&
+    if value.value.kind == .EnumValue &&
+        value.value.type.kind == .EnumValue &&
         value.value.type.declaration < program.enums.len() {
         var declaration = match program.enums.take(value.value.type.declaration) {
             None: panic("enum slot is empty")
@@ -267,8 +267,8 @@ fn applicationBaseType(&value semanticType) semanticType {
     var result = copySemanticType(&value)
     var done = false
     while !done {
-        if (result.kind.Matches("Own") || result.kind.Matches("View") ||
-            result.kind.Matches("Edit")) && result.arguments.len() == 1 {
+        if (result.kind == .Own || result.kind == .View ||
+            result.kind == .Edit) && result.arguments.len() == 1 {
             const next = semanticTypeArgument(&result, 0)
             result = next
         } else {
@@ -416,7 +416,7 @@ fn applicationCollectTypeImports(
     &value semanticType
 ) void {
     var declarationName = ""
-    if value.kind.Matches("StructValue") && value.declaration < program.structs.len() {
+    if value.kind == .StructValue && value.declaration < program.structs.len() {
         var declaration = match program.structs.take(value.declaration) {
             None: panic("struct slot is empty")
             Some(value): value
@@ -424,7 +424,7 @@ fn applicationCollectTypeImports(
         declarationName = text.Copy(declaration.name)
         program.structs.restore(value.declaration, $declaration)
     } else {
-        if value.kind.Matches("EnumValue") && value.declaration < program.enums.len() {
+        if value.kind == .EnumValue && value.declaration < program.enums.len() {
             var declaration = match program.enums.take(value.declaration) {
                 None: panic("enum slot is empty")
                 Some(value): value
@@ -432,7 +432,7 @@ fn applicationCollectTypeImports(
             declarationName = text.Copy(declaration.name)
             program.enums.restore(value.declaration, $declaration)
         } else {
-            if value.kind.Matches("ContractValue") &&
+            if value.kind == .ContractValue &&
                 value.declaration < program.contracts.len() {
                 var declaration = match program.contracts.take(value.declaration) {
                     None: panic("contractType slot is empty")
@@ -497,43 +497,43 @@ fn applicationSourceTypeName(
     &model applicationModel,
     &value semanticType
 ) String {
-    if isSemanticMachineScalar(&value) || value.kind.Matches("StringValue") {
+    if isSemanticMachineScalar(&value) || value.kind == .StringValue {
         return semanticTypeName(value.kind)
     }
-    if value.kind.Matches("Parameter") {
+    if value.kind == .Parameter {
         return "T" + format.U64(value.declaration)
     }
-    if (value.kind.Matches("Own") || value.kind.Matches("View") ||
-        value.kind.Matches("Edit")) && value.arguments.len() == 1 {
+    if (value.kind == .Own || value.kind == .View ||
+        value.kind == .Edit) && value.arguments.len() == 1 {
         var argument = semanticTypeArgument(&value, 0)
-        const prefix = "own " if value.kind.Matches("Own") else
-        "view " if value.kind.Matches("View") else "edit "
+        const prefix = "own " if value.kind == .Own else
+        "view " if value.kind == .View else "edit "
         return prefix + applicationSourceTypeName(&program, &model, &argument)
     }
-    if (value.kind.Matches("Raw") || value.kind.Matches("RawConst")) &&
+    if (value.kind == .Raw || value.kind == .RawConst) &&
         value.arguments.len() == 1 {
         var argument = semanticTypeArgument(&value, 0)
-        const prefix = "*" if value.kind.Matches("Raw") else "*const "
+        const prefix = "*" if value.kind == .Raw else "*const "
         return prefix + applicationSourceTypeName(&program, &model, &argument)
     }
-    if value.kind.Matches("Array") && value.arguments.len() == 1 {
+    if value.kind == .Array && value.arguments.len() == 1 {
         var argument = semanticTypeArgument(&value, 0)
         return "[" + format.U64(value.declaration) + "]" +
             applicationSourceTypeName(&program, &model, &argument)
     }
-    if value.kind.Matches("Slice") && value.arguments.len() == 1 {
+    if value.kind == .Slice && value.arguments.len() == 1 {
         var argument = semanticTypeArgument(&value, 0)
         return "[" + applicationSourceTypeName(&program, &model, &argument) + "]"
     }
-    if (value.kind.Matches("Task") || value.kind.Matches("Channel") ||
-        value.kind.Matches("Sender") || value.kind.Matches("Receiver")) &&
+    if (value.kind == .Task || value.kind == .Channel ||
+        value.kind == .Sender || value.kind == .Receiver) &&
         value.arguments.len() == 1 {
         var argument = semanticTypeArgument(&value, 0)
         return semanticTypeName(value.kind) + "<" +
             applicationSourceTypeName(&program, &model, &argument) + ">"
     }
     var result = semanticTypeName(value.kind)
-    if value.kind.Matches("StructValue") && value.declaration < program.structs.len() {
+    if value.kind == .StructValue && value.declaration < program.structs.len() {
         var declaration = match program.structs.take(value.declaration) {
             None: panic("struct slot is empty")
             Some(value): value
@@ -541,7 +541,7 @@ fn applicationSourceTypeName(
         result = applicationQualifiedName(&model, declaration.name)
         program.structs.restore(value.declaration, $declaration)
     } else {
-        if value.kind.Matches("EnumValue") && value.declaration < program.enums.len() {
+        if value.kind == .EnumValue && value.declaration < program.enums.len() {
             var declaration = match program.enums.take(value.declaration) {
                 None: panic("enum slot is empty")
                 Some(value): value
@@ -549,7 +549,7 @@ fn applicationSourceTypeName(
             result = applicationQualifiedName(&model, declaration.name)
             program.enums.restore(value.declaration, $declaration)
         } else {
-            if value.kind.Matches("ContractValue") &&
+            if value.kind == .ContractValue &&
                 value.declaration < program.contracts.len() {
                 var declaration = match program.contracts.take(value.declaration) {
                     None: panic("contractType slot is empty")

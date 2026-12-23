@@ -1,0 +1,63 @@
+if(NOT DEFINED COMPILER OR NOT DEFINED SOURCE OR NOT DEFINED WORK)
+    message(FATAL_ERROR "deferred frame assertion requires COMPILER, SOURCE, and WORK")
+endif()
+
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+
+execute_process(
+    COMMAND "${COMPILER}" emit-llvm "${SOURCE}" -o "${WORK}/deferred.ll"
+    RESULT_VARIABLE status
+    ERROR_VARIABLE error
+)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "LLVM emission exited with ${status}:\n${error}")
+endif()
+file(READ "${WORK}/deferred.ll" module)
+foreach(name IN ITEMS push reserve increment check)
+    string(REGEX MATCH "define [^\n]*@fdn_fn_${name}_[0-9]+\\(" header "${module}")
+    if(header STREQUAL "")
+        message(FATAL_ERROR "generated LLVM has no definition of ${name}")
+    endif()
+    string(FIND "${module}" "${header}" start)
+    string(SUBSTRING "${module}" ${start} -1 body)
+    string(REGEX MATCH "\nentry:\n([^\n]+\n)*" entry "${body}")
+    string(REGEX REPLACE "\n[A-Za-z][A-Za-z0-9_.]*[0-9]:\n.*" "" entry "${entry}")
+    if(entry STREQUAL "" OR entry MATCHES "@fdn_frame_current_slot")
+        message(FATAL_ERROR "generated LLVM links the frame of ${name} on entry:\n${entry}")
+    endif()
+endforeach()
+
+foreach(backend IN ITEMS c llvm)
+    set(program "${WORK}/program-${backend}${CMAKE_EXECUTABLE_SUFFIX}")
+    execute_process(
+        COMMAND "${COMPILER}" build "${SOURCE}" --backend ${backend} -o "${program}"
+        RESULT_VARIABLE status
+        ERROR_VARIABLE error
+    )
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${backend} build exited with ${status}:\n${error}")
+    endif()
+    execute_process(COMMAND "${program}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${backend} deferred calls exited with ${status}:\n${error}")
+    endif()
+endforeach()
+
+# Each trace must match the C backend, which links every frame on entry.
+foreach(mode IN ITEMS after overflow callee capacity allocation increment check)
+    foreach(backend IN ITEMS c llvm)
+        execute_process(
+            COMMAND "${WORK}/program-${backend}${CMAKE_EXECUTABLE_SUFFIX}" ${mode}
+            RESULT_VARIABLE status
+            ERROR_VARIABLE trace_${backend}
+        )
+        if(status STREQUAL "0" OR NOT trace_${backend} MATCHES "at main.main")
+            message(FATAL_ERROR "${backend} lost the ${mode} trace (${status}):\n${trace_${backend}}")
+        endif()
+    endforeach()
+    if(NOT trace_llvm STREQUAL trace_c)
+        message(FATAL_ERROR
+            "${mode} trace differs:\nexpected:\n${trace_c}\nactual:\n${trace_llvm}")
+    endif()
+endforeach()

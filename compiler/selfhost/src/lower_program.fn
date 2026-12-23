@@ -183,7 +183,7 @@ fn lowerFirStruct(
         exported = declaration.exported
         dropFunction = .None
         attributes = copyFirAttributeUseArena(&semantic.attributes)
-        serviceType = declaration.kind.Matches("Service")
+        serviceType = declaration.kind == .Service
         implementationDelegates = copyOptionalIDArena(
             &semantic.implementationDelegates)
         cLayout = semantic.cLayout
@@ -272,7 +272,7 @@ fn lowerFirEnum(
         typeParameterCount = listLength(&declaration.typeParameters)
         variants = variants
         exported = declaration.exported
-        builtin = !declaration.builtin.Matches("None")
+        builtin = declaration.builtin != .None
         attributes = copyFirAttributeUseArena(&semantic.attributes)
         stateMachine = declaration.stateMachine
     }
@@ -291,7 +291,7 @@ fn lowerFirContractMethod(
             None: panic("contract parameter mode slot is empty")
             Some(mode): mode
         }
-        discard readParameters.add(mode.Matches("Read"))
+        discard readParameters.add(mode == .Read)
         source.parameterModes.restore(index, mode)
         index += 1
     }
@@ -372,7 +372,7 @@ fn lowerFirLocal(&source semanticLocal) firLocal {
 }
 
 fn lowerFunctionLocals(
-    &source arena<semanticLocal>
+    &source arena<own semanticLocal>
 ) own arena<firLocal> {
     var result = newArena<firLocal>()
     var index u64 = 0
@@ -398,7 +398,7 @@ fn lowerReadParameters(
             None: panic("parameter list invariant failed")
             Some(parameter): parameter
         }
-        discard result.add(parameter.mode.Matches("Read"))
+        discard result.add(parameter.mode == .Read)
         pending.PushFront($parameter)
     }
     while !pending.IsEmpty() {
@@ -563,7 +563,7 @@ fn lowerWorkflow(
                 index += 1
             }
             var lowered Option<firWorkflowFunction> = .Some(firWorkflowFunction {
-                kind = .Pipeline if original.kind.Matches("Pipeline") else .Saga
+                kind = .Pipeline if original.kind == .Pipeline else .Saga
                 inputType = copySemanticType(&original.inputType)
                 successType = copySemanticType(&original.successType)
                 errorType = copySemanticType(&original.errorType)
@@ -728,12 +728,12 @@ fn lowerProgram(
     result.dataSymbols = copyFirDataSymbolArena(&model.dataSymbols)
     var index u64 = 0
     while index < source.structs.len() {
-        discard result.structs.add(lowerFirStruct(&source, &model, index))
+        discard result.structs.add(own lowerFirStruct(&source, &model, index))
         index += 1
     }
     index = 0
     while index < source.enums.len() {
-        discard result.enums.add(lowerFirEnum(&source, &model, index))
+        discard result.enums.add(own lowerFirEnum(&source, &model, index))
         index += 1
     }
     index = 0
@@ -749,7 +749,7 @@ fn lowerProgram(
 fn lowerFirFunctions(
     &source program,
     &model semanticModel,
-    &functions arena<firFunction>
+    &functions arena<own firFunction>
 ) void {
     var expressions = newLowerMap()
     var statements = newLowerMap()
@@ -760,7 +760,7 @@ fn lowerFirFunctions(
 fn lowerFirFunctionsWithMaps(
     &source program,
     &model semanticModel,
-    &functions arena<firFunction>,
+    &functions arena<own firFunction>,
     &expressions lowerMap,
     &statements lowerMap,
     &blocks lowerMap
@@ -771,8 +771,8 @@ fn lowerFirFunctionsWithMaps(
     extendLowerMap(&blocks, source.blocks.len())
     var index = functions.len()
     while index < source.functions.len() {
-        discard functions.add(lowerFirFunction(
-            &source, &model, &expressions, &statements, &blocks, index))
+        discard functions.add(own lowerFirFunction(
+                &source, &model, &expressions, &statements, &blocks, index))
         index += 1
     }
 }

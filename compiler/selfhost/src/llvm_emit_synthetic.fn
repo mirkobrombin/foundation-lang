@@ -89,7 +89,7 @@ fn llvmEmitStateTransitionBody(
         Some(parameter): {
             var payloadType = firEnumPayloadType(&program,
                 machineType.declaration, transition.destinationVariant)
-            if payloadType.kind.Matches("Invalid") {
+            if payloadType.kind == .Invalid {
                 panic("LLVM state transition payload is missing")
             }
             const payload = llvmEnumPayloadAddress(&program, &builder, &state,
@@ -229,7 +229,7 @@ fn llvmEmitWorkflowCall(
     const targetID = llvmWorkflowTarget(&step, compensation)
     var target = cFunctionAt(&program, targetID)
     if target.parameters.len() != 1 ||
-        !target.returnType.kind.Matches("EnumValue") {
+        target.returnType.kind != .EnumValue {
         panic("LLVM workflow target has invalid signature")
     }
     const parameter = cU64At(&target.parameters, 0)
@@ -247,8 +247,8 @@ fn llvmEmitWorkflowCall(
     const endBlock = llvmNextBlock(&state, "workflow.call.end")
     llvmBranch(&builder, &state, callBlock)
     llvmBlock(&builder, &state, callBlock)
-    const argument = if parameterType.kind.Matches("View") ||
-        parameterType.kind.Matches("Edit") {
+    const argument = if parameterType.kind == .View ||
+        parameterType.kind == .Edit {
         "" + argumentAddress
     } else {
         llvmLoad(&program, &builder, &state, &argumentType, argumentAddress)
@@ -307,7 +307,7 @@ fn llvmMoveEnumPayload(
 ) void {
     var payloadType = firEnumPayloadType(
         &program, sourceType.declaration, sourceVariant)
-    if payloadType.kind.Matches("Invalid") return
+    if payloadType.kind == .Invalid return
     const sourcePayload = llvmEnumPayloadAddress(
         &program,
         &builder, &state, source, &sourceType, sourceVariant)
@@ -334,7 +334,7 @@ fn llvmWorkflowInput(
     }
     const input = cU64At(&function.parameters, 0)
     var inputType = llvmLocalTypeAt(&function, input)
-    if inputType.kind.Matches("View") || inputType.kind.Matches("Edit") {
+    if inputType.kind == .View || inputType.kind == .Edit {
         if inputType.arguments.len() != 1 {
             panic("LLVM workflow input has invalid borrowed type")
         }
@@ -422,7 +422,7 @@ fn llvmEmitPipelineBody(
         }
         var successType = firEnumPayloadType(
             &program, target.returnType.declaration, 0)
-        if successType.kind.Matches("Invalid") {
+        if successType.kind == .Invalid {
             panic("LLVM non-final pipeline step has no output")
         }
         const next = llvmNextTemporary(&state)
@@ -519,7 +519,7 @@ fn llvmEmitSagaFailure(
                 llvmBlock(&builder, &state, failedBlock)
                 var failuresType = firStructFieldType(
                     &program, &workflow.failureDetailsType, 2)
-                if !failuresType.kind.Matches("Array") ||
+                if failuresType.kind != .Array ||
                     failuresType.arguments.len() != 1 {
                     panic("LLVM saga compensation failures are not an array")
                 }

@@ -163,9 +163,9 @@ fn nativePlanData(&machine nativeMachine, &program firProgram) bool {
         var symbol = firDataSymbolAt(&program.dataSymbols, i)
         const size = firMemberSize(&program, &symbol.type)
         const align = firMemberAlignment(&program, &symbol.type)
-        const mutable = !symbol.kind.Matches("Constant")
+        const mutable = symbol.kind != .Constant
         var section = ""
-        if !symbol.kind.Matches("Import") {
+        if symbol.kind != .Import {
             if size > nativeCodeLimit() - total || align == 0 return false
             total += size
             section = match replace symbol.section with .None {
@@ -191,7 +191,29 @@ fn nativePlanData(&machine nativeMachine, &program firProgram) bool {
     true
 }
 
+/// The runtime defines this thread-local pointer to the innermost frame.
+fn nativeFrameSlot() String { "fdn_frame_current_slot" }
+
+fn nativePlanFrameSlot(&machine nativeMachine) void {
+    var i u64 = 0
+    while i < machine.sites.calls.names.len() {
+        if nativeSymbolName(&machine.sites.calls.names, i) == nativeFrameSlot() {
+            discard machine.globals.add(nativeGlobal {
+                name = nativeFrameSlot()
+                tls = true
+                alignment = 8
+                section = ""
+                flags = 1027
+                size = 8
+            })
+            return
+        }
+        i += 1
+    }
+}
+
 fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
+    nativePlanFrameSlot(&machine)
     var i u64 = 0
     while i < machine.globals.len() {
         const selected = machine.globals.take(i) else { return false }

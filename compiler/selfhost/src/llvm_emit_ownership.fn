@@ -4,7 +4,7 @@ import std.format
 import std.text
 
 fn llvmStackOwnerPayload(&program firProgram, &valueType semanticType) bool {
-    if !valueType.kind.Matches("StructValue") return false
+    if valueType.kind != .StructValue return false
     var structure = cStructAt(&program, valueType.declaration)
     if structure.cLayout || structure.serviceType ||
         structure.alignment != 0 || structure.fields.len() != 1 {
@@ -14,7 +14,7 @@ fn llvmStackOwnerPayload(&program firProgram, &valueType semanticType) bool {
         None: panic("FIR struct field slot is empty")
         Some(found): found
     }
-    field.alignment == 0 && (isSemanticNumeric(&field.type) || field.type.kind.Matches("Bool"))
+    field.alignment == 0 && (isSemanticNumeric(&field.type) || field.type.kind == .Bool)
 }
 
 fn llvmFreshOwnerOperand(&function firFunction, id u64) Option<u64> {
@@ -28,7 +28,7 @@ fn llvmFreshOwnerOperand(&function firFunction, id u64) Option<u64> {
 }
 
 fn llvmIsOwnerResult(&program firProgram, &type semanticType) bool {
-    if !type.kind.Matches("EnumValue") || type.declaration >= program.enums.len() {
+    if type.kind != .EnumValue || type.declaration >= program.enums.len() {
         return false
     }
     var declaration = cEnumAt(&program, type.declaration)
@@ -44,7 +44,7 @@ fn llvmIsOwnerResult(&program firProgram, &type semanticType) bool {
     }
     if failure.name != "Err" return false
     var owned = firEnumPayloadType(&program, type.declaration, 0)
-    if !owned.kind.Matches("Own") || owned.arguments.len() != 1 return false
+    if owned.kind != .Own || owned.arguments.len() != 1 return false
     var payload = semanticTypeArgument(&owned, 0)
     llvmStackOwnerPayload(&program, &payload)
 }
@@ -82,7 +82,7 @@ fn llvmCanReturnOwnerInSlot(&program firProgram, id u64) bool {
     }
     const result = llvmIsOwnerResult(&program, &function.returnType)
     if !result {
-        if !function.returnType.kind.Matches("Own") ||
+        if function.returnType.kind != .Own ||
             function.returnType.arguments.len() != 1 {
             return false
         }
@@ -238,14 +238,14 @@ fn llvmEmitDropAddress(
     address String
 ) void {
     if !llvmTypeRequiresDrop(&program, &valueType) return
-    if valueType.kind.Matches("StringValue") {
+    if valueType.kind == .StringValue {
         llvmRequireExternal(
             &module, "fdn_string_drop", "void @fdn_string_drop(ptr)")
         llvmInstruction(&builder, &state,
             "call void @fdn_string_drop(ptr " + address + ")")
         return
     }
-    if valueType.kind.Matches("Own") {
+    if valueType.kind == .Own {
         const owned = llvmLoad(&program, &builder, &state, &valueType, address)
         const present = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, present +
@@ -259,7 +259,7 @@ fn llvmEmitDropAddress(
             panic("owned LLVM value has no target type")
         }
         var target = semanticTypeArgument(&valueType, 0)
-        if target.kind.Matches("ContractValue") {
+        if target.kind == .ContractValue {
             const contractValue = llvmLoad(&program, &builder, &state, &target, owned)
             const data = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, data + " = extractvalue " +
@@ -287,16 +287,16 @@ fn llvmEmitDropAddress(
         llvmStore(&program, &builder, &state, &valueType, "null", address)
         return
     }
-    if valueType.kind.Matches("Task") {
+    if valueType.kind == .Task {
         llvmRequireExternal(
             &module, "fdn_task_drop", "void @fdn_task_drop(ptr)")
         llvmInstruction(&builder, &state,
             "call void @fdn_task_drop(ptr " + address + ")")
         return
     }
-    if valueType.kind.Matches("Sender") ||
-        valueType.kind.Matches("Receiver") {
-        const symbol = if valueType.kind.Matches("Sender") {
+    if valueType.kind == .Sender ||
+        valueType.kind == .Receiver {
+        const symbol = if valueType.kind == .Sender {
             "fdn_channel_drop_sender"
         } else {
             "fdn_channel_drop_receiver"
@@ -306,7 +306,7 @@ fn llvmEmitDropAddress(
             "call void @" + symbol + "(ptr " + address + ")")
         return
     }
-    if valueType.kind.Matches("Channel") {
+    if valueType.kind == .Channel {
         var pointerType = unarySemanticType(.Raw, voidSemanticType())
         const sender = llvmAggregateFieldAddress(
             &program,
@@ -325,7 +325,7 @@ fn llvmEmitDropAddress(
         discard pointerType
         return
     }
-    if valueType.kind.Matches("Function") &&
+    if valueType.kind == .Function &&
         !isCSemanticFunction(&valueType) {
         const value = llvmLoad(&program, &builder, &state, &valueType, address)
         const environment = llvmNextTemporary(&state)
@@ -349,17 +349,17 @@ fn llvmEmitDropAddress(
         llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
         return
     }
-    if valueType.kind.Matches("Array") {
+    if valueType.kind == .Array {
         llvmInstruction(&builder, &state, "call void @" +
             cDropName(&valueType) + "(ptr " + address + ")")
         return
     }
-    if valueType.kind.Matches("StructValue") {
+    if valueType.kind == .StructValue {
         llvmInstruction(&builder, &state, "call void @" +
             cDropName(&valueType) + "(ptr " + address + ")")
         return
     }
-    if valueType.kind.Matches("EnumValue") {
+    if valueType.kind == .EnumValue {
         llvmInstruction(&builder, &state, "call void @" +
             cDropName(&valueType) + "(ptr " + address + ")")
     }
@@ -417,15 +417,15 @@ fn llvmEmitOwnershipFunction(
     llvmWrite(&builder, "define void @" + cDropName(&valueType) +
         "(ptr %value) {\n")
     llvmBlock(&builder, &state, "entry")
-    if valueType.kind.Matches("Array") {
+    if valueType.kind == .Array {
         llvmEmitArrayDrop(&builder, &module, &program,
             &state, &valueType, "%value")
     } else {
-        if valueType.kind.Matches("StructValue") {
+        if valueType.kind == .StructValue {
             llvmEmitStructDrop(&builder, &module, &program,
                 &state, &valueType, "%value")
         } else {
-            if valueType.kind.Matches("EnumValue") {
+            if valueType.kind == .EnumValue {
                 llvmEmitEnumDrop(&builder, &module, &program,
                     &state, &valueType, "%value")
             }

@@ -1,0 +1,270 @@
+package producer
+
+struct Pair {
+    A i32
+    B i32
+}
+
+fn MakePair() Pair {
+    Pair {
+        A = 1
+        B = 2
+    }
+}
+
+struct Triple {
+    A u64
+    B u64
+    C u64
+}
+
+fn MakeTriple() Triple {
+    Triple {
+        A = 1
+        B = 2
+        C = 3
+    }
+}
+
+struct Quad {
+    A u64
+    B u64
+    C u64
+    D u64
+}
+
+fn MakeQuad() Quad {
+    Quad {
+        A = 1
+        B = 2
+        C = 3
+        D = 4
+    }
+}
+
+struct Mixed {
+    A f64
+    B u64
+}
+
+fn MakeMixed() Mixed {
+    Mixed {
+        A = 1.5
+        B = 2
+    }
+}
+
+struct Floats {
+    A f32
+    B f32
+    C f32
+}
+
+fn MakeFloats() Floats {
+    Floats {
+        A = 1.5
+        B = 2.5
+        C = 3.5
+    }
+}
+
+struct FourFloats {
+    A f32
+    B f32
+    C f32
+    D f32
+}
+
+fn MakeFourFloats() FourFloats {
+    FourFloats {
+        A = 1.5
+        B = 2.5
+        C = 3.5
+        D = 4.5
+    }
+}
+
+struct FiveFloats {
+    A f32
+    B f32
+    C f32
+    D f32
+    E f32
+}
+
+fn MakeFiveFloats() FiveFloats {
+    FiveFloats {
+        A = 1.5
+        B = 2.5
+        C = 3.5
+        D = 4.5
+        E = 5.5
+    }
+}
+
+struct Combination {
+    A i32
+    B i32
+    C i32
+    D f64
+    E f64
+}
+
+fn MakeCombination() Combination {
+    Combination {
+        A = 1
+        B = 2
+        C = 3
+        D = 4.5
+        E = 5.5
+    }
+}
+
+struct Small {
+    A u8
+    B u8
+    C u8
+}
+
+fn MakeSmall() Small {
+    Small {
+        A = 1
+        B = 2
+        C = 3
+    }
+}
+
+struct Bytes {
+    A u8
+    B u8
+    C u8
+    D u8
+}
+
+fn SmallBytes(n u8) Bytes { Bytes { A = n B = 2 C = 3 D = 4 } }
+
+fn Large(n u64) Quad { Quad { A = n B = 2 C = 3 D = 4 } }
+
+fn FlipPair(p Pair) Pair { Pair { A = p.B B = p.A } }
+
+fn ShiftPair(&p Pair, n i32) void { p.A += n }
+
+fn Route(a u64, b u64, c u64, d u64, p Quad, m Mixed, z u64) Quad {
+    Quad {
+        A = p.A + a + b
+        B = p.B + c + d
+        C = p.C + m.B
+        D = p.D + z
+    }
+}
+
+fn PickFloat(a FourFloats, b FourFloats, c FourFloats) f32 {
+    a.A + b.B + c.C
+}
+
+struct Tagged {
+    Tag u8
+    Point Pair
+}
+
+struct Sample {
+    Weight f64
+    Data Tagged
+}
+
+fn MakeSample(p Pair, t u8, w f64) Sample {
+    Sample {
+        Weight = w
+        Data = Tagged {
+            Tag = t
+            Point = p
+        }
+    }
+}
+
+fn ExtractSample(s Sample) Tagged {
+    s.Data
+}
+
+fn CombineTags(a Tagged, b Tagged) Pair {
+    Pair {
+        A = a.Point.B
+        B = b.Point.A
+    }
+}
+
+struct Pixel {
+    Channels [3]u8
+}
+
+struct Frame {
+    First u8
+    Data [17]u8
+    Last u8
+}
+
+struct Position {
+    Axes [3]f64
+}
+
+fn PixelOf(n u8) Pixel {
+    Pixel {
+        Channels = [201, n, 203]
+    }
+}
+
+fn FrameOf(p Pixel) Frame {
+    Frame {
+        First = p.Channels[0]
+        Data = [1, 2, 3, 4, 5, 6, 7, 8, p.Channels[1], 10, 11, 12, 13,
+            14, 15, 16, 17]
+        Last = p.Channels[2]
+    }
+}
+
+fn Center(f Frame) u8 {
+    f.Data[8]
+}
+
+fn Place(z f64) Position {
+    Position {
+        Axes = [1.25, 2.5, z]
+    }
+}
+
+fn Depth(a Position, b Position, c Position) f64 {
+    a.Axes[0] + b.Axes[1] + c.Axes[2]
+}
+
+fn Triplet(n u8) [3]u8 {
+    [253, 207, n]
+}
+
+fn Widen(rgb [3]u8) [4]u8 {
+    [rgb[2], rgb[1], rgb[0], 91]
+}
+
+fn MakeWeights(a f64) [4]f64 {
+    [a, 2.25, 3.5, 4.75]
+}
+
+fn ChangeWeights(a [4]f64, b [4]f64, c [4]f64) [3]f64 {
+    [a[0], b[2], c[3]]
+}
+
+fn SelectBytes(a [4]u8, b [4]u8, c [3]u8) [17]u8 {
+    [a[0], a[1], a[2], a[3], 5, 6, 7, b[0], 9, 10, 11, 12, 13, 14,
+        c[0], c[1], c[2]]
+}
+
+fn LastByte(bytes [17]u8) u8 {
+    bytes[16]
+}
+
+fn ShiftLanes(v [4]f32) [4]f32 {
+    [v[3], v[0], v[1], v[2]]
+}
+
+fn SelectSigned(v [3]i16) [1]i16 {
+    [v[1]]
+}

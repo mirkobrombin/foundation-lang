@@ -12,7 +12,7 @@ fn firTimeoutPlan(
     &function firFunction,
     &timeoutValue firStateTimeoutFunction
 ) firTimeoutRoute {
-    if function.parameters.len() != 1 || !function.returnType.kind.Matches("EnumValue") {
+    if function.parameters.len() != 1 || function.returnType.kind != .EnumValue {
         panic("invalid state timeout function")
     }
     const result = function.returnType.declaration
@@ -20,14 +20,14 @@ fn firTimeoutPlan(
         panic("invalid state timeout result")
     }
     const duration = firEnumPayloadType(&program, result, 1)
-    if !duration.kind.Matches("U64") { panic("invalid state timeout duration") }
+    if duration.kind != .U64 { panic("invalid state timeout duration") }
     const local = cU64At(&function.parameters, 0)
     var parameter = cLocalTypeAt(&function, local)
-    const borrowed = parameter.kind.Matches("View") && parameter.arguments.len() == 1
+    const borrowed = parameter.kind == .View && parameter.arguments.len() == 1
     const machine = if borrowed {
         semanticTypeArgument(&parameter, 0)
     } else { copySemanticType(&parameter) }
-    if !machine.kind.Matches("EnumValue") { panic("invalid state timeout parameter") }
+    if machine.kind != .EnumValue { panic("invalid state timeout parameter") }
     const count = firEnumVariantCount(&program, machine.declaration)
     firValidateSources(&timeoutValue.sourceVariants, count)
     firTimeoutRoute {
@@ -86,7 +86,7 @@ fn firTagOnly(&program firProgram, id u64) bool {
     var tag u64 = 0
     while tag < count {
         const payload = firEnumPayloadType(&program, id, tag)
-        if !payload.kind.Matches("Invalid") && !payload.kind.Matches("Void") return false
+        if payload.kind != .Invalid && payload.kind != .Void return false
         tag += 1
     }
     true
@@ -166,23 +166,23 @@ fn firMatchRoute(
 }
 
 fn firMatchContractLoan(&localType semanticType, &payloadType semanticType) bool {
-    if !payloadType.kind.Matches("Own") || payloadType.arguments.len() != 1 return false
+    if payloadType.kind != .Own || payloadType.arguments.len() != 1 return false
     var target = semanticTypeArgument(&payloadType, 0)
-    if !target.kind.Matches("ContractValue") return false
-    if localType.kind.Matches("ContractValue") return sameSemanticType(&localType, &target)
+    if target.kind != .ContractValue return false
+    if localType.kind == .ContractValue return sameSemanticType(&localType, &target)
     const kind = firLoanKind(&localType) else { return false }
-    if !kind.Matches("ContractValue") return false
+    if kind != .ContractValue return false
     var borrowed = semanticTypeArgument(&localType, 0)
     sameSemanticType(&borrowed, &target)
 }
 
 fn matchPayloadNeedsAddress(&localType semanticType, &payloadType semanticType) bool {
-    if !localType.kind.Matches("View") return false
-    if payloadType.kind.Matches("Own") && localType.arguments.len() == 1 {
+    if localType.kind != .View return false
+    if payloadType.kind == .Own && localType.arguments.len() == 1 {
         var target = semanticTypeArgument(&localType, 0)
         return sameSemanticType(&target, &payloadType)
     }
-    !payloadType.kind.Matches("View") && !payloadType.kind.Matches("Edit")
+    payloadType.kind != .View && payloadType.kind != .Edit
 }
 
 fn firDropMatchSource(

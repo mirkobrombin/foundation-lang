@@ -9,16 +9,16 @@ struct jsPlace {
 }
 
 fn jsAggregate(&value semanticType) bool {
-    value.kind.Matches("StructValue") || value.kind.Matches("Array") || value.kind.Matches("EnumValue")
+    value.kind == .StructValue || value.kind == .Array || value.kind == .EnumValue
 }
 
 fn jsBorrowed(&value semanticType) bool {
-    value.kind.Matches("View") || value.kind.Matches("Edit") || value.kind.Matches("Slice")
+    value.kind == .View || value.kind == .Edit || value.kind == .Slice
 }
 
 fn jsResource(&value semanticType) bool {
-    value.kind.Matches("Task") || value.kind.Matches("Channel") ||
-        value.kind.Matches("Sender") || value.kind.Matches("Receiver")
+    value.kind == .Task || value.kind == .Channel ||
+        value.kind == .Sender || value.kind == .Receiver
 }
 
 fn jsDropOperation(&state jsEmitter) String {
@@ -29,7 +29,7 @@ fn jsDropOperation(&state jsEmitter) String {
 fn jsDropsValue(&program firProgram, &value semanticType) bool {
     if jsBorrowed(&value) return false
     var underlying = jsValueType(&value)
-    (jsAggregate(&underlying) || underlying.kind.Matches("Function") || underlying.kind.Matches("ContractValue") || jsResource(&underlying)) &&
+    (jsAggregate(&underlying) || underlying.kind == .Function || underlying.kind == .ContractValue || jsResource(&underlying)) &&
         cTypeRequiresDrop(&program, &value)
 }
 
@@ -54,7 +54,7 @@ fn jsLayout(&state jsEmitter, &program firProgram, &type semanticType) String {
         index += 1
     }
     discard state.layouts.add(copySemanticType(&type))
-    if type.kind.Matches("StructValue") {
+    if type.kind == .StructValue {
         var declaration = cStructAt(&program, type.declaration)
         match replace declaration.dropFunction with .None {
             None: {}
@@ -282,7 +282,7 @@ fn jsStorageRuntime() String {
 fn jsStorageField(&value semanticType) bool {
     if jsBorrowed(&value) return false
     var selected = jsValueType(&value)
-    jsAggregate(&selected) || selected.kind.Matches("Function") || selected.kind.Matches("ContractValue") || jsResource(&selected)
+    jsAggregate(&selected) || selected.kind == .Function || selected.kind == .ContractValue || jsResource(&selected)
 }
 
 fn jsRenderLayout(&program firProgram, &type semanticType) String {
@@ -291,7 +291,7 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
     var fields = ""
     var arrayItems = false
     var variants = "null"
-    if type.kind.Matches("StructValue") {
+    if type.kind == .StructValue {
         var declaration = cStructAt(&program, type.declaration)
         size = declaration.fields.len()
         drop = match replace declaration.dropFunction with .None {
@@ -311,7 +311,7 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
             declaration.fields.restore(index, $field)
         }
     }
-    if type.kind.Matches("EnumValue") {
+    if type.kind == .EnumValue {
         size = 2
         variants = "["
         var index u64 = 0
@@ -322,7 +322,7 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
         }
         variants += "]"
     }
-    if type.kind.Matches("Array") {
+    if type.kind == .Array {
         var element = semanticTypeArgument(&type, 0)
         arrayItems = jsStorageField(&element)
     }
@@ -345,7 +345,7 @@ fn jsRenderLayouts(&state jsEmitter, &program firProgram) void {
 fn jsMoveLocal(&state jsEmitter, &program firProgram, &function firFunction, id u64) String {
     const local = jsLocalAccess(&function, id)
     var type = cLocalTypeAt(&function, id)
-    if !jsDropsValue(&program, &type) && !type.kind.Matches("StringValue") return local
+    if !jsDropsValue(&program, &type) && type.kind != .StringValue return local
     const temporary = jsNextTemporary(&state)
     "(" + temporary + " = " + local + ", " + local + " = undefined, " + temporary + ")"
 }
@@ -573,7 +573,7 @@ fn jsCallParameterIsEdit(&program firProgram, &call firCallExpression, index u64
     if parameter < target.parameters.len() {
         const local = goParameterAt(&target, parameter)
         var type = cLocalTypeAt(&target, local)
-        editing = type.kind.Matches("Edit")
+        editing = type.kind == .Edit
     }
     program.functions.restore(call.function, $target)
     editing
@@ -652,7 +652,7 @@ fn jsCallDropsContractReceiver(
     if index != 0 || !cCallKindContract(call.kind) ||
         cContractCallConsumesReceiver(&program, &call) || firIsPlaceExpression(&function, id) { return false }
     var type = cExpressionTypeAt(&function, id)
-    type.kind.Matches("Own")
+    type.kind == .Own
 }
 
 fn jsInvoke(

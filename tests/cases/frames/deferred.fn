@@ -1,0 +1,56 @@
+struct Guard {
+    broken bool
+
+    fn drop(&self) void {
+        if self.broken { panic("guard dropped") }
+    }
+}
+
+struct Holder {
+    guard Option<Guard>
+    count i32 = 0
+
+    fn put(&self, $guard Guard, skip bool) void {
+        if skip return
+        self.guard = .Some(guard)
+        self.count += 1
+    }
+
+    fn take(&self) Option<Guard> {
+        const guard = replace self.guard with .None
+        guard
+    }
+
+    fn count(&self, limit i32) i32 {
+        if self.count > limit { panic("too many guards") }
+        self.count
+    }
+}
+
+fn release($guard Guard, keep bool) i32 {
+    if keep return 1
+    2
+}
+
+fn boxed(value i32) own i32 {
+    if value < 0 { panic("negative box") }
+    own value
+}
+
+fn main(args [String]) i32 {
+    var holder = Holder { guard = .None }
+    var mode = ""
+    for value in args { mode = "" + value }
+    holder.put(Guard { broken = mode == "store" }, false)
+    holder.put(Guard { broken = false }, false)
+    if mode == "early" { return release(Guard { broken = true }, true) }
+    if mode == "late" { return release(Guard { broken = true }, false) }
+    if mode == "count" { return holder.count(1) }
+    if mode == "box" { discard boxed(-1) }
+    match holder.take() {
+        None: { return 1 }
+        Some(guard): { discard guard }
+    }
+    print("deferred ok")
+    0
+}

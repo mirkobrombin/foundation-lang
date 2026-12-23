@@ -9,7 +9,7 @@ fn applicationNamedEnum(
     name String
 ) bool {
     var base = applicationBaseType(&type)
-    if !base.kind.Matches("EnumValue") ||
+    if base.kind != .EnumValue ||
         base.declaration >= program.enums.len() {
         return false
     }
@@ -74,7 +74,7 @@ fn applicationSerializerTypeSupported(
         var argument = semanticTypeArgument(&base, 0)
         return applicationSerializerTypeSupported(&program, &argument)
     }
-    if !base.kind.Matches("StructValue") ||
+    if base.kind != .StructValue ||
         base.declaration >= program.structs.len() {
         return false
     }
@@ -177,7 +177,7 @@ fn applicationSerializerEncoderValid(
     match selected {
         None: {}
         Some(receiver): {
-            viewReceiver = receiver.Matches("View")
+            viewReceiver = receiver == .View
             function.receiver = .Some(receiver)
         }
     }
@@ -229,7 +229,7 @@ fn applicationSerializerDecoderValid(
     const jsonValue = applicationNamedEnum(
         &program, &value.type, "std.json.Value")
     function.locals.restore(local, $value)
-    if !jsonValue || !applicationParameterMode(&function, 0).Matches("Transfer") {
+    if !jsonValue || applicationParameterMode(&function, 0) != .Transfer {
         return false
     }
     var owner = declaredSemanticType(.StructValue, typeID)
@@ -547,15 +547,15 @@ fn applicationSerializerZeroValue(
     &type semanticType
 ) String {
     var base = applicationBaseType(&type)
-    if base.kind.Matches("StringValue") return "\"\""
-    if base.kind.Matches("Bool") return "false"
+    if base.kind == .StringValue return "\"\""
+    if base.kind == .Bool return "false"
     if isSemanticInteger(&base) return "0"
-    if base.kind.Matches("F32") || base.kind.Matches("F64") return "0.0"
+    if base.kind == .F32 || base.kind == .F64 return "0.0"
     if applicationNamedStruct(&program, &base, "std.prelude.UUID") {
         return "UUID.Nil()"
     }
     if applicationBuiltinOption(&program, &base) return ".None"
-    if base.kind.Matches("StructValue") &&
+    if base.kind == .StructValue &&
         base.declaration < program.structs.len() {
         return applicationSourceTypeName(&program, &model, &base) +
             ".FoundationSerializerZero()"
@@ -661,7 +661,7 @@ fn applicationEmitSerializerHelper(
             &program, &model, &child, childName, decode, &output)
         return
     }
-    if value.kind.Matches("StructValue") &&
+    if value.kind == .StructValue &&
         value.declaration < program.structs.len() {
         const typeName = applicationSourceTypeName(&program, &model, &value)
         const at = applicationQualifiedName(&model, "foundation.serializer.At")

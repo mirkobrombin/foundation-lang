@@ -128,7 +128,7 @@ fn semanticIntegerAt(&source program, expression u64) semanticIntegerProbe {
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -178,7 +178,7 @@ fn semanticPlaceAt(&source program, expression u64) semanticPlaceProbe {
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -247,9 +247,9 @@ fn semanticFieldBits(&analyzer semanticAnalyzer, id u64, field u64) u64 {
 
 fn semanticIntegerBitWidth(&type semanticType) u64 {
     const kind = type.kind
-    if kind.Matches("I8") || kind.Matches("U8") return 8
-    if kind.Matches("I16") || kind.Matches("U16") return 16
-    if kind.Matches("I32") || kind.Matches("U32") return 32
+    if kind == .I8 || kind == .U8 return 8
+    if kind == .I16 || kind == .U16 return 16
+    if kind == .I32 || kind == .U32 return 32
     64
 }
 
@@ -267,11 +267,11 @@ fn validateSemanticBitfield(
             "FDN2503", "union field " + name + " cannot be a bitfield", span)
         return
     }
-    if !isSemanticInteger(&type) || type.kind.Matches("Isize") || type.kind.Matches("Usize") {
+    if !isSemanticInteger(&type) || type.kind == .Isize || type.kind == .Usize {
         analyzer.diagnostics.reportError(
             "FDN2503",
             "@bits requires a fixed-width integer field, but " + name + " has type " +
-                semanticTypeName(type.kind),
+            semanticTypeName(type.kind),
             span
         )
         return
@@ -281,7 +281,7 @@ fn validateSemanticBitfield(
         analyzer.diagnostics.reportError(
             "FDN2503",
             "@bits width " + format.U64(width) + " exceeds the " + format.U64(available) +
-                " bits of field " + name,
+            " bits of field " + name,
             span
         )
     }
@@ -314,7 +314,7 @@ fn semanticBitsArgument(
         analyzer.diagnostics.reportError(
             "FDN2503",
             "@bits width " + format.U64(integer.magnitude) +
-                " must be between 1 and the field width",
+            " must be between 1 and the field width",
             application.span
         )
         return 0
@@ -407,7 +407,7 @@ fn semanticAlignmentArgument(
         analyzer.diagnostics.reportError(
             "FDN2502",
             "@align value " + format.U64(value) + " exceeds " +
-                format.U64(maximumSemanticLayoutAlignment()),
+            format.U64(maximumSemanticLayoutAlignment()),
             application.span
         )
         return 0
@@ -544,7 +544,7 @@ fn resolveSemanticLayoutAttributes(
 
 fn semanticArrayElementType(&type semanticType) semanticType {
     var current = copySemanticType(&type)
-    while current.kind.Matches("Array") && current.arguments.len() == 1 {
+    while current.kind == .Array && current.arguments.len() == 1 {
         current = semanticTypeArgument(&current, 0)
     }
     current
@@ -570,7 +570,7 @@ fn validateSemanticFlexibleMember(
             "FDN2501", "flexible member " + name + " needs another field before it", span)
         return
     }
-    if !type.kind.Matches("Array") || type.declaration != 0 || type.arguments.len() != 1 {
+    if type.kind != .Array || type.declaration != 0 || type.arguments.len() != 1 {
         analyzer.diagnostics.reportError(
             "FDN2501", "flexible member " + name + " must have type [0]T", span)
         return
@@ -594,7 +594,7 @@ fn rejectSemanticNestedFlexible(
     span sourceSpan
 ) void {
     const nested = semanticArrayElementType(&type)
-    if !nested.kind.Matches("StructValue") ||
+    if nested.kind != .StructValue ||
         nested.declaration >= analyzer.model.structs.len() {
         return
     }
@@ -605,7 +605,7 @@ fn rejectSemanticNestedFlexible(
             analyzer.diagnostics.reportError(
                 "FDN2501",
                 "struct " + semanticStructName(&source, nested.declaration) +
-                    " has a flexible member and cannot be nested",
+                " has a flexible member and cannot be nested",
                 span
             )
         }
@@ -614,20 +614,20 @@ fn rejectSemanticNestedFlexible(
 
 fn semanticCNaturalAlignment(&analyzer semanticAnalyzer, &type semanticType) u64 {
     const kind = type.kind
-    if kind.Matches("Bool") || kind.Matches("I8") || kind.Matches("U8") return 1
-    if kind.Matches("I16") || kind.Matches("U16") return 2
-    if kind.Matches("I32") || kind.Matches("U32") || kind.Matches("F32") return 4
-    if kind.Matches("I64") || kind.Matches("U64") || kind.Matches("Isize") ||
-        kind.Matches("Usize") || kind.Matches("F64") || kind.Matches("Raw") ||
-        kind.Matches("RawConst") || kind.Matches("Function") {
+    if kind == .Bool || kind == .I8 || kind == .U8 return 1
+    if kind == .I16 || kind == .U16 return 2
+    if kind == .I32 || kind == .U32 || kind == .F32 return 4
+    if kind == .I64 || kind == .U64 || kind == .Isize ||
+        kind == .Usize || kind == .F64 || kind == .Raw ||
+        kind == .RawConst || kind == .Function {
         return 8
     }
-    if kind.Matches("Array") {
+    if kind == .Array {
         if type.arguments.len() != 1 return 1
         var element = semanticTypeArgument(&type, 0)
         return semanticCNaturalAlignment(&analyzer, &element)
     }
-    if kind.Matches("StructValue") && type.declaration < analyzer.model.structs.len() {
+    if kind == .StructValue && type.declaration < analyzer.model.structs.len() {
         return semanticCStructAlignment(&analyzer, type.declaration, true)
     }
     1
@@ -716,7 +716,7 @@ fn validateSemanticLayoutAlignments(
                 analyzer.diagnostics.reportError(
                     "FDN2502",
                     "@align(" + format.U64(requested) + ") is below the natural alignment " +
-                        format.U64(natural) + " of field " + name,
+                    format.U64(natural) + " of field " + name,
                     span
                 )
                 names.restore(field, $name)
@@ -732,7 +732,7 @@ fn validateSemanticLayoutAlignments(
         analyzer.diagnostics.reportError(
             "FDN2502",
             "@align(" + format.U64(alignment) + ") is below the natural alignment " +
-                format.U64(natural) + " of struct " + structName,
+            format.U64(natural) + " of struct " + structName,
             structSpan
         )
     }
@@ -758,7 +758,7 @@ fn semanticMisalignedPackedField(
         Some(base): base
     }
     var base = semanticExpressionType(&analyzer, baseExpression)
-    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+    if (base.kind == .Own || base.kind == .View || base.kind == .Edit) &&
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
@@ -770,7 +770,7 @@ fn semanticMisalignedPackedField(
     match field {
         None: {}
         Some(selected): {
-            if base.kind.Matches("StructValue") &&
+            if base.kind == .StructValue &&
                 base.declaration < analyzer.model.structs.len() &&
                 semanticStructPacked(&analyzer, base.declaration) &&
                 selected < semanticStructFieldCount(&analyzer, base.declaration) {
@@ -833,7 +833,7 @@ fn semanticBitfieldPlace(
         Some(base): base
     }
     var base = semanticExpressionType(&analyzer, baseExpression)
-    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+    if (base.kind == .Own || base.kind == .View || base.kind == .Edit) &&
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
@@ -848,7 +848,7 @@ fn semanticBitfieldPlace(
         }
         Some(selected): selected
     }
-    if base.kind.Matches("StructValue") && base.declaration < analyzer.model.structs.len() &&
+    if base.kind == .StructValue && base.declaration < analyzer.model.structs.len() &&
         semanticFieldBits(&analyzer, base.declaration, selected) != 0 {
         return .Some(text.Copy(place.name))
     }
@@ -874,7 +874,7 @@ fn rejectSemanticMisalignedBorrow(
         Some(field): analyzer.diagnostics.reportError(
             "FDN2508",
             "field " + field + " of a packed struct may be misaligned and cannot be " +
-                "borrowed; copy it first",
+            "borrowed; copy it first",
             span
         )
     }

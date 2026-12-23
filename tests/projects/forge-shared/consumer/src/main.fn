@@ -1,0 +1,101 @@
+package consumer
+
+import producer
+
+fn apply(f fn(i32, i32) i32) i32 { f(19, 23) }
+
+fn checkMix(
+    f fn(i32, i32, i32, i32, i32, i32, f64, i32, f64) f64
+) f64 {
+    f(1, 2, 3, 4, 5, 6, 9.5, 7, 1.5)
+}
+
+fn main() i32 {
+    const labels = checkLabels()
+    if labels != 0 return labels
+    const variants = checkVariants()
+    if variants != 0 return variants
+    const slices = checkSlices()
+    if slices != 0 return slices
+    const stringArrays = checkStringArrays()
+    if stringArrays != 0 return stringArrays
+    if producer.Add(19, 23) != 42 return 1
+    if apply(producer.Add) != 42 return 2
+    if producer.Mix(1, 2, 3, 4, 5, 6, 9.5, 7, 1.5) != 8.0 return 3
+    if checkMix(producer.Mix) != 8.0 return 4
+    const status = checkStrings()
+    if status != 0 return status
+    const transfer = checkTransfer()
+    if transfer != 0 return transfer
+    checkRecords()
+}
+
+fn applyString(f fn(String) String, name String) String { f(name) }
+
+fn check(
+    f fn(i32, i32, i32, i32, i32, String, String) String,
+    name String
+) String {
+    f(1, 2, 3, 4, 5, name, "!")
+}
+
+fn checkStrings() i32 {
+    if producer.Greeting() != "hello" return 1
+    const name = "wor" + "ld"
+    if producer.Welcome(name) != "hello world" return 2
+    if !producer.IsWorld(name) return 3
+    if applyString(producer.Welcome, name) != "hello world" return 4
+    if producer.Pick(1, name, "second") != "bsecond" return 5
+    var i usize = 0
+    while i < 2048 {
+        const first = producer.Join(1, 2, 3, 4, 5, name, "!")
+        if first != "world!" return 6
+        if check(producer.Join, first) != "world!!" return 7
+        i += 1
+    }
+    0
+}
+
+fn checkTransfer() i32 {
+    var i usize = 0
+    while i < 2048 {
+        const first = "hello" + " world"
+        const second = producer.Take($first)
+        if second != "hello world" return 1
+        const third = producer.Last(1, 2, 3, 4, 5, $second)
+        if third != "hello world" return 2
+        if !producer.Valid($third) return 3
+        i += 1
+    }
+    0
+}
+
+fn readNames(f fn(String) [3]String) bool {
+    const names = f("test")
+    if !producer.Inspect(names) return false
+    if !producer.InspectSplit(1, 2, 3, 4, 5, names, 42) return false
+    const copy = producer.Forward($names)
+    producer.Inspect(copy)
+}
+
+fn checkStringArrays() i32 {
+    var i usize = 0
+    while i < 32 {
+        const single = producer.Single("test")
+        if !producer.Consume($single) return 34
+        if !readNames(producer.Names) return 35
+        i += 1
+    }
+    0
+}
+
+fn checkSlices() i32 {
+    const empty [0]String = []
+    if producer.NameCount(empty) != 0 return 36
+    if producer.NameCount(["a" + "b", "c" + "d"]) != 2 return 37
+    var items = [-5, 6, 8]
+    producer.Adjust(&items)
+    if items[0] != -2 || items[1] != 9 || items[2] != 11 return 38
+    if producer.Accumulate(items) != 18 return 39
+    0
+}

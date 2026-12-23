@@ -22,7 +22,7 @@ fn applicationUseNumeric(
         Some(value): value
     }
     var result Option<applicationNumericAttribute> = .None
-    if argumentValue.value.kind.Matches("Integer") {
+    if argumentValue.value.kind == .Integer {
         var literal = format.U64(argumentValue.value.magnitude)
         if argumentValue.value.negative {
             literal = "-" + literal
@@ -40,7 +40,7 @@ fn applicationUseNumeric(
             negative = argumentValue.value.negative
         })
     } else {
-        if argumentValue.value.kind.Matches("Floating") {
+        if argumentValue.value.kind == .Floating {
             const parsed = parse.F64(argumentValue.value.text) else error {
                 discard error
                 use.arguments.restore(argument, $argumentValue)
@@ -182,7 +182,7 @@ fn applicationStructValidationMetadata(
 }
 
 fn applicationRuleOwners(&program firProgram) own semanticSymbolTable {
-    var owners = newSemanticSymbolTableWithBuckets(256)
+    var owners = newSemanticSymbolTable()
     var index u64 = 0
     while index < program.functions.len() {
         var function = match program.functions.take(index) {
@@ -207,13 +207,13 @@ fn applicationValidationRuleMethod(
     match selectedReceiver {
         None: {}
         Some(receiver): {
-            viewReceiver = receiver.Matches("View")
+            viewReceiver = receiver == .View
             function.receiver = .Some(receiver)
         }
     }
     if !viewReceiver || function.generic || function.taskFunction || function.blocking ||
         function.callback || function.actionFunction ||
-        !function.returnType.kind.Matches("Void") || function.parameters.len() != 2 {
+        function.returnType.kind != .Void || function.parameters.len() != 2 {
         return false
     }
     const local = match function.parameters.take(1) {
@@ -226,7 +226,7 @@ fn applicationValidationRuleMethod(
         None: panic("function local slot is empty")
         Some(parameter): parameter
     }
-    const valid = parameter.type.kind.Matches("Edit") &&
+    const valid = parameter.type.kind == .Edit &&
         applicationNamedStruct(
         &program, &parameter.type, "foundation.validation.Errors")
     function.locals.restore(local, $parameter)
@@ -240,7 +240,7 @@ fn applicationValidationTarget(
     &field firStructField
 ) bool {
     var nested = applicationBaseType(&field.type)
-    if !nested.kind.Matches("StructValue") ||
+    if nested.kind != .StructValue ||
         nested.declaration >= program.structs.len() {
         return false
     }
@@ -278,7 +278,7 @@ fn applicationPlanValidationField(
         const name = applicationAttributeUseName(&program, &use)
         if name == "foundation.validation.Required" {
             var base = applicationBaseType(&field.type)
-            if !base.kind.Matches("StringValue") &&
+            if base.kind != .StringValue &&
                 !applicationNamedStruct(&program, &base, "std.collections.List") {
                 diagnostics.reportError(
                     "FDN2387",
@@ -296,7 +296,7 @@ fn applicationPlanValidationField(
         } else {
             if name == "foundation.validation.Email" {
                 var base = applicationBaseType(&field.type)
-                if !base.kind.Matches("StringValue") {
+                if base.kind != .StringValue {
                     diagnostics.reportError(
                         "FDN2387", "@validation.Email requires String field: " +
                         field.name, type.sourceSpan)
@@ -316,7 +316,7 @@ fn applicationPlanValidationField(
                         None: {}
                         Some(value): { expression = value }
                     }
-                    if !base.kind.Matches("StringValue") {
+                    if base.kind != .StringValue {
                         diagnostics.reportError(
                             "FDN2387", "@validation.Pattern requires String field: " +
                             field.name, type.sourceSpan)
@@ -361,7 +361,7 @@ fn applicationPlanValidationField(
                             var base = applicationBaseType(&field.type)
                             const selected = applicationUseNumeric(&use, 0)
                             var valid = isSemanticInteger(&base) ||
-                                base.kind.Matches("F32") || base.kind.Matches("F64")
+                                base.kind == .F32 || base.kind == .F64
                             var value = applicationNumericAttribute {
                                 literal = ""
                                 value = 0.0
@@ -377,7 +377,7 @@ fn applicationPlanValidationField(
                                 valid = semanticIntegerLiteralFits(
                                     &base, value.magnitude, value.negative)
                             }
-                            if valid && base.kind.Matches("F32") {
+                            if valid && base.kind == .F32 {
                                 valid = value.value >= -3.402823466e38 &&
                                     value.value <= 3.402823466e38
                             }
@@ -398,7 +398,7 @@ fn applicationPlanValidationField(
                                     magnitude = value.magnitude
                                     negative = value.negative
                                 }
-                                if kind.Matches("Min") {
+                                if kind == .Min {
                                     minimum = .Some(stored)
                                 } else {
                                     maximum = .Some(stored)
@@ -490,7 +490,7 @@ fn applicationVisitValidation(
             None: panic("validation rule slot is empty")
             Some(rule): rule
         }
-        if rule.kind.Matches("Nested") {
+        if rule.kind == .Nested {
             type = match program.structs.take(typeID) {
                 None: panic("validation struct slot is empty")
                 Some(value): value
@@ -707,7 +707,7 @@ fn applicationEmitValidations(
                 Some(field): field
             }
             const argument = applicationValidationArgument(&rule)
-            if rule.kind.Matches("Nested") {
+            if rule.kind == .Nested {
                 applicationAppend(
                     &output,
                     "        errors.AddNested(\n" +
@@ -718,23 +718,23 @@ fn applicationEmitValidations(
             } else {
                 var condition = ""
                 var message = ""
-                if rule.kind.Matches("Required") {
+                if rule.kind == .Required {
                     condition = "!self." + field.name
                     message = "required"
                 }
-                if rule.kind.Matches("Min") {
+                if rule.kind == .Min {
                     condition = "self." + field.name + " < " + argument
                     message = "min " + argument
                 }
-                if rule.kind.Matches("Max") {
+                if rule.kind == .Max {
                     condition = "self." + field.name + " > " + argument
                     message = "max " + argument
                 }
-                if rule.kind.Matches("Email") {
+                if rule.kind == .Email {
                     condition = "!" + emailFunction + "(self." + field.name + ")"
                     message = "invalid email"
                 }
-                if rule.kind.Matches("Pattern") {
+                if rule.kind == .Pattern {
                     condition = "!" + patternFunction + "(self." + field.name + ", " +
                         applicationStringLiteral(argument) + ")"
                     message = "pattern " + argument

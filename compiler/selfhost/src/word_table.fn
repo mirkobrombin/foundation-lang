@@ -1,0 +1,91 @@
+package foundation.compiler
+
+import std.memory
+
+/// A growable table of integers in one block. Every access checks its index.
+struct wordTable {
+    data *u64
+    length u64 = 0
+    capacity u64 = 0
+
+    fn len(self) u64 { self.length }
+
+    fn at(&self, index u64) u64 {
+        if index >= self.length { panic("word table index out of bounds") }
+        // SAFETY: Every word below the length is initialized.
+        unsafe { return *(self.data + usize.From(index)) }
+    }
+
+    fn set(&self, index u64, value u64) void {
+        if index >= self.length { panic("word table index out of bounds") }
+        // SAFETY: The index lies below the length of the block.
+        unsafe { *(self.data + usize.From(index)) = value }
+    }
+
+    fn add(&self, value u64) u64 {
+        const index = self.length
+        if index == self.capacity { self.grow(index * 2 + 16) }
+        // SAFETY: The block holds more words than the length.
+        unsafe { *(self.data + usize.From(index)) = value }
+        self.length += 1
+        index
+    }
+
+    /// Add as many words as one record takes, for the caller to set.
+    fn extend(&self, count u64) u64 {
+        const index = self.length
+        if self.capacity - index < count { self.grow(index * 2 + count * 8) }
+        // SAFETY: The block holds more words than the length.
+        unsafe {
+            setMemory(self.data + usize.From(index), 0, usize.From(count * 8))
+        }
+        self.length += count
+        index
+    }
+
+    /// The first of some words that stay in place until the table grows.
+    fn row(&self, index u64, count u64) *u64 {
+        if count > self.length || index > self.length - count {
+            panic("word table index out of bounds")
+        }
+        // SAFETY: The words from the index on are initialized.
+        unsafe { return self.data + usize.From(index) }
+    }
+
+    fn grow(&self, capacity u64) void {
+        const previous = usize.From(self.capacity * 8)
+        const size = usize.From(capacity * 8)
+        // SAFETY: The block was last given the previous size.
+        unsafe {
+            const block = memory.Resize(pointerCast<*void>(self.data), previous, size)
+            if isNull(block) { panic("out of memory") }
+            self.data = pointerCast<*u64>(block)
+        }
+        self.capacity = capacity
+    }
+
+    fn clear(&self) void { self.length = 0 }
+
+    fn drop(&self) void {
+        // SAFETY: The table owns its block and releases it once.
+        unsafe {
+            memory.Release(pointerCast<*void>(self.data), usize.From(self.capacity * 8))
+            self.data = null<*u64>()
+        }
+        self.length = 0
+        self.capacity = 0
+    }
+}
+
+fn newWordTable() wordTable {
+    // SAFETY: A null block has no words.
+    unsafe { return wordTable { data = null<*u64>() } }
+}
+
+fn zeroWords(count u64) wordTable {
+    var words = newWordTable()
+    if count == 0 return words
+    words.grow(count)
+    discard words.extend(count)
+    words
+}

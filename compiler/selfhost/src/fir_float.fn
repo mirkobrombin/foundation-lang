@@ -30,7 +30,7 @@ fn firFloatingKind(kind semanticTypeKind) bool {
 
 /// Round once at the destination precision, then preserve the object representation.
 fn firFloatingBits(kind semanticTypeKind, value String) Option<u64> {
-    if kind.Matches("F32") {
+    if kind == .F32 {
         const number = parse.F32(value) else error { discard error return .None }
         var bits u32 = 0
         // SAFETY: Both objects are live, disjoint and exactly four bytes wide.
@@ -39,7 +39,7 @@ fn firFloatingBits(kind semanticTypeKind, value String) Option<u64> {
         }
         return .Some(u64.From(bits))
     }
-    if !kind.Matches("F64") return .None
+    if kind != .F64 return .None
     const number = parse.F64(value) else error { discard error return .None }
     var bits u64 = 0
     // SAFETY: Both objects are live, disjoint and exactly eight bytes wide.

@@ -136,7 +136,7 @@ struct llvmBitfield {
 
 fn llvmStructBitfield(&program firProgram, &structure semanticType, field u64) llvmBitfield {
     var result = llvmBitfield { bits = 0 shift = 0 width = 0 }
-    if !structure.kind.Matches("StructValue") || structure.declaration >= program.structs.len() {
+    if structure.kind != .StructValue || structure.declaration >= program.structs.len() {
         return result
     }
     var declaration = cStructAt(&program, structure.declaration)
@@ -263,16 +263,16 @@ fn llvmEmitBitfieldStore(
 /// An upper bound for the size and alignment LLVM gives a value. Explicit layouts count their
 /// members again, because their physical size measures strings and enums as one pointer.
 fn llvmStorageBound(&program firProgram, &type semanticType) llvmDebugLayout {
-    if type.kind.Matches("Array") && type.arguments.len() == 1 {
+    if type.kind == .Array && type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
         const bound = llvmStorageBound(&program, &element)
         const length u64 = if type.declaration == 0 { 1 } else { type.declaration }
         return llvmDebugLayout { size = bound.size * length alignment = bound.alignment }
     }
-    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+    if type.kind == .EnumValue && type.declaration < program.enums.len() {
         return llvmEnumStorage(&program, type.declaration)
     }
-    if !type.kind.Matches("StructValue") || type.declaration >= program.structs.len() {
+    if type.kind != .StructValue || type.declaration >= program.structs.len() {
         return llvmDebugLayoutOf(&program, &type)
     }
     var layout = firComputeStructLayout(&program, type.declaration)

@@ -11,18 +11,12 @@ struct tokenSnapshot {
     leadingSafetyProof bool
 }
 
-fn copyTokenSnapshot(value tokenSnapshot) tokenSnapshot {
-    tokenSnapshot {
-        kind = value.kind
-        text = text.Copy(value.text)
-        span = value.span
-        leadingSafetyProof = value.leadingSafetyProof
-    }
-}
-
 struct tokenBuffer {
     values own arena<token>
-    codes own bytes.Bytes
+    // The kind of each token, which the parser compares most.
+    codes byteTable
+    // Five words per token, the fields of its span.
+    spans wordTable
     length u64
 
     fn len(self) u64 {
@@ -48,36 +42,67 @@ struct tokenBuffer {
         result
     }
 
-    fn firstSnapshot(&self) tokenSnapshot {
-        if self.length == 0 {
-            return tokenSnapshot {
-                kind = .Eof
-                text = ""
-                span = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
-                leadingSafetyProof = false
-            }
-        }
-        self.snapshot(0)
+    fn kindAt(&self, index u64) tokenKind {
+        const value = self.values.take(index) else { panic("token index out of bounds") }
+        const kind = value.kind
+        self.values.restore(index, $value)
+        kind
+    }
+
+    /// The parser starts at the end mark when there is no token at all.
+    fn codeAt(&self, index u64) u64 {
+        if index == 0 && self.length == 0 return tokenCode(.Eof)
+        self.codes.at(index)
     }
 
     fn span(&self, index u64) sourceSpan {
-        if index >= self.length {
-            panic("token index out of bounds")
+        const row = self.spans.row(index * 5, 5)
+        // SAFETY: The row holds the five fields that add wrote.
+        unsafe {
+            return sourceSpan {
+                offset = *row
+                length = *(row + 1)
+                line = *(row + 2)
+                column = *(row + 3)
+                source = *(row + 4)
+            }
         }
-        const value = match self.values.take(index) {
-            None: panic("token slot is empty")
-            Some(value): value
-        }
-        const result = value.span
-        self.values.restore(index, $value)
-        result
+    }
+
+    fn line(&self, index u64) u64 {
+        self.spans.at(index * 5 + 2)
     }
 
     fn kindIs(&self, index u64, kind tokenKind) bool {
         if index >= self.length {
             panic("token index out of bounds")
         }
-        byteAt(self.codes, index) == tokenCodeByte(kind)
+        self.codes.at(index) == tokenCode(kind)
+    }
+
+    fn add(&self, $value token) void {
+        self.codes.add(tokenCodeByte(value.kind))
+        const span = value.span
+        discard self.spans.add(span.offset)
+        discard self.spans.add(span.length)
+        discard self.spans.add(span.line)
+        discard self.spans.add(span.column)
+        discard self.spans.add(span.source)
+        discard self.values.add($value)
+        self.length += 1
+    }
+
+    /// Move the tokens into a list, and leave the buffer empty.
+    fn list(&self) own collections.List<token> {
+        var result = collections.NewList<token>()
+        var index = self.length
+        while index > 0 {
+            index -= 1
+            const value = self.values.take(index) else { panic("token slot is empty") }
+            result.PushFront($value)
+        }
+        self.clear()
+        result
     }
 
     fn drop(&self) void {
@@ -86,41 +111,20 @@ struct tokenBuffer {
 
     fn clear(&self) void {
         self.values.clear()
+        self.codes.clear()
+        self.spans.clear()
         self.length = 0
     }
 }
 
-fn newTokenBuffer(
-    $tokens own collections.List<token>
-) own tokenBuffer {
-    var pending = tokens
-    var values = newArena<token>()
-    var codes = newByteBuilder(listLength<token>(&pending))
-    var length u64 = 0
-    while !pending.IsEmpty() {
-        const value = match pending.PopFront() {
-            None: panic("token list invariant failed")
-            Some(value): value
-        }
-        writeByte(&codes, tokenCodeByte(value.kind))
-        discard values.add($value)
-        length += 1
+fn emptyTokenBuffer() own tokenBuffer {
+    own tokenBuffer {
+        values = newArena<token>() codes = newByteTable() spans = newWordTable() length = 0
     }
-    const finished = match codes.Finish() {
-        Err(error): {
-            discard error
-            panic("token code table failed")
-        }
-        Ok(value): value
-    }
-    own tokenBuffer { values = values codes = finished length = length }
 }
 
-fn tokenCodeByte(kind tokenKind) u64 {
-    const converted = u64.From(tokenCode(kind)) else error {
-        discard error
-        panic("token code is negative")
-    }
+fn tokenCodeByte(kind tokenKind) u8 {
+    const converted = u8.From(tokenCode(kind)) else { panic("token code is out of range") }
     converted
 }
 
@@ -140,23 +144,7 @@ fn reverseList<T>(
 }
 
 fn listLength<T>(&values collections.List<T>) u64 {
-    var pending = collections.NewList<T>()
-    var length u64 = 0
-    while !values.IsEmpty() {
-        const value = match values.PopFront() {
-            None: panic("list invariant failed")
-            Some(value): value
-        }
-        pending.PushFront($value)
-        length += 1
-    }
-    while !pending.IsEmpty() {
-        const value = match pending.PopFront() {
-            None: panic("list restore invariant failed")
-            Some(value): value
-        }
-        values.PushFront($value)
-    }
+    const length = u64.From(values.Len()) else { panic("list length is negative") }
     length
 }
 

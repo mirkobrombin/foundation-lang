@@ -145,7 +145,7 @@ fn cChannelTypes(
     resultStorage u64
 ) semanticType {
     var resultType = cLocalTypeAt(&function, resultStorage)
-    if !resultType.kind.Matches("EnumValue") ||
+    if resultType.kind != .EnumValue ||
         resultType.declaration >= program.enums.len() {
         panic("channel operation has an invalid Result type")
     }
@@ -154,7 +154,7 @@ fn cChannelTypes(
         panic("channel operation has an invalid Result type")
     }
     var errorType = firEnumPayloadType(&program, resultType.declaration, 1)
-    if !errorType.kind.Matches("EnumValue") ||
+    if errorType.kind != .EnumValue ||
         errorType.declaration >= program.enums.len() {
         panic("channel operation has an invalid ChannelError type")
     }
@@ -209,7 +209,7 @@ fn cEmitBlockingSuspension(
     }
     cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
-    cEmitLocation(&builder, expression.span, depth)
+    cEmitLocation(&builder, &state, expression.span, depth)
     cWrite(&builder, cIndent(depth) + "if (!fdn_blocking_poll(&fdn_frame->" +
         cBlockingJobName(expressionID) + ", fdn_frame, &" +
         cBlockingWorkName(&program, state.function, expressionID) + ")) {\n")
@@ -284,7 +284,7 @@ fn cEmitCallbackSuspension(
     }
     cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
-    cEmitLocation(&builder, expression.span, depth)
+    cEmitLocation(&builder, &state, expression.span, depth)
     cWrite(&builder, cIndent(depth) + "if (!fdn_reactor_poll(&fdn_frame->" +
         cCallbackOperationName(expressionID) + ", fdn_frame, &" +
         cCallbackStartName(&program, state.function, expressionID) + ", ")
@@ -330,7 +330,7 @@ fn cEmitWaitSuspension(
     const taskLocal = firPollHandle(firPlanWait(&function, wait), resultLocal)
     cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
-    cEmitLocation(&builder, expression.span, depth)
+    cEmitLocation(&builder, &state, expression.span, depth)
     cWrite(&builder, cIndent(depth) + "if (!fdn_task_poll_wait(&" +
         cLocalValue(&function, taskLocal, true) + ", ")
     match resultLocal {
@@ -408,7 +408,7 @@ fn cEmitChannelSuspension(
     var errorType = cChannelTypes(&program, &function, resultStorage)
     cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
-    cEmitLocation(&builder, expression.span, depth)
+    cEmitLocation(&builder, &state, expression.span, depth)
     const status = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) +
         "fdn_channel_status " + status + " = ")
@@ -422,7 +422,7 @@ fn cEmitChannelSuspension(
                 cLocalValue(&function, value.receiver, true) + ", ")
             var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
-            if payload.kind.Matches("Invalid") {
+            if payload.kind == .Invalid {
                 cWrite(&builder, "NULL")
             } else {
                 cWrite(&builder, "&" + cLocalValue(
@@ -832,7 +832,7 @@ fn cEmitSelect(
             " = UINT64_MAX;\n")
     }
     cEmitResumePoint(&builder, &state, depth)
-    cEmitLocation(&builder, span, depth)
+    cEmitLocation(&builder, &state, span, depth)
     const cases = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "fdn_channel_select_case " + cases +
         "[" + format.U64(selection.operations.len()) + "];\n")
@@ -857,7 +857,7 @@ fn cEmitSelect(
             var resultType = cLocalTypeAt(&function, arm.resultStorage)
             var payload = firEnumPayloadType(
                 &program, resultType.declaration, 0)
-            if payload.kind.Matches("Invalid") {
+            if payload.kind == .Invalid {
                 cWrite(&builder, "NULL")
             } else {
                 cWrite(&builder, "&" + cLocalValue(
@@ -959,7 +959,7 @@ fn cEmitTaskFrameDefinition(
             format.U64(index) + ";\n")
         index += 1
     }
-    if !function.returnType.kind.Matches("Void") {
+    if function.returnType.kind != .Void {
         cWrite(&builder, "    " + cTypeName(&function.returnType) +
             " fdn_result;\n")
         cWrite(&builder, "    bool fdn_result_active;\n")
@@ -1306,7 +1306,7 @@ fn cEmitTaskPoll(
     if suspensions == 0 {
         cWrite(&builder, "    fdn_frame->fdn_arguments_active = false;\n")
         cWrite(&builder, "    ")
-        if !function.diverges && !function.returnType.kind.Matches("Void") {
+        if !function.diverges && function.returnType.kind != .Void {
             cWrite(&builder, "fdn_frame->fdn_result = ")
         }
         cWrite(&builder, cFunctionName(&program, id) + "(")
@@ -1324,7 +1324,7 @@ fn cEmitTaskPoll(
         } else {
             cWrite(&builder, "    fdn_task_cancellation_leave(" +
                 "fdn_previous_cancellation);\n")
-            if !function.returnType.kind.Matches("Void") {
+            if function.returnType.kind != .Void {
                 cWrite(&builder, "    fdn_frame->fdn_result_active = true;\n")
             }
             cWrite(&builder, "    return FDN_TASK_READY;\n")
@@ -1361,6 +1361,7 @@ fn cEmitTaskPoll(
         cWrite(&builder, "        fdn_frame->fdn_arguments_active = false;\n")
         cWrite(&builder, "        break;\n")
         var state = newCFunctionEmissionState(id, true)
+        state.place = function.sourceSpan
         const body = function.body
         var emitted = text.NewBuilder()
         const exits = cEmitBlock(
@@ -1379,7 +1380,7 @@ fn cEmitTaskPoll(
         cWrite(&builder, "    }\n")
         cWrite(&builder, cFinish(&emitted))
         if !exits {
-            if function.returnType.kind.Matches("Void") {
+            if function.returnType.kind == .Void {
                 cWrite(&builder, "    fdn_task_cancellation_leave(" +
                     "fdn_previous_cancellation);\n")
                 cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
@@ -1411,7 +1412,7 @@ fn cEmitTaskMoveResult(
         "(void *fdn_raw, void *fdn_raw_result) {\n")
     cWrite(&builder, "    struct " + frame +
         " *fdn_frame = (struct " + frame + " *)fdn_raw;\n")
-    if function.returnType.kind.Matches("Void") {
+    if function.returnType.kind == .Void {
         cWrite(&builder, "    (void)fdn_frame;\n")
         cWrite(&builder, "    (void)fdn_raw_result;\n")
     } else {
@@ -1490,7 +1491,7 @@ fn cEmitTaskDropFrame(
             }
         }
     }
-    if !function.returnType.kind.Matches("Void") {
+    if function.returnType.kind != .Void {
         cWrite(&builder, "    if (fdn_frame->fdn_result_active) {\n")
         cEmitDropValue(&builder, &program, &function.returnType,
             "fdn_frame->fdn_result", 2)

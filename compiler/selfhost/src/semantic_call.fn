@@ -107,7 +107,7 @@ fn specializeSemanticReadParameter(
     mode parameterMode
 ) semanticType {
     var value = type
-    if mode.Matches("Read") && value.kind.Matches("View") && value.declaration != 2 &&
+    if mode == .Read && value.kind == .View && value.declaration != 2 &&
         value.arguments.len() == 1 {
         var target = semanticTypeArgument(&value, 0)
         if isCopySemanticParameterType(&analyzer, &source, &target) return target
@@ -380,25 +380,15 @@ fn semanticFunctionParameterNames(
         None: panic("function slot is empty")
         Some(declaration): declaration
     }
-    var pending = collections.NewList<parameter>()
-    var index u64 = 0
-    while !declaration.parameters.IsEmpty() {
-        const parameter = match declaration.parameters.PopFront() {
-            None: panic("function parameter list invariant failed")
-            Some(parameter): parameter
+    if declaration.parameterInfo.len() == 0 { readSemanticParameters(&declaration) }
+    var index = start
+    while index < declaration.parameterInfo.len() {
+        const known = declaration.parameterInfo.take(index) else {
+            panic("function parameter slot is empty")
         }
-        if index >= start {
-            discard result.add(text.Copy(parameter.name))
-        }
-        pending.PushFront($parameter)
+        discard result.add(text.Copy(known.name))
+        declaration.parameterInfo.restore(index, $known)
         index += 1
-    }
-    while !pending.IsEmpty() {
-        const parameter = match pending.PopFront() {
-            None: panic("function parameter restore invariant failed")
-            Some(parameter): parameter
-        }
-        declaration.parameters.PushFront($parameter)
     }
     source.functions.restore(function, $declaration)
     result
@@ -416,7 +406,7 @@ fn semanticEmptyArrayLiteral(&source program, expression u64) bool {
         _: panic("call argument should be an array literal")
     }
     const empty = array.elements.IsEmpty()
-    source.expressions.restore(expression, expressionNode {
+    source.expressions.restore(expression, own expressionNode {
         value = expressionValue.Array(array)
         span = span
     })
@@ -432,7 +422,7 @@ fn semanticAnalyzeCallArgument(
     span sourceSpan
 ) semanticCallArgumentResult {
     const ownership = semanticOwnershipAt(&source, expression)
-    if mode.Matches("Edit") && (!ownership.matched || !ownership.operation.Matches("Edit")) {
+    if mode == .Edit && (!ownership.matched || ownership.operation != .Edit) {
         analyzer.diagnostics.reportError(
             "FDN2192", "edit parameter requires & at the call site", span)
     }
@@ -440,45 +430,45 @@ fn semanticAnalyzeCallArgument(
     if expected.present {
         expectedValue = expectedSemanticType(&expected.type)
     }
-    if !mode.Matches("Read") {
+    if mode != .Read {
         var actual = analyzeSemanticExpression(
             &analyzer, &source, expression, $expectedValue, .Consume)
-        if mode.Matches("Transfer") &&
+        if mode == .Transfer &&
             semanticBoolAt(&analyzer.model.expressionBorrowedClosures, expression) {
             analyzer.diagnostics.reportError(
                 "FDN2127", "borrowed closure cannot be passed by value",
                 semanticExpressionSpan(&source, expression))
         }
-        if mode.Matches("Transfer") && requiresSemanticDrop(&analyzer, &source, &actual) &&
+        if mode == .Transfer && requiresSemanticDrop(&analyzer, &source, &actual) &&
             isSemanticPlaceExpression(&analyzer, &source, expression) &&
-            (!ownership.matched || !ownership.operation.Matches("Transfer")) {
+            (!ownership.matched || ownership.operation != .Transfer) {
             analyzer.diagnostics.reportError(
                 "FDN2193", "transfer parameter requires $ at the call site", span)
         }
         return semanticCallArgumentWithoutBorrow($actual)
     }
     if ownership.matched &&
-        (ownership.operation.Matches("Edit") || ownership.operation.Matches("Transfer")) {
+        (ownership.operation == .Edit || ownership.operation == .Transfer) {
         analyzer.diagnostics.reportError(
             "FDN2194", "read parameter does not accept & or $", span)
     }
-    if !expected.present || !expected.type.kind.Matches("View") ||
+    if !expected.present || expected.type.kind != .View ||
         expected.type.arguments.len() != 1 {
         var actual = analyzeSemanticExpression(
             &analyzer, &source, expression, $expectedValue, .Inspect)
         return semanticCallArgumentWithoutBorrow($actual)
     }
-    if ownership.matched && ownership.operation.Matches("View") {
+    if ownership.matched && ownership.operation == .View {
         var actual = analyzeSemanticExpression(
             &analyzer, &source, expression, $expectedValue, .Consume)
         return semanticCallArgumentWithoutBorrow($actual)
     }
     var target = semanticTypeArgument(&expected.type, 0)
     var contextual = absentSemanticType()
-    if !target.kind.Matches("ContractValue") && !target.kind.Matches("Slice") {
+    if target.kind != .ContractValue && target.kind != .Slice {
         contextual = expectedSemanticType(&target)
     }
-    if target.kind.Matches("Slice") && target.arguments.len() == 1 &&
+    if target.kind == .Slice && target.arguments.len() == 1 &&
         semanticEmptyArrayLiteral(&source, expression) {
         var element = semanticTypeArgument(&target, 0)
         var empty = unarySemanticType(.Array, $element)
@@ -487,7 +477,7 @@ fn semanticAnalyzeCallArgument(
     }
     var actual = analyzeSemanticExpression(
         &analyzer, &source, expression, $contextual, .Inspect)
-    if actual.kind.Matches("View") {
+    if actual.kind == .View {
         if actual.arguments.len() == 1 {
             var actualTarget = semanticTypeArgument(&actual, 0)
             if sameSemanticType(&actualTarget, &target) {
@@ -499,14 +489,14 @@ fn semanticAnalyzeCallArgument(
     }
     if expected.type.declaration != 2 &&
         isCopySemanticParameterType(&analyzer, &source, &actual) &&
-        !target.kind.Matches("ContractValue") && !target.kind.Matches("Slice") {
+        target.kind != .ContractValue && target.kind != .Slice {
         return semanticCallArgumentWithoutBorrow($actual)
     }
-    if actual.arguments.len() == 1 && (actual.kind.Matches("Edit") ||
-        (actual.kind.Matches("Own") && !sameSemanticType(&actual, &target))) {
+    if actual.arguments.len() == 1 && (actual.kind == .Edit ||
+        (actual.kind == .Own && !sameSemanticType(&actual, &target))) {
         actual = semanticTypeArgument(&actual, 0)
     }
-    if actual.kind.Matches("Array") && actual.arguments.len() == 1 {
+    if actual.kind == .Array && actual.arguments.len() == 1 {
         var element = semanticTypeArgument(&actual, 0)
         actual = unarySemanticType(.Slice, $element)
     }
@@ -520,7 +510,7 @@ fn semanticAnalyzeCallArgument(
         None: {}
         Some(local): {
             const loan = semanticLoanAt(&analyzer.state.loanStates, local)
-            if loan.Matches("Edit") {
+            if loan == .Edit {
                 analyzer.diagnostics.reportError(
                     "FDN2073",
                     "conflicting borrow of binding " +
@@ -528,7 +518,7 @@ fn semanticAnalyzeCallArgument(
                     span
                 )
             }
-            if loan.Matches("None") {
+            if loan == .None {
                 setSemanticLoan(&analyzer.state.loanStates, local, .View)
             }
         }
@@ -788,7 +778,7 @@ fn analyzeSemanticCallInner(
             const info = semanticFunctionParameterInfoAt(
                 &source, function, parameter)
             if !semanticFunctionHasCSymbol(&source, function) &&
-                info.mode.Matches("Read") && pattern.kind.Matches("View") &&
+                info.mode == .Read && pattern.kind == .View &&
                 pattern.arguments.len() == 1 &&
                 isCopySemanticParameterType(&analyzer, &source, &actual) {
                 pattern = semanticTypeArgument(&pattern, 0)
@@ -899,7 +889,7 @@ fn analyzeSemanticCallInner(
                     span
                 )
                 var resultStorage Option<u64> = .None
-                if !result.kind.Matches("Void") {
+                if result.kind != .Void {
                     const suffix = format.U64(analyzer.state.blockingStorage)
                     const local = addSemanticLocalToFunction(
                         &analyzer,
@@ -999,12 +989,12 @@ fn analyzeSemanticFunctionValueCall(
     span sourceSpan
 ) semanticType {
     var functionType = semanticLocalType(&analyzer, local)
-    const borrowed = functionType.kind.Matches("View") || functionType.kind.Matches("Edit")
+    const borrowed = functionType.kind == .View || functionType.kind == .Edit
     if borrowed &&
         functionType.arguments.len() == 1 {
         functionType = semanticTypeArgument(&functionType, 0)
     }
-    if !functionType.kind.Matches("Function") || functionType.arguments.len() == 0 {
+    if functionType.kind != .Function || functionType.arguments.len() == 0 {
         analyzer.diagnostics.reportError(
             "FDN2128", callee + " is not callable", span)
         return invalidSemanticType()
@@ -1082,14 +1072,14 @@ fn analyzeSemanticFunctionValueCall(
         index += 1
     }
     const move = semanticMoveAt(&analyzer.state.moveStates, local)
-    if move.Matches("Moved") {
+    if move == .Moved {
         analyzer.diagnostics.reportError("FDN2065", "use of moved binding " + callee, span)
     }
-    if move.Matches("MaybeMoved") {
+    if move == .MaybeMoved {
         analyzer.diagnostics.reportError("FDN2066", "binding may have moved " + callee, span)
     }
     if isOnceSemanticFunction(&functionType) {
-        if borrowed || !semanticLoanAt(&analyzer.state.loanStates, local).Matches("None") {
+        if borrowed || semanticLoanAt(&analyzer.state.loanStates, local) != .None {
             analyzer.diagnostics.reportError(
                 "FDN2067", "once function call requires an owned binding", span)
         } else {
@@ -1114,11 +1104,11 @@ fn rejectSemanticVariadicExtra(
     &extra semanticType,
     span sourceSpan
 ) void {
-    const scalar = isSemanticMachineScalar(&extra) && !extra.kind.Matches("Void") &&
-        !extra.kind.Matches("Never")
-    const pointer = (extra.kind.Matches("Raw") || extra.kind.Matches("RawConst")) &&
+    const scalar = isSemanticMachineScalar(&extra) && extra.kind != .Void &&
+        extra.kind != .Never
+    const pointer = (extra.kind == .Raw || extra.kind == .RawConst) &&
         extra.arguments.len() == 1
-    if !extra.kind.Matches("Invalid") && !scalar && !pointer && !isCSemanticFunction(&extra) {
+    if extra.kind != .Invalid && !scalar && !pointer && !isCSemanticFunction(&extra) {
         analyzer.diagnostics.reportError(
             "FDN2510",
             "variadic C argument must be a machine scalar, raw pointer, or C function pointer",
@@ -1132,8 +1122,8 @@ fn semanticModeFromFunctionType(
     &source program,
     &type semanticType
 ) parameterMode {
-    if type.kind.Matches("View") return .Read
-    if type.kind.Matches("Edit") return .Edit
+    if type.kind == .View return .Read
+    if type.kind == .Edit return .Edit
     if isCopySemanticParameterType(&analyzer, &source, &type) return .Read
     .Transfer
 }
@@ -1216,12 +1206,12 @@ fn analyzeSemanticBuiltinCall(
                 None: panic("builtin argument type slot is empty")
                 Some(sequence): sequence
             }
-            if (sequence.kind.Matches("View") || sequence.kind.Matches("Edit")) &&
+            if (sequence.kind == .View || sequence.kind == .Edit) &&
                 sequence.arguments.len() == 1 {
                 sequence = semanticTypeArgument(&sequence, 0)
             }
-            if !sequence.kind.Matches("StringValue") && !sequence.kind.Matches("Array") &&
-                !sequence.kind.Matches("Slice") {
+            if sequence.kind != .StringValue && sequence.kind != .Array &&
+                sequence.kind != .Slice {
                 analyzer.diagnostics.reportError(
                     "FDN2011", "len requires a String, array, or slice", span)
             }
@@ -1254,7 +1244,7 @@ fn analyzeSemanticBuiltinCall(
             payload = copySemanticType(&selected)
             explicitTypes.restore(0, $selected)
         }
-        if payload.kind.Matches("Never") {
+        if payload.kind == .Never {
             analyzer.diagnostics.reportError(
                 "FDN2047", "channel payload cannot be never", span)
         } else {
@@ -1311,7 +1301,7 @@ fn analyzeSemanticBuiltinCall(
                 None: panic("builtin argument type slot is empty")
                 Some(actual): actual
             }
-            if !actual.kind.Matches("Raw") && !actual.kind.Matches("RawConst") &&
+            if actual.kind != .Raw && actual.kind != .RawConst &&
                 !isCSemanticFunction(&actual) {
                 analyzer.diagnostics.reportError(
                     "FDN2214", "isNull requires a raw or C function pointer", span)
@@ -1349,8 +1339,8 @@ fn analyzeSemanticBuiltinCall(
         if explicitTypes.len() == 1 {
             measured = semanticTypeArenaAt(&explicitTypes, 0)
         }
-        if measured.kind.Matches("Void") || measured.kind.Matches("Never") ||
-            measured.kind.Matches("Invalid") {
+        if measured.kind == .Void || measured.kind == .Never ||
+            measured.kind == .Invalid {
             analyzer.diagnostics.reportError(
                 "FDN2047", callee + " requires a value type", span)
         }
@@ -1419,9 +1409,9 @@ fn analyzeSemanticBuiltinCall(
         while argumentIndex < types.len() {
             var argument = semanticTypeArenaAt(&types, argumentIndex)
             argumentIndex += 1
-            if argument.kind.Matches("Invalid") continue
+            if argument.kind == .Invalid continue
             if semanticIntegerBits(&argument) != 0 continue
-            if argument.kind.Matches("Raw") || argument.kind.Matches("RawConst") continue
+            if argument.kind == .Raw || argument.kind == .RawConst continue
             analyzer.diagnostics.reportError(
                 "FDN2530", "syscall arguments must be machine integers or raw pointers", span)
             break
@@ -1472,9 +1462,9 @@ fn analyzeSemanticBuiltinCall(
         if types.len() == 1 {
             castSource = semanticTypeArenaAt(&types, 0)
         }
-        const sourceRaw = castSource.kind.Matches("Raw") || castSource.kind.Matches("RawConst")
-        const destinationPointer = destination.kind.Matches("Raw") ||
-            destination.kind.Matches("RawConst") || isCSemanticFunction(&destination)
+        const sourceRaw = castSource.kind == .Raw || castSource.kind == .RawConst
+        const destinationPointer = destination.kind == .Raw ||
+            destination.kind == .RawConst || isCSemanticFunction(&destination)
         if !sourceRaw || !destinationPointer {
             analyzer.diagnostics.reportError(
                 "FDN2214",
@@ -1513,7 +1503,7 @@ fn semanticOffsetOfPath(
     span sourceSpan
 ) own arena<u64> {
     var result = newArena<u64>()
-    if !type.kind.Matches("StructValue") || !semanticStructCLayout(&analyzer, type.declaration) {
+    if type.kind != .StructValue || !semanticStructCLayout(&analyzer, type.declaration) {
         analyzer.diagnostics.reportError(
             "FDN2505", "offsetOf requires a @layout(c) struct or union", span)
         return result
@@ -1539,7 +1529,7 @@ fn semanticOffsetOfPath(
             discard error
             panic("offsetOf field boundary is invalid")
         }
-        if !current.kind.Matches("StructValue") || current.declaration >= source.structs.len() {
+        if current.kind != .StructValue || current.declaration >= source.structs.len() {
             analyzer.diagnostics.reportError(
                 "FDN2505",
                 "offsetOf path " + path + " continues past a field that is not a struct",
@@ -1573,7 +1563,7 @@ fn semanticOffsetOfPath(
 }
 
 fn containsSemanticRawPointer(&type semanticType) bool {
-    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") return true
+    if type.kind == .Raw || type.kind == .RawConst return true
     var index u64 = 0
     while index < type.arguments.len() {
         var argument = match type.arguments.take(index) {

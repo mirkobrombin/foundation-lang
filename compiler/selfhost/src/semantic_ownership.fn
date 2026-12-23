@@ -63,7 +63,7 @@ fn semanticTaskWaitAt(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -142,7 +142,7 @@ fn semanticNewOperandAllowed(&source program, expression u64) bool {
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored
         span = span
     })
@@ -157,7 +157,7 @@ fn analyzeSemanticOwnership(
     &expected semanticExpected,
     span sourceSpan
 ) semanticType {
-    if ownership.operation.Matches("Transfer") {
+    if ownership.operation == .Transfer {
         const wait = semanticTaskWaitAt(&source, ownership.operand)
         if wait.matched {
             if wait.argumentCount != 0 || wait.typeArgumentCount != 0 {
@@ -177,14 +177,14 @@ fn analyzeSemanticOwnership(
                     span
                 )
             }
-            if !taskType.kind.Matches("Task") || taskType.arguments.len() != 1 {
+            if taskType.kind != .Task || taskType.arguments.len() != 1 {
                 analyzer.diagnostics.reportError(
                     "FDN2166", "$value.wait() requires a Task", span)
                 return invalidSemanticType()
             }
             var result = semanticTypeArgument(&taskType, 0)
             if inTask && analyzer.state.taskWaitVoidStatement &&
-                !result.kind.Matches("Void") {
+                result.kind != .Void {
                 analyzer.diagnostics.reportError(
                     "FDN2168",
                     "standalone suspending task wait requires Task<void>",
@@ -204,7 +204,7 @@ fn analyzeSemanticOwnership(
         var value = analyzeSemanticExpression(
             &analyzer, &source, ownership.operand, $expectedValue, .Consume)
         analyzer.state.transferRoot = previous
-        if value.kind.Matches("View") || value.kind.Matches("Edit") {
+        if value.kind == .View || value.kind == .Edit {
             analyzer.diagnostics.reportError(
                 "FDN2068", "cannot transfer a borrowed value", span)
             return invalidSemanticType()
@@ -220,15 +220,15 @@ fn analyzeSemanticOwnership(
         )
         return value
     }
-    if ownership.operation.Matches("New") {
+    if ownership.operation == .New {
         if !semanticNewOperandAllowed(&source, ownership.operand) {
             analyzer.diagnostics.reportError(
                 "FDN2191", "new requires a struct literal or call", span)
         }
         var value = analyzeSemanticExpressionWithoutExpected(
             &analyzer, &source, ownership.operand, .Consume)
-        if value.kind.Matches("Void") || value.kind.Matches("Invalid") ||
-            value.kind.Matches("View") || value.kind.Matches("Edit") {
+        if value.kind == .Void || value.kind == .Invalid ||
+            value.kind == .View || value.kind == .Edit {
             analyzer.diagnostics.reportError(
                 "FDN2068", "new requires an owned value", span)
             return invalidSemanticType()
@@ -244,11 +244,11 @@ fn analyzeSemanticOwnership(
         )
         return value
     }
-    if ownership.operation.Matches("Own") {
+    if ownership.operation == .Own {
         var value = analyzeSemanticExpressionWithoutExpected(
             &analyzer, &source, ownership.operand, .Consume)
-        if value.kind.Matches("Void") || value.kind.Matches("Invalid") || value.kind.Matches("Own") ||
-            value.kind.Matches("View") || value.kind.Matches("Edit") {
+        if value.kind == .Void || value.kind == .Invalid || value.kind == .Own ||
+            value.kind == .View || value.kind == .Edit {
             analyzer.diagnostics.reportError(
                 "FDN2068", "own requires a non-borrowed value", span)
             return invalidSemanticType()
@@ -291,29 +291,29 @@ fn analyzeSemanticOwnership(
             "FDN2070", "borrow must be passed directly to a function", span)
     }
     var target = copySemanticType(&value)
-    if (value.kind.Matches("Own") || value.kind.Matches("View") || value.kind.Matches("Edit")) &&
+    if (value.kind == .Own || value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1 {
         target = semanticTypeArgument(&value, 0)
     }
-    if target.kind.Matches("Array") && target.arguments.len() == 1 {
+    if target.kind == .Array && target.arguments.len() == 1 {
         var element = semanticTypeArgument(&target, 0)
         target = unarySemanticType(.Slice, $element)
     }
-    if value.kind.Matches("View") && ownership.operation.Matches("Edit") {
+    if value.kind == .View && ownership.operation == .Edit {
         analyzer.diagnostics.reportError(
             "FDN2071", "shared view cannot become an edit", span)
     }
-    if ownership.operation.Matches("Edit") &&
+    if ownership.operation == .Edit &&
         !isSemanticEditablePlace(&analyzer, &source, ownership.operand) {
         analyzer.diagnostics.reportError(
             "FDN2072", "edit requires a mutable place", span)
     }
     rejectSemanticMisalignedBorrow(&analyzer, &source, ownership.operand, span)
     if hasLocal {
-        const requested loanState = .View if ownership.operation.Matches("View") else .Edit
+        const requested loanState = .View if ownership.operation == .View else .Edit
         const current = semanticLoanAt(&analyzer.state.loanStates, localID)
-        if requested.Matches("View") && current.Matches("Edit") ||
-            requested.Matches("Edit") && !current.Matches("None") {
+        if requested == .View && current == .Edit ||
+            requested == .Edit && current != .None {
             analyzer.diagnostics.reportError(
                 "FDN2073",
                 "conflicting borrow of binding " +
@@ -321,9 +321,9 @@ fn analyzeSemanticOwnership(
                 span
             )
         }
-        const conflicting = requested.Matches("View") && current.Matches("Edit") ||
-            requested.Matches("Edit") && !current.Matches("None")
-        if !conflicting && (requested.Matches("Edit") || current.Matches("None")) {
+        const conflicting = requested == .View && current == .Edit ||
+            requested == .Edit && current != .None
+        if !conflicting && (requested == .Edit || current == .None) {
             setSemanticLoan(&analyzer.state.loanStates, localID, requested)
         }
     }
@@ -337,7 +337,7 @@ fn analyzeSemanticOwnership(
     }
     )
     unarySemanticType(
-        .View if ownership.operation.Matches("View") else .Edit,
+        .View if ownership.operation == .View else .Edit,
         $target
     )
 }
@@ -350,10 +350,10 @@ fn analyzeSemanticUnary(
     &expected semanticExpected,
     span sourceSpan
 ) semanticType {
-    if unary.operation.Matches("Dereference") {
+    if unary.operation == .Dereference {
         var operand = analyzeSemanticExpressionWithoutExpected(
             &analyzer, &source, unary.operand, .Inspect)
-        if !operand.kind.Matches("Raw") && !operand.kind.Matches("RawConst") {
+        if operand.kind != .Raw && operand.kind != .RawConst {
             analyzer.diagnostics.reportError(
                 "FDN2213", "unary * requires a raw pointer", span)
             return invalidSemanticType()
@@ -366,7 +366,7 @@ fn analyzeSemanticUnary(
             return invalidSemanticType()
         }
         var result = semanticTypeArgument(&operand, 0)
-        if result.kind.Matches("Void") {
+        if result.kind == .Void {
             analyzer.diagnostics.reportError(
                 "FDN2214", "void raw pointer cannot be dereferenced", span)
             return invalidSemanticType()
@@ -381,7 +381,7 @@ fn analyzeSemanticUnary(
     }
     var operand = analyzeSemanticExpression(
         &analyzer, &source, unary.operand, $expectedValue, .Inspect)
-    if unary.operation.Matches("Negate") {
+    if unary.operation == .Negate {
         if !isSignedSemanticInteger(&operand) && !isSemanticFloating(&operand) {
             analyzer.diagnostics.reportError(
                 "FDN2011",
@@ -392,7 +392,7 @@ fn analyzeSemanticUnary(
         }
         return operand
     }
-    if unary.operation.Matches("BitwiseNot") {
+    if unary.operation == .BitwiseNot {
         if !isSemanticInteger(&operand) {
             analyzer.diagnostics.reportError(
                 "FDN2011", "unary ~ requires an integer value", span)
@@ -400,13 +400,13 @@ fn analyzeSemanticUnary(
         }
         return operand
     }
-    if operand.kind.Matches("Bool") return boolSemanticType()
+    if operand.kind == .Bool return boolSemanticType()
     var base = copySemanticType(&operand)
-    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+    if (base.kind == .Own || base.kind == .View || base.kind == .Edit) &&
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
-    if base.kind.Matches("StringValue") || base.kind.Matches("Array") || base.kind.Matches("Slice") {
+    if base.kind == .StringValue || base.kind == .Array || base.kind == .Slice {
         setSemanticBool(&analyzer.model.emptyTests, expression, true)
         var target = newCallTarget(.Len)
         target.receiver = .Some(unary.operand)
@@ -414,7 +414,7 @@ fn analyzeSemanticUnary(
         return boolSemanticType()
     }
     var hasEmptyMethod = false
-    if base.kind.Matches("StructValue") {
+    if base.kind == .StructValue {
         const owner = semanticStructName(&source, base.declaration)
         match findSemanticMethod(&analyzer.state.methodList, owner, "IsEmpty") {
             None: {}
@@ -424,7 +424,7 @@ fn analyzeSemanticUnary(
             }
         }
     }
-    if base.kind.Matches("ContractValue") {
+    if base.kind == .ContractValue {
         match semanticContractMethodIndex(
             &analyzer, base.declaration, "IsEmpty") {
             None: {}
@@ -434,11 +434,11 @@ fn analyzeSemanticUnary(
             }
         }
     }
-    if base.kind.Matches("Parameter") {
+    if base.kind == .Parameter {
         match semanticFunctionConstraint(&analyzer, base.declaration) {
             None: {}
             Some(constraint): {
-                if constraint.kind.Matches("ContractValue") {
+                if constraint.kind == .ContractValue {
                     match semanticContractMethodIndex(
                         &analyzer, constraint.declaration, "IsEmpty") {
                         None: {}
@@ -483,7 +483,7 @@ fn analyzeSemanticUnary(
                 None: {}
                 Some(value): {
                     var target = value
-                    if target.kind.Matches("Method") &&
+                    if target.kind == .Method &&
                         target.function < source.functions.len() {
                         var declaration = match source.functions.take(target.function) {
                             None: panic("function slot is empty")
@@ -491,12 +491,12 @@ fn analyzeSemanticUnary(
                         }
                         match declaration.receiver {
                             None: {}
-                            Some(receiver): { readOnly = receiver.Matches("View") }
+                            Some(receiver): { readOnly = receiver == .View }
                         }
                         source.functions.restore(target.function, $declaration)
                     }
-                    if (target.kind.Matches("ContractMethod") ||
-                        target.kind.Matches("ConstrainedMethod")) &&
+                    if (target.kind == .ContractMethod ||
+                        target.kind == .ConstrainedMethod) &&
                         target.contractID < analyzer.model.contracts.len() {
                         var contractValue = match analyzer.model.contracts.take(
                             target.contractID) {
@@ -509,7 +509,7 @@ fn analyzeSemanticUnary(
                                 None: panic("semantic contract method slot is empty")
                                 Some(contractMethod): contractMethod
                             }
-                            readOnly = contractMethod.receiver.Matches("View")
+                            readOnly = contractMethod.receiver == .View
                             contractValue.methodList.restore(
                                 target.method, $contractMethod)
                         }
@@ -521,7 +521,7 @@ fn analyzeSemanticUnary(
             }
         }
         analyzer.model.callTargets.restore(expression, $restored)
-        if !readOnly || !result.kind.Matches("Bool") {
+        if !readOnly || result.kind != .Bool {
             analyzer.diagnostics.reportError(
                 "FDN2220", "empty test requires fn IsEmpty(self) bool", span)
         }
@@ -549,11 +549,11 @@ fn analyzeSemanticReplace(
     match root {
         None: {}
         Some(local): {
-            available = semanticMoveAt(&analyzer.state.moveStates, local).Matches("Available")
+            available = semanticMoveAt(&analyzer.state.moveStates, local) == .Available
         }
     }
     var valueExpected = absentSemanticType()
-    if !context.kind.Matches("Invalid") {
+    if context.kind != .Invalid {
         valueExpected = expectedSemanticType(&context)
     }
     var value = analyzeSemanticExpression(
@@ -563,7 +563,7 @@ fn analyzeSemanticReplace(
         None: {}
         Some(local): {
             consumedDestination = available &&
-                !semanticMoveAt(&analyzer.state.moveStates, local).Matches("Available")
+                semanticMoveAt(&analyzer.state.moveStates, local) != .Available
         }
     }
     var target = analyzeSemanticExpressionWithoutExpected(
@@ -593,8 +593,8 @@ fn analyzeSemanticReplace(
     match semanticPlaceRootLocal(&analyzer, &source, replacement.target) {
         None: {}
         Some(local): {
-            if !semanticLoanAt(
-                &analyzer.state.loanStates, local).Matches("None") {
+            if semanticLoanAt(
+                &analyzer.state.loanStates, local) != .None {
                 analyzer.diagnostics.reportError(
                     "FDN2075",
                     "cannot replace borrowed binding " +
@@ -658,7 +658,7 @@ fn semanticPlaceContextType(
     var indexBase Option<u64> = .None
     const restored = match value {
         Unary(payload): {
-            if payload.operation.Matches("Dereference") {
+            if payload.operation == .Dereference {
                 dereferenced = .Some(payload.operand)
             }
             expressionValue.Unary(payload)
@@ -696,7 +696,7 @@ fn semanticPlaceContextType(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     match dereferenced {
@@ -719,7 +719,7 @@ fn semanticPlaceContextType(
         Some(base): {
             var context = semanticPlaceContextType(&analyzer, &source, base)
             var baseType = semanticUnwrapPlaceType($context)
-            if !baseType.kind.Matches("StructValue") ||
+            if baseType.kind != .StructValue ||
                 baseType.declaration >= source.structs.len() {
                 return invalidSemanticType()
             }
@@ -735,7 +735,7 @@ fn semanticPlaceContextType(
         Some(base): {
             var context = semanticPlaceContextType(&analyzer, &source, base)
             var baseType = semanticUnwrapPlaceType($context)
-            if (baseType.kind.Matches("Array") || baseType.kind.Matches("Slice")) &&
+            if (baseType.kind == .Array || baseType.kind == .Slice) &&
                 baseType.arguments.len() == 1 {
                 return semanticTypeArgument(&baseType, 0)
             }
@@ -746,7 +746,7 @@ fn semanticPlaceContextType(
 
 fn semanticUnwrapPlaceType($value semanticType) semanticType {
     var type = $value
-    if (type.kind.Matches("Own") || type.kind.Matches("View") || type.kind.Matches("Edit")) &&
+    if (type.kind == .Own || type.kind == .View || type.kind == .Edit) &&
         type.arguments.len() == 1 {
         return semanticTypeArgument(&type, 0)
     }
@@ -771,7 +771,7 @@ fn semanticDereferencedContextType(
             }
         }
     }
-    if (pointer.kind.Matches("Raw") || pointer.kind.Matches("RawConst")) &&
+    if (pointer.kind == .Raw || pointer.kind == .RawConst) &&
         pointer.arguments.len() == 1 {
         return semanticTypeArgument(&pointer, 0)
     }
@@ -813,7 +813,7 @@ fn analyzeSemanticSpawn(
             analyzer.model.callTargets.restore(spawnValue.call, $restored)
         }
         Some(value): {
-            valid = value.kind.Matches("Function") &&
+            valid = value.kind == .Function &&
                 semanticFunctionTask(&source, value.function)
             var restored Option<callTarget> = .Some(value)
             analyzer.model.callTargets.restore(spawnValue.call, $restored)

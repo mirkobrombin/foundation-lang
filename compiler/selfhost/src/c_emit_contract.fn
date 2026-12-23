@@ -78,7 +78,7 @@ fn cCollectContractUses(
     &program firProgram
 ) own arena<cContractUse> {
     var result = newArena<cContractUse>()
-    var keys = newSemanticSymbolTableWithBuckets(1024)
+    var keys = newSemanticSymbolTable()
     var functionID u64 = 0
     while functionID < program.functions.len() {
         var function = match program.functions.take(functionID) {
@@ -136,7 +136,7 @@ fn cContractTargetData(
     var index u64 = 0
     while index < target.delegatePath.len() {
         const field = cU64At(&target.delegatePath, index)
-        if !type.kind.Matches("StructValue") ||
+        if type.kind != .StructValue ||
             type.declaration >= program.structs.len() {
             panic("contract delegation path is invalid")
         }
@@ -226,7 +226,7 @@ fn cEmitContractAdapters(
     &program firProgram,
     &use cContractUse
 ) void {
-    if !use.contractType.kind.Matches("ContractValue") ||
+    if use.contractType.kind != .ContractValue ||
         use.contractType.declaration >= program.contracts.len() {
         panic("contract adapter type is invalid")
     }
@@ -285,7 +285,7 @@ fn cEmitContractAdapters(
         var selfTable = text.Copy(table)
         if target.contractDefault {
             const origin = target.defaultContract.declaration
-            if !target.defaultContract.kind.Matches("ContractValue") ||
+            if target.defaultContract.kind != .ContractValue ||
                 origin >= program.contracts.len() {
                 panic("default method contract is invalid")
             }
@@ -301,7 +301,7 @@ fn cEmitContractAdapters(
         cEmitContractAdapterSignature(
             &builder, &declaration, adapter, false)
         cWrite(&builder, " {\n    ")
-        const returns = !declaration.returnType.kind.Matches("Void") && !function.diverges
+        const returns = declaration.returnType.kind != .Void && !function.diverges
         if target.contractDefault {
             cWrite(&builder, "struct fdn_contract_" +
                 format.U64(target.defaultContract.declaration) +

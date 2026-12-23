@@ -13,8 +13,8 @@ fn firOwnershipView(value firOwnershipOperator) bool {
 fn firIgnoredValue(&function firFunction, statement firExpressionStatement) bool {
     if statement.display return false
     const kind = firExpressionTypeKind(&function, statement.expression)
-    if kind.Matches("StructValue") || kind.Matches("EnumValue") ||
-        kind.Matches("Array") return true
+    if kind == .StructValue || kind == .EnumValue ||
+        kind == .Array return true
     match firScalarBytes(kind, 64) {
         Some(width): { discard width true }
         None: false
@@ -24,7 +24,7 @@ fn firIgnoredValue(&function firFunction, statement firExpressionStatement) bool
 fn firDiscardedLoan(&function firFunction, id u64) bool {
     const firExpression { value type span } = firExpressionAt(&function, id)
     discard span
-    if !type.kind.Matches("View") && !type.kind.Matches("Edit") return false
+    if type.kind != .View && type.kind != .Edit return false
     match value {
         Local(local): { discard local true }
         Read(read): { discard read true }
@@ -69,11 +69,11 @@ fn firProjection(
     baseDrop bool,
     memberDrop bool
 ) firFieldPlan {
-    const indirect = kind.Matches("Own") || kind.Matches("View") || kind.Matches("Edit")
+    const indirect = kind == .Own || kind == .View || kind == .Edit
     if !temporary || !baseDrop {
         return firFieldPlan { indirect = indirect operation = .Address }
     }
-    if kind.Matches("View") || kind.Matches("Edit") {
+    if kind == .View || kind == .Edit {
         panic("cannot release a borrowed field base")
     }
     const operation = if memberDrop { firProjectionOp.Take } else { firProjectionOp.Load }
@@ -101,6 +101,21 @@ fn firFieldAccess(
     const dropBase = temporary && firTypeRequiresDrop(&program, &base)
     const dropMember = dropBase && firTypeRequiresDrop(&program, &member)
     firProjection(base.kind, temporary, dropBase, dropMember)
+}
+
+/// An element of a temporary array follows the rules of a field of a temporary record.
+fn firIndexAccess(
+    &program firProgram,
+    &function firFunction,
+    index firIndexExpression,
+    &base semanticType,
+    &element semanticType
+) firProjectionOp {
+    const temporary = !firIsPlaceExpression(&function, index.base)
+    const dropBase = temporary && firTypeRequiresDrop(&program, &base)
+    const dropElement = dropBase && firTypeRequiresDrop(&program, &element)
+    const plan = firProjection(base.kind, temporary, dropBase, dropElement)
+    plan.operation
 }
 
 fn firTemporaryBorrow(&function firFunction, &ownership firOwnershipExpression) bool {

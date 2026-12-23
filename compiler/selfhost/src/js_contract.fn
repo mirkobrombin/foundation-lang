@@ -72,10 +72,10 @@ fn jsContractAdapter(
             index += 1
         }
         receiver = "fdnContractData(self, " + path + "], " +
-            applicationJSONBool(receiverType.kind.Matches("Edit")) + ", " +
+            applicationJSONBool(receiverType.kind == .Edit) + ", " +
             applicationJSONBool(consumes) + ")"
     }
-    if target.contractDefault && receiverType.kind.Matches("Edit") {
+    if target.contractDefault && receiverType.kind == .Edit {
         receiver = "({ value: " + receiver + " })"
     }
     "function (self, ...args) { return " + jsFunctionName(target.function) + ".call(this, " + receiver + ", ...args); }"
@@ -113,9 +113,9 @@ fn jsContractValue(
         goWrite(&state.contractTables, "const " + table + " = [\n" + adapters + "];\n")
     }
     var operandType = cExpressionTypeAt(&function, conversion.value)
-    const owned = resultType.kind.Matches("Own")
+    const owned = resultType.kind == .Own
     const operand = jsExpression(&state, &program, &function, conversion.value)
     "fdnContract(" + operand + ", " + table + ", " +
-        applicationJSONBool(operandType.kind.Matches("Edit")) + ", " +
+        applicationJSONBool(operandType.kind == .Edit) + ", " +
         applicationJSONBool(owned) + ")"
 }

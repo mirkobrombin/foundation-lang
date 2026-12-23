@@ -26,10 +26,10 @@ fn firTextPrefixFor(
     kind semanticTypeKind
 ) firTextPrefix {
     var prefix = firTextPrefix { first = binary.left }
-    if !kind.Matches("StringValue") return prefix
+    if kind != .StringValue return prefix
     while prefix.steps.len() < function.expressions.len() {
         const firExpression { value type span } = firExpressionAt(&function, prefix.first)
-        if !type.kind.Matches("StringValue") break
+        if type.kind != .StringValue break
         const part = match value {
             Binary(found): found
             _: { break }
@@ -58,7 +58,7 @@ fn firFoldText(&function firFunction) void {
     while id < function.expressions.len() {
         var literal = false
         var root = false
-        if firExpressionTypeKind(&function, id).Matches("StringValue") {
+        if firExpressionTypeKind(&function, id) == .StringValue {
             const firExpression { value type span } = firExpressionAt(&function, id)
             discard type
             discard span

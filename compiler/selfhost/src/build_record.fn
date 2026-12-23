@@ -1,0 +1,243 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.fs
+import std.path
+import std.text
+
+/// What one build read, so that a later one can tell whether anything changed.
+/// Each line holds a kind, the state it had and its path.
+struct buildRecord {
+    lines String = ""
+    started u64
+    valid bool = true
+    // Whether this compiler linked the program without other tools.
+    linked bool = false
+
+    fn add(&self, kind String, state String, file String) void {
+        if text.Contains(file, "\n") { self.valid = false }
+        if !self.valid return
+        self.lines = self.lines + kind + " " + state + " " + file + "\n"
+    }
+
+    /// Record a file that this build has read. A file changed while the build
+    /// ran leaves no record, since the build may have read either state.
+    fn file(&self, file String) void {
+        if !self.valid return
+        var identity = ""
+        var changed u64 = 0
+        if !fnshcache.PathIdentity(file, &identity, &changed) || changed == 0 ||
+            !buildChangedBefore(changed, self.started) {
+            self.valid = false
+            return
+        }
+        self.stamped(file, identity, changed)
+    }
+
+    /// Record a source whose exact text the build has used.
+    fn source(&self, file String, contents String) void {
+        if !self.valid return
+        var identity = ""
+        var changed u64 = 0
+        if !fnshcache.PathIdentity(file, &identity, &changed) || changed == 0 {
+            self.valid = false
+            return
+        }
+        if buildChangedBefore(changed, self.started) {
+            self.stamped(file, identity, changed)
+            return
+        }
+        match buildDigest(bytes.FromText(contents)) {
+            None: { self.valid = false }
+            Some(digest): self.add("content", digest, file)
+        }
+    }
+
+    /// A stamp taken soon after a change could also fit the next change.
+    fn stamped(&self, file String, identity String, changed u64) void {
+        if changed + buildSettled() < self.started {
+            self.add("stamp", identity, file)
+            return
+        }
+        match buildFileDigest(file) {
+            None: { self.valid = false }
+            Some(digest): self.add("content", digest, file)
+        }
+    }
+
+    fn directory(&self, directory String, nested bool) void {
+        if !self.valid return
+        match buildListing(directory, nested) {
+            None: { self.valid = false }
+            Some(digest): self.add("tree" if nested else "names", digest, directory)
+        }
+    }
+
+    fn absent(&self, file String) void {
+        if !self.valid return
+        var identity = ""
+        var changed u64 = 0
+        if !fnshcache.PathIdentity(file, &identity, &changed) || changed != 0 {
+            self.valid = false
+            return
+        }
+        self.add("absent", "-", file)
+    }
+}
+
+/// Whether a file changed before a moment of the clock that stamps files. Some
+/// file systems keep whole seconds or two, which leaves the last ones open.
+fn buildChangedBefore(changed u64, moment u64) bool {
+    if changed % 1000000000 == 0 return changed + buildSettled() < moment
+    changed < moment
+}
+
+fn buildSettled() u64 {
+    2000000000
+}
+
+fn newBuildRecord() buildRecord {
+    buildRecord { started = fnshcache.ClockNanoseconds() }
+}
+
+fn buildDigest(value bytes.Bytes) Option<String> {
+    var hash = bytes.NewSha256()
+    if !fnshcache.WriteBytes(&hash, value) return .None
+    const digest = hash.Finish() else error { discard error return .None }
+    .Some(fnshcache.DigestHex(digest))
+}
+
+fn buildFileDigest(file String) Option<String> {
+    const data = fs.ReadBytesSync(file, 536870912) else error { discard error return .None }
+    buildDigest(data)
+}
+
+/// Digest of the names below a directory, in byte order.
+fn buildListing(directory String, nested bool) Option<String> {
+    var names = newArena<String>()
+    if nested {
+        const opened = fs.OpenTree(directory, 100000, 4096) else error { discard error return .None }
+        var reader = opened
+        while true {
+            const next = reader.Next() else error { discard error return .None }
+            const entry = match next {
+                None: { break }
+                Some(value): value
+            }
+            const kind = match entry.Kind {
+                File: "f"
+                Directory: "d"
+                _: "o"
+            }
+            discard names.add(kind + entry.Path)
+        }
+    } else {
+        const opened = fs.OpenDir(directory) else error { discard error return .None }
+        var reader = opened
+        while true {
+            const next = reader.Next() else error { discard error return .None }
+            match next {
+                None: { break }
+                Some(name): { discard names.add($name) }
+            }
+        }
+    }
+    sortArena<String>(&names, compareCompilerSourcePath)
+    var hash = bytes.NewSha256()
+    var index u64 = 0
+    while index < names.len() {
+        const name = cStringAt(&names, index)
+        if !fnshcache.WriteEntryHeader(&hash, name, 0) return .None
+        index += 1
+    }
+    const digest = hash.Finish() else error { discard error return .None }
+    .Some(fnshcache.DigestHex(digest))
+}
+
+fn buildLineCurrent(kind String, state String, file String) bool {
+    if kind == "stamp" || kind == "absent" {
+        var identity = ""
+        var changed u64 = 0
+        if !fnshcache.PathIdentity(file, &identity, &changed) return false
+        if kind == "absent" return changed == 0
+        return identity == state
+    }
+    const digest = if kind == "content" {
+        buildFileDigest(file)
+    } else {
+        if kind != "tree" && kind != "names" return false
+        buildListing(file, kind == "tree")
+    }
+    match digest {
+        None: false
+        Some(found): found == state
+    }
+}
+
+/// Whether everything in a record still has the state it was built from.
+fn buildRecordCurrent(lines String) bool {
+    const length = text.ByteLen(lines)
+    var start u64 = 0
+    while start < length {
+        var first = start
+        while first < length && packageByteAt(lines, first) != 32 { first += 1 }
+        var second = first + 1
+        while second < length && packageByteAt(lines, second) != 32 { second += 1 }
+        var end = second + 1
+        while end < length && packageByteAt(lines, end) != 10 { end += 1 }
+        if end >= length return false
+        if !buildLineCurrent(packageSlice(lines, start, first),
+            packageSlice(lines, first + 1, second), packageSlice(lines, second + 1, end)) {
+            return false
+        }
+        start = end + 1
+    }
+    true
+}
+
+/// Record every file named by the first of some make dependency rules. The
+/// rules after it only name targets without inputs.
+fn buildRecordDependencies(&record buildRecord, rules String, skipped String) void {
+    const length = text.ByteLen(rules)
+    var at u64 = 0
+    while at + 1 < length && (packageByteAt(rules, at) != 58 ||
+        !buildRuleSpace(packageByteAt(rules, at + 1))) {
+        at += 1
+    }
+    at += 1
+    var seen = newArena<String>()
+    var name = ""
+    var start = at
+    while at < length {
+        const byte = packageByteAt(rules, at)
+        const next u64 = if at + 1 < length { packageByteAt(rules, at + 1) } else { 10 }
+        if byte == 92 && next != 10 || byte == 36 && next == 36 {
+            name = name + packageSlice(rules, start, at)
+            start = at + 1
+            at += 2
+            continue
+        }
+        if byte != 92 && !buildRuleSpace(byte) {
+            at += 1
+            continue
+        }
+        buildDependency(&record, &seen, name + packageSlice(rules, start, at), skipped)
+        name = ""
+        if byte == 10 break
+        at += if byte == 92 { 2 } else { 1 }
+        start = at
+    }
+    if seen.len() == 0 { record.valid = false }
+}
+
+fn buildRuleSpace(byte u64) bool {
+    byte == 32 || byte == 10
+}
+
+fn buildDependency(&record buildRecord, &seen arena<String>, file String, skipped String) void {
+    if text.IsEmpty(file) || text.StartsWith(file, skipped + "/") return
+    if arenaContainsString(&seen, file) return
+    discard seen.add(text.Copy(file))
+    record.file(file)
+}

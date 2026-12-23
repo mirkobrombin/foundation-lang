@@ -7,7 +7,7 @@ fn isSemanticRawMemoryBuiltin(name String) bool {
 }
 
 fn isSemanticRawPointer(&type semanticType) bool {
-    (type.kind.Matches("Raw") || type.kind.Matches("RawConst")) && type.arguments.len() == 1
+    (type.kind == .Raw || type.kind == .RawConst) && type.arguments.len() == 1
 }
 
 fn isSemanticRawPointee(
@@ -15,7 +15,7 @@ fn isSemanticRawPointee(
     &source program,
     &type semanticType
 ) bool {
-    if type.kind.Matches("Never") return false
+    if type.kind == .Never return false
     isSemanticMachineScalar(&type) || isSemanticCRecordType(&analyzer, &source, &type) ||
         isSemanticRawPointer(&type)
 }
@@ -97,13 +97,13 @@ fn analyzeSemanticRawMemoryCall(
     }
     if callee == "pointerFromAddress" {
         var destination = semanticRawMemoryArgument(&explicitTypes, 0)
-        if !destination.kind.Matches("Invalid") && !isSemanticRawPointer(&destination) &&
+        if destination.kind != .Invalid && !isSemanticRawPointer(&destination) &&
             !isCSemanticFunction(&destination) {
             analyzer.diagnostics.reportError(
                 "FDN2214", "pointerFromAddress produces a raw or C function pointer", span)
         }
         var address = semanticRawMemoryArgument(&types, 0)
-        if !address.kind.Matches("Invalid") {
+        if address.kind != .Invalid {
             var size = usizeSemanticType()
             requireSameSemanticType(
                 &analyzer, &source, &size, &address, span, "pointerFromAddress address")
@@ -116,7 +116,7 @@ fn analyzeSemanticRawMemoryCall(
     }
     if callee == "pointerAddress" {
         var pointer = semanticRawMemoryArgument(&types, 0)
-        if !pointer.kind.Matches("Invalid") && !isSemanticRawPointer(&pointer) &&
+        if pointer.kind != .Invalid && !isSemanticRawPointer(&pointer) &&
             !isCSemanticFunction(&pointer) {
             analyzer.diagnostics.reportError(
                 "FDN2214", "pointerAddress requires a raw or C function pointer", span)
@@ -138,21 +138,21 @@ fn checkSemanticMemoryOperation(
     span sourceSpan
 ) void {
     var destination = semanticRawMemoryArgument(&types, 0)
-    if !destination.kind.Matches("Invalid") && !destination.kind.Matches("Raw") {
+    if destination.kind != .Invalid && destination.kind != .Raw {
         analyzer.diagnostics.reportError(
             "FDN2214", callee + " requires a mutable raw destination", span)
     }
     var second = semanticRawMemoryArgument(&types, 1)
-    if callee == "copyMemory" && !second.kind.Matches("Invalid") &&
+    if callee == "copyMemory" && second.kind != .Invalid &&
         !isSemanticRawPointer(&second) {
         analyzer.diagnostics.reportError("FDN2214", "copyMemory requires a raw source", span)
     }
-    if callee == "setMemory" && !second.kind.Matches("Invalid") {
+    if callee == "setMemory" && second.kind != .Invalid {
         var byte = newSemanticType(.U8)
         requireSameSemanticType(&analyzer, &source, &byte, &second, span, "setMemory value")
     }
     var length = semanticRawMemoryArgument(&types, 2)
-    if !length.kind.Matches("Invalid") {
+    if length.kind != .Invalid {
         var size = usizeSemanticType()
         requireSameSemanticType(&analyzer, &source, &size, &length, span, callee + " length")
     }
@@ -166,9 +166,9 @@ fn semanticVolatileType(
     span sourceSpan
 ) semanticType {
     var pointer = semanticRawMemoryArgument(&types, 0)
-    if pointer.kind.Matches("Invalid") return invalidSemanticType()
+    if pointer.kind == .Invalid return invalidSemanticType()
     if !isSemanticRawPointer(&pointer) ||
-        (callee == "volatileWrite" && !pointer.kind.Matches("Raw")) {
+        (callee == "volatileWrite" && pointer.kind != .Raw) {
         var message = "volatileWrite requires a mutable raw pointer"
         if callee == "volatileRead" {
             message = "volatileRead requires a raw pointer"
@@ -177,8 +177,8 @@ fn semanticVolatileType(
         return invalidSemanticType()
     }
     var pointee = semanticTypeArgument(&pointer, 0)
-    const scalar = isSemanticMachineScalar(&pointee) && !pointee.kind.Matches("Void") &&
-        !pointee.kind.Matches("Never")
+    const scalar = isSemanticMachineScalar(&pointee) && pointee.kind != .Void &&
+        pointee.kind != .Never
     if !scalar && !isSemanticRawPointer(&pointee) {
         analyzer.diagnostics.reportError(
             "FDN2507", callee + " requires a machine scalar or raw pointer pointee", span)
@@ -186,7 +186,7 @@ fn semanticVolatileType(
     }
     if callee == "volatileRead" return pointee
     var value = semanticRawMemoryArgument(&types, 1)
-    if types.len() == 2 && !value.kind.Matches("Invalid") {
+    if types.len() == 2 && value.kind != .Invalid {
         requireSameSemanticType(
             &analyzer, &source, &pointee, &value, span, "volatileWrite value")
     }
@@ -201,7 +201,7 @@ fn semanticAddressOfType(
     span sourceSpan
 ) semanticType {
     var place = semanticRawMemoryArgument(&types, 0)
-    if arguments.len() != 1 || place.kind.Matches("Invalid") return invalidSemanticType()
+    if arguments.len() != 1 || place.kind == .Invalid return invalidSemanticType()
     const argument = semanticArgumentID(&arguments, 0)
     if !isSemanticPlaceExpression(&analyzer, &source, argument) {
         analyzer.diagnostics.reportError(
@@ -209,15 +209,15 @@ fn semanticAddressOfType(
         return invalidSemanticType()
     }
     var mutablePlace = isSemanticEditablePlace(&analyzer, &source, argument)
-    if (place.kind.Matches("View") || place.kind.Matches("Edit")) && place.arguments.len() == 1 {
-        mutablePlace = place.kind.Matches("Edit")
+    if (place.kind == .View || place.kind == .Edit) && place.arguments.len() == 1 {
+        mutablePlace = place.kind == .Edit
         place = semanticTypeArgument(&place, 0)
         if semanticNameAt(&source, argument).matched {
             setSemanticExpressionType(&analyzer, argument, &place)
             setSemanticExpressionRead(&analyzer, argument, true)
         }
     }
-    if place.kind.Matches("Void") || !isSemanticRawPointee(&analyzer, &source, &place) {
+    if place.kind == .Void || !isSemanticRawPointee(&analyzer, &source, &place) {
         analyzer.diagnostics.reportError(
             "FDN2506", "addressOf requires a place with a C representation", span)
         return invalidSemanticType()

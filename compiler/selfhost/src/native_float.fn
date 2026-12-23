@@ -1,7 +1,7 @@
 package foundation.compiler
 
 fn nativeValueWord(kind semanticTypeKind) bool {
-    nativeScalar(kind) || firFloatingKind(kind) || kind.Matches("Raw") || kind.Matches("RawConst")
+    nativeScalar(kind) || firFloatingKind(kind) || kind == .Raw || kind == .RawConst
 }
 
 fn x64FloatMove(&machine nativeMachine, wide bool, toVector bool, vector u64, word u64) void {
@@ -13,7 +13,7 @@ fn x64FloatMove(&machine nativeMachine, wide bool, toVector bool, vector u64, wo
 
 fn nativeExactFloat(&machine nativeMachine, &source semanticType, &target semanticType) bool {
     if sameSemanticType(&source, &target) return true
-    const wide = target.kind.Matches("F64")
+    const wide = target.kind == .F64
     if firFloatingKind(source.kind) {
         x64FloatMove(&machine, false, true, 0, 0)
         x64(&machine, 0xc05a0ff3, 4)

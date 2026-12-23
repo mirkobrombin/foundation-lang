@@ -160,7 +160,7 @@ fn semanticOwnershipAt(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored
         span = span
     })
@@ -190,45 +190,41 @@ fn semanticExpressionLocal(
     }
 }
 
+fn readSemanticParameters(&declaration functionDeclaration) void {
+    var pending = collections.NewList<parameter>()
+    while !declaration.parameters.IsEmpty() {
+        const parameter = declaration.parameters.PopFront() else {
+            panic("parameter list invariant failed")
+        }
+        discard declaration.parameterInfo.add(semanticParameterInfo {
+            present = true name = text.Copy(parameter.name) mode = parameter.mode
+        })
+        pending.PushFront($parameter)
+    }
+    while !pending.IsEmpty() {
+        const parameter = pending.PopFront() else { panic("parameter restore invariant failed") }
+        declaration.parameters.PushFront($parameter)
+    }
+}
+
 fn semanticFunctionParameterInfoAt(
     &source program,
     function u64,
     target u64
 ) semanticParameterInfo {
-    if function >= source.functions.len() return semanticParameterInfo {
-        present = false name = "" mode = .TypeEncoded
+    const missing = semanticParameterInfo { present = false name = "" mode = .TypeEncoded }
+    if function >= source.functions.len() return missing
+    const taken = source.functions.take(function) else { panic("function slot is empty") }
+    var declaration = taken
+    if declaration.parameterInfo.len() == 0 { readSemanticParameters(&declaration) }
+    const known = declaration.parameterInfo.take(target) else {
+        source.functions.restore(function, $declaration)
+        return missing
     }
-    var declaration = match source.functions.take(function) {
-        None: panic("function slot is empty")
-        Some(declaration): declaration
+    const result = semanticParameterInfo {
+        present = true name = text.Copy(known.name) mode = known.mode
     }
-    var pending = collections.NewList<parameter>()
-    var index u64 = 0
-    var result = semanticParameterInfo {
-        present = false name = "" mode = .TypeEncoded
-    }
-    while !declaration.parameters.IsEmpty() {
-        const parameter = match declaration.parameters.PopFront() {
-            None: panic("parameter list invariant failed")
-            Some(parameter): parameter
-        }
-        if index == target {
-            result = semanticParameterInfo {
-                present = true
-                name = text.Copy(parameter.name)
-                mode = parameter.mode
-            }
-        }
-        pending.PushFront($parameter)
-        index += 1
-    }
-    while !pending.IsEmpty() {
-        const parameter = match pending.PopFront() {
-            None: panic("parameter restore invariant failed")
-            Some(parameter): parameter
-        }
-        declaration.parameters.PushFront($parameter)
-    }
+    declaration.parameterInfo.restore(target, $known)
     source.functions.restore(function, $declaration)
     result
 }
@@ -487,29 +483,29 @@ fn semanticNameType(
                         analyzer.state.currentFunction,
                         parameter
                     )
-                    if info.present && info.mode.Matches("Read") {
+                    if info.present && info.mode == .Read {
                         readTarget = true
                     }
                 }
             }
-            if use.Matches("Inspect") && type.arguments.len() == 1 &&
-                (type.kind.Matches("View") || type.kind.Matches("Edit")) {
+            if use == .Inspect && type.arguments.len() == 1 &&
+                (type.kind == .View || type.kind == .Edit) {
                 var target = semanticTypeArgument(&type, 0)
-                if readTarget || (type.kind.Matches("Edit") &&
-                    (isSemanticNumeric(&target) || target.kind.Matches("Bool"))) {
+                if readTarget || (type.kind == .Edit &&
+                    (isSemanticNumeric(&target) || target.kind == .Bool)) {
                     type = target
                     setSemanticExpressionRead(&analyzer, expression, true)
                 }
             }
             if semanticLoanAt(
-                &analyzer.state.loanStates, local).Matches("Edit") {
+                &analyzer.state.loanStates, local) == .Edit {
                 analyzer.diagnostics.reportError(
                     "FDN2073",
                     "cannot inspect edited binding " + name.name,
                     span
                 )
             }
-            if use.Matches("Consume") && semanticLocalBorrowedClosure(&analyzer, local) {
+            if use == .Consume && semanticLocalBorrowedClosure(&analyzer, local) {
                 analyzer.diagnostics.reportError(
                     "FDN2127",
                     "borrowed closure cannot escape",
@@ -517,7 +513,7 @@ fn semanticNameType(
                 )
             }
             if requiresSemanticDrop(&analyzer, &source, &type) {
-                if semanticLocalCaptureCannotMove(&analyzer, local) && use.Matches("Consume") {
+                if semanticLocalCaptureCannotMove(&analyzer, local) && use == .Consume {
                     analyzer.diagnostics.reportError(
                         "FDN2126",
                         "closure capture cannot be consumed " + name.name,
@@ -525,23 +521,23 @@ fn semanticNameType(
                     )
                 }
                 const state = semanticMoveAt(&analyzer.state.moveStates, local)
-                if state.Matches("Moved") {
+                if state == .Moved {
                     analyzer.diagnostics.reportError(
                         "FDN2065",
                         "use of moved binding " + name.name,
                         span
                     )
                 }
-                if state.Matches("MaybeMoved") {
+                if state == .MaybeMoved {
                     analyzer.diagnostics.reportError(
                         "FDN2066",
                         "binding may have moved " + name.name,
                         span
                     )
                 }
-                if !state.Matches("Moved") && !state.Matches("MaybeMoved") && use.Matches("Consume") {
-                    if !semanticLoanAt(
-                        &analyzer.state.loanStates, local).Matches("None") {
+                if state != .Moved && state != .MaybeMoved && use == .Consume {
+                    if semanticLoanAt(
+                        &analyzer.state.loanStates, local) != .None {
                         analyzer.diagnostics.reportError(
                             "FDN2067",
                             "cannot move borrowed binding " + name.name,
@@ -687,7 +683,7 @@ fn semanticFunctionValueType(
             span
         )
     }
-    if expected.present && expected.type.kind.Matches("Function") &&
+    if expected.present && expected.type.kind == .Function &&
         expected.type.arguments.len() == signature.parameters.len() + 1 {
         var expectedReturn = semanticTypeArgument(&expected.type, 0)
         inferSemanticFunctionValueType(
@@ -750,7 +746,7 @@ fn semanticFunctionValueType(
         index += 1
     }
     var qualifier u64 = expected.type.declaration if
-    expected.present && expected.type.kind.Matches("Function") else 0
+    expected.present && expected.type.kind == .Function else 0
     if qualifier == 3 {
         qualifier = 2
     }
@@ -794,8 +790,8 @@ fn semanticFunctionValueParameterType(
     mode parameterMode
 ) semanticType {
     var value = type
-    if !mode.Matches("Read") return value
-    if value.kind.Matches("View") && value.arguments.len() == 1 {
+    if mode != .Read return value
+    if value.kind == .View && value.arguments.len() == 1 {
         value = semanticTypeArgument(&value, 0)
     }
     if isCopySemanticParameterType(&analyzer, &source, &value) return value
@@ -848,7 +844,7 @@ fn semanticPlaceRootLocal(
             expressionValue.Index(payload)
         }
         Unary(payload): {
-            if payload.operation.Matches("Dereference") {
+            if payload.operation == .Dereference {
                 next = .Some(payload.operand)
             }
             expressionValue.Unary(payload)
@@ -868,7 +864,7 @@ fn semanticPlaceRootLocal(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     match direct {
@@ -928,7 +924,7 @@ fn isSemanticPlaceExpression(
             expressionValue.Index(payload)
         }
         Unary(payload): {
-            result = payload.operation.Matches("Dereference")
+            result = payload.operation == .Dereference
             expressionValue.Unary(payload)
         }
         Integer(payload): expressionValue.Integer(payload)
@@ -946,7 +942,7 @@ fn isSemanticPlaceExpression(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -972,9 +968,9 @@ fn isSemanticEditablePlace(
     var next Option<u64> = .None
     const restored = match value {
         Unary(payload): {
-            if payload.operation.Matches("Dereference") {
+            if payload.operation == .Dereference {
                 const type = semanticExpressionType(&analyzer, payload.operand)
-                editable = type.kind.Matches("Raw")
+                editable = type.kind == .Raw
             }
             expressionValue.Unary(payload)
         }
@@ -1012,21 +1008,21 @@ fn isSemanticEditablePlace(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     if named {
         match semanticExpressionDataSymbol(&analyzer, expression) {
             None: {}
             Some(symbol): {
-                return !semanticDataSymbolKindAt(&analyzer, symbol).Matches("Constant")
+                return semanticDataSymbolKindAt(&analyzer, symbol) != .Constant
             }
         }
         return match semanticPlaceRootLocal(&analyzer, &source, expression) {
             None: false
             Some(local): {
                 var type = semanticLocalType(&analyzer, local)
-                semanticLocalMutable(&analyzer, local) || type.kind.Matches("Edit")
+                semanticLocalMutable(&analyzer, local) || type.kind == .Edit
             }
         }
     }
@@ -1080,7 +1076,7 @@ fn analyzeSemanticExpression(
                 )
             } else {
                 if sameTarget(analyzer.options.target, .Freestanding) &&
-                    (type.kind.Matches("Usize") || type.kind.Matches("Isize")) {
+                    (type.kind == .Usize || type.kind == .Isize) {
                     var portable = semanticPointerWidthType(&type, false)
                     if !semanticIntegerLiteralFits(
                         &portable, payload.magnitude, payload.negative) {
@@ -1096,7 +1092,7 @@ fn analyzeSemanticExpression(
             expressionValue.Integer(payload)
         }
         Floating(payload): {
-            if expected.present && expected.type.kind.Matches("F32") {
+            if expected.present && expected.type.kind == .F32 {
                 type = newSemanticType(.F32)
             } else {
                 type = newSemanticType(.F64)
@@ -1226,7 +1222,7 @@ fn analyzeSemanticExpression(
             expressionValue.FunctionValue(current)
         }
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     if expected.present {
@@ -1273,7 +1269,7 @@ fn analyzeSemanticArray(
 ) semanticType {
     var expectedElement = invalidSemanticType()
     var hasExpectedElement = false
-    if expected.present && expected.type.kind.Matches("Array") &&
+    if expected.present && expected.type.kind == .Array &&
         expected.type.arguments.len() == 1 {
         expectedElement = semanticTypeArgument(&expected.type, 0)
         hasExpectedElement = true
@@ -1389,18 +1385,18 @@ fn analyzeSemanticIndex(
         span,
         "index"
     )
-    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+    if (base.kind == .Own || base.kind == .View || base.kind == .Edit) &&
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
-    if (!base.kind.Matches("Array") && !base.kind.Matches("Slice")) ||
+    if (base.kind != .Array && base.kind != .Slice) ||
         base.arguments.len() != 1 {
         analyzer.diagnostics.reportError(
             "FDN2084", "indexing requires an array or slice", span)
         return invalidSemanticType()
     }
     var element = semanticTypeArgument(&base, 0)
-    if use.Matches("Consume") && requiresSemanticDrop(&analyzer, &source, &element) {
+    if use == .Consume && requiresSemanticDrop(&analyzer, &source, &element) {
         analyzer.diagnostics.reportError(
             "FDN2083", "owned array element cannot move independently", span)
     }
@@ -1415,8 +1411,8 @@ fn validateSemanticArithmetic(
     &right semanticType,
     span sourceSpan
 ) semanticType {
-    if operation.Matches("Add") {
-        if left.kind.Matches("Raw") || left.kind.Matches("RawConst") {
+    if operation == .Add {
+        if left.kind == .Raw || left.kind == .RawConst {
             if analyzer.state.unsafeDepth == 0 {
                 analyzer.diagnostics.reportError(
                     "FDN2213", "raw pointer arithmetic requires an unsafe block", span)
@@ -1426,7 +1422,7 @@ fn validateSemanticArithmetic(
                 &analyzer, &source, &expected, &right, span, "raw pointer offset")
             return copySemanticType(&left)
         }
-        if left.kind.Matches("StringValue") || right.kind.Matches("StringValue") {
+        if left.kind == .StringValue || right.kind == .StringValue {
             var expected = stringSemanticType()
             requireSameSemanticType(
                 &analyzer, &source, &expected, &left, span,
@@ -1437,7 +1433,7 @@ fn validateSemanticArithmetic(
             return expected
         }
     }
-    if operation.Matches("Subtract") && (left.kind.Matches("Raw") || left.kind.Matches("RawConst")) {
+    if operation == .Subtract && (left.kind == .Raw || left.kind == .RawConst) {
         if analyzer.state.unsafeDepth == 0 {
             analyzer.diagnostics.reportError(
                 "FDN2213", "raw pointer arithmetic requires an unsafe block", span)
@@ -1447,9 +1443,9 @@ fn validateSemanticArithmetic(
             &analyzer, &source, &expected, &right, span, "raw pointer offset")
         return copySemanticType(&left)
     }
-    const integerOnly = operation.Matches("ShiftLeft") || operation.Matches("ShiftRight") ||
-        operation.Matches("BitwiseAnd") || operation.Matches("BitwiseXor") ||
-        operation.Matches("BitwiseOr") || operation.Matches("Remainder")
+    const integerOnly = operation == .ShiftLeft || operation == .ShiftRight ||
+        operation == .BitwiseAnd || operation == .BitwiseXor ||
+        operation == .BitwiseOr || operation == .Remainder
     if integerOnly && !isSemanticInteger(&left) {
         analyzer.diagnostics.reportError(
             "FDN2011", semanticIntegerOperandName(operation) + " operand requires an integer type",
@@ -1480,12 +1476,12 @@ fn analyzeSemanticBinary(
     var left = analyzeSemanticExpression(
         &analyzer, &source, binary.left, $leftExpected, .Inspect)
     var rightExpected = absentSemanticType()
-    if isSemanticNumeric(&left) || (left.kind.Matches("EnumValue") &&
-        (binary.operation.Matches("Equal") || binary.operation.Matches("NotEqual"))) {
+    if isSemanticNumeric(&left) || (left.kind == .EnumValue &&
+        (binary.operation == .Equal || binary.operation == .NotEqual)) {
         rightExpected = expectedSemanticType(&left)
     }
     if !isSemanticNumeric(&left) &&
-        (left.kind.Matches("Raw") || left.kind.Matches("RawConst")) {
+        (left.kind == .Raw || left.kind == .RawConst) {
         var offset = usizeSemanticType()
         rightExpected = expectedSemanticType(&offset)
     }
@@ -1493,13 +1489,13 @@ fn analyzeSemanticBinary(
     var movesBeforeRight = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
     var right = analyzeSemanticExpression(
         &analyzer, &source, binary.right, $rightExpected, .Inspect)
-    if binary.operation.Matches("And") || binary.operation.Matches("Or") {
+    if binary.operation == .And || binary.operation == .Or {
         var merged = newArena<moveState>()
         var local u64 = 0
         while local < movesBeforeRight.len() {
             const before = semanticMoveAt(&movesBeforeRight, local)
             const after = semanticMoveAt(&analyzer.state.moveStates, local)
-            if before.Matches(after.Name()) {
+            if before == after {
                 discard merged.add(before)
             } else {
                 discard merged.add(.MaybeMoved)
@@ -1567,21 +1563,21 @@ fn analyzeSemanticEquality(
     &right semanticType,
     span sourceSpan
 ) semanticType {
-    if left.kind.Matches("Parameter") || right.kind.Matches("Parameter") ||
-        left.kind.Matches("StructValue") || right.kind.Matches("StructValue") ||
-        (left.kind.Matches("EnumValue") && !semanticPayloadlessEnum(&analyzer, left.declaration)) ||
-        (right.kind.Matches("EnumValue") && !semanticPayloadlessEnum(&analyzer, right.declaration)) ||
-        left.kind.Matches("Function") || right.kind.Matches("Function") ||
-        left.kind.Matches("Task") || right.kind.Matches("Task") ||
-        left.kind.Matches("Channel") || right.kind.Matches("Channel") ||
-        left.kind.Matches("Sender") || right.kind.Matches("Sender") ||
-        left.kind.Matches("Receiver") || right.kind.Matches("Receiver") {
+    if left.kind == .Parameter || right.kind == .Parameter ||
+        left.kind == .StructValue || right.kind == .StructValue ||
+        (left.kind == .EnumValue && !semanticPayloadlessEnum(&analyzer, left.declaration)) ||
+        (right.kind == .EnumValue && !semanticPayloadlessEnum(&analyzer, right.declaration)) ||
+        left.kind == .Function || right.kind == .Function ||
+        left.kind == .Task || right.kind == .Task ||
+        left.kind == .Channel || right.kind == .Channel ||
+        left.kind == .Sender || right.kind == .Sender ||
+        left.kind == .Receiver || right.kind == .Receiver {
         analyzer.diagnostics.reportError(
             "FDN2012", "equality is not available for this type", span)
     } else {
         requireSameSemanticType(
             &analyzer, &source, &left, &right, span, "equality operand")
-        if left.kind.Matches("Void") {
+        if left.kind == .Void {
             analyzer.diagnostics.reportError(
                 "FDN2012", "void values cannot be compared", span)
         }
@@ -1605,8 +1601,8 @@ fn analyzeSemanticLogical(
 }
 
 fn semanticIntegerOperandName(operation binaryOperator) String {
-    if operation.Matches("ShiftLeft") || operation.Matches("ShiftRight") return "shift"
-    if operation.Matches("Remainder") return "remainder"
+    if operation == .ShiftLeft || operation == .ShiftRight return "shift"
+    if operation == .Remainder return "remainder"
     "bitwise"
 }
 
@@ -1676,7 +1672,7 @@ fn lowerSemanticLocalAccess(
         typeArguments = collections.NewList<typeSyntax>()
     })
     source.expressions.restore(base, $node)
-    const label = source.expressions.add($expressionNode {
+    const label = source.expressions.add($own expressionNode {
         value = .StringValue(stringExpression { value = text.Copy(sourceName) }) span = span
     })
     extendSemanticModel(&analyzer.model, &source)

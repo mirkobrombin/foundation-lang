@@ -28,7 +28,7 @@ try {
     const position = new SourceMap(payload).findEntry(mapped, 1);
     assert.ok(position.originalSource.endsWith('module.fn'));
     assert.equal(payload.sourcesContent[0].split('\n')[position.originalLine].trim(), 'count + 1');
-    const { Greeting, Next, Twice, SumTo, Allowed, Round32, Scale64, CheckValue, TextByte, TextSlice, CompareText } = await import(pathToFileURL(output));
+    const { Greeting, Next, Twice, SumTo, Allowed, Round32, Scale64, CheckValue, TextByte, TextSlice, CompareText, ValidUUID } = await import(pathToFileURL(output));
     assert.equal(Greeting('Ada', 3), 'Hello, Ada 3 times');
     assert.equal(Greeting('🌸', 0), 'Hello, 🌸 0 times');
     assert.equal(TextByte('A🌸é', 1n), 240n);
@@ -39,6 +39,9 @@ try {
     assert.equal(TextSlice('\uFEFFa', 0n, 3n), '\uFEFF');
     assert.equal(CompareText('\uE000', '𐀀'), -1);
     assert.equal(CompareText('café', 'café'), 0);
+    assert.equal(ValidUUID('01890F47-9B5A-7CC1-98F2-B6B9C317D28A'), true);
+    assert.equal(ValidUUID('01890f47-9b5a-7cc1-98f2-b6b9c317d28g'), false);
+    assert.equal(ValidUUID('01890f47-9b5a-7cc1-98f2-b6b9c317d2é'), false);
     assert.equal(Next(20), 21);
     assert.throws(() => Next(2147483647), RangeError);
     assert.equal(Twice(123456789012345678n), 246913578024691356n);

@@ -12,20 +12,20 @@ fn cEmitDropValue(
 ) void {
     if !cTypeRequiresDrop(&program, &valueType) return
     const indent = cIndent(depth)
-    if valueType.kind.Matches("Own") {
+    if valueType.kind == .Own {
         cWrite(&builder, indent + "if (" + value + " != NULL) {\n")
         var target = cTypeArgument(&valueType)
-        if target.kind.Matches("StringValue") {
+        if target.kind == .StringValue {
             cWrite(&builder, cIndent(depth + 1) + "fdn_string_drop(" +
                 value + ");\n")
         } else {
-            if target.kind.Matches("ContractValue") {
+            if target.kind == .ContractValue {
                 cWrite(&builder, cIndent(depth + 1) + value +
                     "->fdn_vtable->fdn_drop(" + value + "->fdn_data);\n")
             } else {
-                if target.kind.Matches("Array") ||
-                    target.kind.Matches("StructValue") ||
-                    target.kind.Matches("EnumValue") {
+                if target.kind == .Array ||
+                    target.kind == .StructValue ||
+                    target.kind == .EnumValue {
                     if cTypeRequiresDrop(&program, &target) {
                         cWrite(&builder, cIndent(depth + 1) +
                             cDropName(&target) + "(" + value + ");\n")
@@ -38,31 +38,31 @@ fn cEmitDropValue(
         cWrite(&builder, indent + "}\n")
         return
     }
-    if valueType.kind.Matches("StringValue") {
+    if valueType.kind == .StringValue {
         cWrite(&builder, indent + "fdn_string_drop(&" + value + ");\n")
         return
     }
-    if valueType.kind.Matches("Task") {
+    if valueType.kind == .Task {
         cWrite(&builder, indent + "fdn_task_drop(&" + value + ");\n")
         return
     }
-    if valueType.kind.Matches("Channel") {
+    if valueType.kind == .Channel {
         cWrite(&builder, indent + "fdn_channel_drop_receiver(&" + value +
             ".fdn_field_1);\n")
         cWrite(&builder, indent + "fdn_channel_drop_sender(&" + value +
             ".fdn_field_0);\n")
         return
     }
-    if valueType.kind.Matches("Sender") {
+    if valueType.kind == .Sender {
         cWrite(&builder, indent + "fdn_channel_drop_sender(&" + value + ");\n")
         return
     }
-    if valueType.kind.Matches("Receiver") {
+    if valueType.kind == .Receiver {
         cWrite(&builder, indent + "fdn_channel_drop_receiver(&" + value +
             ");\n")
         return
     }
-    if valueType.kind.Matches("Function") && !isCSemanticFunction(&valueType) {
+    if valueType.kind == .Function && !isCSemanticFunction(&valueType) {
         cWrite(&builder, indent + "if (" + value + ".fdn_drop != NULL) {\n")
         cWrite(&builder, cIndent(depth + 1) + value + ".fdn_drop(" + value +
             ".fdn_env);\n")
@@ -72,9 +72,9 @@ fn cEmitDropValue(
         cWrite(&builder, indent + value + ".fdn_drop = NULL;\n")
         return
     }
-    if valueType.kind.Matches("Array") ||
-        valueType.kind.Matches("StructValue") ||
-        valueType.kind.Matches("EnumValue") {
+    if valueType.kind == .Array ||
+        valueType.kind == .StructValue ||
+        valueType.kind == .EnumValue {
         cWrite(&builder, indent + cDropName(&valueType) + "(&" + value + ");\n")
     }
 }
@@ -88,33 +88,33 @@ fn cEmitMoveAssignment(
     depth u64
 ) void {
     const indent = cIndent(depth)
-    if valueType.kind.Matches("Own") || valueType.kind.Matches("Task") ||
-        valueType.kind.Matches("Sender") || valueType.kind.Matches("Receiver") {
+    if valueType.kind == .Own || valueType.kind == .Task ||
+        valueType.kind == .Sender || valueType.kind == .Receiver {
         cWrite(&builder, indent + target + " = " + source + ";\n")
         cWrite(&builder, indent + source + " = NULL;\n")
         return
     }
-    if valueType.kind.Matches("Channel") {
+    if valueType.kind == .Channel {
         cWrite(&builder, indent + target + " = " + source + ";\n")
         cWrite(&builder, indent + source + ".fdn_field_0 = NULL;\n")
         cWrite(&builder, indent + source + ".fdn_field_1 = NULL;\n")
         return
     }
-    if valueType.kind.Matches("StringValue") {
+    if valueType.kind == .StringValue {
         cWrite(&builder, indent + target + " = fdn_string_move(&" + source +
             ");\n")
         return
     }
-    if valueType.kind.Matches("Function") && !isCSemanticFunction(&valueType) {
+    if valueType.kind == .Function && !isCSemanticFunction(&valueType) {
         cWrite(&builder, indent + target + " = " + source + ";\n")
         cWrite(&builder, indent + source + ".fdn_env = NULL;\n")
         cWrite(&builder, indent + source + ".fdn_call = NULL;\n")
         cWrite(&builder, indent + source + ".fdn_drop = NULL;\n")
         return
     }
-    if (valueType.kind.Matches("Array") ||
-        valueType.kind.Matches("StructValue") ||
-        valueType.kind.Matches("EnumValue")) &&
+    if (valueType.kind == .Array ||
+        valueType.kind == .StructValue ||
+        valueType.kind == .EnumValue) &&
         cTypeRequiresDrop(&program, &valueType) {
         cWrite(&builder, indent + target + " = " + cMoveName(&valueType) +
             "(&" + source + ");\n")
@@ -167,6 +167,8 @@ fn cEmitOwnershipPrototype(
         cDropName(&value) + "(" + cTypeName(&value) + " *value);\n")
     cWrite(&builder, "static inline FDN_MAYBE_UNUSED " + cTypeName(&value) +
         " " + cMoveName(&value) + "(" + cTypeName(&value) + " *value);\n")
+    cWrite(&builder, "static inline FDN_MAYBE_UNUSED bool " +
+        cLiveName(&value) + "(const " + cTypeName(&value) + " *value);\n")
 }
 
 fn cEmitAggregateMove(
@@ -207,6 +209,75 @@ fn cEmitArrayOwnership(
     cWrite(&builder, "}\n\n")
 
     cEmitAggregateMove(&builder, &value, 0)
+    cEmitLiveArray(&builder, &value, &element)
+}
+
+fn cEmitLiveHeader(&builder text.Builder, &value semanticType) void {
+    cWrite(&builder, "static inline FDN_MAYBE_UNUSED bool " +
+        cLiveName(&value) + "(const " + cTypeName(&value) + " *value) {\n    (void)value;\n")
+}
+
+fn cEmitLiveArray(
+    &builder text.Builder,
+    &value semanticType,
+    &element semanticType
+) void {
+    cEmitLiveHeader(&builder, &value)
+    if value.declaration == 0 {
+        cWrite(&builder, "    return false;\n}\n\n")
+        return
+    }
+    cWrite(&builder, "    for (size_t fdn_index = 0; fdn_index < " +
+        format.U64(value.declaration) + "; ++fdn_index) {\n        if (" +
+        cDropCondition(&element, "value->fdn_data[fdn_index]") +
+        ") return true;\n    }\n    return false;\n}\n\n")
+}
+
+fn cEmitLiveStruct(
+    &builder text.Builder,
+    &program firProgram,
+    &value semanticType,
+    &declaration firStruct
+) void {
+    var plan = firRecordDropPlan(&program, &declaration)
+    cEmitLiveHeader(&builder, &value)
+    if optionU64Present(plan.hook) {
+        cWrite(&builder, "    return value->fdn_drop_active;\n}\n\n")
+        return
+    }
+    var index u64 = 0
+    while index < plan.fields.len() {
+        const id = cU64At(&plan.fields, index)
+        index += 1
+        const taken = declaration.fields.take(id) else { panic("FIR struct field slot is empty") }
+        var field = taken
+        cWrite(&builder, "    if (" + cDropCondition(&field.type, "value->" + cFieldName(id)) +
+            ") return true;\n")
+        declaration.fields.restore(id, $field)
+    }
+    cWrite(&builder, "    return false;\n}\n\n")
+}
+
+fn cEmitLiveEnum(&builder text.Builder, &program firProgram, &value semanticType) void {
+    var plan = firEnumDropPlan(&program, value.declaration)
+    cEmitLiveHeader(&builder, &value)
+    cWrite(&builder, "    switch (value->fdn_tag) {\n")
+    const count = firDispatchCount(&plan.dispatch)
+    var index u64 = 0
+    while index < count {
+        const edge = firDispatchAt(&plan.dispatch, index)
+        index += 1
+        const condition = match firDropBlock(&plan, edge.block) {
+            None: "false"
+            Some(found): {
+                var payload = found
+                cDropCondition(&payload, "value->fdn_data." + cPayloadName(edge.value))
+            }
+        }
+        cWrite(&builder, "    case " + cEnumTag(value.declaration, edge.value) + ": return " +
+            condition + ";\n")
+    }
+    cWrite(&builder, "    default: return true;\n    }\n}\n\n")
 }
 
 fn cEmitStructOwnership(
@@ -246,6 +317,7 @@ fn cEmitStructOwnership(
     cWrite(&builder, "}\n\n")
 
     cEmitAggregateMove(&builder, &value, 0)
+    cEmitLiveStruct(&builder, &program, &value, &declaration)
 }
 
 fn cEmitEnumOwnership(
@@ -289,6 +361,7 @@ fn cEmitEnumOwnership(
     cWrite(&builder, "    }\n}\n\n")
 
     cEmitAggregateMove(&builder, &value, plan.dispatch.limit)
+    cEmitLiveEnum(&builder, &program, &value)
 }
 
 fn cEmitOwnershipDefinitions(

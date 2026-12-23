@@ -63,7 +63,7 @@ fn goRenderLetElse(
         None: false
         Some(expression): {
             const type = cExpressionTypeAt(&function, expression)
-            !type.kind.Matches("Never") && !goBlockTerminates(&function, binding.elseBlock)
+            type.kind != .Never && !goBlockTerminates(&function, binding.elseBlock)
         }
     }
     if hasFallback {
@@ -106,7 +106,7 @@ fn goRenderDestructure(
     const rendered = goRenderExpression(
         &emitter, &program, &function, destructure.initializer, depth)
     var destructured = goOwnedValue(&destructure.type)
-    const valid = destructured.kind.Matches("StructValue") &&
+    const valid = destructured.kind == .StructValue &&
         destructured.declaration < program.structs.len()
     const initializer = match rendered {
         None: ""

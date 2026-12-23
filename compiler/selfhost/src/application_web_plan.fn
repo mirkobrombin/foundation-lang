@@ -264,13 +264,13 @@ fn applicationWebSourceTypeSupported(
     &type semanticType
 ) bool {
     var base = applicationBaseType(&type)
-    if base.kind.Matches("StringValue") || base.kind.Matches("Bool") ||
+    if base.kind == .StringValue || base.kind == .Bool ||
         isSemanticInteger(&base) {
         return true
     }
     if !applicationBuiltinOption(&program, &base) return false
     var child = semanticTypeArgument(&base, 0)
-    child.kind.Matches("StringValue")
+    child.kind == .StringValue
 }
 
 fn applicationWebIntegerParser(&type semanticType) String {
@@ -318,8 +318,8 @@ fn applicationWebBodyTypeSupported(
     routePackage String
 ) bool {
     var base = applicationBaseType(&type)
-    if base.kind.Matches("StringValue") return true
-    if !base.kind.Matches("StructValue") ||
+    if base.kind == .StringValue return true
+    if base.kind != .StructValue ||
         base.declaration >= program.structs.len() || base.arguments.len() != 0 {
         return false
     }
@@ -345,7 +345,7 @@ fn applicationWebUseSignedInteger(
         Some(value): value
     }
     var result Option<i64> = .None
-    if selected.value.kind.Matches("Integer") {
+    if selected.value.kind == .Integer {
         var literal = format.U64(selected.value.magnitude)
         if selected.value.negative {
             literal = "-" + literal
@@ -372,8 +372,8 @@ fn applicationWebUseEnum(
         Some(value): value
     }
     var result Option<String> = .None
-    if selected.value.kind.Matches("EnumValue") &&
-        selected.value.type.kind.Matches("EnumValue") &&
+    if selected.value.kind == .EnumValue &&
+        selected.value.type.kind == .EnumValue &&
         selected.value.type.declaration < program.enums.len() {
         var declaration = match program.enums.take(selected.value.type.declaration) {
             None: panic("enum slot is empty")
@@ -403,14 +403,14 @@ fn applicationWebMiddlewareSignature(
     }
     var request = applicationParameter(&function, 0)
     var next = applicationParameter(&function, 1)
-    if !applicationParameterMode(&function, 0).Matches("Transfer") ||
-        !applicationParameterMode(&function, 1).Matches("Read") ||
+    if applicationParameterMode(&function, 0) != .Transfer ||
+        applicationParameterMode(&function, 1) != .Read ||
         !applicationNamedStruct(
         &program, &request.type, "foundation.web.Request") {
         return false
     }
     var nextType = applicationBaseType(&next.type)
-    if !nextType.kind.Matches("Function") || nextType.arguments.len() != 2 {
+    if nextType.kind != .Function || nextType.arguments.len() != 2 {
         return false
     }
     var nextReturn = semanticTypeArgument(&nextType, 0)
@@ -435,7 +435,7 @@ fn applicationWebMiddlewareSignature(
         return false
     }
     var error = semanticTypeArgument(&dispatchError, 0)
-    error.kind.Matches("Parameter") && error.declaration == 0
+    error.kind == .Parameter && error.declaration == 0
 }
 
 fn applicationWebOpenAPISchemaType(
@@ -447,10 +447,10 @@ fn applicationWebOpenAPISchemaType(
         var child = semanticTypeArgument(&value, 0)
         value = applicationBaseType(&child)
     }
-    if value.kind.Matches("StringValue") return "string"
-    if value.kind.Matches("Bool") return "boolean"
+    if value.kind == .StringValue return "string"
+    if value.kind == .Bool return "boolean"
     if isSemanticInteger(&value) return "integer"
-    if value.kind.Matches("F32") || value.kind.Matches("F64") return "number"
+    if value.kind == .F32 || value.kind == .F64 return "number"
     ""
 }
 
@@ -711,10 +711,10 @@ fn applicationPlanWebParameter(
         minimum = .None
         enumValues = newArena<String>()
     }
-    if source.Matches("Inject") {
+    if source == .Inject {
         const mode = applicationParameterMode(&function, parameterIndex)
-        if mode.Matches("Edit") ||
-            (!function.taskFunction && !mode.Matches("Read")) {
+        if mode == .Edit ||
+            (!function.taskFunction && mode != .Read) {
             diagnostics.reportError(
                 "FDN2356",
                 "task web injection requires read or transfer access" if
@@ -753,12 +753,12 @@ fn applicationPlanWebParameter(
             }
         }
     } else {
-        if applicationParameterMode(&function, parameterIndex).Matches("Edit") {
+        if applicationParameterMode(&function, parameterIndex) == .Edit {
             diagnostics.reportError(
                 "FDN2356", "web source binding cannot use edit access",
                 function.sourceSpan)
         }
-        if !source.Matches("Body") &&
+        if source != .Body &&
             !applicationWebSourceTypeSupported(&program, &value.type) {
             diagnostics.reportError(
                 "FDN2359",
@@ -766,7 +766,7 @@ fn applicationPlanWebParameter(
                 function.sourceSpan
             )
         }
-        if source.Matches("Body") &&
+        if source == .Body &&
             !applicationWebBodyTypeSupported(
             &program, &value.type, function.packageName) {
             diagnostics.reportError(
@@ -775,7 +775,7 @@ fn applicationPlanWebParameter(
                 function.sourceSpan
             )
         }
-        if !source.Matches("Body") {
+        if source != .Body {
             match applicationUseString(&use, 0) {
                 None: {}
                 Some(name): { binding.name = name }
@@ -785,7 +785,7 @@ fn applicationPlanWebParameter(
                     "FDN2360", "web source binding name cannot be empty",
                     function.sourceSpan)
             }
-            if source.Matches("Path") &&
+            if source == .Path &&
                 !applicationWebRouteHasParameter(routePath, binding.name) {
                 diagnostics.reportError(
                     "FDN2367",
@@ -804,7 +804,7 @@ fn applicationPlanWebParameter(
         } else {
             bodyBindings += 1
         }
-        if source.Matches("Form") {
+        if source == .Form {
             formBindings += 1
         }
     }
@@ -815,8 +815,8 @@ fn applicationPlanWebParameter(
         &program, &attributes, "foundation.openapi.Minimum")
     const hasEnumValues = applicationHasAttribute(
         &program, &attributes, "foundation.openapi.EnumValue")
-    const exposed = source.Matches("Path") || source.Matches("Query") ||
-        source.Matches("Header")
+    const exposed = source == .Path || source == .Query ||
+        source == .Header
     if !exposed && (hasDescription || hasMinimum || hasEnumValues) {
         diagnostics.reportError(
             "FDN2403",
@@ -942,7 +942,7 @@ fn applicationWebInjectedProviderCount(
             None: panic("web parameter slot is empty")
             Some(value): value
         }
-        if parameter.source.Matches("Inject") {
+        if parameter.source == .Inject {
             match parameter.provider {
                 None: {}
                 Some(value): {
@@ -1182,9 +1182,9 @@ fn applicationPlanWebRoute(
             None: panic("web parameter slot is empty")
             Some(value): value
         }
-        const ownedInjection = parameter.source.Matches("Inject") &&
+        const ownedInjection = parameter.source == .Inject &&
             applicationParameterMode(
-            &function, parameter.index).Matches("Transfer")
+            &function, parameter.index) == .Transfer
         const selectedProvider = parameter.provider
         route.parameters.restore(parameterIndex, $parameter)
         if ownedInjection {
@@ -1192,7 +1192,7 @@ fn applicationPlanWebRoute(
                 None: {}
                 Some(provider): {
                     if applicationServiceLifetime(
-                        &program, provider).Matches("Singleton") {
+                        &program, provider) == .Singleton {
                         diagnostics.reportError(
                             "FDN2395",
                             "task web route cannot take ownership of singleton service " +
@@ -1339,7 +1339,7 @@ fn applicationWebMiddlewareLess(
     const leftRank = applicationWebScopeRank(left.scope)
     const rightRank = applicationWebScopeRank(right.scope)
     if leftRank != rightRank return leftRank < rightRank
-    if left.scope.Matches("Group") &&
+    if left.scope == .Group &&
         text.ByteLen(left.path) != text.ByteLen(right.path) {
         return text.ByteLen(left.path) < text.ByteLen(right.path)
     }
@@ -1442,7 +1442,7 @@ fn applicationFinalizeWebMiddlewares(
                 None: panic("web middleware slot is empty")
                 Some(value): value
             }
-            const duplicate = other.scope.Matches(middleware.scope.Name()) &&
+            const duplicate = other.scope == middleware.scope &&
                 other.method == middleware.method && other.path == middleware.path &&
                 other.order == middleware.order
             model.webMiddlewares.restore(previous, $other)
@@ -1453,7 +1453,7 @@ fn applicationFinalizeWebMiddlewares(
             }
             previous += 1
         }
-        if middleware.scope.Matches("Route") &&
+        if middleware.scope == .Route &&
             !applicationWebRouteExists(
             &model, middleware.method, middleware.path) {
             diagnostics.reportError(
@@ -1463,7 +1463,7 @@ fn applicationFinalizeWebMiddlewares(
                 applicationFunctionSpan(&program, middleware.function)
             )
         }
-        if middleware.scope.Matches("Group") &&
+        if middleware.scope == .Group &&
             !applicationWebGroupHasRoute(&model, middleware.path) {
             diagnostics.reportError(
                 "FDN2400",
@@ -1558,7 +1558,7 @@ fn applicationValidateWebBodyInitializer(
                 Some(jsonField): {
                     if jsonField == fieldIndex {
                         var nested = applicationBaseType(&field.type)
-                        if nested.kind.Matches("StructValue") {
+                        if nested.kind == .StructValue {
                             nestedValid = applicationValidateWebBodyInitializer(
                                 &program,
                                 &model,
@@ -1614,7 +1614,7 @@ fn applicationInspectWebActivation(
         None: panic("application service plan slot is empty")
         Some(value): value
     }
-    if plan.lifetime.Matches("Singleton") ||
+    if plan.lifetime == .Singleton ||
         applicationRequiredServiceContains(&state.visited, serviceID) {
         model.services.restore(planIndex, $plan)
         return
@@ -1879,13 +1879,13 @@ fn applicationFinalizeWebRoutes(
             }
             var value = applicationParameter(&function, parameter.index)
             var base = applicationBaseType(&value.type)
-            if !parameter.source.Matches("Inject") &&
-                !parameter.source.Matches("Body") &&
-                (base.kind.Matches("Bool") || isSemanticInteger(&base)) {
+            if parameter.source != .Inject &&
+                parameter.source != .Body &&
+                (base.kind == .Bool || isSemanticInteger(&base)) {
                 usesParse = true
             }
-            if parameter.source.Matches("Body") &&
-                base.kind.Matches("StructValue") {
+            if parameter.source == .Body &&
+                base.kind == .StructValue {
                 discard applicationValidateWebBodyInitializer(
                     &program,
                     &model,

@@ -243,31 +243,31 @@ fn isSemanticNumeric(&value semanticType) bool {
 }
 
 fn isSemanticMachineScalar(&value semanticType) bool {
-    value.kind.Matches("Void") || value.kind.Matches("Never") ||
-        isSemanticNumeric(&value) || value.kind.Matches("Bool")
+    value.kind == .Void || value.kind == .Never ||
+        isSemanticNumeric(&value) || value.kind == .Bool
 }
 
 fn isTransferableSemanticFunction(&value semanticType) bool {
-    value.kind.Matches("Function") && (value.declaration == 1 || value.declaration == 5)
+    value.kind == .Function && (value.declaration == 1 || value.declaration == 5)
 }
 
 fn isOnceSemanticFunction(&value semanticType) bool {
-    value.kind.Matches("Function") && (value.declaration == 4 || value.declaration == 5)
+    value.kind == .Function && (value.declaration == 4 || value.declaration == 5)
 }
 
 fn isCSemanticFunction(&value semanticType) bool {
-    value.kind.Matches("Function") && (value.declaration == 2 || value.declaration == 3)
+    value.kind == .Function && (value.declaration == 2 || value.declaration == 3)
 }
 
 fn isVariadicCSemanticFunction(&value semanticType) bool {
-    value.kind.Matches("Function") && value.declaration == 3
+    value.kind == .Function && value.declaration == 3
 }
 
 fn substituteSemanticType(
     &value semanticType,
     &arguments arena<semanticType>
 ) semanticType {
-    if value.kind.Matches("Parameter") && value.declaration < arguments.len() {
+    if value.kind == .Parameter && value.declaration < arguments.len() {
         var selected = match arguments.take(value.declaration) {
             None: panic("semantic substitution slot is empty")
             Some(selected): selected
@@ -307,7 +307,7 @@ fn normalizeSubstitutedSemanticType(
                 &analyzer, &source, $argument))
         index += 1
     }
-    if normalized.kind.Matches("View") && normalized.declaration == 1 &&
+    if normalized.kind == .View && normalized.declaration == 1 &&
         normalized.arguments.len() == 1 {
         var target = semanticTypeArgument(&normalized, 0)
         if isCopySemanticParameterType(&analyzer, &source, &target) {

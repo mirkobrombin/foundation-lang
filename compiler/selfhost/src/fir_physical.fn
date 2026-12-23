@@ -41,7 +41,7 @@ fn firStructFieldType(
     &structure semanticType,
     field u64
 ) semanticType {
-    if !structure.kind.Matches("StructValue") ||
+    if structure.kind != .StructValue ||
         structure.declaration >= program.structs.len() {
         panic("FIR struct field base is invalid")
     }
@@ -66,14 +66,14 @@ fn firPhysicalMember(&program firProgram, &type semanticType) firMemberLayout {
         Some(size): { return firMemberLayout { size = size alignment = size } }
         None: {}
     }
-    if type.kind.Matches("Array") {
+    if type.kind == .Array {
         if type.arguments.len() != 1 return firMemberLayout { size = 1 alignment = 1 }
         var element = semanticTypeArgument(&type, 0)
         var member = firPhysicalMember(&program, &element)
         if type.declaration != 0 { member.size *= type.declaration }
         return member
     }
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
         const layout = firComputeStructLayout(&program, type.declaration)
         return firMemberLayout {
             size = layout.size

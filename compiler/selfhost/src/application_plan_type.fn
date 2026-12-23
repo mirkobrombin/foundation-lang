@@ -39,16 +39,16 @@ fn applicationPlanKindName(kind semanticTypeKind) String {
 }
 
 fn applicationPlanTypeHead(&program firProgram, &type semanticType) String {
-    if type.kind.Matches("Own") return "own "
-    if type.kind.Matches("View") return "view "
-    if type.kind.Matches("Edit") return "edit "
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+    if type.kind == .Own return "own "
+    if type.kind == .View return "view "
+    if type.kind == .Edit return "edit "
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
         return applicationServiceName(&program, type.declaration)
     }
-    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+    if type.kind == .EnumValue && type.declaration < program.enums.len() {
         return applicationPlanEnumName(&program, type.declaration)
     }
-    if type.kind.Matches("ContractValue") && type.declaration < program.contracts.len() {
+    if type.kind == .ContractValue && type.declaration < program.contracts.len() {
         return applicationPlanContractName(&program, type.declaration)
     }
     applicationPlanKindName(type.kind)
@@ -61,25 +61,25 @@ fn applicationPlanElementName(&program firProgram, &type semanticType) String {
 
 fn applicationPlanTypeName(&program firProgram, &type semanticType) String {
     if isSemanticMachineScalar(&type) return semanticTypeName(type.kind)
-    if type.kind.Matches("StringValue") return "String"
-    if type.kind.Matches("Parameter") return "$" + format.U64(type.declaration)
+    if type.kind == .StringValue return "String"
+    if type.kind == .Parameter return "$" + format.U64(type.declaration)
     const unary = type.arguments.len() == 1
-    if type.kind.Matches("Array") && unary {
+    if type.kind == .Array && unary {
         return "[" + format.U64(type.declaration) + "]" +
             applicationPlanElementName(&program, &type)
     }
-    if type.kind.Matches("Slice") && unary {
+    if type.kind == .Slice && unary {
         return "[" + applicationPlanElementName(&program, &type) + "]"
     }
-    if type.kind.Matches("Raw") && unary {
+    if type.kind == .Raw && unary {
         return "*" + applicationPlanElementName(&program, &type)
     }
-    if type.kind.Matches("RawConst") && unary {
+    if type.kind == .RawConst && unary {
         return "*const " + applicationPlanElementName(&program, &type)
     }
     const result = applicationPlanTypeHead(&program, &type)
-    if unary && (type.kind.Matches("Own") || type.kind.Matches("View") ||
-        type.kind.Matches("Edit")) {
+    if unary && (type.kind == .Own || type.kind == .View ||
+        type.kind == .Edit) {
         return result + applicationPlanElementName(&program, &type)
     }
     if type.arguments.len() == 0 return result

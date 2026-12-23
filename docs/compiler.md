@@ -86,6 +86,11 @@ then builds and runs every fourth test, starting at its one-based shard number.
 Without `--shard`, the command runs every test. With `--no-run`, the binaries
 keep their original test numbers.
 
+Use `foundationc test . --backend forge --incremental-cache .build/tests` to
+reuse compiled code between tests and across runs. LLVM supports the same
+option with a matching Clang and LLD on Linux or macOS. Each test still runs
+in its own process. The cache stores compiled code, never test results.
+
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
@@ -97,13 +102,16 @@ selects Forge and shares the same incremental cache.
 
 On Linux x86-64, use `build-library --backend forge --kind shared --abi c` to
 export a C interface. Use `--kind static` for an archive and add `--pic` to
-embed it in a shared library. Package libraries using `--abi fn` and shared
-package dependencies still require LLVM.
+embed it in a shared library. For a Foundation package, use `--kind shared --abi fn` and
+declare the dependency with `link shared`.
 
 `foundationc build program.fn --backend forge --incremental-cache .build/cache -o program`
 checks and lowers the program on every build. It reuses relocatable function
-bodies in `native-v1` when their FIR, diagnostic locations, compiler identity and
-referenced signatures and layouts match. References are rebound before linking.
+bodies in `native-v2` when their FIR, relative source locations, compiler identity
+and referenced signatures and layouts match. Inserting lines above an unchanged
+function can reuse its code. Forge updates line numbers in panic traces and
+rebinds references before linking. The first build with this cache format starts
+cold and leaves older entries untouched.
 Unrepresentable fragments are compiled normally. A damaged entry is ignored;
 the checksum detects accidental damage, not malicious replacements. Use a
 private cache directory writable only by trusted build processes. Set
@@ -252,8 +260,23 @@ for shared package dependencies. The compiler resolves `lib<name>.so.<digest>` f
 (or its `lib` subdirectory), where the digest is the locked package digest, links that exact file,
 and records its SONAME. Consumers emit declarations and calls for the shared package's functions
 instead of compiling its bodies or data definitions. Generic functions are instantiated in the
-consumer and call the shared package's exported symbols. Shared package dependencies require the
-LLVM backend.
+consumer and call the shared package's exported symbols. On Linux x86-64, Forge and LLVM can exchange
+functions that accept and return scalars, strings, fixed-size arrays of scalars or strings,
+and Foundation records with natural layout. Records can contain scalars, strings,
+nested records and fixed-size arrays of scalars. A record method uses the same receiver
+and ownership rules across the library boundary. Transferring a record moves responsibility
+for its destructor to the new owner. Functions may also return void.
+
+A parameter such as `names [String]` borrows a slice. Use `$names [3]String` to transfer
+ownership of exactly three strings. Scalar slices also support edits through a parameter
+such as `&values [i32]`. Records can be passed by value or edited through a loan. Calls
+through function values follow the same ownership rules.
+
+Forge passes enums by value across this boundary. Variants can be empty or
+carry a string or an 8-, 16-, 32- or 64-bit scalar. For example, one enum can
+have both a `Text(String)` variant and a `Code(i32)` variant. The adapter has
+64 bytes for results that need a hidden buffer. Use LLVM for arrays of managed
+records and for enums that carry managed records.
 
 The SONAME is `lib<name>.so.<digest>`, so the runtime loader accepts only a library built from the
 same package manifest and sources as the consumer. The consumer and every module it loads resolve
@@ -321,7 +344,9 @@ callback becomes ready. The owning executor alone polls and destroys the frame.
 
 Each generated function that can appear in a panic trace links a source frame into the
 thread-local chain on entry and unlinks it on exit, through the runtime's frame slot and without a
-call. A function whose body cannot call, panic, or fail omits its frame. Line and column are written
+call. A function whose body cannot call, panic, or fail omits its frame. With the LLVM backend, a
+function with scalar locals whose only other call sits on a branch outside loops links its frame
+around that call, and on the path to a panic or failed check. Line and column are written
 into the frame only before a call and on the failure path of a checked operation; checked integer
 arithmetic, shifts, negation, and index checks run inline and call the runtime only to report a
 failure, so traces keep the same locations.

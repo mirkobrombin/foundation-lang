@@ -229,7 +229,7 @@ fn vObligation(
                 diagnostics.reportError(
                     "FDN2612",
                     "proof kernel rejected a generated proof term for " +
-                        functionName + " (" + kind + ")",
+                    functionName + " (" + kind + ")",
                     span)
             }
             discard 0
@@ -344,12 +344,12 @@ fn vFreshSymbolValue(
     name String,
     type vTypeInfo
 ) u64 {
-    if type.tag.Matches("VSigned") || type.tag.Matches("VUnsigned") {
+    if type.tag == .VSigned || type.tag == .VUnsigned {
         const symbol = vNewSymbol(&ctx, name)
         vAddSymbolRangeFacts(&ctx, &facts, symbol, type)
         return vIntValue(&ctx, vSymbolLinear(symbol), type)
     }
-    if type.tag.Matches("VBool") {
+    if type.tag == .VBool {
         const symbol = vNewSymbol(&ctx, name)
         const linear = vSymbolLinear(symbol)
         discard facts.add(vFormLe(&ctx, vEmptyLinear(), linear))
@@ -357,13 +357,13 @@ fn vFreshSymbolValue(
         const truth = vFormLe(&ctx, vConstLinear(1), linear)
         return vBoolValue(&ctx, truth)
     }
-    if type.tag.Matches("VSlice") || type.tag.Matches("VArray") ||
-        type.tag.Matches("VString") {
+    if type.tag == .VSlice || type.tag == .VArray ||
+        type.tag == .VString {
         const base = vNewSymbol(&ctx, name)
         const length = vNewSymbol(&ctx, name + ":len")
         const lengthLinear = vSymbolLinear(length)
         discard facts.add(vFormLe(&ctx, vEmptyLinear(), lengthLinear))
-        if type.tag.Matches("VArray") {
+        if type.tag == .VArray {
             const fixed = vConstLinear(castI64(type.decl))
             discard facts.add(vFormLe(&ctx, fixed, lengthLinear))
             discard facts.add(vFormLe(&ctx, lengthLinear, fixed))
@@ -373,7 +373,7 @@ fn vFreshSymbolValue(
             type = type
         })
     }
-    if type.tag.Matches("VUnit") return vUnitValue(&ctx)
+    if type.tag == .VUnit return vUnitValue(&ctx)
     const symbol = vNewSymbol(&ctx, name)
     vAddValue(&ctx, vValue {
         kind = .VOpaque(symbol)
@@ -680,7 +680,7 @@ fn vSpecFunctionBodyExpression(
                 AssumeValue(payload): statementValue.AssumeValue(payload)
                 ProveValue(payload): statementValue.ProveValue(payload)
             }
-            source.statements.restore(statementID, $statementNode {
+            source.statements.restore(statementID, $own statementNode {
                 value = restored
                 span = contentSpan
             })
@@ -768,11 +768,11 @@ fn vEvalExpression(
                     signed = -signed
                 }
                 var type = vExpressionTypeInfo(&model, expression)
-                if type.tag.Matches("VOther") {
+                if type.tag == .VOther {
                     type = vTypeDefaultInt()
                 }
                 result = .Some(vIntValue(
-                    &ctx, vConstLinear(signed), type))
+                        &ctx, vConstLinear(signed), type))
             }
             expressionValue.Integer(payload)
         }
@@ -801,7 +801,7 @@ fn vEvalExpression(
             discard facts.add(vFormLe(&ctx, fixed, lengthLinear))
             discard facts.add(vFormLe(&ctx, lengthLinear, fixed))
             var type = vExpressionTypeInfo(&model, expression)
-            if !type.tag.Matches("VString") {
+            if type.tag != .VString {
                 type = vTypeInfo { tag = .VString bits = 0 decl = 0 }
             }
             result = .Some(vAddValue(&ctx, vValue {
@@ -845,7 +845,7 @@ fn vEvalExpression(
                 discard facts.add(vFormLe(&ctx, fixed, lengthLinear))
                 discard facts.add(vFormLe(&ctx, lengthLinear, fixed))
                 var type = vExpressionTypeInfo(&model, expression)
-                if !type.tag.Matches("VArray") {
+                if type.tag != .VArray {
                     type = vTypeInfo { tag = .VArray bits = 0 decl = 0 }
                 }
                 result = .Some(vAddValue(&ctx, vValue {
@@ -919,7 +919,7 @@ fn vEvalExpression(
                                         }
                                     }
                                     result = .Some(vIntValue(
-                                        &ctx, negated, type))
+                                            &ctx, negated, type))
                                 }
                             }
                         }
@@ -999,7 +999,7 @@ fn vEvalExpression(
                                                     &ctx, vEmptyLinear(), indexLinear)
                                                 const upperIndex =
                                                     vLinearConstAdd(
-                                                        &ctx, indexLinear, 1)
+                                                    &ctx, indexLinear, 1)
                                                 const upper = vFormLe(
                                                     &ctx, upperIndex,
                                                     lengthLinear)
@@ -1030,7 +1030,7 @@ fn vEvalExpression(
                                             const atom = vInternSymbol(&ctx, key)
                                             var type = vExpressionTypeInfo(
                                                 &model, expression)
-                                            if type.tag.Matches("VOther") {
+                                            if type.tag == .VOther {
                                                 type = vTypeDefaultInt()
                                             }
                                             if !cfg.specMode {
@@ -1038,7 +1038,7 @@ fn vEvalExpression(
                                                     &ctx, &facts, atom, type)
                                             }
                                             result = .Some(vIntValue(
-                                                &ctx, vSymbolLinear(atom), type))
+                                                    &ctx, vSymbolLinear(atom), type))
                                         }
                                     }
                                 }
@@ -1117,7 +1117,7 @@ fn vEvalExpression(
             expressionValue.FunctionValue(payload)
         }
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored
         span = span
     })
@@ -1125,10 +1125,10 @@ fn vEvalExpression(
 }
 
 fn vArithmeticProvedType(type vTypeInfo) bool {
-    if type.tag.Matches("VSigned") {
+    if type.tag == .VSigned {
         return type.bits <= 32
     }
-    if type.tag.Matches("VUnsigned") {
+    if type.tag == .VUnsigned {
         return type.bits < 64
     }
     false
@@ -1280,7 +1280,7 @@ fn vCompareValues(
         VBool(leftFormula): {
             match right.kind {
                 VBool(rightFormula): .Some(vFormBoolEq(
-                    &ctx, leftFormula, rightFormula))
+                        &ctx, leftFormula, rightFormula))
                 _: .None
             }
         }
@@ -1485,7 +1485,7 @@ fn vEvalArithmetic(
     var safe = false
     if cfg.bodyMode && cfg.strict && checksSupported {
         var divisorOk = true
-        if operation.Matches("Divide") || operation.Matches("Remainder") {
+        if operation == .Divide || operation == .Remainder {
             const nonzero = vFormIntNeq(&ctx, right, vConstLinear(0))
             divisorOk = vObligation(
                 &ctx, &facts, &path, nonzero, "divisor is non-zero",
@@ -1494,8 +1494,8 @@ fn vEvalArithmetic(
         }
         if vArithmeticProvedType(type) {
             var allOk = true
-            const signed = type.tag.Matches("VSigned")
-            if signed || type.tag.Matches("VUnsigned") {
+            const signed = type.tag == .VSigned
+            if signed || type.tag == .VUnsigned {
                 if !rangeSupported {
                     allOk = false
                 } else {
@@ -1604,8 +1604,8 @@ fn vEvalCallExpression(
         match value.kind {
             VSeq(sequence): {
                 return .Some(vIntValue(
-                    &ctx, vSymbolLinear(sequence.length),
-                    vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }))
+                        &ctx, vSymbolLinear(sequence.length),
+                        vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }))
             }
             _: {
                 diagnostics.reportError(
@@ -1628,7 +1628,7 @@ fn vEvalCallExpression(
     if cfg.specMode {
         const specInfo = vSemanticCallInfo(&model, expression)
         var functionHint Option<u64> = .None
-        if specInfo.found && specInfo.kind.Matches("Function") {
+        if specInfo.found && specInfo.kind == .Function {
             functionHint = .Some(specInfo.function)
         }
         return vEvalSpecCall(
@@ -1636,14 +1636,14 @@ fn vEvalCallExpression(
             &arguments, &facts, &path, &cfg, &report, &diagnostics, span, depth)
     }
     const callInfo = vSemanticCallInfo(&model, expression)
-    if callInfo.found && callInfo.kind.Matches("Len") {
+    if callInfo.found && callInfo.kind == .Len {
         if arguments.len() == 1 {
             const value = vValueAt(&ctx, vArenaAt(&arguments, 0))
             match value.kind {
                 VSeq(sequence): {
                     return .Some(vIntValue(
-                        &ctx, vSymbolLinear(sequence.length),
-                        vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }))
+                            &ctx, vSymbolLinear(sequence.length),
+                            vTypeInfo { tag = .VUnsigned bits = 64 decl = 0 }))
                 }
                 _: {}
             }
@@ -1656,7 +1656,7 @@ fn vEvalCallExpression(
         return .None
     }
     if !callInfo.found ||
-        !(callInfo.kind.Matches("Function") || callInfo.kind.Matches("Method")) {
+        !(callInfo.kind == .Function || callInfo.kind == .Method) {
         diagnostics.reportError(
             "FDN2612",
             "call is outside kernel 1 verification: " + payload.callee,

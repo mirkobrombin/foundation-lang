@@ -24,20 +24,20 @@ fn firTransitionPlan(
     &function firFunction,
     &transition firStateTransitionFunction
 ) firTransitionRoute {
-    if function.parameters.len() == 0 || !function.returnType.kind.Matches("EnumValue") {
+    if function.parameters.len() == 0 || function.returnType.kind != .EnumValue {
         panic("invalid state transition function")
     }
     const result = function.returnType.declaration
     if firEnumVariantCount(&program, result) != 2 { panic("invalid state transition result") }
     const failure = firEnumPayloadType(&program, result, 1)
-    if !failure.kind.Matches("EnumValue") { panic("invalid state transition error") }
+    if failure.kind != .EnumValue { panic("invalid state transition error") }
     const receiver = cU64At(&function.parameters, 0)
     var parameter = cLocalTypeAt(&function, receiver)
-    if !parameter.kind.Matches("Edit") || parameter.arguments.len() != 1 {
+    if parameter.kind != .Edit || parameter.arguments.len() != 1 {
         panic("invalid state transition receiver")
     }
     const machine = semanticTypeArgument(&parameter, 0)
-    if !machine.kind.Matches("EnumValue") { panic("invalid state machine") }
+    if machine.kind != .EnumValue { panic("invalid state machine") }
     const count = firEnumVariantCount(&program, machine.declaration)
     firValidateSources(&transition.sourceVariants, count)
     if transition.destinationVariant >= count { panic("invalid state destination") }
@@ -68,7 +68,7 @@ fn firTransitionDrops(
         if moved { pending = false }
         if firBoolAt(&function.readParameters, position) continue
         const type = cLocalTypeAt(&function, local)
-        if type.kind.Matches("View") || type.kind.Matches("Edit") continue
+        if type.kind == .View || type.kind == .Edit continue
         discard route.rejected.add(local)
         if !moved { discard route.accepted.add(local) }
     }

@@ -66,7 +66,7 @@ fn semanticAttributeHasTarget(
             Some(candidate): candidate
         }
         declaration.targets.restore(index, candidate)
-        if candidate.Matches(target.Name()) return true
+        if candidate == target return true
         index += 1
     }
     false
@@ -259,7 +259,7 @@ fn semanticAttributeConstant(
                             expressionValue.FunctionValue(value)
                         }
                     }
-                    source.expressions.restore(base, $expressionNode {
+                    source.expressions.restore(base, $own expressionNode {
                         value = baseRestored span = baseSpan
                     })
                 }
@@ -296,7 +296,7 @@ fn semanticAttributeConstant(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     constant
@@ -444,7 +444,7 @@ fn semanticAttributeValue(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -536,7 +536,7 @@ fn resolveSemanticAttributeApplication(
     &seen arena<u64>
 ) Option<firAttributeUse> {
     if application.name == "layout" || application.name == "packed" {
-        if !target.Matches("StructValue") {
+        if target != .StructValue {
             analyzer.diagnostics.reportError(
                 "FDN2500", "@" + application.name + " can only target a struct",
                 application.span)
@@ -544,28 +544,28 @@ fn resolveSemanticAttributeApplication(
         return .None
     }
     if application.name == "align" {
-        if !target.Matches("StructValue") && !target.Matches("Field") {
+        if target != .StructValue && target != .Field {
             analyzer.diagnostics.reportError(
                 "FDN2502", "@align can only target a struct or a field", application.span)
         }
         return .None
     }
     if application.name == "bits" {
-        if !target.Matches("Field") {
+        if target != .Field {
             analyzer.diagnostics.reportError(
                 "FDN2503", "@bits can only target a field", application.span)
         }
         return .None
     }
     if application.name == "flexible" {
-        if !target.Matches("Field") {
+        if target != .Field {
             analyzer.diagnostics.reportError(
                 "FDN2501", "@flexible can only target a field", application.span)
         }
         return .None
     }
     if application.name == "threadlocal" || application.name == "tasklocal" {
-        if !target.Matches("Function") {
+        if target != .Function {
             analyzer.diagnostics.reportError(
                 "FDN2516",
                 "@" + application.name + " requires a package var or a C data symbol",
@@ -575,7 +575,7 @@ fn resolveSemanticAttributeApplication(
         return .None
     }
     if application.name == "blocking" || application.name == "callback" {
-        if !target.Matches("Function") {
+        if target != .Function {
             analyzer.diagnostics.reportError(
                 "FDN2178",
                 "@" + application.name + " can only target a function",
@@ -585,7 +585,7 @@ fn resolveSemanticAttributeApplication(
         return .None
     }
     if application.name == "proved" || application.name == "total" {
-        if !target.Matches("Function") && !target.Matches("Method") {
+        if target != .Function && target != .Method {
             analyzer.diagnostics.reportError(
                 "FDN2601",
                 "@" + application.name + " can only target a function or method",
@@ -823,7 +823,7 @@ fn resolveSemanticStructAttributes(
             None: panic("semantic struct slot is empty")
             Some(target): target
         }
-        const kind = if declaration.kind.Matches("Service") {
+        const kind = if declaration.kind == .Service {
             firAttributeTarget.Service
         } else {
             firAttributeTarget.StructValue

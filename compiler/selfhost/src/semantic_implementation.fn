@@ -129,9 +129,9 @@ fn semanticContractMethodTarget(
     direct bool,
     &active arena<String>
 ) Option<contractMethodTarget> {
-    if !concrete.kind.Matches("StructValue") ||
+    if concrete.kind != .StructValue ||
         concrete.declaration >= analyzer.model.structs.len() ||
-        !contractTypeValue.kind.Matches("ContractValue") ||
+        contractTypeValue.kind != .ContractValue ||
         contractTypeValue.declaration >= analyzer.model.contracts.len() {
         return .None
     }
@@ -281,21 +281,21 @@ fn semanticContractConversion(
     &expected semanticType,
     &actual semanticType
 ) Option<contractConversion> {
-    const expectedWrapper = expected.kind.Matches("View") ||
-        expected.kind.Matches("Edit") || expected.kind.Matches("Own")
-    const actualWrapper = actual.kind.Matches("View") ||
-        actual.kind.Matches("Edit") || actual.kind.Matches("Own")
+    const expectedWrapper = expected.kind == .View ||
+        expected.kind == .Edit || expected.kind == .Own
+    const actualWrapper = actual.kind == .View ||
+        actual.kind == .Edit || actual.kind == .Own
     if !expectedWrapper || expected.arguments.len() != 1 ||
         !actualWrapper || actual.arguments.len() != 1 {
         return .None
     }
     var contractTypeValue = semanticTypeArgument(&expected, 0)
     var concrete = semanticTypeArgument(&actual, 0)
-    if !contractTypeValue.kind.Matches("ContractValue") ||
-        !concrete.kind.Matches("StructValue") ||
-        (expected.kind.Matches("Edit") && !actual.kind.Matches("Edit")) ||
-        (expected.kind.Matches("Own") && !actual.kind.Matches("Own")) ||
-        (!expected.kind.Matches("Own") && actual.kind.Matches("Own")) {
+    if contractTypeValue.kind != .ContractValue ||
+        concrete.kind != .StructValue ||
+        (expected.kind == .Edit && actual.kind != .Edit) ||
+        (expected.kind == .Own && actual.kind != .Own) ||
+        (expected.kind != .Own && actual.kind == .Own) {
         return .None
     }
     const implemented = implementedSemanticContract(
@@ -386,7 +386,7 @@ fn semanticDefaultMethodsMatch(
     )
     if !optionalSemanticIDEqual(
         left.defaultFunction, rightMethod.defaultFunction) ||
-        !left.receiver.Matches(rightMethod.receiver.Name()) ||
+        left.receiver != rightMethod.receiver ||
         left.parameterTypes.len() != rightMethod.parameterTypes.len() {
         return false
     }
@@ -424,7 +424,7 @@ fn findSemanticDefaultMethod(
     name String,
     span sourceSpan
 ) Option<semanticDefaultMethodCandidate> {
-    if !base.kind.Matches("StructValue") ||
+    if base.kind != .StructValue ||
         base.declaration >= analyzer.model.structs.len() {
         return .None
     }
@@ -441,7 +441,7 @@ fn findSemanticDefaultMethod(
         }
         var contractTypeValue = substituteCheckedSemanticType(&analyzer, &source,
             &rawContract, &base.arguments)
-        if contractTypeValue.kind.Matches("ContractValue") &&
+        if contractTypeValue.kind == .ContractValue &&
             contractTypeValue.declaration < analyzer.model.contracts.len() {
             var contractModel = match analyzer.model.contracts.take(
                 contractTypeValue.declaration) {
@@ -532,16 +532,16 @@ fn analyzeSemanticDefaultMethod(
         analyzer.diagnostics.reportError(
             "FDN3008", "method " + member.member + " is not exported", span)
     }
-    if method.receiver.Matches("Edit") &&
-        (sourceType.kind.Matches("View") ||
+    if method.receiver == .Edit &&
+        (sourceType.kind == .View ||
         !semanticMemberBaseEditable(&analyzer, &source, &member)) {
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
-    if !method.receiver.Matches("Own") {
+    if method.receiver != .Own {
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
-    if method.receiver.Matches("Own") {
+    if method.receiver == .Own {
         analyzer.diagnostics.reportError(
             "FDN2103",
             "own default method requires an owned contract value",
@@ -631,11 +631,11 @@ fn analyzeSemanticDefaultMethod(
     var concreteType = copySemanticType(&base)
     var contractTypeValue = copySemanticType(&candidate.contractType)
     var concreteBorrow = unarySemanticType(
-        .Edit if method.receiver.Matches("Edit") else .View,
+        .Edit if method.receiver == .Edit else .View,
         $concreteType
     )
     var contractBorrow = unarySemanticType(
-        .Edit if method.receiver.Matches("Edit") else .View,
+        .Edit if method.receiver == .Edit else .View,
         $contractTypeValue
     )
     var receiverConversion = semanticContractConversion(
@@ -794,7 +794,7 @@ fn verifySemanticImplementations(
             invalidSemanticType()
             const info = semanticImplementationInfoAt(
                 &source, structID, implementationIndex)
-            if implementation.kind.Matches("ContractValue") &&
+            if implementation.kind == .ContractValue &&
                 implementation.declaration < source.contracts.len() {
                 var delegated = false
                 match replace selection.delegateField with .None {
@@ -847,7 +847,7 @@ fn verifySemanticImplementations(
                         &analyzer.state.methodList, owner, required.name)
                     match found {
                         None: {
-                            if delegated && required.receiver.Matches("Own") {
+                            if delegated && required.receiver == .Own {
                                 analyzer.diagnostics.reportError(
                                     "FDN2149",
                                     "own method must be implemented locally when using delegation",
@@ -884,7 +884,7 @@ fn verifySemanticImplementations(
                                 &source, function)
                             const receiver = semanticFunctionReceiver(
                                 &source, function)
-                            if !receiver.Matches(required.receiver.Name()) {
+                            if receiver != required.receiver {
                                 analyzer.diagnostics.reportError(
                                     "FDN2097",
                                     "receiver mismatch for method " + required.name,
@@ -912,8 +912,7 @@ fn verifySemanticImplementations(
                                         None: panic("contract parameter mode slot is empty")
                                         Some(mode): mode
                                     }
-                                    if !providedInfo.mode.Matches(
-                                        requiredMode.Name()) {
+                                    if providedInfo.mode != requiredMode {
                                         analyzer.diagnostics.reportError(
                                             "FDN2195",
                                             "parameter mode mismatch for method " +

@@ -112,23 +112,23 @@ methods parser {
 
     fn startsAssumptionStatement(&self) bool {
         const next = self.peekToken(1)
-        const kind = tokenCode(next.kind)
-        if kind == tokenCode(.Eof) || kind == tokenCode(.RightBrace) ||
-            kind == tokenCode(.RightParen) || kind == tokenCode(.Comma) ||
-            kind == tokenCode(.Colon) {
+        const kind = next.kind
+        if kind == .Eof || kind == .RightBrace ||
+            kind == .RightParen || kind == .Comma ||
+            kind == .Colon {
             return false
         }
         if next.span.line != self.currentSpan().line {
             return false
         }
-        if kind == tokenCode(.Equal) || kind == tokenCode(.PlusEqual) ||
-            kind == tokenCode(.MinusEqual) || kind == tokenCode(.StarEqual) ||
-            kind == tokenCode(.SlashEqual) ||
-            kind == tokenCode(.PercentEqual) || kind == tokenCode(.Dot) ||
-            kind == tokenCode(.LeftBracket) ||
-            kind == tokenCode(.LeftParen) ||
-            kind == tokenCode(.LeftBrace) ||
-            kind == tokenCode(.Less) || kind == tokenCode(.Greater) {
+        if kind == .Equal || kind == .PlusEqual ||
+            kind == .MinusEqual || kind == .StarEqual ||
+            kind == .SlashEqual ||
+            kind == .PercentEqual || kind == .Dot ||
+            kind == .LeftBracket ||
+            kind == .LeftParen ||
+            kind == .LeftBrace ||
+            kind == .Less || kind == .Greater {
             return false
         }
         true
@@ -631,7 +631,7 @@ methods parser {
     }
 
     fn addStatement(&self, $value statementValue, span sourceSpan) u64 {
-        self.program.statements.add($statementNode { value = value span = span })
+        self.program.statements.add($own statementNode { value = value span = span })
     }
 
     fn addBlock(
@@ -753,7 +753,7 @@ methods parser {
                 tail = true
             })
         }
-        self.program.statements.restore(id, $statementNode {
+        self.program.statements.restore(id, $own statementNode {
             value = replacement
             span = span
         })

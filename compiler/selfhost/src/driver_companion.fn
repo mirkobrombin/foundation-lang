@@ -1,0 +1,227 @@
+package foundation.compiler
+
+import std.format
+import std.fs
+import std.io
+import std.path
+import std.text
+
+extern c fn startCompanion(lines String, output String) u64 as foundation_companion_start
+
+extern c fn finishCompanion(child u64) i32 as foundation_companion_finish
+
+extern c fn stopCompanion(child u64) void as foundation_companion_stop
+
+/// The C files of a build. Their compilers work while this one reads the
+/// program, and stop when the build ends early.
+struct companionBuild {
+    directory String = ""
+    compiler String = ""
+    sdkRoot String = ""
+    // One process for each input, and zero for one that is not running.
+    children wordTable = newWordTable()
+    // Whether each process had the generated header.
+    informed wordTable = newWordTable()
+    header bool = false
+    // What to link in place of the inputs.
+    objects own arena<String>
+
+    fn stop(&self) void {
+        var index u64 = 0
+        while index < self.children.len() {
+            const child = self.children.at(index)
+            self.children.set(index, 0)
+            if child != 0 { stopCompanion(child) }
+            index += 1
+        }
+        self.children.clear()
+        self.informed.clear()
+        self.header = false
+        self.objects.clear()
+        const directory = replace self.directory with ""
+        if !text.IsEmpty(directory) { removeCompilerTempDirectory(directory) }
+    }
+
+    fn drop(&self) void {
+        self.stop()
+    }
+}
+
+/// A file that includes the generated header has to wait for the program. The
+/// stand-in makes its early compiler fail, and it starts again with the header.
+fn companionHeader(&options compilerNativeOptions, generated String) bool {
+    const place = path.Join(options.companion.directory, "foundation_abi.h")
+    if text.IsEmpty(generated) {
+        return writeCompilerOutput(place, "#error \"foundation_abi.h is not ready\"\n") == 0
+    }
+    const header = fs.ReadTextSync(path.Join(generated, "foundation_abi.h"), 1073741824) else error {
+        discard error
+        compilerProcessFailure("cannot read the generated header")
+        return false
+    }
+    if writeCompilerOutput(place, header) != 0 return false
+    options.companion.header = true
+    true
+}
+
+fn companionFile(directory String, index u64, extension String) String {
+    path.Join(directory, "native-" + format.U64(index) + extension)
+}
+
+/// The command for one C file, with an argument on each line.
+fn companionCommand(
+    compiler String,
+    directory String,
+    sdkRoot String,
+    &inputs arena<String>,
+    index u64
+) String {
+    const include = path.Join(path.Join(sdkRoot, "runtime"), "include")
+    const input = cStringAt(&inputs, index)
+    const object = companionFile(directory, index, ".o")
+    const rules = companionFile(directory, index, ".d")
+    var command = compiler + "\n-std=c11\n-O2\n-Wall\n-Wextra\n-Wpedantic\n-Werror\n-pthread\n-c\n" +
+        input + "\n-I\n" + include + "\n-I\n" + directory + "\n-MD\n-MF\n" + rules + "\n-o\n" + object
+    var other u64 = 0
+    while other < inputs.len() {
+        const parent = path.Parent(cStringAt(&inputs, other))
+        if !text.IsEmpty(parent) { command = command + "\n-ffile-prefix-map=" + projectSourceIdentity(parent) + "=source" }
+        other += 1
+    }
+    command
+}
+
+/// How many compilers may work at once.
+fn companionLimit() u64 { 8 }
+
+/// Start the compilers of the C files before the program is read, when this
+/// build is going to compile them one by one.
+fn companionPrepare(input String, &target compilerBuildTarget, &options compilerNativeOptions) void {
+    if target.toolchain || !match options.backend { Native: true _: false } return
+    const compiler = compilerProgram(.C)
+    if !options.record.valid && !linkerDirect(compiler, &options) return
+    const root = findProjectSdkRoot(input) else { return }
+    if companionHasSource(&options) { discard companionOpen(compiler, root, "", &options) }
+}
+
+fn companionHasSource(&options compilerNativeOptions) bool {
+    var index u64 = 0
+    while index < options.inputs.len() {
+        if path.Extension(cStringAt(&options.inputs, index)) == ".c" return true
+        index += 1
+    }
+    false
+}
+
+fn companionOpen(
+    compiler String,
+    sdkRoot String,
+    generated String,
+    &options compilerNativeOptions
+) bool {
+    options.companion.stop()
+    const directory = createCompilerTempDirectory() else { return false }
+    options.companion.directory = directory
+    options.companion.compiler = text.Copy(compiler)
+    options.companion.sdkRoot = text.Copy(sdkRoot)
+    if !companionHeader(&options, generated) return false
+    var index u64 = 0
+    while index < options.inputs.len() {
+        discard options.companion.children.add(0)
+        discard options.companion.informed.add(0)
+        if index < companionLimit() { companionStart(&options, index) }
+        index += 1
+    }
+    true
+}
+
+fn companionStart(&options compilerNativeOptions, index u64) void {
+    if index >= options.inputs.len() ||
+        path.Extension(cStringAt(&options.inputs, index)) != ".c" return
+    const directory = text.Copy(options.companion.directory)
+    const compiler = text.Copy(options.companion.compiler)
+    const root = text.Copy(options.companion.sdkRoot)
+    const command = companionCommand(compiler, directory, root, &options.inputs, index)
+    options.companion.children.set(index, startCompanion(command, companionFile(directory, index, ".log")))
+    options.companion.informed.set(index, if options.companion.header { 1 } else { 0 })
+}
+
+/// The exit code of one compiler, or none when it did not start.
+fn companionWait(&options compilerNativeOptions, index u64) Option<i32> {
+    const child = options.companion.children.at(index)
+    if child == 0 return .None
+    options.companion.children.set(index, 0)
+    .Some(finishCompanion(child))
+}
+
+/// Wait for the C files of the build and list what to link. Show what every
+/// compiler reports, and return the exit code of the first that failed.
+fn companionFinish(
+    compiler String,
+    sdkRoot String,
+    generated String,
+    &options compilerNativeOptions
+) i32 {
+    if options.inputs.len() == 0 return 0
+    const ready = !text.IsEmpty(options.companion.directory) &&
+        options.companion.compiler == compiler && options.companion.sdkRoot == sdkRoot &&
+        options.companion.children.len() == options.inputs.len()
+    if !ready && !companionOpen(compiler, sdkRoot, generated, &options) return 1
+    const directory = text.Copy(options.companion.directory)
+    var failure = 0
+    var index u64 = 0
+    while index < options.inputs.len() {
+        const input = cStringAt(&options.inputs, index)
+        const extension = path.Extension(input)
+        if extension != ".c" {
+            // Other sources can include files that nothing lists.
+            if extension != ".o" && extension != ".a" { options.record.valid = false }
+            options.record.file(input)
+            discard options.companion.objects.add($input)
+            index += 1
+            continue
+        }
+        const first = companionWait(&options, index) else {
+            compilerProcessFailure("cannot start native compiler")
+            return 1
+        }
+        var status = first
+        if status != 0 && options.companion.informed.at(index) == 0 {
+            if !options.companion.header && !companionHeader(&options, generated) return 1
+            companionStart(&options, index)
+            const second = companionWait(&options, index) else {
+                compilerProcessFailure("cannot start native compiler")
+                return 1
+            }
+            status = second
+        }
+        companionStart(&options, index + companionLimit())
+        const log = companionFile(directory, index, ".log")
+        const report = fs.ReadTextSync(log, 67108864) else error {
+            discard error
+            compilerProcessFailure("cannot read native compiler diagnostics")
+            return 1
+        }
+        if !text.IsEmpty(report) {
+            options.record.valid = false
+            discard io.WriteStderrText(report)
+        }
+        if status != 0 {
+            if failure == 0 { failure = status }
+            index += 1
+            continue
+        }
+        match fs.ReadTextSync(companionFile(directory, index, ".d"), 16777216) {
+            Ok(found): buildRecordDependencies(&options.record, found, directory)
+            Err(error): {
+                discard error
+                options.record.valid = false
+            }
+        }
+        const parent = path.Parent(input)
+        options.record.directory("." if text.IsEmpty(parent) else parent, false)
+        discard options.companion.objects.add(companionFile(directory, index, ".o"))
+        index += 1
+    }
+    failure
+}

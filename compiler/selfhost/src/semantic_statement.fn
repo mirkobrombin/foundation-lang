@@ -223,7 +223,7 @@ fn analyzeSemanticStatement(
             statementValue.ProveValue(payload)
         }
     }
-    source.statements.restore(statement, $statementNode {
+    source.statements.restore(statement, $own statementNode {
         value = restored span = span
     })
     returns
@@ -349,7 +349,7 @@ fn analyzeSemanticVariable(
                 Some(fallback): {
                     var valueType = analyzeSemanticExpression(&analyzer, &source, fallback,
                         expectedSemanticType(&declared), .Consume)
-                    exits = exits || valueType.kind.Matches("Never")
+                    exits = exits || valueType.kind == .Never
                     const fallbackSpan = semanticExpressionSpan(&source, fallback)
                     requireSameSemanticType(&analyzer, &source, &declared, &valueType,
                         fallbackSpan, "const else fallback")
@@ -398,7 +398,7 @@ fn analyzeSemanticVariable(
             "binding initializer"
         )
     }
-    if declared.kind.Matches("Void") {
+    if declared.kind == .Void {
         analyzer.diagnostics.reportError(
             "FDN2016", "binding initializer cannot be void", span)
         declared = invalidSemanticType()
@@ -513,7 +513,7 @@ fn analyzeSemanticChannelDestructure(
     owned bool,
     span sourceSpan
 ) bool {
-    if !sourceType.kind.Matches("Channel") || sourceType.arguments.len() != 1 {
+    if sourceType.kind != .Channel || sourceType.arguments.len() != 1 {
         analyzer.diagnostics.reportError(
             "FDN2130",
             "Channel destructuring requires a Channel value or owner",
@@ -570,7 +570,7 @@ fn analyzeSemanticChannelDestructure(
             setSemanticBool(&bound, field, true)
         }
         var payload = invalidSemanticType()
-        if sourceType.kind.Matches("Channel") &&
+        if sourceType.kind == .Channel &&
             sourceType.arguments.len() == 1 {
             payload = semanticTypeArgument(&sourceType, 0)
         }
@@ -609,7 +609,7 @@ fn analyzeSemanticChannelDestructure(
             "FDN2133", "Channel pattern is missing field receiver", span)
     }
     var targetType = invalidSemanticType()
-    if sourceType.kind.Matches("Channel") {
+    if sourceType.kind == .Channel {
         targetType = copySemanticType(&sourceType)
     }
     setSemanticStructDestructureTarget(
@@ -636,7 +636,7 @@ fn analyzeSemanticStructDestructure(
         &analyzer, &source, destructure.initializer, .Consume)
     var type = copySemanticType(&initializer)
     var owned = false
-    if type.kind.Matches("Own") && type.arguments.len() == 1 {
+    if type.kind == .Own && type.arguments.len() == 1 {
         type = semanticTypeArgument(&type, 0)
         owned = true
     }
@@ -667,7 +667,7 @@ fn analyzeSemanticStructDestructure(
             declarationID = value
         }
     }
-    const validSource = type.kind.Matches("StructValue") &&
+    const validSource = type.kind == .StructValue &&
         type.declaration < source.structs.len()
     if !validSource {
         analyzer.diagnostics.reportError(
@@ -818,7 +818,7 @@ fn analyzeSemanticAssignment(
     &assignment assignmentStatement,
     span sourceSpan
 ) bool {
-    if !assignment.operation.Matches("Assign") {
+    if assignment.operation != .Assign {
         var target = analyzeSemanticExpressionWithoutExpected(
             &analyzer, &source, assignment.target, .Inspect)
         const editable = isSemanticEditablePlace(
@@ -834,7 +834,7 @@ fn analyzeSemanticAssignment(
                 Some(local): {
                     const loan = semanticLoanAt(
                         &analyzer.state.loanStates, local)
-                    if !loan.Matches("None") {
+                    if loan != .None {
                         analyzer.diagnostics.reportError(
                             "FDN2075",
                             "cannot edit borrowed binding " +
@@ -848,16 +848,16 @@ fn analyzeSemanticAssignment(
                 }
             }
         }
-        if target.kind.Matches("Edit") && target.arguments.len() == 1 {
+        if target.kind == .Edit && target.arguments.len() == 1 {
             target = semanticTypeArgument(&target, 0)
             setSemanticExpressionType(&analyzer, assignment.target, &target)
             setSemanticExpressionRead(&analyzer, assignment.target, true)
         }
         var expected = absentSemanticType()
-        if isSemanticNumeric(&target) || target.kind.Matches("StringValue") {
+        if isSemanticNumeric(&target) || target.kind == .StringValue {
             expected = expectedSemanticType(&target)
         }
-        if target.kind.Matches("Raw") || target.kind.Matches("RawConst") {
+        if target.kind == .Raw || target.kind == .RawConst {
             var offset = usizeSemanticType()
             expected = expectedSemanticType(&offset)
         }
@@ -910,12 +910,12 @@ fn analyzeSemanticAssignment(
         if localFound {
             localType = semanticLocalType(&analyzer, local)
             readBinding = semanticLocalReadBinding(&analyzer, local)
-            directEdit = localType.kind.Matches("Edit") &&
+            directEdit = localType.kind == .Edit &&
                 localType.arguments.len() == 1
             var targetType = copySemanticType(&localType)
             if (readBinding || directEdit) &&
-                (targetType.kind.Matches("View") ||
-                targetType.kind.Matches("Edit")) &&
+                (targetType.kind == .View ||
+                targetType.kind == .Edit) &&
                 targetType.arguments.len() == 1 {
                 targetType = semanticTypeArgument(&targetType, 0)
             }
@@ -926,8 +926,8 @@ fn analyzeSemanticAssignment(
         if !localFound return false
         var targetType = copySemanticType(&localType)
         if (readBinding || directEdit) &&
-            (targetType.kind.Matches("View") ||
-            targetType.kind.Matches("Edit")) &&
+            (targetType.kind == .View ||
+            targetType.kind == .Edit) &&
             targetType.arguments.len() == 1 {
             targetType = semanticTypeArgument(&targetType, 0)
         }
@@ -943,8 +943,8 @@ fn analyzeSemanticAssignment(
                 span
             )
         }
-        if !semanticLoanAt(
-            &analyzer.state.loanStates, local).Matches("None") {
+        if semanticLoanAt(
+            &analyzer.state.loanStates, local) != .None {
             analyzer.diagnostics.reportError(
                 "FDN2075",
                 "cannot replace borrowed binding " +
@@ -1036,7 +1036,7 @@ fn analyzeSemanticExpressionStatement(
         analyzer.diagnostics.reportError(
             "FDN2076", "owned value must be handled or discarded", span)
     }
-    if type.kind.Matches("Never") || semanticCallsPanic(&analyzer, statement.expression) {
+    if type.kind == .Never || semanticCallsPanic(&analyzer, statement.expression) {
         semanticClearOutstanding(&analyzer.state)
         return true
     }
@@ -1074,7 +1074,7 @@ fn analyzeSemanticResultElse(
         return false
     }
     var success = semanticTypeArgument(&result, 0)
-    if !success.kind.Matches("Void") {
+    if success.kind != .Void {
         analyzer.diagnostics.reportError(
             "FDN2053",
             "expression else requires Result<void, E>; bind a non-void success value",
@@ -1144,13 +1144,13 @@ fn analyzeSemanticReturn(
     var expected = semanticCurrentReturnType(&analyzer)
     match returned.value {
         None: {
-            if !expected.kind.Matches("Void") {
+            if expected.kind != .Void {
                 analyzer.diagnostics.reportError(
                     "FDN2014", "non-void function must return a value", span)
             }
         }
         Some(expression): {
-            if returned.tail && expected.kind.Matches("Void") {
+            if returned.tail && expected.kind == .Void {
                 var type = analyzeSemanticExpressionWithoutExpected(
                     &analyzer, &source, expression, .Consume)
                 if isSemanticResult(&source, &type) {
@@ -1161,7 +1161,7 @@ fn analyzeSemanticReturn(
                     analyzer.diagnostics.reportError(
                         "FDN2076", "owned value must be handled or discarded", span)
                 }
-                if type.kind.Matches("Never") || semanticCallsPanic(&analyzer, expression) {
+                if type.kind == .Never || semanticCallsPanic(&analyzer, expression) {
                     semanticClearOutstanding(&analyzer.state)
                     return true
                 }
@@ -1183,7 +1183,7 @@ fn analyzeSemanticReturn(
                 semanticClearOutstanding(&analyzer.state)
                 return true
             }
-            if expected.kind.Matches("Void") {
+            if expected.kind == .Void {
                 analyzer.diagnostics.reportError(
                     "FDN2015", "void function must use a bare return", span)
                 return true
@@ -1213,7 +1213,7 @@ fn semanticCallsPanic(&analyzer semanticAnalyzer, expression u64) bool {
             analyzer.model.callTargets.restore(expression, $restored)
         }
         Some(value): {
-            panicCall = value.kind.Matches("Panic")
+            panicCall = value.kind == .Panic
             var restored Option<callTarget> = .Some(value)
             analyzer.model.callTargets.restore(expression, $restored)
         }

@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "foundation/runtime_core.h"
 
 #ifdef __linux__
@@ -11,6 +11,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <time.h>
 #include <unistd.h>
 
 static bool private_directory(int descriptor) {
@@ -77,6 +78,73 @@ bool foundation_shell_cache_file_identity(
     (void)path;
     (void)identity;
     return false;
+#endif
+}
+
+/* Follows symbolic links, and names the absence of the path too. The change
+   time is in nanoseconds since the epoch, and zero when nothing is there. */
+bool foundation_shell_cache_path_identity(
+    const fdn_string *path, fdn_string *identity, uint64_t *changed) {
+#ifdef __linux__
+    if (!path->length || path->length == SIZE_MAX || memchr(path->data, 0, path->length)) return false;
+    char *file = malloc(path->length + 1);
+    if (!file) return false;
+    memcpy(file, path->data, path->length);
+    file[path->length] = 0;
+    struct stat status;
+    const int found = stat(file, &status);
+    const int error = errno;
+    free(file);
+    *changed = 0;
+    if (found != 0) {
+        if (error != ENOENT && error != ENOTDIR) return false;
+        set_string(identity, "absent", 6);
+        return true;
+    }
+    if (status.st_ctim.tv_sec < 0) return false;
+    *changed = (uint64_t)status.st_ctim.tv_sec * 1000000000u + (uint64_t)status.st_ctim.tv_nsec;
+    char stamp[224];
+    const int size = snprintf(
+        stamp, sizeof(stamp), "%jo:%ju:%ju:%jd:%jd:%ld:%jd:%ld",
+        (uintmax_t)status.st_mode, (uintmax_t)status.st_dev, (uintmax_t)status.st_ino,
+        (intmax_t)status.st_size,
+        (intmax_t)status.st_mtim.tv_sec, status.st_mtim.tv_nsec,
+        (intmax_t)status.st_ctim.tv_sec, status.st_ctim.tv_nsec);
+    if (size <= 0 || (size_t)size >= sizeof(stamp)) return false;
+    set_string(identity, stamp, (size_t)size);
+    return true;
+#else
+    (void)path;
+    (void)identity;
+    (void)changed;
+    return false;
+#endif
+}
+
+bool foundation_shell_cache_program_file(const fdn_string *path) {
+#ifdef __linux__
+    if (!path->length || path->length == SIZE_MAX || memchr(path->data, 0, path->length)) return false;
+    char *file = malloc(path->length + 1);
+    if (!file) return false;
+    memcpy(file, path->data, path->length);
+    file[path->length] = 0;
+    struct stat status;
+    const bool found = stat(file, &status) == 0 && S_ISREG(status.st_mode) && access(file, X_OK) == 0;
+    free(file);
+    return found;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+uint64_t foundation_shell_cache_clock(void) {
+#ifdef __linux__
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME_COARSE, &now) != 0 || now.tv_sec < 0) return 0;
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+#else
+    return 0;
 #endif
 }
 

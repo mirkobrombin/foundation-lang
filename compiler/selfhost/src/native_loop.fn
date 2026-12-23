@@ -64,7 +64,7 @@ fn nativeIterationSource(
         Next(id): {
             discard id
             if loop.ownsSequence {
-                if !sequence.kind.Matches("StructValue") return false
+                if sequence.kind != .StructValue return false
                 const plan = nativeKnownRecord(&machine, sequence.declaration) else { return false }
                 return nativeInitializeRecord(&machine, &function, loop.sequence, plan, base)
             }
@@ -84,6 +84,24 @@ fn nativeIterationSource(
     !machine.failed
 }
 
+/// Keep the element of one round. A record or an array comes as an address.
+fn nativeIterationHome(&machine nativeMachine, &function firFunction, local u64) bool {
+    var type = cLocalTypeAt(&function, local)
+    if type.kind == .StructValue || type.kind == .Array || type.kind == .EnumValue {
+        const storage = nativeStagingStorage(&machine, &type) else { return false }
+        if nativeAlias(&machine, local) return false
+        const target = nativeSlot(&machine, local)
+        return nativeCopyToSlot(&machine, target, storage.stride)
+    }
+    nativeTransfer(&machine, local, true, false)
+    !machine.failed
+}
+
+/// Whether an address can scale an index by the size of an element.
+fn x64Scaled(stride u64) bool {
+    stride == 1 || stride == 2 || stride == 4 || stride == 8
+}
+
 fn nativeIterationValue(
     &machine nativeMachine,
     &function firFunction,
@@ -101,19 +119,27 @@ fn nativeIterationValue(
         Indexed(borrowed): borrowed
     }
     var sequence = cLocalTypeAt(&function, loop.sequenceStorage)
+    var item = firSliceElementType(&sequence)
+    const storage = nativeValueStorage(&machine, &item) else { return false }
     const base = nativeSlot(&machine, loop.sequenceStorage)
-    if address && firStringView(&element) {
-        nativeSliceElement(&machine, base)
-    } else {
-        const kind = firSliceElement(&sequence) else { return false }
-        if !nativeValueWord(kind) return false
-        const width = firScalarBytes(kind, 64) else { return false }
+    const loaded = !address && nativeValueWord(item.kind)
+    if x64Scaled(storage.stride) {
         x64Indexed(&machine, nativeAddress {
             offset = base
-            stride = width
+            stride = storage.stride
             indirect = true
-        }, if address { nativeAccess.Address } else { nativeAccess.Load(0) })
+        }, if loaded { nativeAccess.Load(0) } else { nativeAccess.Address })
+    } else {
+        if storage.stride == 24 {
+            nativeSliceElement(&machine, base)
+        } else {
+            x64(&machine, 0xc06948, 3)
+            x64(&machine, storage.stride, 4)
+            x64(&machine, 0x850348, 3)
+            x64(&machine, base, 4)
+        }
     }
+    if nativeCodeType(&element) { nativeReadPointer(&machine, 8) }
     !machine.failed
 }
 
@@ -130,7 +156,7 @@ fn nativeIterationStorage(
     const element = cLocalTypeAt(&function, loop.value)
     if nativeValueWord(element.kind) return .Some(nativeMatchStorage {})
     const type = cExpressionTypeAt(&function, id)
-    if !type.kind.Matches("EnumValue") return .None
+    if type.kind != .EnumValue return .None
     const size = cU64At(&machine.variantBytes, type.declaration)
     if size < 16 return .None
     const slot = nativeReserve(&machine, size) else { return .None }
@@ -160,7 +186,7 @@ fn nativeFor(
     const body = machine.stream.len()
     if storage.size == 0 {
         if !nativeIterationValue(&machine, &function, loop, test) return false
-        nativeTransfer(&machine, loop.value, true, false)
+        if !nativeIterationHome(&machine, &function, loop.value) return false
     } else {
         if !nativeTakePayload(&machine, &function, .Some(loop.value), .None, storage) {
             return false

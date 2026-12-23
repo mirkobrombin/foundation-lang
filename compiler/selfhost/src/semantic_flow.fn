@@ -6,12 +6,12 @@ fn isSemanticOption(
     &source program,
     &type semanticType
 ) bool {
-    if !type.kind.Matches("EnumValue") || type.declaration >= source.enums.len() return false
+    if type.kind != .EnumValue || type.declaration >= source.enums.len() return false
     var declaration = match source.enums.take(type.declaration) {
         None: panic("enum slot is empty")
         Some(declaration): declaration
     }
-    const result = declaration.builtin.Matches("Option")
+    const result = declaration.builtin == .Option
     source.enums.restore(type.declaration, $declaration)
     result
 }
@@ -31,22 +31,22 @@ fn requiresSemanticDropActive(
     &type semanticType,
     &active arena<String>
 ) bool {
-    if type.kind.Matches("StringValue") || type.kind.Matches("Own") || type.kind.Matches("Task") ||
-        type.kind.Matches("Channel") || type.kind.Matches("Sender") || type.kind.Matches("Receiver") ||
-        (type.kind.Matches("Function") && !isCSemanticFunction(&type)) ||
-        type.kind.Matches("Parameter") {
+    if type.kind == .StringValue || type.kind == .Own || type.kind == .Task ||
+        type.kind == .Channel || type.kind == .Sender || type.kind == .Receiver ||
+        (type.kind == .Function && !isCSemanticFunction(&type)) ||
+        type.kind == .Parameter {
         return true
     }
-    if type.kind.Matches("Array") && type.arguments.len() == 1 {
+    if type.kind == .Array && type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
         return requiresSemanticDropActive(&analyzer, &source, &element, &active)
     }
-    if !type.kind.Matches("StructValue") && !type.kind.Matches("EnumValue") return false
+    if type.kind != .StructValue && type.kind != .EnumValue return false
     const key = semanticTypeKey(&type)
     if semanticStringContains(&active, key) return false
     discard active.add(text.Copy(key))
     var required = false
-    if type.kind.Matches("StructValue") && type.declaration < analyzer.model.structs.len() {
+    if type.kind == .StructValue && type.declaration < analyzer.model.structs.len() {
         var declaration = match source.structs.take(type.declaration) {
             None: panic("struct slot is empty")
             Some(declaration): declaration
@@ -80,7 +80,7 @@ fn requiresSemanticDropActive(
             }
         }
     }
-    if type.kind.Matches("EnumValue") &&
+    if type.kind == .EnumValue &&
         type.declaration < analyzer.model.enums.len() {
         var semantic = match analyzer.model.enums.take(type.declaration) {
             None: panic("semantic enum slot is empty")
@@ -169,7 +169,7 @@ fn addSemanticLocalToFunction(
         Some(function): function
     }
     const id = function.locals.len()
-    discard function.locals.add(semanticLocal {
+    discard function.locals.add(own semanticLocal {
         name = text.Copy(name)
         type = copySemanticType(&value)
         mutableBinding = mutableBinding
@@ -302,7 +302,7 @@ fn semanticScopeDrops(
             Some(value): value
         }
         const drop = !value.captured &&
-            !semanticMoveAt(&analyzer.state.moveStates, local).Matches("Moved") &&
+            semanticMoveAt(&analyzer.state.moveStates, local) != .Moved &&
             requiresSemanticDrop(&analyzer, &source, &value.type)
         function.locals.restore(local, $value)
         analyzer.model.functions.restore(analyzer.state.currentFunction, $function)
@@ -527,14 +527,14 @@ fn restoreSemanticBools(&target arena<bool>, &source arena<bool>) void {
 }
 
 fn mergeSemanticMove(left moveState, right moveState) moveState {
-    if left.Matches(right.Name()) return left
+    if left == right return left
     .MaybeMoved
 }
 
 fn mergeSemanticLoan(left loanState, right loanState) loanState {
-    if left.Matches(right.Name()) return left
-    if left.Matches("Edit") || right.Matches("Edit") return .Edit
-    if left.Matches("View") || right.Matches("View") return .View
+    if left == right return left
+    if left == .Edit || right == .Edit return .Edit
+    if left == .View || right == .View return .View
     .None
 }
 

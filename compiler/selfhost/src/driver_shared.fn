@@ -217,7 +217,7 @@ fn prepareCompilerSharedProgram(
             None: panic("FIR data symbol slot is empty")
             Some(found): found
         }
-        if !symbol.kind.Matches("Import") &&
+        if symbol.kind != .Import &&
             compilerSharedPackageKnown(&options.sharedPackages, symbol.packageName) {
             symbol.kind = .Import
             symbol.initializer = .None
@@ -262,7 +262,7 @@ fn compilerFnLibraryExportSymbols(
     index = 0
     while index < program.dataSymbols.len() {
         const symbol = firDataSymbolAt(&program.dataSymbols, index)
-        const exported = !symbol.kind.Matches("Import") && symbol.packageName == packageName
+        const exported = symbol.kind != .Import && symbol.packageName == packageName
         if exported {
             result += prefix + symbol.cSymbol + suffix
         }

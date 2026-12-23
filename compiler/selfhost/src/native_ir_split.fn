@@ -1,0 +1,329 @@
+package foundation.compiler
+
+struct irRename {
+    loop u64
+    original u64
+    split u64
+    next u64
+    changed bool = false
+}
+
+struct irRenames {
+    heads wordTable
+    entries own arena<irRename> = newArena<irRename>()
+
+    fn find(&self, original u64, loop u64) u64 {
+        if original == 0 || original >= self.heads.len() return 0
+        var at = self.heads.at(original)
+        while at != 0 {
+            const entry = self.entries.take(at - 1) else { panic("register rename is missing") }
+            self.entries.restore(at - 1, entry)
+            if entry.loop == loop return entry.split
+            at = entry.next
+        }
+        0
+    }
+}
+
+fn irCollectSplit(
+    &unit irUnit,
+    &allocation irAllocation,
+    &renames irRenames,
+    register u64,
+    loop u64
+) void {
+    if register == 0 || allocation.homes.at(register) != 0 return
+    if renames.find(register, loop) != 0 return
+    unit.registers += 1
+    const split = unit.registers
+    const next = renames.heads.at(register)
+    const id = renames.entries.add(irRename {
+        loop = loop
+        original = register
+        split = split
+        next = next
+    })
+    renames.heads.set(register, id + 1)
+}
+
+/// Whether an allocation of the whole function can lead to splits.
+fn irSplits(&unit irUnit) bool { unit.loops.len() != 0 && unit.registers <= 1200 }
+
+/// Give every frame value used by an innermost loop its own register there.
+/// The copies at the edges vanish when the value does not cross them, and a
+/// value that the loop only reads is not copied back.
+fn irSplitLoops(&unit irUnit, &allocation irAllocation) bool {
+    var renames = irRenames { heads = zeroWords(unit.registers + 1) }
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        const block = irReadBlock(&unit, id)
+        if block.loop == 0 || block.cold continue
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            irOperands(&unit, instruction, &operands)
+            var k u64 = 0
+            while k < operands.len() {
+                const register = operands.at(k)
+                irCollectSplit(&unit, &allocation, &renames, register, block.loop)
+                k += 1
+            }
+            irCollectSplit(&unit, &allocation, &renames, instruction.target, block.loop)
+            at += 1
+        }
+    }
+    if renames.entries.len() == 0 return false
+    irMarkChanges(&unit, &renames)
+    irApplySplits(&unit, &renames)
+    true
+}
+
+fn irLoopAt(&unit irUnit, loop u64) irLoopEdges {
+    unit.loops.at(loop - 1)
+}
+
+/// A definition changes the value of its loop and of every loop around it.
+fn irMarkChanged(&unit irUnit, &renames irRenames, register u64, loop u64) void {
+    if register == 0 || register >= renames.heads.len() return
+    var around = loop
+    while around != 0 {
+        var at = renames.heads.at(register)
+        while at != 0 {
+            const found = renames.entries.take(at - 1) else { panic("register rename is missing") }
+            var entry = found
+            if entry.loop == around { entry.changed = true }
+            renames.entries.restore(at - 1, entry)
+            at = entry.next
+        }
+        around = irLoopAt(&unit, around).parent
+    }
+}
+
+fn irMarkChanges(&unit irUnit, &renames irRenames) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        const block = irReadBlock(&unit, id)
+        if block.loop == 0 continue
+        var at = block.start
+        while at < block.end {
+            const target = irReadInstruction(&unit, at).target
+            irMarkChanged(&unit, &renames, target, block.loop)
+            at += 1
+        }
+    }
+}
+
+fn irRenameAt(&unit irUnit, &renames irRenames, register u64, loop u64) u64 {
+    // A nested loop keeps its own split and otherwise uses the one around it.
+    var at = loop
+    while at != 0 {
+        const split = renames.find(register, at)
+        if split != 0 return split
+        at = irLoopAt(&unit, at).parent
+    }
+    register
+}
+
+fn irEdgeCopies(
+    &unit irUnit,
+    &renames irRenames,
+    &output irInstructions,
+    id u64,
+    entering bool
+) void {
+    var i u64 = 0
+    while i < renames.entries.len() {
+        const entry = renames.entries.take(i) else { panic("register rename is missing") }
+        renames.entries.restore(i, entry)
+        i += 1
+        const loop = irLoopAt(&unit, entry.loop)
+        if (if entering { loop.before } else { loop.after }) != id continue
+        if !entering && !entry.changed continue
+        const outside = irRenameAt(&unit, &renames, entry.original, loop.parent)
+        if entering {
+            discard unit.splits.add(entry.split)
+            discard unit.splits.add(outside)
+        }
+        discard output.add(irInstruction {
+            operation = .Copy
+            target = if entering { entry.split } else { outside }
+            left = if entering { outside } else { entry.split }
+        })
+    }
+}
+
+/// Marks the blocks where a renamed register is copied.
+fn irEdgeBlocks(&unit irUnit, &renames irRenames) wordTable {
+    var edges = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < renames.entries.len() {
+        const entry = renames.entries.take(i) else { panic("register rename is missing") }
+        renames.entries.restore(i, entry)
+        i += 1
+        const loop = irLoopAt(&unit, entry.loop)
+        if loop.before < edges.len() { edges.set(loop.before, 1) }
+        if loop.after < edges.len() { edges.set(loop.after, 1) }
+    }
+    edges
+}
+
+fn irApplySplits(&unit irUnit, &renames irRenames) void {
+    var output = irInstructions {}
+    var edges = irEdgeBlocks(&unit, &renames)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        var block = irReadBlock(&unit, id)
+        const start = output.len()
+        const loop = block.loop
+        const edge = edges.at(id) != 0
+        if edge { irEdgeCopies(&unit, &renames, &output, id, false) }
+        var at = block.start
+        while at < block.end {
+            var instruction = irReadInstruction(&unit, at)
+            at += 1
+            if edge && at == block.end { irEdgeCopies(&unit, &renames, &output, id, true) }
+            instruction.target = irRenameAt(&unit, &renames, instruction.target, loop)
+            instruction.left = irRenameAt(&unit, &renames, instruction.left, loop)
+            instruction.right = irRenameAt(&unit, &renames, instruction.right, loop)
+            instruction.index = irRenameAt(&unit, &renames, instruction.index, loop)
+            if match instruction.operation { Call: true _: false } {
+                const call = irReadCall(&unit, instruction.call)
+                var k u64 = 0
+                while k < call.count {
+                    const slot = call.first + k
+                    var value = irReadArgument(&unit, slot)
+                    value.register = irRenameAt(&unit, &renames, value.register, loop)
+                    unit.arguments.set(slot, value)
+                    k += 1
+                }
+            }
+            discard output.add(instruction)
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+}
+
+fn irClean(&unit irUnit) void {
+    discard irPrune(&unit)
+    while irSweep(&unit) { discard irPrune(&unit) }
+}
+
+/// A split that still lives in the frame only adds copies. Undo such splits and
+/// return whether there were any.
+fn irRejoin(&unit irUnit, &allocation irAllocation) bool {
+    var joined = zeroWords(unit.registers + 1)
+    var found = false
+    var i u64 = 0
+    while i < unit.splits.len() {
+        const split = unit.splits.at(i)
+        const outside = unit.splits.at(i + 1)
+        i += 2
+        if allocation.heads.at(split) == 0 || allocation.homes.at(split) != 0 continue
+        joined.set(split, outside)
+        found = true
+    }
+    if !found return false
+    i = 0
+    while i < unit.instructions.len() {
+        var instruction = irReadInstruction(&unit, i)
+        instruction.target = irJoined(&joined, instruction.target)
+        instruction.left = irJoined(&joined, instruction.left)
+        instruction.right = irJoined(&joined, instruction.right)
+        instruction.index = irJoined(&joined, instruction.index)
+        const copies = match instruction.operation { Copy: true _: false }
+        if copies && instruction.target == instruction.left {
+            instruction = irInstruction { operation = .Empty }
+        }
+        unit.instructions.set(i, instruction)
+        i += 1
+    }
+    i = 0
+    while i < unit.arguments.len() {
+        var value = irReadArgument(&unit, i)
+        value.register = irJoined(&joined, value.register)
+        unit.arguments.set(i, value)
+        i += 1
+    }
+    true
+}
+
+fn irJoined(&joined wordTable, register u64) u64 {
+    var at = register
+    while joined.at(at) != 0 { at = joined.at(at) }
+    at
+}
+
+/// A word that is loaded only to be compared with a literal needs no register.
+fn irFoldCompares(&unit irUnit) void {
+    var readers = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const instruction = irReadInstruction(&unit, i)
+        irOperands(&unit, instruction, &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            const operand = operands.at(k)
+            readers.set(operand, readers.at(operand) + 1)
+            k += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end < block.start + 2 continue
+        const branch = irReadInstruction(&unit, block.end - 1)
+        if !match branch.operation { Branch: true _: false } || branch.memory ||
+            branch.right != 0 || !irFitsImmediate(branch.literal, branch.wide) ||
+            readers.at(branch.left) != 1 continue
+        var at = block.end - 2
+        while at > block.start && irVacant(&unit, at) { at -= 1 }
+        const load = irReadInstruction(&unit, at)
+        const width u64 = if branch.wide { 8 } else { 4 }
+        if !match load.operation { Load: true _: false } || load.target != branch.left ||
+            load.width != width || load.frame || load.left == 0 continue
+        var fused = branch
+        fused.memory = true
+        fused.left = load.left
+        fused.index = load.index
+        fused.scale = load.scale
+        fused.displacement = load.displacement
+        unit.instructions.set(block.end - 1, fused)
+        unit.instructions.set(at, irInstruction { operation = .Empty })
+    }
+}
+
+fn irVacant(&unit irUnit, at u64) bool {
+    const instruction = irReadInstruction(&unit, at)
+    match instruction.operation { Empty: true _: false }
+}
+
+/// Allocate, split what stayed in the frame around its loops, and allocate again.
+fn irSettle(&unit irUnit) irAllocation {
+    irArrange(&unit, true)
+    irClean(&unit)
+    if irFillLoops(&unit) { irArrange(&unit, true) }
+    irDropChecks(&unit)
+    irFoldCompares(&unit)
+    if irSplits(&unit) {
+        var trial = irAllocate(&unit)
+        if irSplitLoops(&unit, &trial) { irClean(&unit) }
+    }
+    irArrange(&unit, false)
+    var allocation = irAllocate(&unit)
+    if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
+    allocation
+}

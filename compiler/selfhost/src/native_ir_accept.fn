@@ -1,0 +1,388 @@
+package foundation.compiler
+
+fn irWordKind(kind semanticTypeKind) bool {
+    nativeScalar(kind) || kind == .Raw || kind == .RawConst
+}
+
+fn irFieldKind(&program firProgram, declaration u64, field u64) semanticTypeKind {
+    const selected = program.structs.take(declaration) else { panic("struct slot is empty") }
+    var record = selected
+    const member = record.fields.take(field) else { panic("struct field slot is empty") }
+    const kind = member.type.kind
+    record.fields.restore(field, $member)
+    program.structs.restore(declaration, $record)
+    kind
+}
+
+fn irFieldAt(&machine nativeMachine, plan nativeRecordPlan, field u64) nativeStorage {
+    const storage = machine.fields.take(plan.start + field) else {
+        panic("native record field is missing")
+    }
+    machine.fields.restore(plan.start + field, storage)
+    storage
+}
+
+/// A record can live in registers when every field is one plain word.
+fn irRecordPlan(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) Option<nativeRecordPlan> {
+    if type.kind != .StructValue || type.arguments.len() != 0 return .None
+    const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return .None }
+    if plan.guarded || plan.managed || plan.cUnion || plan.byteAddressed || plan.loanOnly ||
+        plan.count == 0 || plan.count > 8 return .None
+    var i u64 = 0
+    while i < plan.count {
+        const storage = irFieldAt(&machine, plan, i)
+        if storage.count != 1 || storage.bits != 0 ||
+            !irWordKind(irFieldKind(&program, type.declaration, i)) return .None
+        i += 1
+    }
+    .Some(plan)
+}
+
+fn irLoan(&machine nativeMachine, &program firProgram, &type semanticType) bool {
+    if !firRecordLoan(&type) {
+        const kind = firLoanKind(&type) else { return false }
+        return irWordKind(kind)
+    }
+    var record = semanticTypeArgument(&type, 0)
+    irRecordPresent(irRecordPlan(&machine, &program, &record))
+}
+
+fn irRecordPresent(plan Option<nativeRecordPlan>) bool {
+    match plan { Some(found): { discard found true } None: false }
+}
+
+fn irAcceptedType(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    loan bool
+) bool {
+    if irWordKind(type.kind) return true
+    if type.kind == .StructValue {
+        return irRecordPresent(irRecordPlan(&machine, &program, &type))
+    }
+    loan && irLoan(&machine, &program, &type)
+}
+
+fn irOrdinaryFunction(&function firFunction) bool {
+    !function.generic && function.typeParameterCount == 0 && !function.variadic &&
+        !function.closure && !function.taskFunction && !function.blocking &&
+        !function.callback && !function.sessionImport && !function.sharedImport &&
+        !function.sharedExport && !function.sessionDefinition
+}
+
+fn irAcceptedLocals(&machine nativeMachine, &program firProgram, &function firFunction) bool {
+    var i u64 = 0
+    while i < function.locals.len() {
+        const local = cLocalAt(&function, i)
+        if local.captured || local.sessionImport || local.sessionSlot != "" return false
+        var type = cLocalTypeAt(&function, i)
+        if !irAcceptedType(&machine, &program, &type, true) return false
+        i += 1
+    }
+    true
+}
+
+/// The slot of a function being compiled is empty, and such a function has a body.
+fn irRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
+    const selected = program.functions.take(id) else { return false }
+    const imported = !selected.hasBody
+    program.functions.restore(id, $selected)
+    imported && firFrameRuntimeLeaf(&program, id, callerPackage)
+}
+
+fn irAcceptedCall(
+    &machine nativeMachine,
+    &program firProgram,
+    &call firCallExpression,
+    callerPackage String,
+    level u64,
+    guarded bool
+) bool {
+    match call.kind {
+        Panic: { return true }
+        Null: { return true }
+        IsNull: { return true }
+        PointerCast: { return true }
+        PointerFromAddress: { return true }
+        PointerAddress: { return true }
+        NumericConversion: { return true }
+        Function: {}
+        _: { return false }
+    }
+    if call.typeArguments.len() != 0 || call.arguments.len() > 12 return false
+    if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
+    const selected = program.functions.take(call.function) else { return false }
+    var callee = selected
+    const accepted = if callee.hasBody {
+        irInlinable(&machine, &program, &callee, level + 1)
+    } else {
+        guarded && !machine.library && irOrdinaryFunction(&callee) &&
+            callee.returnType.kind != .StructValue
+    }
+    program.functions.restore(call.function, $callee)
+    accepted
+}
+
+enum irForm {
+    Text
+    Plain
+    Call
+    Refused
+}
+
+fn irAcceptedForm(&value firExpressionValue) irForm {
+    match value {
+        Integer(item): { discard item irForm.Plain }
+        Boolean(item): { discard item irForm.Plain }
+        StringValue(item): { discard item irForm.Text }
+        Local(item): { discard item irForm.Plain }
+        Read(item): { discard item irForm.Plain }
+        Move(item): { discard item irForm.Plain }
+        Ownership(item): { discard item irForm.Plain }
+        Binary(item): { discard item irForm.Plain }
+        Field(item): { discard item irForm.Plain }
+        Conditional(item): { discard item irForm.Plain }
+        StructValue(item): { discard item irForm.Plain }
+        Unary(item): match item.operation {
+            Empty: .Refused
+            _: .Plain
+        }
+        Call(item): { discard item irForm.Call }
+        _: .Refused
+    }
+}
+
+fn irAcceptedExpressions(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    level u64
+) bool {
+    const guarded = level != 0 && irGuardedEntry(&function)
+    var i u64 = 0
+    while i < function.expressions.len() {
+        // The stack path folds these in place too, so fold before any decision.
+        nativePlanLayoutQuery(&machine, &program, &function, i)
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var expression = taken
+        const form = irAcceptedForm(&expression.value)
+        const typed = irWordKind(expression.type.kind) ||
+            expression.type.kind == .Void || expression.type.kind == .Never
+        function.expressions.restore(i, $expression)
+        const accepted = match form {
+            Text: { i += 1 continue }
+            Plain: true
+            Refused: false
+            Call: {
+                var call = match nativeOperand(&function, i) {
+                    Call(item): item
+                    _: { return false }
+                }
+                irAcceptedCall(&machine, &program, &call, function.packageName, level, guarded)
+            }
+        }
+        if !accepted return false
+        if !typed {
+            const firExpression { value type as source span } = firExpressionAt(&function, i)
+            discard value
+            discard span
+            var type = source
+            if !irAcceptedType(&machine, &program, &type, true) return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn irAcceptedStatements(&function firFunction) bool {
+    var i u64 = 0
+    while i < function.statements.len() {
+        const accepted = match nativeStatementAt(&function, i) {
+            Variable(item): { discard item true }
+            Assignment(item): { discard item true }
+            Expression(item): !item.display
+            Discard(item): { discard item true }
+            ReturnValue(item): item.drops.len() == 0
+            IfValue(item): { discard item true }
+            WhileValue(item): { discard item true }
+            BreakValue(item): item.drops.len() == 0
+            ContinueValue(item): item.drops.len() == 0
+            ScopedBlock(item): { discard item true }
+            UnsafeValue(item): { discard item true }
+            _: false
+        }
+        if !accepted return false
+        i += 1
+    }
+    i = 0
+    while i < function.blocks.len() {
+        const block = firBlockAt(&function, i)
+        if block.drops.len() != 0 return false
+        i += 1
+    }
+    true
+}
+
+/// Workflows and state machines have bodies that no statement describes.
+fn irWrittenBody(&function firFunction) bool {
+    match replace function.workflow with .None {
+        Some(found): {
+            function.workflow = .Some(found)
+            return false
+        }
+        None: {}
+    }
+    match replace function.stateTransition with .None {
+        Some(found): {
+            function.stateTransition = .Some(found)
+            return false
+        }
+        None: {}
+    }
+    match replace function.stateTimeout with .None {
+        Some(found): {
+            function.stateTimeout = .Some(found)
+            false
+        }
+        None: true
+    }
+}
+
+/// Reject early so that an unsupported function costs one short scan.
+fn irAcceptedFunction(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    level u64
+) bool {
+    if !function.hasBody || !irOrdinaryFunction(&function) || function.packageName == "std.shared" ||
+        localRuntimeOperation(function) != 0 ||
+        optionStringPresent(copyFirStringOption(function.testName)) return false
+    if !irWrittenBody(&function) return false
+    if function.expressions.len() > 1200 || function.locals.len() > 200 ||
+        function.parameters.len() > 12 || !firHasEntryBlock(&function) return false
+    if function.returnType.kind != .Void && function.returnType.kind != .Never {
+        if !irAcceptedType(&machine, &program, &function.returnType, false) return false
+        if level == 0 && function.returnType.kind == .StructValue &&
+            !nativeIndirectResult(&machine, &function.returnType) return false
+    }
+    irAcceptedLocals(&machine, &program, &function) && irAcceptedStatements(&function) &&
+        irAcceptedExpressions(&machine, &program, &function, level)
+}
+
+/// An inlined body enters no frame. What it calls must be inlined as well,
+/// need no frame, or be an import on a slow path, where frames open for the call.
+fn irInlinable(
+    &machine nativeMachine,
+    &program firProgram,
+    &callee firFunction,
+    level u64
+) bool {
+    if level > 4 || callee.expressions.len() > 160 || callee.statements.len() > 40 ||
+        callee.returnType.kind == .Never return false
+    irAcceptedFunction(&machine, &program, &callee, level)
+}
+
+fn irCallsFunction(&function firFunction, block u64) bool {
+    var body = firBlockAt(&function, block)
+    var i u64 = 0
+    while i < body.statements.len() {
+        const id = cU64At(&body.statements, i)
+        const target = match nativeStatementAt(&function, id) {
+            Variable(item): item.initializer
+            Expression(item): item.expression
+            UnsafeValue(item): {
+                if irCallsFunction(&function, item.body) return true
+                i += 1
+                continue
+            }
+            _: {
+                i += 1
+                continue
+            }
+        }
+        match nativeOperand(&function, target) {
+            Call(call): { if cCallKindFunction(call.kind) return true }
+            _: {}
+        }
+        i += 1
+    }
+    false
+}
+
+/// The first branch of a short function that calls out is its slow path.
+fn irGuardedEntry(&function firFunction) bool {
+    const root = nativeTraceRoot(&function) else { return false }
+    var block = firBlockAt(&function, root)
+    if block.statements.len() < 2 return false
+    const first = cU64At(&block.statements, 0)
+    match nativeStatementAt(&function, first) {
+        IfValue(item): {
+            !monomorphU64Present(item.elseBlock) && irCallsFunction(&function, item.thenBlock)
+        }
+        _: false
+    }
+}
+
+enum irDeparture {
+    Stays
+    Leaves
+    Fails
+}
+
+/// How control leaves a block, judged by its last statement.
+fn irDepartureOf(&function firFunction, id u64) irDeparture {
+    var block = firBlockAt(&function, id)
+    const count = block.statements.len()
+    if count == 0 return .Stays
+    const last = cU64At(&block.statements, count - 1)
+    match nativeStatementAt(&function, last) {
+        Expression(item): {
+            const kind = firExpressionTypeKind(&function, item.expression)
+            if kind == .Never { irDeparture.Fails } else { irDeparture.Stays }
+        }
+        ReturnValue(item): {
+            const value = item.value else { return .Leaves }
+            const kind = firExpressionTypeKind(&function, value)
+            if kind == .Never { irDeparture.Fails } else { irDeparture.Leaves }
+        }
+        BreakValue(item): { discard item irDeparture.Leaves }
+        UnsafeValue(item): irDepartureOf(&function, item.body)
+        ScopedBlock(body): irDepartureOf(&function, body)
+        _: .Stays
+    }
+}
+
+/// Reading a quiet operand changes no local, so earlier operands stay valid.
+fn irQuiet(&function firFunction, id u64, depth u64) bool {
+    if depth > 32 return false
+    match nativeOperand(&function, id) {
+        Integer(item): { discard item true }
+        Boolean(item): { discard item true }
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        Move(item): { discard item true }
+        Field(item): irQuiet(&function, item.base, depth + 1)
+        Unary(item): irQuiet(&function, item.operand, depth + 1)
+        Ownership(item): irQuiet(&function, item.operand, depth + 1)
+        Binary(item): {
+            irQuiet(&function, item.left, depth + 1) && irQuiet(&function, item.right, depth + 1)
+        }
+        Call(item): {
+            var call = item
+            if cCallKindFunction(call.kind) || firMessageDiverges(call.kind) return false
+            var i u64 = 0
+            while i < call.arguments.len() {
+                if !irQuiet(&function, cU64At(&call.arguments, i), depth + 1) return false
+                i += 1
+            }
+            true
+        }
+        _: false
+    }
+}

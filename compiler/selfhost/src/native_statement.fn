@@ -12,11 +12,11 @@ fn nativeScalarBinding(
         const firExpression { value type span } = expression
         match value {
             CallbackCall(found): {
-                if !type.kind.Matches("I32") return false
+                if type.kind != .I32 return false
                 return nativeReactorPoll(&machine, &function, $found, span, binding.local)
             }
             BlockingCall(found): {
-                if !type.kind.Matches("I32") return false
+                if type.kind != .I32 return false
                 const target = nativeSlot(&machine, binding.local)
                 return nativeBlockingPoll(&machine, &function, $found, span, target, false)
             }
@@ -29,10 +29,11 @@ fn nativeScalarBinding(
             firExpressionAt(&function, binding.initializer)
         match value {
             Integer(number): {
-                if number.negative || !source.kind.Matches("Usize") return false
-                x64LoadConstant(&machine, reg, number.magnitude)
-                nativeForget(&machine.bounds, binding.local)
-                return !machine.failed
+                if !number.negative && nativeWideInteger(source.kind) {
+                    x64LoadConstant(&machine, reg, number.magnitude)
+                    nativeForget(&machine.bounds, binding.local)
+                    return !machine.failed
+                }
             }
             Index(index): {
                 const address = nativeIndex(&machine, &function, index, span, 0) else {
@@ -41,6 +42,17 @@ fn nativeScalarBinding(
                 x64Indexed(&machine, address, .Load(reg))
                 nativeForget(&machine.bounds, binding.local)
                 return !machine.failed
+            }
+            Unary(unary): {
+                if match unary.operation { Dereference: true _: false } {
+                    match nativeLoadIndexed(&machine, &function, unary.operand, reg) {
+                        Some(ok): {
+                            nativeForget(&machine.bounds, binding.local)
+                            return ok
+                        }
+                        None: {}
+                    }
+                }
             }
             _: {}
         }
@@ -60,12 +72,16 @@ fn nativeBinding(
 ) bool {
     const target = nativeSlot(&machine, binding.local)
     var type = cLocalTypeAt(&function, binding.local)
+    if type.kind == .Void {
+        var ended = false
+        return nativeEffect(&machine, &function, binding.initializer, 0, &ended)
+    }
     if nativeCodeType(&type) {
         if !nativeCodeValue(&machine, &function, binding.initializer, 0) return false
         x64InitializeElement(&machine, target, 8)
         return !machine.failed
     }
-    if type.kind.Matches("Channel") {
+    if type.kind == .Channel {
         return nativeChannelSlots(&machine, &function, binding.initializer, target, target + 8)
     }
     if nativeEndpoint(type.kind) {
@@ -73,21 +89,21 @@ fn nativeBinding(
         x64InitializeElement(&machine, target, 8)
         return !machine.failed
     }
-    if type.kind.Matches("Task") {
+    if type.kind == .Task {
         if !nativeTaskValue(&machine, &function, binding.initializer, 0) return false
         x64InitializeElement(&machine, target, 8)
         return !machine.failed
     }
-    if type.kind.Matches("Own") {
+    if type.kind == .Own {
         return nativeOwnerBinding(&machine, &function, binding)
     }
-    if type.kind.Matches("StructValue") {
+    if type.kind == .StructValue {
         return nativeRecordBinding(&machine, &function, binding)
     }
-    if type.kind.Matches("StringValue") {
+    if type.kind == .StringValue {
         return nativeStoreString(&machine, &function, binding.initializer, target, false)
     }
-    if type.kind.Matches("EnumValue") {
+    if type.kind == .EnumValue {
         return nativeStoreVariant(&machine, &function, binding.initializer, target)
     }
     if nativeValueWord(type.kind) || isCSemanticFunction(&type) {
@@ -103,14 +119,13 @@ fn nativeArrayBinding(
     &type semanticType,
     target u64
 ) bool {
-    if !type.kind.Matches("Array") return false
-    const layout = nativeArrayStorage(&machine, binding.local, type.declaration)
+    if type.kind != .Array return false
     const declaration = cLocalAt(&function, binding.local)
     if !declaration.mutableBinding && !declaration.captured {
         setArenaValue<u64>(&machine.bounds.tables, binding.local, binding.initializer + 1)
     }
     const mark = machine.construction.mark()
-    const ok = nativeStoreField(&machine, &function, binding.initializer, target, layout)
+    const ok = nativeStoreElement(&machine, &function, binding.initializer, target, 0)
     machine.construction.complete(mark)
     ok
 }
@@ -133,17 +148,17 @@ fn nativeAssignment(
 ) bool {
     const target = cExpressionAt(&function, assignment.target)
     const firExpression { value type span as position } = target
-    if type.kind.Matches("Function") && type.declaration <= 1 {
+    if type.kind == .Function && type.declaration <= 1 {
         var destination = type
         return nativeOverwrite(&machine, &function, assignment, &destination, span)
     }
-    if type.kind.Matches("StringValue") || type.kind.Matches("Own") ||
-        type.kind.Matches("StructValue") ||
-        (type.kind.Matches("EnumValue") && !firBoolAt(&machine.variantLayouts, type.declaration)) {
+    if type.kind == .StringValue || type.kind == .Own ||
+        type.kind == .StructValue || type.kind == .Array ||
+        (type.kind == .EnumValue && !firBoolAt(&machine.variantLayouts, type.declaration)) {
         var destination = type
         return nativeOverwrite(&machine, &function, assignment, &destination, span)
     }
-    if type.kind.Matches("EnumValue") {
+    if type.kind == .EnumValue {
         if !firPlainStore(assignment.operation) return false
         const local = match value {
             Local(found): found.local
@@ -156,10 +171,10 @@ fn nativeAssignment(
         var storage = cLocalTypeAt(&function, local)
         if !nativeVariant(&machine, &function, assignment.value, 0) return false
         if firEnumLoan(&storage) {
-            if !storage.kind.Matches("Edit") return false
+            if storage.kind != .Edit return false
             nativeIndirectVariant(&machine, local, true)
         } else {
-            if !storage.kind.Matches("EnumValue") return false
+            if storage.kind != .EnumValue return false
             nativeVariantSlot(&machine, local, true)
         }
         return true
@@ -168,6 +183,13 @@ fn nativeAssignment(
     match value {
         Unary(unary): {
             if !match unary.operation { Dereference: true _: false } return false
+            match nativeStoreIndexed(&machine, &function, unary.operand, assignment) {
+                Some(ok): {
+                    machine.bounds.epoch += 1
+                    return ok
+                }
+                None: {}
+            }
             if !nativeValue(&machine, &function, unary.operand, 0) return false
             if !nativeWritePointer(&machine, &function, assignment, type.kind, span) return false
             machine.bounds.epoch += 1
@@ -175,12 +197,12 @@ fn nativeAssignment(
         }
         Read(local): {
             var storage = cLocalTypeAt(&function, local.local)
-            if !storage.kind.Matches("Edit") || !nativeScalarLoan(&storage) return false
+            if storage.kind != .Edit || !nativeScalarLoan(&storage) return false
             nativeTransfer(&machine, local.local, false, false)
             return nativeWritePointer(&machine, &function, assignment, type.kind, span)
         }
         Local(local): {
-            if type.kind.Matches("Usize") && nativeImmediateUpdate(
+            if (type.kind == .Usize || type.kind == .U64) && nativeImmediateUpdate(
                 &machine, &function, local.local, assignment, span) {
                 nativeForget(&machine.bounds, local.local)
                 return true
@@ -272,10 +294,14 @@ fn nativeEffectCall(
         _: { return false }
     }
     const message = firMessageCall(printCall.kind) else {
-        if type.kind.Matches("Never") {
+        if type.kind == .Never {
             return nativeDirect(&machine, &function, &printCall, span, 0, .NoReturn)
         }
-        if !type.kind.Matches("Void") return false
+        match nativeInlineEffect(&machine, &function, id, &printCall, span) {
+            Some(ok): { return ok }
+            None: {}
+        }
+        if type.kind != .Void return false
         if match printCall.kind { VolatileWrite: true _: false } {
             return nativeVolatileStore(&machine, &function, &printCall)
         }

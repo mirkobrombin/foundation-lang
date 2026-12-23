@@ -15,7 +15,7 @@ fn jsLocalAccess(&function firFunction, local u64) String {
         return slot
     }
     const slot = jsLocal(local)
-    if declaration.type.kind.Matches("Edit") return slot + ".value"
+    if declaration.type.kind == .Edit return slot + ".value"
     slot
 }
 
@@ -87,7 +87,7 @@ fn jsEmitClosureDrop(
 fn jsLocalReference(&function firFunction, id u64) String {
     const local = cLocalAt(&function, id)
     if local.captured && cCaptureModeEdit(local.captureMode) return jsCaptureSlot(id)
-    if !local.captured && local.type.kind.Matches("Edit") return jsLocal(id)
+    if !local.captured && local.type.kind == .Edit return jsLocal(id)
     jsReference(jsPlace { prefix = "" access = jsLocalAccess(&function, id) })
 }
 

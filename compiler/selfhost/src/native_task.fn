@@ -8,7 +8,7 @@ fn nativeTaskValue(
 ) bool {
     if depth > 64 return false
     const firExpression { value type span } = firExpressionAt(&function, id)
-    if !type.kind.Matches("Task") return false
+    if type.kind != .Task return false
     const source = match value {
         Spawn(found): found
         MatchValue(found): {
@@ -63,6 +63,7 @@ fn nativeTaskWait(
         x64(&machine, 0xb58d48, 3)
         x64(&machine, target, 4)
     }
+    x64Location(&machine, plan.span)
     if resident {
         x64Call(&machine, "fdn_task_poll_wait")
         nativePollReady(&machine)
@@ -145,7 +146,7 @@ fn nativeTaskRelease(&machine nativeMachine, result nativeStorage) void {
     x64(&machine, 0x003f80, 3)
     const moved = x64Branch(&machine, 0x84)
     x64(&machine, 0x08c78348, 4)
-    nativeDropOne(&machine, result.cleanup)
+    nativeDropAt(&machine, result)
     x64PatchHere(&machine, moved)
     x64(&machine, 0x243c8b48, 4)
     x64Call(&machine, "fdn_dealloc")
@@ -170,10 +171,10 @@ fn nativeTaskFactory(
     while i < callee.parameters.len() {
         const local = cU64At(&callee.parameters, i)
         const type = cLocalTypeAt(&callee, local)
-        if type.kind.Matches("View") || type.kind.Matches("Edit") return false
+        if type.kind == .View || type.kind == .Edit return false
         i += 1
     }
-    const result = if callee.returnType.kind.Matches("Void") {
+    const result = if callee.returnType.kind == .Void {
         nativeStorage { stride = 0 }
     } else {
         if nativeValueWord(callee.returnType.kind) {
@@ -183,7 +184,7 @@ fn nativeTaskFactory(
             storage
         }
     }
-    if result.stride > 32768 return false
+    if result.stride > nativeStorageLimit() return false
     const width = firAlignUp(result.stride, 8)
     const indirect = nativeIndirectResult(&machine, &callee.returnType)
     const poll = machine.stream.len()

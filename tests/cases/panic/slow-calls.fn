@@ -1,0 +1,82 @@
+import std.format
+
+extern c fn sort(
+    base *void,
+    count usize,
+    size usize,
+    compare extern c fn(*void, *void) i32
+) void as qsort
+extern c fn resizeBytes(p *void, n usize) *void as realloc
+extern c fn releaseBytes(p *void) void as free
+
+struct Items {
+    data *u64
+    count usize
+    capacity usize
+}
+
+extern c fn compareItems(a *void, b *void) i32 as slow_calls_compare {
+    // SAFETY: The sort passes two elements of the block.
+    unsafe {
+        const left = *pointerCast<*u64>(a)
+        const right = *pointerCast<*u64>(b)
+        if left == 13 || right == 13 { panic("unlucky") }
+        if left < right { return -1 }
+        return if left == right { 0 } else { 1 }
+    }
+}
+
+/// Sort the block whenever it has to grow.
+fn add(&items Items, value u64) void {
+    // SAFETY: Growth keeps every element below the count.
+    unsafe {
+        if items.count == items.capacity {
+            const capacity = items.capacity * 2 + 2
+            const raw = resizeBytes(pointerCast<*void>(items.data), capacity * 8)
+            if isNull(raw) { panic("allocation") }
+            items.data = pointerCast<*u64>(raw)
+            items.capacity = capacity
+            sort(raw, items.count, 8, compareItems)
+        }
+        *(items.data + items.count) = value
+        items.count += 1
+    }
+}
+
+fn addTwice(&items Items, value u64) void {
+    add(&items, value)
+    add(&items, value + 1)
+}
+
+fn fill(first u64, count u64) u64 {
+    // SAFETY: Only elements below the count are read.
+    unsafe {
+        var items = Items { data = null<*u64>() count = 0 capacity = 0 }
+        var i u64 = 0
+        while i < count {
+            addTwice(&items, first - i)
+            i += 1
+        }
+        var sum u64 = 0
+        var at usize = 0
+        while at < items.count {
+            sum = (sum * 31 + *(items.data + at)) & 1099511627775
+            at += 1
+        }
+        releaseBytes(pointerCast<*void>(items.data))
+        return sum
+    }
+}
+
+fn run(name String) u64 {
+    if name == "grows" return fill(1000, 40)
+    if name == "calls-back" return fill(17, 12)
+    if name == "wraps-after" return fill(9, 12)
+    if name == "wraps-inside" return fill(18446744073709551615, 3)
+    0
+}
+
+fn main(args [String]) i32 {
+    print(format.U64(run(args[0])))
+    0
+}

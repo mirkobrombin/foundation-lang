@@ -1,0 +1,109 @@
+package foundation.compiler
+
+/// Physical registers use their x86 numbers. Sixteen means no index.
+struct irLocation {
+    base u64
+    index u64 = 16
+    scale u64 = 1
+    displacement u64 = 0
+}
+
+fn irPrefix(
+    &machine nativeMachine,
+    wide bool,
+    byte bool,
+    register u64,
+    index u64,
+    base u64
+) void {
+    var rex u64 = 0x40
+    if wide { rex += 8 }
+    if register >= 8 { rex += 4 }
+    if index >= 8 && index < 16 { rex += 2 }
+    if base >= 8 { rex += 1 }
+    if rex != 0x40 || byte { x64(&machine, rex, 1) }
+}
+
+/// Encode an instruction with two register operands. The opcode bytes are
+/// in memory order from the low byte.
+fn irRegisters(
+    &machine nativeMachine,
+    wide bool,
+    byte bool,
+    opcode u64,
+    length u64,
+    register u64,
+    base u64
+) void {
+    irPrefix(&machine, wide, byte && (register >= 4 || base >= 4), register, 16, base)
+    x64(&machine, opcode, length)
+    x64(&machine, 0xc0 + (register % 8) * 8 + base % 8, 1)
+}
+
+fn irShortDisplacement(value u64) bool {
+    value < 128 || value >= 0xffffffffffffff80
+}
+
+fn irMemoryOperand(
+    &machine nativeMachine,
+    wide bool,
+    byte bool,
+    opcode u64,
+    length u64,
+    register u64,
+    address irLocation
+) void {
+    irPrefix(&machine, wide, byte && register >= 4, register, address.index, address.base)
+    x64(&machine, opcode, length)
+    const short = irShortDisplacement(address.displacement)
+    const mode u64 = if address.displacement == 0 && address.base % 8 != 5 { 0 } else {
+        if short { 0x40 } else { 0x80 }
+    }
+    const field = (register % 8) * 8
+    if address.index != 16 || address.base % 8 == 4 {
+        const index u64 = if address.index == 16 { 4 } else { address.index % 8 }
+        x64(&machine, mode + field + 4, 1)
+        x64(&machine, x64IndexScale(address.scale) + index * 8 + address.base % 8, 1)
+    } else {
+        x64(&machine, mode + field + address.base % 8, 1)
+    }
+    if mode == 0x40 { x64(&machine, address.displacement % 256, 1) }
+    if mode == 0x80 { x64(&machine, address.displacement % 4294967296, 4) }
+}
+
+fn irFitsImmediate(value u64, wide bool) bool {
+    !wide || value <= 0x7fffffff || value >= 0xffffffff80000000
+}
+
+fn irByteImmediate(value u64, wide bool) bool {
+    if irShortDisplacement(value) return true
+    !wide && value % 4294967296 >= 0xffffff80
+}
+
+fn irLoadLiteral(&machine nativeMachine, register u64, value u64, wide bool) void {
+    const bits = if wide { value } else { value % 4294967296 }
+    if bits == 0 {
+        irRegisters(&machine, false, false, 0x31, 1, register, register)
+        return
+    }
+    if bits > 4294967295 && irFitsImmediate(bits, true) {
+        irPrefix(&machine, true, false, 0, 16, register)
+        x64(&machine, 0xc7, 1)
+        x64(&machine, 0xc0 + register % 8, 1)
+        x64(&machine, bits % 4294967296, 4)
+        return
+    }
+    if bits > 4294967295 {
+        irPrefix(&machine, true, false, 0, 16, register)
+        x64(&machine, 0xb8 + register % 8, 1)
+        x64(&machine, bits, 8)
+        return
+    }
+    irPrefix(&machine, false, false, 0, 16, register)
+    x64(&machine, 0xb8 + register % 8, 1)
+    x64(&machine, bits, 4)
+}
+
+fn irMoveRegister(&machine nativeMachine, target u64, source u64) void {
+    if target != source { irRegisters(&machine, true, false, 0x89, 1, source, target) }
+}

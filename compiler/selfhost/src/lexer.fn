@@ -2,14 +2,22 @@ package foundation.compiler
 
 import std.bytes
 import std.collections
+import std.text
 
 struct scanResult {
     tokens own collections.List<token>
     diagnostics own diagnostics
 }
 
+/// Tokens in the storage that the parser reads.
+struct scannedTokens {
+    tokens own tokenBuffer
+    diagnostics own diagnostics
+}
+
 struct scanner {
     source own bytes.Bytes
+    codes byteTable
     length u64
     offset u64
     line u64
@@ -31,12 +39,17 @@ fn scan($source String, sourceID u64) own scanResult {
 }
 
 fn scanBytes($source own bytes.Bytes, sourceID u64) own scanResult {
-    const length = source.Len() else error {
-        discard error
-        panic("source bytes invariant failed")
-    }
+    const scannedTokens { tokens as buffer diagnostics } = scanTokens($source, sourceID)
+    var scanned = buffer
+    own scanResult { tokens = scanned.list() diagnostics = diagnostics }
+}
+
+fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
+    const codes = byteTableOf(source)
+    const length = codes.length
     var state = own scanner {
         source = source
+        codes = codes
         length = length
         offset = 0
         line = 1
@@ -50,33 +63,15 @@ fn scanBytes($source own bytes.Bytes, sourceID u64) own scanResult {
             discard advance(&state)
         }
     }
-    var reversed = collections.NewList<token>()
+    var tokens = emptyTokenBuffer()
     var done = false
     while !done {
         const token = next(&state)
-        done = tokenCode(token.kind) == 0
-        reversed.PushFront($token)
+        done = match token.kind { Eof: true _: false }
+        tokens.add($token)
     }
-
     const diagnostics = replace state.diagnostics with newDiagnostics()
-    own scanResult {
-        tokens = reverseTokens($reversed)
-        diagnostics = diagnostics
-    }
-}
-
-fn reverseTokens(
-    $tokens own collections.List<token>
-) own collections.List<token> {
-    var pending = tokens
-    var result = collections.NewList<token>()
-    while !pending.IsEmpty() {
-        match pending.PopFront() {
-            None: panic("token list invariant failed")
-            Some(token): result.PushFront($token)
-        }
-    }
-    result
+    own scannedTokens { tokens = tokens diagnostics = diagnostics }
 }
 
 fn next(&state scanner) token {
@@ -424,7 +419,7 @@ fn stringToken(
             )
             ""
         }
-        Ok(text): text
+        Ok(found): found
     }
     token {
         kind = .StringLiteral
@@ -499,100 +494,98 @@ fn skipBlockComment(&state scanner) void {
 }
 
 fn keywordKind(value String) tokenKind {
-    match declarationKeyword(value) {
-        None: {}
-        Some(kind): {
-            return kind
-        }
-    }
-    match typeKeyword(value) {
-        None: {}
-        Some(kind): {
-            return kind
-        }
-    }
-    match statementKeyword(value) {
-        None: {}
-        Some(kind): {
-            return kind
-        }
-    }
-    match controlKeyword(value) {
-        None: {}
-        Some(kind): {
-            return kind
-        }
-    }
-    match ownershipKeyword(value) {
-        None: .Identifier
-        Some(kind): kind
-    }
+    const length = text.ByteLen(value)
+    if length < 5 return shortKeyword(value, length)
+    if length < 8 return middleKeyword(value, length)
+    longKeyword(value, length)
 }
 
-fn declarationKeyword(value String) Option<tokenKind> {
-    if value == "package" return .Some(.Package)
-    if value == "import" return .Some(.Import)
-    if value == "as" return .Some(.As)
-    if value == "extern" return .Some(.Extern)
-    if value == "struct" return .Some(.Struct)
-    if value == "service" return .Some(.Service)
-    if value == "methods" return .Some(.Methods)
-    if value == "enum" return .Some(.Enum)
-    if value == "state_machine" return .Some(.StateMachine)
-    if value == "pipeline" return .Some(.Pipeline)
-    .None
+fn shortKeyword(value String, length u64) tokenKind {
+    if length == 2 {
+        if value == "as" return .As
+        if value == "fn" return .Fn
+        if value == "if" return .If
+        if value == "in" return .In
+        return .Identifier
+    }
+    if length == 3 {
+        if value == "let" return .Let
+        if value == "var" return .Var
+        if value == "for" return .For
+        if value == "new" return .New
+        if value == "own" return .Own
+        return .Identifier
+    }
+    if length == 4 {
+        if value == "enum" return .Enum
+        if value == "saga" return .Saga
+        if value == "ctor" return .Ctor
+        if value == "task" return .Task
+        if value == "else" return .Else
+        if value == "with" return .With
+        if value == "view" return .View
+        if value == "edit" return .Edit
+        if value == "true" return .True
+        return .Identifier
+    }
+    .Identifier
 }
 
-fn typeKeyword(value String) Option<tokenKind> {
-    if value == "saga" return .Some(.Saga)
-    if value == "contract" return .Some(.Contract)
-    if value == "attribute" return .Some(.Attribute)
-    if value == "implements" return .Some(.Implements)
-    if value == "extends" return .Some(.Extends)
-    if value == "delegate" return .Some(.Delegate)
-    if value == "fn" return .Some(.Fn)
-    if value == "ctor" return .Some(.Ctor)
-    if value == "action" return .Some(.Action)
-    if value == "task" return .Some(.Task)
-    .None
+fn middleKeyword(value String, length u64) tokenKind {
+    if length == 5 {
+        if value == "spawn" return .Spawn
+        if value == "const" return .Const
+        if value == "while" return .While
+        if value == "break" return .Break
+        if value == "match" return .Match
+        if value == "false" return .False
+        return .Identifier
+    }
+    if length == 6 {
+        if value == "import" return .Import
+        if value == "extern" return .Extern
+        if value == "struct" return .Struct
+        if value == "action" return .Action
+        if value == "unsafe" return .Unsafe
+        if value == "return" return .Return
+        if value == "select" return .Select
+        return .Identifier
+    }
+    if length == 7 {
+        if value == "package" return .Package
+        if value == "service" return .Service
+        if value == "methods" return .Methods
+        if value == "extends" return .Extends
+        if value == "discard" return .Discard
+        if value == "timeout" return .Timeout
+        if value == "capture" return .Capture
+        if value == "replace" return .Replace
+        return .Identifier
+    }
+    .Identifier
 }
 
-fn statementKeyword(value String) Option<tokenKind> {
-    if value == "unsafe" return .Some(.Unsafe)
-    if value == "spawn" return .Some(.Spawn)
-    if value == "let" return .Some(.Let)
-    if value == "const" return .Some(.Const)
-    if value == "var" return .Some(.Var)
-    if value == "return" return .Some(.Return)
-    if value == "discard" return .Some(.Discard)
-    if value == "if" return .Some(.If)
-    if value == "else" return .Some(.Else)
-    if value == "while" return .Some(.While)
-    .None
-}
-
-fn controlKeyword(value String) Option<tokenKind> {
-    if value == "for" return .Some(.For)
-    if value == "in" return .Some(.In)
-    if value == "break" return .Some(.Break)
-    if value == "continue" return .Some(.Continue)
-    if value == "select" return .Some(.Select)
-    if value == "timeout" return .Some(.Timeout)
-    if value == "match" return .Some(.Match)
-    if value == "capture" return .Some(.Capture)
-    if value == "replace" return .Some(.Replace)
-    if value == "with" return .Some(.With)
-    .None
-}
-
-fn ownershipKeyword(value String) Option<tokenKind> {
-    if value == "new" return .Some(.New)
-    if value == "own" return .Some(.Own)
-    if value == "view" return .Some(.View)
-    if value == "edit" return .Some(.Edit)
-    if value == "true" return .Some(.True)
-    if value == "false" return .Some(.False)
-    .None
+fn longKeyword(value String, length u64) tokenKind {
+    if length == 8 {
+        if value == "pipeline" return .Pipeline
+        if value == "contract" return .Contract
+        if value == "delegate" return .Delegate
+        if value == "continue" return .Continue
+        return .Identifier
+    }
+    if length == 9 {
+        if value == "attribute" return .Attribute
+        return .Identifier
+    }
+    if length == 10 {
+        if value == "implements" return .Implements
+        return .Identifier
+    }
+    if length == 13 {
+        if value == "state_machine" return .StateMachine
+        return .Identifier
+    }
+    .Identifier
 }
 
 fn atEnd(state scanner) bool {
@@ -604,11 +597,11 @@ fn peek(state scanner, distance u64) u64 {
     if index >= state.length {
         return 0
     }
-    byteAt(state.source, index)
+    state.codes.at(index)
 }
 
 fn advance(&state scanner) u64 {
-    const value = byteAt(state.source, state.offset)
+    const value = state.codes.at(state.offset)
     state.offset += 1
     if value == 10 {
         state.line += 1
@@ -674,7 +667,7 @@ fn slice(value bytes.Bytes, start u64, end u64) String {
             discard error
             panic("source text invariant failed")
         }
-        Ok(text): text
+        Ok(found): found
     }
 }
 

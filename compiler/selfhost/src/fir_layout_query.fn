@@ -5,7 +5,7 @@ fn firLayoutOffset(
     &type semanticType,
     &path arena<u64>
 ) Option<u64> {
-    if path.len() == 0 || !type.kind.Matches("StructValue") ||
+    if path.len() == 0 || type.kind != .StructValue ||
         !firStructIsCLayout(&program, type.declaration) return .None
     var current = copySemanticType(&type)
     var offset u64 = 0
@@ -16,7 +16,7 @@ fn firLayoutOffset(
         i += 1
         if i < path.len() {
             current = firStructFieldType(&program, &current, field)
-            if !current.kind.Matches("StructValue") return .None
+            if current.kind != .StructValue return .None
         }
     }
     .Some(offset)
@@ -37,7 +37,7 @@ fn firLayoutQuery(&program firProgram, &call firCallExpression) Option<u64> {
     var element = semanticArrayElementType(&type)
     if !monomorphU64Present(firScalarBytes(element.kind, program.pointerBits)) &&
         !isCSemanticFunction(&element) &&
-        !(element.kind.Matches("StructValue") &&
+        !(element.kind == .StructValue &&
         firStructIsCLayout(&program, element.declaration)) return .None
     const member = firPhysicalMember(&program, &type)
     .Some(member.alignment if alignment else member.size)

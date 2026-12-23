@@ -238,9 +238,9 @@ fn metadataTransitionMachine(&program firProgram, &function firFunction) Option<
     }
     if receiver >= function.locals.len() return .None
     var local = cLocalAt(&function, receiver)
-    if !local.type.kind.Matches("Edit") || local.type.arguments.len() != 1 return .None
+    if local.type.kind != .Edit || local.type.arguments.len() != 1 return .None
     var target = semanticTypeArgument(&local.type, 0)
-    if !target.kind.Matches("EnumValue") || target.declaration >= program.enums.len() {
+    if target.kind != .EnumValue || target.declaration >= program.enums.len() {
         return .None
     }
     .Some(target.declaration)

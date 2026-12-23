@@ -14,7 +14,7 @@ fn llvmEmitArithmetic(
     right String,
     proved bool
 ) String {
-    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+    if type.kind == .Raw || type.kind == .RawConst {
         if type.arguments.len() != 1 {
             panic("LLVM pointer arithmetic has no element type")
         }
@@ -29,7 +29,7 @@ fn llvmEmitArithmetic(
             &program,
             &builder, &state, left, &element, offset)
     }
-    if type.kind.Matches("StringValue") {
+    if type.kind == .StringValue {
         if !match operation { Add: true _: false } {
             panic("LLVM string arithmetic only supports concatenation")
         }
@@ -109,7 +109,7 @@ fn llvmEmitComparison(
     left String,
     right String
 ) String {
-    if type.kind.Matches("EnumValue") {
+    if type.kind == .EnumValue {
         const leftTag = llvmNextTemporary(&state)
         const rightTag = llvmNextTemporary(&state)
         const result = llvmNextTemporary(&state)
@@ -120,7 +120,7 @@ fn llvmEmitComparison(
         llvmInstruction(&builder, &state, result + " = icmp " + predicate + " i32 " + leftTag + ", " + rightTag)
         return result
     }
-    if type.kind.Matches("StringValue") {
+    if type.kind == .StringValue {
         var leftValue = llvmEmitted(
             left, copySemanticType(&type), false, false)
         var rightValue = llvmEmitted(

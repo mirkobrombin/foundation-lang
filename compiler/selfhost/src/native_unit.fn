@@ -6,11 +6,18 @@ import std.text
 /// All unresolved references in a unit are relative to its first byte.
 /// External symbols and literals are indexed in first-use order within this unit.
 struct nativeSites {
+    lineOrigin u64 = 0
+    lines own arena<nativeSourceLine> = newArena<nativeSourceLine>()
     direct own arena<nativeDirectSite> = newArena<nativeDirectSite>()
     traps own arena<nativeTrap> = newArena<nativeTrap>()
     calls nativeReferences = nativeReferences {}
     literals nativeReferences = nativeReferences {}
     dropCalls own arena<nativeDropSite> = newArena<nativeDropSite>()
+}
+
+struct nativeSourceLine {
+    offset u64
+    line u64
 }
 
 struct nativeReference {
@@ -20,7 +27,7 @@ struct nativeReference {
 }
 
 struct nativeReferences {
-    names own semanticSymbolTable = newSemanticSymbolTableWithBuckets(8)
+    names own semanticSymbolTable = newSemanticSymbolTable()
     uses own arena<nativeReference> = newArena<nativeReference>()
 
     fn add(&self, name String, offset u64) void {
@@ -57,9 +64,10 @@ struct nativeUnit {
     sites nativeSites
     entry u64
     factory bool
+    lined bool = false
 }
 
-fn nativeEmitUnit(
+fn nativePlannedUnit(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
@@ -69,6 +77,10 @@ fn nativeEmitUnit(
 ) bool {
     const selected = replace machine.cache with .None
     const found = selected else {
+        if nativePlannedLoops(&machine) {
+            irAlignLine(&machine)
+            target.address = machine.stream.len() + 1
+        }
         return nativeCompileFunction(&machine, &program, &function, input, &target)
     }
     var cache = found
@@ -76,7 +88,46 @@ fn nativeEmitUnit(
     machine.cache = .Some(cache)
     const loaded = unit else { return false }
     var body = loaded
-    nativeAppendUnit(&machine, &body, &target)
+    nativeAppendUnit(&machine, &body, &target, function.sourceSpan.line)
+}
+
+fn nativePlannedLoops(&machine nativeMachine) bool {
+    match replace machine.planned with .None {
+        Some(found): {
+            var unit = found
+            const loops = irHasLoops(&unit)
+            machine.planned = .Some(unit)
+            loops
+        }
+        None: { false }
+    }
+}
+
+/// A unit depends on the body of every function inlined into it.
+fn irCacheContext(
+    &program firProgram,
+    &function firFunction,
+    &unit irUnit,
+    input String,
+    &cache nativeCache
+) String {
+    var h = firFingerprint { lineOrigin = function.sourceSpan.line }
+    h.string(cache.context)
+    h.string("registers")
+    const context = text.Copy(cache.context)
+    var i u64 = 0
+    while i < unit.inlined.len() {
+        const id = unit.inlined.at(i)
+        i += 1
+        const selected = program.functions.take(id) else { return "" }
+        var callee = selected
+        const key = firFunctionFingerprint(&cache.keys, &callee, id, input, context)
+        h.string(key)
+        h.position(callee.sourceSpan)
+        program.functions.restore(id, $callee)
+        if !key return ""
+    }
+    h.finish()
 }
 
 fn nativeCachedUnit(
@@ -87,7 +138,40 @@ fn nativeCachedUnit(
     input String,
     &cache nativeCache
 ) Option<nativeUnit> {
-    const context = text.Copy(cache.context)
+    var context = text.Copy(cache.context)
+    match replace machine.planned with .None {
+        Some(found): {
+            var unit = found
+            const digest = irCacheContext(&program, &function, &unit, input, &cache)
+            machine.planned = .Some(unit)
+            if !digest {
+                cache.skipped += 1
+                return nativeBuildUnit(&machine, &program, &function, input)
+            }
+            context = digest
+        }
+        None: {}
+    }
+    if machine.paths.len() != 0 {
+        var h = firFingerprint { lineOrigin = function.sourceSpan.line }
+        h.string(context)
+        var i u64 = 0
+        while i < machine.paths.len() {
+            const path = machine.paths.take(i) else { return .None }
+            h.number(path.site)
+            h.number(path.predicate)
+            h.number(path.begin)
+            h.number(path.end)
+            h.string(path.module)
+            h.string(path.name)
+            h.string(path.file)
+            h.position(path.position)
+            machine.paths.restore(i, $path)
+            i += 1
+        }
+        context = h.finish()
+        if !context return .None
+    }
     const key = firFunctionFingerprint(&cache.keys, &function, id, input, context)
     if !key {
         cache.skipped += 1
@@ -98,6 +182,7 @@ fn nativeCachedUnit(
         Some(found): {
             if found.factory == function.taskFunction {
                 cache.hits += 1
+                machine.planned = .None
                 return .Some(found)
             }
         }
@@ -128,7 +213,10 @@ fn nativeBuildUnit(
     const bytesLeft = nativeCodeLimit() - machine.stream.len()
     const builder = bytes.NewBuilder(bytesLeft) else error { discard error return .None }
     const parent = replace machine.stream with nativeBuffer { data = builder }
-    const previous = replace machine.sites with nativeSites {}
+    const previous = replace machine.sites with nativeSites {
+        lineOrigin = function.sourceSpan.line
+    }
+    machine.lined = false
     var target = nativeCallTarget { address = 1 }
     const ok = nativeCompileFunction(&machine, &program, &function, input, &target)
     var output = replace machine.stream with $parent
@@ -140,10 +228,42 @@ fn nativeBuildUnit(
         sites = sites
         entry = target.address - 1
         factory = target.taskFactory
+        lined = machine.lined
     })
 }
 
-fn nativeAppendUnit(&machine nativeMachine, &unit nativeUnit, &target nativeCallTarget) bool {
+fn nativeShiftLine(line u64, old u64, current u64) Option<u64> {
+    if line == 0 return .Some(0)
+    if line + current <= old return .None
+    const shifted = line + current - old
+    if shifted > 0xffffffff return .None
+    .Some(shifted)
+}
+
+fn nativePatchLines(
+    &machine nativeMachine,
+    &sites nativeSites,
+    base u64,
+    origin u64
+) bool {
+    var i u64 = 0
+    while i < sites.lines.len() {
+        const site = sites.lines.take(i) else { return false }
+        const line = nativeShiftLine(site.line, sites.lineOrigin, origin)
+        else { return false }
+        x64PatchWord(&machine, base + site.offset, line)
+        i += 1
+    }
+    !machine.failed
+}
+
+fn nativeAppendUnit(
+    &machine nativeMachine,
+    &unit nativeUnit,
+    &target nativeCallTarget,
+    origin u64
+) bool {
+    if unit.lined { irAlignLine(&machine) }
     const base = machine.stream.len()
     const size = unit.code.Len() else error { discard error return false }
     if unit.entry >= size || size > nativeCodeLimit() - base return false
@@ -154,10 +274,16 @@ fn nativeAppendUnit(&machine nativeMachine, &unit nativeUnit, &target nativeCall
     target.address = base + unit.entry + 1
     target.taskFactory = unit.factory
     if unit.factory { target.indirect = false }
-    nativeAppendSites(&machine.sites, &unit.sites, base)
+    if !nativePatchLines(&machine, &unit.sites, base, origin) return false
+    nativeAppendSites(&machine.sites, &unit.sites, base, origin)
 }
 
-fn nativeAppendSites(&output nativeSites, &sites nativeSites, base u64) bool {
+fn nativeAppendSites(
+    &output nativeSites,
+    &sites nativeSites,
+    base u64,
+    origin u64
+) bool {
     var i u64 = 0
     while i < sites.direct.len() {
         const item = sites.direct.take(i) else { return false }
@@ -181,6 +307,9 @@ fn nativeAppendSites(&output nativeSites, &sites nativeSites, base u64) bool {
         const item = sites.traps.take(i) else { return false }
         var site = item
         site.branch += base
+        const shifted = nativeShiftLine(site.position.line,
+            sites.lineOrigin, origin) else { return false }
+        site.position.line = shifted
         discard output.traps.add($site)
         i += 1
     }

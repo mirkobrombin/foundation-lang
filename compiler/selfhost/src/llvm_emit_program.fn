@@ -56,7 +56,7 @@ fn llvmEmitFunctionDeclarations(
 fn llvmUsesExternalResultPointer(&function firFunction) bool {
     !function.hasBody &&
         optionStringPresent(copyFirStringOption(function.cSymbol)) &&
-        function.returnType.kind.Matches("StringValue")
+        function.returnType.kind == .StringValue
 }
 
 fn llvmFunctionSignature(
@@ -225,7 +225,6 @@ struct llvmEmissionTarget {
     freestanding bool = false
     externalFrameCalls bool = false
     firstLibraryRoot u64 = 0
-    smallLibraryModule bool = false
     checkedShellEntry String = ""
     incremental bool = false
     batchCandidate bool = false
@@ -259,10 +258,10 @@ fn emitSelfHostedLlvmImpl(
             Some(found): text.Copy(found)
         }
         monomorphizeSharedPackageProgram(
-            &source, packageName, target.firstLibraryRoot, target.smallLibraryModule, &roots)
+            &source, packageName, target.firstLibraryRoot, &roots)
     } else {
         firBackendProgram(
-            &source, testEntry, library, target.firstLibraryRoot, target.smallLibraryModule)
+            &source, testEntry, library, target.firstLibraryRoot)
     }
     program.targetArchitecture = text.Copy(target.architecture)
     program.targetWindows = target.windows
@@ -275,7 +274,7 @@ fn emitSelfHostedLlvmImpl(
     var contractUses = cCollectContractUses(&program)
     compilerReportTime(phaseStart, "contracts")
     phaseStart = compilerTimingStamp(phaseStart != 0)
-    var module = newLlvmModuleEmission(program.functions.len())
+    var module = newLlvmModuleEmission()
     module.freestanding = target.freestanding
     module.externalFrameCalls = target.externalFrameCalls
     module.checkedShellEntry = text.Copy(target.checkedShellEntry)

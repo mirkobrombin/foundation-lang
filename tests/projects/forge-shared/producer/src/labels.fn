@@ -1,0 +1,73 @@
+package producer
+
+struct Label {
+    Text String
+}
+
+struct Item {
+    Code i32
+    Title String
+    Weight f64
+}
+
+struct Envelope {
+    First u8
+    Inner Item
+    Last u8
+}
+
+struct Ticket {
+    Name String
+
+    fn IsValid(self) bool {
+        self.Name == "ticket-once"
+    }
+
+    fn drop(&self) void {
+        print("drop " + self.Name)
+    }
+}
+
+fn MakeLabel(prefix String) Label {
+    Label {
+        Text = prefix + "-tag"
+    }
+}
+
+fn NewItem(prefix String) Item {
+    Item {
+        Code = 42
+        Title = prefix + "-item"
+        Weight = 4.5
+    }
+}
+
+fn ValidItem(value Item) bool {
+    value.Code == 42 && value.Title == "sample-item" && value.Weight == 4.5
+}
+
+fn Retitle(&item Item) void {
+    item.Title = "new-" + item.Title
+}
+
+fn Enclose($item Item) Envelope {
+    Envelope {
+        First = 11
+        Inner = $item
+        Last = 93
+    }
+}
+
+fn Deliver($packet Envelope) Envelope {
+    $packet
+}
+
+fn Issue(prefix String) Ticket {
+    Ticket {
+        Name = prefix + "-once"
+    }
+}
+
+fn RelayTicket($ticket Ticket) Ticket {
+    $ticket
+}

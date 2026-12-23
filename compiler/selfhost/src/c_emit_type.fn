@@ -149,14 +149,14 @@ fn cTypeTag(&value semanticType) String {
             if value.declaration == 1 {
                 return "read_" + cTypeTag(&target)
             }
-            if target.kind.Matches("ContractValue") {
+            if target.kind == .ContractValue {
                 return "contract_" + format.U64(target.declaration)
             }
             "view_" + cTypeTag(&target)
         }
         Edit: {
             var target = cTypeArgument(&value)
-            if target.kind.Matches("ContractValue") {
+            if target.kind == .ContractValue {
                 return "contract_" + format.U64(target.declaration)
             }
             "edit_" + cTypeTag(&target)
@@ -251,7 +251,7 @@ fn cPointerType(&value semanticType, constant bool) String {
     }
     var target = semanticTypeArgument(&value, 0)
     if !constant return cTypeName(&target) + " *"
-    if target.kind.Matches("Raw") || target.kind.Matches("RawConst") {
+    if target.kind == .Raw || target.kind == .RawConst {
         return cTypeName(&target) + " const *"
     }
     "const " + cTypeName(&target) + " *"
@@ -263,14 +263,14 @@ fn cBorrowType(&value semanticType, constant bool) String {
         return "void *"
     }
     var target = semanticTypeArgument(&value, 0)
-    if target.kind.Matches("ContractValue") {
+    if target.kind == .ContractValue {
         return "fdn_contract_" + format.U64(target.declaration)
     }
-    if target.kind.Matches("Slice") return "fdn_" + cTypeTag(&value)
-    if constant && (target.kind.Matches("Own") || target.kind.Matches("View") ||
-        target.kind.Matches("Edit") || target.kind.Matches("Raw") ||
-        target.kind.Matches("RawConst") || target.kind.Matches("Sender") ||
-        target.kind.Matches("Receiver") || target.kind.Matches("Task")) {
+    if target.kind == .Slice return "fdn_" + cTypeTag(&value)
+    if constant && (target.kind == .Own || target.kind == .View ||
+        target.kind == .Edit || target.kind == .Raw ||
+        target.kind == .RawConst || target.kind == .Sender ||
+        target.kind == .Receiver || target.kind == .Task) {
         return cTypeName(&target) + " const *"
     }
     if constant return "const " + cTypeName(&target) + " *"
@@ -353,23 +353,28 @@ fn cVtableName(&contractTypeValue semanticType, &concrete semanticType) String {
         format.U64(concrete.declaration)
 }
 
-fn cDropName(&value semanticType) String {
-    if value.kind.Matches("Function") && !isCSemanticFunction(&value) {
-        return "fdn_drop_" + cTypeTag(&value)
+fn cDropName(&value semanticType) String { cGlueName("fdn_drop_", &value) }
+
+/// Names the test of whether dropping a value does anything.
+fn cLiveName(&value semanticType) String { cGlueName("fdn_live_", &value) }
+
+fn cGlueName(prefix String, &value semanticType) String {
+    if value.kind == .Function && !isCSemanticFunction(&value) {
+        return prefix + cTypeTag(&value)
     }
-    if value.kind.Matches("Array") return "fdn_drop_" + cTypeTag(&value)
-    if value.kind.Matches("StructValue") {
-        return "fdn_drop_struct_" + format.U64(value.declaration)
+    if value.kind == .Array return prefix + cTypeTag(&value)
+    if value.kind == .StructValue {
+        return prefix + "struct_" + format.U64(value.declaration)
     }
-    "fdn_drop_enum_" + format.U64(value.declaration)
+    prefix + "enum_" + format.U64(value.declaration)
 }
 
 fn cMoveName(&value semanticType) String {
-    if value.kind.Matches("Function") && !isCSemanticFunction(&value) {
+    if value.kind == .Function && !isCSemanticFunction(&value) {
         return "fdn_move_" + cTypeTag(&value)
     }
-    if value.kind.Matches("Array") return "fdn_move_" + cTypeTag(&value)
-    if value.kind.Matches("StructValue") {
+    if value.kind == .Array return "fdn_move_" + cTypeTag(&value)
+    if value.kind == .StructValue {
         return "fdn_move_struct_" + format.U64(value.declaration)
     }
     "fdn_move_enum_" + format.U64(value.declaration)

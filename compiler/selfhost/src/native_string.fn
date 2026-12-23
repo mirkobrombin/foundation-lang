@@ -8,7 +8,7 @@ fn nativePlanDrops(
     &type semanticType,
     start u64
 ) bool {
-    if type.kind.Matches("Channel") {
+    if type.kind == .Channel {
         discard machine.dropSteps.add(.Member(nativeStorage {
             offset = 8 stride = 8 cleanup = .Receiver
         }))
@@ -26,16 +26,16 @@ fn nativePlanDrops(
         return true
     }
     if !firTypeRequiresDrop(&program, &type) return true
-    if type.kind.Matches("StringValue") {
+    if type.kind == .StringValue {
         discard machine.dropSteps.add(.Member(nativeStorage { stride = 24 cleanup = .StringValue }))
         return true
     }
-    if type.kind.Matches("EnumValue") || type.kind.Matches("Array") {
+    if type.kind == .EnumValue || type.kind == .Array {
         const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
         discard machine.dropSteps.add(.Member(storage))
         return true
     }
-    if !type.kind.Matches("StructValue") return false
+    if type.kind != .StructValue return false
     var record = cStructAt(&program, type.declaration)
     var plan = firRecordDropPlan(&program, &record)
     match plan.hook {
@@ -66,31 +66,8 @@ fn nativeExitDrops(
         x64(&machine, 0xbd8d48, 3)
         x64(&machine, field.offset, 4)
         var type = cExpressionTypeAt(&function, field.expression)
-        match type.kind {
-            Array: {
-                const storage = nativeKnownArray(&machine, &type) else { return false }
-                nativeDropAt(&machine, storage)
-            }
-            StructValue: nativeDropOne(&machine, .Embedded(type.declaration))
-            EnumValue: nativeDropOne(&machine, .Variant(type.declaration))
-            Sender: nativeDropOne(&machine, .Sender)
-            Receiver: nativeDropOne(&machine, .Receiver)
-            Task: nativeDropOne(&machine, .Task)
-            Function: nativeDropOne(&machine, .Closure)
-            StringValue: nativeDropOne(&machine, .StringValue)
-            Own: {
-                if type.arguments.len() != 1 { return false }
-                var target = semanticTypeArgument(&type, 0)
-                if target.kind.Matches("Array") {
-                    const layout = nativeKnownArray(&machine, &target) else { return false }
-                    nativeDropOwnedArray(&machine, field.offset, layout)
-                } else {
-                    const storage = nativeStagingStorage(&machine, &type) else { return false }
-                    nativeDropOne(&machine, storage.cleanup)
-                }
-            }
-            _: { return false }
-        }
+        const storage = nativeStagingStorage(&machine, &type) else { return false }
+        nativeDropAt(&machine, storage)
     }
     if preserve { nativePreserve(&machine, false, false) }
     nativeDrops(&machine, &drops)
@@ -205,7 +182,7 @@ fn nativeStringValue(
 ) bool {
     if depth > 64 || machine.failed return false
     const firExpression { value type span } = firExpressionAt(&function, id)
-    if !type.kind.Matches("StringValue") return false
+    if type.kind != .StringValue return false
     match value {
         Conditional(choice): {
             return nativeChoice(&machine, &function, choice, .Storage, 0, depth)
@@ -243,6 +220,15 @@ fn nativeStringValue(
             var call = found
             return nativeDirect(&machine, &function, &call, span, depth, .StringSlot)
         }
+        TaskWait(wait): {
+            const base = machine.frameBytes
+            const slot = nativeReserve(&machine, 24) else { return false }
+            if !nativeTaskWait(&machine, &function, wait, slot) return false
+            x64(&machine, 0x20ec8348, 4)
+            nativePushString(&machine, slot, true)
+            machine.frameBytes = base
+            return !machine.failed
+        }
         Field(field): {
             if !firIsPlaceExpression(&function, field.base) {
                 return nativeProjectTemporary(&machine, &function, field, 24, .Text)
@@ -251,7 +237,16 @@ fn nativeStringValue(
             nativeBorrowStringAt(&machine)
         }
         Index(index): {
-            if firExpressionTypeKind(&function, index.base).Matches("Array") {
+            if firExpressionTypeKind(&function, index.base) == .Array {
+                if nativeTemporaryValue(&function, index.base) {
+                    const base = machine.frameBytes
+                    const slot = nativeReserve(&machine, 24) else { return false }
+                    if !nativeProjectElement(&machine, &function, index, span, slot) return false
+                    x64(&machine, 0x20ec8348, 4)
+                    nativePushString(&machine, slot, true)
+                    machine.frameBytes = base
+                    return !machine.failed
+                }
                 if !nativeIndexedField(&machine, &function, index, span) return false
                 nativeBorrowStringAt(&machine)
                 return !machine.failed
@@ -519,33 +514,6 @@ fn nativeReturnString(&machine nativeMachine) void {
     }
 }
 
-fn nativeDropOwnedArray(&machine nativeMachine, slot u64, storage nativeStorage) void {
-    nativeDropAddress(&machine, true, slot, 0)
-    nativeDropAt(&machine, storage)
-    x64(&machine, 0xbd8b48, 3)
-    x64(&machine, slot, 4)
-    x64Call(&machine, "fdn_dealloc")
-}
-
-fn nativeDiscardOwnedArray(
-    &machine nativeMachine,
-    &function firFunction,
-    id u64,
-    &array semanticType
-) bool {
-    const storage = nativeKnownArray(&machine, &array) else { return false }
-    const base = machine.frameBytes
-    const slot = nativeReserve(&machine, 8) else { return false }
-    if !nativeOwnerValue(&machine, &function, id, 0) return false
-    x64(&machine, 0x858948, 3)
-    x64(&machine, slot, 4)
-    nativePreserve(&machine, false, true)
-    nativeDropOwnedArray(&machine, slot, storage)
-    nativePreserve(&machine, false, false)
-    machine.frameBytes = base
-    !machine.failed
-}
-
 fn nativeDiscard(
     &machine nativeMachine,
     &function firFunction,
@@ -554,7 +522,7 @@ fn nativeDiscard(
 ) bool {
     if firDiscardedLoan(&function, id) return true
     var type = cExpressionTypeAt(&function, id)
-    if machine.resume.allocation != 0 && type.kind.Matches("I32") {
+    if machine.resume.allocation != 0 && type.kind == .I32 {
         match nativeOperand(&function, id) {
             BlockingCall(found): {
                 return nativeBlockingPoll(&machine, &function, $found, span, 0, false)
@@ -562,27 +530,21 @@ fn nativeDiscard(
             _: {}
         }
     }
-    if type.kind.Matches("Function") && nativeCodeType(&type) {
+    if type.kind == .Function && nativeCodeType(&type) {
         const storage = nativeStagingStorage(&machine, &type) else { return false }
         return nativeDiscardStorage(&machine, &function, id, storage, .Some(span))
     }
-    if type.kind.Matches("Void") {
+    if type.kind == .Void {
         var ended = false
         return nativeEffect(&machine, &function, id, 0, &ended)
     }
-    if type.kind.Matches("StringValue") {
+    if type.kind == .StringValue {
         return nativeStoreString(&machine, &function, id, 0, true)
     }
-    if type.kind.Matches("EnumValue") && firBoolAt(&machine.variantLayouts, type.declaration) {
+    if type.kind == .EnumValue && firBoolAt(&machine.variantLayouts, type.declaration) {
         return nativeVariant(&machine, &function, id, 0)
     }
-    if type.kind.Matches("Own") && type.arguments.len() == 1 {
-        var array = semanticTypeArgument(&type, 0)
-        if array.kind.Matches("Array") {
-            return nativeDiscardOwnedArray(&machine, &function, id, &array)
-        }
-    }
-    if type.kind.Matches("Array") && type.declaration == 0 {
+    if type.kind == .Array && type.declaration == 0 {
         return match nativeOperand(&function, id) {
             Local(found): { discard found true }
             Move(found): { discard found true }
@@ -590,12 +552,12 @@ fn nativeDiscard(
             _: false
         }
     }
-    if type.kind.Matches("Array") {
+    if type.kind == .Array {
         const storage = nativeKnownArray(&machine, &type) else { return false }
         return nativeDiscardStorage(&machine, &function, id, storage, .Some(span))
     }
-    if type.kind.Matches("EnumValue") || type.kind.Matches("StructValue") ||
-        nativeEndpoint(type.kind) || type.kind.Matches("Task") || type.kind.Matches("Own") {
+    if type.kind == .EnumValue || type.kind == .StructValue ||
+        nativeEndpoint(type.kind) || type.kind == .Task || type.kind == .Own {
         const storage = nativeStagingStorage(&machine, &type) else { return false }
         return nativeDiscardStorage(&machine, &function, id, storage, .Some(span))
     }

@@ -237,12 +237,14 @@ FDN_DEFINE_UNSIGNED_ARITHMETIC(uint64_t, u64, UINT64_MAX, FDN_ARITHMETIC_SCOPE, 
 FDN_DEFINE_UNSIGNED_ARITHMETIC(size_t, usize, SIZE_MAX, FDN_ARITHMETIC_SCOPE, , )
 #undef FDN_ARITHMETIC_LOCATE
 
-/* Generated code passes the frame and the source location, which are stored only when
+/* Generated code passes the frame, its site when it is not linked yet, and the source
+   location, which are stored only when
    the operation fails, immediately before the panic. */
-#define FDN_ARITHMETIC_LOCATE() fdn_frame_location(fdn_location_frame, fdn_location_line, \
-                                                   fdn_location_column)
+#define FDN_ARITHMETIC_LOCATE() fdn_frame_fail(fdn_location_frame, fdn_location_site, \
+                                               fdn_location_line, fdn_location_column)
 #define FDN_ARITHMETIC_LOCATION_PARAMETERS \
-    , fdn_frame *fdn_location_frame, uint32_t fdn_location_line, uint32_t fdn_location_column
+    , fdn_frame *fdn_location_frame, const fdn_frame_site *fdn_location_site, \
+        uint32_t fdn_location_line, uint32_t fdn_location_column
 FDN_DEFINE_SIGNED_ARITHMETIC(int8_t, uint8_t, i8, INT8_MIN, INT8_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
 FDN_DEFINE_SIGNED_ARITHMETIC(int16_t, uint16_t, i16, INT16_MIN, INT16_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)
 FDN_DEFINE_SIGNED_ARITHMETIC(int32_t, uint32_t, i32, INT32_MIN, INT32_MAX, static inline, _at, FDN_ARITHMETIC_LOCATION_PARAMETERS)

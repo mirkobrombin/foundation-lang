@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import foundation.fnshcache
+import std.bytes
 import std.fs
 import std.path
 import std.process
@@ -660,7 +661,8 @@ fn collectProjectInputs(
     completeSdk bool,
     &overlays arena<projectOverlay>,
     &diagnostics diagnostics,
-    &languageLevel u32
+    &languageLevel u32,
+    &preludeStart u64
 ) Option<own arena<projectInputFile>> {
     const kindResult = fs.Kind(input)
     const kind = match kindResult {
@@ -739,6 +741,7 @@ fn collectProjectInputs(
         }
     }
     discard collected
+    preludeStart = inputs.len()
     const appended = if completeSdk {
         appendProjectSdkLibraries(&inputs, &seen, input, &diagnostics)
     } else {
@@ -794,7 +797,8 @@ fn parseProjectInputs(
     &files arena<own parsedProjectFile>,
     &diagnostics diagnostics
 ) void {
-    var index u64 = 0
+    // Every input before this one has its source.
+    var index = loaded.sources.len()
     while index < inputs.len() {
         const input = match inputs.take(index) {
             None: panic("project input slot is empty")
@@ -845,8 +849,8 @@ fn parseProjectInputs(
             continue
         }
         const sourceText = text.Copy(contents)
-        const scanResult { tokens diagnostics as scanDiagnostics } = scan(
-            $contents, index)
+        const scannedTokens { tokens diagnostics as scanDiagnostics } = scanTokens(
+            $bytes.FromText(contents), index)
         var parsed = parse(
             $tokens, $scanDiagnostics, index == 0, target)
         const parsedDiagnostics = replace parsed.diagnostics with newDiagnostics()
@@ -918,7 +922,8 @@ fn appendProjectOptionPredicates(
         "        !self.IsNone()\n" +
         "    }\n" +
         "}\n"
-    const scanResult { tokens diagnostics as scanned } = scan(text.Copy(contents), loaded.sources.len())
+    const scannedTokens { tokens diagnostics as scanned } = scanTokens(
+        $bytes.FromText(contents), loaded.sources.len())
     var parsed = parse($tokens, $scanned, false, target)
     const parsedDiagnostics = replace parsed.diagnostics with newDiagnostics()
     mergeProjectDiagnostics($parsedDiagnostics, &diagnostics)
@@ -960,7 +965,7 @@ fn loadProjectInternal(
     &overlays arena<projectOverlay>
 ) Option<own loadedProject> {
     loadProjectInternalLinked(input, &diagnostics, mode, target, generated,
-        completeSdk, &overlays, false)
+        completeSdk, &overlays, false, true)
 }
 
 fn loadProjectInternalLinked(
@@ -971,15 +976,17 @@ fn loadProjectInternalLinked(
     generated Option<String>,
     completeSdk bool,
     &overlays arena<projectOverlay>,
-    retainSymbols bool
+    retainSymbols bool,
+    wholePrelude bool
 ) Option<own loadedProject> {
     var loaded = own loadedProject {
         program = newProgram()
         sources = newArena<projectSource>()
     }
     var languageLevel u32 = 1
+    var preludeStart u64 = 0
     const selected = collectProjectInputs(
-        input, mode, target, completeSdk, &overlays, &diagnostics, &languageLevel)
+        input, mode, target, completeSdk, &overlays, &diagnostics, &languageLevel, &preludeStart)
     loaded.languageLevel = languageLevel
     var inputs = match selected {
         None: {
@@ -990,6 +997,7 @@ fn loadProjectInternalLinked(
     var files = newArena<own parsedProjectFile>()
     var seen = newArena<String>()
     var index u64 = 0
+    var deferred = newArena<preludeFile>()
     while index < inputs.len() {
         const value = match inputs.take(index) {
             None: panic("project input slot is empty")
@@ -1027,18 +1035,21 @@ fn loadProjectInternalLinked(
             }
         }
     }
+    if !wholePrelude && !completeSdk && !retainSymbols && overlays.len() == 0 &&
+        !optionStringPresent(generated) {
+        deferred = deferPrelude(&inputs, preludeStart)
+    }
     const sdkRoot = sdkRootOf(input)
-    parseProjectInputs(
-        &inputs,
-        &seen,
-        sdkRoot,
-        projectInputIsDirectoryOrPackage(input),
-        target,
-        &overlays,
-        &loaded,
-        &files,
-        &diagnostics
-    )
+    const packaged = projectInputIsDirectoryOrPackage(input)
+    var checked u64 = 0
+    var reading = true
+    while reading {
+        parseProjectInputs(
+            &inputs, &seen, sdkRoot, packaged, target, &overlays, &loaded, &files, &diagnostics)
+        reading = !diagnostics.hasErrors() &&
+            requirePrelude(&deferred, &loaded.sources, &checked, &inputs)
+    }
+    keepPreludeSources(&deferred, &loaded.sources)
     if diagnostics.hasErrors() return .Some(loaded)
     appendProjectOptionPredicates(&loaded, &files, target, &diagnostics)
 

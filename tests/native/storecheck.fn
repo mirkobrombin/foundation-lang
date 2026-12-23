@@ -1,0 +1,26 @@
+fn change(base *usize, &v usize) *usize {
+    v += 2
+    base
+}
+
+fn main() i32 {
+    var values [5]usize = [0, 0, 0, 0, 0]
+    var v usize = 3
+    // SAFETY: All writes stay in the local array of five words.
+    unsafe {
+        const base = addressOf(values[0])
+        var i usize = 0
+        while i < 5 {
+            const n = i + 6
+            *(base + i) = n
+            i += 1
+        }
+        i = 3
+        *(change(base, &v) + i) = v
+        if values[3] != 5 return 1
+        if values[0] != 6 || values[4] != 10 return 2
+        *(base + i) += i
+        if values[3] != 8 return 3
+    }
+    0
+}

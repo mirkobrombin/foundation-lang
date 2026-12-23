@@ -84,7 +84,7 @@ fn semanticEnumExplicitType(
                 Conditional(payload): expressionValue.Conditional(payload)
                 FunctionValue(payload): expressionValue.FunctionValue(payload)
             }
-            source.expressions.restore(base, $expressionNode {
+            source.expressions.restore(base, $own expressionNode {
                 value = restored span = span
             })
             semanticExplicitEnumType { present = present type = type }
@@ -123,7 +123,7 @@ fn semanticEnumIsResult(&source program, type u64) bool {
         None: panic("enum slot is empty")
         Some(declaration): declaration
     }
-    const result = declaration.builtin.Matches("Result")
+    const result = declaration.builtin == .Result
     source.enums.restore(type, $declaration)
     result
 }
@@ -339,11 +339,11 @@ fn analyzeSemanticEnumConstructor(
 ) semanticType {
     if expected.present {
         var target = copySemanticType(&expected.type)
-        if (target.kind.Matches("Own") || target.kind.Matches("View") || target.kind.Matches("Edit")) &&
+        if (target.kind == .Own || target.kind == .View || target.kind == .Edit) &&
             target.arguments.len() == 1 {
             target = semanticTypeArgument(&target, 0)
         }
-        if target.kind.Matches("EnumValue") {
+        if target.kind == .EnumValue {
             return analyzeSemanticNamedEnumConstructor(
                 &analyzer,
                 &source,
@@ -426,11 +426,11 @@ fn analyzeSemanticNamedEnumConstructor(
     }
     if !seeded && expected.present {
         var contextual = copySemanticType(&expected.type)
-        if (contextual.kind.Matches("Own") || contextual.kind.Matches("View") ||
-            contextual.kind.Matches("Edit")) && contextual.arguments.len() == 1 {
+        if (contextual.kind == .Own || contextual.kind == .View ||
+            contextual.kind == .Edit) && contextual.arguments.len() == 1 {
             contextual = semanticTypeArgument(&contextual, 0)
         }
-        if contextual.kind.Matches("EnumValue") && contextual.declaration == type {
+        if contextual.kind == .EnumValue && contextual.declaration == type {
             index = 0
             while index < contextual.arguments.len() && index < inferred.len() {
                 var argument = semanticTypeArgument(&contextual, index)
@@ -480,7 +480,7 @@ fn analyzeSemanticNamedEnumConstructor(
         if known.complete {
             var resolvedPayload = substituteCheckedSemanticType(&analyzer, &source,
                 &pattern, &known.arguments)
-            if resolvedPayload.kind.Matches("Void") &&
+            if resolvedPayload.kind == .Void &&
                 semanticEnumIsResult(&source, type) {
                 hasPayload = false
             }

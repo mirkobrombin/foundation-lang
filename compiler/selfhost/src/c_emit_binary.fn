@@ -56,7 +56,7 @@ fn cEmitPredicateBlocks(
                 }
             }
             cWrite(&builder, cIndent(depth + 1) + output + "(" + value.value + ");\n")
-            cEmitCleanups(&builder, &program, &value, depth + 1)
+            cEmitCleanups(&builder, &program, &state, &value, depth + 1)
             match layout.alternate {
                 None: {}
                 Some(edge): {
@@ -100,19 +100,19 @@ fn cArithmeticValue(
 ) String {
     match operation {
         Add: {
-            if valueType.kind.Matches("StringValue") {
+            if valueType.kind == .StringValue {
                 return "fdn_string_concat(" + left + ", " + right + ")"
             }
-            if valueType.kind.Matches("Raw") ||
-                valueType.kind.Matches("RawConst") ||
+            if valueType.kind == .Raw ||
+                valueType.kind == .RawConst ||
                 isSemanticFloating(&valueType) {
                 return left + " + " + right
             }
             "fdn_" + cTypeTag(&valueType) + "_add_at(" + left + ", " + right + location + ")"
         }
         Subtract: {
-            if valueType.kind.Matches("Raw") ||
-                valueType.kind.Matches("RawConst") ||
+            if valueType.kind == .Raw ||
+                valueType.kind == .RawConst ||
                 isSemanticFloating(&valueType) {
                 return left + " - " + right
             }
@@ -217,8 +217,8 @@ fn cSnapshotOperand(
 ) void {
     if !firIsPlaceExpression(&function, id) return
     var type = cExpressionTypeAt(&function, id)
-    if !isSemanticNumeric(&type) && !type.kind.Matches("Bool") {
-        if !type.kind.Matches("EnumValue") && !type.kind.Matches("StructValue") return
+    if !isSemanticNumeric(&type) && type.kind != .Bool {
+        if type.kind != .EnumValue && type.kind != .StructValue return
         if cTypeRequiresDrop(&program, &type) return
     }
     const temporary = cNextTemporary(&state)
@@ -295,14 +295,14 @@ fn cEmitBinaryStep(
             Some(step): cLiteralDivision(step, &valueType, left.value, right.value)
             None: {
                 if cArithmeticCalls(binary.operation, &valueType) {
-                    cEmitLocation(&builder, span, depth)
+                    cEmitLocation(&builder, &state, span, depth)
                 }
                 const direct = if proved {
                     cArithmeticUnchecked(binary.operation, &valueType, left.value, right.value)
                 } else { "" }
                 if text.IsEmpty(direct) {
                     cArithmeticValue(binary.operation, &valueType,
-                        left.value, right.value, cLocationArguments(span))
+                        left.value, right.value, cLocationArguments(&state, span))
                 } else { direct }
             }
         }
@@ -310,19 +310,19 @@ fn cEmitBinaryStep(
             temporary + " = " + arithmetic + ";\n")
     } else {
         var leftType = cExpressionTypeAt(&function, binary.left)
-        const comparison = if leftType.kind.Matches("EnumValue") {
+        const comparison = if leftType.kind == .EnumValue {
             cComparisonValue(binary.operation, false, "(" + left.value + ").fdn_tag",
                 "(" + right.value + ").fdn_tag")
         } else {
             cComparisonValue(binary.operation,
-                leftType.kind.Matches("StringValue"), left.value, right.value)
+                leftType.kind == .StringValue, left.value, right.value)
         }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = " + comparison + ";\n")
     }
     cEmitDropInspectedTemporary(
-        &builder, &program, &function, binary.left, &left, depth)
+        &builder, &program, &function, &state, binary.left, &left, depth)
     cEmitDropInspectedTemporary(
-        &builder, &program, &function, binary.right, &right, depth)
+        &builder, &program, &function, &state, binary.right, &right, depth)
     cEmitted($temporary, false)
 }

@@ -1,0 +1,883 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.memory
+import std.path
+import std.text
+
+/// The bytes of the executable. Section names and symbols follow the parts
+/// that the system loads.
+struct linkImage {
+    address u64 = 0
+    size u64 = 0
+
+    fn drop(&self) void {
+        // SAFETY: The image owns its block and releases it once.
+        unsafe { memory.Release(linkPointer(self.address), usize.From(self.size)) }
+    }
+
+    fn put(&self, at u64, value u64, width u64) void {
+        if width > self.size || at > self.size - width { panic("executable image is too small") }
+        var rest = value
+        var i u64 = 0
+        while i < width {
+            // SAFETY: The range lies inside the image.
+            unsafe {
+                const byte = u8.From(rest & 255) else { panic("byte is out of range") }
+                *pointerFromAddress<*u8>(usize.From(self.address + at + i)) = byte
+            }
+            rest = rest >> 8
+            i += 1
+        }
+    }
+
+    fn copy(&self, at u64, source u64, length u64) void {
+        if length > self.size || at > self.size - length { panic("executable image is too small") }
+        // SAFETY: The range lies inside the image, and callers own the source.
+        unsafe { copyMemory(linkPointer(self.address + at), linkPointer(source), usize.From(length)) }
+    }
+
+    fn text(&self, at u64, value String) void {
+        var i u64 = 0
+        while i < text.ByteLen(value) {
+            self.put(at + i, packageByteAt(value, i), 1)
+            i += 1
+        }
+    }
+}
+
+fn linkSectionNames() String {
+    // One name per header, and the three tables that follow the loaded parts.
+    " .note.gnu.build-id .interp .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn" +
+        " .text .plt .rodata .eh_frame_hdr .eh_frame .tdata .tbss .init_array .fini_array .data.rel.ro" +
+        " .dynamic .got .data .bss .symtab .strtab .shstrtab "
+}
+
+/// The symbol table for debuggers: name, information, section, value and size.
+fn linkListSymbols(&link nativeLink, &names wordTable, &symbols wordTable, &size u64) u64 {
+    var object u64 = 0
+    while object < link.objects.len() {
+        const first = link.objects.at(object + 1)
+        const count = link.objects.at(object + 5)
+        var i u64 = 1
+        while i < count {
+            const symbol = link.objects.at(object + 3) + i * 24
+            i += 1
+            const kind = linkByte(symbol + 4) & 15
+            const section = linkHalf(symbol + 6)
+            const name = link.objects.at(object + 6) + linkWord(symbol)
+            const limit = link.objects.at(object + 6) + link.objects.at(object + 7)
+            const length = linkNameLength(name, limit) else { return 0 }
+            if length == 0 || kind == 3 || linkStarts(name, length, ".L") continue
+            if kind == 4 {
+                linkListSymbol(&names, &symbols, &size, name, length, linkByte(symbol + 4), 0xfff1, 0, 0)
+                continue
+            }
+            if section == 0 || section >= link.objects.at(object + 2) continue
+            const at = (first + section) * linkSectionFields()
+            if link.sections.at(at + 2) == 0 continue
+            linkListSymbol(&names, &symbols, &size, name, length, linkByte(symbol + 4),
+                linkKindPart(link.sections.at(at + 2)),
+                link.sections.at(at + 6) + linkLong(symbol + 8), linkLong(symbol + 16))
+        }
+        object += linkObjectFields()
+    }
+    const locals = symbols.len() / 6
+    var id u64 = 0
+    while id < link.globals.len() / linkGlobalFields() {
+        const name = linkGlobal(&link, id, 0)
+        const length = linkGlobal(&link, id, 1)
+        const definition = linkDefinition(&link, id)
+        if definition.information != 0 {
+            linkListSymbol(&names, &symbols, &size, name, length, definition.information,
+                definition.section, definition.value, definition.size)
+        }
+        id += 1
+    }
+    locals
+}
+
+fn linkListSymbol(
+    &names wordTable,
+    &symbols wordTable,
+    &size u64,
+    name u64,
+    length u64,
+    information u64,
+    section u64,
+    value u64,
+    extent u64
+) void {
+    discard names.add(name)
+    discard names.add(length)
+    discard symbols.add(size)
+    size += length + 1
+    discard symbols.add(information)
+    discard symbols.add(section)
+    discard symbols.add(value)
+    discard symbols.add(extent)
+    discard symbols.add(0)
+}
+
+/// How a symbol table describes a global. No information means no entry.
+struct linkGlobalValue {
+    information u64 = 0
+    section u64 = 0
+    value u64 = 0
+    size u64 = 0
+}
+
+fn linkDefinition(&link nativeLink, id u64) linkGlobalValue {
+    if linkGlobal(&link, id, 11) != 0 {
+        const symbol = linkSharedSymbol(&link, id)
+        return linkGlobalValue {
+            information = linkByte(symbol + 4)
+            section = linkPartNumber(.Zero)
+            value = linkGlobal(&link, id, 11)
+            size = linkLong(symbol + 16)
+        }
+    }
+    if linkGlobal(&link, id, 3) >= 2 {
+        const symbol = linkGlobal(&link, id, 5)
+        const object = linkGlobal(&link, id, 4) * linkObjectFields()
+        const at = (link.objects.at(object + 1) + linkHalf(symbol + 6)) * linkSectionFields()
+        if link.sections.at(at + 2) == 0 return linkGlobalValue {}
+        const thread = (linkByte(symbol + 4) & 15) == 6
+        const start = if thread { linkThreadStart(&link) } else { 0 }
+        return linkGlobalValue {
+            information = linkByte(symbol + 4)
+            section = linkKindPart(link.sections.at(at + 2))
+            value = link.sections.at(at + 6) + linkLong(symbol + 8) - start
+            size = linkLong(symbol + 16)
+        }
+    }
+    if linkGlobal(&link, id, 7) == 0 || linkGlobal(&link, id, 12) == 0 return linkGlobalValue {}
+    const kind = linkSharedKind(&link, id)
+    linkGlobalValue { information = 16 + if kind == 10 { 2 } else { kind } }
+}
+
+/// Lowest address of the thread data, which thread symbols count from.
+fn linkThreadStart(&link nativeLink) u64 {
+    var start u64 = 0
+    var i u64 = 0
+    while i < link.sections.len() {
+        const kind = link.sections.at(i + 2)
+        if (kind == 8 || kind == 9) && (start == 0 || link.sections.at(i + 6) < start) {
+            start = link.sections.at(i + 6)
+        }
+        i += linkSectionFields()
+    }
+    start
+}
+
+/// Distance from the thread pointer back to the start of the thread data.
+fn linkThreadSpan(&plan linkPlan) u64 {
+    const start = linkPlace(&plan, .ThreadData)
+    const end = linkPlace(&plan, .ThreadZero) + linkPlaceSize(&plan, .ThreadZero)
+    linkAlign(end - start, plan.threadAlign)
+}
+
+struct linkOutput {
+    image linkImage = linkImage {}
+    // Relocations that only add the load address, then the ones that name a symbol.
+    relative wordTable = newWordTable()
+    named wordTable = newWordTable()
+}
+
+fn linkWriteHeader(
+    &image linkImage,
+    index u64,
+    kind u64,
+    flags u64,
+    start u64,
+    end u64,
+    last u64,
+    align u64
+) void {
+    const at u64 = 64 + index * 56
+    image.put(at, kind, 4)
+    image.put(at + 4, flags, 4)
+    image.put(at + 8, start, 8)
+    image.put(at + 16, start, 8)
+    image.put(at + 24, start, 8)
+    image.put(at + 32, end - start, 8)
+    image.put(at + 40, last - start, 8)
+    image.put(at + 48, align, 8)
+}
+
+fn linkPartEnd(&plan linkPlan, part linkPart) u64 {
+    linkPlace(&plan, part) + linkPlaceSize(&plan, part)
+}
+
+fn linkWriteHeaders(&plan linkPlan, &image linkImage, sections u64) void {
+    image.put(0, 0x464c457f, 4)
+    image.put(4, 0x10102, 4)
+    image.put(16, 3, 2)
+    image.put(18, 62, 2)
+    image.put(20, 1, 4)
+    image.put(24, linkPlace(&plan, .Text), 8)
+    image.put(32, 64, 8)
+    image.put(40, sections, 8)
+    image.put(52, 64, 2)
+    image.put(54, 56, 2)
+    image.put(56, linkHeaderCount(), 2)
+    image.put(58, 64, 2)
+    image.put(60, 26, 2)
+    image.put(62, 25, 2)
+    const headers u64 = 64 + linkHeaderCount() * 56
+    const relocations = linkPartEnd(&plan, .Relocations)
+    const stubs = linkPartEnd(&plan, .Stubs)
+    const frames = linkPartEnd(&plan, .Frames)
+    const interpreter = linkPlace(&plan, .Interpreter)
+    const code = linkPlace(&plan, .Text)
+    const constants = linkPlace(&plan, .ReadOnly) / linkPage() * linkPage()
+    const thread = linkPlace(&plan, .ThreadData)
+    const writable = thread / linkPage() * linkPage()
+    const slots = linkPartEnd(&plan, .Slots)
+    const zero = linkPartEnd(&plan, .Zero)
+    const dynamic = linkPlace(&plan, .Dynamic)
+    const index = linkPlace(&plan, .FrameIndex)
+    const identity = linkPlace(&plan, .BuildId)
+    linkWriteHeader(&image, 0, 6, 4, 64, headers, headers, 8)
+    linkWriteHeader(&image, 1, 3, 4, interpreter, interpreter + 28, interpreter + 28, 1)
+    linkWriteHeader(&image, 2, 1, 4, 0, relocations, relocations, linkPage())
+    linkWriteHeader(&image, 3, 1, 5, code, stubs, stubs, linkPage())
+    linkWriteHeader(&image, 4, 1, 4, constants, frames, frames, linkPage())
+    linkWriteHeader(&image, 5, 1, 6, writable, plan.fileSize, zero, linkPage())
+    linkWriteHeader(&image, 6, 2, 6, dynamic, dynamic + linkDynamicSize(), dynamic + linkDynamicSize(), 8)
+    const threadEnd = linkPartEnd(&plan, .ThreadZero)
+    // Without thread data the header stays unused.
+    if threadEnd != thread {
+        linkWriteHeader(&image, 7, 7, 4, thread, linkPartEnd(&plan, .ThreadData), threadEnd, plan.threadAlign)
+    }
+    linkWriteHeader(&image, 8, 0x6474e550, 4, index, linkPartEnd(&plan, .FrameIndex), linkPartEnd(&plan, .FrameIndex), 4)
+    linkWriteHeader(&image, 9, 0x6474e552, 4, writable, slots, linkAlign(slots, linkPage()), 1)
+    linkWriteHeader(&image, 10, 4, 4, identity, identity + 36, identity + 36, 4)
+    // Without this header the system would make the stack executable.
+    linkWriteHeader(&image, 11, 0x6474e551, 6, 0, 0, 0, 16)
+}
+
+fn linkWriteEntry(&link nativeLink, &plan linkPlan, &image linkImage, main u64, start u64) void {
+    const at = linkPlace(&plan, .Text)
+    // Clear the frame, pass the loader's exit in r9, the arguments and the
+    // aligned stack, and no table functions; then take the address of main.
+    const code [27]u64 = [
+        0xf3, 0x0f, 0x1e, 0xfa, 0x31, 0xed, 0x49, 0x89, 0xd1, 0x5e, 0x48, 0x89, 0xe2, 0x48,
+        0x83, 0xe4, 0xf0, 0x50, 0x54, 0x45, 0x31, 0xc0, 0x31, 0xc9, 0x48, 0x8d, 0x3d
+    ]
+    var i usize = 0
+    while i < 27 {
+        image.put(at + u64.From(i), code[i], 1)
+        i += 1
+    }
+    const definition = linkDefinition(&link, main)
+    image.put(at + 27, linkFrom(definition.value, at + 31), 4)
+    image.put(at + 31, 0x15ff, 2)
+    const slot = linkPlace(&plan, .Slots) + (linkGlobal(&link, start, 9) - 1) * 8
+    image.put(at + 33, slot - (at + 37), 4)
+    image.put(at + 37, 0xf4, 1)
+}
+
+fn linkWriteDynamic(&link nativeLink, &plan linkPlan, &image linkImage, relative u64) void {
+    image.text(linkPlace(&plan, .Interpreter), "/lib64/ld-linux-x86-64.so.2")
+    var i u64 = 0
+    var string u64 = linkPlace(&plan, .Strings) + 1
+    while i < plan.strings.len() {
+        image.copy(string, plan.strings.at(i), plan.strings.at(i + 1))
+        string += plan.strings.at(i + 1) + 1
+        i += 2
+    }
+    const table = linkPlace(&plan, .Hash)
+    const chains = table + 24 + plan.buckets * 4
+    image.put(table, plan.buckets, 4)
+    image.put(table + 4, plan.imported + 1, 4)
+    image.put(table + 8, 1, 4)
+    image.put(table + 12, 6, 4)
+    var filter u64 = 0
+    i = 0
+    while i < plan.dynamic.len() {
+        const id = plan.dynamic.at(i)
+        const at = linkPlace(&plan, .Symbols) + (i + 1) * 24
+        const definition = linkDefinition(&link, id)
+        image.put(at, plan.names.at(i), 4)
+        image.put(at + 4, definition.information, 1)
+        image.put(at + 6, definition.section, 2)
+        image.put(at + 8, definition.value, 8)
+        image.put(at + 16, definition.size, 8)
+        image.put(linkPlace(&plan, .Versions) + (i + 1) * 2, linkVersionNumber(&link, &plan, id), 2)
+        if i >= plan.imported {
+            const hash = linkGlobal(&link, id, 2)
+            const bucket = hash % plan.buckets
+            filter = filter | (irBit() << (hash % 64)) | (irBit() << ((hash >> 6) % 64))
+            const head = table + 24 + bucket * 4
+            if linkWord(image.address + head) == 0 { image.put(head, i + 1, 4) }
+            const last = i + 1 == plan.dynamic.len() ||
+                linkGlobal(&link, plan.dynamic.at(i + 1), 2) % plan.buckets != bucket
+            const chain u64 = if last { hash | 1 } else { (hash | 1) - 1 }
+            image.put(chains + (i - plan.imported) * 4, chain, 4)
+        }
+        i += 1
+    }
+    image.put(table + 16, filter, 8)
+    linkWriteNeeded(&link, &plan, &image)
+    linkWriteTags(&link, &plan, &image, relative)
+}
+
+/// Versions are numbered from two in the order the program first needs them.
+fn linkVersionNumber(&link nativeLink, &plan linkPlan, id u64) u64 {
+    if linkGlobal(&link, id, 7) == 0 return 1
+    const definition = linkVersion(&link, id)
+    var i u64 = 0
+    while i < plan.versions.len() {
+        if plan.versions.at(i + 1) == definition return i / 3 + 2
+        i += 3
+    }
+    panic("shared symbol has no version")
+}
+
+fn linkWriteNeeded(&link nativeLink, &plan linkPlan, &image linkImage) void {
+    var at = linkPlace(&plan, .Needed)
+    var library u64 = 0
+    var left = linkNeededCount(&link)
+    while library * linkLibraryFields() < link.libraries.len() {
+        const used = link.libraries.at(library * linkLibraryFields() + 7) != 0
+        library += 1
+        if !used continue
+        left -= 1
+        var count u64 = 0
+        var i u64 = 0
+        while i < plan.versions.len() {
+            if plan.versions.at(i) == library - 1 { count += 1 }
+            i += 3
+        }
+        image.put(at, 1, 2)
+        image.put(at + 2, count, 2)
+        image.put(at + 4, plan.needed.at(library - 1), 4)
+        image.put(at + 8, 16, 4)
+        if left != 0 { image.put(at + 12, 16 + count * 16, 4) }
+        at += 16
+        i = 0
+        while i < plan.versions.len() {
+            if plan.versions.at(i) == library - 1 {
+                count -= 1
+                image.put(at, linkWord(plan.versions.at(i + 1) + 8), 4)
+                image.put(at + 6, i / 3 + 2, 2)
+                image.put(at + 8, plan.versions.at(i + 2), 4)
+                if count != 0 { image.put(at + 12, 16, 4) }
+                at += 16
+            }
+            i += 3
+        }
+    }
+}
+
+fn linkWriteTags(&link nativeLink, &plan linkPlan, &image linkImage, relative u64) void {
+    var tags = newWordTable()
+    var library u64 = 0
+    while library * linkLibraryFields() < link.libraries.len() {
+        if link.libraries.at(library * linkLibraryFields() + 7) != 0 {
+            linkTag(&tags, 1, plan.needed.at(library))
+        }
+        library += 1
+    }
+    if linkPlaceSize(&plan, .Constructors) != 0 {
+        linkTag(&tags, 25, linkPlace(&plan, .Constructors))
+        linkTag(&tags, 27, linkPlaceSize(&plan, .Constructors))
+    }
+    if linkPlaceSize(&plan, .Destructors) != 0 {
+        linkTag(&tags, 26, linkPlace(&plan, .Destructors))
+        linkTag(&tags, 28, linkPlaceSize(&plan, .Destructors))
+    }
+    linkTag(&tags, 0x6ffffef5, linkPlace(&plan, .Hash))
+    linkTag(&tags, 5, linkPlace(&plan, .Strings))
+    linkTag(&tags, 6, linkPlace(&plan, .Symbols))
+    linkTag(&tags, 10, plan.stringSize)
+    linkTag(&tags, 11, 24)
+    linkTag(&tags, 21, 0)
+    linkTag(&tags, 7, linkPlace(&plan, .Relocations))
+    linkTag(&tags, 8, linkPlaceSize(&plan, .Relocations))
+    linkTag(&tags, 9, 24)
+    linkTag(&tags, 30, 8)
+    linkTag(&tags, 0x6ffffffb, 0x8000001)
+    linkTag(&tags, 0x6ffffffe, linkPlace(&plan, .Needed))
+    linkTag(&tags, 0x6fffffff, linkNeededCount(&link))
+    linkTag(&tags, 0x6ffffff0, linkPlace(&plan, .Versions))
+    linkTag(&tags, 0x6ffffff9, relative)
+    var i u64 = 0
+    while i < tags.len() {
+        image.put(linkPlace(&plan, .Dynamic) + i * 8, tags.at(i), 8)
+        i += 1
+    }
+}
+
+fn linkTag(&tags wordTable, tag u64, value u64) void {
+    discard tags.add(tag)
+    discard tags.add(value)
+}
+
+/// Fill the address table and the stubs that call through it.
+fn linkWriteSlots(&link nativeLink, &plan linkPlan, &output linkOutput) void {
+    const slots = linkPlace(&plan, .Slots)
+    var i u64 = 0
+    while i < plan.slots.len() {
+        const id = plan.slots.at(i)
+        const at = slots + i * 8
+        i += 1
+        if linkGlobal(&link, id, 7) != 0 {
+            linkNameRelocation(&output, at, linkGlobal(&link, id, 12), 6, 0)
+            continue
+        }
+        const value = linkDefinition(&link, id).value
+        if linkThreadGlobal(&link, id) {
+            output.image.put(at, linkWrap(value, linkWrap(~linkThreadSpan(&plan), 1)), 8)
+        } else {
+            output.image.put(at, value, 8)
+            discard output.relative.add(at)
+            discard output.relative.add(value)
+        }
+    }
+    i = 0
+    while i < plan.stubs.len() {
+        const at = linkPlace(&plan, .Stubs) + i * 16
+        const slot = slots + (linkGlobal(&link, plan.stubs.at(i), 9) - 1) * 8
+        // endbr64, then a jump through the slot.
+        output.image.put(at, 0x25fffa1e0ff3, 6)
+        output.image.put(at + 6, slot - (at + 10), 4)
+        output.image.put(at + 10, 0x0000441f0f66, 6)
+        i += 1
+    }
+    i = 0
+    while i < plan.copies.len() {
+        const id = plan.copies.at(i)
+        linkNameRelocation(&output, linkGlobal(&link, id, 11), linkGlobal(&link, id, 12), 5, 0)
+        i += 1
+    }
+}
+
+fn linkNameRelocation(&output linkOutput, at u64, symbol u64, type u64, addend u64) void {
+    discard output.named.add(at)
+    discard output.named.add((symbol << 32) | type)
+    discard output.named.add(addend)
+}
+
+/// Copy a section and apply its relocations.
+fn linkWriteSection(&link nativeLink, &plan linkPlan, &output linkOutput, object u64, section u64) void {
+    const at = section * linkSectionFields()
+    const contents = link.sections.at(at)
+    const place = link.sections.at(at + 6)
+    if linkZeroKind(link.sections.at(at + 2)) return
+    output.image.copy(place, contents, link.sections.at(at + 1))
+    const relocations = link.sections.at(at + 4)
+    const count = link.sections.at(at + 5)
+    const slots = linkPlace(&plan, .Slots)
+    var i u64 = 0
+    while i < count && !link.failed {
+        const relocation = relocations + i * 24
+        i += 1
+        const offset = linkLong(relocation)
+        const type = linkLong(relocation + 8) & 0xffffffff
+        const index = linkLong(relocation + 8) >> 32
+        const addend = linkLong(relocation + 16)
+        if type == 0 continue
+        const target = linkResolve(&link, object, index)
+        if link.failed return
+        const field = place + offset
+        const shared = target.shared
+        if type == 1 {
+            if shared != 0 {
+                linkNameRelocation(&output, field, linkGlobal(&link, shared - 1, 12), 1, addend)
+            } else {
+                const value = linkWrap(linkTargetAddress(&link, target), addend)
+                output.image.put(field, value, 8)
+                discard output.relative.add(field)
+                discard output.relative.add(value)
+            }
+            continue
+        }
+        if type == 2 || type == 4 {
+            const value = if shared == 0 {
+                linkTargetAddress(&link, target)
+            } else {
+                if type == 2 {
+                    linkGlobal(&link, shared - 1, 11)
+                } else {
+                    linkPlace(&plan, .Stubs) + (linkGlobal(&link, shared - 1, 10) - 1) * 16
+                }
+            }
+            output.image.put(field, linkFrom(linkWrap(value, addend), field), 4)
+            continue
+        }
+        const span = linkPlace(&plan, .ThreadData) + linkThreadSpan(&plan)
+        if type == 23 {
+            output.image.put(field, linkFrom(linkWrap(linkTargetAddress(&link, target), addend), span), 4)
+            continue
+        }
+        if shared == 0 && linkRelaxed(type, contents + offset, offset) {
+            const value = linkTargetAddress(&link, target)
+            const operation = linkByte(contents + offset - 2)
+            const operand = linkByte(contents + offset - 1)
+            if type == 22 {
+                // The distance from the thread pointer becomes part of the instruction.
+                const prefix = linkByte(contents + offset - 3)
+                output.image.put(field - 3, if prefix == 0x4c { 0x49 } else { 0x48 }, 1)
+                output.image.put(field - 2, if operation == 0x8b { 0xc7 } else { 0x81 }, 1)
+                output.image.put(field - 1, 0xc0 | ((operand >> 3) & 7), 1)
+                output.image.put(field, linkFrom(linkWrap(value, linkWrap(addend, 4)), span), 4)
+                continue
+            }
+            if operation == 0x8b {
+                output.image.put(field - 2, 0x8d, 1)
+            } else {
+                output.image.put(field - 2, 0xe867, 2)
+            }
+            output.image.put(field, linkFrom(linkWrap(value, addend), field), 4)
+            continue
+        }
+        const global = link.symbols.at(link.objects.at(object * linkObjectFields() + 8) + index)
+        const slot = slots + (linkGlobal(&link, global - 1, 9) - 1) * 8
+        output.image.put(field, linkFrom(linkWrap(slot, addend), field), 4)
+    }
+}
+
+fn linkWriteRelocations(&plan linkPlan, &output linkOutput) void {
+    var at = linkPlace(&plan, .Relocations)
+    var i u64 = 0
+    while i < output.relative.len() {
+        output.image.put(at, output.relative.at(i), 8)
+        output.image.put(at + 8, 8, 8)
+        output.image.put(at + 16, output.relative.at(i + 1), 8)
+        at += 24
+        i += 2
+    }
+    i = 0
+    while i < output.named.len() {
+        output.image.put(at, output.named.at(i), 8)
+        output.image.put(at + 8, output.named.at(i + 1), 8)
+        output.image.put(at + 16, output.named.at(i + 2), 8)
+        at += 24
+        i += 3
+    }
+    if at != linkPartEnd(&plan, .Relocations) { panic("executable relocations do not add up") }
+}
+
+/// Add modulo two to the power of 64, as addresses and negative addends do.
+fn linkWrap(left u64, right u64) u64 {
+    const low u64 = 0x7fffffffffffffff
+    ((left & low) + (right & low)) ^ ((left ^ right) & 0x8000000000000000)
+}
+
+/// The four byte distance from one address to another.
+fn linkFrom(target u64, place u64) u64 {
+    linkWrap(target, linkWrap(~place, 1)) & 0xffffffff
+}
+
+/// Sign extend a four byte distance.
+fn linkDistance(value u64) u64 {
+    if value < 0x80000000 return value
+    value | 0xffffffff00000000
+}
+
+/// Sort numbers in ascending order by merging runs.
+fn linkSort(&values wordTable) void {
+    var other = zeroWords(values.len())
+    var width u64 = 1
+    while width < values.len() {
+        var start u64 = 0
+        while start < values.len() {
+            const middle = if start + width < values.len() { start + width } else { values.len() }
+            const end = if middle + width < values.len() { middle + width } else { values.len() }
+            var left = start
+            var right = middle
+            var at = start
+            while at < end {
+                if right == end || left < middle && values.at(left) <= values.at(right) {
+                    other.set(at, values.at(left))
+                    left += 1
+                } else {
+                    other.set(at, values.at(right))
+                    right += 1
+                }
+                at += 1
+            }
+            start = end
+        }
+        var i u64 = 0
+        while i < values.len() {
+            values.set(i, other.at(i))
+            i += 1
+        }
+        width = width * 2
+    }
+}
+
+/// Write the sorted table that finds the frame description of an address.
+fn linkWriteFrameIndex(&plan linkPlan, &image linkImage) void {
+    const table = linkPlace(&plan, .FrameIndex)
+    const start = linkPlace(&plan, .Frames)
+    const end = linkPartEnd(&plan, .Frames) - 4
+    var entries = newWordTable()
+    var at = start
+    while at < end {
+        const length = linkWord(image.address + at)
+        // Alignment between the sections of two files leaves no gap of its own.
+        if length == 0 { panic("frame descriptions end early") }
+        if linkWord(image.address + at + 4) != 0 {
+            const function = linkWrap(at + 8, linkDistance(linkWord(image.address + at + 8)))
+            discard entries.add((function << 32) | at)
+        }
+        at += length + 4
+    }
+    linkSort(&entries)
+    image.put(table, 0x3b031b01, 4)
+    image.put(table + 4, linkFrom(start, table + 4), 4)
+    image.put(table + 8, entries.len(), 4)
+    var i u64 = 0
+    while i < entries.len() {
+        image.put(table + 12 + i * 8, linkFrom(entries.at(i) >> 32, table), 4)
+        image.put(table + 16 + i * 8, linkFrom(entries.at(i) & 0xffffffff, table), 4)
+        i += 1
+    }
+}
+
+fn linkWriteSectionHeader(
+    &image linkImage,
+    headers u64,
+    index u64,
+    kind u64,
+    flags u64,
+    start u64,
+    size u64,
+    other u64,
+    information u64,
+    align u64,
+    stride u64
+) void {
+    const at = headers + index * 64
+    image.put(at + 4, kind, 4)
+    image.put(at + 8, flags, 8)
+    if (flags & 2) != 0 { image.put(at + 16, start, 8) }
+    image.put(at + 24, start, 8)
+    image.put(at + 32, size, 8)
+    image.put(at + 40, other, 4)
+    image.put(at + 44, information, 4)
+    image.put(at + 48, align, 8)
+    image.put(at + 56, stride, 8)
+}
+
+/// Write the section headers, which tools read and the system ignores.
+fn linkWriteSections(&link nativeLink, &plan linkPlan, &image linkImage, headers u64) void {
+    // Kind, flags, linked section and stride of each part.
+    const kinds [22]u64 = [7, 1, 0x6ffffff6, 11, 3, 0x6fffffff, 0x6ffffffe, 4, 1, 1, 1, 1, 1, 1, 8, 14, 15, 1, 6, 1, 1, 8]
+    const flags [22]u64 = [2, 2, 2, 2, 2, 2, 2, 2, 6, 6, 2, 2, 2, 0x403, 0x403, 3, 3, 3, 3, 3, 3, 3]
+    const links [22]u64 = [0, 0, 4, 5, 0, 4, 5, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0]
+    const strides [22]u64 = [0, 0, 0, 24, 0, 2, 0, 24, 0, 16, 0, 0, 0, 0, 0, 8, 8, 0, 16, 8, 0, 0]
+    const aligns [22]u64 = [4, 1, 8, 8, 1, 2, 8, 8, 64, 16, 1, 4, 8, 1, 1, 8, 8, 1, 8, 8, 1, 1]
+    const inputs [22]u64 = [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 6, 0, 7, 8, 9, 10, 11, 12, 0, 0, 13, 14]
+    var i usize = 0
+    while i < 22 {
+        const index = u64.From(i) + 1
+        const information u64 = if index == 4 { 1 } else { if index == 7 { linkNeededCount(&link) } else { 0 } }
+        const kind = inputs[i]
+        const wanted u64 = if kind == 0 { 1 } else { linkKindAlign(&link, if kind == 5 { 1 } else { kind }, kind) }
+        linkWriteSectionHeader(&image, headers, index, kinds[i], flags[i], plan.places.at(index * 2),
+            plan.places.at(index * 2 + 1), links[i], information,
+            if wanted > aligns[i] { wanted } else { aligns[i] }, strides[i])
+        i += 1
+    }
+}
+
+/// Write the names of the sections into their headers and their table.
+fn linkWriteSectionNames(&image linkImage, headers u64, table u64) void {
+    const names = linkSectionNames()
+    var index u64 = 1
+    var i u64 = 0
+    var at u64 = table
+    while i < text.ByteLen(names) {
+        const byte = packageByteAt(names, i)
+        if byte == 32 {
+            at = table + i + 1
+            if i + 1 < text.ByteLen(names) { image.put(headers + index * 64, i + 1, 4) }
+            index += 1
+        } else {
+            image.put(at, byte, 1)
+            at += 1
+        }
+        i += 1
+    }
+}
+
+fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, start u64) void {
+    var names = newWordTable()
+    var symbols = newWordTable()
+    var nameSize u64 = 1
+    const locals = linkListSymbols(&link, &names, &symbols, &nameSize)
+    const table = linkAlign(plan.fileSize, 8)
+    const strings = table + (symbols.len() / 6 + 1) * 24
+    const sectionNames = strings + nameSize
+    const headers = linkAlign(sectionNames + text.ByteLen(linkSectionNames()), 8)
+    const size = headers + 26 * 64
+    // SAFETY: The image owns the new block and clears all of it.
+    unsafe {
+        const block = memory.Allocate(usize.From(size))
+        if isNull(block) {
+            linkFail(&link)
+            return
+        }
+        setMemory(block, 0, usize.From(size))
+        output.image.address = u64.From(pointerAddress(block))
+        output.image.size = size
+    }
+    var object u64 = 0
+    while object * linkObjectFields() < link.objects.len() {
+        const first = link.objects.at(object * linkObjectFields() + 1)
+        const count = link.objects.at(object * linkObjectFields() + 2)
+        var section u64 = 0
+        while section < count {
+            if link.sections.at((first + section) * linkSectionFields() + 2) != 0 {
+                linkWriteSection(&link, &plan, &output, object, first + section)
+            }
+            section += 1
+        }
+        object += 1
+    }
+    if link.failed return
+    linkWriteSlots(&link, &plan, &output)
+    linkWriteRelocations(&plan, &output)
+    linkWriteHeaders(&plan, &output.image, headers)
+    linkWriteEntry(&link, &plan, &output.image, main, start)
+    const relative = output.relative.len() / 2
+    linkWriteDynamic(&link, &plan, &output.image, relative)
+    linkWriteFrameIndex(&plan, &output.image)
+    linkWriteSections(&link, &plan, &output.image, headers)
+    var i u64 = 0
+    var at = table + 24
+    while i < symbols.len() {
+        output.image.put(at, symbols.at(i), 4)
+        output.image.put(at + 4, symbols.at(i + 1), 1)
+        output.image.put(at + 6, symbols.at(i + 2), 2)
+        output.image.put(at + 8, symbols.at(i + 3), 8)
+        output.image.put(at + 16, symbols.at(i + 4), 8)
+        at += 24
+        i += 6
+    }
+    i = 0
+    at = strings + 1
+    while i < names.len() {
+        output.image.copy(at, names.at(i), names.at(i + 1))
+        at += names.at(i + 1) + 1
+        i += 2
+    }
+    linkWriteSectionHeader(&output.image, headers, 23, 2, 0, table, strings - table, 24, locals + 1, 8, 24)
+    linkWriteSectionHeader(&output.image, headers, 24, 3, 0, strings, nameSize, 0, 0, 1, 0)
+    linkWriteSectionHeader(&output.image, headers, 25, 3, 0, sectionNames, text.ByteLen(linkSectionNames()), 0, 0, 1, 0)
+    linkWriteSectionNames(&output.image, headers, sectionNames)
+    linkWriteIdentity(&link, &plan, &output.image)
+}
+
+/// Name the build by the digest of everything else in the file.
+fn linkWriteIdentity(&link nativeLink, &plan linkPlan, &image linkImage) void {
+    const at = linkPlace(&plan, .BuildId)
+    image.put(at, 4, 4)
+    image.put(at + 4, 20, 4)
+    image.put(at + 8, 3, 4)
+    image.put(at + 12, 0x554e47, 4)
+    // SAFETY: The image stays alive and unchanged while its bytes are copied.
+    unsafe {
+        const data = pointerFromAddress<*const u8>(usize.From(image.address))
+        const copied = bytes.CopyFromRaw(data, image.size) else error {
+            discard error
+            linkFail(&link)
+            return
+        }
+        var hash = bytes.NewSha256()
+        const written = fnshcache.WriteBytes(&hash, copied)
+        const digest = hash.Finish() else error {
+            discard error
+            linkFail(&link)
+            return
+        }
+        if !written {
+            linkFail(&link)
+            return
+        }
+        var i u64 = 0
+        while i < 20 {
+            const byte = digest.At(i) else error {
+                discard error
+                linkFail(&link)
+                return
+            }
+            image.put(at + 16 + i, byte, 1)
+            i += 1
+        }
+    }
+}
+
+/// The directory of the C library that the loader named in the executable uses.
+fn linkLibraryDirectory() Option<String> {
+    if !fnshcache.ProgramFile("/lib64/ld-linux-x86-64.so.2") return .None
+    for directory in ["/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64"] {
+        if isRegularFile(path.Join(directory, "libc.so.6")) return .Some(text.Copy(directory))
+    }
+    .None
+}
+
+/// Link objects and the runtime archive into an executable, and list the
+/// files that decided its contents. Return false when the C compiler has to
+/// link instead.
+fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, &used arena<String>) bool {
+    const directory = linkLibraryDirectory() else { return false }
+    var link = nativeLink {}
+    link.table = zeroWords(linkBuckets())
+    const main = linkLiteralGlobal(&link, "main")
+    const start = linkLiteralGlobal(&link, "__libc_start_main")
+    var i u64 = 0
+    while i < objects.len() && !link.failed {
+        const object = cStringAt(&objects, i)
+        const map = linkMap(&link, object)
+        if !link.failed { linkReadMapped(&link, map, false) }
+        i += 1
+    }
+    if link.failed return false
+    const library = linkMap(&link, archive)
+    if !link.failed { linkReadMapped(&link, library, true) }
+    if link.failed || linkGlobal(&link, main, 3) < 2 || linkGlobal(&link, start, 3) >= 2 return false
+    for name in ["libc.so.6", "libm.so.6"] {
+        const file = path.Join(directory, name)
+        if !link.failed { linkReadLibrary(&link, file) }
+        discard used.add($file)
+    }
+    if link.failed || !linkShared(&link, start) return false
+    const version = linkVersion(&link, start)
+    const names = link.libraries.at((linkGlobal(&link, start, 7) - 1) * linkLibraryFields() + 3)
+    // Older libraries run constructors through code that the program must bring.
+    if version == 0 || !linkNamed(names + linkWord(version + linkWord(version + 12)), 10, "GLIBC_2.34") return false
+
+    var plan = linkPlan {}
+    linkNeedSlot(&link, &plan, start)
+    linkNeedDynamic(&link, &plan, start)
+    var object u64 = 0
+    while object * linkObjectFields() < link.objects.len() && !link.failed {
+        const first = link.objects.at(object * linkObjectFields() + 1)
+        const count = link.objects.at(object * linkObjectFields() + 2)
+        var section u64 = 0
+        while section < count && !link.failed {
+            const kind = link.sections.at((first + section) * linkSectionFields() + 2)
+            if kind != 0 { linkScanSection(&link, &plan, object, first + section) }
+            if kind == 7 && !link.failed { linkCountFrames(&link, &plan, first + section) }
+            section += 1
+        }
+        object += 1
+    }
+    if link.failed return false
+    linkPlanDynamic(&link, &plan)
+    if link.failed return false
+    linkPlanPlaces(&link, &plan)
+    // Every distance in the file has to fit into four signed bytes.
+    if linkPartEnd(&plan, .Zero) > nativeCodeLimit() return false
+    var output = linkOutput {}
+    linkBuild(&link, &plan, &output, main, start)
+    if link.failed return false
+    writeObjectFile(outputPath, output.image.address, output.image.size)
+}

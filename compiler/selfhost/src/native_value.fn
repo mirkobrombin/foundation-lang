@@ -3,22 +3,24 @@ package foundation.compiler
 import std.text
 
 fn nativeOperand(&function firFunction, id u64) firExpressionValue {
-    const firExpression { value type span } = cExpressionAt(&function, id)
-    discard type
-    discard span
-    value
+    var selected = match function.expressions.take(id) {
+        None: panic("FIR expression slot is empty")
+        Some(found): found
+    }
+    const result = firCopyOperand(&selected)
+    function.expressions.restore(id, $selected)
+    result
 }
 
 fn nativeLocalID(&function firFunction, id u64) Option<u64> {
-    match nativeOperand(&function, id) {
-        Local(local): .Some(local.local)
-        Read(local): {
-            var type = cLocalTypeAt(&function, local.local)
-            if nativeScalarLoan(&type) return .None
-            .Some(local.local)
-        }
-        _: .None
+    const glance = firGlanceAt(&function, id)
+    const local = glance.local else { return .None }
+    if glance.moved return .None
+    if glance.loaned {
+        var type = cLocalTypeAt(&function, local)
+        if nativeScalarLoan(&type) return .None
     }
+    .Some(local)
 }
 
 fn nativeSlot(&machine nativeMachine, local u64) u64 {
@@ -27,7 +29,9 @@ fn nativeSlot(&machine nativeMachine, local u64) u64 {
 
 fn nativeGuard(&machine nativeMachine, success u64, span sourceSpan, message String) void {
     const branch = x64Branch(&machine, success ^ 1)
+    const deferred = machine.deferTrace
     discard machine.sites.traps.add(nativeTrap {
+        deferred = deferred
         branch = branch
         position = span
         message = text.Copy(message)
@@ -61,6 +65,11 @@ fn nativeIndex(
             return .Some(nativeAddress { offset = base stride = width indirect = true })
         }
         None: {}
+    }
+    if nativeArrayLoan(&sequence) || nativeAlias(&machine, local) {
+        var array = nativeSequenceType(&sequence)
+        if !monomorphU64Present(nativeArrayStride(&array)) return .None
+        return nativeFieldIndex(&machine, &function, index, span, depth)
     }
     const stride = nativeArrayStride(&sequence) else { return .None }
     match machine.induction {
@@ -201,7 +210,7 @@ fn nativeBinary(
     span sourceSpan,
     kind semanticTypeKind
 ) bool {
-    if firFloatingKind(kind) { return nativeFloatBinary(&machine, op, kind.Matches("F64")) }
+    if firFloatingKind(kind) { return nativeFloatBinary(&machine, op, kind == .F64) }
     if !nativeScalar(kind) || !nativeArithmetic(&machine, op, span, kind) return false
     nativeCheckNarrow(&machine, kind, span)
     !machine.failed
@@ -277,8 +286,10 @@ fn nativeImmediate(
     &machine nativeMachine,
     &function firFunction,
     binary firBinaryExpression,
+    kind semanticTypeKind,
     span sourceSpan,
-    depth u64
+    depth u64,
+    pair bool
 ) Option<bool> {
     const immediate = nativeConstant(&machine, &function, binary.right) else { return .None }
     if immediate > 2147483647 return .None
@@ -288,14 +299,30 @@ fn nativeImmediate(
         BitwiseAnd: 0x2548
         _: { return .None }
     }
-    if opcode == 0x2d48 && nativeOffset(&machine, &function, binary.left, immediate, span) {
-        return .Some(true)
+    if pair {
+        const field = match nativeOperand(&function, binary.left) {
+            Field(found): found
+            _: { return .None }
+        }
+        if !nativeWordField(&machine, &function, field, true) return .None
+    } else {
+        if kind == .Usize && opcode == 0x2d48 && nativeOffset(&machine, &function,
+            binary.left, immediate, span) { return .Some(true) }
+        if !nativeValue(&machine, &function, binary.left, depth + 1) {
+            return .Some(false)
+        }
     }
-    if !nativeValue(&machine, &function, binary.left, depth + 1) return .Some(false)
-    x64(&machine, opcode, 2)
-    x64(&machine, immediate, 4)
+    if immediate < 128 {
+        x64(&machine, 0x8348, 2)
+        x64(&machine, 0xc0 + ((opcode >> 8) & 56), 1)
+        x64(&machine, immediate, 1)
+    } else {
+        x64(&machine, opcode, 2)
+        x64(&machine, immediate, 4)
+    }
     if opcode != 0x2548 {
-        nativeGuard(&machine, 0x83, span, "arithmetic error: usize overflow")
+        const success u64 = if semanticSignedKind(kind) { 0x81 } else { 0x83 }
+        nativeGuard(&machine, success, span, firIntegerOverflow(kind))
     }
     .Some(true)
 }
@@ -307,7 +334,10 @@ fn nativePair(
     right u64,
     depth u64
 ) bool {
-    if !machine.expressionWrites {
+    if !machine.expressionWrites || match nativeWordHome(&machine, &function, right) {
+        Some(_): true
+        None: false
+    } {
         match nativeLocalID(&function, left) {
             Some(local): {
                 const type = cLocalTypeAt(&function, local)
@@ -322,6 +352,37 @@ fn nativePair(
         }
     }
     if !nativeValue(&machine, &function, left, depth + 1) return false
+    match nativeLocalID(&function, right) {
+        Some(local): {
+            const type = cLocalTypeAt(&function, local)
+            if nativeValueWord(type.kind) &&
+                nativeExtendOpcode(type.kind) == 0 {
+                x64(&machine, 0xc18948, 3)
+                nativeTransfer(&machine, local, false, false)
+                return true
+            }
+        }
+        None: {}
+    }
+    const firExpression { value type span } = cExpressionAt(&function, right)
+    match value {
+        Binary(binary): {
+            if type.kind == .Usize && depth < 127 {
+                match nativeImmediate(&machine, &function, binary, type.kind,
+                    span, depth + 1, true) {
+                    Some(ok): { return ok }
+                    None: {}
+                }
+            }
+        }
+        Field(field): {
+            if type.kind == .Usize &&
+                nativeWordField(&machine, &function, field, true) {
+                return !machine.failed
+            }
+        }
+        _: {}
+    }
     x64(&machine, 0x50, 1)
     if !nativeValue(&machine, &function, right, depth + 1) return false
     x64(&machine, 0x59, 1)
@@ -338,6 +399,39 @@ fn nativeValue(&machine nativeMachine, &function firFunction, id u64, depth u64)
         x64(&machine, 0xc0, 1)
     }
     !machine.failed
+}
+
+fn nativeIndexedRead(
+    &machine nativeMachine,
+    compare u64,
+    &function firFunction,
+    id u64,
+    depth u64
+) Option<bool> {
+    const binary = match nativeOperand(&function, id) {
+        Binary(value): value
+        _: { return .None }
+    }
+    if !match binary.operation { Add: true _: false } return .None
+    var pointer = cExpressionTypeAt(&function, binary.left)
+    if pointer.kind != .Raw &&
+        pointer.kind != .RawConst return .None
+    const width = nativeElementStride(&pointer) else { return .None }
+    if width != 8 return .None
+    const local = nativeLocalID(&function, binary.right) else { return .None }
+    const index = nativeResident(&machine, local)
+    if index < 8 || index > 15 return .None
+    if !nativeValue(&machine, &function, binary.left, depth + 2) {
+        return .Some(false)
+    }
+    if compare == 0 {
+        x64(&machine, 0x048b4a, 3)
+    } else {
+        x64(&machine, 0x3b4e, 2)
+        x64(&machine, 4 + (compare - 8) * 8, 1)
+    }
+    x64(&machine, 0xc0 + (index - 8) * 8, 1)
+    .Some(!machine.failed)
 }
 
 fn nativeEmitValue(
@@ -375,7 +469,7 @@ fn nativeEmitValue(
         RawPointer(pointer): { return nativeSequence(&machine, &function, pointer.base) }
         Floating(literal): {
             const bits = firFloatingBits(type.kind, literal.text) else { return false }
-            const wide = type.kind.Matches("F64")
+            const wide = type.kind == .F64
             x64(&machine, if wide { 0xb848 } else { 0xb8 }, if wide { 2 } else { 1 })
             x64(&machine, bits, if wide { 8 } else { 4 })
         }
@@ -388,6 +482,13 @@ fn nativeEmitValue(
                 const query = firMeasureValue(&function, unary.operand, true)
                 return nativeMeasure(&machine, &function, query, depth)
             }
+            if match unary.operation { Dereference: true _: false } {
+                match nativeIndexedRead(&machine, 0, &function,
+                    unary.operand, depth) {
+                    Some(ok): { return ok }
+                    None: {}
+                }
+            }
             if !nativeValue(&machine, &function, unary.operand, depth + 1) return false
             return nativeUnary(&machine, type.kind, unary.operation, span)
         }
@@ -395,6 +496,10 @@ fn nativeEmitValue(
             const width = firScalarBytes(type.kind, 64) else { return false }
             if !firIsPlaceExpression(&function, field.base) {
                 return nativeProjectTemporary(&machine, &function, field, width, .Scalar)
+            }
+            if width == 8 &&
+                nativeWordField(&machine, &function, field, false) {
+                return !machine.failed
             }
             match nativeFieldAddress(&machine, &function, field) {
                 Some(offset): nativeLoadField(&machine, offset, width)
@@ -415,7 +520,7 @@ fn nativeEmitValue(
             return nativeChoice(&machine, &function, choice, .Scalar, 0, depth)
         }
         Integer(integer): {
-            if type.kind.Matches("I32") {
+            if type.kind == .I32 {
                 const modulus u64 = 4294967296
                 if integer.magnitude > 2147483648 return false
                 const bits = if integer.negative {
@@ -477,8 +582,8 @@ fn nativeEmitValue(
             if !nativeDirect(&machine, &function, &call, span, depth, .Registers(mask)) {
                 return false
             }
-            if type.kind.Matches("U32") { x64(&machine, 0xc089, 2) }
-            if type.kind.Matches("Bool") { x64(&machine, 0xc0b60f, 3) }
+            if type.kind == .U32 { x64(&machine, 0xc089, 2) }
+            if type.kind == .Bool { x64(&machine, 0xc0b60f, 3) }
             return !machine.failed
         }
         Read(local): {
@@ -503,7 +608,7 @@ fn nativeEmitValue(
             x64Indexed(&machine, offset, .Load(0))
         }
         Binary(binary): {
-            if type.kind.Matches("Bool") {
+            if type.kind == .Bool {
                 if firLogical(binary.operation) {
                     return nativeLogical(&machine, &function, binary, depth)
                 }
@@ -518,9 +623,9 @@ fn nativeEmitValue(
             }
             if firFloatingKind(type.kind) {
                 if !nativePair(&machine, &function, binary.left, binary.right, depth) return false
-                return nativeFloatBinary(&machine, binary.operation, type.kind.Matches("F64"))
+                return nativeFloatBinary(&machine, binary.operation, type.kind == .F64)
             }
-            if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+            if type.kind == .Raw || type.kind == .RawConst {
                 var pointer = type
                 return nativePointerOffset(&machine, &function, binary, &pointer, depth)
             }
@@ -540,8 +645,14 @@ fn nativeEmitValue(
                 }
                 None: {}
             }
-            if type.kind.Matches("Usize") {
-                match nativeImmediate(&machine, &function, binary, span, depth) {
+            if nativeWideInteger(type.kind) {
+                match nativeImmediate(&machine, &function, binary, type.kind,
+                    span, depth, false) {
+                    Some(emitted): { return emitted }
+                    None: {}
+                }
+                match nativeWordArithmetic(
+                    &machine, &function, binary, type.kind, span, depth) {
                     Some(emitted): { return emitted }
                     None: {}
                 }
@@ -644,6 +755,44 @@ fn nativeCompareRegisters(
     true
 }
 
+fn nativeCompareWord(
+    &machine nativeMachine,
+    &function firFunction,
+    binary firBinaryExpression,
+    depth u64
+) Option<bool> {
+    match nativeLocalID(&function, binary.right) {
+        Some(local): {
+            const reg = nativeResident(&machine, local)
+            if reg == 0 return .None
+            if !nativeValue(&machine, &function, binary.left, depth + 1) {
+                return .Some(false)
+            }
+            x64(&machine, 0x394c, 2)
+            x64(&machine, 0xc0 + (reg - 8) * 8, 1)
+            return .Some(true)
+        }
+        None: {}
+    }
+    const local = nativeLocalID(&function, binary.left) else { return .None }
+    const reg = nativeResident(&machine, local)
+    if reg == 0 return .None
+    const unary = match nativeOperand(&function, binary.right) {
+        Unary(found): found
+        _: { return .None }
+    }
+    if !match unary.operation { Dereference: true _: false } return .None
+    const sum = match nativeOperand(&function, unary.operand) {
+        Binary(found): found
+        _: { return .None }
+    }
+    match nativeLocalID(&function, sum.left) {
+        None: { return .None }
+        Some(value): { discard value }
+    }
+    nativeIndexedRead(&machine, reg, &function, unary.operand, depth + 1)
+}
+
 fn nativeComparison(
     &machine nativeMachine,
     &function firFunction,
@@ -651,7 +800,7 @@ fn nativeComparison(
     depth u64
 ) Option<u64> {
     const operand = cExpressionTypeAt(&function, binary.left)
-    if operand.kind.Matches("EnumValue") {
+    if operand.kind == .EnumValue {
         if !firBoolAt(&machine.tagOnly, operand.declaration) return .None
         if !nativeVariant(&machine, &function, binary.left, depth + 1) return .None
         const base = machine.frameBytes
@@ -667,12 +816,12 @@ fn nativeComparison(
             _: .None
         }
     }
-    if operand.kind.Matches("StringValue") {
+    if operand.kind == .StringValue {
         return nativeStringComparison(&machine, &function, binary, depth)
     }
     if firFloatingKind(operand.kind) {
         if !nativePair(&machine, &function, binary.left, binary.right, depth) return .None
-        return nativeFloatCompare(&machine, binary.operation, operand.kind.Matches("F64"))
+        return nativeFloatCompare(&machine, binary.operation, operand.kind == .F64)
     }
     if semanticSignedKind(operand.kind) {
         if !nativePair(&machine, &function, binary.left, binary.right, depth) return .None
@@ -710,8 +859,32 @@ fn nativeComparison(
         }
     } else {
         if !nativeCompareRegisters(&machine, &function, binary) {
-            if !nativePair(&machine, &function, binary.left, binary.right, depth) return .None
-            x64(&machine, 0xc13948, 3)
+            var compared = false
+            if operand.kind == .Usize {
+                match nativeCompareWord(&machine, &function, binary, depth) {
+                    Some(ok): {
+                        if !ok return .None
+                        compared = true
+                    }
+                    None: {}
+                }
+            }
+            if !compared {
+                match nativeCompareHome(&machine, &function, binary, depth) {
+                    Some(ok): {
+                        if !ok return .None
+                        compared = true
+                    }
+                    None: {}
+                }
+            }
+            if !compared {
+                if !nativePair(&machine, &function,
+                    binary.left, binary.right, depth) {
+                    return .None
+                }
+                x64(&machine, 0xc13948, 3)
+            }
         }
     }
     match binary.operation {

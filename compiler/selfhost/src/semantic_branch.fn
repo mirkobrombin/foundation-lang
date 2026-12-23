@@ -84,7 +84,7 @@ fn semanticAnalyzeValueBranch(
             &analyzer.state.resultOutstanding, beforeCount)
         moves = semanticMovePrefix(&analyzer.state.moveStates, beforeCount)
         loans = semanticLoanPrefix(&analyzer.state.loanStates, beforeCount)
-        terminates = blockTerminates || type.kind.Matches("Never")
+        terminates = blockTerminates || type.kind == .Never
         borrowedClosure = semanticBoolAt(
             &analyzer.model.expressionBorrowedClosures, value)
     }
@@ -200,7 +200,7 @@ fn analyzeSemanticConditional(
     )
     const thenTerminates = thenState.terminates
     const elseTerminates = elseState.terminates
-    if !thenState.type.kind.Matches("Never") && !elseState.type.kind.Matches("Never") {
+    if thenState.type.kind != .Never && elseState.type.kind != .Never {
         requireSameSemanticType(
             &analyzer,
             &source,
@@ -239,7 +239,7 @@ fn analyzeSemanticConditional(
         expression,
         thenState.borrowedClosure || elseState.borrowedClosure
     )
-    if thenState.type.kind.Matches("Never") {
+    if thenState.type.kind == .Never {
         return copySemanticType(&elseState.type)
     }
     copySemanticType(&thenState.type)
@@ -340,7 +340,7 @@ fn semanticMatchLiteralAt(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -355,7 +355,7 @@ fn semanticMatchBindingType(
     var result = copySemanticType(&payload)
     if borrowed && !isCopySemanticParameterType(
         &analyzer, &source, &result) {
-        if result.kind.Matches("Own") && result.arguments.len() == 1 {
+        if result.kind == .Own && result.arguments.len() == 1 {
             result = semanticTypeArgument(&result, 0)
         }
         result = unarySemanticType(.View, $result)
@@ -390,7 +390,7 @@ fn analyzeSemanticMatchGuard(
         var guardType = copySemanticType(&payload)
         var readBinding = false
         if !isCopySemanticParameterType(&analyzer, &source, &guardType) {
-            if guardType.kind.Matches("Own") && guardType.arguments.len() == 1 {
+            if guardType.kind == .Own && guardType.arguments.len() == 1 {
                 guardType = semanticTypeArgument(&guardType, 0)
             }
             guardType = unarySemanticType(.View, $guardType)
@@ -432,8 +432,7 @@ fn analyzeSemanticMatchGuard(
         &analyzer.state.moveStates, moveCount)
     var index u64 = 0
     while index < movesBeforeGuard.len() {
-        if !semanticMoveAt(&movesBeforeGuard, index).Matches(
-            semanticMoveAt(&movesAfterGuard, index).Name()) {
+        if semanticMoveAt(&movesBeforeGuard, index) != semanticMoveAt(&movesAfterGuard, index) {
             analyzer.diagnostics.reportError(
                 "FDN2228",
                 "match guard cannot move binding " +
@@ -477,10 +476,10 @@ fn analyzeSemanticMatch(
     var value = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, matchValue.value, .Consume)
     var matchedType = copySemanticType(&value)
-    const borrowed = (value.kind.Matches("View") || value.kind.Matches("Edit")) &&
+    const borrowed = (value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1
     if borrowed { matchedType = semanticTypeArgument(&value, 0) }
-    if !matchedType.kind.Matches("EnumValue") ||
+    if matchedType.kind != .EnumValue ||
         matchedType.declaration >= source.enums.len() {
         analyzer.diagnostics.reportError(
             "FDN2037", "match requires an enum value", span)
@@ -607,7 +606,7 @@ fn analyzeSemanticMatch(
                     Some(value): {
                         payload = value
                         payloadPresent = true
-                        if payload.kind.Matches("Void") &&
+                        if payload.kind == .Void &&
                             semanticEnumIsResult(&source, enumType) {
                             payloadPresent = false
                         }
@@ -724,7 +723,7 @@ fn analyzeSemanticMatch(
                             if unconditional && literal.valid && !duplicateLiteral {
                                 discard literalPatterns.add(text.Copy(key))
                             }
-                            if unconditional && payload.kind.Matches("Bool") {
+                            if unconditional && payload.kind == .Bool {
                                 const trueKey = format.U64(resolvedVariant) + ":bool:true"
                                 const falseKey = format.U64(resolvedVariant) + ":bool:false"
                                 if semanticStringContains(&literalPatterns, trueKey) &&
@@ -787,7 +786,7 @@ fn analyzeSemanticMatch(
                 if expected.present {
                     armExpected = expectedSemanticType(&expected.type)
                 } else {
-                    if !result.kind.Matches("Invalid") {
+                    if result.kind != .Invalid {
                         armExpected = expectedSemanticType(&result)
                     }
                 }
@@ -807,7 +806,7 @@ fn analyzeSemanticMatch(
             }
         }
         const scopeIndex = analyzer.state.scopes.len() - 1
-        const terminates = blockTerminates || armType.kind.Matches("Never")
+        const terminates = blockTerminates || armType.kind == .Never
         if terminates { armType = neverSemanticType() }
         var armDrops = semanticScopeDropsAt(
             &analyzer, &source, scopeIndex)
@@ -850,11 +849,11 @@ fn analyzeSemanticMatch(
             )
             mergedTerminates = mergedTerminates && terminates
         }
-        const unsetResult = result.kind.Matches("Invalid") || result.kind.Matches("Never")
+        const unsetResult = result.kind == .Invalid || result.kind == .Never
         if unsetResult {
             result = copySemanticType(&armType)
         }
-        if !unsetResult && !armType.kind.Matches("Never") {
+        if !unsetResult && armType.kind != .Never {
             requireSameSemanticType(
                 &analyzer,
                 &source,
@@ -922,10 +921,10 @@ fn reportSemanticVariantBinding(
     span sourceSpan
 ) void {
     var base = copySemanticType(&payload)
-    while (base.kind.Matches("Own") || base.kind.Matches("View")) && base.arguments.len() == 1 {
+    while (base.kind == .Own || base.kind == .View) && base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
-    if !base.kind.Matches("EnumValue") return
+    if base.kind != .EnumValue return
     match findSemanticVariant(&source, base.declaration, binding) {
         None: {
             return

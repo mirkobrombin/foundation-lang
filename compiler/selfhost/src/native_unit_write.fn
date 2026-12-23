@@ -123,6 +123,16 @@ struct nativeUnitWriter {
             if !ok return false
             i += 1
         }
+        if !self.word(sites.lineOrigin) return false
+        if !self.count(sites.lines.len()) return false
+        i = 0
+        while i < sites.lines.len() {
+            const item = sites.lines.take(i) else { return false }
+            sites.lines.restore(i, item)
+            if !self.layout.rel32(code, item.offset, .SourceLine) return false
+            if !self.word(item.offset) || !self.word(item.line) return false
+            i += 1
+        }
         true
     }
 }
@@ -136,8 +146,9 @@ fn nativeEncodeUnit(&unit nativeUnit, &keys firCacheIndex) Option<own bytes.Byte
         layout = nativeUnitLayout { size = size entry = unit.entry }
     }
     const factory u64 = if unit.factory { 1 } else { 0 }
+    const lined u64 = if unit.lined { 1 } else { 0 }
     if !writer.word(nativeUnitMagic()) || !writer.word(unit.entry) return .None
-    if !writer.word(factory) || !writer.word(size) return .None
+    if !writer.word(factory) || !writer.word(lined) || !writer.word(size) return .None
     writer.data.Write(unit.code) else error { discard error return .None }
     var sites = replace unit.sites with nativeSites {}
     const encoded = writer.sites(unit.code, &sites, &keys)

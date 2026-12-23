@@ -528,8 +528,8 @@ struct firFunction {
     parameters own arena<u64>
     readParameters own arena<bool>
     locals own arena<firLocal>
-    expressions own arena<firExpression>
-    statements own arena<firStatement>
+    expressions own arena<own firExpression>
+    statements own arena<own firStatement>
     blocks own arena<firBlock>
     body u64
     exported bool
@@ -639,17 +639,19 @@ struct firContract {
 
 struct firProgram {
     instances firInstanceNames = firInstanceNames {}
-    transferWidths own semanticSymbolTable = newSemanticSymbolTableWithBuckets(1024)
-    enumUnions own semanticSymbolTable = newSemanticSymbolTableWithBuckets(1024)
+    transferWidths own semanticSymbolTable = newSemanticSymbolTable()
+    enumUnions own semanticSymbolTable = newSemanticSymbolTable()
     consumeBodies bool = false
+    // One C file holds every caller, so its functions need no external names.
+    wholeProgram bool = false
     emitNativeHeader bool = false
     nativeHeader String = ""
     debugSources own arena<String> = newArena<String>()
-    structs own arena<firStruct>
-    enums own arena<firEnum>
+    structs own arena<own firStruct>
+    enums own arena<own firEnum>
     contracts own arena<firContract>
     attributeDeclarations own arena<firAttributeDeclaration>
-    functions own arena<firFunction>
+    functions own arena<own firFunction>
     dataSymbols own arena<firDataSymbol>
     main u64
     targetArchitecture String
@@ -678,8 +680,8 @@ fn newFirFunction() firFunction {
         parameters = newArena<u64>()
         readParameters = newArena<bool>()
         locals = newArena<firLocal>()
-        expressions = newArena<firExpression>()
-        statements = newArena<firStatement>()
+        expressions = newArena<own firExpression>()
+        statements = newArena<own firStatement>()
         blocks = newArena<firBlock>()
         body = 0
         exported = false
@@ -708,11 +710,11 @@ fn newFirFunction() firFunction {
 
 fn newFirProgram() own firProgram {
     own firProgram {
-        structs = newArena<firStruct>()
-        enums = newArena<firEnum>()
+        structs = newArena<own firStruct>()
+        enums = newArena<own firEnum>()
         contracts = newArena<firContract>()
         attributeDeclarations = newArena<firAttributeDeclaration>()
-        functions = newArena<firFunction>()
+        functions = newArena<own firFunction>()
         dataSymbols = newArena<firDataSymbol>()
         main = 0
         targetArchitecture = ""

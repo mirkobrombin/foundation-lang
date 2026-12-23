@@ -54,7 +54,7 @@ fn goRenderField(
     }
     var baseType = cExpressionTypeAt(&function, base)
     var owned = goOwnedValue(&baseType)
-    if !owned.kind.Matches("StructValue") || owned.declaration >= program.structs.len() ||
+    if owned.kind != .StructValue || owned.declaration >= program.structs.len() ||
         field >= goStructFieldTotal(&program, owned.declaration) {
         goSourceFail(&emitter, "go-source cannot render a field access", span)
         return .None
@@ -136,7 +136,7 @@ fn goRenderBinary(
         return .Some(goIntegerHelper(&emitter, operation, &operandType) + "(" + leftText + ", " +
             rightText + ")")
     }
-    if operandType.kind.Matches("EnumValue") {
+    if operandType.kind == .EnumValue {
         return .Some("((" + leftText + ").tag " + goBinarySymbol(operation) +
             " (" + rightText + ").tag)")
     }

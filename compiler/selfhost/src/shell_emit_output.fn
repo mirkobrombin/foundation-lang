@@ -79,17 +79,17 @@ fn llvmShellOutputScalar(
     &type semanticType,
     failed bool
 ) void {
-    if type.kind.Matches("Void") || type.kind.Matches("Never") return
-    if type.kind.Matches("StringValue") {
+    if type.kind == .Void || type.kind == .Never return
+    if type.kind == .StringValue {
         llvmShellOutputText(&builder, &module, &program, &state, value, failed)
         return
     }
-    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+    if type.kind == .EnumValue && type.declaration < program.enums.len() {
         llvmShellOutputEnum(&builder, &module, &program, &state, value, &type, failed)
         return
     }
-    if isSemanticInteger(&type) || type.kind.Matches("Bool") {
-        const boolean = type.kind.Matches("Bool")
+    if isSemanticInteger(&type) || type.kind == .Bool {
+        const boolean = type.kind == .Bool
         const width = if boolean { "1" } else { llvmIntegerWidth(&program, &type) }
         const signed = isSignedSemanticInteger(&type)
         var extended = text.Copy(value)
@@ -123,12 +123,13 @@ fn llvmShellOutputResult(
     &module llvmModuleEmission,
     &program firProgram,
     &state llvmFunctionEmission,
-    value String,
+    address String,
     &type semanticType
 ) void {
-    const layout = llvmTypeName(&program, &type)
+    const tagAddress = llvmEnumTagAddress(
+        &program, &builder, &state, address, &type)
     const tag = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, tag + " = extractvalue " + layout + " " + value + ", 0")
+    llvmInstruction(&builder, &state, tag + " = load i32, ptr " + tagAddress)
     const failed = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, failed + " = icmp eq i32 " + tag + ", 1")
     const error = llvmNextBlock(&state, "fnsh.error")
@@ -137,18 +138,24 @@ fn llvmShellOutputResult(
     llvmConditionalBranch(&builder, &state, failed, error, success)
     llvmBlock(&builder, &state, error)
     var errorType = firEnumPayloadType(&program, type.declaration, 1)
-    if !errorType.kind.Matches("Void") {
-        const payload = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, payload + " = extractvalue " + layout + " " + value + ", 2")
-        llvmShellOutputScalar(&builder, &module, &program, &state, payload, &errorType, true)
+    if errorType.kind != .Void {
+        const field = llvmEnumPayloadAddress(
+            &program, &builder, &state, address, &type, 1)
+        const payload = llvmLoad(
+            &program, &builder, &state, &errorType, field)
+        llvmShellOutputScalar(
+            &builder, &module, &program, &state, payload, &errorType, true)
     }
     llvmBranch(&builder, &state, done)
     llvmBlock(&builder, &state, success)
     var successType = firEnumPayloadType(&program, type.declaration, 0)
-    if !successType.kind.Matches("Void") {
-        const payload = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, payload + " = extractvalue " + layout + " " + value + ", 1")
-        llvmShellOutputScalar(&builder, &module, &program, &state, payload, &successType, false)
+    if successType.kind != .Void {
+        const field = llvmEnumPayloadAddress(
+            &program, &builder, &state, address, &type, 0)
+        const payload = llvmLoad(
+            &program, &builder, &state, &successType, field)
+        llvmShellOutputScalar(
+            &builder, &module, &program, &state, payload, &successType, false)
     }
     llvmBranch(&builder, &state, done)
     llvmBlock(&builder, &state, done)
@@ -165,16 +172,18 @@ fn llvmEmitShellOutput(
     var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, id)
     if emitted.diverges return true
     var type = llvmExpressionTypeAt(&function, id)
-    if type.kind.Matches("Void") return false
-    const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+    if type.kind == .Void return false
     var result = false
-    if type.kind.Matches("EnumValue") && type.declaration < program.enums.len() {
+    if type.kind == .EnumValue && type.declaration < program.enums.len() {
         const declaration = cEnumAt(&program, type.declaration)
         result = declaration.builtin && declaration.name == "Result"
     }
     if result {
-        llvmShellOutputResult(&builder, &module, &program, &state, value, &type)
+        const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
+        llvmShellOutputResult(
+            &builder, &module, &program, &state, address, &type)
     } else {
+        const value = llvmEnsureValue(&program, &builder, &state, &emitted)
         llvmShellOutputScalar(&builder, &module, &program, &state, value, &type, false)
     }
     llvmEmitDropInspectedTemporary(&builder, &module, &program, &function, &state, id, &emitted)

@@ -1,0 +1,228 @@
+package foundation.compiler
+
+/// A loop of one store, one step and one test over consecutive elements.
+struct irFill {
+    store irInstruction
+    step irInstruction
+    test irInstruction
+}
+
+/// Append the instructions of a block other than its jumps to the next one.
+fn irGather(&unit irUnit, block irBlock, &found wordTable) void {
+    var at = block.start
+    while at < block.end {
+        const instruction = irReadInstruction(&unit, at)
+        match instruction.operation {
+            Empty: {}
+            Jump: {}
+            _: { discard found.add(at) }
+        }
+        at += 1
+    }
+}
+
+/// Every byte of the element is the same, so memset can write it.
+fn irUniformBytes(literal u64, width u64) bool {
+    const byte = literal % 256
+    var i u64 = 1
+    var rest = literal / 256
+    while i < width {
+        if rest % 256 != byte return false
+        rest = rest / 256
+        i += 1
+    }
+    true
+}
+
+fn irFillAt(&unit irUnit, loop u64) Option<irFill> {
+    const head = unit.heads.at(loop - 1)
+    const body = irReadBlock(&unit, head)
+    if body.loop != loop || body.cold return .None
+    var found = newWordTable()
+    irGather(&unit, body, &found)
+    var blocks u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop != loop continue
+        blocks += 1
+        if id != head { irGather(&unit, block, &found) }
+    }
+    if blocks > 2 || found.len() != 3 return .None
+    i = 0
+    while i < unit.loops.len() {
+        if irLoopAt(&unit, i + 1).parent == loop return .None
+        i += 1
+    }
+    const store = irReadInstruction(&unit, found.at(0))
+    const step = irReadInstruction(&unit, found.at(1))
+    const test = irReadInstruction(&unit, found.at(2))
+    if !match store.operation { Store: true _: false } ||
+        !match step.operation { Add: true _: false } ||
+        !match test.operation { Branch: true _: false } return .None
+    const index = step.target
+    // The test keeps the index below the limit, so the step cannot overflow.
+    if index == 0 || step.left != index || step.right != 0 || step.literal != 1 ||
+        !step.wide || !test.wide || test.condition != 0x82 || test.left != index ||
+        test.right == index || test.taken != head return .None
+    if store.index != index || store.left == 0 || store.left == index || store.right != 0 ||
+        store.frame || store.scale != store.width ||
+        !irUniformBytes(store.literal, store.width) return .None
+    .Some(irFill { store = store step = step test = test })
+}
+
+fn irAddBlock(&unit irUnit, start u64, model irBlock, aside bool) u64 {
+    var block = model
+    block.start = start
+    block.end = unit.instructions.len()
+    block.aside = aside
+    unit.blocks.add(block)
+}
+
+/// Place new blocks after the one that leads to them.
+fn irInsertBlocks(&unit irUnit, after u64, &added wordTable) void {
+    var order = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        discard order.add(id)
+        i += 1
+        var k u64 = 0
+        while id == after && k < added.len() {
+            const next = added.at(k)
+            discard order.add(next)
+            k += 1
+        }
+    }
+    unit.order = order
+}
+
+/// Longer ranges are worth a call.
+fn irFillLimit() u64 { 1024 }
+
+/// Write the whole range at once, in place when it is short. The loop starts with an index below
+/// the limit, and the index ends at the limit.
+fn irReplaceLoop(&unit irUnit, loop u64, fill irFill) void {
+    const head = unit.heads.at(loop - 1)
+    const edges = irLoopAt(&unit, loop)
+    const outside = irReadBlock(&unit, edges.before)
+    const index = fill.step.target
+    const place = unit.registers + 1
+    const limit = unit.registers + 2
+    const count = unit.registers + 3
+    const size = unit.registers + 4
+    unit.registers += 4
+    const first = unit.arguments.add(irValue { register = place })
+    discard unit.arguments.add(irValue { literal = fill.store.literal % 256 })
+    discard unit.arguments.add(irValue { register = size })
+    const symbol = unit.symbols.add("memset") + 1
+    const call = unit.calls.add(irCall {
+        symbol = symbol
+        first = first
+        count = 3
+        declared = 3
+        leaf = true
+    })
+    var shift u64 = 0
+    while (irBit() << shift) < fill.store.width { shift += 1 }
+    var block = irReadBlock(&unit, head)
+    block.start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction {
+        operation = .Address
+        target = place
+        left = fill.store.left
+        index = index
+        scale = fill.store.scale
+        displacement = fill.store.displacement
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        target = limit
+        left = fill.test.right
+        literal = fill.test.literal
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Subtract
+        target = count
+        left = limit
+        right = index
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .ShiftLeft
+        target = size
+        left = count
+        literal = shift
+    })
+    block.loop = edges.parent
+    block.weight = outside.weight
+    const last = irInstruction {
+        operation = .Copy
+        target = index
+        left = fill.test.right
+        literal = fill.test.literal
+    }
+    const leave = irInstruction { operation = .Jump taken = fill.test.other }
+    if fill.store.width != 8 {
+        discard unit.instructions.add(irInstruction { operation = .Call call = call })
+        discard unit.instructions.add(last)
+        discard unit.instructions.add(leave)
+        block.end = unit.instructions.len()
+        unit.blocks.set(head, block)
+        return
+    }
+    const branch = unit.instructions.add(irInstruction { operation = .Empty })
+    block.end = unit.instructions.len()
+    unit.blocks.set(head, block)
+    var start = unit.instructions.len()
+    discard unit.instructions.add(last)
+    discard unit.instructions.add(leave)
+    const done = irAddBlock(&unit, start, block, block.aside)
+    const next = irInstruction { operation = .Jump taken = done }
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction {
+        operation = .Fill
+        left = place
+        right = size
+        literal = fill.store.literal % 256
+    })
+    discard unit.instructions.add(next)
+    const short = irAddBlock(&unit, start, block, block.aside)
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Call call = call })
+    discard unit.instructions.add(next)
+    var rare = block
+    rare.weight = block.weight / 16
+    const long = irAddBlock(&unit, start, rare, true)
+    unit.instructions.set(branch, irInstruction {
+        operation = .Branch
+        left = size
+        literal = irFillLimit()
+        condition = 0x87
+        taken = long
+        other = short
+    })
+    var added = newWordTable()
+    discard added.add(short)
+    discard added.add(done)
+    discard added.add(long)
+    irInsertBlocks(&unit, head, &added)
+}
+
+/// Turn loops that store one repeated byte into a single fill.
+fn irFillLoops(&unit irUnit) bool {
+    var changed = false
+    var loop u64 = 1
+    while loop <= unit.loops.len() {
+        match irFillAt(&unit, loop) {
+            Some(fill): {
+                irReplaceLoop(&unit, loop, fill)
+                changed = true
+            }
+            None: {}
+        }
+        loop += 1
+    }
+    changed
+}

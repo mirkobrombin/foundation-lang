@@ -17,12 +17,12 @@ fn jsWorkflowSuspends(&workflow firWorkflowFunction, &flags arena<bool>) bool {
 fn jsAsyncDropType(&program firProgram, &kind semanticType, &flags arena<bool>) bool {
     if jsBorrowed(&kind) return false
     var value = jsValueType(&kind)
-    if value.kind.Matches("Task") return true
-    if value.kind.Matches("Array") {
+    if value.kind == .Task return true
+    if value.kind == .Array {
         var item = semanticTypeArgument(&value, 0)
         return jsAsyncDropType(&program, &item, &flags)
     }
-    if value.kind.Matches("StructValue") {
+    if value.kind == .StructValue {
         var declaration = cStructAt(&program, value.declaration)
         match replace declaration.dropFunction with .None {
             None: {}
@@ -38,7 +38,7 @@ fn jsAsyncDropType(&program firProgram, &kind semanticType, &flags arena<bool>) 
             index += 1
         }
     }
-    if value.kind.Matches("EnumValue") {
+    if value.kind == .EnumValue {
         const count = firEnumVariantCount(&program, value.declaration)
         var index u64 = 0
         while index < count {

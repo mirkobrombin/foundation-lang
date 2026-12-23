@@ -92,6 +92,8 @@ struct functionDeclaration {
     requires own collections.List<u64> = collections.NewList<u64>()
     ensures own collections.List<u64> = collections.NewList<u64>()
     decreases Option<u64> = .None
+    // What calls ask about the parameters, read from them on the first call.
+    parameterInfo own arena<semanticParameterInfo> = newArena<semanticParameterInfo>()
 }
 
 enum dataSymbolKind {
@@ -174,6 +176,8 @@ struct structDeclaration {
     attributes own collections.List<attributeApplication>
     kind structKind
     sourcePath String
+    // What accesses ask about the fields, read from them on the first access.
+    fieldInfo own arena<semanticFieldInfo> = newArena<semanticFieldInfo>()
 }
 
 struct contractMethod {

@@ -61,7 +61,8 @@ fn compilerUsage() String {
         "  foundationc test <source-or-project> " +
         "[--backend <llvm|c|forge|native>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
-        "[<target-option>]... [--shard <index/count>] [--no-run -o <directory>]\n" +
+        "[<target-option>]... [--incremental-cache <directory>] " +
+        "[--shard <index/count>] [--no-run -o <directory>]\n" +
         "  foundationc package " +
         "<init|resolve|fetch|requirements|locked|select|check|verify|inspect|digest|snapshot|" +
         "prune|export> " +
@@ -180,6 +181,19 @@ fn parseCompilerMaxErrors(argument String) Option<String> {
     .Some(text.Copy(argument))
 }
 
+fn parseCompilerCache(
+    args [String],
+    index usize,
+    &options compilerNativeOptions
+) bool {
+    if index + 1 >= len(args) return false
+    if optionStringPresent(options.incrementalCache) return false
+    const cache = compilerArgument(args, index + 1)
+    if text.IsEmpty(cache) return false
+    options.incrementalCache = .Some($cache)
+    true
+}
+
 fn parseCompilerBuildArguments(
     args [String],
     &options compilerNativeOptions,
@@ -218,10 +232,7 @@ fn parseCompilerBuildArguments(
             continue
         }
         if option == "--incremental-cache" {
-            if optionStringPresent(options.incrementalCache) return false
-            const cache = compilerArgument(args, index + 1)
-            if text.IsEmpty(cache) return false
-            options.incrementalCache = .Some($cache)
+            if !parseCompilerCache(args, index, &options) return false
             index += 2
             continue
         }
@@ -320,6 +331,29 @@ fn parseCompilerRunArguments(
     true
 }
 
+fn parseCompilerTestShard(
+    args [String],
+    index usize,
+    &options compilerNativeOptions
+) bool {
+    if options.testShards != 0 || index + 1 >= len(args) return false
+    const specifier = compilerArgument(args, index + 1)
+    const slash = text.Find(specifier, "/") else { return false }
+    const shard = parse.U64(packageSlice(specifier, 0, slash)) else error {
+        discard error
+        return false
+    }
+    const count = parse.U64(packageSlice(
+            specifier, slash + 1, text.ByteLen(specifier))) else error {
+        discard error
+        return false
+    }
+    if shard == 0 || shard > count return false
+    options.testShard = shard - 1
+    options.testShards = count
+    true
+}
+
 fn parseCompilerTestArguments(
     args [String],
     &options compilerNativeOptions
@@ -328,22 +362,13 @@ fn parseCompilerTestArguments(
     var index usize = 2
     while index < len(args) {
         const option = compilerArgument(args, index)
+        if option == "--incremental-cache" {
+            if !parseCompilerCache(args, index, &options) return false
+            index += 2
+            continue
+        }
         if option == "--shard" {
-            if options.testShards != 0 || index + 1 >= len(args) return false
-            const specifier = compilerArgument(args, index + 1)
-            const slash = text.Find(specifier, "/") else { return false }
-            const shard = parse.U64(packageSlice(specifier, 0, slash)) else error {
-                discard error
-                return false
-            }
-            const count = parse.U64(packageSlice(
-                    specifier, slash + 1, text.ByteLen(specifier))) else error {
-                discard error
-                return false
-            }
-            if shard == 0 || shard > count return false
-            options.testShard = shard - 1
-            options.testShards = count
+            if !parseCompilerTestShard(args, index, &options) return false
             index += 2
             continue
         }
@@ -725,10 +750,6 @@ fn runCompilerCommand(args [String]) Option<i32> {
                 return .None
             }
             Some(found): found
-        }
-        if request.fnLibrary && match options.backend { Native: true _: false } {
-            compilerProcessFailure("package shared libraries require the LLVM backend")
-            return .Some(2)
         }
         if request.fnLibrary {
             return .Some(runCompilerBuildFnLibrary(

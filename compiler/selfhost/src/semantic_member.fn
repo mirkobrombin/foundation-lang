@@ -52,7 +52,7 @@ fn semanticNameTypeArguments(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -145,20 +145,20 @@ fn semanticNumericConversionIsInfallible(
         return semanticIntegerBits(&targetType) >= semanticIntegerBits(&sourceType)
     }
     if isSemanticInteger(&sourceType) && isSemanticFloating(&targetType) {
-        const precision u64 = 24 if targetType.kind.Matches("F32") else 53
+        const precision u64 = 24 if targetType.kind == .F32 else 53
         return precision >= semanticIntegerBits(&sourceType)
     }
-    sourceType.kind.Matches("F32") && targetType.kind.Matches("F64")
+    sourceType.kind == .F32 && targetType.kind == .F64
 }
 
 // Freestanding triples use 32-bit or 64-bit usize and isize, so a conversion involving either is
 // infallible only when it is infallible at both widths.
 fn semanticPointerWidthType(&type semanticType, wide bool) semanticType {
-    if type.kind.Matches("Usize") {
+    if type.kind == .Usize {
         if wide return newSemanticType(.U64)
         return newSemanticType(.U32)
     }
-    if type.kind.Matches("Isize") {
+    if type.kind == .Isize {
         if wide return newSemanticType(.I64)
         return newSemanticType(.I32)
     }
@@ -333,7 +333,7 @@ fn semanticNameAt(&source program, expression u64) semanticNameProbe {
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -384,47 +384,24 @@ fn semanticFieldInfoAt(
         defaultFunction = .None
         span = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
     }
-    var declaration = match source.structs.take(type) {
-        None: panic("struct slot is empty")
-        Some(declaration): declaration
-    }
-    var pending = collections.NewList<structField>()
-    var index u64 = 0
-    var result = semanticFieldInfo {
-        name = ""
-        present = false
-        exported = false
-        defaultFunction = .None
-        span = declaration.span
-    }
-    while !declaration.fields.IsEmpty() {
-        const field = match declaration.fields.PopFront() {
-            None: panic("struct field list invariant failed")
-            Some(field): field
+    const taken = source.structs.take(type) else { panic("struct slot is empty") }
+    var declaration = taken
+    if declaration.fieldInfo.len() == 0 { readSemanticFields(&declaration) }
+    const span = declaration.span
+    const known = declaration.fieldInfo.take(target) else {
+        source.structs.restore(type, $declaration)
+        return semanticFieldInfo {
+            name = "" present = false exported = false defaultFunction = .None span = span
         }
-        if index == target {
-            var defaultFunction Option<u64> = match field.defaultFunction {
-                None: .None
-                Some(value): .Some(value)
-            }
-            result = semanticFieldInfo {
-                name = text.Copy(field.name)
-                present = true
-                exported = field.exported
-                defaultFunction = defaultFunction
-                span = field.span
-            }
-        }
-        pending.PushFront($field)
-        index += 1
     }
-    while !pending.IsEmpty() {
-        const field = match pending.PopFront() {
-            None: panic("struct field restore invariant failed")
-            Some(field): field
-        }
-        declaration.fields.PushFront($field)
+    const result = semanticFieldInfo {
+        name = text.Copy(known.name)
+        present = true
+        exported = known.exported
+        defaultFunction = known.defaultFunction
+        span = known.span
     }
+    declaration.fieldInfo.restore(target, $known)
     source.structs.restore(type, $declaration)
     result
 }
@@ -907,16 +884,16 @@ fn analyzeSemanticMember(
     }
     var sourceType = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, baseExpression, .Inspect)
-    if sourceType.kind.Matches("Invalid") return invalidSemanticType()
+    if sourceType.kind == .Invalid return invalidSemanticType()
     var sliceType = copySemanticType(&sourceType)
-    if (sliceType.kind.Matches("View") || sliceType.kind.Matches("Edit")) &&
+    if (sliceType.kind == .View || sliceType.kind == .Edit) &&
         sliceType.arguments.len() == 1 {
         const target = semanticTypeArgument(&sliceType, 0)
         sliceType = target
     }
     // A slice exposes its element pointer only inside an unsafe block; an edit
     // loan yields a mutable pointer.
-    if !member.invoked && member.member == "pointer" && sliceType.kind.Matches("Slice") &&
+    if !member.invoked && member.member == "pointer" && sliceType.kind == .Slice &&
         sliceType.arguments.len() == 1 {
         if !member.arguments.IsEmpty() || !member.typeArguments.IsEmpty() {
             analyzer.diagnostics.reportError(
@@ -926,11 +903,11 @@ fn analyzeSemanticMember(
             analyzer.diagnostics.reportError(
                 "FDN2213", "slice pointer access requires an unsafe block", span)
         }
-        const editable = sourceType.kind.Matches("Edit")
+        const editable = sourceType.kind == .Edit
         var element = semanticTypeArgument(&sliceType, 0)
         return unarySemanticType(.Raw if editable else .RawConst, $element)
     }
-    if (sourceType.kind.Matches("Sender") || sourceType.kind.Matches("Receiver")) &&
+    if (sourceType.kind == .Sender || sourceType.kind == .Receiver) &&
         sourceType.arguments.len() == 1 {
         return analyzeSemanticChannelMember(
             &analyzer,
@@ -942,7 +919,7 @@ fn analyzeSemanticMember(
             span
         )
     }
-    if sourceType.kind.Matches("Task") {
+    if sourceType.kind == .Task {
         if sameTarget(analyzer.options.target, .Freestanding) {
             analyzer.diagnostics.reportError(
                 "FDN2186",
@@ -977,11 +954,11 @@ fn analyzeSemanticMember(
         return invalidSemanticType()
     }
     var base = copySemanticType(&sourceType)
-    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+    if (base.kind == .Own || base.kind == .View || base.kind == .Edit) &&
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
-    if base.kind.Matches("Channel") && base.arguments.len() == 1 {
+    if base.kind == .Channel && base.arguments.len() == 1 {
         var arguments = semanticCallArgumentIDs(&member.arguments)
         var index u64 = 0
         while index < arguments.len() {
@@ -1013,7 +990,7 @@ fn analyzeSemanticMember(
             .Sender if field == 0 else .Receiver,
             $payload
         )
-        if use.Matches("Consume") {
+        if use == .Consume {
             analyzer.diagnostics.reportError(
                 "FDN2078",
                 "Channel endpoint cannot move independently; destructure the Channel",
@@ -1033,7 +1010,7 @@ fn analyzeSemanticMember(
             span
         )
     }
-    if !base.kind.Matches("StructValue") || base.declaration >= source.structs.len() {
+    if base.kind != .StructValue || base.declaration >= source.structs.len() {
         analyzer.diagnostics.reportError(
             "FDN2028", "field access requires a struct value", span)
         return invalidSemanticType()
@@ -1065,7 +1042,7 @@ fn analyzeSemanticMember(
     var result = semanticStructFieldType(
         &analyzer, base.declaration, field, &base.arguments)
     if requiresSemanticDrop(&analyzer, &source, &result) {
-        if use.Matches("Consume") {
+        if use == .Consume {
             analyzer.diagnostics.reportError(
                 "FDN2078", "owned field cannot move independently", span)
         } else {
@@ -1113,9 +1090,9 @@ fn analyzeSemanticChannelMember(
     var argumentNames = semanticCallArgumentNames(&member.argumentNames)
     rejectSemanticNamedArguments(
         &analyzer, &argumentNames, "channel operation", span)
-    const send = sourceType.kind.Matches("Sender") && member.member == "send"
-    const receive = sourceType.kind.Matches("Receiver") && member.member == "receive"
-    const cloneSender = sourceType.kind.Matches("Sender") && member.member == "clone"
+    const send = sourceType.kind == .Sender && member.member == "send"
+    const receive = sourceType.kind == .Receiver && member.member == "receive"
+    const cloneSender = sourceType.kind == .Sender && member.member == "clone"
     if !member.invoked || (!send && !receive && !cloneSender) {
         var index u64 = 0
         while index < arguments.len() {
@@ -1213,7 +1190,7 @@ fn analyzeSemanticChannelMember(
     var value Option<u64> = .None
     var valueStorage Option<u64> = .None
     if send {
-        const expectedCount u64 = 0 if payload.kind.Matches("Void") else 1
+        const expectedCount u64 = 0 if payload.kind == .Void else 1
         if arguments.len() != expectedCount {
             analyzer.diagnostics.reportError(
                 "FDN2010", "wrong argument count for Sender.send", span)
@@ -1228,7 +1205,7 @@ fn analyzeSemanticChannelMember(
                 index += 1
             }
         } else {
-            if !payload.kind.Matches("Void") {
+            if payload.kind != .Void {
                 const argument = semanticArgumentID(&arguments, 0)
                 var actual = analyzeSemanticExpression(
                     &analyzer,
@@ -1385,7 +1362,7 @@ fn analyzeSemanticMethod(
     &base semanticType,
     span sourceSpan
 ) semanticType {
-    if base.kind.Matches("ContractValue") || base.kind.Matches("Parameter") {
+    if base.kind == .ContractValue || base.kind == .Parameter {
         return analyzeSemanticContractMethod(
             &analyzer,
             &source,
@@ -1398,11 +1375,11 @@ fn analyzeSemanticMethod(
     }
     var owner = ""
     var foundOwner = false
-    if base.kind.Matches("StructValue") {
+    if base.kind == .StructValue {
         owner = semanticStructName(&source, base.declaration)
         foundOwner = true
     }
-    if base.kind.Matches("EnumValue") {
+    if base.kind == .EnumValue {
         owner = semanticEnumName(&source, base.declaration)
         foundOwner = true
     }
@@ -1414,7 +1391,7 @@ fn analyzeSemanticMethod(
     const function = match findSemanticMethod(
         &analyzer.state.methodList, owner, member.member) {
         None: {
-            if base.kind.Matches("StructValue") {
+            if base.kind == .StructValue {
                 const candidate = findSemanticDefaultMethod(
                     &analyzer, &source, &base, member.member, span)
                 match candidate {
@@ -1459,20 +1436,20 @@ fn analyzeSemanticMethod(
         None: {}
         Some(value): { receiver = value }
     }
-    if receiver.Matches("Edit") &&
-        (sourceType.kind.Matches("View") || !semanticMemberBaseEditable(
+    if receiver == .Edit &&
+        (sourceType.kind == .View || !semanticMemberBaseEditable(
             &analyzer, &source, &member)) {
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
-    if !receiver.Matches("Own") {
+    if receiver != .Own {
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
-    if receiver.Matches("Own") {
+    if receiver == .Own {
         match member.base {
             None: {}
             Some(baseExpression): {
-                if !sourceType.kind.Matches("Own") ||
+                if sourceType.kind != .Own ||
                     !semanticExpressionIsName(&source, baseExpression) {
                     analyzer.diagnostics.reportError(
                         "FDN2102", "own method requires an owned binding", span)
@@ -1640,7 +1617,7 @@ fn semanticMoveReceiver(&analyzer semanticAnalyzer, baseExpression u64, span sou
         None: {}
         Some(local): {
             const loan = semanticLoanAt(&analyzer.state.loanStates, local)
-            if !loan.Matches("None") {
+            if loan != .None {
                 analyzer.diagnostics.reportError(
                     "FDN2067",
                     "cannot move borrowed binding " + semanticLocalName(&analyzer, local),

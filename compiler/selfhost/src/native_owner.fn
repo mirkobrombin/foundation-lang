@@ -5,6 +5,13 @@ fn nativeMoveOwner(&machine nativeMachine, local u64) bool {
     nativeTakeHandle(&machine, local)
 }
 
+/// Read a one-word handle or loan, also from the slot of an enclosing function.
+fn nativeLoadHandle(&machine nativeMachine, local u64) void {
+    const slot = nativeSlot(&machine, local)
+    nativeLoadField(&machine, slot, 8)
+    if nativeAlias(&machine, local) { nativeReadPointer(&machine, 8) }
+}
+
 fn nativeTakeHandle(&machine nativeMachine, local u64) bool {
     const slot = nativeSlot(&machine, local)
     x64(&machine, 0x858b48, 3)
@@ -12,6 +19,29 @@ fn nativeTakeHandle(&machine nativeMachine, local u64) bool {
     x64(&machine, 0x85c748, 3)
     x64(&machine, slot, 4)
     x64(&machine, 0, 4)
+    !machine.failed
+}
+
+enum nativeWordSource {
+    Exchange(firReplaceExpression)
+    Wait(firTaskWaitExpression)
+}
+
+/// A handle that arrives in memory, moved to RAX.
+fn nativeStagedWord(
+    &machine nativeMachine,
+    &function firFunction,
+    source nativeWordSource
+) bool {
+    const saved = machine.frameBytes
+    const slot = nativeReserve(&machine, 8) else { return false }
+    const ok = match source {
+        Exchange(operation): nativeExchangeStorage(&machine, &function, operation, slot, 8)
+        Wait(wait): nativeTaskWait(&machine, &function, wait, slot)
+    }
+    if !ok return false
+    nativeLoadField(&machine, slot, 8)
+    machine.frameBytes = saved
     !machine.failed
 }
 
@@ -23,7 +53,7 @@ fn nativeOwnerValue(
 ) bool {
     if depth > 64 return false
     const firExpression { value type span } = firExpressionAt(&function, id)
-    if !type.kind.Matches("Own") return false
+    if type.kind != .Own return false
     match value {
         MatchValue(found): {
             var selection = found
@@ -37,20 +67,10 @@ fn nativeOwnerValue(
             return nativeFreshOwner(&machine, &function, item.operand, span)
         }
         TaskWait(wait): {
-            const saved = machine.frameBytes
-            const slot = nativeReserve(&machine, 8) else { return false }
-            if !nativeTaskWait(&machine, &function, wait, slot) return false
-            nativeLoadField(&machine, slot, 8)
-            machine.frameBytes = saved
-            !machine.failed
+            nativeStagedWord(&machine, &function, .Wait(wait))
         }
         ReplaceValue(operation): {
-            const saved = machine.frameBytes
-            const slot = nativeReserve(&machine, 8) else { return false }
-            if !nativeExchangeStorage(&machine, &function, operation, slot, 8) return false
-            nativeLoadField(&machine, slot, 8)
-            machine.frameBytes = saved
-            !machine.failed
+            nativeStagedWord(&machine, &function, .Exchange(operation))
         }
         ContractValue(value): {
             var conversion = value
@@ -102,7 +122,7 @@ fn nativeRecordQuery(
     }
     if call.typeArguments.len() != 1 || call.arguments.len() != 0 return .None
     const type = semanticTypeArenaAt(&call.typeArguments, 0)
-    if !type.kind.Matches("StructValue") return .None
+    if type.kind != .StructValue return .None
     const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return .None }
     if !plan.physical return .None
     .Some(if alignment { plan.alignment } else { plan.size })
@@ -114,6 +134,8 @@ fn nativePlanLayoutQuery(
     &function firFunction,
     id u64
 ) void {
+    const glance = firGlanceAt(&function, id)
+    if !glance.layoutQuery return
     var call = match nativeOperand(&function, id) {
         Call(found): found
         _: { return }
@@ -139,21 +161,47 @@ fn nativePlanStaging(
         const id = i
         i += 1
         const kind = firExpressionTypeKind(&function, id)
-        if kind.Matches("Usize") {
+        if kind == .Usize {
             nativePlanLayoutQuery(&machine, &program, &function, id)
             continue
         }
-        if kind.Matches("Array") {
+        if kind == .Array {
             var array = cExpressionTypeAt(&function, id)
             discard nativeStorageFor(&machine, &program, &array, 0)
             continue
         }
-        if !kind.Matches("StructValue") && !kind.Matches("Own") continue
+        if kind == .Function {
+            var signature = cExpressionTypeAt(&function, id)
+            if !nativeCodeType(&signature) continue
+            var plan = firCallablePlan($signature)
+            var output = semanticTypeArgument(&plan.signature, 0)
+            if output.kind == .StructValue {
+                discard nativeRecordLayout(
+                    &machine, &program, output.declaration, 0)
+            }
+            if output.kind == .Array {
+                discard nativeStorageFor(&machine, &program, &output, 0)
+            }
+            continue
+        }
+        if kind == .Channel || kind == .Sender || kind == .Receiver {
+            var channel = cExpressionTypeAt(&function, id)
+            if channel.arguments.len() != 1 continue
+            var message = semanticTypeArgument(&channel, 0)
+            discard nativeStorageFor(&machine, &program, &message, 0)
+            continue
+        }
+        if kind != .StructValue && kind != .Own continue
         var type = cExpressionTypeAt(&function, id)
-        if kind.Matches("StructValue") {
+        if kind == .StructValue {
             discard nativeRecordLayout(&machine, &program, type.declaration, 0)
         } else {
-            const record = nativeRecordOwner(&type) else { continue }
+            const record = nativeRecordOwner(&type) else {
+                if type.arguments.len() != 1 continue
+                var payload = semanticTypeArgument(&type, 0)
+                discard nativeStorageFor(&machine, &program, &payload, 0)
+                continue
+            }
             discard nativeRecordLayout(&machine, &program, record, 0)
         }
     }
@@ -167,24 +215,12 @@ fn nativeFreshOwner(
 ) bool {
     var type = cExpressionTypeAt(&function, source)
     const base = machine.frameBytes
-    var size u64 = 0
-    var offset u64 = 0
-    if type.kind.Matches("Array") {
-        const layout = nativeKnownArray(&machine, &type) else { return false }
-        size = layout.stride * layout.count
-        const slot = nativeReserve(&machine, size) else { return false }
-        offset = slot
-        const mark = machine.construction.mark()
-        if !nativeStoreField(&machine, &function, source, slot, layout) return false
-        machine.construction.complete(mark)
-    } else {
-        if !type.kind.Matches("StructValue") return false
-        const plan = nativeKnownRecord(&machine, type.declaration) else { return false }
-        size = plan.size
-        const slot = nativeReserve(&machine, size) else { return false }
-        offset = slot
-        if !nativeInitializeRecord(&machine, &function, source, plan, slot) return false
-    }
+    const storage = nativeValueStorage(&machine, &type) else { return false }
+    const size = storage.stride
+    const offset = nativeReserve(&machine, size) else { return false }
+    const mark = machine.construction.mark()
+    if !nativeStoreElement(&machine, &function, source, offset, size) return false
+    machine.construction.complete(mark)
     machine.frameBytes = base
     nativePreserve(&machine, false, true)
     x64Location(&machine, span)
@@ -210,7 +246,7 @@ fn nativeLoanAddress(&machine nativeMachine, &function firFunction, id u64) bool
     const firExpression { value type as item span } = firExpressionAt(&function, source)
     match value {
         Index(index): {
-            if !item.kind.Matches("StructValue") && !item.kind.Matches("EnumValue") return false
+            if item.kind != .StructValue && item.kind != .EnumValue return false
             return nativeIndexedField(&machine, &function, index, span)
         }
         Field(field): {
@@ -231,12 +267,13 @@ fn nativeLoanAddress(&machine nativeMachine, &function firFunction, id u64) bool
     }
     const local = nativeLocalID(&function, source) else { return false }
     var type = cLocalTypeAt(&function, local)
-    if type.kind.Matches("StructValue") || type.kind.Matches("EnumValue") {
+    if type.kind == .StructValue || type.kind == .EnumValue {
         const indirect = nativeAlias(&machine, local)
         x64(&machine, if indirect { 0x858b48 } else { 0x858d48 }, 3)
     } else {
-        if !type.kind.Matches("Own") && !firRecordLoan(&type) && !firEnumLoan(&type) return false
-        x64(&machine, 0x858b48, 3)
+        if type.kind != .Own && !firRecordLoan(&type) && !firEnumLoan(&type) return false
+        nativeLoadHandle(&machine, local)
+        return !machine.failed
     }
     const offset = nativeSlot(&machine, local)
     x64(&machine, offset, 4)
@@ -276,7 +313,7 @@ fn nativeProjectField(
         }
         Unary(unary): {
             if !match unary.operation { Dereference: true _: false } return .None
-            if !baseType.kind.Matches("StructValue") return .None
+            if baseType.kind != .StructValue return .None
             const plan = nativeKnownRecord(&machine, baseType.declaration) else { return .None }
             if !plan.physical || field.field >= plan.count return .None
             if !nativeValue(&machine, &function, unary.operand, depth + 1) return .None
@@ -284,7 +321,7 @@ fn nativeProjectField(
             return nativeOffsetField(&machine, member)
         }
         Index(index): {
-            if !baseType.kind.Matches("StructValue") return .None
+            if baseType.kind != .StructValue return .None
             const plan = nativeKnownRecord(&machine, baseType.declaration) else { return .None }
             if field.field >= plan.count return .None
             if !nativeIndexedField(&machine, &function, index, span) return .None
@@ -315,19 +352,18 @@ fn nativeProjectField(
     const storage = nativeFieldStorage(&machine, &function, field) else { return .None }
     var type = cLocalTypeAt(&function, local)
     const slot = nativeSlot(&machine, local)
-    if type.kind.Matches("StructValue") && nativeAlias(&machine, local) {
+    if type.kind == .StructValue && nativeAlias(&machine, local) {
         nativeLoadField(&machine, slot, 8)
         return nativeOffsetField(&machine, storage)
     }
-    if type.kind.Matches("StructValue") {
+    if type.kind == .StructValue {
         x64(&machine, 0x858d48, 3)
         x64(&machine, slot + storage.offset, 4)
         return .Some(storage)
     }
     const handle = nativeOwnerView(&type)
-    if !handle && !type.kind.Matches("Own") && !firRecordLoan(&type) return .None
-    x64(&machine, 0x858b48, 3)
-    x64(&machine, slot, 4)
+    if !handle && type.kind != .Own && !firRecordLoan(&type) return .None
+    nativeLoadHandle(&machine, local)
     if handle { x64(&machine, 0x008b48, 3) }
     nativeOffsetField(&machine, storage)
 }

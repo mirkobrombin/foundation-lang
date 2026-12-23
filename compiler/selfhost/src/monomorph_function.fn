@@ -121,7 +121,7 @@ fn monomorphExpressionValue(
         Unary(payload): firFoldUnary(&function, payload)
         Ownership(payload): {
             if payload.implicitRead && firOwnershipView(payload.operation) &&
-                !concreteType.kind.Matches("View") {
+                concreteType.kind != .View {
                 const firExpression { value as operand type span as location } =
                     firExpressionAt(&function, payload.operand)
                 discard location
@@ -504,7 +504,7 @@ fn rewriteMonomorphStaticContractCall(
             Some(found): found
         }
         path.restore(pathIndex, fieldID)
-        if !delegated.kind.Matches("StructValue") ||
+        if delegated.kind != .StructValue ||
             delegated.declaration >= source.structs.len() {
             panic("constrained call has an invalid delegate path")
         }
@@ -527,7 +527,7 @@ fn rewriteMonomorphStaticContractCall(
         var concreteFieldType = instantiateMonomorphType(
             &state, &source, &fieldType)
         const base = receiver
-        receiver = function.expressions.add(firExpression {
+        receiver = function.expressions.add(own firExpression {
             value = .Field(firFieldExpression { base = base field = fieldID })
             type = concreteFieldType
             span = span
@@ -565,10 +565,10 @@ fn rewriteMonomorphStaticContractCall(
             &receiverDeclaration.type, &targetTypeArguments)
         declaration.locals.restore(receiverLocal, $receiverDeclaration)
         source.functions.restore(targetFunction, $declaration)
-        if (receiverType.kind.Matches("View") ||
-            receiverType.kind.Matches("Edit")) &&
+        if (receiverType.kind == .View ||
+            receiverType.kind == .Edit) &&
             receiverType.arguments.len() == 1 {
-            const operation = if receiverType.kind.Matches("Edit") {
+            const operation = if receiverType.kind == .Edit {
                 firOwnershipOperator.Edit
             } else {
                 firOwnershipOperator.View
@@ -576,7 +576,7 @@ fn rewriteMonomorphStaticContractCall(
             var concreteReceiverType = instantiateMonomorphType(
                 &state, &source, &receiverType)
             const base = receiver
-            receiver = function.expressions.add(firExpression {
+            receiver = function.expressions.add(own firExpression {
                 value = .Ownership(firOwnershipExpression {
                     operation = operation operand = base implicitRead = false
                 })
@@ -734,7 +734,7 @@ fn monomorphFunctionExpressions(
             None: {}
             Some(operand): {
                 if !firBoolAt(&contractOperands, index) &&
-                    substituted.kind.Matches("View") &&
+                    substituted.kind == .View &&
                     substituted.declaration != 2 &&
                     substituted.arguments.len() == 1 {
                     var target = match substituted.arguments.take(0) {
@@ -761,10 +761,10 @@ fn monomorphFunctionExpressions(
             &state, &source, &function, $value, span, &arguments,
             &unwrappedReads, &concreteType, defaultReceiverPresent, &defaultReceiver,
             defaultReceiverLocal)
-        if !textSum && concreteType.kind.Matches("StringValue") {
+        if !textSum && concreteType.kind == .StringValue {
             textSum = firTextSum(lowered)
         }
-        function.expressions.restore(index, $firExpression {
+        function.expressions.restore(index, $own firExpression {
             value = lowered
             type = concreteType
             span = span
@@ -821,7 +821,7 @@ fn monomorphFunctionStatements(
             UnsafeValue(payload): .UnsafeValue(payload)
             SelectValue(payload): .SelectValue(payload)
         }
-        function.statements.restore(index, $firStatement {
+        function.statements.restore(index, $own firStatement {
             value = updated span = span
         })
         index += 1
@@ -948,12 +948,12 @@ fn instantiateMonomorphDefaultFunction(
     )
 }
 
-fn takeMonomorphBody($function firFunction) firFunctionCopy {
+fn takeMonomorphBody($function own firFunction) firFunctionCopy {
     const firFunctionCopy { original value } = copyFirFunctionParts($function, false)
     var declaration = original
     var instance = value
-    instance.expressions = replace declaration.expressions with newArena<firExpression>()
-    instance.statements = replace declaration.statements with newArena<firStatement>()
+    instance.expressions = replace declaration.expressions with newArena<own firExpression>()
+    instance.statements = replace declaration.statements with newArena<own firStatement>()
     instance.blocks = replace declaration.blocks with newArena<firBlock>()
     instance.provedChecks = replace declaration.provedChecks with newArena<bool>()
     firFunctionCopy { original = declaration value = instance }
@@ -996,7 +996,7 @@ fn instantiateMonomorphFunctionSpecialized(
     }
     const id = state.result.functions.len()
     discard addSemanticTableSymbol(&state.functions, key, id)
-    discard state.result.functions.add(newFirFunction())
+    discard state.result.functions.add(own newFirFunction())
     const selected = match source.functions.take(function) {
         None: panic("source function slot is empty")
         Some(found): found
@@ -1054,7 +1054,7 @@ fn instantiateMonomorphFunctionSpecialized(
         local.type = instantiateMonomorphType(&state, &source, &substituted)
         var unwrapped = false
         if local.captured {
-            if firBoolAt(&captureReads, captureIndex) && local.type.kind.Matches("View") &&
+            if firBoolAt(&captureReads, captureIndex) && local.type.kind == .View &&
                 local.type.arguments.len() == 1 && cCaptureModeView(local.captureMode) {
                 local.type = semanticTypeArgument(&local.type, 0)
                 unwrapped = true
@@ -1080,7 +1080,7 @@ fn instantiateMonomorphFunctionSpecialized(
                 None: panic("function parameter local slot is empty")
                 Some(found): found
             }
-            if local.type.kind.Matches("View") && local.type.arguments.len() == 1 {
+            if local.type.kind == .View && local.type.arguments.len() == 1 {
                 var target = match local.type.arguments.take(0) {
                     None: panic("read parameter target is missing")
                     Some(found): found
@@ -1097,10 +1097,10 @@ fn instantiateMonomorphFunctionSpecialized(
         parameterIndex += 1
     }
     if instance.sessionImport || instance.sharedImport {
-        instance.expressions = newArena<firExpression>()
-        instance.statements = newArena<firStatement>()
+        instance.expressions = newArena<own firExpression>()
+        instance.statements = newArena<own firStatement>()
         instance.blocks = newArena<firBlock>()
-        setArenaValue(&state.result.functions, id, $instance)
+        setArenaValue(&state.result.functions, id, $own instance)
         return id
     }
     monomorphFunctionExpressions(
@@ -1115,6 +1115,6 @@ fn instantiateMonomorphFunctionSpecialized(
     )
     monomorphFunctionStatements(&state, &source, &instance, &arguments)
     monomorphFunctionWorkflow(&state, &source, &instance, &arguments)
-    setArenaValue(&state.result.functions, id, $instance)
+    setArenaValue(&state.result.functions, id, $own instance)
     id
 }

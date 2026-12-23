@@ -1,0 +1,70 @@
+package foundation.compiler
+
+extern c fn textHash(value String) u64 as foundation_runtime_string_hash_fnv1a
+
+/// Finds the entries of an insertion-ordered table by hash. Positions are entry
+/// numbers plus one, and zero means none.
+struct hashIndex {
+    heads wordTable
+    links wordTable
+    hashes wordTable
+
+    /// The newest entry with the hash.
+    fn first(&self, hash u64) u64 {
+        if self.heads.len() == 0 return 0
+        self.follow(self.heads.at(hash & (self.heads.len() - 1)), hash)
+    }
+
+    /// The entry with the hash before a position.
+    fn next(&self, position u64, hash u64) u64 {
+        self.follow(self.links.at(position - 1), hash)
+    }
+
+    fn follow(&self, position u64, hash u64) u64 {
+        var at = position
+        while at != 0 && self.hashes.at(at - 1) != hash { at = self.links.at(at - 1) }
+        at
+    }
+
+    /// Index the entry that comes after the ones indexed so far.
+    fn add(&self, hash u64) void {
+        discard self.hashes.add(hash)
+        if self.hashes.len() > self.heads.len() {
+            self.rebuild()
+        } else {
+            self.link(self.hashes.len() - 1)
+        }
+    }
+
+    fn link(&self, entry u64) void {
+        const head = self.hashes.at(entry) & (self.heads.len() - 1)
+        discard self.links.add(self.heads.at(head))
+        self.heads.set(head, entry + 1)
+    }
+
+    fn rebuild(&self) void {
+        self.heads = zeroWords(if self.heads.len() == 0 { 16 } else { self.heads.len() * 2 })
+        self.links.clear()
+        var entry u64 = 0
+        while entry < self.hashes.len() {
+            self.link(entry)
+            entry += 1
+        }
+    }
+
+    /// Forget the newest entry, which heads its chain.
+    fn removeLast(&self) void {
+        const entry = self.hashes.len() - 1
+        self.heads.set(self.hashes.at(entry) & (self.heads.len() - 1), self.links.at(entry))
+        self.hashes.length = entry
+        self.links.length = entry
+    }
+}
+
+fn newHashIndex() hashIndex {
+    hashIndex { heads = newWordTable() links = newWordTable() hashes = newWordTable() }
+}
+
+fn pairHash(first String, second String) u64 {
+    (textHash(first) / 3) ^ textHash(second)
+}

@@ -1,0 +1,644 @@
+package foundation.compiler
+
+import std.text
+
+/// What the executable holds besides its input sections, and where it goes.
+struct linkPlan {
+    // Globals with an address table slot, a call stub and a copied variable.
+    slots wordTable = newWordTable()
+    stubs wordTable = newWordTable()
+    copies wordTable = newWordTable()
+    // Shared symbols first, then the ones defined here in hash order.
+    dynamic wordTable = newWordTable()
+    imported u64 = 0
+    buckets u64 = 1
+    // Address, length and offset of each string.
+    strings wordTable = newWordTable()
+    stringSize u64 = 1
+    // String of each dynamic symbol and of each library.
+    names wordTable = newWordTable()
+    needed wordTable = newWordTable()
+    // Library, version definition and string of each needed version.
+    versions wordTable = newWordTable()
+    pointers u64 = 0
+    frames u64 = 0
+    // Address, size and file offset of each output section, by header number.
+    places wordTable = newWordTable()
+    threadAlign u64 = 1
+    fileSize u64 = 0
+}
+
+/// Header numbers of the output sections.
+enum linkPart {
+    BuildId
+    Interpreter
+    Hash
+    Symbols
+    Strings
+    Versions
+    Needed
+    Relocations
+    Text
+    Stubs
+    ReadOnly
+    FrameIndex
+    Frames
+    ThreadData
+    ThreadZero
+    Constructors
+    Destructors
+    Relocated
+    Dynamic
+    Slots
+    Data
+    Zero
+}
+
+fn linkPartNumber(part linkPart) u64 {
+    match part {
+        BuildId: 1
+        Interpreter: 2
+        Hash: 3
+        Symbols: 4
+        Strings: 5
+        Versions: 6
+        Needed: 7
+        Relocations: 8
+        Text: 9
+        Stubs: 10
+        ReadOnly: 11
+        FrameIndex: 12
+        Frames: 13
+        ThreadData: 14
+        ThreadZero: 15
+        Constructors: 16
+        Destructors: 17
+        Relocated: 18
+        Dynamic: 19
+        Slots: 20
+        Data: 21
+        Zero: 22
+    }
+}
+
+fn linkKindPart(kind u64) u64 {
+    if kind == 0 return 0
+    if kind <= 5 return linkPartNumber(.Text)
+    if kind == 6 return linkPartNumber(.ReadOnly)
+    if kind <= 12 return linkPartNumber(.Frames) + kind - 7
+    if kind == 13 return linkPartNumber(.Data)
+    linkPartNumber(.Zero)
+}
+
+fn linkPlace(&plan linkPlan, part linkPart) u64 {
+    plan.places.at(linkPartNumber(part) * 2)
+}
+
+fn linkPlaceSize(&plan linkPlan, part linkPart) u64 {
+    plan.places.at(linkPartNumber(part) * 2 + 1)
+}
+
+fn linkSetPlace(&plan linkPlan, part linkPart, address u64, size u64) void {
+    plan.places.set(linkPartNumber(part) * 2, address)
+    plan.places.set(linkPartNumber(part) * 2 + 1, size)
+}
+
+fn linkAlign(value u64, align u64) u64 {
+    (value + align - 1) & ~(align - 1)
+}
+
+/// Add a string to the dynamic string table and return its offset.
+fn linkString(&plan linkPlan, address u64, length u64) u64 {
+    const at = plan.stringSize
+    discard plan.strings.add(address)
+    discard plan.strings.add(length)
+    plan.stringSize += length + 1
+    at
+}
+
+fn linkLiteral(name String) u64 {
+    // SAFETY: Each literal lives as long as the process.
+    unsafe {
+        if name == "libc.so.6" return u64.From(pointerAddress(cString("libc.so.6")))
+        if name == "libm.so.6" return u64.From(pointerAddress(cString("libm.so.6")))
+        if name == "main" return u64.From(pointerAddress(cString("main")))
+        return u64.From(pointerAddress(cString("__libc_start_main")))
+    }
+}
+
+fn linkLiteralGlobal(&link nativeLink, name String) u64 {
+    linkIntern(&link, linkLiteral(name), text.ByteLen(name))
+}
+
+fn linkSharedKind(&link nativeLink, id u64) u64 {
+    linkByte(linkSharedSymbol(&link, id) + 4) & 15
+}
+
+fn linkNeedSlot(&link nativeLink, &plan linkPlan, id u64) void {
+    if linkGlobal(&link, id, 9) != 0 return
+    discard plan.slots.add(id)
+    linkSetGlobal(&link, id, 9, plan.slots.len())
+}
+
+/// A symbol as one relocation names it: the section that defines it plus one
+/// and its record, or the global that a library provides plus one.
+struct linkTarget {
+    section u64 = 0
+    symbol u64 = 0
+    shared u64 = 0
+}
+
+fn linkResolve(&link nativeLink, object u64, index u64) linkTarget {
+    const at = object * linkObjectFields()
+    if index == 0 || index >= link.objects.at(at + 4) {
+        linkFail(&link)
+        return linkTarget {}
+    }
+    const global = link.symbols.at(link.objects.at(at + 8) + index)
+    var owner = object
+    var symbol = link.objects.at(at + 3) + index * 24
+    if global != 0 {
+        if linkGlobal(&link, global - 1, 3) < 2 {
+            if !linkShared(&link, global - 1) { linkFail(&link) }
+            return linkTarget { shared = global }
+        }
+        owner = linkGlobal(&link, global - 1, 4)
+        symbol = linkGlobal(&link, global - 1, 5)
+    }
+    const section = linkHalf(symbol + 6)
+    const ownerAt = owner * linkObjectFields()
+    if section == 0 || section >= link.objects.at(ownerAt + 2) {
+        linkFail(&link)
+        return linkTarget {}
+    }
+    const place = link.objects.at(ownerAt + 1) + section
+    // Indirect functions and symbols of sections left out need a full linker.
+    if (linkByte(symbol + 4) & 15) == 10 || link.sections.at(place * linkSectionFields() + 2) == 0 {
+        linkFail(&link)
+    }
+    linkTarget { section = place + 1 symbol = symbol }
+}
+
+fn linkTargetAddress(&link nativeLink, target linkTarget) u64 {
+    link.sections.at((target.section - 1) * linkSectionFields() + 6) + linkLong(target.symbol + 8)
+}
+
+/// Whether a load of a table slot can become an instruction without the slot.
+/// The first byte of the field follows the operation and its operand byte.
+fn linkRelaxed(kind u64, field u64, offset u64) bool {
+    if kind == 9 || offset < 3 return false
+    const operation = linkByte(field - 2)
+    const operand = linkByte(field - 1)
+    if kind == 22 {
+        const prefix = linkByte(field - 3)
+        return (operation == 0x8b || operation == 3) && (prefix & 0xfb) == 0x48 && (operand & 0xc7) == 5
+    }
+    operation == 0x8b && (operand & 0xc7) == 5 || operation == 0xff && operand == 0x15
+}
+
+/// Find out what each relocation of a section needs from the executable.
+fn linkScanSection(&link nativeLink, &plan linkPlan, object u64, section u64) void {
+    const at = section * linkSectionFields()
+    const contents = link.sections.at(at)
+    const size = link.sections.at(at + 1)
+    const kind = link.sections.at(at + 2)
+    const relocations = link.sections.at(at + 4)
+    const count = link.sections.at(at + 5)
+    if count != 0 && linkZeroKind(kind) {
+        linkFail(&link)
+        return
+    }
+    var i u64 = 0
+    while i < count && !link.failed {
+        const relocation = relocations + i * 24
+        i += 1
+        const offset = linkLong(relocation)
+        const type = linkLong(relocation + 8) & 0xffffffff
+        if type == 0 continue
+        const width u64 = if type == 1 { 8 } else { 4 }
+        if offset > size || size - offset < width {
+            linkFail(&link)
+            return
+        }
+        const target = linkResolve(&link, object, linkLong(relocation + 8) >> 32)
+        if link.failed return
+        const shared = target.shared
+        const thread = shared == 0 &&
+            (link.sections.at((target.section - 1) * linkSectionFields() + 7) & 0x400) != 0
+        if thread != (type == 22 || type == 23) {
+            linkFail(&link)
+            return
+        }
+        if type == 1 {
+            if kind < 8 {
+                linkFail(&link)
+                return
+            }
+            plan.pointers += 1
+            if shared != 0 { linkNeedDynamic(&link, &plan, shared - 1) }
+            continue
+        }
+        if type == 2 {
+            if shared == 0 continue
+            if linkSharedKind(&link, shared - 1) != 1 {
+                linkFail(&link)
+                return
+            }
+            linkNeedCopy(&link, &plan, shared - 1)
+            continue
+        }
+        if type == 4 {
+            if shared == 0 continue
+            const found = linkSharedKind(&link, shared - 1)
+            if found != 2 && found != 10 {
+                linkFail(&link)
+                return
+            }
+            linkNeedSlot(&link, &plan, shared - 1)
+            linkNeedDynamic(&link, &plan, shared - 1)
+            if linkGlobal(&link, shared - 1, 10) == 0 {
+                discard plan.stubs.add(shared - 1)
+                linkSetGlobal(&link, shared - 1, 10, plan.stubs.len())
+            }
+            continue
+        }
+        if type == 23 continue
+        if type != 9 && type != 22 && type != 41 && type != 42 {
+            linkFail(&link)
+            return
+        }
+        if shared != 0 {
+            linkNeedSlot(&link, &plan, shared - 1)
+            linkNeedDynamic(&link, &plan, shared - 1)
+            continue
+        }
+        if linkRelaxed(type, contents + offset, offset) continue
+        const global = link.symbols.at(
+            link.objects.at(object * linkObjectFields() + 8) + (linkLong(relocation + 8) >> 32))
+        if global == 0 {
+            linkFail(&link)
+            return
+        }
+        linkNeedSlot(&link, &plan, global - 1)
+    }
+}
+
+fn linkZeroKind(kind u64) bool {
+    kind == 9 || kind == 14
+}
+
+fn linkNeedDynamic(&link nativeLink, &plan linkPlan, id u64) void {
+    if linkGlobal(&link, id, 12) != 0 return
+    discard plan.dynamic.add(id)
+    linkSetGlobal(&link, id, 12, plan.dynamic.len())
+}
+
+/// A program reads a variable of a library at a fixed place of its own. The
+/// library finds it there through every name the variable has.
+fn linkNeedCopy(&link nativeLink, &plan linkPlan, id u64) void {
+    if linkGlobal(&link, id, 11) != 0 return
+    const symbol = linkSharedSymbol(&link, id)
+    const value = linkLong(symbol + 8)
+    const size = linkLong(symbol + 16)
+    if size == 0 {
+        linkFail(&link)
+        return
+    }
+    discard plan.copies.add(id)
+    const copy = plan.copies.len()
+    linkSetGlobal(&link, id, 11, copy)
+    const library = linkGlobal(&link, id, 7) - 1
+    const at = library * linkLibraryFields()
+    const symbols = link.libraries.at(at + 1)
+    const count = link.libraries.at(at + 2)
+    var i u64 = 1
+    while i < count {
+        const other = symbols + i * 24
+        if linkLong(other + 8) == value && linkHalf(other + 6) != 0 && (linkByte(other + 4) & 15) == 1 &&
+            linkHalf(link.libraries.at(at + 5) + i * 2) < 0x8000 {
+            const name = link.libraries.at(at + 3) + linkWord(other)
+            const length = linkNameLength(name, name + 4096) else {
+                linkFail(&link)
+                return
+            }
+            const alias = linkIntern(&link, name, length)
+            if linkGlobal(&link, alias, 3) >= 2 {
+                linkFail(&link)
+                return
+            }
+            linkSetGlobal(&link, alias, 7, library + 1)
+            linkSetGlobal(&link, alias, 8, i)
+            linkSetGlobal(&link, alias, 11, copy)
+        }
+        i += 1
+    }
+}
+
+/// Whether the dynamic symbol table defines a global: copied variables and
+/// what a library could call or replace.
+fn linkExported(&link nativeLink, id u64) bool {
+    if linkGlobal(&link, id, 11) != 0 return true
+    if linkGlobal(&link, id, 3) < 2 return false
+    const visibility = linkGlobal(&link, id, 6)
+    if visibility == 1 || visibility == 2 return false
+    const name = linkGlobal(&link, id, 0)
+    const length = linkGlobal(&link, id, 1)
+    const hash = linkGlobal(&link, id, 2)
+    var library u64 = 0
+    while library * linkLibraryFields() < link.libraries.len() {
+        if linkLibrarySymbol(&link, library, name, length, hash) != 0 return true
+        // The names a library itself looks for come before the hashed ones.
+        const at = library * linkLibraryFields()
+        const first = linkWord(link.libraries.at(at + 4) + 4)
+        var i u64 = 1
+        while i < first && i < link.libraries.at(at + 2) {
+            const found = link.libraries.at(at + 3) + linkWord(link.libraries.at(at + 1) + i * 24)
+            if linkSameName(found, name, length) && linkByte(found + length) == 0 return true
+            i += 1
+        }
+        library += 1
+    }
+    false
+}
+
+/// Number the dynamic symbols and give them their strings and versions.
+fn linkPlanDynamic(&link nativeLink, &plan linkPlan) void {
+    var defined = newWordTable()
+    const count = link.globals.len() / linkGlobalFields()
+    var i u64 = 0
+    var shared = newWordTable()
+    while i < plan.dynamic.len() {
+        const id = plan.dynamic.at(i)
+        if linkGlobal(&link, id, 11) == 0 { discard shared.add(id) }
+        i += 1
+    }
+    plan.imported = shared.len()
+    i = 0
+    while i < count {
+        if linkExported(&link, i) { discard defined.add(i) }
+        i += 1
+    }
+    plan.buckets = defined.len() / 2 + 1
+    var bucket u64 = 0
+    while bucket < plan.buckets && defined.len() != 0 {
+        i = 0
+        while i < defined.len() {
+            if linkGlobal(&link, defined.at(i), 2) % plan.buckets == bucket { discard shared.add(defined.at(i)) }
+            i += 1
+        }
+        bucket += 1
+    }
+    plan.dynamic = shared
+    i = 0
+    while i < plan.dynamic.len() {
+        const id = plan.dynamic.at(i)
+        linkSetGlobal(&link, id, 12, i + 1)
+        discard plan.names.add(linkString(&plan, linkGlobal(&link, id, 0), linkGlobal(&link, id, 1)))
+        if linkGlobal(&link, id, 7) != 0 { linkNeedVersion(&link, &plan, id) }
+        i += 1
+    }
+    // The order in which the libraries were read.
+    for name in ["libc.so.6", "libm.so.6"] {
+        discard plan.needed.add(linkString(&plan, linkLiteral(name), text.ByteLen(name)))
+    }
+}
+
+/// The version definition of a shared symbol.
+fn linkVersion(&link nativeLink, id u64) u64 {
+    const at = (linkGlobal(&link, id, 7) - 1) * linkLibraryFields()
+    const number = linkHalf(link.libraries.at(at + 5) + linkGlobal(&link, id, 8) * 2) & 0x7fff
+    var definition = link.libraries.at(at + 6)
+    while true {
+        if linkHalf(definition + 4) == number return definition
+        const next = linkWord(definition + 16)
+        if next == 0 break
+        definition += next
+    }
+    linkFail(&link)
+    0
+}
+
+fn linkNeedVersion(&link nativeLink, &plan linkPlan, id u64) void {
+    const definition = linkVersion(&link, id)
+    if definition == 0 return
+    var i u64 = 0
+    while i < plan.versions.len() {
+        if plan.versions.at(i + 1) == definition return
+        i += 3
+    }
+    const at = (linkGlobal(&link, id, 7) - 1) * linkLibraryFields()
+    const name = link.libraries.at(at + 3) + linkWord(definition + linkWord(definition + 12))
+    const length = linkNameLength(name, name + 4096) else {
+        linkFail(&link)
+        return
+    }
+    discard plan.versions.add(linkGlobal(&link, id, 7) - 1)
+    discard plan.versions.add(definition)
+    discard plan.versions.add(linkString(&plan, name, length))
+}
+
+/// Count the frame descriptions of a section, which must be of the plain kind.
+fn linkCountFrames(&link nativeLink, &plan linkPlan, section u64) void {
+    const at = section * linkSectionFields()
+    const start = link.sections.at(at)
+    const end = start + link.sections.at(at + 1)
+    if (end - start) % 8 != 0 {
+        linkFail(&link)
+        return
+    }
+    var entry = start
+    while entry < end {
+        if end - entry < 16 {
+            linkFail(&link)
+            return
+        }
+        const length = linkWord(entry)
+        if length < 12 || length > end - entry - 4 || length % 4 != 0 {
+            linkFail(&link)
+            return
+        }
+        if linkWord(entry + 4) == 0 {
+            if !linkPlainFrames(entry + 8, entry + 4 + length) {
+                linkFail(&link)
+                return
+            }
+        } else {
+            plan.frames += 1
+        }
+        entry += length + 4
+    }
+}
+
+/// Whether the common part of frames keeps function addresses as four byte
+/// distances and names no language routine.
+fn linkPlainFrames(start u64, end u64) bool {
+    if linkByte(start) != 1 || linkByte(start + 1) != 122 || linkByte(start + 2) != 82 return false
+    var at = start + 3
+    while at < end && linkByte(at) != 0 {
+        if linkByte(at) != 83 && linkByte(at) != 66 return false
+        at += 1
+    }
+    at += 1
+    // Code alignment, data alignment and return register, then the length of the rest.
+    var fields u64 = 0
+    while fields < 4 && at < end {
+        if linkByte(at) < 128 { fields += 1 }
+        at += 1
+    }
+    at < end && linkByte(at) == 0x1b
+}
+
+/// Give every section of one kind its address, and return the end of them.
+fn linkPlaceKind(&link nativeLink, kind u64, start u64) u64 {
+    var at = start
+    var i u64 = 0
+    while i < link.sections.len() {
+        if link.sections.at(i + 2) == kind {
+            at = linkAlign(at, link.sections.at(i + 3))
+            link.sections.set(i + 6, at)
+            at += link.sections.at(i + 1)
+        }
+        i += linkSectionFields()
+    }
+    at
+}
+
+fn linkKindAlign(&link nativeLink, first u64, last u64) u64 {
+    var align u64 = 1
+    var i u64 = 0
+    while i < link.sections.len() {
+        const kind = link.sections.at(i + 2)
+        if kind >= first && kind <= last && link.sections.at(i + 3) > align { align = link.sections.at(i + 3) }
+        i += linkSectionFields()
+    }
+    align
+}
+
+fn linkPlaceOne(&link nativeLink, &plan linkPlan, part linkPart, kind u64, start u64) u64 {
+    const address = linkAlign(start, linkKindAlign(&link, kind, kind))
+    const end = linkPlaceKind(&link, kind, address)
+    linkSetPlace(&plan, part, address, end - address)
+    end
+}
+
+fn linkPage() u64 { 4096 }
+
+fn linkHeaderCount() u64 { 12 }
+
+/// Bytes of the code that starts the program.
+fn linkEntrySize() u64 { 64 }
+
+/// Place everything. Addresses equal file offsets, except for zeroed data.
+fn linkPlanPlaces(&link nativeLink, &plan linkPlan) void {
+    plan.places = zeroWords(46)
+    const buckets = plan.buckets
+    const strings = plan.stringSize
+    const versions = plan.versions.len() / 3
+    const stubs = plan.stubs.len() * 16
+    const slots = plan.slots.len() * 8
+    const index u64 = 12 + plan.frames * 8
+    const relocations = linkRelocationCount(&link, &plan) * 24
+    var at u64 = 64 + linkHeaderCount() * 56
+    linkSetPlace(&plan, .BuildId, at, 36)
+    at += 36
+    linkSetPlace(&plan, .Interpreter, at, 28)
+    at = linkAlign(at + 28, 8)
+    const symbols = plan.dynamic.len() + 1
+    const defined = symbols - 1 - plan.imported
+    linkSetPlace(&plan, .Hash, at, 24 + buckets * 4 + defined * 4)
+    at = linkAlign(at + linkPlaceSize(&plan, .Hash), 8)
+    linkSetPlace(&plan, .Symbols, at, symbols * 24)
+    at += symbols * 24
+    linkSetPlace(&plan, .Strings, at, strings)
+    at = linkAlign(at + strings, 2)
+    linkSetPlace(&plan, .Versions, at, symbols * 2)
+    at = linkAlign(at + symbols * 2, 8)
+    linkSetPlace(&plan, .Needed, at, linkNeededCount(&link) * 16 + versions * 16)
+    at = linkAlign(at + linkPlaceSize(&plan, .Needed), 8)
+    linkSetPlace(&plan, .Relocations, at, relocations)
+    at += linkPlaceSize(&plan, .Relocations)
+
+    const code = linkAlign(at, linkPage())
+    at = code + linkEntrySize()
+    var kind u64 = 1
+    while kind <= 5 {
+        at = linkPlaceKind(&link, kind, at)
+        kind += 1
+    }
+    linkSetPlace(&plan, .Text, code, at - code)
+    at = linkAlign(at, 16)
+    linkSetPlace(&plan, .Stubs, at, stubs)
+    at += stubs
+
+    at = linkPlaceOne(&link, &plan, .ReadOnly, 6, linkAlign(at, linkPage()))
+    at = linkAlign(at, 4)
+    linkSetPlace(&plan, .FrameIndex, at, index)
+    at = linkPlaceOne(&link, &plan, .Frames, 7, linkAlign(at + index, 8)) + 4
+    const frames = linkPlace(&plan, .Frames)
+    // Four zero bytes end the descriptions.
+    linkSetPlace(&plan, .Frames, frames, at - frames)
+
+    plan.threadAlign = linkKindAlign(&link, 8, 9)
+    at = linkAlign(linkAlign(at, linkPage()), plan.threadAlign)
+    at = linkPlaceOne(&link, &plan, .ThreadData, 8, at)
+    // Zeroed thread data has addresses but takes no room.
+    discard linkPlaceOne(&link, &plan, .ThreadZero, 9, at)
+    at = linkPlaceOne(&link, &plan, .Constructors, 10, linkAlign(at, 8))
+    at = linkPlaceOne(&link, &plan, .Destructors, 11, linkAlign(at, 8))
+    at = linkAlign(linkPlaceOne(&link, &plan, .Relocated, 12, at), 16)
+    linkSetPlace(&plan, .Dynamic, at, linkDynamicSize())
+    at += linkDynamicSize()
+    linkSetPlace(&plan, .Slots, at, slots)
+    at = linkPlaceOne(&link, &plan, .Data, 13, linkAlign(at + slots, linkPage()))
+    plan.fileSize = at
+    at = linkPlaceOne(&link, &plan, .Zero, 14, at)
+    var i u64 = 0
+    while i < plan.copies.len() {
+        const id = plan.copies.at(i)
+        const symbol = linkSharedSymbol(&link, id)
+        const value = linkLong(symbol + 8)
+        var align u64 = 32
+        while value % align != 0 { align = align / 2 }
+        at = linkAlign(at, align)
+        // The number of the copy gives way to its address, which every alias shares.
+        linkSetCopyAddress(&link, i + 1, at)
+        at += linkLong(symbol + 16)
+        i += 1
+    }
+    const zero = linkPlace(&plan, .Zero)
+    linkSetPlace(&plan, .Zero, zero, at - zero)
+}
+
+fn linkSetCopyAddress(&link nativeLink, copy u64, address u64) void {
+    var i u64 = 0
+    while i < link.globals.len() {
+        if link.globals.at(i + 11) == copy { link.globals.set(i + 11, address) }
+        i += linkGlobalFields()
+    }
+}
+
+fn linkNeededCount(&link nativeLink) u64 {
+    var count u64 = 0
+    var at u64 = 7
+    while at < link.libraries.len() {
+        count += link.libraries.at(at)
+        at += linkLibraryFields()
+    }
+    count
+}
+
+fn linkRelocationCount(&link nativeLink, &plan linkPlan) u64 {
+    var count = plan.pointers + plan.copies.len()
+    var i u64 = 0
+    while i < plan.slots.len() {
+        if !linkThreadGlobal(&link, plan.slots.at(i)) { count += 1 }
+        i += 1
+    }
+    count
+}
+
+fn linkThreadGlobal(&link nativeLink, id u64) bool {
+    linkGlobal(&link, id, 3) >= 2 && (linkByte(linkGlobal(&link, id, 5) + 4) & 15) == 6
+}
+
+fn linkDynamicSize() u64 { 22 * 16 }

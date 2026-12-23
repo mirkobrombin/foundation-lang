@@ -169,6 +169,7 @@ const staticCompletions = [
     { label: "std.cpio", kind: "Module", detail: "Bounded deterministic CPIO newc archives" },
     { label: "std.errors", kind: "Module", detail: "Typed recoverable error aggregation" },
     { label: "std.pattern", kind: "Module", detail: "Portable bounded pattern matching" },
+    { label: "std.memory", kind: "Module", detail: "Raw storage for unsafe code" },
     { label: "std.ring", kind: "Module", detail: "Preallocated bounded FIFO buffers" },
     { label: "std.safemap", kind: "Module", detail: "Actor-owned task-safe maps" },
     { label: "foundation.lock", kind: "Module", detail: "Task-safe keyed leases" },

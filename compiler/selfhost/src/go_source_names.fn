@@ -119,7 +119,7 @@ fn goContractTypeName(&emitter goSourceEmitter, &program firProgram, &value sema
 
 // Names one type argument inside a generated declaration name.
 fn goEnumTypeLabel(&emitter goSourceEmitter, &program firProgram, &value semanticType) String {
-    if value.kind.Matches("Own") && value.arguments.len() == 1 {
+    if value.kind == .Own && value.arguments.len() == 1 {
         var inner = semanticTypeArgument(&value, 0)
         return "Own" + goEnumTypeLabel(&emitter, &program, &inner)
     }
@@ -131,22 +131,22 @@ fn goEnumTypeLabel(&emitter goSourceEmitter, &program firProgram, &value semanti
     if goSameType(&selected, newSemanticType(.F64)) return "F64"
     if goIsBoolType(&selected) return "Bool"
     if goIsVoidType(&selected) return "Void"
-    if selected.kind.Matches("Array") && selected.arguments.len() == 1 {
+    if selected.kind == .Array && selected.arguments.len() == 1 {
         var element = semanticTypeArgument(&selected, 0)
         return "Array" + format.U64(selected.declaration) +
             goEnumTypeLabel(&emitter, &program, &element)
     }
-    if selected.kind.Matches("Slice") && selected.arguments.len() == 1 {
+    if selected.kind == .Slice && selected.arguments.len() == 1 {
         var element = semanticTypeArgument(&selected, 0)
         return "Slice" + goEnumTypeLabel(&emitter, &program, &element)
     }
-    if selected.kind.Matches("StructValue") && selected.declaration < program.structs.len() {
+    if selected.kind == .StructValue && selected.declaration < program.structs.len() {
         return goStructTypeName(&emitter, &program, &selected)
     }
-    if selected.kind.Matches("EnumValue") && selected.declaration < program.enums.len() {
+    if selected.kind == .EnumValue && selected.declaration < program.enums.len() {
         return goEnumTypeName(&emitter, &program, &selected)
     }
-    if selected.kind.Matches("ContractValue") && selected.declaration < program.contracts.len() {
+    if selected.kind == .ContractValue && selected.declaration < program.contracts.len() {
         return goContractTypeName(&emitter, &program, &selected)
     }
     "Value"

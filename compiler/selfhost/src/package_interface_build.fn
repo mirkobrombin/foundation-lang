@@ -53,24 +53,24 @@ fn piiStructName(&program firProgram, declaration u64) String {
 fn piiTypeFor(&program firProgram, &type semanticType) piiType {
     var result = newPiiType(piiKindFor(type.kind))
     const declaration = type.declaration
-    if type.kind.Matches("StructValue") && declaration < program.structs.len() {
+    if type.kind == .StructValue && declaration < program.structs.len() {
         result.name = piiStructName(&program, declaration)
     }
-    if type.kind.Matches("EnumValue") && declaration < program.enums.len() {
+    if type.kind == .EnumValue && declaration < program.enums.len() {
         result.name = applicationPlanEnumName(&program, declaration)
     }
-    if type.kind.Matches("ContractValue") && declaration < program.contracts.len() {
+    if type.kind == .ContractValue && declaration < program.contracts.len() {
         result.name = applicationPlanContractName(&program, declaration)
     }
     if isCSemanticFunction(&type) {
         result.abi = "c11"
     }
     result.variadic = isVariadicCSemanticFunction(&type)
-    if type.kind.Matches("Array") {
+    if type.kind == .Array {
         result.length = type.declaration
     }
-    if type.kind.Matches("Invalid") || type.kind.Matches("Never") ||
-        type.kind.Matches("Parameter") {
+    if type.kind == .Invalid || type.kind == .Never ||
+        type.kind == .Parameter {
         result.name = "invalid"
     }
     var index u64 = 0
@@ -83,15 +83,15 @@ fn piiTypeFor(&program firProgram, &type semanticType) piiType {
 }
 
 fn piiParameterOwnership(&type semanticType) piiOwnership {
-    if type.kind.Matches("StringValue") || type.kind.Matches("View") return .Borrowed
-    if type.kind.Matches("Edit") return .ExclusiveBorrow
-    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") return .RawUnmanaged
+    if type.kind == .StringValue || type.kind == .View return .Borrowed
+    if type.kind == .Edit return .ExclusiveBorrow
+    if type.kind == .Raw || type.kind == .RawConst return .RawUnmanaged
     .Value
 }
 
 // A parameter borrow crosses the boundary as its target type.
 fn piiBoundaryType(&program firProgram, &type semanticType) piiType {
-    if (type.kind.Matches("View") || type.kind.Matches("Edit")) && type.arguments.len() == 1 {
+    if (type.kind == .View || type.kind == .Edit) && type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
         return piiTypeFor(&program, &target)
     }
@@ -139,10 +139,10 @@ fn piiFunctionFor(&program firProgram, &function firFunction) piiFunction {
         Some(value): value
     }
     var resultOwnership piiOwnership = .Value
-    if function.returnType.kind.Matches("StringValue") {
+    if function.returnType.kind == .StringValue {
         resultOwnership = .CallerOwnedResult
     }
-    if function.returnType.kind.Matches("Raw") || function.returnType.kind.Matches("RawConst") {
+    if function.returnType.kind == .Raw || function.returnType.kind == .RawConst {
         resultOwnership = .RawUnmanaged
     }
     var result = piiFunction {
@@ -201,18 +201,18 @@ fn piiStructCopy(&program firProgram, id u64) firStruct {
 }
 
 fn piiPointerLike(&type semanticType) bool {
-    type.kind.Matches("Raw") || type.kind.Matches("RawConst") || isCSemanticFunction(&type)
+    type.kind == .Raw || type.kind == .RawConst || isCSemanticFunction(&type)
 }
 
 fn piiLayoutFieldSafe(&type semanticType) bool {
-    if type.kind.Matches("Array") && type.arguments.len() == 1 && type.declaration != 0 {
+    if type.kind == .Array && type.arguments.len() == 1 && type.declaration != 0 {
         var element = semanticTypeArgument(&type, 0)
         return piiLayoutFieldSafe(&element)
     }
-    (isSemanticMachineScalar(&type) && !type.kind.Matches("Void") &&
-        !type.kind.Matches("Never")) || type.kind.Matches("Raw") ||
-        type.kind.Matches("RawConst") || isCSemanticFunction(&type) ||
-        type.kind.Matches("StructValue")
+    (isSemanticMachineScalar(&type) && type.kind != .Void &&
+        type.kind != .Never) || type.kind == .Raw ||
+        type.kind == .RawConst || isCSemanticFunction(&type) ||
+        type.kind == .StructValue
 }
 
 fn piiLayoutState(&states arena<u64>, id u64) u64 {
@@ -269,8 +269,8 @@ fn collectPiiStructLayout(
     &found diagnostics,
     span sourceSpan
 ) bool {
-    if !type.kind.Matches("StructValue") {
-        if !piiPointerLike(&type) && !type.kind.Matches("Array") return true
+    if type.kind != .StructValue {
+        if !piiPointerLike(&type) && type.kind != .Array return true
         var valid = true
         var index u64 = 0
         while index < type.arguments.len() {
@@ -305,7 +305,7 @@ fn collectPiiStructLayout(
         found.reportError(
             "FDN2120",
             "C ABI v1 struct " + declaration.name +
-                " must be exported, concrete, non-service, and have no custom drop",
+            " must be exported, concrete, non-service, and have no custom drop",
             piiCopySpan(declaration.sourceSpan)
         )
         valid = false
@@ -377,12 +377,12 @@ fn collectPiiBoundaryLayouts(
     &found diagnostics,
     span sourceSpan
 ) void {
-    if type.kind.Matches("StructValue") {
+    if type.kind == .StructValue {
         discard collectPiiStructLayout(
             &program, &type, library, &layouts, &states, &found, span)
         return
     }
-    const borrow = type.kind.Matches("View") || type.kind.Matches("Edit")
+    const borrow = type.kind == .View || type.kind == .Edit
     if borrow && type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
         collectPiiBoundaryLayouts(&program, &target, library, &layouts, &states, &found, span)

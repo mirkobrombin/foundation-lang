@@ -19,6 +19,9 @@ fn cEmitFunctionSignature(
     id u64
 ) void {
     var function = cFunctionSignatureAt(&program, id)
+    if program.wholeProgram && id != program.main {
+        cWrite(&builder, "static FDN_MAYBE_UNUSED ")
+    }
     if id == program.main && !optionStringPresent(function.testName) {
         cWrite(&builder, "static int32_t " + cFunctionName(&program, id) + "(")
     } else {
@@ -122,10 +125,10 @@ fn cStringHeaderImport(&function firFunction, symbol String) bool {
     const id = cU64At(&function.parameters, 0)
     var parameter = cLocalTypeAt(&function, id)
     if symbol == "strlen" {
-        return function.returnType.kind.Matches("Usize") &&
+        return function.returnType.kind == .Usize &&
             cTypeName(&parameter) == "const uint8_t *"
     }
-    parameter.kind.Matches("I32") && cTypeName(&function.returnType) == "const uint8_t *"
+    parameter.kind == .I32 && cTypeName(&function.returnType) == "const uint8_t *"
 }
 
 fn cEmitAllFunctionPrototypes(
@@ -134,7 +137,7 @@ fn cEmitAllFunctionPrototypes(
     hosted bool
 ) void {
     var callbackCancels = newArena<String>()
-    var prototypes = newSemanticSymbolTableWithBuckets(1024)
+    var prototypes = newSemanticSymbolTable()
     var index u64 = 0
     while index < program.functions.len() {
         var function = cFunctionSignatureAt(&program, index)
@@ -253,7 +256,7 @@ fn cEmitImportedFunction(
         cStringLiteral(symbol) + ", " + cStringLiteral(traceSource) + ", " +
         format.U64(function.sourceSpan.line) + ", " +
         format.U64(function.sourceSpan.column) + ");\n")
-    if function.returnType.kind.Matches("Void") {
+    if function.returnType.kind == .Void {
         cWrite(&builder, "    " + symbol + "(")
         cEmitCallArguments(&builder, &function, false)
         cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
@@ -298,7 +301,7 @@ fn cEmitExportedWrapper(
         format.U64(function.sourceSpan.line) + ", " +
         format.U64(function.sourceSpan.column) + ");\n")
     const target = cFunctionName(&program, id)
-    if function.diverges || function.returnType.kind.Matches("Void") {
+    if function.diverges || function.returnType.kind == .Void {
         cWrite(&builder, "    " + target + "(")
         cEmitCallArguments(&builder, &function, true)
         cWrite(&builder, ");\n")
@@ -331,25 +334,8 @@ fn cEmitFunctionBody(
     }
     cEmitFunctionSignature(&builder, &program, id)
     cWrite(&builder, " {\n")
-    const frameless = firFunctionOmitsFrame(&program, id)
-    if !frameless {
-        const framePackage = if function.packageName == "" {
-            "main"
-        } else {
-            text.Copy(function.packageName)
-        }
-        const traceSource = if function.sourcePath == "" {
-            text.Copy(sourcePath)
-        } else {
-            text.Copy(function.sourcePath)
-        }
-        cWrite(&builder, "    fdn_frame fdn_frame_current;\n")
-        cWrite(&builder, "    fdn_frame_push(&fdn_frame_current, " +
-            cStringLiteral(framePackage) + ", " + cStringLiteral(cTraceFunctionName(&function)) +
-            ", " + cStringLiteral(traceSource) + ", " +
-            format.U64(function.sourceSpan.line) + ", " +
-            format.U64(function.sourceSpan.column) + ");\n")
-    }
+    const framing = cFramingOf(&program, &function, id)
+    cEmitFrameEntry(&builder, &function, framing, sourcePath)
     if function.closure {
         if cFunctionHasCaptures(&function) {
             const environment = cClosureEnvironmentName(&program, id)
@@ -399,7 +385,8 @@ fn cEmitFunctionBody(
         }
     }
     var state = newCFunctionEmissionState(id, false)
-    state.frameless = frameless
+    state.framing = framing
+    state.place = function.sourceSpan
     const body = function.body
     var exits = false
     if id == program.main && function.diverges {
@@ -411,11 +398,11 @@ fn cEmitFunctionBody(
         exits = cEmitBlock(
             &builder, &program, &function, &state, body, 1)
     }
-    if function.returnType.kind.Matches("Void") && !exits {
+    if function.returnType.kind == .Void && !exits {
         cReleaseCaptures(&builder, &function, 1)
     }
-    if function.returnType.kind.Matches("Void") && !exits && !frameless {
-        cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
+    if function.returnType.kind == .Void && !exits {
+        cEmitFrameExit(&builder, framing, 1)
     }
     cWrite(&builder, "}\n")
 }
@@ -429,7 +416,7 @@ fn cFunctionValueID(value firExpressionValue) Option<u64> {
 
 fn cCollectFunctionValueUses(&program firProgram) own arena<u64> {
     var result = newArena<u64>()
-    var seen = newSemanticSymbolTableWithBuckets(1024)
+    var seen = newSemanticSymbolTable()
     var functionID u64 = 0
     while functionID < program.functions.len() {
         const selected = match program.functions.take(functionID) {
@@ -496,7 +483,7 @@ fn cEmitFunctionValueAdapter(
         return
     }
     cWrite(&builder, " {\n    (void)fdn_env;\n    ")
-    if !function.returnType.kind.Matches("Void") && !function.diverges {
+    if function.returnType.kind != .Void && !function.diverges {
         cWrite(&builder, "return ")
     }
     cWrite(&builder, cFunctionName(&program, id) + "(")

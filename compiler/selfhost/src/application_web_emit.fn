@@ -47,8 +47,8 @@ fn applicationWebUsesTypedBody(
             }
             var local = applicationParameter(&function, parameter.index)
             var base = applicationBaseType(&local.type)
-            const found = parameter.source.Matches("Body") &&
-                base.kind.Matches("StructValue")
+            const found = parameter.source == .Body &&
+                base.kind == .StructValue
             route.parameters.restore(parameterIndex, $parameter)
             if found {
                 program.functions.restore(route.function, $function)
@@ -87,8 +87,8 @@ fn applicationWebUsesValidation(
             var local = applicationParameter(&function, parameter.index)
             var base = applicationBaseType(&local.type)
             var found = false
-            if parameter.source.Matches("Body") &&
-                base.kind.Matches("StructValue") {
+            if parameter.source == .Body &&
+                base.kind == .StructValue {
                 match applicationValidationPlanIndex(&model, base.declaration) {
                     None: {}
                     Some(value): {
@@ -134,8 +134,8 @@ fn applicationWebUsesBool(
             }
             var local = applicationParameter(&function, parameter.index)
             var base = applicationBaseType(&local.type)
-            const found = !parameter.source.Matches("Inject") &&
-                base.kind.Matches("Bool")
+            const found = parameter.source != .Inject &&
+                base.kind == .Bool
             route.parameters.restore(parameterIndex, $parameter)
             if found {
                 program.functions.restore(route.function, $function)
@@ -464,12 +464,12 @@ fn applicationEmitWebActivation(
         None: panic("application service plan slot is empty")
         Some(value): value
     }
-    if plan.lifetime.Matches("Singleton") {
+    if plan.lifetime == .Singleton {
         model.services.restore(planIndex, $plan)
         return "self." + applicationStoredFieldName(
             &program, &model, serviceID, .Singleton)
     }
-    if plan.lifetime.Matches("Scoped") {
+    if plan.lifetime == .Scoped {
         match applicationWebServiceValueName(&scoped, serviceID) {
             None: {}
             Some(value): {
@@ -481,7 +481,7 @@ fn applicationEmitWebActivation(
     const constructorID = plan.constructor
     const fallible = plan.fallible
     const dependencyCount = plan.dependencies.len()
-    const scopedService = plan.lifetime.Matches("Scoped")
+    const scopedService = plan.lifetime == .Scoped
     model.services.restore(planIndex, $plan)
     var arguments = newArena<String>()
     var dependencyIndex u64 = 0
@@ -613,7 +613,7 @@ fn applicationEmitWebRouteMethod(
         }
         const local = "foundationWebParameter" + format.U64(parameterIndex)
         const mode = applicationParameterMode(&function, parameter.index)
-        if parameter.source.Matches("Inject") {
+        if parameter.source == .Inject {
             const serviceValue = applicationEmitWebActivation(
                 &program,
                 &model,
@@ -632,8 +632,8 @@ fn applicationEmitWebRouteMethod(
         var parameterType = applicationBaseType(&sourceParameter.type)
         discard arguments.add(
             applicationParameterMarker(mode) + text.Copy(local))
-        if parameter.source.Matches("Body") {
-            if parameterType.kind.Matches("StringValue") {
+        if parameter.source == .Body {
+            if parameterType.kind == .StringValue {
                 applicationAppend(
                     &output,
                     "        const " + local + " = " +
@@ -696,7 +696,7 @@ fn applicationEmitWebRouteMethod(
             continue
         }
         const textLocal = text.Copy(local) if
-        parameterType.kind.Matches("StringValue") else
+        parameterType.kind == .StringValue else
         text.Copy(local) + "Text"
         applicationAppend(
             &output,
@@ -708,12 +708,12 @@ fn applicationEmitWebRouteMethod(
             "            return .Err(.Handler(error = .Binding(error = error)))\n" +
             "        }\n"
         )
-        if parameterType.kind.Matches("StringValue") {
+        if parameterType.kind == .StringValue {
             route.parameters.restore(parameterIndex, $parameter)
             parameterIndex += 1
             continue
         }
-        if parameterType.kind.Matches("Bool") {
+        if parameterType.kind == .Bool {
             applicationAppend(
                 &output,
                 "        const " + local + " = foundationParseWebBool($" +
@@ -777,9 +777,9 @@ fn applicationWebMiddlewareApplies(
     &middleware applicationWebMiddleware,
     &route applicationWebRoute
 ) bool {
-    (middleware.scope.Matches("Group") &&
+    (middleware.scope == .Group &&
         applicationWebRouteInGroup(route.path, middleware.path)) ||
-        (middleware.scope.Matches("Route") &&
+        (middleware.scope == .Route &&
         middleware.method == route.method && middleware.path == route.path)
 }
 
@@ -843,7 +843,7 @@ fn applicationWebGlobalMiddlewareCount(&model applicationModel) u64 {
             None: panic("web middleware slot is empty")
             Some(value): value
         }
-        if middleware.scope.Matches("Global") {
+        if middleware.scope == .Global {
             count += 1
         }
         model.webMiddlewares.restore(index, $middleware)
@@ -863,7 +863,7 @@ fn applicationWebGlobalMiddlewareAt(
             None: panic("web middleware slot is empty")
             Some(value): value
         }
-        if middleware.scope.Matches("Global") {
+        if middleware.scope == .Global {
             if found == selectedIndex {
                 const result = applicationWebMiddleware {
                     function = middleware.function

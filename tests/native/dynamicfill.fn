@@ -1,0 +1,46 @@
+extern c fn allocate(size usize) *void as malloc
+extern c fn release(ptr *void) void as free
+
+struct Buffer {
+    data *usize
+}
+
+fn fill(n usize) i32 {
+    // SAFETY: Allocate one more word than the loop limit for the sentinel.
+    unsafe {
+        const raw = allocate((n + 1) * sizeOf<usize>())
+        if isNull(raw) return 9
+        const buf = Buffer { data = pointerCast<*usize>(raw) }
+        *(buf.data + n) = 123
+        const value usize = 99999
+        var k usize = 0
+        while k < n {
+            *(buf.data + k) = value
+            k += 1
+        }
+        if k != n || *(buf.data + n) != 123 return 1
+        var i usize = 0
+        while i < n {
+            if *(buf.data + i) != value return 2
+            *(buf.data + i) = i
+            i += 1
+        }
+        var j usize = 0
+        while j < n {
+            if *(buf.data + j) != j return 3
+            j += 1
+        }
+        release(raw)
+    }
+    0
+}
+
+fn main() i32 {
+    if fill(0) != 0 return 4
+    if fill(1) != 0 return 5
+    if fill(15) != 0 return 7
+    if fill(16) != 0 return 8
+    if fill(17) != 0 return 9
+    if fill(99) != 0 return 6
+    fill(4097)
+}

@@ -13,6 +13,8 @@ enum firCacheEdge {
 
 struct firCacheShape {
     digest String
+    transitive String = ""
+    included u64 = 0
     dependencies own arena<firCacheEdge>
     epoch u64 = 0
 }
@@ -38,6 +40,7 @@ struct firCacheIndex {
 /// Numbers are delimited and strings are byte counted. Dense IDs are
 /// meaningful only inside a single body and never identify dependencies.
 struct firFingerprint {
+    lineOrigin u64 = 0
     hash own bytes.Sha256 = bytes.NewSha256()
     edges own arena<firCacheEdge> = newArena<firCacheEdge>()
     failed bool = false
@@ -56,11 +59,17 @@ struct firFingerprint {
 
     fn string(&self, value String) void {
         self.number(text.ByteLen(value))
-        if !self.failed && !writeDigestText(&self.hash, value) { self.failed = true }
+        if !self.failed && !writeDigestText(&self.hash, value) {
+            self.failed = true
+        }
     }
 
     fn position(&self, value sourceSpan) void {
-        self.number(value.line)
+        if self.lineOrigin != 0 && value.line != 0 {
+            self.number(4294967296 + value.line - self.lineOrigin)
+        } else {
+            self.number(value.line)
+        }
         self.number(value.column)
     }
 
@@ -115,7 +124,11 @@ fn firFingerprintTarget(&out firFingerprint, &keys firCacheIndex, id u64) void {
     out.reference($keys.functions.name(id), .Function(id))
 }
 
-fn firFingerprintType(&out firFingerprint, &keys firCacheIndex, &type semanticType) void {
+fn firFingerprintType(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    &type semanticType
+) void {
     out.string(semanticTypeName(type.kind))
     const id = type.declaration
     match type.kind {
@@ -138,17 +151,26 @@ fn firIncludeShape(
     &out firFingerprint,
     &shapes arena<firCacheShape>,
     id u64,
-    epoch u64
+    epoch u64,
+    direct bool
 ) void {
     const found = shapes.take(id) else { out.failed = true return }
     var shape = found
-    if shape.epoch != epoch {
-        shape.epoch = epoch
+    const seen = if direct { shape.included } else { shape.epoch }
+    if seen != epoch {
+        if direct {
+            shape.included = epoch
+        } else {
+            shape.epoch = epoch
+        }
         if shape.digest == "" { out.failed = true }
         out.string(shape.digest)
         var i u64 = 0
         while i < shape.dependencies.len() {
-            const edge = shape.dependencies.take(i) else { out.failed = true break }
+            const edge = shape.dependencies.take(i) else {
+                out.failed = true
+                break
+            }
             discard out.edges.add(edge)
             shape.dependencies.restore(i, edge)
             i += 1
@@ -159,19 +181,81 @@ fn firIncludeShape(
 
 /// Each reachable layout or signature contributes once, in first-use order.
 /// A recursive type may point back to a shape already visited in this walk.
+fn firWalkFingerprint(&out firFingerprint, &keys firCacheIndex) String {
+    keys.epoch += 1
+    const mark = keys.epoch
+    var i u64 = 0
+    while i < out.edges.len() && !out.failed {
+        const edge = out.edges.take(i) else { return "" }
+        match edge {
+            Function(id): {
+                firIncludeShape(&out, &keys.signatures, id, mark, false)
+            }
+            Record(id): firIncludeShape(&out, &keys.layouts, id, mark, false)
+            Contract(id): {
+                firIncludeShape(&out, &keys.contractLayouts, id, mark, false)
+            }
+            Variant(id): firIncludeShape(&out, &keys.tags, id, mark, false)
+        }
+        i += 1
+    }
+    out.finish()
+}
+
+fn firShapeDigest(
+    &out firFingerprint,
+    &shapes arena<firCacheShape>,
+    id u64,
+    epoch u64,
+    saved String
+) bool {
+    const selected = shapes.take(id) else { out.failed = true return true }
+    var shape = selected
+    if saved != "" { shape.transitive = text.Copy(saved) }
+    const ready = shape.transitive != ""
+    if ready && shape.included != epoch {
+        out.string(shape.transitive)
+        shape.included = epoch
+    }
+    shapes.restore(id, $shape)
+    ready
+}
+
+fn firRootDigest(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    edge firCacheEdge,
+    epoch u64,
+    saved String
+) bool {
+    match edge {
+        Function(id): {
+            firIncludeShape(&out, &keys.signatures, id, epoch, true)
+            true
+        }
+        Record(id): firShapeDigest(&out, &keys.layouts, id, epoch, saved)
+        Variant(id): firShapeDigest(&out, &keys.tags, id, epoch, saved)
+        Contract(id): {
+            firShapeDigest(&out, &keys.contractLayouts, id, epoch, saved)
+        }
+    }
+}
+
+/// Each type closure is local to the current program. Walks follow all
+/// edges, including cycles, independently of prior memoization order.
 fn firFinishFingerprint(&out firFingerprint, &keys firCacheIndex) String {
     keys.epoch += 1
     const epoch = keys.epoch
     var i u64 = 0
     while i < out.edges.len() && !out.failed {
         const edge = out.edges.take(i) else { return "" }
-        match edge {
-            Function(id): firIncludeShape(&out, &keys.signatures, id, epoch)
-            Record(id): firIncludeShape(&out, &keys.layouts, id, epoch)
-            Contract(id): firIncludeShape(&out, &keys.contractLayouts, id, epoch)
-            Variant(id): firIncludeShape(&out, &keys.tags, id, epoch)
-        }
         i += 1
+        if firRootDigest(&out, &keys, edge, epoch, "") { continue }
+        var root = firFingerprint {}
+        discard root.edges.add(edge)
+        const digest = firWalkFingerprint(&root, &keys)
+        if digest == "" return ""
+        if !firRootDigest(&out, &keys, edge, epoch, digest) return ""
     }
     out.finish()
 }

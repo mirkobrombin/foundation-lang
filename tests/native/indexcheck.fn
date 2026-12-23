@@ -1,0 +1,27 @@
+fn shift(p *usize, &i usize) *usize {
+    i += 1
+    p
+}
+
+fn main() i32 {
+    var values [6]usize = [8, 3, 5, 6, 7, 9]
+    // SAFETY: Each offset remains inside the six live elements.
+    unsafe {
+        const base = addressOf(values[0])
+        var offset usize = 0
+        if *(shift(base, &offset) + offset) != 3 return 1
+        var n usize = 0
+        var sum usize = 0
+        while n < 6 {
+            const found = *(base + n)
+            if found != values[n] return 2
+            if n >= *(base + n) return 4
+            if *(base + n) <= n return 5
+            if found != *(base + n) return 6
+            sum += found
+            n += 1
+        }
+        if sum != 38 return 3
+    }
+    0
+}

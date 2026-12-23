@@ -1,0 +1,219 @@
+package foundation.compiler
+
+struct irComparison {
+    condition u64
+    wide bool
+    left irValue
+    right irValue
+}
+
+/// The x86 condition that holds after CMP left, right.
+fn irConditionCode(op firBinaryOperator, signed bool) Option<u64> {
+    match op {
+        Equal: .Some(0x84)
+        NotEqual: .Some(0x85)
+        Less: .Some(if signed { 0x8c } else { 0x82 })
+        LessEqual: .Some(if signed { 0x8e } else { 0x86 })
+        Greater: .Some(if signed { 0x8f } else { 0x87 })
+        GreaterEqual: .Some(if signed { 0x8d } else { 0x83 })
+        _: .None
+    }
+}
+
+fn irSwapCondition(condition u64) u64 {
+    if condition == 0x82 return 0x87
+    if condition == 0x87 return 0x82
+    if condition == 0x83 return 0x86
+    if condition == 0x86 return 0x83
+    if condition == 0x8c return 0x8f
+    if condition == 0x8f return 0x8c
+    if condition == 0x8d return 0x8e
+    if condition == 0x8e return 0x8d
+    condition
+}
+
+fn irLiteralTruth(condition u64, left u64, right u64) Option<bool> {
+    if condition == 0x84 return .Some(left == right)
+    if condition == 0x85 return .Some(left != right)
+    if condition == 0x82 return .Some(left < right)
+    if condition == 0x83 return .Some(left >= right)
+    if condition == 0x86 return .Some(left <= right)
+    if condition == 0x87 return .Some(left > right)
+    .None
+}
+
+fn irOrderOperands(&b irBuilder, comparison irComparison) irComparison {
+    if comparison.left.register != 0 return comparison
+    if comparison.right.register != 0 {
+        return irComparison {
+            condition = irSwapCondition(comparison.condition)
+            wide = comparison.wide
+            left = comparison.right
+            right = comparison.left
+        }
+    }
+    irComparison {
+        condition = comparison.condition
+        wide = comparison.wide
+        left = irMaterialize(&b, comparison.left)
+        right = comparison.right
+    }
+}
+
+fn irCompare(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firBinaryExpression
+) Option<irComparison> {
+    const kind = firExpressionTypeKind(&function, item.left)
+    if !irWordKind(kind) return .None
+    const condition = irConditionCode(item.operation, semanticSignedKind(kind)) else {
+        return .None
+    }
+    const first = irWord(&b, &machine, &program, &function, item.left) else { return .None }
+    const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+    const right = irWord(&b, &machine, &program, &function, item.right) else { return .None }
+    .Some(irComparison {
+        condition = condition
+        wide = irWide(kind)
+        left = left
+        right = right
+    })
+}
+
+/// Compute a comparison or a logical expression as zero or one.
+fn irTruth(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irValue> {
+    const item = match nativeOperand(&function, id) {
+        Binary(found): found
+        _: { return .None }
+    }
+    if !firLogical(item.operation) {
+        const found = irCompare(&b, &machine, &program, &function, item) else { return .None }
+        if irLiterals(found.left, found.right) {
+            match irLiteralTruth(found.condition, found.left.literal, found.right.literal) {
+                Some(truth): { return .Some(irValue { literal = if truth { 1 } else { 0 } }) }
+                None: {}
+            }
+        }
+        const test = irOrderOperands(&b, found)
+        return .Some(b.define(irInstruction {
+            operation = .Set
+            wide = test.wide
+            condition = test.condition
+            left = test.left.register
+            right = test.right.register
+            literal = test.right.literal
+        }))
+    }
+    const result = b.register()
+    const weight = b.weight
+    const yes = b.reserve(weight / 2, false)
+    const no = b.reserve(weight / 2, false)
+    const done = b.reserve(weight, false)
+    if !irTest(&b, &machine, &program, &function, id, yes, no) return .None
+    b.begin(yes)
+    b.move(result, irValue { literal = 1 })
+    b.jump(done)
+    b.begin(no)
+    b.move(result, irValue {})
+    b.jump(done)
+    b.begin(done)
+    .Some(irValue { register = result temporary = true })
+}
+
+fn irBranch(&b irBuilder, found irComparison, yes u64, no u64) void {
+    if irLiterals(found.left, found.right) {
+        match irLiteralTruth(found.condition, found.left.literal, found.right.literal) {
+            Some(truth): {
+                b.jump(if truth { yes } else { no })
+                return
+            }
+            None: {}
+        }
+    }
+    const test = irOrderOperands(&b, found)
+    b.reference(yes)
+    b.reference(no)
+    b.emit(irInstruction {
+        operation = .Branch
+        wide = test.wide
+        condition = test.condition
+        left = test.left.register
+        right = test.right.register
+        literal = test.right.literal
+        taken = yes
+        other = no
+    })
+    b.finish()
+}
+
+/// Lower a condition straight to its two successors.
+fn irTest(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    yes u64,
+    no u64
+) bool {
+    match nativeOperand(&function, id) {
+        Unary(item): {
+            if match item.operation { Not: true _: false } {
+                return irTest(&b, &machine, &program, &function, item.operand, no, yes)
+            }
+        }
+        Binary(item): {
+            const both = match item.operation { And: true _: false }
+            if both || match item.operation { Or: true _: false } {
+                const middle = b.reserve(b.weight, false)
+                const taken = if both { middle } else { yes }
+                const other = if both { no } else { middle }
+                if !irTest(&b, &machine, &program, &function, item.left, taken, other) {
+                    return false
+                }
+                b.begin(middle)
+                if !b.open return true
+                return irTest(&b, &machine, &program, &function, item.right, yes, no)
+            }
+            const found = irCompare(&b, &machine, &program, &function, item) else {
+                return false
+            }
+            irBranch(&b, found, yes, no)
+            return true
+        }
+        Call(item): {
+            if match item.kind { IsNull: true _: false } {
+                var call = item
+                const argument = cU64At(&call.arguments, 0)
+                const pointer = irWord(&b, &machine, &program, &function, argument) else {
+                    return false
+                }
+                irBranch(&b, irComparison {
+                    condition = 0x84
+                    wide = true
+                    left = pointer
+                    right = irValue {}
+                }, yes, no)
+                return true
+            }
+        }
+        _: {}
+    }
+    const value = irWord(&b, &machine, &program, &function, id) else { return false }
+    irBranch(&b, irComparison {
+        condition = 0x85
+        wide = false
+        left = value
+        right = irValue {}
+    }, yes, no)
+    true
+}

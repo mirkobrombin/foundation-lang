@@ -32,3 +32,47 @@ fn firBlockAt(&function firFunction, id u64) firBlock {
     function.blocks.restore(id, $selected)
     result
 }
+
+/// The few facts of an expression that most questions need, read in place
+/// without copying the expression.
+struct firGlance {
+    local Option<u64> = .None
+    loaned bool = false
+    moved bool = false
+    operand Option<u64> = .None
+    implicitRead bool = false
+    contractOperand Option<u64> = .None
+    call bool = false
+    layoutQuery bool = false
+}
+
+fn firGlanceValue(&value firExpressionValue) firGlance {
+    match value {
+        Local(item): firGlance { local = .Some(item.local) }
+        Read(item): firGlance { local = .Some(item.local) loaned = true }
+        Move(item): firGlance { local = .Some(item.local) moved = true }
+        Ownership(item): firGlance {
+            operand = .Some(item.operand) implicitRead = item.implicitRead
+        }
+        ContractValue(item): firGlance { contractOperand = .Some(item.value) }
+        Call(item): firGlance { call = true layoutQuery = firLayoutKind(item.kind) }
+        _: firGlance {}
+    }
+}
+
+fn firLayoutKind(kind firCallKind) bool {
+    match kind {
+        SizeOf: true
+        AlignOf: true
+        OffsetOf: true
+        _: false
+    }
+}
+
+fn firGlanceAt(&function firFunction, id u64) firGlance {
+    const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    var selected = taken
+    const result = firGlanceValue(&selected.value)
+    function.expressions.restore(id, $selected)
+    result
+}

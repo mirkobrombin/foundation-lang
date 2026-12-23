@@ -83,7 +83,7 @@ struct firWaitPlan {
 fn firPlanWait(&function firFunction, wait firTaskWaitExpression) firWaitPlan {
     const firExpression { value type span } = firExpressionAt(&function, wait.taskValue)
     var handle = type
-    if !handle.kind.Matches("Task") || handle.arguments.len() != 1 {
+    if handle.kind != .Task || handle.arguments.len() != 1 {
         panic("invalid task wait operand")
     }
     const result = semanticTypeArgument(&handle, 0)
@@ -91,7 +91,7 @@ fn firPlanWait(&function firFunction, wait firTaskWaitExpression) firWaitPlan {
         Move(found): Option<u64>.Some(found.local)
         _: Option<u64>.None
     }
-    firWaitPlan { local = local span = span empty = result.kind.Matches("Void") }
+    firWaitPlan { local = local span = span empty = result.kind == .Void }
 }
 
 fn firPollHandle(plan firWaitPlan, destination Option<u64>) u64 {

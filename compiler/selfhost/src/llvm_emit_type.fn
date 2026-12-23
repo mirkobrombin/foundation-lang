@@ -145,8 +145,8 @@ fn llvmArrayTypeName(&program firProgram, &value semanticType) String {
 fn llvmBorrowTypeName(&program firProgram, &value semanticType) String {
     if value.arguments.len() != 1 return "ptr"
     var target = semanticTypeArgument(&value, 0)
-    if target.kind.Matches("Slice") return llvmTypeName(&program, &target)
-    if target.kind.Matches("ContractValue") return llvmTypeName(&program, &target)
+    if target.kind == .Slice return llvmTypeName(&program, &target)
+    if target.kind == .ContractValue return llvmTypeName(&program, &target)
     "ptr"
 }
 
@@ -163,7 +163,7 @@ fn llvmFunctionName(&program firProgram, function u64) String {
 }
 
 fn llvmAssignPartitionSymbols(&program firProgram) void {
-    var names = newSemanticSymbolTable(program.functions.len())
+    var names = newSemanticSymbolTable()
     var index u64 = 0
     while index < program.functions.len() {
         var item = match program.functions.take(index) {
@@ -222,15 +222,15 @@ fn llvmTypeRequiresDrop(
 }
 
 fn llvmZeroValue(&value semanticType) String {
-    if value.kind.Matches("Void") || value.kind.Matches("Never") return ""
+    if value.kind == .Void || value.kind == .Never return ""
     if isSemanticFloating(&value) return "0.000000e+00"
-    if value.kind.Matches("Raw") || value.kind.Matches("RawConst") ||
-        value.kind.Matches("Own") || value.kind.Matches("Task") ||
-        value.kind.Matches("Sender") || value.kind.Matches("Receiver") ||
+    if value.kind == .Raw || value.kind == .RawConst ||
+        value.kind == .Own || value.kind == .Task ||
+        value.kind == .Sender || value.kind == .Receiver ||
         isCSemanticFunction(&value) {
         return "null"
     }
-    if isSemanticInteger(&value) || value.kind.Matches("Bool") {
+    if isSemanticInteger(&value) || value.kind == .Bool {
         return "0"
     }
     "zeroinitializer"

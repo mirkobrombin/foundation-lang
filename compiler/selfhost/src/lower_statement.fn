@@ -298,7 +298,7 @@ fn lowerSemanticStatement(
         AssumeValue(payload): statementValue.AssumeValue(payload)
         ProveValue(payload): statementValue.ProveValue(payload)
     }
-    source.statements.restore(statement, $statementNode {
+    source.statements.restore(statement, $own statementNode {
         value = restored span = span
     })
     const lowered = addFirStatement(&function, $loweredValue, span)
@@ -524,7 +524,7 @@ fn lowerSemanticSelectStatement(
             }
         }
         discard operations.add(firSelectOperationArm {
-            send = operation.kind.Matches("Send")
+            send = operation.kind == .Send
             endpoint = operation.endpoint
             value = value
             valueStorage = semanticOptionalID(operation.valueStorage)

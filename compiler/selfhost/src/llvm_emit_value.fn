@@ -22,15 +22,15 @@ fn llvmLocalTypeAt(&function firFunction, local u64) semanticType {
 // SROA otherwise expands each wide transfer into a chain of insertvalue
 // instructions. IPSCCP then tracks every field at each step of the chain.
 fn llvmTransferWidth(&program firProgram, &type semanticType) u64 {
-    if type.kind.Matches("StringValue") || type.kind.Matches("Function") return 3
-    if type.kind.Matches("Array") {
+    if type.kind == .StringValue || type.kind == .Function return 3
+    if type.kind == .Array {
         if type.declaration > 64 return 65
         if type.arguments.len() != 1 return 1
         var item = semanticTypeArgument(&type, 0)
         return type.declaration * llvmTransferWidth(&program, &item)
     }
-    const record = type.kind.Matches("StructValue")
-    if !record && !type.kind.Matches("EnumValue") return 1
+    const record = type.kind == .StructValue
+    if !record && type.kind != .EnumValue return 1
     const name = llvmTypeName(&program, &type)
     match findSemanticTableSymbol(&program.transferWidths, name) {
         Some(width): { return width }
@@ -84,7 +84,7 @@ fn llvmTransferWidth(&program firProgram, &type semanticType) u64 {
 }
 
 fn llvmWideTransfer(&program firProgram, &type semanticType) bool {
-    if !type.kind.Matches("EnumValue") && !type.kind.Matches("StructValue") return false
+    if type.kind != .EnumValue && type.kind != .StructValue return false
     llvmTransferWidth(&program, &type) > 64
 }
 
@@ -221,7 +221,7 @@ fn llvmStructFieldAddress(
     &type semanticType,
     field u64
 ) String {
-    if !type.kind.Matches("StructValue") {
+    if type.kind != .StructValue {
         panic("LLVM struct field base has invalid type")
     }
     const result = llvmNextTemporary(&state)

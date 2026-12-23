@@ -1,0 +1,80 @@
+import std.format
+
+struct Guard {
+    id i32
+
+    fn drop(&self) void {
+        print("drop " + format.I64(i64.From(self.id)))
+    }
+}
+
+struct Holder {
+    tag u8
+    values [2]Guard
+    rows [2] [2]i32
+
+    fn swap(&self, $next [2]Guard) [2]Guard {
+        replace self.values with $next
+    }
+}
+
+fn guards(first i32) [2]Guard {
+    [Guard { id = first }, Guard { id = first + 1 }]
+}
+
+fn halves() [2]f32 {
+    [0.5, 1.5]
+}
+
+fn found(present bool) Result< [3]i32, String> {
+    if !present return .Err("missing")
+    .Ok([4, 5, 6])
+}
+
+fn sum(present bool) i32 {
+    const values = found(present) else error {
+        print(error)
+        return 0
+    }
+    var total = 0
+    for value in values { total += value }
+    total
+}
+
+fn boxed(value i32) own i32 {
+    own value
+}
+
+fn boxedText(value String) own String {
+    own ("boxed " + value)
+}
+
+fn show(items [Guard]) void {
+    for item in items { print("see " + format.I64(i64.From(item.id))) }
+}
+
+fn main() i32 {
+    const parts = halves()
+    if parts[0] != 0.5 || parts[1] != 1.5 return 1
+    if sum(true) != 15 || sum(false) != 0 return 2
+
+    var holder = Holder { tag = 1 values = guards(1) rows = [[1, 2], [3, 4]] }
+    if holder.rows[1][0] != 3 return 3
+    discard holder.swap(guards(3))
+    holder.values = guards(5)
+    show(holder.values)
+
+    const rows = holder.rows
+    const total = fn() i32 capture(rows) { rows[0][1] + rows[1][1] }
+    if total() != 6 return 4
+
+    discard boxed(7)
+    var kept = boxedText("a")
+    kept = boxedText("b")
+    var maybe Option<own i32> = .Some(boxed(8))
+    maybe = .None
+    const pair [2] own String = [boxedText("c"), boxedText("d")]
+    discard pair
+    print("done")
+    0
+}

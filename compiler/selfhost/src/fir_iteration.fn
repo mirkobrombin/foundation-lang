@@ -66,7 +66,7 @@ fn firMeasureCall(&function firFunction, &call firCallExpression) Option<firMeas
 }
 
 fn firLengthOf(&type semanticType) firLength {
-    const loan = type.kind.Matches("View") || type.kind.Matches("Edit")
+    const loan = type.kind == .View || type.kind == .Edit
     if loan {
         if type.arguments.len() != 1 { panic("invalid sequence loan") }
         const target = semanticTypeArgument(&type, 0)
@@ -93,7 +93,7 @@ enum firIterationTest {
 
 fn firIteration(&function firFunction, loop firForStatement) firIterationTest {
     const index = cLocalTypeAt(&function, loop.index)
-    if !index.kind.Matches("Usize") { panic("invalid iteration index") }
+    if index.kind != .Usize { panic("invalid iteration index") }
     match loop.next {
         Some(id): {
             if id >= function.expressions.len() { panic("invalid iterator expression") }
@@ -102,7 +102,7 @@ fn firIteration(&function firFunction, loop firForStatement) firIterationTest {
         None: {
             if loop.ownsSequence { panic("indexed iteration requires a borrowed sequence") }
             const element = cLocalTypeAt(&function, loop.value)
-            .Indexed(element.kind.Matches("View") || element.kind.Matches("Edit"))
+            .Indexed(element.kind == .View || element.kind == .Edit)
         }
     }
 }

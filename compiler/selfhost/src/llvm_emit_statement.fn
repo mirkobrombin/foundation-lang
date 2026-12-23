@@ -53,7 +53,7 @@ fn llvmEmitDiscard(
 ) bool {
     if firDiscardedLoan(&function, id) return false
     var type = llvmExpressionTypeAt(&function, id)
-    if type.kind.Matches("Own") && type.arguments.len() == 1 {
+    if type.kind == .Own && type.arguments.len() == 1 {
         var payload = semanticTypeArgument(&type, 0)
         if llvmStackOwnerPayload(&program, &payload) {
             match llvmCountExpression(&function, id) {
@@ -263,7 +263,7 @@ fn llvmEmitStructDestructure(
     if initializer.diverges return true
     var structureType = copySemanticType(&destructure.type)
     // The checker requires every field and rejects structs with a custom drop.
-    const movedOwner = destructure.owned && structureType.kind.Matches("StructValue")
+    const movedOwner = destructure.owned && structureType.kind == .StructValue
     const source = if destructure.owned {
         llvmEnsureValue(&program, &builder, &state, &initializer)
     } else {
@@ -273,7 +273,7 @@ fn llvmEmitStructDestructure(
     while binding < destructure.bindings.len() {
         const selected = firStructBindingAt(&destructure.bindings, binding)
         var valueType = llvmLocalTypeAt(&function, selected.local)
-        const field = if structureType.kind.Matches("Channel") {
+        const field = if structureType.kind == .Channel {
             llvmAggregateFieldAddress(&program, &builder, &state,
                 source, &structureType, selected.field)
         } else {
@@ -332,8 +332,8 @@ fn llvmAssignmentBitfield(
     match value {
         Field(field): {
             var structure = llvmExpressionTypeAt(&function, field.base)
-            if (structure.kind.Matches("Own") || structure.kind.Matches("View") ||
-                structure.kind.Matches("Edit")) && structure.arguments.len() == 1 {
+            if (structure.kind == .Own || structure.kind == .View ||
+                structure.kind == .Edit) && structure.arguments.len() == 1 {
                 structure = semanticTypeArgument(&structure, 0)
             }
             const bitfield = llvmStructBitfield(&program, &structure, field.field)
@@ -365,8 +365,8 @@ fn llvmEmitBitfieldAssignment(
     if base.diverges return true
     var baseType = llvmExpressionTypeAt(&function, target.base)
     var address = ""
-    if baseType.kind.Matches("Own") || baseType.kind.Matches("View") ||
-        baseType.kind.Matches("Edit") {
+    if baseType.kind == .Own || baseType.kind == .View ||
+        baseType.kind == .Edit {
         address = llvmEnsureValue(&program, &builder, &state, &base)
     } else {
         address = llvmEnsureAddress(&program, &builder, &state, &base)
@@ -553,6 +553,11 @@ fn llvmEmitReturn(
     true
 }
 
+fn llvmRareWeights(taken u64, other u64) String {
+    ", !prof !{!\"branch_weights\", i32 " + format.U64(taken) + ", i32 " +
+        format.U64(other) + "}"
+}
+
 fn llvmEmitIf(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -577,10 +582,14 @@ fn llvmEmitIf(
     const thenName = llvmNextBlock(&state, "if.then")
     const elseName = llvmNextBlock(&state, "if.else")
     const mergeName = llvmNextBlock(&state, "if.end")
+    // The first branch of an inlined guarded function is its slow path.
+    const rare = replace state.rareGuard with false
     if testBranch.positive.target == 1 {
-        llvmConditionalBranch(&builder, &state, conditionValue, thenName, elseName)
+        const weights = if rare { llvmRareWeights(1, 64) } else { "" }
+        llvmWeightedBranch(&builder, &state, conditionValue, thenName, elseName, weights)
     } else {
-        llvmConditionalBranch(&builder, &state, conditionValue, elseName, thenName)
+        const weights = if rare { llvmRareWeights(64, 1) } else { "" }
+        llvmWeightedBranch(&builder, &state, conditionValue, elseName, thenName, weights)
     }
     llvmBlock(&builder, &state, thenName)
     const thenExits = llvmEmitBlock(&builder, &module, &program,

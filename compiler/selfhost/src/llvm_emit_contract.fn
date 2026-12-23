@@ -15,7 +15,7 @@ fn llvmContractTargetData(
     var index u64 = 0
     while index < target.delegatePath.len() {
         const field = cU64At(&target.delegatePath, index)
-        if !valueType.kind.Matches("StructValue") ||
+        if valueType.kind != .StructValue ||
             valueType.declaration >= program.structs.len() {
             panic("LLVM contract delegation path is invalid")
         }
@@ -101,7 +101,7 @@ fn llvmDefaultContractTable(
     &origins arena<u64>,
     table String
 ) String {
-    if !target.defaultContract.kind.Matches("ContractValue") ||
+    if target.defaultContract.kind != .ContractValue ||
         target.defaultContract.declaration >= program.contracts.len() {
         panic("LLVM default method contract is invalid")
     }
@@ -188,7 +188,7 @@ fn llvmEmitContractMethodAdapter(
         llvmInstruction(&builder, &state, invocation)
         llvmInstruction(&builder, &state, "unreachable")
     } else {
-        if declaration.returnType.kind.Matches("Void") {
+        if declaration.returnType.kind == .Void {
             llvmInstruction(&builder, &state, invocation)
             llvmInstruction(&builder, &state, "ret void")
         } else {
@@ -207,7 +207,7 @@ fn llvmEmitContractSupport(
     &program firProgram,
     &use cContractUse
 ) void {
-    if !use.contractType.kind.Matches("ContractValue") ||
+    if use.contractType.kind != .ContractValue ||
         use.contractType.declaration >= program.contracts.len() {
         panic("LLVM contract adapter type is invalid")
     }

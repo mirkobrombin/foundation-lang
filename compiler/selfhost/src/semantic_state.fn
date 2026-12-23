@@ -145,30 +145,22 @@ struct semanticAnalysis {
     diagnostics own diagnostics
 }
 
-fn symbolBucketCount(entries u64, limit u64) u64 {
-    var count u64 = 64
-    while count < entries && count < limit {
-        count *= 2
-    }
-    count
-}
-
 fn newSemanticAnalyzerState(&source program) own semanticAnalyzerState {
     var spawnCall Option<u64> = .None
     var transferRoot Option<u64> = .None
     var taskWaitRoot Option<u64> = .None
     var channelElseRoot Option<u64> = .None
     own semanticAnalyzerState {
-        structs = newSemanticSymbolTable(source.structs.len())
+        structs = newSemanticSymbolTable()
         structTypeParameterCounts = newArena<u64>()
-        enums = newSemanticSymbolTable(source.enums.len())
+        enums = newSemanticSymbolTable()
         enumTypeParameterCounts = newArena<u64>()
-        contracts = newSemanticSymbolTable(source.contracts.len())
+        contracts = newSemanticSymbolTable()
         contractTypeParameterCounts = newArena<u64>()
-        attributes = newSemanticSymbolTable(source.attributeDeclarations.len())
-        functions = newSemanticSymbolTable(source.functions.len())
-        dropOwners = newSemanticSymbolTableWithBuckets(256)
-        methodList = newSemanticMethodTable(symbolBucketCount(source.functions.len(), 16384))
+        attributes = newSemanticSymbolTable()
+        functions = newSemanticSymbolTable()
+        dropOwners = newSemanticSymbolTable()
+        methodList = newSemanticMethodTable()
         typeParameters = newArena<semanticSymbol>()
         currentTypeParameterNames = newArena<String>()
         scopes = newArena<semanticScope>()
@@ -230,12 +222,10 @@ fn findSemanticSymbol(&symbols arena<semanticSymbol>, name String) Option<u64> {
     .None
 }
 
-// Declared names in insertion order, hashed by name so that each lookup
-// visits only the entries of one bucket.
+// Declared names in insertion order.
 struct semanticSymbolTable {
     entries own arena<semanticSymbol>
-    buckets own arena<own arena<u64>>
-    bucketMask u64
+    index hashIndex
 
     fn len(self) u64 {
         self.entries.len()
@@ -250,51 +240,31 @@ struct semanticSymbolTable {
     }
 }
 
-fn newSemanticSymbolTable(entries u64) own semanticSymbolTable {
-    newSemanticSymbolTableWithBuckets(symbolBucketCount(entries, 4096))
-}
-
-fn newSemanticSymbolTableWithBuckets(bucketCount u64) own semanticSymbolTable {
-    var buckets = newArena<own arena<u64>>()
-    while buckets.len() < bucketCount {
-        discard buckets.add($newArena<u64>())
-    }
-    own semanticSymbolTable {
-        entries = newArena<semanticSymbol>()
-        buckets = buckets
-        bucketMask = bucketCount - 1
-    }
-}
-
-fn semanticSymbolBucket(name String, mask u64) u64 {
-    projectHashText(11, name) & mask
+fn newSemanticSymbolTable() own semanticSymbolTable {
+    own semanticSymbolTable { entries = newArena<semanticSymbol>() index = newHashIndex() }
 }
 
 fn findSemanticTableSymbol(&symbols semanticSymbolTable, name String) Option<u64> {
-    const bucket = semanticSymbolBucket(name, symbols.bucketMask)
-    var slot = match symbols.buckets.take(bucket) {
-        None: panic("semantic symbol bucket is empty")
-        Some(slot): slot
-    }
-    var result Option<u64> = .None
-    var index u64 = 0
-    while index < slot.len() {
-        const entry = projectBucketEntry(&slot, index)
-        const symbol = match symbols.entries.take(entry) {
-            None: panic("semantic symbol slot is empty")
-            Some(symbol): symbol
+    findSemanticHashedSymbol(&symbols, name, textHash(name))
+}
+
+fn findSemanticHashedSymbol(
+    &symbols semanticSymbolTable,
+    name String,
+    hash u64
+) Option<u64> {
+    var position = symbols.index.first(hash)
+    while position != 0 {
+        const symbol = symbols.entries.take(position - 1) else {
+            panic("semantic symbol slot is empty")
         }
         const found = symbol.name == name
         const id = symbol.id
-        symbols.entries.restore(entry, $symbol)
-        if found {
-            result = .Some(id)
-            break
-        }
-        index += 1
+        symbols.entries.restore(position - 1, $symbol)
+        if found return .Some(id)
+        position = symbols.index.next(position, hash)
     }
-    symbols.buckets.restore(bucket, $slot)
-    result
+    .None
 }
 
 fn addSemanticTableSymbol(
@@ -322,16 +292,11 @@ fn insertSemanticSymbol(
     name String,
     id u64
 ) Option<u64> {
-    match findSemanticTableSymbol(&symbols, name) {
+    const hash = textHash(name)
+    match findSemanticHashedSymbol(&symbols, name, hash) {
         None: {
-            const entry = symbols.entries.add(semanticSymbol { name = text.Copy(name) id = id })
-            const bucket = semanticSymbolBucket(name, symbols.bucketMask)
-            var slot = match symbols.buckets.take(bucket) {
-                None: panic("semantic symbol bucket is empty")
-                Some(slot): slot
-            }
-            discard slot.add(entry)
-            symbols.buckets.restore(bucket, $slot)
+            discard symbols.entries.add(semanticSymbol { name = text.Copy(name) id = id })
+            symbols.index.add(hash)
             .None
         }
         Some(existing): .Some(existing)
@@ -340,23 +305,8 @@ fn insertSemanticSymbol(
 
 fn truncateSemanticTable(&symbols semanticSymbolTable, length u64) void {
     while symbols.entries.len() > length {
-        const index = symbols.entries.len() - 1
-        const symbol = match symbols.entries.take(index) {
-            None: panic("semantic symbol slot is empty")
-            Some(value): value
-        }
-        const bucket = semanticSymbolBucket(symbol.name, symbols.bucketMask)
-        var slot = match symbols.buckets.take(bucket) {
-            None: panic("semantic symbol bucket is empty")
-            Some(value): value
-        }
-        const last = slot.len() - 1
-        if projectBucketEntry(&slot, last) != index {
-            panic("semantic symbol bucket is out of order")
-        }
-        slot.truncate(last)
-        symbols.buckets.restore(bucket, $slot)
-        symbols.entries.truncate(index)
+        symbols.index.removeLast()
+        symbols.entries.truncate(symbols.entries.len() - 1)
     }
 }
 
@@ -377,28 +327,14 @@ fn addSemanticSymbol(
     }
 }
 
-// Methods in insertion order, hashed by owner and name so that each lookup
-// visits only the entries of one bucket.
+// Methods in insertion order.
 struct semanticMethodTable {
     entries own arena<semanticMethodSymbol>
-    buckets own arena<own arena<u64>>
-    bucketMask u64
+    index hashIndex
 }
 
-fn newSemanticMethodTable(bucketCount u64) own semanticMethodTable {
-    var buckets = newArena<own arena<u64>>()
-    while buckets.len() < bucketCount {
-        discard buckets.add($newArena<u64>())
-    }
-    own semanticMethodTable {
-        entries = newArena<semanticMethodSymbol>()
-        buckets = buckets
-        bucketMask = bucketCount - 1
-    }
-}
-
-fn semanticMethodBucket(owner String, name String, mask u64) u64 {
-    projectHashText(projectHashText(13, owner), name) & mask
+fn newSemanticMethodTable() own semanticMethodTable {
+    own semanticMethodTable { entries = newArena<semanticMethodSymbol>() index = newHashIndex() }
 }
 
 fn findSemanticMethod(
@@ -406,30 +342,19 @@ fn findSemanticMethod(
     owner String,
     name String
 ) Option<u64> {
-    const bucket = semanticMethodBucket(owner, name, methodValues.bucketMask)
-    var slot = match methodValues.buckets.take(bucket) {
-        None: panic("semantic method bucket is empty")
-        Some(slot): slot
-    }
-    var result Option<u64> = .None
-    var index u64 = 0
-    while index < slot.len() {
-        const entry = projectBucketEntry(&slot, index)
-        const method = match methodValues.entries.take(entry) {
-            None: panic("semantic method slot is empty")
-            Some(method): method
+    const hash = pairHash(owner, name)
+    var position = methodValues.index.first(hash)
+    while position != 0 {
+        const method = methodValues.entries.take(position - 1) else {
+            panic("semantic method slot is empty")
         }
-        const found = method.owner == owner && method.name == name
+        const found = method.name == name && method.owner == owner
         const id = method.id
-        methodValues.entries.restore(entry, $method)
-        if found {
-            result = .Some(id)
-            break
-        }
-        index += 1
+        methodValues.entries.restore(position - 1, $method)
+        if found return .Some(id)
+        position = methodValues.index.next(position, hash)
     }
-    methodValues.buckets.restore(bucket, $slot)
-    result
+    .None
 }
 
 fn addSemanticMethod(
@@ -440,22 +365,12 @@ fn addSemanticMethod(
 ) bool {
     match findSemanticMethod(&methodValues, owner, name) {
         None: {
-            const entry = methodValues.entries.add(semanticMethodSymbol {
+            discard methodValues.entries.add(semanticMethodSymbol {
                 owner = text.Copy(owner)
                 name = text.Copy(name)
                 id = id
             })
-            const bucket = semanticMethodBucket(
-                owner,
-                name,
-                methodValues.bucketMask
-            )
-            var slot = match methodValues.buckets.take(bucket) {
-                None: panic("semantic method bucket is empty")
-                Some(slot): slot
-            }
-            discard slot.add(entry)
-            methodValues.buckets.restore(bucket, $slot)
+            methodValues.index.add(pairHash(owner, name))
             true
         }
         Some(existing): {

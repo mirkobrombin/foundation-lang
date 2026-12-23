@@ -8,10 +8,10 @@ fn nativeFieldStorage(
     const local = nativeLocalID(&function, field.base) else { return .None }
     var type = cLocalTypeAt(&function, local)
     if nativeOwnerView(&type) { type = semanticTypeArgument(&type, 0) }
-    if firRecordLoan(&type) || type.kind.Matches("Own") {
+    if firRecordLoan(&type) || type.kind == .Own {
         type = semanticTypeArgument(&type, 0)
     }
-    if !type.kind.Matches("StructValue") return .None
+    if type.kind != .StructValue return .None
     const plan = nativeKnownRecord(&machine, type.declaration) else { return .None }
     if field.field >= plan.count return .None
     const index = plan.start + field.field
@@ -27,7 +27,7 @@ fn nativeFieldAddress(
     const local = nativeLocalID(&function, field.base) else { return .None }
     if nativeAlias(&machine, local) return .None
     const type = cLocalTypeAt(&function, local)
-    if !type.kind.Matches("StructValue") return .None
+    if type.kind != .StructValue return .None
     const storage = nativeFieldStorage(&machine, &function, field) else { return .None }
     if storage.bits != 0 return .None
     .Some(nativeSlot(&machine, local) + storage.offset)
@@ -39,6 +39,38 @@ enum nativeProjection {
     Record(u64)
 }
 
+/// Mark a member of an owned record as moved, before the record itself is released.
+fn nativeClearMember(&machine nativeMachine, slot u64, offset u64, size u64) void {
+    x64(&machine, 0xbd8b48, 3)
+    x64(&machine, slot, 4)
+    x64(&machine, 0xc78148, 3)
+    x64(&machine, offset, 4)
+    x64(&machine, 0xc031, 2)
+    x64(&machine, 0xb9, 1)
+    x64(&machine, size, 4)
+    x64(&machine, 0xaaf3, 2)
+}
+
+/// Whether a value has something to release, so that a plain copy would release it twice.
+fn nativeManaged(&machine nativeMachine, cleanup nativeCleanup) bool {
+    match cleanup {
+        Trivial: false
+        Embedded(id): {
+            const plan = nativeKnownRecord(&machine, id) else { return true }
+            plan.managed || plan.guarded
+        }
+        Variant(id): {
+            const state = machine.variants.take(id) else { return true }
+            machine.variants.restore(id, state)
+            match state {
+                Ready(plan): plan.managed
+                _: true
+            }
+        }
+        _: true
+    }
+}
+
 fn nativeProjectTemporary(
     &machine nativeMachine,
     &function firFunction,
@@ -46,43 +78,56 @@ fn nativeProjectTemporary(
     width u64,
     result nativeProjection
 ) bool {
-    const type = cExpressionTypeAt(&function, field.base)
-    if !type.kind.Matches("StructValue") return false
-    const plan = nativeKnownRecord(&machine, type.declaration) else { return false }
+    var type = cExpressionTypeAt(&function, field.base)
+    const owned = type.kind == .Own
+    const record = if owned { semanticTypeArgument(&type, 0) } else { copySemanticType(&type) }
+    if record.kind != .StructValue return false
+    const plan = nativeKnownRecord(&machine, record.declaration) else { return false }
+    const holder = nativeStagingStorage(&machine, &type) else { return false }
     if field.field >= plan.count return false
-    const member = nativeFieldAt(&machine, plan.start + field.field)
-    if member.count != 1 || width != member.stride return false
-    const managed = match member.cleanup {
-        Trivial: false
-        StringValue: true
-        Embedded(id): {
-            const child = nativeKnownRecord(&machine, id) else { return false }
-            child.managed
-        }
-        Variant(id): {
-            if !firBoolAt(&machine.variantLayouts, id) return false
-            false
-        }
-        _: { return false }
-    }
+    const placed = nativeFieldAt(&machine, plan.start + field.field)
+    const member = if placed.count == 1 { placed } else { nativeWholeArray(placed) }
+    if width != member.stride return false
+    const managed = nativeManaged(&machine, member.cleanup)
     const temporary = !firIsPlaceExpression(&function, field.base)
     if !temporary return false
-    const access = firProjection(type.kind, temporary, plan.managed, managed)
+    const access = firProjection(type.kind, temporary, owned || plan.managed, managed)
     const transfer = firProjectionTransfer(access)
     const base = machine.frameBytes
-    const slot = nativeReserve(&machine, plan.size) else { return false }
+    const slot = nativeReserve(&machine, holder.stride) else { return false }
     const mark = machine.construction.mark()
-    if !nativeStoreElement(&machine, &function, field.base, slot, plan.size) return false
+    if !nativeStoreElement(&machine, &function, field.base, slot, holder.stride) return false
     machine.construction.complete(mark)
-    const source = slot + member.offset
+    var source = slot + member.offset
+    const packed = owned && member.bits != 0
+    if owned {
+        nativeLoadField(&machine, slot, 8)
+        x64(&machine, 0x0548, 2)
+        x64(&machine, member.offset, 4)
+        if !packed {
+            const local = nativeReserve(&machine, width) else { return false }
+            source = local
+            if !nativeCopyToSlot(&machine, source, width) return false
+            if transfer { nativeClearMember(&machine, slot, member.offset, width) }
+        }
+    }
     match result {
         Scalar: {
-            if transfer { return false }
+            if transfer && width != 8 { return false }
             if member.bits == 0 {
                 nativeLoadField(&machine, source, width)
+                if transfer {
+                    x64(&machine, 0x85c748, 3)
+                    x64(&machine, source, 4)
+                    x64(&machine, 0, 4)
+                }
             } else {
-                x64(&machine, 0x8d8d48, 3)
-                x64(&machine, source, 4)
+                if packed {
+                    x64(&machine, 0xc18948, 3)
+                } else {
+                    x64(&machine, 0x8d8d48, 3)
+                    x64(&machine, source, 4)
+                }
                 nativeBitField(&machine, member, false)
             }
         }
@@ -95,12 +140,7 @@ fn nativeProjectTemporary(
             if !nativeTransferBytes(&machine, source, target, width, transfer) return false
         }
     }
-    if firProjectionRelease(access) {
-        nativeDropTemporary(&machine, slot, nativeStorage {
-            stride = plan.size
-            cleanup = .Embedded(type.declaration)
-        })
-    }
+    if firProjectionRelease(access) { nativeDropTemporary(&machine, slot, holder) }
     machine.frameBytes = base
     !machine.failed
 }
@@ -191,7 +231,7 @@ fn nativeInitializeRecord(
     target u64
 ) bool {
     const firExpression { value type span } = firExpressionAt(&function, id)
-    if !type.kind.Matches("StructValue") || plan.loanOnly return false
+    if type.kind != .StructValue || plan.loanOnly return false
     var record = match value {
         Ownership(loan): {
             if !firOwnershipView(loan.operation) || plan.managed || plan.guarded return false
@@ -215,6 +255,14 @@ fn nativeInitializeRecord(
                 return nativeCopyField(&machine, &function, field, type.declaration, false, target)
             }
             return nativeProjectTemporary(&machine, &function, field, plan.size, .Record(target))
+        }
+        Index(index): {
+            if plan.managed || plan.guarded {
+                return nativeTemporaryValue(&function, index.base) &&
+                    nativeProjectElement(&machine, &function, index, span, target)
+            }
+            if !nativeIndexedField(&machine, &function, index, span) return false
+            return nativeCopyToSlot(&machine, target, plan.size)
         }
         MatchValue(found): {
             var selection = found
@@ -258,6 +306,35 @@ fn nativeInitializeRecord(
     true
 }
 
+fn nativeWordField(
+    &machine nativeMachine,
+    &function firFunction,
+    field firFieldExpression,
+    pair bool
+) bool {
+    const local = nativeLocalID(&function, field.base) else { return false }
+    var type = cLocalTypeAt(&function, local)
+    const direct = type.kind == .StructValue &&
+        !nativeAlias(&machine, local)
+    if !direct && !firRecordLoan(&type) return false
+    const storage = nativeFieldStorage(&machine, &function, field) else {
+        return false
+    }
+    if storage.bits != 0 || storage.stride != 8 || storage.offset > 127 {
+        return false
+    }
+    if pair { x64(&machine, 0xc18948, 3) }
+    const slot = nativeSlot(&machine, local)
+    if direct {
+        nativeLoadField(&machine, slot + storage.offset, 8)
+    } else {
+        nativeLoadField(&machine, slot, 8)
+        x64(&machine, 0x408b48, 3)
+        x64(&machine, storage.offset, 1)
+    }
+    true
+}
+
 fn nativeWriteField(
     &machine nativeMachine,
     &function firFunction,
@@ -266,11 +343,91 @@ fn nativeWriteField(
     kind semanticTypeKind,
     span sourceSpan
 ) bool {
+    if kind == .Usize && !firPlainStore(assignment.operation) {
+        match nativeFieldAddress(&machine, &function, field) {
+            Some(offset): {
+                if nativeCheckedWordStep(
+                    &machine, &function, assignment, span, .Some(offset)) {
+                    return !machine.failed
+                }
+            }
+            None: {}
+        }
+    }
+    if kind == .Usize && firPlainStore(assignment.operation) {
+        match nativeFieldAddress(&machine, &function, field) {
+            Some(offset): {
+                if !nativeValue(&machine, &function, assignment.value, 0) {
+                    return false
+                }
+                x64(&machine, 0x858948, 3)
+                x64(&machine, offset, 4)
+                return !machine.failed
+            }
+            None: {}
+        }
+    }
     const member = nativeFieldPlace(&machine, &function, field) else { return false }
     if member.bits != 0 {
         return nativeAssignBits(&machine, &function, assignment, kind, span, member)
     }
     nativeWritePointer(&machine, &function, assignment, kind, span)
+}
+
+fn nativePointerWordUpdate(
+    &machine nativeMachine,
+    &function firFunction,
+    assignment firAssignmentStatement,
+    span sourceSpan
+) bool {
+    if firPlainStore(assignment.operation) {
+        const local = nativeLocalID(&function, assignment.value) else {
+            return false
+        }
+        const type = cLocalTypeAt(&function, local)
+        if type.kind != .Usize return false
+        nativeTransfer(&machine, local, false, true)
+        x64(&machine, 0x088948, 3)
+        return true
+    }
+    return nativeCheckedWordStep(&machine, &function, assignment, span, .None)
+}
+
+fn nativeCheckedWordStep(
+    &machine nativeMachine,
+    &function firFunction,
+    assignment firAssignmentStatement,
+    span sourceSpan,
+    field Option<u64>
+) bool {
+    const literal = match nativeOperand(&function, assignment.value) {
+        Integer(found): found
+        _: { return false }
+    }
+    if literal.negative || literal.magnitude > 127 return false
+    const opcode u64 = match assignment.operation {
+        Add: 0xc18348
+        Subtract: 0xe98348
+        _: { return false }
+    }
+    match field {
+        Some(offset): {
+            x64(&machine, 0x8d8b48, 3)
+            x64(&machine, offset, 4)
+        }
+        None: x64(&machine, 0x088b48, 3)
+    }
+    x64(&machine, opcode, 3)
+    x64(&machine, literal.magnitude, 1)
+    nativeGuard(&machine, 0x83, span, "arithmetic error: usize overflow")
+    match field {
+        Some(offset): {
+            x64(&machine, 0x8d8948, 3)
+            x64(&machine, offset, 4)
+        }
+        None: x64(&machine, 0x088948, 3)
+    }
+    true
 }
 
 fn nativeWritePointer(
@@ -281,6 +438,10 @@ fn nativeWritePointer(
     span sourceSpan
 ) bool {
     const width = firScalarBytes(kind, 64) else { return false }
+    if kind == .Usize &&
+        nativePointerWordUpdate(&machine, &function, assignment, span) {
+        return !machine.failed
+    }
     x64(&machine, 0x50, 1)
     if !nativeValue(&machine, &function, assignment.value, 0) return false
     if !firPlainStore(assignment.operation) {

@@ -1,0 +1,60 @@
+struct Pair {
+    low i64
+    high u64
+}
+
+fn mix(count u64) u64 {
+    var state u64 = 1099511627776
+    var index u64 = 0
+    while index < count {
+        const spread = state ^ index
+        state = spread + index
+        index += 1
+    }
+    state
+}
+
+fn descend(start i64, floor i64) i64 {
+    var value i64 = start
+    var steps i64 = 0
+    while value > floor {
+        const next = value - 3
+        value = next
+        steps = steps + 1
+    }
+    steps
+}
+
+fn unsignedOverflow(p Pair) u64 {
+    var turn u64 = 0
+    var sum u64 = 1
+    while turn < 2 {
+        const next = sum + p.high
+        sum = next
+        turn += 1
+    }
+    sum
+}
+
+fn signedOverflow(p Pair) i64 {
+    var turn i64 = 0
+    var sum i64 = -2
+    while turn < 2 {
+        const next = sum + p.low
+        sum = next
+        turn += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    if mix(5) != 1099511627780 return 1
+    if descend(7, -8) != 5 return 2
+    if descend(-9, -8) != 0 return 3
+    const p = Pair { low = -9223372036854775807 high = 18446744073709551615 }
+    if len(args) == 1 {
+        if args[0] == "unsigned" { return if unsignedOverflow(p) == 0 { 4 } else { 5 } }
+        return if signedOverflow(p) == 0 { 6 } else { 7 }
+    }
+    0
+}

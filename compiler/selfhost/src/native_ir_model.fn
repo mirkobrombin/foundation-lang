@@ -1,0 +1,303 @@
+package foundation.compiler
+
+import std.text
+
+/// A register unit keeps every local and temporary in a virtual register.
+/// Register zero means none. An operand without a register is a literal.
+enum irOperation {
+    Empty
+    Copy
+    Extend
+    Add
+    Subtract
+    Multiply
+    And
+    Or
+    Xor
+    ShiftLeft
+    ShiftRight
+    Negate
+    Not
+    Divide
+    Load
+    Store
+    // Write its literal to every byte of a range of eight byte elements.
+    Fill
+    Address
+    Set
+    Check
+    Call
+    Enter
+    Leave
+    Branch
+    Jump
+    Return
+    Panic
+}
+
+struct irInstruction {
+    operation irOperation
+    wide bool = true
+    signed bool = false
+    remainder bool = false
+    frame bool = false
+    // A branch that compares the word at its address with its literal.
+    memory bool = false
+    target u64 = 0
+    left u64 = 0
+    right u64 = 0
+    literal u64 = 0
+    index u64 = 0
+    scale u64 = 1
+    displacement u64 = 0
+    width u64 = 8
+    condition u64 = 0
+    trap u64 = 0
+    site u64 = 0
+    taken u64 = 0
+    other u64 = 0
+    call u64 = 0
+}
+
+struct irValue {
+    register u64 = 0
+    literal u64 = 0
+    temporary bool = false
+}
+
+struct irBlock {
+    start u64 = 0
+    end u64 = 0
+    weight u64 = 0
+    cold bool = false
+    // Written after the common blocks, so that a loop runs past it without a jump.
+    aside bool = false
+    begun bool = false
+    referenced bool = false
+    loop u64 = 0
+    kept bool = false
+}
+
+/// Control enters a loop through one block and leaves it through another,
+/// apart from returns.
+struct irLoopEdges {
+    parent u64
+    before u64
+    after u64
+}
+
+/// The caller site of an inlined body. Zero is the function itself.
+struct irScope {
+    caller u64 = 0
+    module String = ""
+    name String = ""
+    file String = ""
+    position sourceSpan
+}
+
+struct irSite {
+    scope u64
+    span sourceSpan
+    message String = ""
+}
+
+struct irCall {
+    function u64 = 0
+    // One more than its place in the symbols, or zero for no symbol.
+    symbol u64 = 0
+    first u64 = 0
+    count u64 = 0
+    declared u64 = 0
+    indirect bool = false
+    leaf bool = false
+}
+
+enum irBinding {
+    Unset
+    Word(irValue)
+    Record(u64)
+    Pointer(u64)
+}
+
+/// Every weight is relative to one execution of the function.
+fn irWeightUnit() u64 { 64 }
+
+struct irUnit {
+    instructions irInstructions = irInstructions {}
+    blocks irBlocks = irBlocks {}
+    order wordTable = newWordTable()
+    registers u64 = 0
+    calls irCalls = irCalls {}
+    symbols own arena<String> = newArena<String>()
+    arguments irValues = irValues {}
+    parameters wordTable = newWordTable()
+    scopes own arena<irScope> = newArena<irScope>()
+    sites own arena<irSite> = newArena<irSite>()
+    inlined wordTable = newWordTable()
+    storage u64 = 0
+    // Frames of inlined bodies around the calls that need them.
+    frames u64 = 0
+    traced bool = false
+    // A library reaches its thread-local frame pointer through the runtime.
+    library bool = false
+    loops irLoopTable = irLoopTable {}
+    // First block of the body of every loop.
+    heads wordTable = newWordTable()
+    // Pairs of a register split for a loop and the register it came from.
+    splits wordTable = newWordTable()
+}
+
+struct irBuilder {
+    unit irUnit = irUnit {}
+    bindings own arena<irBinding> = newArena<irBinding>()
+    base u64 = 0
+    scope u64 = 0
+    depth u64 = 0
+    block u64 = 0
+    weight u64 = 64
+    cold bool = false
+    open bool = false
+    guarded bool = false
+    result u64 = 0
+    recordType u64 = 0
+    resultPointer u64 = 0
+    exit u64 = 0
+    next u64 = 0
+    stop u64 = 0
+    loop u64 = 0
+    // Twice a callee, plus one when its body is inlined.
+    judged own arena<u64> = newArena<u64>()
+
+    fn register(&self) u64 {
+        self.unit.registers += 1
+        self.unit.registers
+    }
+
+    fn temporary(&self) irValue {
+        irValue { register = self.register() temporary = true }
+    }
+
+    fn emit(&self, instruction irInstruction) void {
+        if self.open { discard self.unit.instructions.add(instruction) }
+    }
+
+    /// Define a new temporary with the instruction.
+    fn define(&self, instruction irInstruction) irValue {
+        const value = self.temporary()
+        var defined = instruction
+        defined.target = value.register
+        self.emit(defined)
+        value
+    }
+
+    fn site(&self, span sourceSpan, message String) u64 {
+        const scope = self.scope
+        self.unit.sites.add(irSite {
+            scope = scope
+            span = span
+            message = text.Copy(message)
+        }) + 1
+    }
+
+    fn reserve(&self, weight u64, cold bool) u64 {
+        const chosen = if self.cold { true } else { cold }
+        const loop = self.loop
+        self.unit.blocks.add(irBlock {
+            weight = if weight == 0 { 1 } else { weight }
+            cold = chosen
+            loop = loop
+        })
+    }
+
+    fn finish(&self) void {
+        if !self.open return
+        const id = self.block
+        var block = irBlockAt(&self.unit, id)
+        block.end = self.unit.instructions.len()
+        self.unit.blocks.set(id, block)
+        self.open = false
+    }
+
+    /// Start a reserved block. A block without a predecessor stays closed.
+    fn begin(&self, id u64) void {
+        self.finish()
+        var block = irBlockAt(&self.unit, id)
+        self.block = id
+        self.weight = block.weight
+        self.cold = block.cold
+        if block.referenced {
+            block.start = self.unit.instructions.len()
+            block.end = block.start
+            block.begun = true
+            self.open = true
+            discard self.unit.order.add(id)
+        }
+        self.unit.blocks.set(id, block)
+    }
+
+    fn reference(&self, id u64) void {
+        if !self.open return
+        var block = irBlockAt(&self.unit, id)
+        block.referenced = true
+        self.unit.blocks.set(id, block)
+    }
+
+    fn jump(&self, id u64) void {
+        self.reference(id)
+        self.emit(irInstruction { operation = .Jump taken = id })
+        self.finish()
+    }
+
+    /// Write a value, or let its last instruction write the register directly.
+    fn move(&self, target u64, value irValue) void {
+        if !self.open return
+        const count = self.unit.instructions.len()
+        const id = self.block
+        const block = irReadBlock(&self.unit, id)
+        if value.temporary && value.register != 0 && count > block.start {
+            var last = irInstructionAt(&self.unit, count - 1)
+            if last.target == value.register {
+                last.target = target
+                self.unit.instructions.set(count - 1, last)
+                return
+            }
+        }
+        if value.register == target return
+        self.emit(irInstruction {
+            operation = .Copy
+            target = target
+            left = value.register
+            literal = value.literal
+        })
+    }
+
+    /// Keep an operand that a later operand could change.
+    fn hold(&self, value irValue) irValue {
+        if value.register == 0 || value.temporary return value
+        self.define(irInstruction { operation = .Copy left = value.register })
+    }
+
+    fn bind(&self, local u64, binding irBinding) void {
+        const at = self.base + local
+        setArenaValue<irBinding>(&self.bindings, at, binding)
+    }
+
+    fn binding(&self, local u64) irBinding {
+        const at = self.base + local
+        const found = self.bindings.take(at) else { return .Unset }
+        self.bindings.restore(at, found)
+        found
+    }
+}
+
+fn irBlockAt(&unit irUnit, id u64) irBlock { unit.blocks.at(id) }
+
+fn irInstructionAt(&unit irUnit, id u64) irInstruction { unit.instructions.at(id) }
+
+fn irReadInstruction(&unit irUnit, id u64) irInstruction { unit.instructions.at(id) }
+
+fn irReadBlock(&unit irUnit, id u64) irBlock { unit.blocks.at(id) }
+
+fn irReadCall(&unit irUnit, id u64) irCall { unit.calls.at(id) }
+
+fn irReadArgument(&unit irUnit, id u64) irValue { unit.arguments.at(id) }

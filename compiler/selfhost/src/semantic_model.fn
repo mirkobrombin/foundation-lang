@@ -114,7 +114,7 @@ struct semanticFunction {
     returnType semanticType
     parameterTypes own arena<semanticType>
     parameters own arena<u64>
-    locals own arena<semanticLocal>
+    locals own arena<own semanticLocal>
     attributes own arena<firAttributeUse>
     parameterAttributes own arena<own arena<firAttributeUse>>
     callbackCancelSymbol Option<String>
@@ -329,11 +329,11 @@ struct semanticModel {
     statementStructTargets own semanticSlots<structDestructureTarget>
     statementDrops own arena<own arena<u64>>
     blockDrops own arena<own arena<u64>>
-    structs own arena<semanticStruct>
-    enums own arena<semanticEnum>
+    structs own arena<own semanticStruct>
+    enums own arena<own semanticEnum>
     contracts own arena<semanticContract>
     attributeDeclarations own arena<firAttributeDeclaration>
-    functions own arena<semanticFunction>
+    functions own arena<own semanticFunction>
     dataSymbols own arena<firDataSymbol>
     expressionDataSymbols own arena<Option<u64>>
     main u64
@@ -383,7 +383,7 @@ fn newSemanticFunction() semanticFunction {
         returnType = invalidSemanticType()
         parameterTypes = newArena<semanticType>()
         parameters = newArena<u64>()
-        locals = newArena<semanticLocal>()
+        locals = newArena<own semanticLocal>()
         attributes = newArena<firAttributeUse>()
         parameterAttributes = newArena<own arena<firAttributeUse>>()
         callbackCancelSymbol = callbackCancelSymbol
@@ -564,7 +564,7 @@ fn addEmptyIDs(&values arena<own arena<u64>>) void {
 
 fn emptySemanticModel() own semanticModel {
     own semanticModel {
-        methodSetIndex = newSemanticSymbolTableWithBuckets(256)
+        methodSetIndex = newSemanticSymbolTable()
         methodSets = newArena<own arena<contractMethodTarget>>()
         expressionTypes = newArena<semanticType>()
         expressionReads = newArena<bool>()
@@ -593,11 +593,11 @@ fn emptySemanticModel() own semanticModel {
         statementStructTargets = newSemanticSlots<structDestructureTarget>()
         statementDrops = newArena<own arena<u64>>()
         blockDrops = newArena<own arena<u64>>()
-        structs = newArena<semanticStruct>()
-        enums = newArena<semanticEnum>()
+        structs = newArena<own semanticStruct>()
+        enums = newArena<own semanticEnum>()
         contracts = newArena<semanticContract>()
         attributeDeclarations = newArena<firAttributeDeclaration>()
-        functions = newArena<semanticFunction>()
+        functions = newArena<own semanticFunction>()
         dataSymbols = newArena<firDataSymbol>()
         expressionDataSymbols = newArena<Option<u64>>()
         main = 0
@@ -659,12 +659,12 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
     }
     index = result.structs.len()
     while index < source.structs.len() {
-        discard result.structs.add(newSemanticStruct())
+        discard result.structs.add(own newSemanticStruct())
         index += 1
     }
     index = result.enums.len()
     while index < source.enums.len() {
-        discard result.enums.add(newSemanticEnum())
+        discard result.enums.add(own newSemanticEnum())
         index += 1
     }
     index = result.contracts.len()
@@ -679,7 +679,7 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
     }
     index = result.functions.len()
     while index < source.functions.len() {
-        discard result.functions.add(newSemanticFunction())
+        discard result.functions.add(own newSemanticFunction())
         index += 1
     }
 }

@@ -287,7 +287,7 @@ fn semanticWorkflowFailureDetails(
     &analyzer semanticAnalyzer,
     &failure semanticType
 ) Option<semanticType> {
-    if !failure.kind.Matches("EnumValue") ||
+    if failure.kind != .EnumValue ||
         failure.declaration >= analyzer.model.enums.len() {
         return .None
     }
@@ -364,12 +364,12 @@ fn analyzeSemanticWorkflowTarget(
             successType = invalidSemanticType()
         }
     }
-    if !callable.firstMode.Matches("Read") {
+    if callable.firstMode != .Read {
         analyzer.diagnostics.reportError(
             "FDN2224", role + " input must use read mode", callable.firstSpan)
     }
     var parameter = semanticTypeArenaAt(&signature.parameters, 0)
-    if parameter.kind.Matches("View") && parameter.arguments.len() == 1 {
+    if parameter.kind == .View && parameter.arguments.len() == 1 {
         parameter = semanticTypeArgument(&parameter, 0)
     }
     if !isSemanticResult(&source, &signature.returnType) ||
@@ -504,14 +504,14 @@ fn analyzeSemanticWorkflow(
     }
     const parameterInfo = semanticFunctionParameterInfoAt(
         &source, function, 0)
-    if !parameterInfo.mode.Matches("Read") {
+    if parameterInfo.mode != .Read {
         analyzer.diagnostics.reportError(
             "FDN2224",
             "workflow input must use read mode",
             semanticFunctionParameterSpan(&source, function, 0)
         )
     }
-    if input.kind.Matches("View") && input.arguments.len() == 1 {
+    if input.kind == .View && input.arguments.len() == 1 {
         input = semanticTypeArgument(&input, 0)
     }
     workflowValue.inputType = copySemanticType(&input)
@@ -530,7 +530,7 @@ fn analyzeSemanticWorkflow(
             "workflow output"
         )
         workflowValue.failureType = semanticTypeArgument(&returnType, 1)
-        if workflowSource.kind.Matches("Pipeline") {
+        if workflowSource.kind == .Pipeline {
             var workflowError = copySemanticType(&workflowValue.errorType)
             var workflowFailure = copySemanticType(&workflowValue.failureType)
             requireSameSemanticType(
@@ -560,12 +560,12 @@ fn analyzeSemanticWorkflow(
         }
         const last = index + 1 == workflowSource.steps.len()
         var expectedSuccess = voidSemanticType()
-        var expectedPresent = workflowSource.kind.Matches("Saga")
+        var expectedPresent = workflowSource.kind == .Saga
         if expectedPresent && last {
             expectedSuccess = copySemanticType(&workflowValue.successType)
         }
         var stepInput = copySemanticType(&input)
-        if workflowSource.kind.Matches("Pipeline") {
+        if workflowSource.kind == .Pipeline {
             stepInput = copySemanticType(&current)
         }
         var workflowError = copySemanticType(&workflowValue.errorType)
@@ -588,7 +588,7 @@ fn analyzeSemanticWorkflow(
             compensation = .None
             compensationTypeArguments = newArena<semanticType>()
         }
-        if target.present && workflowSource.kind.Matches("Pipeline") {
+        if target.present && workflowSource.kind == .Pipeline {
             current = copySemanticType(&target.successType)
         }
         const selectedCompensation = semanticOptionalStringCopy(
@@ -623,7 +623,7 @@ fn analyzeSemanticWorkflow(
         workflowSource.steps.restore(index, $step)
         index += 1
     }
-    if workflowSource.kind.Matches("Pipeline") {
+    if workflowSource.kind == .Pipeline {
         requireSameSemanticType(
             &analyzer,
             &source,
@@ -760,7 +760,7 @@ fn analyzeSemanticSpecialFunction(
         analyzer.model.functions.restore(function, $semantic)
         if !isSemanticResult(&source, &returnType) ||
             returnType.arguments.len() != 2 ||
-            !semanticTypeArgument(&returnType, 0).kind.Matches("Void") {
+            semanticTypeArgument(&returnType, 0).kind != .Void {
             analyzer.diagnostics.reportError(
                 "FDN2199",
                 "state transition must return Result<void, E>",
@@ -828,7 +828,7 @@ fn analyzeSemanticSpecialFunction(
             returnType.arguments.len() == 1
         if validReturn {
             var payload = semanticTypeArgument(&returnType, 0)
-            validReturn = payload.kind.Matches("U64")
+            validReturn = payload.kind == .U64
         }
         if !validReturn {
             analyzer.diagnostics.reportError(

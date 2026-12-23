@@ -3,7 +3,7 @@ package foundation.compiler
 // Internal scalar variants use two integer words, tag followed by payload.
 // They do not define a C ABI for Foundation enums.
 fn nativeVariantType(&machine nativeMachine, &type semanticType) bool {
-    type.kind.Matches("EnumValue") && firBoolAt(&machine.variantLayouts, type.declaration)
+    type.kind == .EnumValue && firBoolAt(&machine.variantLayouts, type.declaration)
 }
 
 fn nativeVariantLoan(&machine nativeMachine, &type semanticType) bool {
@@ -81,7 +81,9 @@ fn nativeConstructor(
         None: x64(&machine, 0xd231, 2)
         Some(arg): {
             var child = cExpressionTypeAt(&function, arg)
+            var ended = false
             const ok = match child.kind {
+                Void: nativeEffect(&machine, &function, arg, depth + 1, &ended)
                 Own: nativeOwnerValue(&machine, &function, arg, depth + 1)
                 EnumValue: nativeVariant(&machine, &function, arg, depth + 1)
                 Function: {
@@ -108,7 +110,7 @@ fn nativeVariant(
 ) bool {
     if depth > 64 return false
     const firExpression { value type span } = firExpressionAt(&function, id)
-    if !type.kind.Matches("EnumValue") return false
+    if type.kind != .EnumValue return false
     if !firBoolAt(&machine.variantLayouts, type.declaration) {
         compilerProcessFailure("unsupported native enum payload in " + function.name)
         return false
@@ -176,9 +178,9 @@ fn nativeVariant(
 }
 
 fn nativeOwnerView(&type semanticType) bool {
-    if !type.kind.Matches("View") return false
+    if type.kind != .View return false
     const kind = firLoanKind(&type) else { return false }
-    kind.Matches("Own")
+    kind == .Own
 }
 
 fn nativePayloadBinding(
@@ -189,7 +191,7 @@ fn nativePayloadBinding(
 ) bool {
     const local = binding else { return true }
     var type = cLocalTypeAt(&function, local)
-    if type.kind.Matches("View") && nativeScalarLoan(&type) {
+    if type.kind == .View && nativeScalarLoan(&type) {
         x64(&machine, if storage.addressed { 0x0824448b48 } else { 0x0824448d48 }, 5)
         const target = nativeSlot(&machine, local)
         x64InitializeElement(&machine, target, 8)
@@ -203,7 +205,7 @@ fn nativePayloadBinding(
     var payload = selected
     const address = matchPayloadNeedsAddress(&type, &payload)
     const contractLoan = firMatchContractLoan(&type, &payload)
-    const pointer = payload.kind.Matches("Own")
+    const pointer = payload.kind == .Own
     const copy = sameSemanticType(&type, &payload)
     machine.payloadTypes.restore(storage.payload, $payload)
     if pointer && address && nativeOwnerView(&type) {
@@ -223,7 +225,8 @@ fn nativePayloadBinding(
 }
 
 fn nativeBindPayloadWord(&machine nativeMachine, local u64, &type semanticType) bool {
-    if type.kind.Matches("EnumValue") {
+    if type.kind == .Void return true
+    if type.kind == .EnumValue {
         if !firBoolAt(&machine.tagOnly, type.declaration) return false
         x64(&machine, 0xd231, 2)
         nativeVariantSlot(&machine, local, true)
@@ -241,12 +244,13 @@ fn nativeBindPayloadWord(&machine nativeMachine, local u64, &type semanticType) 
 }
 
 fn nativeCopyPayload(&machine nativeMachine, local u64, &type semanticType) bool {
+    if type.kind == .Void return true
     if nativeValueWord(type.kind) {
         const width = firScalarBytes(type.kind, 64) else { return false }
         nativeReadPointer(&machine, width)
         return nativeBindPayloadWord(&machine, local, &type)
     }
-    const variant = type.kind.Matches("EnumValue")
+    const variant = type.kind == .EnumValue
     if variant && firBoolAt(&machine.tagOnly, type.declaration) {
         nativeReadPointer(&machine, 8)
         return nativeBindPayloadWord(&machine, local, &type)
@@ -308,7 +312,7 @@ fn nativeMatch(
     destination u64
 ) bool {
     var subject = cExpressionTypeAt(&function, selection.value)
-    if !selection.type.kind.Matches("EnumValue") ||
+    if selection.type.kind != .EnumValue ||
         selection.type.declaration >= machine.variantLayouts.len() return false
     const base = machine.frameBytes
     var storage = nativeMatchStorage {}

@@ -111,15 +111,15 @@ fn numericSemanticConversionIsInfallible(
         return semanticIntegerBits(&target) >= semanticIntegerBits(&source)
     }
     if isSemanticInteger(&source) && isSemanticFloating(&target) {
-        const precision u64 = if target.kind.Matches("F32") { 24 } else { 53 }
+        const precision u64 = if target.kind == .F32 { 24 } else { 53 }
         return precision >= semanticIntegerBits(&source)
     }
-    source.kind.Matches("F32") && target.kind.Matches("F64")
+    source.kind == .F32 && target.kind == .F64
 }
 
 fn containsSemanticBorrow(&type semanticType) bool {
-    if type.kind.Matches("Function") return false
-    if type.kind.Matches("View") || type.kind.Matches("Edit") return true
+    if type.kind == .Function return false
+    if type.kind == .View || type.kind == .Edit return true
     var index u64 = 0
     while index < type.arguments.len() {
         var argument = match type.arguments.take(index) {
@@ -135,8 +135,8 @@ fn containsSemanticBorrow(&type semanticType) bool {
 }
 
 fn containsNestedSemanticBorrow(&type semanticType, allowRoot bool) bool {
-    if type.kind.Matches("Function") return false
-    if !allowRoot && (type.kind.Matches("View") || type.kind.Matches("Edit")) return true
+    if type.kind == .Function return false
+    if !allowRoot && (type.kind == .View || type.kind == .Edit) return true
     var index u64 = 0
     while index < type.arguments.len() {
         var argument = match type.arguments.take(index) {
@@ -152,10 +152,10 @@ fn containsNestedSemanticBorrow(&type semanticType, allowRoot bool) bool {
 }
 
 fn containsBareSemanticSlice(&type semanticType) bool {
-    if type.kind.Matches("Slice") return true
-    if (type.kind.Matches("View") || type.kind.Matches("Edit")) && type.arguments.len() == 1 {
+    if type.kind == .Slice return true
+    if (type.kind == .View || type.kind == .Edit) && type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
-        if target.kind.Matches("Slice") return false
+        if target.kind == .Slice return false
     }
     var index u64 = 0
     while index < type.arguments.len() {
@@ -172,15 +172,15 @@ fn containsBareSemanticSlice(&type semanticType) bool {
 }
 
 fn containsBareSemanticContract(&type semanticType, allowBorrowTarget bool) bool {
-    if type.kind.Matches("ContractValue") return true
-    if type.kind.Matches("Own") && type.arguments.len() == 1 {
+    if type.kind == .ContractValue return true
+    if type.kind == .Own && type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
-        if target.kind.Matches("ContractValue") return false
+        if target.kind == .ContractValue return false
     }
-    if allowBorrowTarget && (type.kind.Matches("View") || type.kind.Matches("Edit")) &&
+    if allowBorrowTarget && (type.kind == .View || type.kind == .Edit) &&
         type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
-        if target.kind.Matches("ContractValue") return false
+        if target.kind == .ContractValue return false
     }
     var index u64 = 0
     while index < type.arguments.len() {
@@ -197,7 +197,7 @@ fn containsBareSemanticContract(&type semanticType, allowBorrowTarget bool) bool
 }
 
 fn containsRawSemanticPointer(&type semanticType) bool {
-    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") return true
+    if type.kind == .Raw || type.kind == .RawConst return true
     var index u64 = 0
     while index < type.arguments.len() {
         var argument = match type.arguments.take(index) {
@@ -231,15 +231,15 @@ fn isCopySemanticParameterTypeActive(
     &type semanticType,
     &active arena<String>
 ) bool {
-    if isSemanticMachineScalar(&type) && !type.kind.Matches("Void") && !type.kind.Matches("Never") {
+    if isSemanticMachineScalar(&type) && type.kind != .Void && type.kind != .Never {
         return true
     }
-    if type.kind.Matches("Raw") || type.kind.Matches("RawConst") {
+    if type.kind == .Raw || type.kind == .RawConst {
         return type.arguments.len() == 1
     }
     if isCSemanticFunction(&type) return true
-    if (type.kind.Matches("Array") ||
-        (type.kind.Matches("View") &&
+    if (type.kind == .Array ||
+        (type.kind == .View &&
             (type.declaration == 1 || type.declaration == pendingSemanticReadView()))) &&
         type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
@@ -250,13 +250,13 @@ fn isCopySemanticParameterTypeActive(
             &active
         )
     }
-    if !type.kind.Matches("StructValue") && !type.kind.Matches("EnumValue") return false
+    if type.kind != .StructValue && type.kind != .EnumValue return false
 
     const key = semanticTypeKey(&type)
     if semanticStringContains(&active, key) return true
     discard active.add(text.Copy(key))
     var copy = true
-    const structValue = type.kind.Matches("StructValue")
+    const structValue = type.kind == .StructValue
     if structValue && type.declaration < analyzer.model.structs.len() && type.declaration < source.structs.len() {
         var declaration = match source.structs.take(type.declaration) {
             None: {
@@ -354,7 +354,7 @@ fn semanticTypeArgumentCount(
     &base semanticType,
     supplied u64
 ) u64 {
-    if base.kind.Matches("StructValue") {
+    if base.kind == .StructValue {
         const count = match analyzer.state.structTypeParameterCounts.take(
             base.declaration) {
             None: {
@@ -365,7 +365,7 @@ fn semanticTypeArgumentCount(
         analyzer.state.structTypeParameterCounts.restore(base.declaration, count)
         return count
     }
-    if base.kind.Matches("EnumValue") {
+    if base.kind == .EnumValue {
         const count = match analyzer.state.enumTypeParameterCounts.take(
             base.declaration) {
             None: {
@@ -376,7 +376,7 @@ fn semanticTypeArgumentCount(
         analyzer.state.enumTypeParameterCounts.restore(base.declaration, count)
         return count
     }
-    if base.kind.Matches("ContractValue") {
+    if base.kind == .ContractValue {
         const count = match analyzer.state.contractTypeParameterCounts.take(
             base.declaration) {
             None: {
@@ -387,11 +387,11 @@ fn semanticTypeArgumentCount(
         analyzer.state.contractTypeParameterCounts.restore(base.declaration, count)
         return count
     }
-    if base.kind.Matches("Function") return supplied
-    if base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit") ||
-        base.kind.Matches("Array") || base.kind.Matches("Slice") || base.kind.Matches("Raw") ||
-        base.kind.Matches("RawConst") || base.kind.Matches("Task") || base.kind.Matches("Channel") ||
-        base.kind.Matches("Sender") || base.kind.Matches("Receiver") {
+    if base.kind == .Function return supplied
+    if base.kind == .Own || base.kind == .View || base.kind == .Edit ||
+        base.kind == .Array || base.kind == .Slice || base.kind == .Raw ||
+        base.kind == .RawConst || base.kind == .Task || base.kind == .Channel ||
+        base.kind == .Sender || base.kind == .Receiver {
         return 1
     }
     0
@@ -463,7 +463,7 @@ fn resolveSemanticType(
         }
         var target = resolveSemanticType(&analyzer, &source, &argument)
         syntax.arguments.PushFront($argument)
-        if target.kind.Matches("Void") || target.kind.Matches("Never") {
+        if target.kind == .Void || target.kind == .Never {
             analyzer.diagnostics.reportError(
                 "FDN2016",
                 "function parameter cannot have type void or never",
@@ -597,7 +597,7 @@ fn resolveSemanticType(
 
     const supplied = arguments.len()
     const expected = semanticTypeArgumentCount(&analyzer, &base, supplied)
-    if base.kind.Matches("Function") {
+    if base.kind == .Function {
         if supplied == 0 {
             analyzer.diagnostics.reportError(
                 "FDN2126",
@@ -611,7 +611,7 @@ fn resolveSemanticType(
                 None: panic("function type argument slot is empty")
                 Some(parameter): parameter
             }
-            if parameter.kind.Matches("Void") || parameter.kind.Matches("Never") {
+            if parameter.kind == .Void || parameter.kind == .Never {
                 analyzer.diagnostics.reportError(
                     "FDN2016",
                     "function parameter cannot have type void or never",
@@ -641,10 +641,10 @@ fn resolveSemanticType(
                     Some(parameter): parameter
                 }
                 var supported = isSemanticCParameterType(&parameter, "", "")
-                if supported && (parameter.kind.Matches("View") || parameter.kind.Matches("Edit")) &&
+                if supported && (parameter.kind == .View || parameter.kind == .Edit) &&
                     parameter.arguments.len() == 1 {
                     var target = semanticTypeArgument(&parameter, 0)
-                    if target.kind.Matches("StructValue") {
+                    if target.kind == .StructValue {
                         supported = isSemanticCRecordType(&analyzer, &source, &target)
                     }
                 }
@@ -669,18 +669,18 @@ fn resolveSemanticType(
     }
     base.arguments = arguments
 
-    if (base.kind.Matches("Own") || base.kind.Matches("View") || base.kind.Matches("Edit")) &&
+    if (base.kind == .Own || base.kind == .View || base.kind == .Edit) &&
         base.arguments.len() != 0 {
         var target = semanticTypeArgument(&base, 0)
-        if target.kind.Matches("Void") || target.kind.Matches("Never") || target.kind.Matches("View") ||
-            target.kind.Matches("Edit") || target.kind.Matches("Own") {
+        if target.kind == .Void || target.kind == .Never || target.kind == .View ||
+            target.kind == .Edit || target.kind == .Own {
             analyzer.diagnostics.reportError(
                 "FDN2064",
                 syntax.name + " requires a direct non-void value type",
                 syntax.span
             )
         }
-        if base.kind.Matches("Own") && target.kind.Matches("Slice") {
+        if base.kind == .Own && target.kind == .Slice {
             analyzer.diagnostics.reportError(
                 "FDN2080",
                 "slice cannot be owned directly",
@@ -688,10 +688,10 @@ fn resolveSemanticType(
             )
         }
     }
-    if (base.kind.Matches("Array") || base.kind.Matches("Slice")) &&
+    if (base.kind == .Array || base.kind == .Slice) &&
         base.arguments.len() != 0 {
         var element = semanticTypeArgument(&base, 0)
-        if element.kind.Matches("Void") || element.kind.Matches("Never") {
+        if element.kind == .Void || element.kind == .Never {
             analyzer.diagnostics.reportError(
                 "FDN2047",
                 "array or slice element cannot be void or never",
@@ -699,21 +699,21 @@ fn resolveSemanticType(
             )
         }
     }
-    if (base.kind.Matches("Raw") || base.kind.Matches("RawConst")) &&
+    if (base.kind == .Raw || base.kind == .RawConst) &&
         base.arguments.len() != 0 {
         var pointee = semanticTypeArgument(&base, 0)
         const deferred = analyzer.state.deferRecordPointees &&
-            pointee.kind.Matches("StructValue")
+            pointee.kind == .StructValue
         if deferred {
             discard analyzer.state.pendingRecordPointees.add(
                 copySemanticType(&pointee)
             )
             discard analyzer.state.pendingRecordPointeeSpans.add(syntax.span)
         }
-        var supported = deferred || pointee.kind.Matches("Void") ||
-            (isSemanticMachineScalar(&pointee) && !pointee.kind.Matches("Never")) ||
+        var supported = deferred || pointee.kind == .Void ||
+            (isSemanticMachineScalar(&pointee) && pointee.kind != .Never) ||
             isSemanticCRecordType(&analyzer, &source, &pointee)
-        if (pointee.kind.Matches("Raw") || pointee.kind.Matches("RawConst")) &&
+        if (pointee.kind == .Raw || pointee.kind == .RawConst) &&
             pointee.arguments.len() == 1 {
             supported = true
         }
@@ -725,7 +725,7 @@ fn resolveSemanticType(
             )
         }
     }
-    if base.kind.Matches("Task") && base.arguments.len() != 0 {
+    if base.kind == .Task && base.arguments.len() != 0 {
         var result = semanticTypeArgument(&base, 0)
         if containsSemanticBorrow(&result) {
             analyzer.diagnostics.reportError(
@@ -735,8 +735,8 @@ fn resolveSemanticType(
             )
         }
     }
-    if (base.kind.Matches("Channel") || base.kind.Matches("Sender") ||
-        base.kind.Matches("Receiver")) && base.arguments.len() != 0 {
+    if (base.kind == .Channel || base.kind == .Sender ||
+        base.kind == .Receiver) && base.arguments.len() != 0 {
         var payload = semanticTypeArgument(&base, 0)
         if containsSemanticBorrow(&payload) {
             analyzer.diagnostics.reportError(
@@ -755,7 +755,7 @@ fn resolveSemanticParameterType(
     &parameter parameter
 ) semanticType {
     var base = resolveSemanticType(&analyzer, &source, &parameter.type)
-    if base.kind.Matches("Void") return base
+    if base.kind == .Void return base
     match parameter.mode {
         TypeEncoded: base
         Transfer: base
@@ -798,7 +798,7 @@ fn declareSemanticTypes(
             Some(declaration): declaration
         }
         var conflict = false
-        if declaration.builtin.Matches("None") && isBuiltinSemanticType(declaration.name) {
+        if declaration.builtin == .None && isBuiltinSemanticType(declaration.name) {
             conflict = true
         }
         match findSemanticTableSymbol(&analyzer.state.structs, declaration.name) {
@@ -996,7 +996,7 @@ fn sameParameterModeArena(
         }
         left.restore(index, $leftValue)
         right.restore(index, $rightValue)
-        if !leftValue.Matches(rightValue.Name()) return false
+        if leftValue != rightValue return false
         index += 1
     }
     true
@@ -1075,7 +1075,7 @@ fn sameSemanticContractSignature(
     &left semanticContractMethod,
     &right semanticContractMethod
 ) bool {
-    left.receiver.Matches(right.receiver.Name()) &&
+    left.receiver == right.receiver &&
         sameSemanticType(&left.returnType, &right.returnType) &&
         sameSemanticTypeArena(&left.parameterTypes, &right.parameterTypes) &&
         sameParameterModeArena(&left.parameterModes, &right.parameterModes)
@@ -1266,8 +1266,8 @@ fn refreshSemanticContractReadParameters(
                     None: panic("contract parameter slot is empty")
                     Some(type): type
                 }
-                if mode.Matches("Read") && !type.kind.Matches("View") &&
-                    !type.kind.Matches("Void") &&
+                if mode == .Read && type.kind != .View &&
+                    type.kind != .Void &&
                     !isCopySemanticParameterType(&analyzer, &source, &type) {
                     type = unarySemanticType(.View, $type)
                 }
@@ -1288,8 +1288,8 @@ fn pendingSemanticReadView() u64 {
 }
 
 fn containsSemanticRecord(&value semanticType) bool {
-    if value.kind.Matches("StructValue") || value.kind.Matches("EnumValue") return true
-    if !value.kind.Matches("Array") && !value.kind.Matches("View") return false
+    if value.kind == .StructValue || value.kind == .EnumValue return true
+    if value.kind != .Array && value.kind != .View return false
     if value.arguments.len() != 1 return false
     var element = semanticTypeArgument(&value, 0)
     containsSemanticRecord(&element)
@@ -1312,7 +1312,7 @@ fn settleSemanticReadView(
         value.arguments.restore(index, $argument)
         index += 1
     }
-    if value.kind.Matches("View") && value.declaration == pendingSemanticReadView() &&
+    if value.kind == .View && value.declaration == pendingSemanticReadView() &&
         arguments.len() == 1 {
         var target = match arguments.take(0) {
             None: panic("pending read view target is empty")
@@ -1441,7 +1441,7 @@ fn resolveSemanticContracts(
             }
             var type = resolveSemanticType(&analyzer, &source, &parent)
             const key = semanticTypeKey(&type)
-            const invalidParent = !type.kind.Matches("ContractValue")
+            const invalidParent = type.kind != .ContractValue
             const duplicateParent = !invalidParent &&
                 semanticStringContains(&parentKeys, key)
             if invalidParent {
@@ -1500,7 +1500,7 @@ fn resolveSemanticContracts(
                 None: {}
                 Some(value): { discard value hasDefault = true }
             }
-            if method.receiver.Matches("Own") && hasDefault {
+            if method.receiver == .Own && hasDefault {
                 analyzer.diagnostics.reportError(
                     "FDN2148",
                     "own contract method cannot have a default",
@@ -1557,7 +1557,7 @@ fn resolveSemanticContracts(
                     &source,
                     &parameter
                 )
-                if type.kind.Matches("Void") || type.kind.Matches("Never") {
+                if type.kind == .Void || type.kind == .Never {
                     analyzer.diagnostics.reportError(
                         "FDN2016",
                         "parameter cannot have type void or never",
@@ -1670,7 +1670,7 @@ fn flattenSemanticContract(
             None: panic("contract parent slot is empty")
             Some(parent): parent
         }
-        if parent.kind.Matches("ContractValue") && parent.declaration < source.contracts.len() {
+        if parent.kind == .ContractValue && parent.declaration < source.contracts.len() {
             flattenSemanticContract(&analyzer, &source, parent.declaration, &states)
             var inherited = match analyzer.model.contracts.take(parent.declaration) {
                 None: panic("semantic parent contract slot is empty")
@@ -1812,7 +1812,7 @@ fn resolveSemanticStructs(
                 )
             }
             var type = resolveSemanticType(&analyzer, &source, &field.type)
-            if type.kind.Matches("Void") || type.kind.Matches("Never") {
+            if type.kind == .Void || type.kind == .Never {
                 analyzer.diagnostics.reportError(
                     "FDN2022",
                     "struct field cannot have type void or never",
@@ -1882,7 +1882,7 @@ fn resolveSemanticStructs(
                 }
             }
             semantic.implementationDelegates.add($delegatedField)
-            const invalidImplementation = !type.kind.Matches("ContractValue")
+            const invalidImplementation = type.kind != .ContractValue
             const duplicateImplementation = !invalidImplementation &&
                 semanticIDContains(&implementations, type.declaration)
             if invalidImplementation {
@@ -1967,7 +1967,7 @@ fn resolveSemanticEnums(
                         &source,
                         &payloadSyntax
                     )
-                    if type.kind.Matches("Void") || type.kind.Matches("Never") {
+                    if type.kind == .Void || type.kind == .Never {
                         analyzer.diagnostics.reportError(
                             "FDN2033",
                             "enum payload cannot have type void or never",
@@ -2026,7 +2026,7 @@ fn semanticLayoutChildren(
     &type semanticType
 ) own arena<semanticLayoutChild> {
     var result = newArena<semanticLayoutChild>()
-    if type.kind.Matches("StructValue") && type.declaration < analyzer.model.structs.len() {
+    if type.kind == .StructValue && type.declaration < analyzer.model.structs.len() {
         var semantic = match analyzer.model.structs.take(type.declaration) {
             None: panic("semantic struct slot is empty")
             Some(semantic): semantic
@@ -2047,7 +2047,7 @@ fn semanticLayoutChildren(
                 Some(fieldType): fieldType
             }
             var child = substituteCheckedSemanticType(&analyzer, &source, &fieldType, &type.arguments)
-            while child.kind.Matches("Array") && child.arguments.len() == 1 {
+            while child.kind == .Array && child.arguments.len() == 1 {
                 child = semanticTypeArgument(&child, 0)
             }
             discard result.add(semanticLayoutChild { type = child span = field.span })
@@ -2065,7 +2065,7 @@ fn semanticLayoutChildren(
         source.structs.restore(type.declaration, $declaration)
         analyzer.model.structs.restore(type.declaration, $semantic)
     }
-    if type.kind.Matches("EnumValue") && type.declaration < analyzer.model.enums.len() {
+    if type.kind == .EnumValue && type.declaration < analyzer.model.enums.len() {
         var semantic = match analyzer.model.enums.take(type.declaration) {
             None: panic("semantic enum slot is empty")
             Some(semantic): semantic
@@ -2093,8 +2093,8 @@ fn semanticLayoutChildren(
                 Some(value): {
                     var original = value
                     var child = substituteCheckedSemanticType(&analyzer, &source, &original, &type.arguments)
-                    const skip = child.kind.Matches("Void") && declaration.builtin.Matches("Result")
-                    while child.kind.Matches("Array") && child.arguments.len() == 1 {
+                    const skip = child.kind == .Void && declaration.builtin == .Result
+                    while child.kind == .Array && child.arguments.len() == 1 {
                         child = semanticTypeArgument(&child, 0)
                     }
                     if !skip {
@@ -2201,7 +2201,7 @@ fn rejectSemanticTypeCycleFrom(
             None: panic("layout child slot is empty")
             Some(child): child
         }
-        if child.type.kind.Matches("StructValue") || child.type.kind.Matches("EnumValue") {
+        if child.type.kind == .StructValue || child.type.kind == .EnumValue {
             const childSpan = child.span
             if rejectSemanticTypeCycleFrom(
                 &analyzer,
@@ -2230,7 +2230,7 @@ fn rejectSemanticTypeCycles(
     &analyzer semanticAnalyzer,
     &source program
 ) void {
-    var validated = newSemanticSymbolTable(source.structs.len() + source.enums.len())
+    var validated = newSemanticSymbolTable()
     var id u64 = 0
     while id < source.structs.len() {
         var declaration = match source.structs.take(id) {
@@ -2296,14 +2296,14 @@ fn metadataSemanticType(
     span sourceSpan,
     &active arena<String>
 ) bool {
-    if isSemanticNumeric(&type) || type.kind.Matches("Bool") || type.kind.Matches("StringValue") {
+    if isSemanticNumeric(&type) || type.kind == .Bool || type.kind == .StringValue {
         return true
     }
-    if type.kind.Matches("Array") && type.arguments.len() == 1 {
+    if type.kind == .Array && type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
         return metadataSemanticType(&analyzer, &source, &element, span, &active)
     }
-    if !type.kind.Matches("StructValue") && !type.kind.Matches("EnumValue") {
+    if type.kind != .StructValue && type.kind != .EnumValue {
         analyzer.diagnostics.reportError(
             "FDN2161",
             "attribute parameter type is not metadata-safe",
@@ -2391,7 +2391,7 @@ fn resolveSemanticAttributeDeclarations(
                     Some(existing): existing
                 }
                 targetIDs.restore(targetIndex, existing)
-                if existing.Matches(lowered.Name()) { duplicate = true }
+                if existing == lowered { duplicate = true }
                 targetIndex += 1
             }
             if duplicate {
@@ -2565,7 +2565,7 @@ fn registerSemanticCImport(
 }
 
 fn isSemanticCLayoutRecord(&analyzer semanticAnalyzer, &type semanticType) bool {
-    if !type.kind.Matches("StructValue") || type.arguments.len() != 0 return false
+    if type.kind != .StructValue || type.arguments.len() != 0 return false
     if type.declaration >= analyzer.model.structs.len() return false
     const semantic = match analyzer.model.structs.take(type.declaration) {
         None: panic("semantic struct slot is empty")
@@ -2577,9 +2577,9 @@ fn isSemanticCLayoutRecord(&analyzer semanticAnalyzer, &type semanticType) bool 
 }
 
 fn isSemanticCReturnType(&type semanticType) bool {
-    (isSemanticMachineScalar(&type) && !type.kind.Matches("Never")) ||
-        type.kind.Matches("StringValue") || isCSemanticFunction(&type) ||
-        ((type.kind.Matches("Raw") || type.kind.Matches("RawConst")) && type.arguments.len() == 1)
+    (isSemanticMachineScalar(&type) && type.kind != .Never) ||
+        type.kind == .StringValue || isCSemanticFunction(&type) ||
+        ((type.kind == .Raw || type.kind == .RawConst) && type.arguments.len() == 1)
 }
 
 fn isSemanticRuntimeTaskReturn(
@@ -2592,8 +2592,8 @@ fn isSemanticRuntimeTaskReturn(
         symbol != "foundation_runtime_supervisor_cancel_task" {
         return false
     }
-    if !type.kind.Matches("Task") || type.arguments.len() != 1 return false
-    semanticTypeArgument(&type, 0).kind.Matches("Void")
+    if type.kind != .Task || type.arguments.len() != 1 return false
+    semanticTypeArgument(&type, 0).kind == .Void
 }
 
 fn isSemanticCParameterType(
@@ -2601,29 +2601,29 @@ fn isSemanticCParameterType(
     symbol String,
     packageName String
 ) bool {
-    if isSemanticMachineScalar(&type) && !type.kind.Matches("Void") && !type.kind.Matches("Never") {
+    if isSemanticMachineScalar(&type) && type.kind != .Void && type.kind != .Never {
         return true
     }
     if isCSemanticFunction(&type) return true
-    if (type.kind.Matches("Raw") || type.kind.Matches("RawConst")) && type.arguments.len() == 1 {
+    if (type.kind == .Raw || type.kind == .RawConst) && type.arguments.len() == 1 {
         return true
     }
-    if type.kind.Matches("View") && type.arguments.len() == 1 {
+    if type.kind == .View && type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
-        if target.kind.Matches("StringValue") || target.kind.Matches("StructValue") return true
+        if target.kind == .StringValue || target.kind == .StructValue return true
     }
-    if type.kind.Matches("Edit") && type.arguments.len() == 1 {
+    if type.kind == .Edit && type.arguments.len() == 1 {
         var target = semanticTypeArgument(&type, 0)
-        if (isSemanticMachineScalar(&target) && !target.kind.Matches("Void") &&
-            !target.kind.Matches("Never")) || target.kind.Matches("Bool") ||
-            target.kind.Matches("StringValue") || target.kind.Matches("StructValue") {
+        if (isSemanticMachineScalar(&target) && target.kind != .Void &&
+            target.kind != .Never) || target.kind == .Bool ||
+            target.kind == .StringValue || target.kind == .StructValue {
             return true
         }
     }
     packageName == "foundation.worker" &&
         (symbol == "foundation_runtime_supervisor_adopt" ||
-        symbol == "foundation_runtime_pool_submit") && type.kind.Matches("Task") &&
-        type.arguments.len() == 1 && semanticTypeArgument(&type, 0).kind.Matches("Void")
+        symbol == "foundation_runtime_pool_submit") && type.kind == .Task &&
+        type.arguments.len() == 1 && semanticTypeArgument(&type, 0).kind == .Void
 }
 
 fn resolveSemanticCLayouts(
@@ -2638,7 +2638,7 @@ fn resolveSemanticCLayouts(
         }
         const requested = semanticStructLayoutRequested(&analyzer, &source, &declaration)
         if requested {
-            if declaration.kind.Matches("Service") ||
+            if declaration.kind == .Service ||
                 listLength(&declaration.typeParameters) != 0 {
                 analyzer.diagnostics.reportError(
                     "FDN2500",
@@ -2646,10 +2646,10 @@ fn resolveSemanticCLayouts(
                     declaration.span
                 )
             } else {
-                setSemanticStructCLayout(&analyzer, id, declaration.kind.Matches("Union"))
+                setSemanticStructCLayout(&analyzer, id, declaration.kind == .Union)
             }
         }
-        if !requested && declaration.kind.Matches("Union") {
+        if !requested && declaration.kind == .Union {
             analyzer.diagnostics.reportError(
                 "FDN2500", "union " + declaration.name + " requires @layout(c)", declaration.span)
         }
@@ -2840,18 +2840,18 @@ fn isSemanticCLayoutFieldType(
     &type semanticType,
     &active arena<String>
 ) bool {
-    if (isSemanticMachineScalar(&type) && !type.kind.Matches("Void") &&
-        !type.kind.Matches("Never")) ||
-        ((type.kind.Matches("Raw") || type.kind.Matches("RawConst")) &&
+    if (isSemanticMachineScalar(&type) && type.kind != .Void &&
+        type.kind != .Never) ||
+        ((type.kind == .Raw || type.kind == .RawConst) &&
         type.arguments.len() == 1) || isCSemanticFunction(&type) {
         return true
     }
-    if type.kind.Matches("Array") {
+    if type.kind == .Array {
         if type.declaration == 0 || type.arguments.len() != 1 return false
         var element = semanticTypeArgument(&type, 0)
         return isSemanticCLayoutFieldType(&analyzer, &source, &element, &active)
     }
-    type.kind.Matches("StructValue") && type.declaration < analyzer.model.structs.len() &&
+    type.kind == .StructValue && type.declaration < analyzer.model.structs.len() &&
         (semanticStructCLayout(&analyzer, type.declaration) ||
         isSemanticCRecordTypeActive(&analyzer, &source, &type, &active))
 }
@@ -2871,7 +2871,7 @@ fn isSemanticCRecordTypeActive(
     &type semanticType,
     &active arena<String>
 ) bool {
-    if !type.kind.Matches("StructValue") || type.declaration >= source.structs.len() ||
+    if type.kind != .StructValue || type.declaration >= source.structs.len() ||
         type.declaration >= analyzer.model.structs.len() || type.arguments.len() != 0 {
         return false
     }
@@ -2891,7 +2891,7 @@ fn isSemanticCRecordTypeActive(
         }
         Some(semantic): semantic
     }
-    var valid = declaration.exported && !declaration.kind.Matches("Service") &&
+    var valid = declaration.exported && declaration.kind != .Service &&
         listLength(&declaration.typeParameters) == 0 &&
         listLength(&declaration.fields) == semantic.fieldTypes.len() &&
         !hasSemanticDrop(&analyzer, declaration.name)
@@ -2907,11 +2907,11 @@ fn isSemanticCRecordTypeActive(
             Some(fieldType): fieldType
         }
         var fieldValid = field.exported &&
-            ((isSemanticMachineScalar(&fieldType) && !fieldType.kind.Matches("Void") &&
-                !fieldType.kind.Matches("Never")) ||
-            ((fieldType.kind.Matches("Raw") || fieldType.kind.Matches("RawConst")) &&
+            ((isSemanticMachineScalar(&fieldType) && fieldType.kind != .Void &&
+                fieldType.kind != .Never) ||
+            ((fieldType.kind == .Raw || fieldType.kind == .RawConst) &&
                 fieldType.arguments.len() == 1) || isCSemanticFunction(&fieldType))
-        if semantic.cLayout && fieldType.kind.Matches("Array") {
+        if semantic.cLayout && fieldType.kind == .Array {
             fieldValid = field.exported && isSemanticCLayoutFieldType(
                 &analyzer,
                 &source,
@@ -2923,7 +2923,7 @@ fn isSemanticCRecordTypeActive(
             None: false
             Some(selected): selected == index
         }
-        if flexible && fieldType.kind.Matches("Array") && fieldType.arguments.len() == 1 {
+        if flexible && fieldType.kind == .Array && fieldType.arguments.len() == 1 {
             var element = semanticTypeArgument(&fieldType, 0)
             fieldValid = field.exported && isSemanticCLayoutFieldType(
                 &analyzer,
@@ -2932,7 +2932,7 @@ fn isSemanticCRecordTypeActive(
                 &active
             )
         }
-        if fieldType.kind.Matches("StructValue") {
+        if fieldType.kind == .StructValue {
             fieldValid = field.exported && isSemanticCRecordTypeActive(
                 &analyzer,
                 &source,
@@ -2999,12 +2999,12 @@ fn isSemanticResult(
     &source program,
     &type semanticType
 ) bool {
-    if !type.kind.Matches("EnumValue") || type.declaration >= source.enums.len() return false
+    if type.kind != .EnumValue || type.declaration >= source.enums.len() return false
     var declaration = match source.enums.take(type.declaration) {
         None: panic("enum slot is empty")
         Some(declaration): declaration
     }
-    const result = declaration.builtin.Matches("Result")
+    const result = declaration.builtin == .Result
     source.enums.restore(type.declaration, $declaration)
     result
 }
@@ -3035,7 +3035,7 @@ fn resolveSemanticFunctionParameters(
         } else {
             resolveSemanticParameterType(&analyzer, &source, &parameter)
         }
-        if hasCSymbol && parameter.mode.Matches("Read") && type.kind.Matches("StructValue") {
+        if hasCSymbol && parameter.mode == .Read && type.kind == .StructValue {
             var qualified = unarySemanticType(.View, $type)
             qualified.declaration = 2
             type = qualified
@@ -3047,7 +3047,7 @@ fn resolveSemanticFunctionParameters(
                 None: panic("semantic parameter slot is empty")
                 Some(stored): stored
             }
-            if stored.kind.Matches("Void") || stored.kind.Matches("Never") {
+            if stored.kind == .Void || stored.kind == .Never {
                 analyzer.diagnostics.reportError(
                     "FDN2016",
                     "parameter cannot have type void or never",
@@ -3130,7 +3130,7 @@ fn semanticStructIsService(&source program, id u64) bool {
         None: panic("struct slot is empty")
         Some(declaration): declaration
     }
-    const matched = declaration.kind.Matches("Service")
+    const matched = declaration.kind == .Service
     source.structs.restore(id, $declaration)
     matched
 }
@@ -3193,11 +3193,7 @@ fn declareSemanticFunctionsFrom(
     &existing semanticExistingFunctionSymbols
 ) void {
     var foundMain = false
-    var buckets u64 = 16
-    while buckets < 4096 && buckets < source.functions.len() {
-        buckets *= 2
-    }
-    var cSymbols = newSemanticSymbolTableWithBuckets(buckets)
+    var cSymbols = newSemanticSymbolTable()
     var cSymbolShapes = newArena<String>()
     var callbackCancelSymbols = copyStringArena(&existing.callbackCancelSymbols)
     var testNames = newArena<String>()
@@ -3244,7 +3240,7 @@ fn declareSemanticFunctionsFrom(
                 Some(syntax): {
                     var sourceSyntax = syntax
                     var resolved = resolveSemanticType(&analyzer, &source, &sourceSyntax)
-                    if !resolved.kind.Matches("ContractValue") {
+                    if resolved.kind != .ContractValue {
                         analyzer.diagnostics.reportError(
                             "FDN2250",
                             "type parameter constraint must be a contract",
@@ -3272,7 +3268,7 @@ fn declareSemanticFunctionsFrom(
         }
         resolveSemanticFunctionParameters(&analyzer, &source, &function, &semantic)
 
-        if function.taskFunction && semantic.returnType.kind.Matches("Never") {
+        if function.taskFunction && semantic.returnType.kind == .Never {
             analyzer.diagnostics.reportError(
                 "FDN2016",
                 "task cannot return never",
@@ -3541,10 +3537,10 @@ fn declareSemanticFunctionsFrom(
                     Some(parameterType): parameterType
                 }
                 var borrowedRecord = false
-                if (parameterType.kind.Matches("View") || parameterType.kind.Matches("Edit")) &&
+                if (parameterType.kind == .View || parameterType.kind == .Edit) &&
                     parameterType.arguments.len() == 1 {
                     var target = semanticTypeArgument(&parameterType, 0)
-                    borrowedRecord = target.kind.Matches("StructValue")
+                    borrowedRecord = target.kind == .StructValue
                     if borrowedRecord && !isSemanticCRecordType(
                         &analyzer,
                         &source,
@@ -3639,7 +3635,7 @@ fn declareSemanticFunctionsFrom(
             }
             if listLength(&function.typeParameters) != 0 ||
                 listLength(&function.parameters) != 0 ||
-                !semantic.returnType.kind.Matches("Void") ||
+                semantic.returnType.kind != .Void ||
                 semanticReceiverHasValue(function.receiver) || function.taskFunction ||
                 hasCSymbol || function.closure {
                 analyzer.diagnostics.reportError(
@@ -3763,10 +3759,10 @@ fn declareSemanticFunctionsFrom(
                             var receiverEdit = false
                             match function.receiver {
                                 None: {}
-                                Some(receiver): { receiverEdit = receiver.Matches("Edit") }
+                                Some(receiver): { receiverEdit = receiver == .Edit }
                             }
                             if !receiverEdit || semantic.parameterTypes.len() != 1 ||
-                                !semantic.returnType.kind.Matches("Void") {
+                                semantic.returnType.kind != .Void {
                                 analyzer.diagnostics.reportError(
                                     "FDN2137",
                                     "drop must have signature fn drop(edit) void",
@@ -3854,7 +3850,7 @@ fn declareSemanticFunctionsFrom(
             }
             if listLength(&function.typeParameters) != 0 ||
                 (semantic.parameterTypes.len() != 0 && !acceptsArguments) ||
-                !semantic.returnType.kind.Matches("I32") {
+                semantic.returnType.kind != .I32 {
                 analyzer.diagnostics.reportError(
                     "FDN2007",
                     "main must have signature fn main() i32 or fn main(args view [String]) i32",

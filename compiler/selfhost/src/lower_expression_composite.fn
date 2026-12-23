@@ -122,7 +122,7 @@ fn lowerSemanticMemberExpression(
     var expressionType = lowerExpressionType(&model, expression)
     if semanticOptionIDPresent(member.base) && !member.invoked &&
         member.member == "pointer" &&
-        (expressionType.kind.Matches("Raw") || expressionType.kind.Matches("RawConst")) &&
+        (expressionType.kind == .Raw || expressionType.kind == .RawConst) &&
         lowerSliceReceiver(&model, member.base) {
         const base = match member.base {
             None: panic("raw pointer expression has no base")
@@ -176,7 +176,7 @@ fn lowerSemanticMemberExpression(
                 receiver = current.endpoint
                 resultStorage = current.resultStorage
             })
-            if current.kind.Matches("Send") {
+            if current.kind == .Send {
                 var argument Option<u64> = .None
                 match current.value {
                     None: {}
@@ -267,7 +267,7 @@ fn lowerSemanticMemberExpression(
                         Some(conversion): {
                             var receiverConversion = conversion
                             var operation = firOwnershipOperator.View
-                            if current.receiverType.kind.Matches("Edit") {
+                            if current.receiverType.kind == .Edit {
                                 operation = .Edit
                             }
                             loweredReceiver = addFirExpression(
@@ -294,20 +294,20 @@ fn lowerSemanticMemberExpression(
                         }
                         None: {
                             discard replace current.receiverConversion with .None
-                            const borrowed = (current.kind.Matches("Method") ||
-                                current.kind.Matches("ConstrainedMethod")) &&
-                                (current.receiverType.kind.Matches("View") ||
-                                current.receiverType.kind.Matches("Edit"))
-                            const moved = current.kind.Matches("ConstrainedMethod") &&
-                                current.receiverType.kind.Matches("Own") &&
-                                !firExpressionTypeKind(
-                                &function, loweredReceiver).Matches("Own")
+                            const borrowed = (current.kind == .Method ||
+                                current.kind == .ConstrainedMethod) &&
+                                (current.receiverType.kind == .View ||
+                                current.receiverType.kind == .Edit)
+                            const moved = current.kind == .ConstrainedMethod &&
+                                current.receiverType.kind == .Own &&
+                                firExpressionTypeKind(
+                                &function, loweredReceiver) != .Own
                             if borrowed || moved {
                                 var operation = firOwnershipOperator.Own
-                                if current.receiverType.kind.Matches("View") {
+                                if current.receiverType.kind == .View {
                                     operation = .View
                                 } else {
-                                    if current.receiverType.kind.Matches("Edit") {
+                                    if current.receiverType.kind == .Edit {
                                         operation = .Edit
                                     }
                                 }
@@ -610,9 +610,9 @@ fn lowerSliceReceiver(&model semanticModel, base Option<u64>) bool {
         Some(value): value
     }
     var type = lowerExpressionType(&model, id)
-    if type.kind.Matches("Slice") return type.arguments.len() == 1
-    if !(type.kind.Matches("View") || type.kind.Matches("Edit")) return false
+    if type.kind == .Slice return type.arguments.len() == 1
+    if !(type.kind == .View || type.kind == .Edit) return false
     if type.arguments.len() != 1 return false
     const target = semanticTypeArgument(&type, 0)
-    target.kind.Matches("Slice")
+    target.kind == .Slice
 }

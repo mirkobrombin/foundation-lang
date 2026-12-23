@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 struct nativeDirectSite {
     offset u64
     function u64
@@ -52,7 +54,7 @@ fn nativeIncoming(&machine nativeMachine, &function firFunction, factory bool) v
             x64(&machine, offset + part, 4)
             part += 8
         }
-        if type.kind.Matches("U32") {
+        if type.kind == .U32 {
             x64(&machine, 0x85c7, 2)
             x64(&machine, offset + 4, 4)
             x64(&machine, 0, 4)
@@ -139,7 +141,7 @@ fn nativeSyscall(
         const id = cU64At(&call.arguments, i)
         if !nativeValue(&machine, &function, id, depth + 1) return false
         const kind = firExpressionTypeKind(&function, id)
-        if semanticSignedKind(kind) && !kind.Matches("I64") && !kind.Matches("Isize") {
+        if semanticSignedKind(kind) && kind != .I64 && kind != .Isize {
             x64(&machine, 0xc06348, 3)
         }
         x64(&machine, 0x24448948, 4)
@@ -169,6 +171,68 @@ fn nativeSyscall(
     !machine.failed
 }
 
+fn nativeSimpleWord(&function firFunction, id u64) bool {
+    var type = cExpressionTypeAt(&function, id)
+    if firRecordLoan(&type) {
+        const operand = match nativeOperand(&function, id) {
+            Ownership(loan): loan.operand
+            _: id
+        }
+        const local = nativeLocalID(&function, operand) else { return false }
+        const source = cLocalTypeAt(&function, local)
+        return source.kind == .StructValue
+    }
+    if !nativeValueWord(type.kind) || firFloatingKind(type.kind) return false
+    const local = nativeLocalID(&function, id) else { return false }
+    const source = cLocalTypeAt(&function, local)
+    nativeValueWord(source.kind)
+}
+
+fn nativeWordCall(
+    &machine nativeMachine,
+    &function firFunction,
+    &call firCallExpression,
+    span sourceSpan,
+    depth u64
+) bool {
+    const count = call.arguments.len()
+    var i u64 = 0
+    while i < count {
+        const id = cU64At(&call.arguments, i)
+        if !nativeArgumentWord(&machine, &function, id, depth) return false
+        const first = firArgumentParameter(&call, i) == 0
+        x64(&machine, if first { 0xc78948 } else { 0xc68948 }, 3)
+        i += 1
+    }
+    x64(&machine, 0x5341524151415041, 8)
+    x64(&machine, 0xe3894853, 4)
+    x64(&machine, 0xf0e48348, 4)
+    x64Location(&machine, span)
+    nativeQueueCall(&machine, call.function, count, false, false)
+    x64(&machine, 0x5bdc8948, 4)
+    x64(&machine, 0x584159415a415b41, 8)
+    if machine.expressionWrites { machine.bounds.epoch += 1 }
+    !machine.failed
+}
+
+fn nativeSimpleCall(
+    &function firFunction,
+    &call firCallExpression,
+    &layout nativeArguments
+) bool {
+    if !cCallKindFunction(call.kind) || layout.fixed != 0 return false
+    if layout.vector != 0 || layout.stack != 0 return false
+    if call.arguments.len() > 2 return false
+    var i u64 = 0
+    while i < call.arguments.len() {
+        const slot = nativeSlotAt(&layout, i)
+        if slot.width != 8 || slot.aggregate.stride != 0 return false
+        if !nativeSimpleWord(&function, cU64At(&call.arguments, i)) return false
+        i += 1
+    }
+    true
+}
+
 fn nativeDirect(
     &machine nativeMachine,
     &function firFunction,
@@ -194,7 +258,12 @@ fn nativeDirect(
     // Keep outgoing arguments below live operands. Nested calls have their own
     // aligned area and restore the exact stack pointer they inherited.
     var layout = nativePlanArguments(&machine, &function, &call, indirect)
-    if layout.stack > 32768 return false
+    if match result { Direct: true _: false } {
+        if nativeSimpleCall(&function, &call, &layout) {
+            return nativeWordCall(&machine, &function, &call, span, depth)
+        }
+    }
+    if layout.stack > nativeStorageLimit() return false
     const size = firAlignUp(layout.stack + layout.staged, 16)
     x64(&machine, 0x20ec8348, 4)
     x64(&machine, 0xe08948, 3)
@@ -302,26 +371,27 @@ fn nativeParameters(
     while index < function.parameters.len() {
         const local = cU64At(&function.parameters, index)
         var type = cLocalTypeAt(&function, local)
-        if type.kind.Matches("StructValue") {
+        if type.kind == .StructValue {
             const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else {
                 return false
             }
             if plan.size == 0 return false
         }
         if nativeCodeType(&type) || isCSemanticFunction(&type) ||
-            nativeBorrowedContract(&type) || nativeOwnerView(&type) {
+            nativeBorrowedContract(&type) || nativeOwnerView(&type) ||
+            nativeCodeEdit(&type) {
             index += 1
             continue
         }
-        if type.kind.Matches("Array") {
+        if type.kind == .Array {
             const layout = nativeStorageFor(&machine, &program, &type, 0) else { return false }
-            if layout.stride * layout.count > 32768 return false
+            if layout.stride * layout.count > nativeStorageLimit() return false
         }
         const aggregate = nativeStagedAggregate(&machine, &type)
         if aggregate.stride == 0 &&
             !nativeVariantType(&machine, &type) && !nativeValueWord(type.kind) &&
-            !nativeEndpoint(type.kind) && !type.kind.Matches("Task") &&
-            !type.kind.Matches("Own") && !type.kind.Matches("StringValue") &&
+            !nativeEndpoint(type.kind) && type.kind != .Task &&
+            type.kind != .Own && type.kind != .StringValue &&
             !nativeStringLoanType(&type) && !nativeSliceType(&type) && !firRecordLoan(&type) &&
             !nativeScalarLoan(&type) && !nativeVariantLoan(&machine, &type) return false
         index += 1
@@ -340,7 +410,7 @@ fn nativeSharedEntry(
     var callbackType = cLocalTypeAt(&function, callbackLocal)
     if !nativeCodeType(&callbackType) return false
     if open {
-        if !function.returnType.kind.Matches("Usize") return false
+        if function.returnType.kind != .Usize return false
         x64(&machine, 0xff8548, 3)
         const plain = x64Branch(&machine, 0x89)
         x64(&machine, 0xdff748, 3)
@@ -355,17 +425,60 @@ fn nativeSharedEntry(
         x64Call(&machine, "fdn_shared_open")
         x64(&machine, 0xc35f, 2)
     } else {
-        const handleLocal = cU64At(&function.parameters, 0)
-        const handle = cLocalTypeAt(&function, handleLocal)
-        if !handle.kind.Matches("Usize") || !function.returnType.kind.Matches("Void") return false
-        x64(&machine, 0x575756, 3)
-        x64Call(&machine, "fdn_shared_invoke")
-        x64(&machine, 0x5f, 1)
-        x64(&machine, 0x24048948, 4)
-        x64Call(&machine, "fdn_shared_environment")
-        x64(&machine, 0xc28949, 3)
-        x64(&machine, 0xe0ff5f58, 4)
+        return nativeVisitEntry(&machine, &function, "fdn_shared_invoke", "fdn_shared_environment")
     }
+    !machine.failed
+}
+
+/// Pass the visitor to the closure that a runtime handle keeps.
+fn nativeVisitEntry(
+    &machine nativeMachine,
+    &function firFunction,
+    invoke String,
+    environment String
+) bool {
+    const handleLocal = cU64At(&function.parameters, 0)
+    const handle = cLocalTypeAt(&function, handleLocal)
+    if handle.kind != .Usize || function.returnType.kind != .Void return false
+    x64(&machine, 0x575756, 3)
+    x64Call(&machine, invoke)
+    x64(&machine, 0x5f, 1)
+    x64(&machine, 0x24048948, 4)
+    x64Call(&machine, environment)
+    x64(&machine, 0xc28949, 3)
+    x64(&machine, 0xe0ff5f58, 4)
+    !machine.failed
+}
+
+/// The address of the initializer is the key of a thread-local or task-local value.
+fn nativeLocalEntry(&machine nativeMachine, &function firFunction, operation u8) bool {
+    if operation == 3 {
+        if function.parameters.len() != 2 return false
+        return nativeVisitEntry(&machine, &function, "fdn_local_invoke", "fdn_local_environment")
+    }
+    const count u64 = if operation == 1 { 2 } else { 3 }
+    if function.parameters.len() != count || function.returnType.kind != .Usize return false
+    x64(&machine, 0xff8548, 3)
+    const plain = x64Branch(&machine, 0x89)
+    x64(&machine, 0xdff748, 3)
+    x64(&machine, 0x3f8b48, 3)
+    x64PatchHere(&machine, plain)
+    if operation == 2 {
+        x64(&machine, 0xd28548, 3)
+        const bare = x64Branch(&machine, 0x89)
+        x64(&machine, 0xdaf748, 3)
+        x64(&machine, 0x0a8b48, 3)
+        x64(&machine, 0x08428b4c, 4)
+        const ready = x64Branch(&machine, 0xe9)
+        x64PatchHere(&machine, bare)
+        x64(&machine, 0xd18948, 3)
+        x64(&machine, 0xd231, 2)
+        x64(&machine, 0xc03145, 3)
+        x64PatchHere(&machine, ready)
+    }
+    x64(&machine, 0x57, 1)
+    x64Call(&machine, if operation == 1 { "fdn_local_find" } else { "fdn_local_install" })
+    x64(&machine, 0xc35f, 2)
     !machine.failed
 }
 
@@ -379,6 +492,14 @@ fn nativeCompileFunction(
     if !function.hasBody || function.typeParameterCount != 0 || function.variadic ||
         function.blocking || function.callback ||
         function.sessionImport || function.sharedImport return false
+    match replace machine.planned with .None {
+        Some(found): {
+            var unit = found
+            return irEmit(&machine, &unit, &function, input)
+        }
+        None: {}
+    }
+    machine.traceBlock = .None
     machine.environment = 0
     machine.captureGuard = false
     machine.captureWrites.clear()
@@ -394,17 +515,17 @@ fn nativeCompileFunction(
             i += 1
         }
     }
-    if !function.returnType.kind.Matches("StructValue") &&
-        !function.returnType.kind.Matches("Array") &&
+    if function.returnType.kind != .StructValue &&
+        function.returnType.kind != .Array &&
         !nativePairResult(&machine, &function.returnType) &&
         !nativeValueWord(function.returnType.kind) &&
         !nativeCodeType(&function.returnType) &&
-        !function.returnType.kind.Matches("Own") &&
+        function.returnType.kind != .Own &&
         !nativeEndpoint(function.returnType.kind) &&
-        !function.returnType.kind.Matches("Task") &&
+        function.returnType.kind != .Task &&
         !nativeIndirectResult(&machine, &function.returnType) &&
-        !function.returnType.kind.Matches("Never") &&
-        !function.returnType.kind.Matches("Void") return false
+        function.returnType.kind != .Never &&
+        function.returnType.kind != .Void return false
     if !nativeParameters(&machine, &program, &function) return false
     if function.packageName == "std.shared" {
         match sharedRuntimeOperation(function) {
@@ -412,6 +533,8 @@ fn nativeCompileFunction(
             None: {}
         }
     }
+    const operation = localRuntimeOperation(function)
+    if operation != 0 return nativeLocalEntry(&machine, &function, operation)
     if function.taskFunction {
         const suspends = firTaskSuspensionCount(&function) != 0
         machine.resume.resident = suspends || function.parameters.len() != 0
@@ -431,7 +554,8 @@ fn nativeCompileFunction(
     nativePlanStaging(&machine, &program, &function)
     if function.taskFunction && !nativeTaskFactory(&machine, &function, &target) return false
     if !nativeFunctionBody(&machine, &program, &function, input, size) return false
-    if machine.frameBytes != size || machine.failed return false
+    if machine.frameBytes != size || machine.failed ||
+        machine.loans.len() != 0 || machine.construction.mark() != 0 return false
     const at = machine.frameOperand
     const peak = firAlignUp(machine.peakBytes, 16)
     if machine.resume.allocation != 0 {
@@ -489,7 +613,11 @@ fn nativeFunctionBody(
     const resident = machine.resume.allocation != 0
     if !resident && !nativeAllocate(&machine, &function) return false
     const firstTrap = machine.sites.traps.len()
-    machine.deferTrace = !resident && nativeScalarLeaf(&function)
+    machine.traceBlock = if resident { Option<u64>.None } else {
+        nativeTraceBlock(&function)
+    }
+    const guarded = monomorphU64Present(machine.traceBlock)
+    machine.deferTrace = guarded || (!resident && nativeScalarLeaf(&function))
     x64Enter(&machine, &function, input, size)
     nativePreserve(&machine, true, true)
     if !nativeCaptureEntry(&machine, &function) return false
@@ -498,7 +626,8 @@ fn nativeFunctionBody(
         machine.resume.dispatch = dispatch
     }
     const body = function.body
-    const ok = nativeBlock(&machine, &function, body, 0)
+    const ok = nativeBlock(&machine, &function, body, 0) &&
+        nativeInlineExits(&machine, &function)
     if !machine.deferTrace return ok
     machine.deferTrace = false
     if !ok return false
@@ -507,12 +636,114 @@ fn nativeFunctionBody(
         const trap = machine.sites.traps.take(i) else { return false }
         x64PatchHere(&machine, trap.branch)
         x64(&machine, 0xf0e48348, 4)
-        x64TraceEnter(&machine, &function, input)
+        if trap.deferred { x64TraceEnter(&machine, &function, input) }
         x64Panic(&machine, trap.position, trap.message)
         i += 1
     }
     machine.sites.traps.truncate(firstTrap)
     !machine.failed
+}
+
+fn nativeQuietOperand(
+    &function firFunction,
+    id u64,
+    depth u64
+) bool {
+    if depth > 16 return false
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    if firFloatingKind(type.kind) return false
+    if !nativeValueWord(type.kind) {
+        return match value {
+            Local(item): {
+                discard item
+                var source = type
+                firRecordLoan(&source)
+            }
+            _: false
+        }
+    }
+    match value {
+        Integer(item): { discard item true }
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        Field(item): nativeQuietOperand(&function, item.base, depth + 1)
+        Unary(item): {
+            if !match item.operation { Dereference: true _: false } return false
+            nativeQuietOperand(&function, item.operand, depth + 1)
+        }
+        Binary(item): {
+            nativeQuietOperand(&function, item.left, depth + 1) &&
+                nativeQuietOperand(&function, item.right, depth + 1)
+        }
+        _: false
+    }
+}
+
+fn nativeQuietStatement(&function firFunction, key u64, depth u64) bool {
+    if depth > 8 return false
+    match nativeStatementAt(&function, key) {
+        Variable(item): nativeQuietOperand(&function, item.initializer, 0)
+        Assignment(item): {
+            nativeQuietOperand(&function, item.target, 0) &&
+                nativeQuietOperand(&function, item.value, 0)
+        }
+        UnsafeValue(item): {
+            var block = firBlockAt(&function, item.body)
+            if block.drops.len() != 0 return false
+            var i u64 = 0
+            while i < block.statements.len() {
+                const child = cU64At(&block.statements, i)
+                if !nativeQuietStatement(&function, child, depth + 1) {
+                    return false
+                }
+                i += 1
+            }
+            true
+        }
+        _: false
+    }
+}
+
+fn nativeCanGuardTrace(&function firFunction) bool {
+    function.returnType.kind == .Void && !function.closure &&
+        !function.generic && !function.taskFunction &&
+        function.sourcePath != "" && function.expressions.len() <= 160 &&
+        !optionStringPresent(copyFirStringOption(function.cSymbol)) &&
+        !optionStringPresent(copyFirStringOption(function.testName))
+}
+
+fn nativeTraceRoot(&function firFunction) Option<u64> {
+    const root = function.body
+    var block = firBlockAt(&function, root)
+    if block.drops.len() != 0 return .None
+    if block.statements.len() != 1 return .Some(root)
+    const first = cU64At(&block.statements, 0)
+    match nativeStatementAt(&function, first) {
+        UnsafeValue(item): .Some(item.body)
+        _: .None
+    }
+}
+
+fn nativeTraceBlock(&function firFunction) Option<u64> {
+    if !nativeCanGuardTrace(&function) return .None
+    const root = nativeTraceRoot(&function) else { return .None }
+    var block = firBlockAt(&function, root)
+    if block.drops.len() != 0 || block.statements.len() < 2 return .None
+    const first = cU64At(&block.statements, 0)
+    const guard = match nativeStatementAt(&function, first) {
+        IfValue(item): item
+        _: { return .None }
+    }
+    if monomorphU64Present(guard.elseBlock) return .None
+    if !nativeQuietOperand(&function, guard.condition, 0) return .None
+    var i u64 = 1
+    while i < block.statements.len() {
+        const key = cU64At(&block.statements, i)
+        if !nativeQuietStatement(&function, key, 0) return .None
+        i += 1
+    }
+    .Some(guard.thenBlock)
 }
 
 fn nativeScalarLeaf(&function firFunction) bool {
@@ -544,9 +775,12 @@ fn nativeScalarLeaf(&function firFunction) bool {
         i += 1
     }
     var guarded = false
+    var checked = false
     i = 0
     while i < function.statements.len() {
-        if !firFrameFreeStatement(&function, i, &guarded, true) return false
+        if !firFrameFreeStatement(&function, i, &guarded, &checked, true) {
+            return false
+        }
         i += 1
     }
     i = 0
@@ -584,7 +818,7 @@ fn nativeExternalParameter(
     if nativeScalar(type.kind) || nativeWordEdit(&type) || firStringView(&type) return true
     if isCSemanticFunction(&type) return true
     if worker return false
-    if type.kind.Matches("Task") return true
+    if type.kind == .Task return true
     if nativeValueWord(type.kind) return true
     if !firRecordLoan(&type) return false
     const record = semanticTypeArgument(&type, 0)
@@ -600,11 +834,11 @@ fn nativeCResult(
     &type semanticType,
     worker bool
 ) bool {
-    if worker return type.kind.Matches("I32") || type.kind.Matches("StringValue")
-    if !type.kind.Matches("StructValue") {
-        return nativeValueWord(type.kind) || type.kind.Matches("Void") ||
-            type.kind.Matches("Task") ||
-            type.kind.Matches("StringValue")
+    if worker return type.kind == .I32 || type.kind == .StringValue
+    if type.kind != .StructValue {
+        return nativeValueWord(type.kind) || type.kind == .Void ||
+            type.kind == .Task ||
+            type.kind == .StringValue
     }
     if type.arguments.len() != 0 || !firStructIsCLayout(&program, type.declaration) return false
     const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return false }
@@ -638,10 +872,23 @@ fn nativeLinkExternal(
     site nativeDirectSite
 ) bool {
     const fixed = callee.parameters.len()
-    if fixed > site.count || (!callee.variadic && fixed != site.count) ||
-        !nativeCFunction(&machine, &program, &callee, site.worker) return false
-    if site.indirect != nativeIndirectResult(&machine, &callee.returnType) return false
-    const name = firExternalSymbol(&callee) else { return false }
+    if fixed > site.count || (!callee.variadic && fixed != site.count) {
+        return false
+    }
+    if site.indirect != nativeIndirectResult(&machine, &callee.returnType) {
+        return false
+    }
+    const name = if callee.sharedImport {
+        if site.worker return false
+        if !nativeSharedSignature(&machine, &program, &callee) return false
+        text.Copy(callee.stableSymbol)
+    } else {
+        if !nativeCFunction(&machine, &program, &callee, site.worker) {
+            return false
+        }
+        const symbol = firExternalSymbol(&callee) else { return false }
+        symbol
+    }
     if name == "" return false
     if site.addressOnly {
         if site.offset < 3 || fixed != site.count return false
@@ -677,16 +924,16 @@ fn nativeDefineTarget(
 ) bool {
     target.address = machine.stream.len() + 1
     target.count = callee.parameters.len()
-    if callee.returnType.kind.Matches("StructValue") {
+    if callee.returnType.kind == .StructValue {
         const id = callee.returnType.declaration
         const plan = nativeRecordLayout(&machine, &program, id, 0) else { return false }
         if plan.size == 0 return false
     }
-    if callee.returnType.kind.Matches("Array") {
+    if callee.returnType.kind == .Array {
         const layout = nativeStorageFor(&machine, &program, &callee.returnType, 0) else {
             return false
         }
-        if layout.stride * layout.count > 32768 return false
+        if layout.stride * layout.count > nativeStorageLimit() return false
     }
     target.indirect = nativeIndirectResult(&machine, &callee.returnType)
     if nativeEmitUnit(&machine, &program, &callee, id, input, &target) return true
@@ -703,23 +950,33 @@ fn nativeResolveSite(
     input String
 ) bool {
     if target.address == 0 {
-        const selected = program.functions.take(site.function) else { return false }
+        const selected = program.functions.take(site.function) else {
+            return false
+        }
         var callee = selected
-        const external = !callee.hasBody
-        const ok = if external && site.taskFactory {
-            false
+        const bridge = nativeNeedsBridge(&callee)
+        const external = !callee.hasBody && !bridge
+        const ok = if bridge {
+            nativeImportBridge(&machine, &program, &callee, &target)
         } else {
-            if external {
-                nativeLinkExternal(&machine, &program, &callee, site)
+            if external && site.taskFactory {
+                false
             } else {
-                nativeDefineTarget(&machine, &program, &callee, &target, site.function, input)
+                if external {
+                    nativeLinkExternal(&machine, &program, &callee, site)
+                } else {
+                    nativeDefineTarget(&machine, &program, &callee,
+                        &target, site.function, input)
+                }
             }
         }
         program.functions.restore(site.function, $callee)
         if external || !ok return ok
     }
     if site.worker || target.taskFactory != site.taskFactory return false
-    if target.count != site.count || target.indirect != site.indirect return false
+    if target.count != site.count || target.indirect != site.indirect {
+        return false
+    }
     x64Relative(&machine, site.offset, target.address - 1)
     !machine.failed
 }

@@ -74,7 +74,7 @@ fn semanticConstantProbeAt(&source program, expression u64) semanticConstantProb
             expressionValue.Name(current)
         }
         Unary(payload): {
-            if payload.operation.Matches("Negate") {
+            if payload.operation == .Negate {
                 result.kind = "Negate"
                 result.operand = payload.operand
             }
@@ -128,7 +128,7 @@ fn semanticConstantProbeAt(&source program, expression u64) semanticConstantProb
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -204,7 +204,7 @@ fn analyzeSemanticDataSymbolName(
 ) semanticType {
     var value Option<u64> = .Some(symbol)
     setArenaValue<Option<u64>>(&analyzer.model.expressionDataSymbols, expression, $value)
-    if !semanticDataSymbolKindAt(&analyzer, symbol).Matches("Constant") &&
+    if semanticDataSymbolKindAt(&analyzer, symbol) != .Constant &&
         analyzer.state.unsafeDepth == 0 {
         analyzer.diagnostics.reportError(
             "FDN2213", "C data symbol " + name + " requires an unsafe block", span)
@@ -291,14 +291,14 @@ fn declareSemanticDataSymbolsFrom(
                 "FDN2001", "duplicate data symbol " + declaration.name, declaration.span)
         }
         var active = newArena<String>()
-        if !type.kind.Matches("Invalid") &&
+        if type.kind != .Invalid &&
             !isSemanticCLayoutFieldType(&analyzer, &source, &type, &active) {
             analyzer.diagnostics.reportError(
                 "FDN2500",
                 "data symbol " + declaration.name + " has no C representation",
                 declaration.type.span)
         }
-        const imported = declaration.kind.Matches("Import")
+        const imported = declaration.kind == .Import
         const cSymbol = text.Copy(declaration.cSymbol)
         if !isSemanticCIdentifier(cSymbol) {
             analyzer.diagnostics.reportError(
@@ -334,7 +334,7 @@ fn declareSemanticDataSymbolsFrom(
                     analyzer.diagnostics.reportError(
                         "FDN2516", "@threadlocal does not accept arguments", application.span)
                 }
-                if declaration.kind.Matches("Constant") {
+                if declaration.kind == .Constant {
                     analyzer.diagnostics.reportError(
                         "FDN2516",
                         "@threadlocal requires an extern c var or export c var",
@@ -389,7 +389,7 @@ fn declareSemanticDataSymbolsFrom(
         match declaration.initializer {
             None: {}
             Some(expression): {
-                if !type.kind.Matches("Invalid") {
+                if type.kind != .Invalid {
                     initializer = .Some(semanticConstantValue(
                             &analyzer, &source, expression, &type))
                 }
@@ -492,7 +492,7 @@ fn semanticConstantValue(
         result.text = text.Copy(probe.text)
         return result
     }
-    if probe.kind == "Boolean" && type.kind.Matches("Bool") {
+    if probe.kind == "Boolean" && type.kind == .Bool {
         result.kind = .Boolean
         result.boolean = probe.boolean
         return result
@@ -504,7 +504,7 @@ fn semanticConstantValue(
         probe.typeArguments.IsEmpty() {
         return semanticConstantFunction(&analyzer, &source, &probe, &type, span)
     }
-    if probe.kind == "Array" && type.kind.Matches("Array") && type.arguments.len() == 1 {
+    if probe.kind == "Array" && type.kind == .Array && type.arguments.len() == 1 {
         if listLength(&probe.children) != type.declaration {
             analyzer.diagnostics.reportError(
                 "FDN2514",
@@ -523,7 +523,7 @@ fn semanticConstantValue(
         }
         return result
     }
-    if probe.kind == "Struct" && type.kind.Matches("StructValue") &&
+    if probe.kind == "Struct" && type.kind == .StructValue &&
         type.declaration < source.structs.len() {
         return semanticConstantStruct(&analyzer, &source, expression, &probe, &type, span)
     }
@@ -543,20 +543,20 @@ fn semanticConstantCall(
     const argumentCount = listLength(&probe.children)
     const typeArgumentCount = listLength(&probe.typeArguments)
     if probe.text == "cString" && argumentCount == 1 && typeArgumentCount == 0 &&
-        type.kind.Matches("RawConst") && type.arguments.len() == 1 {
+        type.kind == .RawConst && type.arguments.len() == 1 {
         var pointee = semanticTypeArgument(&type, 0)
         const argument = match probe.children.PopFront() {
             None: panic("call argument list invariant failed")
             Some(value): value
         }
         const literal = semanticConstantProbeAt(&source, argument)
-        if pointee.kind.Matches("U8") && literal.kind == "String" {
+        if pointee.kind == .U8 && literal.kind == "String" {
             result.kind = .CString
             result.text = text.Copy(literal.text)
             return result
         }
     }
-    const pointerLike = type.kind.Matches("Raw") || type.kind.Matches("RawConst") ||
+    const pointerLike = type.kind == .Raw || type.kind == .RawConst ||
         isCSemanticFunction(&type)
     if probe.text == "null" && argumentCount == 0 && typeArgumentCount == 1 && pointerLike {
         var syntax = match probe.typeArguments.PopFront() {
@@ -697,7 +697,7 @@ fn semanticConstantStruct(
             None: panic("constant element slot is empty")
             Some(found): found
         }
-        if !previous.kind.Matches("Zero") {
+        if previous.kind != .Zero {
             analyzer.diagnostics.reportError(
                 "FDN2026", "duplicate field initializer " + name, fieldSpan)
         }
@@ -705,7 +705,7 @@ fn semanticConstantStruct(
         discard previous
         var element = semanticConstantValue(&analyzer, &source, value, &fieldType)
         const width = semanticFieldBits(&analyzer, type.declaration, index)
-        if width != 0 && element.kind.Matches("Integer") &&
+        if width != 0 && element.kind == .Integer &&
             !semanticConstantFitsBits(&element, width) {
             analyzer.diagnostics.reportError(
                 "FDN2514",

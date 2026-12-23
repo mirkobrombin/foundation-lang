@@ -39,6 +39,8 @@ struct compilerNativeOptions {
     automaticThinCache bool = false
     codegenJobs u64 = 0
     codegenMemoryMiB u64 = 0
+    record buildRecord = buildRecord { started = 0 valid = false }
+    companion companionBuild = companionBuild { objects = newArena<String>() }
 }
 
 fn newCompilerNativeOptions() own compilerNativeOptions {
@@ -440,6 +442,83 @@ fn compilerAddTargetPlatformLinks(
 
 // Compiles the generated C source or links the LLVM object with the runtime, the native inputs,
 // and the libraries into one executable for the target.
+/// Whether this compiler may link by itself: the build adds no library, and
+/// the C compiler is a plain one for the C library of the system.
+fn linkerDirect(compiler String, &options compilerNativeOptions) bool {
+    if !match options.backend { Native: true _: false } return false
+    if options.links.len() != 0 || options.libraryPaths.len() != 0 || options.sharedPackages.len() != 0 ||
+        !text.IsEmpty(compilerSanitizer()) ||
+        text.IsEmpty(compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")) return false
+    for name in ["LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "LD_RUN_PATH"] {
+        if !text.IsEmpty(compilerConfiguredProgram(name, "")) return false
+    }
+    var index u64 = 0
+    while index < options.inputs.len() {
+        const extension = path.Extension(cStringAt(&options.inputs, index))
+        if extension != ".c" && extension != ".o" return false
+        index += 1
+    }
+    const name = path.FileName(compiler)
+    for known in ["cc", "gcc", "clang", "x86_64-linux-gnu-gcc"] {
+        if name == known || text.StartsWith(name, known + "-") && linkerVersion(name, text.ByteLen(known) + 1) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the rest of a program name is only a version number.
+fn linkerVersion(name String, start u64) bool {
+    var at = start
+    while at < text.ByteLen(name) {
+        const byte = packageByteAt(name, at)
+        if byte != 46 && (byte < 48 || byte > 57) return false
+        at += 1
+    }
+    at > start
+}
+
+fn linkGeneratedProgram(generated String, outputPath String, &options compilerNativeOptions) bool {
+    var objects = newArena<String>()
+    discard objects.add(text.Copy(generated))
+    var index u64 = 0
+    while index < options.companion.objects.len() {
+        discard objects.add(cStringAt(&options.companion.objects, index))
+        index += 1
+    }
+    const archive = path.Normalize(compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", ""))
+    var used = newArena<String>()
+    if !path.IsAbsolute(archive) || !linkNativeProgram(&objects, archive, outputPath, &used) return false
+    options.record.linked = true
+    options.record.file(archive)
+    index = 0
+    while index < used.len() {
+        options.record.file(cStringAt(&used, index))
+        index += 1
+    }
+    true
+}
+
+/// Pass on the output of a tool. A kept result could not repeat it.
+fn compilerRelayRecorded(output process.Output, &record buildRecord) bool {
+    const stdout = output.StdoutText() else error { discard error return false }
+    const stderr = output.StderrText() else error { discard error return false }
+    if !text.IsEmpty(stdout) || !text.IsEmpty(stderr) { record.valid = false }
+    compilerRelayOutput(output, true)
+}
+
+/// Compile the C inputs one by one, so that each one names the headers it read,
+/// and put the objects in their place.
+fn compilerAddProgramInputs(
+    &command process.Command,
+    generated String,
+    &options compilerNativeOptions,
+    compiled bool
+) bool {
+    if compiled return compilerAddNativeInputs(&command, generated, &options.companion.objects)
+    compilerAddNativeInputs(&command, generated, &options.inputs)
+}
+
 fn compileGeneratedProgram(
     compiler String,
     ltoClang String,
@@ -454,6 +533,15 @@ fn compileGeneratedProgram(
         return compileGeneratedLlvm(
             ltoClang, generated, outputPath, sdkRoot, &options, verifyAllocations, &target)
     }
+    const directory = path.Parent(generated)
+    const direct = !verifyAllocations && linkerDirect(compiler, &options)
+    const separate = direct || options.record.valid
+    if separate {
+        const status = companionFinish(compiler, sdkRoot, directory, &options)
+        if status != 0 return status
+    }
+    if direct && linkGeneratedProgram(generated, outputPath, &options) return 0
+    const recording = options.record.valid
     var command = match openCompilerProcess(compiler) {
         None: {
             return 1
@@ -498,7 +586,7 @@ fn compileGeneratedProgram(
         !compilerAddArgument(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
-    ) || !compilerAddNativeInputs(&command, generated, &options.inputs) ||
+    ) || !compilerAddProgramInputs(&command, generated, &options, separate) ||
         (!text.IsEmpty(runtimeArchive) &&
         !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
@@ -522,7 +610,28 @@ fn compileGeneratedProgram(
         !compilerAddArgument(&command, outputPath) {
         return 1
     }
-    compilerRunCommand($command, true)
+    if !recording return compilerRunCommand($command, true)
+    const rules = path.Join(directory, "link.d")
+    if !compilerAddArgument(&command, "-Wl,--dependency-file=" + rules) return 1
+    const output = command.Capture() else error {
+        discard error
+        compilerProcessFailure("cannot start native compiler")
+        return 1
+    }
+    if output.ExitCode == 0 {
+        match fs.ReadTextSync(rules, 16777216) {
+            Ok(found): {
+                buildRecordDependencies(&options.record, found, directory)
+                return 0 if compilerRelayRecorded(output, &options.record) else 1
+            }
+            Err(error): { discard error }
+        }
+    }
+    // A linker without dependency files links as usual, and errors are reported as usual.
+    options.record.valid = false
+    options.companion.stop()
+    compileGeneratedProgram(
+        compiler, ltoClang, &target, generated, outputPath, sdkRoot, &options, verifyAllocations)
 }
 
 fn compilerLineText(value String) String {
@@ -602,6 +711,14 @@ fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
     const shipped = path.Join(sdkRoot, relative)
     if isRegularFile(shipped) return .Some(shipped)
     compilerExecutableRuntimeBitcode(relative)
+}
+
+/// Blocks reached only by jumps start on a cache line, so a loop runs at the same
+/// speed wherever the linker places its function.
+fn compilerAddPlacement(&command process.Command, &target compilerBuildTarget) bool {
+    if !sameTarget(target.platform, .Linux) ||
+        tripleArchitecture(target.selection.triple) != "x86_64" return true
+    compilerAddArgument(&command, "-Wl,-mllvm,-align-all-nofallthru-blocks=6")
 }
 
 fn compilerThinLtoJobs(&options compilerNativeOptions) u64 {
@@ -687,8 +804,9 @@ fn compileGeneratedLlvm(
     if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
     if compilerLinuxX86Cpu(&target) &&
         !compilerAddArgument(&command, "-march=" + target.selection.cpu) return 1
+    if !compilerAddPlacement(&command, &target) return 1
     if !compilerAddArgument(&command, lto) ||
-        !compilerAddArgument(&command, "-O2") ||
+        !compilerAddArgument(&command, "-O3") ||
         !compilerAddArgument(&command, "-fuse-ld=lld") ||
         !compilerAddArgument(&command, "-std=c11") ||
         !compilerAddArgument(&command, "-Wall") ||
@@ -737,6 +855,12 @@ fn compileGeneratedLlvm(
                 return 1
             }
         }
+        // Partitions reach the linker unoptimized, so each cached job first runs the
+        // simplification that ThinLTO expects from the compiler.
+        const passes = "--lto-newpm-passes=thinlto-pre-link<O3>,thinlto<O3>"
+        if sameTarget(target.platform, .Linux) &&
+            (!compilerAddArgument(&command, "-Xlinker") ||
+            !compilerAddArgument(&command, passes)) return 1
         const jobs = format.U64(compilerThinLtoJobs(&options))
         if !compilerAddArgument(&command, "-Xlinker") ||
             !compilerAddArgument(&command, "--threads=" + jobs) ||

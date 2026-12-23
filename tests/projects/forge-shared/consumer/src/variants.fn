@@ -1,0 +1,118 @@
+package consumer
+
+import producer
+
+fn checkVariants() i32 {
+    const mixed = checkMixedVariants()
+    if mixed != 0 return mixed
+    const strings = checkTextVariants()
+    if strings != 0 return strings
+    if producer.ReadByte(producer.ByteOf(-121)) != -121 return 71
+    if producer.ReadShort(producer.ShortOf(-31801)) != -31801 return 72
+    if producer.ReadChoiceByte(producer.ChoiceByte(241)) != 241 return 73
+    if producer.ReadChoiceShort(producer.ChoiceShort(61741)) != 61741 return 74
+    if producer.ReadByte(.Byte(-116)) != -116 return 75
+    if producer.ReadShort(.Short(-29253)) != -29253 return 76
+    if producer.ReadChoiceByte(.Right(229)) != 229 return 77
+    if producer.ReadChoiceShort(.Right(64621)) != 64621 return 78
+    if !checkNarrowResults() return 79
+    if runFraction(producer.FractionOf) != -3.125 return 52
+    if producer.ReadRatio(producer.RatioOf(6.125)) != 6.125 return 53
+    if producer.CodeOf(producer.Retry(-701)) != -701 return 49
+    const n u64 = 8589934593
+    if producer.NumberOf(producer.Measure(n)) != n return 50
+    if producer.ChoiceOf(producer.Choose(n)) != n return 51
+    const bit = producer.OnBit()
+    if producer.ReadBit(bit) != 8 return 40
+    if producer.ReadBit(.Off) != 3 return 41
+    const phase = producer.FinishPhase()
+    if producer.ReadPhase(phase) != 3 return 42
+    if producer.ReadPhase(.Cancel) != 4 return 43
+    if producer.WithGuard(phase, bit, 31) != 42 return 44
+    if producer.ReadMaybe(.Missing) != 3 return 45
+    if producer.ReadMaybe(producer.SomeInt(-91)) != -91 return 46
+    if producer.ReadEither(producer.LeftInt(53)) != 53 return 47
+    if producer.ReadEither(producer.RightInt(35)) != -35 return 48
+    0
+}
+
+fn runFraction(f fn(f64) producer.Fraction) f64 {
+    producer.AsReal(f(-3.125))
+}
+
+fn checkNarrowResults() bool {
+    const byteOk = match producer.ByteOf(-125) {
+        Byte(n): n == -125
+        Empty: false
+    }
+    const shortOk = match producer.ShortOf(-32001) {
+        Short(n): n == -32001
+        _: false
+    }
+    const smallOk = match producer.ChoiceByte(222) {
+        Right(n): n == 222
+        Left(n): false
+    }
+    const wideOk = match producer.ChoiceShort(63100) {
+        Right(n): n == 63100
+        Left(n): false
+    }
+    byteOk && shortOk && smallOk && wideOk
+}
+
+fn checkTextVariants() i32 {
+    const reply = producer.Message("hello")
+    if !producer.ReadReply($reply) return 80
+    const empty = producer.EmptyReply()
+    if producer.ReadReply($empty) return 81
+    const notice = producer.NoticeOf("hello")
+    if !producer.ReadNotice($notice) return 82
+    const text = producer.StatusOf("hello")
+    const moved = producer.PassStatus($text)
+    if !producer.ReadStatus($moved) return 83
+    const local producer.StatusText = .Value("hello" + "-status")
+    if !producer.ReadStatus($local) return 84
+    const result = producer.StatusOf("hello")
+    match result {
+        Value(value): {
+            if value != "hello-status" return 85
+        }
+        _: { return 86 }
+    }
+    0
+}
+
+fn checkMixedVariants() i32 {
+    const message = producer.MixedMessage("hello")
+    const moved = producer.RelayMixed($message)
+    match moved {
+        Text(value): {
+            if value != "hello-message" return 87
+        }
+        _: { return 88 }
+    }
+    const local producer.MessagePayload = .Text("hello" + "-message")
+    if !producer.InspectMixed($local) return 89
+    const code = producer.MixedNumber(-321)
+    match code {
+        Code(value): {
+            if value != -321 return 90
+        }
+        _: { return 91 }
+    }
+    const weight = producer.Weighted(4.25)
+    if !producer.InspectMixed($weight) return 92
+    const empty producer.MessagePayload = .Empty
+    const relay = producer.RelayMixed($empty)
+    if !producer.InspectMixed($relay) return 93
+    const other = producer.OtherText("ot")
+    if !producer.AfterFloats(
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, $other, 72
+    ) return 94
+    const more = producer.MixedMessage("hello")
+    if !producer.BetweenFloats(
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+        9.25, $more, 10.75, .Right(62991), 12.5
+    ) return 95
+    0
+}

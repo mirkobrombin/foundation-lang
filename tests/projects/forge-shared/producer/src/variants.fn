@@ -1,0 +1,316 @@
+package producer
+
+enum Bit {
+    Off
+    On
+}
+
+enum Phase {
+    Start
+    Middle
+    Finish
+    Cancel
+}
+
+enum Maybe {
+    Missing
+    Value(i32)
+}
+
+enum Either {
+    Left(i32)
+    Right(i32)
+}
+
+fn ReadBit(x Bit) i32 {
+    match x {
+        Off: 3
+        On: 8
+    }
+}
+
+fn OnBit() Bit {.On }
+fn FinishPhase() Phase {.Finish }
+fn SomeInt(x i32) Maybe {.Value(x) }
+fn LeftInt(x i32) Either {.Left(x) }
+
+fn ReadPhase(x Phase) i32 {
+    match x {
+        Start: 1
+        Middle: 2
+        Finish: 3
+        Cancel: 4
+    }
+}
+
+fn ReadMaybe(x Maybe) i32 {
+    match x {
+        Missing: 3
+        Value(n): n
+    }
+}
+
+fn ReadEither(x Either) i32 {
+    match x {
+        Left(n): n
+        Right(n): 0 - n
+    }
+}
+
+fn RightInt(x i32) Either {.Right(x) }
+
+fn WithGuard(a Phase, x Bit, z i32) i32 {
+    ReadPhase(a) + ReadBit(x) + z
+}
+
+enum Reply {
+    Code(i32)
+    Missing
+    Later
+}
+
+enum SampleValue {
+    Missing
+    Later
+    Empty
+    End
+    Unknown
+    Number(u64)
+}
+
+enum Choice {
+    First(u64)
+    Second(u64)
+}
+
+fn Retry(x i32) Reply {.Code(x) }
+
+fn Measure(x u64) SampleValue {.Number(x) }
+
+fn Choose(x u64) Choice {.Second(x) }
+
+fn CodeOf(reply Reply) i32 {
+    match reply {
+        Code(value): value
+        _: 0
+    }
+}
+
+fn NumberOf(sample SampleValue) u64 {
+    match sample {
+        Number(value): value
+        _: 0
+    }
+}
+
+fn ChoiceOf(item Choice) u64 {
+    match item {
+        First(value): 0
+        Second(value): value
+    }
+}
+
+enum Fraction {
+    Absent
+    Real(f64)
+}
+
+enum MeasureKind {
+    Count(i32)
+    Ratio(f64)
+}
+
+fn FractionOf(x f64) Fraction {.Real(x) }
+
+fn AsReal(x Fraction) f64 {
+    match x {
+        Absent: 0.0
+        Real(value): value
+    }
+}
+
+fn RatioOf(x f64) MeasureKind {.Ratio(x) }
+
+fn ReadRatio(x MeasureKind) f64 {
+    match x {
+        Count(value): 0.0
+        Ratio(value): value
+    }
+}
+
+enum SignedByte {
+    Empty
+    Byte(i8)
+}
+
+enum ShortCode {
+    Empty
+    Bad
+    Short(i16)
+    Other
+}
+
+enum SmallChoice {
+    Left(u8)
+    Right(u8)
+}
+
+enum ShortChoice {
+    Left(u16)
+    Right(u16)
+}
+
+fn ByteOf(n i8) SignedByte {.Byte(n) }
+fn ShortOf(n i16) ShortCode {.Short(n) }
+fn ChoiceByte(n u8) SmallChoice {.Right(n) }
+fn ChoiceShort(n u16) ShortChoice {.Right(n) }
+
+fn ReadByte(x SignedByte) i8 {
+    match x {
+        Empty: 0
+        Byte(n): n
+    }
+}
+
+fn ReadShort(x ShortCode) i16 {
+    match x {
+        Short(n): n
+        _: 0
+    }
+}
+
+fn ReadChoiceByte(x SmallChoice) u8 {
+    match x {
+        Left(n): 0
+        Right(n): n
+    }
+}
+
+fn ReadChoiceShort(x ShortChoice) u16 {
+    match x {
+        Left(n): 0
+        Right(n): n
+    }
+}
+
+enum TextReply {
+    Empty
+    Text(String)
+}
+
+enum Notice {
+    Label(String)
+    Empty
+    Waiting
+}
+
+enum StatusText {
+    A
+    B
+    C
+    D
+    E
+    Value(String)
+    Done
+}
+
+fn Message(prefix String) TextReply {
+    .Text(prefix + "-reply")
+}
+
+fn EmptyReply() TextReply {.Empty }
+
+fn NoticeOf(prefix String) Notice {
+    .Label(prefix + "-notice")
+}
+
+fn StatusOf(prefix String) StatusText {
+    .Value(prefix + "-status")
+}
+
+fn PassStatus($item StatusText) StatusText { $item }
+
+fn ReadReply($item TextReply) bool {
+    match item {
+        Empty: false
+        Text(value): value == "hello-reply"
+    }
+}
+
+fn ReadNotice($item Notice) bool {
+    match item {
+        Empty: false
+        Waiting: false
+        Label(value): value == "hello-notice"
+    }
+}
+
+fn ReadStatus($item StatusText) bool {
+    match item {
+        Value(text): text == "hello-status"
+        _: false
+    }
+}
+
+enum MessagePayload {
+    Empty
+    Code(i32)
+    Text(String)
+    Weight(f64)
+    Other(String)
+}
+
+fn MixedMessage(prefix String) MessagePayload {.Text(prefix + "-message") }
+fn MixedNumber(n i32) MessagePayload {.Code(n) }
+fn RelayMixed($x MessagePayload) MessagePayload { $x }
+
+fn InspectMixed($x MessagePayload) bool {
+    match x {
+        Empty: true
+        Code(n): n == -321
+        Text(value): value == "hello-message"
+        Weight(n): n == 4.25
+        Other(value): value == "other"
+    }
+}
+
+fn Weighted(n f64) MessagePayload {.Weight(n) }
+
+fn OtherText(prefix String) MessagePayload {.Other(prefix + "her") }
+
+fn AfterFloats(
+    a f64,
+    b f64,
+    c f64,
+    d f64,
+    e f64,
+    f f64,
+    g f64,
+    h f64,
+    $item MessagePayload,
+    tail i32
+) bool {
+    if a + b + c + d + e + f + g + h != 36.0 return false
+    tail == 72 && InspectMixed($item)
+}
+
+fn BetweenFloats(
+    a f64,
+    b f64,
+    c f64,
+    d f64,
+    e f64,
+    f f64,
+    g f64,
+    h f64,
+    head f64,
+    $item MessagePayload,
+    tail f64,
+    choice ShortChoice,
+    last f64
+) bool {
+    if a + b + c + d + e + f + g + h != 36.0 return false
+    if head != 9.25 || tail != 10.75 || last != 12.5 return false
+    if ReadChoiceShort(choice) != 62991 return false
+    InspectMixed($item)
+}

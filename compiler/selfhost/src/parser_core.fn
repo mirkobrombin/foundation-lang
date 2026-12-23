@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.collections
 import std.text
 
@@ -30,9 +31,7 @@ struct parser {
     diagnostics own diagnostics
     program own program
     current u64
-    currentCode i32
-    currentSnapshot tokenSnapshot
-    previousSnapshot tokenSnapshot
+    currentCode u64
     blockDepth u64
     expressionDepth u64
     expressionCalls u64
@@ -48,23 +47,19 @@ struct parser {
 }
 
 fn newParser(
-    $tokens own collections.List<token>,
+    $tokens own tokenBuffer,
     $diagnostics own diagnostics,
     installBuiltins bool,
     target targetPlatform
 ) own parser {
-    var buffer = newTokenBuffer($tokens)
-    const first = buffer.firstSnapshot()
-    const firstCode = tokenCode(first.kind)
-    const previous = copyTokenSnapshot(first)
+    var buffer = tokens
+    const first = buffer.codeAt(0)
     own parser {
         tokens = buffer
         diagnostics = diagnostics
         program = newProgram()
         current = 0
-        currentCode = firstCode
-        currentSnapshot = first
-        previousSnapshot = previous
+        currentCode = first
         blockDepth = 0
         expressionDepth = 0
         expressionCalls = 0
@@ -81,7 +76,7 @@ fn newParser(
 }
 
 fn parse(
-    $tokens own collections.List<token>,
+    $tokens own tokenBuffer,
     $diagnostics own diagnostics,
     installBuiltins bool,
     target targetPlatform
@@ -94,7 +89,7 @@ fn parse(
 }
 
 fn parseSource($source String, sourceID u64) own parseResult {
-    const scanResult { tokens diagnostics } = scan($source, sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(source), sourceID)
     parse($tokens, $diagnostics, true, hostTargetPlatform())
 }
 
@@ -132,11 +127,15 @@ methods parser {
     }
 
     fn currentToken(&self) tokenSnapshot {
-        copyTokenSnapshot(self.currentSnapshot)
+        self.tokens.snapshot(self.current)
     }
 
     fn previousToken(&self) tokenSnapshot {
-        copyTokenSnapshot(self.previousSnapshot)
+        self.tokens.snapshot(self.previousIndex())
+    }
+
+    fn previousIndex(&self) u64 {
+        if self.current == 0 { 0 } else { self.current - 1 }
     }
 
     fn peekToken(&self, distance u64) tokenSnapshot {
@@ -146,11 +145,11 @@ methods parser {
     }
 
     fn currentSpan(&self) sourceSpan {
-        self.currentSnapshot.span
+        self.tokens.span(self.current)
     }
 
     fn previousSpan(&self) sourceSpan {
-        self.previousSnapshot.span
+        self.tokens.span(self.previousIndex())
     }
 
     fn peekIndex(&self, distance u64) u64 {
@@ -175,9 +174,7 @@ methods parser {
     fn skip(&self) void {
         if !self.atEnd() {
             self.current += 1
-            const next = self.tokens.snapshot(self.current)
-            self.currentCode = tokenCode(next.kind)
-            self.previousSnapshot = replace self.currentSnapshot with next
+            self.currentCode = self.tokens.codeAt(self.current)
         }
     }
 
@@ -209,8 +206,9 @@ methods parser {
         $code String,
         $message String
     ) tokenSnapshot {
-        if self.currentCode >= tokenCode(.Package) &&
-            self.currentCode <= tokenCode(.False) &&
+        const kind = self.currentCode
+        if kind >= tokenCode(.Package) &&
+            kind <= tokenCode(.False) &&
             self.currentSpan().line == line {
             const reserved = self.advance()
             const description = "reserved word '" + reserved.text +
@@ -223,7 +221,7 @@ methods parser {
 
     fn continuesLine(&self) bool {
         if self.current == 0 return false
-        self.currentSnapshot.span.line == self.previousSnapshot.span.line
+        self.tokens.line(self.current) == self.tokens.line(self.current - 1)
     }
 
     fn parseProgram(&self) void {
@@ -255,8 +253,8 @@ methods parser {
                 )
                 alias = text.Copy(aliasToken.text)
             }
-            if !aliased && tokenCode(finalKind) != tokenCode(.Identifier) &&
-                tokenCode(finalKind) != tokenCode(.Test) {
+            if !aliased && finalKind != .Identifier &&
+                finalKind != .Test {
                 self.diagnostics.reportError(
                     "FDN1093",
                     "an import ending in a keyword requires an explicit alias",
@@ -283,7 +281,7 @@ methods parser {
                 var declaration = self.parseUnionDeclaration()
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.structs.add($declaration)
+                    discard self.program.structs.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -296,7 +294,7 @@ methods parser {
                 var declaration = self.parseStructDeclaration(isService)
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.structs.add($declaration)
+                    discard self.program.structs.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -324,7 +322,7 @@ methods parser {
                 var declaration = self.parseEnumDeclaration()
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.enums.add($declaration)
+                    discard self.program.enums.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -385,7 +383,7 @@ methods parser {
                 var declaration = self.parseContractDeclaration()
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.contracts.add($declaration)
+                    discard self.program.contracts.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -433,7 +431,7 @@ methods parser {
                 var declaration = self.parseLocalVariable(storage)
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.functions.add($declaration)
+                    discard self.program.functions.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -454,7 +452,7 @@ methods parser {
                 continue
             }
             if self.check(.Identifier) && self.currentToken().text == "spec" &&
-                tokenCode(self.peekToken(1).kind) == tokenCode(.Fn) {
+                self.peekToken(1).kind == .Fn {
                 self.skip()
                 var declaration = self.parseFunction(false, false)
                 declaration.specFunction = true
@@ -465,7 +463,7 @@ methods parser {
                     &declarationAttributes, "total")
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.functions.add($declaration)
+                    discard self.program.functions.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -487,7 +485,7 @@ methods parser {
                     &declarationAttributes, "total")
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.functions.add($declaration)
+                    discard self.program.functions.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(
@@ -500,7 +498,7 @@ methods parser {
                 var declaration = self.parseTestDeclaration()
                 declaration.attributes = declarationAttributes
                 if declarationSelected {
-                    discard self.program.functions.add($declaration)
+                    discard self.program.functions.add($own declaration)
                 } else {
                     discard declaration
                     self.restoreProgram(

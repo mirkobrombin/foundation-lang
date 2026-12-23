@@ -1,0 +1,165 @@
+package foundation.compiler
+
+import std.fs
+import std.text
+
+/// A prelude file that a build has not needed yet, with its declared names.
+struct preludeFile {
+    input projectInputFile
+    contents String
+    names own arena<String>
+}
+
+/// Take the prelude files out of the inputs from a position on. Files that
+/// cannot be read or whose declarations are not plain stay, and get reported
+/// or parsed as usual.
+fn deferPrelude(&inputs arena<projectInputFile>, start u64) own arena<preludeFile> {
+    var deferred = newArena<preludeFile>()
+    var pending = newArena<projectInputFile>()
+    var index = start
+    while index < inputs.len() {
+        const input = inputs.take(index) else { panic("project input slot is empty") }
+        discard pending.add($input)
+        index += 1
+    }
+    inputs.truncate(start)
+    index = 0
+    while index < pending.len() {
+        const input = pending.take(index) else { panic("project input slot is empty") }
+        index += 1
+        const contents = fs.ReadTextSync(input.identity, 1 << 20) else error {
+            discard error
+            discard inputs.add($input)
+            continue
+        }
+        var names = newArena<String>()
+        if optionStringPresent(input.contents) || !preludeNames(contents, &names) {
+            discard inputs.add($input)
+            continue
+        }
+        discard deferred.add(preludeFile { input = input contents = contents names = names })
+    }
+    deferred
+}
+
+/// List the names that the lines without indentation declare. Return false for
+/// a line that this simple reading does not understand.
+fn preludeNames(contents String, &names arena<String>) bool {
+    const length = text.ByteLen(contents)
+    var at u64 = 0
+    while at < length {
+        const first = packageByteAt(contents, at)
+        var end = at
+        while end < length && packageByteAt(contents, end) != 10 { end += 1 }
+        // Blank and indented lines, comments, attributes and closing brackets declare nothing.
+        if first != 10 && first != 32 && first != 47 && first != 64 && first != 125 && first != 41 &&
+            !preludeName(contents, at, end, &names) return false
+        at = end + 1
+    }
+    true
+}
+
+fn preludeName(contents String, start u64, end u64, &names arena<String>) bool {
+    var at = start
+    while at < end {
+        var stop = at
+        while stop < end && isIdentifierPart(packageByteAt(contents, stop)) { stop += 1 }
+        if stop == at return false
+        const word = text.Slice(contents, at, stop) else error { discard error return false }
+        if word == "package" || word == "import" return true
+        at = stop + 1
+        const declares = match keywordKind(word) {
+            Fn: true
+            Struct: true
+            Enum: true
+            Contract: true
+            Methods: true
+            Attribute: true
+            _: false
+        }
+        if !declares continue
+        stop = at
+        while stop < end && isIdentifierPart(packageByteAt(contents, stop)) { stop += 1 }
+        if stop < at + 3 return false
+        // Without its first letter a name also matches a builtin that is
+        // spelled like its type, as cCallback is.
+        const name = text.Slice(contents, at + 1, stop) else error { discard error return false }
+        discard names.add($name)
+        return true
+    }
+    false
+}
+
+/// Move the deferred files that some source could mean back into the inputs.
+/// Any appearance of a name counts, even inside a comment. Return whether there
+/// were any.
+fn requirePrelude(
+    &deferred arena<preludeFile>,
+    &sources arena<projectSource>,
+    &checked u64,
+    &inputs arena<projectInputFile>
+) bool {
+    var remaining = newArena<preludeFile>()
+    var found = false
+    var index u64 = 0
+    while index < deferred.len() {
+        const taken = deferred.take(index) else { panic("prelude slot is empty") }
+        var file = taken
+        index += 1
+        if preludeMentioned(&file, &sources, checked) {
+            const preludeFile { input contents names } = file
+            discard contents
+            discard names
+            discard inputs.add($input)
+            found = true
+        } else {
+            discard remaining.add($file)
+        }
+    }
+    deferred.clear()
+    index = 0
+    while index < remaining.len() {
+        const file = remaining.take(index) else { panic("prelude slot is empty") }
+        discard deferred.add($file)
+        index += 1
+    }
+    checked = sources.len()
+    found
+}
+
+fn preludeMentioned(&file preludeFile, &sources arena<projectSource>, start u64) bool {
+    var index = start
+    while index < sources.len() {
+        const source = sources.take(index) else { panic("project source slot is empty") }
+        var found = false
+        var name u64 = 0
+        while name < file.names.len() && !found {
+            found = text.Contains(source.contents, cStringAt(&file.names, name))
+            name += 1
+        }
+        sources.restore(index, $source)
+        if found return true
+        index += 1
+    }
+    false
+}
+
+/// List the files that stayed out as sources, since a change to one of them can
+/// bring it back.
+fn keepPreludeSources(&deferred arena<preludeFile>, &sources arena<projectSource>) void {
+    var index u64 = 0
+    while index < deferred.len() {
+        const file = deferred.take(index) else { panic("prelude slot is empty") }
+        index += 1
+        const preludeFile { input contents names } = file
+        discard names
+        const projectInputFile { identity displayPath contents as provided } = input
+        discard provided
+        discard sources.add(projectSource {
+            path = displayPath
+            contents = contents
+            identity = identity
+            packageName = "std.prelude"
+        })
+    }
+}

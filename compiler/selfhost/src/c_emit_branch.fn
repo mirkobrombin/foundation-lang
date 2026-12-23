@@ -51,7 +51,7 @@ fn cEmitConditionalBranch(
     } else {
         cEmitDiscardValue(&builder, &result, depth)
     }
-    cEmitCleanups(&builder, &program, &result, depth)
+    cEmitCleanups(&builder, &program, &state, &result, depth)
     var block = cBlockAt(&function, blockID)
     cEmitDrops(&builder, &program, &function, &state, &block.drops, depth)
     false
@@ -121,18 +121,18 @@ fn cEmitMatchExpression(
         &state, matchValue.value, depth)
     if emittedValue.diverges return emittedValue
     var sourceType = cExpressionTypeAt(&function, matchValue.value)
-    const borrowed = sourceType.kind.Matches("View") || sourceType.kind.Matches("Edit")
+    const borrowed = sourceType.kind == .View || sourceType.kind == .Edit
     if !borrowed && emittedValue.cleanups.len() != 0 {
         const source = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + cTypeName(&sourceType) + " " + source +
             " = " + emittedValue.value + ";\n")
-        cEmitCleanups(&builder, &program, &emittedValue, depth)
+        cEmitCleanups(&builder, &program, &state, &emittedValue, depth)
         emittedValue.value = source
     }
     const paths = firMatchPaths(&program, &function, state.function, &matchValue)
-    const diverges = !paths.reachesJoin || valueType.kind.Matches("Never")
+    const diverges = !paths.reachesJoin || valueType.kind == .Never
     var temporary = ""
-    if !valueType.kind.Matches("Void") && !diverges {
+    if valueType.kind != .Void && !diverges {
         temporary = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = {0};\n")
@@ -181,7 +181,7 @@ fn cEmitMatchExpression(
                 Some(patternExpression): cExpressionTypeAt(
                     &function, patternExpression)
             }
-            if patternType.kind.Matches("StringValue") {
+            if patternType.kind == .StringValue {
                 cWrite(&builder, "fdn_string_equal(" + payload + ", " +
                     patternValue.value + ")")
             } else {
@@ -297,21 +297,21 @@ fn cEmitMatchExpression(
             }
         }
         if !armExits && !armValue.diverges {
-            if !valueType.kind.Matches("Void") &&
-                !valueType.kind.Matches("Never") {
+            if valueType.kind != .Void &&
+                valueType.kind != .Never {
                 cWrite(&builder, cIndent(armDepth) + temporary + " = " +
                     armValue.value + ";\n")
             }
-            cEmitCleanups(&builder, &program, &armValue, armDepth)
+            cEmitCleanups(&builder, &program, &state, &armValue, armDepth)
             var dropValues = drops
             cEmitDrops(&builder, &program, &function,
                 &state, &dropValues, armDepth)
             if firDropMatchSource(valueStorage, wildcard, movedPayload, &program, &payloadType) {
-                cEmitDropValue(&builder, &program, &sourceType,
+                cEmitFunctionDrop(&builder, &program, &state, &sourceType,
                     emittedValue.value, armDepth)
             }
             if hasGuard {
-                cEmitCleanups(&builder, &program, &guardValue, armDepth)
+                cEmitCleanups(&builder, &program, &state, &guardValue, armDepth)
             }
             cWrite(&builder, cIndent(armDepth) + "goto " + done + ";\n")
             needsDone = true
@@ -319,12 +319,12 @@ fn cEmitMatchExpression(
         if hasGuard {
             armDepth -= 1
             cWrite(&builder, cIndent(armDepth) + "}\n")
-            cEmitCleanups(&builder, &program, &guardValue, armDepth)
+            cEmitCleanups(&builder, &program, &state, &guardValue, armDepth)
         }
         cWrite(&builder, cIndent(depth) + "}\n")
     }
     cWrite(&builder, cIndent(depth) + "if (!" + matched + ") {\n")
-    cEmitLocation(&builder, span, depth + 1)
+    cEmitLocation(&builder, &state, span, depth + 1)
     cWrite(&builder, cIndent(depth + 1) + "fdn_invalid_enum_tag();\n")
     cWrite(&builder, cIndent(depth) + "}\n")
     if diverges {
@@ -336,7 +336,7 @@ fn cEmitMatchExpression(
     }
     if diverges return cEmitted("", true)
     if borrowed {
-        cEmitCleanups(&builder, &program, &emittedValue, depth)
+        cEmitCleanups(&builder, &program, &state, &emittedValue, depth)
     }
     cEmitted($temporary, false)
 }
@@ -344,6 +344,6 @@ fn cEmitMatchExpression(
 fn cMatchBindingIsVoid(&function firFunction, binding Option<u64>) bool {
     match binding {
         None: false
-        Some(local): cLocalTypeAt(&function, local).kind.Matches("Void")
+        Some(local): cLocalTypeAt(&function, local).kind == .Void
     }
 }

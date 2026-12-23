@@ -1,0 +1,228 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.fs
+import std.io
+import std.path
+import std.process
+import std.text
+
+/// A finished executable kept next to the compiled functions, with the record
+/// of what it was built from.
+struct buildResult {
+    usable bool = false
+    record String = ""
+    executable String = ""
+}
+
+fn buildResultLimit() u64 {
+    16777216
+}
+
+/// Environment that reaches the C compiler and the linker, or changes what
+/// this compiler does, besides the settings every cache here reads.
+fn buildResultSettings(&hash bytes.Sha256) bool {
+    if !fnshcache.DigestSettings(&hash) return false
+    const names = [
+        "COMPILER_PATH", "GCC_EXEC_PREFIX", "GCC_SPECS", "LD_RUN_PATH", "LD_LIBRARY_PATH",
+        "LD_PRELOAD", "SOURCE_DATE_EPOCH", "GNUTARGET", "LDEMULATION", "LTO", "TMPDIR",
+        "FOUNDATION_TEST_RUNTIME_ARCHIVE", "FOUNDATION_TEST_RUNTIME_SANITIZER"
+    ]
+    for name in names {
+        const value = compilerConfiguredProgram(name, "")
+        if !fnshcache.WriteEntryHeader(&hash, name, text.ByteLen(value)) ||
+            !fnshcache.WriteText(&hash, value) {
+            return false
+        }
+    }
+    true
+}
+
+fn buildResultValues(&hash bytes.Sha256, kind String, &values arena<String>) bool {
+    var index u64 = 0
+    while index < values.len() {
+        const value = cStringAt(&values, index)
+        if !fnshcache.WriteEntryHeader(&hash, kind, text.ByteLen(value)) ||
+            !fnshcache.WriteText(&hash, value) {
+            return false
+        }
+        index += 1
+    }
+    true
+}
+
+/// Find a program the way a process started by name does.
+fn buildToolFile(program String) Option<String> {
+    if text.IsEmpty(program) return .None
+    if text.Contains(program, "/") return .Some(text.Copy(program))
+    const search = compilerConfiguredProgram("PATH", "")
+    const length = text.ByteLen(search)
+    var start u64 = 0
+    while start <= length {
+        var end = start
+        while end < length && packageByteAt(search, end) != 58 { end += 1 }
+        const directory = packageSlice(search, start, end)
+        const candidate = path.Join("." if text.IsEmpty(directory) else directory, program)
+        if fnshcache.ProgramFile(candidate) return .Some(candidate)
+        start = end + 1
+    }
+    .None
+}
+
+/// Where the result of this build would be kept. An unusable place
+/// leaves nothing: packages, shared imports and other targets always build.
+fn buildResultPlace(
+    input String,
+    &options compilerNativeOptions,
+    &overlays arena<projectOverlay>
+) buildResult {
+    if !match options.backend { Native: true _: false } return buildResult {}
+    const cache = copyFirStringOption(options.incrementalCache) else { return buildResult {} }
+    if overlays.len() != 0 || options.sharedPackages.len() != 0 || options.fnRoots.len() != 0 ||
+        options.resident || !text.IsEmpty(compilerSanitizer()) ||
+        optionStringPresent(discoverPackageManifest(input)) return buildResult {}
+    const compiler = process.Executable() else error { discard error return buildResult {} }
+    const root = findProjectSdkRoot(input) else { return buildResult {} }
+    const tool = buildToolFile(compilerProgram(.C)) else { return buildResult {} }
+    const current = process.WorkingDirectory() else error { discard error return buildResult {} }
+    var single = newArena<String>()
+    discard single.add(text.Copy(input))
+    discard single.add($current)
+    discard single.add($root)
+    discard single.add($tool)
+    discard single.add(match linkLibraryDirectory() { Some(found): found None: "" })
+    var hash = bytes.NewSha256()
+    if !fnshcache.WriteText(&hash, "foundation-build/v1\n") ||
+        !fnshcache.DigestCompiler(&hash, compiler) ||
+        !buildResultSettings(&hash) ||
+        !buildResultValues(&hash, "build", &single) ||
+        !buildResultValues(&hash, "native", &options.inputs) ||
+        !buildResultValues(&hash, "link", &options.links) ||
+        !buildResultValues(&hash, "library", &options.libraryPaths) {
+        return buildResult {}
+    }
+    const digest = hash.Finish() else error { discard error return buildResult {} }
+    const name = path.Join(path.Join(cache, "result-v1"), fnshcache.DigestHex(digest))
+    buildResult { usable = true record = name + ".record" executable = name + ".bin" }
+}
+
+/// Copy a file over another one in one step.
+fn buildReplace(source String, destination String) bool {
+    const parent = path.Parent(destination)
+    const directory = fs.CreateTempDirectory("." if text.IsEmpty(parent) else parent, ".foundation-") else error {
+        discard error
+        return false
+    }
+    const pending = path.Join(directory, "file")
+    var copied = false
+    match fs.CopyFile(source, pending) {
+        Err(error): { discard error }
+        Ok: {
+            match fs.Replace(pending, destination) {
+                Err(error): { discard error }
+                Ok: { copied = true }
+            }
+        }
+    }
+    removeCompilerTempDirectory(directory)
+    copied
+}
+
+/// Write the kept executable when nothing it was built from has changed.
+fn buildResultReuse(place buildResult, outputPath String) bool {
+    if !place.usable return false
+    const stored = fs.ReadBytesSync(place.record, buildResultLimit()) else error { discard error return false }
+    const length = stored.Len() else error { discard error return false }
+    if length <= 65 return false
+    const header = stored.Slice(0, 64) else error { discard error return false }
+    const payload = stored.Slice(65, length) else error { discard error return false }
+    const expected = header.Text() else error { discard error return false }
+    const digest = buildDigest(payload) else { return false }
+    if digest != expected return false
+    const lines = payload.Text() else error { discard error return false }
+    if !buildRecordCurrent(lines) return false
+    fs.CreateDirectory(path.Parent(outputPath)) else error { discard error return false }
+    if !buildReplace(place.executable, outputPath) return false
+    if compilerTimingEnabled() { discard io.WriteStderrText("foundationc: build result reused\n") }
+    true
+}
+
+/// Keep a finished executable. Failing to do so only costs the next build.
+fn buildResultKeep(place buildResult, &record buildRecord, outputPath String) void {
+    if !record.valid return
+    fs.CreateDirectory(path.Parent(place.record)) else error { discard error return }
+    if compilerPathIsSymbolicLink(path.Parent(place.record)) return
+    if !buildReplace(outputPath, place.executable) return
+    var identity = ""
+    var changed u64 = 0
+    if !fnshcache.PathIdentity(place.executable, &identity, &changed) || changed == 0 return
+    record.add("stamp", identity, place.executable)
+    if !record.valid return
+    const digest = buildDigest(bytes.FromText(record.lines)) else { return }
+    match fs.WriteTextAtomic(place.record, digest + "\n" + record.lines, buildResultLimit()) {
+        Ok: {}
+        Err(error): { discard error }
+    }
+}
+
+/// Record the sources of a checked project and the SDK directories that chose them.
+fn buildRecordSources(&record buildRecord, &sources arena<projectSource>, input String, root String) void {
+    if isRealDirectory(input) { record.directory(input, true) }
+    const standard = path.Join(root, "std")
+    const framework = path.Join(root, "foundation")
+    var seen = newArena<String>()
+    record.directory(path.Join(standard, "prelude"), true)
+    discard seen.add(projectSourceIdentity(path.Join(standard, "prelude")))
+    var index u64 = 0
+    while index < sources.len() {
+        const source = sources.take(index) else { panic("project source slot is empty") }
+        const identity = text.Copy(source.identity)
+        // Sources that the compiler itself provides have no file.
+        const provided = !path.IsAbsolute(identity)
+        if !provided { record.source(identity, source.contents) }
+        sources.restore(index, $source)
+        index += 1
+        if provided || !projectSdkLibraryInput(root, identity) continue
+        const directory = path.Parent(identity)
+        if arenaContainsString(&seen, directory) continue
+        if directory != projectSourceIdentity(standard) && directory != projectSourceIdentity(framework) {
+            record.directory(directory, true)
+        }
+        discard seen.add($directory)
+        // A package is a directory or else one file of that name.
+        const name = packageSlice(identity, 0, text.ByteLen(identity) - 3)
+        if !isRealDirectory(name) { record.absent(name) }
+    }
+}
+
+/// Record the tools the C compiler starts. A tool it does not name by path or
+/// find in the search path is part of the C compiler itself.
+fn buildRecordTools(&record buildRecord, compiler String, compiled bool) void {
+    if record.linked && !compiled return
+    const tool = buildToolFile(compiler) else {
+        record.valid = false
+        return
+    }
+    record.file(tool)
+    for name in ["ld", "collect2", "as", "cc1"] {
+        if !compiled && (name == "as" || name == "cc1") continue
+        if record.linked && (name == "ld" || name == "collect2") continue
+        const found = compilerToolLine(compiler, "-print-prog-name=" + name) else {
+            record.valid = false
+            return
+        }
+        match buildToolFile(found) {
+            Some(file): record.file(file)
+            None: { if name == "ld" { record.valid = false } }
+        }
+    }
+    // The C compiler looks here before the directories of the system.
+    for directory in ["/usr/local/include", "/usr/local/lib", "/usr/local/lib64"] {
+        if isRealDirectory(directory) {
+            record.directory(directory, false)
+        } else {
+            record.absent(directory)
+        }
+    }
+}

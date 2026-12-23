@@ -106,29 +106,29 @@ fn parallelSemanticTransferSafeActive(
     &type semanticType,
     &active arena<String>
 ) bool {
-    if isSemanticMachineScalar(&type) || type.kind.Matches("StringValue") return true
-    if type.kind.Matches("Parameter") {
+    if isSemanticMachineScalar(&type) || type.kind == .StringValue return true
+    if type.kind == .Parameter {
         return semanticFunctionTransferableParameter(
             &source, analyzer.state.currentFunction, type.declaration)
     }
-    if type.kind.Matches("Function") {
+    if type.kind == .Function {
         return isCSemanticFunction(&type) || isTransferableSemanticFunction(&type)
     }
-    if (type.kind.Matches("Channel") || type.kind.Matches("Sender") ||
-        type.kind.Matches("Receiver") || type.kind.Matches("Own") ||
-        type.kind.Matches("Array")) && type.arguments.len() == 1 {
+    if (type.kind == .Channel || type.kind == .Sender ||
+        type.kind == .Receiver || type.kind == .Own ||
+        type.kind == .Array) && type.arguments.len() == 1 {
         var argument = semanticTypeArgument(&type, 0)
         return parallelSemanticTransferSafeActive(
             &analyzer, &source, &argument, &active)
     }
-    if !type.kind.Matches("StructValue") && !type.kind.Matches("EnumValue") {
+    if type.kind != .StructValue && type.kind != .EnumValue {
         return false
     }
     const key = semanticTypeKey(&type)
     if semanticStringContains(&active, key) return true
     discard active.add(text.Copy(key))
     var safe = true
-    if type.kind.Matches("StructValue") {
+    if type.kind == .StructValue {
         if type.declaration >= analyzer.model.structs.len() {
             safe = false
         } else {
@@ -157,8 +157,8 @@ fn parallelSemanticTransferSafeActive(
                     }
                     var resolved = substituteCheckedSemanticType(&analyzer, &source,
                         &field, &type.arguments)
-                    if transferableOwner && (resolved.kind.Matches("Raw") ||
-                        resolved.kind.Matches("RawConst")) {
+                    if transferableOwner && (resolved.kind == .Raw ||
+                        resolved.kind == .RawConst) {
                         safe = semanticParallelHandleOptIn(
                             &analyzer, &source, type.declaration, index)
                     } else {
@@ -285,12 +285,12 @@ fn verifySemanticContractTypeArguments(
             None: {}
             Some(constraint): {
                 var pattern = constraint
-                if pattern.kind.Matches("ContractValue") {
+                if pattern.kind == .ContractValue {
                     var required = substituteCheckedSemanticType(&analyzer, &source,
                         &pattern, &arguments)
                     var argument = semanticTypeArenaAt(&arguments, index)
                     var satisfied = false
-                    if argument.kind.Matches("Parameter") {
+                    if argument.kind == .Parameter {
                         const currentFunction = analyzer.state.currentFunction
                         match semanticFunctionConstraintAt(
                             &analyzer,
@@ -374,7 +374,7 @@ fn semanticSpawnCallAt(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -463,7 +463,7 @@ fn semanticExpressionTag(&source program, expression u64) String {
             expressionValue.FunctionValue(payload)
         }
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     tag
@@ -512,7 +512,7 @@ fn semanticDirectCallArguments(
         Conditional(payload): expressionValue.Conditional(payload)
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
-    source.expressions.restore(expression, $expressionNode {
+    source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
     result
@@ -541,7 +541,7 @@ fn verifySemanticParallelPoolTask(
     &arguments arena<u64>,
     span sourceSpan
 ) void {
-    if member != "Start" || !base.kind.Matches("StructValue") ||
+    if member != "Start" || base.kind != .StructValue ||
         semanticStructName(&source, base.declaration) != "foundation.worker.Pool" ||
         semanticFunctionPackage(&source, function) != "foundation.worker" ||
         semanticFunctionOwner(&source, function) != "foundation.worker.Pool" ||
@@ -642,7 +642,7 @@ fn rejectSemanticPolymorphicRecursionFrom(
             while identity && argumentIndex < call.arguments.len() {
                 var argument = semanticTypeArenaAt(
                     &call.arguments, argumentIndex)
-                identity = argument.kind.Matches("Parameter") &&
+                identity = argument.kind == .Parameter &&
                     argument.declaration == argumentIndex &&
                     argument.arguments.len() == 0
                 argumentIndex += 1

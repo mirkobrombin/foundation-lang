@@ -170,7 +170,7 @@ fn docStruct(
     const owner = text.Copy(value.name)
     const isGenerated = arenaContainsString(&generated, value.name)
     const definition = symbolIdentifierSpan(&sources, value.span, value.name)
-    const kind = "service " if value.kind.Matches("Service") else "struct "
+    const kind = "service " if value.kind == .Service else "struct "
     var result = "#### `" + name + "`\n\n" +
         docText(docDefinitionDocumentation(&sources, definition, isGenerated)) +
         docSignature(kind + name + symbolTypeParameters(&value.typeParameters))
@@ -509,7 +509,8 @@ fn runCompilerDocumentation(input String, outputPath String, target targetPlatfo
     const compilerAnalysis { loaded diagnostics model } = analysis
     discard diagnostics
     discard model
-    const loadedProject { program sources linkSymbols languageLevel } = loaded
+    const loadedProject { program sources linkSymbols languageLevel reported } = loaded
+    discard reported
     discard linkSymbols
     discard languageLevel
     var syntax = program

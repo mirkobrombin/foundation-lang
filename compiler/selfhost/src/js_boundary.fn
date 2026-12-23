@@ -20,7 +20,7 @@ fn jsHostShape(
             typing = jsTypeScriptType(&value)
         }
     }
-    if value.kind.Matches("Array") {
+    if value.kind == .Array {
         const layout = jsLayout(&state, &program, &value)
         var element = semanticTypeArgument(&value, 0)
         const shape = jsHostShape(&state, &program, &element, span)
@@ -29,7 +29,7 @@ fn jsHostShape(
             typing = "ReadonlyArray<" + shape.typing + ">"
         }
     }
-    if value.kind.Matches("StructValue") {
+    if value.kind == .StructValue {
         const layout = jsLayout(&state, &program, &value)
         var declaration = cStructAt(&program, value.declaration)
         var members = "["
@@ -49,7 +49,7 @@ fn jsHostShape(
         }
         return jsHostType { schema = "[" + layout + ", 'object', " + members + "]]" typing = fields + "}" }
     }
-    if value.kind.Matches("EnumValue") {
+    if value.kind == .EnumValue {
         const layout = jsLayout(&state, &program, &value)
         var declaration = cEnumAt(&program, value.declaration)
         var members = "["
@@ -164,7 +164,7 @@ fn jsEmitAggregateExport(
             const converted = argument + "Owned"
             conversions += "\tconst " + converted + " = fdnFromHost(" + schema + ", " + argument + ");\n"
             arguments += converted
-            if type.kind.Matches("View") {
+            if type.kind == .View {
                 borrowed = "\t\tfdnDrop(" + converted + ");\n" + borrowed
             }
         }

@@ -117,8 +117,9 @@ fn loadCompilerProjectLinked(
     shellPrelude bool
 ) Option<own loadedProject> {
     var found = newDiagnostics()
+    var reported = false
     const selected = loadProjectInternalLinked(input, &found, mode, target,
-        .None, completeSdk, &overlays, retainSymbols)
+        .None, completeSdk, &overlays, retainSymbols, false)
     const loadFailed = found.hasErrors()
     var loaded = match selected {
         None: {
@@ -130,6 +131,7 @@ fn loadCompilerProjectLinked(
     }
     if found.len() != 0 {
         writeCompilerDiagnostics($found, &loaded.sources, input)
+        reported = true
         found = newDiagnostics()
     }
     if loadFailed return .None
@@ -142,6 +144,7 @@ fn loadCompilerProjectLinked(
     const generationFailed = found.hasErrors()
     if found.len() != 0 {
         writeCompilerDiagnostics($found, &loaded.sources, input)
+        reported = true
         found = newDiagnostics()
     }
     if generationFailed return .None
@@ -149,7 +152,7 @@ fn loadCompilerProjectLinked(
         None: {}
         Some(source): {
             const complete = loadProjectInternalLinked(input, &found, mode, target,
-                .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols)
+                .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, true)
             const reloadFailed = found.hasErrors()
             loaded = match complete {
                 None: {
@@ -160,10 +163,12 @@ fn loadCompilerProjectLinked(
             }
             if found.len() != 0 {
                 writeCompilerDiagnostics($found, &loaded.sources, input)
+                reported = true
             }
             if reloadFailed return .None
         }
     }
+    loaded.reported = reported
     .Some(loaded)
 }
 
@@ -187,6 +192,7 @@ fn checkCompilerProject(
     const verificationFailed = verification.hasErrors()
     if verification.len() != 0 {
         writeCompilerDiagnostics($verification, &project.sources, input)
+        project.reported = true
     }
     if verificationFailed return .None
     .Some(own checkedProgram { loaded = project model = model })
@@ -214,6 +220,7 @@ fn checkLoadedCompilerProject(
             &project.sources,
             input
         )
+        project.reported = true
     } else {
         discard semanticDiagnostics
     }
@@ -676,6 +683,27 @@ fn compilerReportLlvmPhase(start u64, phase String) u64 {
     compilerTimingStamp(true)
 }
 
+fn compilerCacheSupported(
+    &options compilerNativeOptions,
+    &target compilerBuildTarget,
+    ltoClang String
+) bool {
+    if !optionStringPresent(options.incrementalCache) return true
+    match options.backend {
+        Native: { return true }
+        C: {
+            compilerProcessFailure("--incremental-cache requires LLVM or Forge")
+            return false
+        }
+        Llvm: {}
+    }
+    if text.IsEmpty(ltoClang) || sameTarget(target.platform, .Windows) {
+        compilerProcessFailure("LLVM incremental builds require matching Clang and LLD on Linux or macOS")
+        return false
+    }
+    true
+}
+
 fn runCompilerBuild(
     input String,
     outputPath String,
@@ -710,12 +738,9 @@ fn prepareCompilerExecutable(
     if !addCompilerPackageNativeOptions(input, mode, target, &options) return 1
     if options.sharedPackages.len() != 0 {
         match options.backend {
-            Native: {
-                compilerProcessFailure("native does not support shared packages")
-                return 2
-            }
+            Native: {}
             C: {
-                compilerProcessFailure("shared package dependencies require the LLVM backend")
+                compilerProcessFailure("shared imports need LLVM or Forge")
                 return 2
             }
             Llvm: {}
@@ -740,8 +765,25 @@ fn runCompilerBuildWithOverlays(
         compilerProcessFailure("executables cannot target freestanding; use build-library")
         return 2
     }
+    const place = buildResultPlace(input, &options, &overlays)
+    if buildResultReuse(place, outputPath) return 0
+    if place.usable { options.record = newBuildRecord() }
     const prepared = prepareCompilerExecutable(input, .Production, target.platform, &options)
     if prepared != 0 return prepared
+    companionPrepare(input, &target, &options)
+    const status = compileCompilerProgram(input, outputPath, place, &target, &options, &overlays)
+    options.companion.stop()
+    status
+}
+
+fn compileCompilerProgram(
+    input String,
+    outputPath String,
+    place buildResult,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions,
+    &overlays arena<projectOverlay>
+) i32 {
     const checking = compilerTimingStamp(compilerTimingEnabled())
     const selected = loadLoweredProjectWithOverlays(
         input, true, .Production, target.platform, false, &overlays
@@ -761,8 +803,18 @@ fn runCompilerBuildWithOverlays(
         Some(value): value
     }
     const loweredProgram { loaded program } = lowered
-    discard loaded
-    linkCompilerProgram(input, outputPath, root, $program, &target, &options)
+    var project = loaded
+    if project.reported { options.record.valid = false }
+    if options.record.valid { buildRecordSources(&options.record, &project.sources, input, root) }
+    discard project
+    const status = linkCompilerProgram(input, outputPath, root, $program, &target, &options)
+    if status == 0 && options.record.valid {
+        const compiler = text.Copy(options.tools.compiler)
+        const compiled = options.inputs.len() != 0
+        buildRecordTools(&options.record, compiler, compiled)
+        buildResultKeep(place, &options.record, outputPath)
+    }
+    status
 }
 
 fn linkCompilerProgram(
@@ -810,11 +862,8 @@ fn linkCompilerProgram(
             }
         }
     }
-    const nativeBackend = match options.backend { Native: true _: false }
-    if !nativeBackend && optionStringPresent(options.incrementalCache) &&
-        (text.IsEmpty(ltoClang) || sameTarget(target.platform, .Windows)) {
+    if !compilerCacheSupported(&options, &target, ltoClang) {
         removeCompilerTempDirectory(temporary)
-        compilerProcessFailure("LLVM incremental builds require matching Clang and LLD on Linux or macOS")
         return 2
     }
     const timings = compilerTimingEnabled()
@@ -972,6 +1021,10 @@ fn runCompilerTests(
     }
     const ltoClang = compilerHostLtoClang(root, &target, options.backend,
         optionStringPresent(options.incrementalCache))
+    if !compilerCacheSupported(&options, &target, ltoClang) {
+        removeCompilerTempDirectory(temporary)
+        return 2
+    }
     var passed u64 = 0
     var ordinal u64 = 0
     var tests u64 = 0

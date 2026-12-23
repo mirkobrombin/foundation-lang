@@ -14,7 +14,9 @@ struct nativeDropSite {
 
 fn nativeDropAt(&machine nativeMachine, field nativeStorage) void {
     if match field.cleanup { Trivial: true _: false } return
-    if field.count == 1 {
+    const count = field.count * field.leaves
+    const stride = field.stride / field.leaves
+    if count == 1 {
         nativeDropOne(&machine, field.cleanup)
         return
     }
@@ -23,14 +25,14 @@ fn nativeDropAt(&machine nativeMachine, field nativeStorage) void {
     x64(&machine, 0x55415441, 4)
     x64(&machine, 0xfc8949, 3)
     x64(&machine, 0xaf8d4c, 3)
-    x64(&machine, field.count * field.stride, 4)
+    x64(&machine, count * stride, 4)
     const loop = machine.stream.len()
-    if field.stride <= 127 {
+    if stride <= 127 {
         x64(&machine, 0xed8349, 3)
-        x64(&machine, field.stride, 1)
+        x64(&machine, stride, 1)
     } else {
         x64(&machine, 0xed8149, 3)
-        x64(&machine, field.stride, 4)
+        x64(&machine, stride, 4)
     }
     x64(&machine, 0xef894c, 3)
     nativeDropOne(&machine, field.cleanup)
@@ -52,7 +54,26 @@ fn nativeDropOne(&machine nativeMachine, cleanup nativeCleanup) void {
         Variant(id): nativeQueueDrop(&machine, id, .Variant)
         Pointer(id): nativeQueueDrop(&machine, id, .Pointer)
         Embedded(id): nativeQueueDrop(&machine, id, .Embedded)
+        Owned(id): nativeDropOwned(&machine, id)
     }
+}
+
+/// Release what an owner points to, then its block. An empty owner has neither.
+fn nativeDropOwned(&machine nativeMachine, id u64) void {
+    const payload = machine.owned.take(id) else { panic("missing owned storage") }
+    machine.owned.restore(id, payload)
+    x64(&machine, 0x3f8b48, 3)
+    if match payload.cleanup { Trivial: false _: true } {
+        x64(&machine, 0xff8548, 3)
+        const empty = x64Branch(&machine, 0x84)
+        x64(&machine, 0x5757, 2)
+        nativeDropAt(&machine, payload)
+        x64(&machine, 0x5f5f, 2)
+        x64Call(&machine, "fdn_dealloc")
+        x64PatchHere(&machine, empty)
+        return
+    }
+    x64Call(&machine, "fdn_dealloc")
 }
 
 fn nativeQueueDrop(&machine nativeMachine, id u64, kind nativeDropKind) void {
@@ -67,9 +88,9 @@ fn nativeQueueDrop(&machine nativeMachine, id u64, kind nativeDropKind) void {
 }
 
 fn nativeRecordOwner(&type semanticType) Option<u64> {
-    if !type.kind.Matches("Own") || type.arguments.len() != 1 return .None
+    if type.kind != .Own || type.arguments.len() != 1 return .None
     const target = semanticTypeArgument(&type, 0)
-    if !target.kind.Matches("StructValue") return .None
+    if target.kind != .StructValue return .None
     .Some(target.declaration)
 }
 
@@ -92,26 +113,8 @@ fn nativeDropGuard(&machine nativeMachine, function u64) u64 {
 }
 
 fn nativeDropPayload(&machine nativeMachine, &payload semanticType) bool {
-    if nativeCodeType(&payload) {
-        nativeDropClosure(&machine)
-        return !machine.failed
-    }
-    if payload.kind.Matches("EnumValue") {
-        nativeDropOne(&machine, .Variant(payload.declaration))
-        return !machine.failed
-    }
-    if payload.kind.Matches("StructValue") {
-        nativeDropOne(&machine, .Embedded(payload.declaration))
-        return !machine.failed
-    }
-    if payload.kind.Matches("StringValue") {
-        nativeDropOne(&machine, .StringValue)
-    } else {
-        if !payload.kind.Matches("Own") && !nativeEndpoint(payload.kind) &&
-            !payload.kind.Matches("Task") return false
-        const storage = nativeStagingStorage(&machine, &payload) else { return false }
-        nativeDropOne(&machine, storage.cleanup)
-    }
+    const storage = nativeStagingStorage(&machine, &payload) else { return false }
+    nativeDropAt(&machine, storage)
     !machine.failed
 }
 

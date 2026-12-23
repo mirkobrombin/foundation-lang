@@ -165,7 +165,7 @@ fn cNumericConversionErrorType(
     &program firProgram,
     &resultType semanticType
 ) semanticType {
-    if !resultType.kind.Matches("EnumValue") ||
+    if resultType.kind != .EnumValue ||
         resultType.declaration >= program.enums.len() {
         panic("fallible numeric conversion has an invalid Result type")
     }
@@ -178,7 +178,7 @@ fn cNumericConversionErrorType(
         value as copied
     } = copyFirEnum($resultDeclaration)
     program.enums.restore(resultType.declaration, $original)
-    resultDeclaration = copied
+    resultDeclaration = own copied
     if resultDeclaration.name != "Result" ||
         resultDeclaration.variants.len() != 2 {
         panic("fallible numeric conversion has an invalid Result type")
@@ -204,7 +204,7 @@ fn cNumericConversionErrorType(
     }
     failure.payload = .Some(copySemanticType(&errorType))
     resultDeclaration.variants.restore(1, $failure)
-    if !errorType.kind.Matches("EnumValue") ||
+    if errorType.kind != .EnumValue ||
         errorType.declaration >= program.enums.len() {
         panic("fallible numeric conversion has an invalid NumberError type")
     }
@@ -427,6 +427,7 @@ fn cContractCallConsumesReceiver(
 fn cEmitArgumentCleanups(
     &builder text.Builder,
     &program firProgram,
+    &state cFunctionEmissionState,
     &arguments arena<cEmittedExpression>,
     depth u64
 ) void {
@@ -437,7 +438,7 @@ fn cEmitArgumentCleanups(
             None: panic("C emitted argument slot is empty")
             Some(found): found
         }
-        cEmitCleanups(&builder, &program, &argument, depth)
+        cEmitCleanups(&builder, &program, &state, &argument, depth)
         arguments.restore(index, $argument)
     }
 }
@@ -462,6 +463,7 @@ fn cEmitArgumentDrops(
     &builder text.Builder,
     &program firProgram,
     &function firFunction,
+    &state cFunctionEmissionState,
     &call firCallExpression,
     &arguments arena<String>,
     depth u64
@@ -473,7 +475,7 @@ fn cEmitArgumentDrops(
         if firBoolAt(&call.argumentDrops, index) {
             var valueType = cExpressionTypeAt(
                 &function, cU64At(&call.arguments, index))
-            cEmitDropValue(&builder, &program, &valueType,
+            cEmitFunctionDrop(&builder, &program, &state, &valueType,
                 cStringAt(&arguments, index), depth)
         }
         index += 1
@@ -494,7 +496,7 @@ fn cCallInvocation(
         }
         const receiver = cOrderedArgument(&call, &arguments, 0)
         var receiverType = cExpressionTypeAt(&function, cU64At(&call.arguments, 0))
-        const member = if receiverType.kind.Matches("Own") { "->" } else { "." }
+        const member = if receiverType.kind == .Own { "->" } else { "." }
         cWrite(&builder, receiver + member + "fdn_vtable->fdn_method_" +
             format.U64(call.method) + "(" + receiver + member + "fdn_data")
         var index u64 = 1
@@ -616,7 +618,7 @@ fn cEmitCallExpression(
         if firExpressionDiverges(&program, &function, state.function, argument) {
             state.construction.complete(mark)
             cEmitArgumentCleanups(
-                &builder, &program, &emittedArguments, depth)
+                &builder, &program, &state, &emittedArguments, depth)
             return cEmitExpression(
                 &builder, &program, &function, &state, argument, depth)
         }
@@ -633,7 +635,7 @@ fn cEmitCallExpression(
             !cContractCallConsumesReceiver(&program, &call) &&
             !firIsPlaceExpression(&function, argument) {
             var receiverType = cExpressionTypeAt(&function, argument)
-            if receiverType.kind.Matches("Own") {
+            if receiverType.kind == .Own {
                 discard emitted.cleanups.add(firExpressionCleanup {
                     expression = argument
                     type = $receiverType
@@ -655,9 +657,10 @@ fn cEmitCallExpression(
     var result = cEmitEvaluatedCall(&builder, &program, &function, &state,
         &call, &valueType, &arguments, span, depth)
     if !result.diverges {
-        if valueType.kind.Matches("Void") {
-            cEmitArgumentCleanups(&builder, &program, &emittedArguments, depth)
-            cEmitArgumentDrops(&builder, &program, &function, &call, &arguments, depth)
+        if valueType.kind == .Void {
+            cEmitArgumentCleanups(&builder, &program, &state, &emittedArguments, depth)
+            cEmitArgumentDrops(
+                &builder, &program, &function, &state, &call, &arguments, depth)
         } else {
             cCollectArgumentCleanups(&result, &emittedArguments)
         }
@@ -758,7 +761,7 @@ fn cEmitEvaluatedCall(
             panic("offsetOf has invalid arguments")
         }
         var target = semanticTypeArenaAt(&call.typeArguments, 0)
-        if call.fieldPath.len() == 1 && target.kind.Matches("StructValue") &&
+        if call.fieldPath.len() == 1 && target.kind == .StructValue &&
             target.declaration < program.structs.len() {
             var queried = cStructAt(&program, target.declaration)
             if firStructHasFlexible(&queried) &&
@@ -840,9 +843,7 @@ fn cEmitEvaluatedCall(
     }
 
 
-    if !state.frameless {
-        cEmitLocation(&builder, span, depth)
-    }
+    if cCallNeedsFrame(&program, &call) { cEmitLocation(&builder, &state, span, depth) }
     var targetDiverges = false
     if cCallKindFunction(call.kind) && call.function < program.functions.len() {
         const target = cFunctionSignatureAt(&program, call.function)
@@ -865,7 +866,7 @@ fn cEmitEvaluatedCall(
         cWrite(&builder, cIndent(depth) + invocation + ";\n")
         return cEmitted("", true)
     }
-    const returnsVoid = valueType.kind.Matches("Void")
+    const returnsVoid = valueType.kind == .Void
     const temporary = if returnsVoid { "" } else { cNextTemporary(&state) }
     const assignment = if returnsVoid { "" } else {
         cTypeName(&valueType) + " " + temporary + " = "
@@ -942,7 +943,7 @@ fn cEmitLocalCall(
     const indent = cIndent(depth)
     if operation == 1 || operation == 2 {
         var initializerType = cExpressionTypeAt(&function, cU64At(&call.arguments, 0))
-        const access = if initializerType.kind.Matches("View") || initializerType.kind.Matches("Edit") {
+        const access = if initializerType.kind == .View || initializerType.kind == .Edit {
             "->"
         } else {
             "."

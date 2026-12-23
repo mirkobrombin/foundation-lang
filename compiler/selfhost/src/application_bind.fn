@@ -24,7 +24,7 @@ fn applicationNamedStruct(
     name String
 ) bool {
     var base = applicationBaseType(&type)
-    if !base.kind.Matches("StructValue") ||
+    if base.kind != .StructValue ||
         base.declaration >= program.structs.len() {
         return false
     }
@@ -42,7 +42,7 @@ fn applicationBuiltinOption(
     &type semanticType
 ) bool {
     var base = applicationBaseType(&type)
-    if !base.kind.Matches("EnumValue") || base.arguments.len() != 1 ||
+    if base.kind != .EnumValue || base.arguments.len() != 1 ||
         base.declaration >= program.enums.len() {
         return false
     }
@@ -65,7 +65,7 @@ fn applicationStringList(
         return false
     }
     var element = semanticTypeArgument(&base, 0)
-    element.kind.Matches("StringValue")
+    element.kind == .StringValue
 }
 
 fn applicationBindingKind(
@@ -73,11 +73,11 @@ fn applicationBindingKind(
     &type semanticType
 ) Option<applicationBindingFieldKind> {
     var base = applicationBaseType(&type)
-    if base.kind.Matches("StringValue") return .Some(.StringValue)
-    if base.kind.Matches("Bool") return .Some(.Boolean)
+    if base.kind == .StringValue return .Some(.StringValue)
+    if base.kind == .Bool return .Some(.Boolean)
     if isSemanticInteger(&base) return .Some(.Integer)
-    if base.kind.Matches("F32") return .Some(.F32)
-    if base.kind.Matches("F64") return .Some(.F64)
+    if base.kind == .F32 return .Some(.F32)
+    if base.kind == .F64 return .Some(.F64)
     if applicationNamedStruct(&program, &base, "std.time.Duration") {
         return .Some(.Duration)
     }
@@ -87,9 +87,9 @@ fn applicationBindingKind(
 
 fn applicationBindingParser(&type semanticType) String {
     var base = applicationBaseType(&type)
-    if base.kind.Matches("Bool") return "Bool"
-    if base.kind.Matches("F32") return "F32"
-    if base.kind.Matches("F64") return "F64"
+    if base.kind == .Bool return "Bool"
+    if base.kind == .F32 return "F32"
+    if base.kind == .F64 return "F64"
     match base.kind {
         I8: "I8"
         I16: "I16"
@@ -151,7 +151,7 @@ fn applicationUseString(
         Some(value): value
     }
     var result Option<String> = .None
-    if value.value.kind.Matches("StringValue") {
+    if value.value.kind == .StringValue {
         result = .Some(text.Copy(value.value.text))
     }
     use.arguments.restore(argument, $value)
@@ -214,7 +214,7 @@ fn applicationBindingBodyTypeValid(
     &type semanticType
 ) bool {
     var base = applicationBaseType(&type)
-    if !base.kind.Matches("StructValue") ||
+    if base.kind != .StructValue ||
         base.declaration >= program.structs.len() {
         return false
     }
@@ -527,7 +527,7 @@ fn applicationPlanBindings(
                 None: panic("binding field slot is empty")
                 Some(field): field
             }
-            if field.kind.Matches("Duration") {
+            if field.kind == .Duration {
                 applicationAddImport(&model, "std.time")
             }
             binding.fields.restore(plannedIndex, $field)
@@ -572,11 +572,11 @@ fn applicationEmitBindingAssignment(
     &output String
 ) void {
     const suffix = format.U64(index)
-    if plan.kind.Matches("StringValue") {
+    if plan.kind == .StringValue {
         applicationAppend(&output, "            self." + field.name + " = value\n")
         return
     }
-    if plan.kind.Matches("StringList") {
+    if plan.kind == .StringList {
         applicationAppend(
             &output,
             "            " + applicationQualifiedName(
@@ -586,7 +586,7 @@ fn applicationEmitBindingAssignment(
         return
     }
     var parser = ""
-    if plan.kind.Matches("Duration") {
+    if plan.kind == .Duration {
         parser = applicationSourceTypeName(&program, &model, &field.type) + ".Parse"
     } else {
         parser = applicationQualifiedName(
@@ -604,10 +604,10 @@ fn applicationEmitBindingAssignment(
         "                    Empty: .Empty\n" +
         "                    Invalid: .Invalid\n"
     )
-    if plan.kind.Matches("Integer") {
+    if plan.kind == .Integer {
         applicationAppend(&output, "                    Overflow: .OutOfRange\n")
     } else {
-        if !plan.kind.Matches("Boolean") {
+        if plan.kind != .Boolean {
             applicationAppend(&output, "                    OutOfRange: .OutOfRange\n")
         }
     }
@@ -759,14 +759,14 @@ fn applicationEmitBindingJSON(
                     Some(field): field
                 }
                 var helper = "foundation.bind.CopyJsonText"
-                if plan.kind.Matches("Boolean") {
+                if plan.kind == .Boolean {
                     helper = "foundation.bind.CopyJsonBool"
                 } else {
-                    if plan.kind.Matches("Integer") || plan.kind.Matches("F32") ||
-                        plan.kind.Matches("F64") {
+                    if plan.kind == .Integer || plan.kind == .F32 ||
+                        plan.kind == .F64 {
                         helper = "foundation.bind.CopyJsonNumber"
                     } else {
-                        if plan.kind.Matches("StringList") {
+                        if plan.kind == .StringList {
                             helper = "foundation.bind.CopyJsonTextList"
                         }
                     }
@@ -778,7 +778,7 @@ fn applicationEmitBindingJSON(
                     applicationQualifiedName(&model, helper) + "(\n" +
                     "            &bindingJsonObject,\n"
                 )
-                if plan.kind.Matches("StringList") {
+                if plan.kind == .StringList {
                     applicationAppend(
                         &output, "            &self." + field.name + ",\n")
                 } else {
@@ -788,7 +788,7 @@ fn applicationEmitBindingJSON(
                     &output,
                     "            " + applicationStringLiteral(plan.jsonKey) + ",\n"
                 )
-                if !plan.kind.Matches("StringList") {
+                if plan.kind != .StringList {
                     applicationAppend(
                         &output,
                         "            " + applicationStringLiteral(plan.key) + ",\n"

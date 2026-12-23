@@ -3,10 +3,10 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-/// FNU, version 1. Words are little-endian u32, including byte lengths and counts.
+/// FNU v3 uses little-endian u32 words for lengths, counts and offsets.
 /// Each reference table introduces its names at the first use of each local index.
 fn nativeUnitMagic() u64 {
-    0x01554e46
+    0x03554e46
 }
 
 fn nativeUnitLimit() u64 {
@@ -40,6 +40,7 @@ enum nativeUnitOperand {
     Global
     Literal
     Guard
+    SourceLine
 }
 
 fn nativeUnitByte(code bytes.Bytes, at u64) u64 {
@@ -52,6 +53,14 @@ fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
     const last = nativeUnitByte(code, at - 1)
     match kind {
         Call: { return last == 0xe8 }
+        SourceLine: {
+            if last == 0xb8 {
+                return at >= 2 && nativeUnitByte(code, at - 2) == 0x41
+            }
+            return at >= 3 && last == 0xf0 &&
+                nativeUnitByte(code, at - 2) == 0x45 &&
+                nativeUnitByte(code, at - 3) == 0xc7
+        }
         Global: {
             return at >= 3 && last == 0x05 && nativeUnitByte(code, at - 2) == 0x8b &&
                 nativeUnitByte(code, at - 3) == 0x48

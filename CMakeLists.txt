@@ -624,15 +624,22 @@ add_custom_command(
     DEPENDS ${FOUNDATION_SELFHOST_SEED_DEPENDENCY} "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
     VERBATIM
 )
-add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
-target_include_directories(foundation_shell_cache PRIVATE runtime/include)
-
 add_library(foundation_selfhost_llvm_target OBJECT
     compiler/src/llvm_target.cpp
     compiler/src/llvm_session.cpp
+)
+add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
+target_include_directories(foundation_shell_cache PRIVATE runtime/include)
+add_library(foundation_shell_host OBJECT
+    compiler/src/companion_process.c
+    compiler/src/object_file.c
     compiler/src/shell_batch.c
     compiler/src/shell_terminal.c
 )
+target_include_directories(foundation_shell_host PRIVATE runtime/include)
+if(WIN32)
+    target_link_libraries(foundation_shell_host INTERFACE advapi32)
+endif()
 target_include_directories(foundation_selfhost_llvm_target PRIVATE compiler/include runtime/include)
 target_include_directories(foundation_selfhost_llvm_target SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(foundation_selfhost_llvm_target PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
@@ -643,16 +650,14 @@ if(NOT LLVM_ENABLE_RTTI)
         target_compile_options(foundation_selfhost_llvm_target PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     endif()
 endif()
-if(WIN32)
-    target_link_libraries(foundation_selfhost_llvm_target INTERFACE advapi32)
-endif()
 
 function(foundation_bootstrap_tool target source)
     add_executable(${target} EXCLUDE_FROM_ALL "${source}")
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
     target_include_directories(${target} PRIVATE runtime/include)
     target_link_libraries(${target} PRIVATE foundation_runtime
-        foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
+        foundation_selfhost_llvm_target foundation_shell_host foundation_shell_cache
+        ${FOUNDATION_LLVM_LIBRARIES})
     if(MSVC)
         target_link_options(${target} PRIVATE /STACK:16777216)
     endif()
@@ -690,8 +695,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 else()
     target_link_libraries(foundationc PRIVATE foundation_runtime)
 endif()
-target_link_libraries(foundationc PRIVATE
-    foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
+set(FOUNDATION_LIBEXEC_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/libexec/foundation")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # LLVM takes longer to load than Forge takes to check a program, so only the
+    # commands that need it open its library.
+    set_target_properties(foundation_selfhost_llvm_target PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    add_library(foundation_llvm MODULE compiler/src/llvm_library.c)
+    set_target_properties(foundation_llvm PROPERTIES
+        PREFIX "" OUTPUT_NAME foundation-llvm LINKER_LANGUAGE CXX C_VISIBILITY_PRESET hidden
+        LIBRARY_OUTPUT_DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}")
+    target_include_directories(foundation_llvm PRIVATE compiler/include runtime/include)
+    target_link_libraries(foundation_llvm PRIVATE
+        foundation_selfhost_llvm_target ${FOUNDATION_LLVM_LIBRARIES})
+    target_link_options(foundation_llvm PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic)
+    target_sources(foundationc PRIVATE compiler/src/llvm_loader.c)
+    target_include_directories(foundationc PRIVATE compiler/include)
+    target_link_libraries(foundationc PRIVATE
+        foundation_shell_host foundation_shell_cache ${CMAKE_DL_LIBS})
+    add_dependencies(foundationc foundation_llvm)
+else()
+    target_link_libraries(foundationc PRIVATE
+        foundation_selfhost_llvm_target foundation_shell_host foundation_shell_cache
+        ${FOUNDATION_LLVM_LIBRARIES})
+endif()
 if(TARGET foundation_runtime_bitcode)
     add_dependencies(foundationc foundation_runtime_bitcode)
 endif()
@@ -820,14 +846,14 @@ foundation_compiler_tool(mcp compiler/src/mcp_transport.c)
 foundation_compiler_tool(ls)
 set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(foundation-ls PRIVATE
-    foundation_selfhost_llvm_target foundation_shell_cache ${FOUNDATION_LLVM_LIBRARIES})
+    foundation_selfhost_llvm_target foundation_shell_host foundation_shell_cache
+        ${FOUNDATION_LLVM_LIBRARIES})
 if(MSVC)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
     target_link_options(foundation-mcp PRIVATE /STACK:16777216)
     target_link_options(foundationc PRIVATE /STACK:16777216)
 endif()
 
-set(FOUNDATION_LIBEXEC_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/libexec/foundation")
 set(FOUNDATION_LIBEXEC_OUTPUTS)
 function(foundation_libexec_program source_directory build_directory executable)
     file(GLOB_RECURSE program_sources CONFIGURE_DEPENDS "${source_directory}/*.fn")
@@ -1899,6 +1925,8 @@ if(BUILD_TESTING)
     target_link_libraries(foundation_runtime_allocation_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_counter_test runtime/tests/allocation_counter_test.c)
     target_link_libraries(foundation_runtime_counter_test PRIVATE foundation_runtime)
+    add_executable(foundation_runtime_memory_test runtime/tests/memory_test.c)
+    target_link_libraries(foundation_runtime_memory_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_string_test runtime/tests/string_test.c)
     target_link_libraries(foundation_runtime_string_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_guard_test runtime/tests/guard_test.c)
@@ -2189,6 +2217,7 @@ if(BUILD_TESTING)
                 foundation_runtime_panic_test
                 foundation_runtime_allocation_test
                 foundation_runtime_counter_test
+                foundation_runtime_memory_test
                 foundation_runtime_string_test
                 foundation_runtime_guard_test
                 foundation_runtime_u64_test
@@ -2215,6 +2244,7 @@ if(BUILD_TESTING)
         target_compile_options(foundation_runtime_panic_test PRIVATE /W4)
         target_compile_options(foundation_runtime_allocation_test PRIVATE /W4)
         target_compile_options(foundation_runtime_counter_test PRIVATE /W4)
+        target_compile_options(foundation_runtime_memory_test PRIVATE /W4)
         target_compile_options(foundation_runtime_string_test PRIVATE /W4)
         target_compile_options(foundation_runtime_guard_test PRIVATE /W4)
         target_compile_options(foundation_runtime_u64_test PRIVATE /W4)
@@ -2236,6 +2266,7 @@ if(BUILD_TESTING)
             target_compile_options(foundation_runtime_panic_test PRIVATE /WX)
             target_compile_options(foundation_runtime_allocation_test PRIVATE /WX)
             target_compile_options(foundation_runtime_counter_test PRIVATE /WX)
+            target_compile_options(foundation_runtime_memory_test PRIVATE /WX)
             target_compile_options(foundation_runtime_string_test PRIVATE /WX)
             target_compile_options(foundation_runtime_guard_test PRIVATE /WX)
             target_compile_options(foundation_runtime_u64_test PRIVATE /WX)
@@ -2260,6 +2291,7 @@ if(BUILD_TESTING)
             -Wall -Wextra -Wpedantic
         )
         target_compile_options(foundation_runtime_counter_test PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(foundation_runtime_memory_test PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(foundation_runtime_string_test PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(foundation_runtime_guard_test PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(foundation_runtime_u64_test PRIVATE -Wall -Wextra -Wpedantic)
@@ -2282,6 +2314,7 @@ if(BUILD_TESTING)
             target_compile_options(foundation_runtime_panic_test PRIVATE -Werror)
             target_compile_options(foundation_runtime_allocation_test PRIVATE -Werror)
             target_compile_options(foundation_runtime_counter_test PRIVATE -Werror)
+            target_compile_options(foundation_runtime_memory_test PRIVATE -Werror)
             target_compile_options(foundation_runtime_string_test PRIVATE -Werror)
             target_compile_options(foundation_runtime_guard_test PRIVATE -Werror)
             target_compile_options(foundation_runtime_u64_test PRIVATE -Werror)
@@ -2998,6 +3031,10 @@ if(BUILD_TESTING)
         ENVIRONMENT "ASAN_OPTIONS=allocator_may_return_null=1"
     )
     add_test(NAME runtime.allocation-counters COMMAND foundation_runtime_counter_test)
+    add_test(NAME runtime.memory COMMAND foundation_runtime_memory_test)
+    add_test(NAME runtime.memory-released-twice COMMAND foundation_runtime_memory_test twice)
+    set_tests_properties(runtime.memory-released-twice PROPERTIES
+        PASS_REGULAR_EXPRESSION "memory released twice")
     set(FOUNDATION_SELFHOST_LLVM_SHARDS "1" CACHE STRING "Number of CTest shards for the LLVM self-host tests")
     if(NOT FOUNDATION_SELFHOST_LLVM_SHARDS MATCHES "^[1-9][0-9]*$" OR
        FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 16)
@@ -3310,9 +3347,26 @@ if(BUILD_TESTING)
             NAME compiler.build.forge-library
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DLLVM_COMPILER=$<TARGET_FILE:foundationc>
                 -DCC=${CMAKE_C_COMPILER}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
+        )
+        add_test(
+            NAME compiler.run.loop-steps
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/loop-steps.fn
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/loop-steps-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-loop-steps.cmake
+        )
+        add_test(
+            NAME compiler.run.slow-calls
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/slow-calls.fn
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/slow-calls-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-slow-calls.cmake
         )
     endif()
     add_test(
@@ -8679,6 +8733,22 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/elision.fn
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/frame-elision-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-frame-elision.cmake
+    )
+    add_test(
+        NAME compiler.emit.deferred-frames
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/deferred-calls.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frames-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deferred-frames.cmake
+    )
+    add_test(
+        NAME compiler.emit.guarded-inline
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/deferred-calls.fn
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/guarded-inline.ll
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-guarded-inline.cmake
     )
     foreach(backend IN ITEMS c llvm)
         add_test(

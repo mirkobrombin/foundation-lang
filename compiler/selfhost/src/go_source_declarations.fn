@@ -37,7 +37,7 @@ fn goDefaultReceiver(&program firProgram, &function firFunction) Option<semantic
     if first >= function.locals.len() return .None
     var localType = cLocalTypeAt(&function, first)
     var owned = goOwnedValue(&localType)
-    if !owned.kind.Matches("ContractValue") || owned.declaration >= program.contracts.len() {
+    if owned.kind != .ContractValue || owned.declaration >= program.contracts.len() {
         return .None
     }
     .Some(owned)
@@ -80,14 +80,14 @@ fn goPrepareFunctionName(&emitter goSourceEmitter, &program firProgram, id u64) 
     if function.constructor {
         var owner = exportTypeName(goMemberOwnerName(function.name))
         var constructed = copySemanticType(&function.returnType)
-        if constructed.kind.Matches("EnumValue") && constructed.declaration < program.enums.len() &&
+        if constructed.kind == .EnumValue && constructed.declaration < program.enums.len() &&
             goEnumBuiltin(&program, constructed.declaration) &&
             goEnumDeclarationName(&program, constructed.declaration) == "Result" &&
             constructed.arguments.len() != 0 {
             const inner = semanticTypeArgument(&constructed, 0)
             constructed = inner
         }
-        if constructed.kind.Matches("StructValue") &&
+        if constructed.kind == .StructValue &&
             constructed.declaration < program.structs.len() {
             owner = goStructTypeName(&emitter, &program, &constructed)
         }
@@ -123,7 +123,7 @@ fn goEnumPayloadType(
     &value semanticType,
     variant u64
 ) Option<semanticType> {
-    if !value.kind.Matches("EnumValue") || value.declaration >= program.enums.len() return .None
+    if value.kind != .EnumValue || value.declaration >= program.enums.len() return .None
     var payload = match goEnumPayloadAt(&program, value.declaration, variant) {
         None: {
             return .None
@@ -149,7 +149,7 @@ fn goHasEnumPayload(&program firProgram, &value semanticType, variant u64) bool 
 }
 
 fn goBuiltinEnum(&program firProgram, &value semanticType, name String) bool {
-    value.kind.Matches("EnumValue") && value.declaration < program.enums.len() &&
+    value.kind == .EnumValue && value.declaration < program.enums.len() &&
         goEnumBuiltin(&program, value.declaration) &&
         goEnumDeclarationName(&program, value.declaration) == name
 }
@@ -161,7 +161,7 @@ fn goBuiltinEnum(&program firProgram, &value semanticType, name String) bool {
 fn goIndirectPayload(&program firProgram, &value semanticType, variant u64) bool {
     match goEnumPayloadType(&program, &value, variant) {
         None: false
-        Some(found): found.kind.Matches("Own")
+        Some(found): found.kind == .Own
     }
 }
 
@@ -244,13 +244,13 @@ fn goSourceType(&emitter goSourceEmitter, &program firProgram, &value semanticTy
         }
         None: {}
     }
-    if selected.kind.Matches("StructValue") && selected.declaration < program.structs.len() {
+    if selected.kind == .StructValue && selected.declaration < program.structs.len() {
         return .Some(goStructTypeName(&emitter, &program, &selected))
     }
-    if selected.kind.Matches("EnumValue") && selected.declaration < program.enums.len() {
+    if selected.kind == .EnumValue && selected.declaration < program.enums.len() {
         return .Some(goEnumTypeName(&emitter, &program, &selected))
     }
-    if selected.kind.Matches("ContractValue") && selected.declaration < program.contracts.len() {
+    if selected.kind == .ContractValue && selected.declaration < program.contracts.len() {
         return .Some(goContractTypeName(&emitter, &program, &selected))
     }
     if goSequenceKind(&selected) && selected.arguments.len() == 1 {
@@ -262,12 +262,12 @@ fn goSourceType(&emitter goSourceEmitter, &program firProgram, &value semanticTy
             Some(found): found
         }
         if text.IsEmpty(rendered) return .None
-        if selected.kind.Matches("Array") {
+        if selected.kind == .Array {
             return .Some("[" + format.U64(selected.declaration) + "]" + rendered)
         }
         return .Some("[]" + rendered)
     }
-    if selected.kind.Matches("Function") && !isCSemanticFunction(&selected) &&
+    if selected.kind == .Function && !isCSemanticFunction(&selected) &&
         selected.arguments.len() != 0 {
         return goSourceFunctionType(&emitter, &program, &selected)
     }

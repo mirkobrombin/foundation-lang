@@ -1,6 +1,10 @@
 package std.prelude
 
-import std.text
+extern c fn uuidByteAt(value String, index u64, &result u64) i32 as foundation_runtime_string_byte_at
+extern c fn uuidOpen() u64 as foundation_runtime_string_builder_open
+extern c fn uuidAppend(handle u64, value u64) bool as foundation_runtime_string_builder_append_code_point
+extern c fn uuidFinish(handle u64) String as foundation_runtime_string_builder_finish
+extern c fn uuidClose(handle u64) void as foundation_runtime_string_builder_close
 
 // Identifies a value with the canonical 128-bit UUID representation.
 struct UUID {
@@ -28,21 +32,17 @@ struct UUID {
 
     // Formats the lowercase RFC 9562 canonical representation.
     fn String(self) String {
-        var builder = text.NewBuilder()
-        writeHex(&builder, self.high / 4294967296, 8)
-        writeASCII(&builder, 45)
-        writeHex(&builder, self.high / 65536 % 65536, 4)
-        writeASCII(&builder, 45)
-        writeHex(&builder, self.high % 65536, 4)
-        writeASCII(&builder, 45)
-        writeHex(&builder, self.low / 281474976710656, 4)
-        writeASCII(&builder, 45)
-        writeHex(&builder, self.low % 281474976710656, 12)
-        const result = builder.Finish() else error {
-            discard error
-            panic("UUID formatter builder invariant failed")
-        }
-        result
+        const builder = uuidOpen()
+        writeHex(builder, self.high / 4294967296, 8)
+        writeASCII(builder, 45)
+        writeHex(builder, self.high / 65536 % 65536, 4)
+        writeASCII(builder, 45)
+        writeHex(builder, self.high % 65536, 4)
+        writeASCII(builder, 45)
+        writeHex(builder, self.low / 281474976710656, 4)
+        writeASCII(builder, 45)
+        writeHex(builder, self.low % 281474976710656, 12)
+        uuidFinish(builder)
     }
 }
 
@@ -61,7 +61,7 @@ methods UUID {
 
     // Parses an RFC 9562 canonical UUID, accepting either hex case.
     fn Parse(value String) Result<UUID, UUIDError> {
-        if text.ByteLen(value) != 36 {
+        if len(value) != 36 {
             return .Err(.InvalidLength)
         }
         var high u64 = 0
@@ -69,8 +69,8 @@ methods UUID {
         var offset u64 = 0
         var digits u64 = 0
         while offset < 36 {
-            const byte = text.ByteAt(value, offset) else error {
-                discard error
+            var byte u64 = 0
+            if uuidByteAt(value, offset, &byte) != 0 {
                 panic("UUID parser byte invariant failed")
             }
             if isSeparator(offset) {
@@ -128,7 +128,7 @@ fn hexValue(value u64) Result<u64, UUIDError> {
     .Err(.InvalidHex)
 }
 
-fn writeHex(&builder text.Builder, value u64, width u64) void {
+fn writeHex(builder u64, value u64, width u64) void {
     var divisor u64 = 1
     var position u64 = 1
     while position < width {
@@ -137,17 +137,14 @@ fn writeHex(&builder text.Builder, value u64, width u64) void {
     }
     while divisor > 0 {
         const digit = value / divisor % 16
-        writeASCII(&builder, digit + 48 if digit < 10 else digit + 87)
+        writeASCII(builder, digit + 48 if digit < 10 else digit + 87)
         divisor = divisor / 16
     }
 }
 
-fn writeASCII(&builder text.Builder, value u64) void {
-    const written = builder.WriteCodePoint(value) else error {
-        discard error
+fn writeASCII(builder u64, value u64) void {
+    if !uuidAppend(builder, value) {
+        uuidClose(builder)
         panic("UUID formatter code point invariant failed")
-    }
-    if !written {
-        panic("UUID formatter write invariant failed")
     }
 }

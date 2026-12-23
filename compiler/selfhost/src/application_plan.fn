@@ -140,11 +140,11 @@ fn applicationReturnsService(
     &fallible bool
 ) bool {
     fallible = false
-    if function.returnType.kind.Matches("StructValue") &&
+    if function.returnType.kind == .StructValue &&
         function.returnType.declaration == serviceID {
         return true
     }
-    if !function.returnType.kind.Matches("EnumValue") ||
+    if function.returnType.kind != .EnumValue ||
         function.returnType.declaration >= program.enums.len() ||
         function.returnType.arguments.len() != 2 {
         return false
@@ -157,7 +157,7 @@ fn applicationReturnsService(
     program.enums.restore(function.returnType.declaration, $type)
     if !resultType return false
     const success = semanticTypeArgument(&function.returnType, 0)
-    if !success.kind.Matches("StructValue") || success.declaration != serviceID {
+    if success.kind != .StructValue || success.declaration != serviceID {
         return false
     }
     fallible = true
@@ -187,8 +187,8 @@ fn applicationServiceDependencyType(
     &requested semanticType
 ) bool {
     var base = applicationBaseType(&requested)
-    if base.kind.Matches("ContractValue") return true
-    if !base.kind.Matches("StructValue") || base.declaration >= program.structs.len() {
+    if base.kind == .ContractValue return true
+    if base.kind != .StructValue || base.declaration >= program.structs.len() {
         return false
     }
     var type = match program.structs.take(base.declaration) {
@@ -223,8 +223,8 @@ fn applicationProviderCandidates(
             Some(value): value
         }
         var matches = type.serviceType &&
-            ((base.kind.Matches("StructValue") && base.declaration == index) ||
-            (base.kind.Matches("ContractValue") &&
+            ((base.kind == .StructValue && base.declaration == index) ||
+            (base.kind == .ContractValue &&
                 applicationServiceImplements(&type, &base)))
         if matches && hasRequestedName {
             const actual = applicationAttributeString(
@@ -518,7 +518,7 @@ fn applicationPlanService(
                 }
             }
         }
-        if mode.Matches("Edit") {
+        if mode == .Edit {
             diagnostics.reportError(
                 "FDN2309",
                 "DI constructor dependency cannot use edit access",
@@ -661,7 +661,7 @@ fn applicationRequiredBySingleton(
             None: panic("application service plan slot is empty")
             Some(value): value
         }
-        const singleton = plan.lifetime.Matches("Singleton")
+        const singleton = plan.lifetime == .Singleton
         const serviceID = plan.type
         model.services.restore(index, $plan)
         if singleton {
@@ -689,7 +689,7 @@ fn applicationValidateStoredServices(
         }
         const serviceID = plan.type
         const constructor = plan.constructor
-        const scoped = plan.lifetime.Matches("Scoped")
+        const scoped = plan.lifetime == .Scoped
         var transfers = newArena<u64>()
         var dependencyIndex u64 = 0
         while dependencyIndex < plan.dependencies.len() {
@@ -697,7 +697,7 @@ fn applicationValidateStoredServices(
                 None: panic("application dependency slot is empty")
                 Some(value): value
             }
-            if dependency.mode.Matches("Transfer") {
+            if dependency.mode == .Transfer {
                 match dependency.provider {
                     None: {}
                     Some(provider): { discard transfers.add(provider) }
@@ -721,8 +721,8 @@ fn applicationValidateStoredServices(
                 Some(value): value
             }
             transfers.restore(transferIndex, provider)
-            if !applicationServiceLifetimeAt(
-                &model, provider).Matches("Transient") {
+            if applicationServiceLifetimeAt(
+                &model, provider) != .Transient {
                 diagnostics.reportError(
                     "FDN2333",
                     "generated host cannot transfer stored service " +
@@ -812,7 +812,7 @@ fn applicationPlanDependencyValidation(
             match provider {
                 None: {}
                 Some(provider): {
-                    if mode.Matches("Transfer") {
+                    if mode == .Transfer {
                         match applicationServicePlanIndex(&model, provider) {
                             None: {}
                             Some(providerIndex): {
@@ -1016,7 +1016,7 @@ fn applicationActionAttributeValues(
                 None: panic("attribute argument slot is empty")
                 Some(value): value
             }
-            if argument.value.kind.Matches("StringValue") {
+            if argument.value.kind == .StringValue {
                 discard result.add(text.Copy(argument.value.text))
             }
             use.arguments.restore(0, $argument)
@@ -1120,8 +1120,8 @@ fn applicationPlanActions(
                     None: panic("application serviceID plan slot is empty")
                     Some(value): value
                 }
-                if receiver.Matches("Own") &&
-                    !servicePlan.lifetime.Matches("Transient") {
+                if receiver == .Own &&
+                    servicePlan.lifetime != .Transient {
                     diagnostics.reportError(
                         "FDN2320",
                         "consuming action requires a transient service lifetime",

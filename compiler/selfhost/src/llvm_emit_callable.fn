@@ -237,7 +237,7 @@ fn llvmEmitFunctionValueCall(
     }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
-    if valueType.kind.Matches("Void") {
+    if valueType.kind == .Void {
         llvmInstruction(&builder, &state, callText)
         return llvmVoidValue()
     }
@@ -268,7 +268,7 @@ fn llvmEmitContractExpression(
     const contractResult = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, contractResult + " = insertvalue " +
         llvmTypeName(&program, &contractType) + " " + first + ", ptr " + table + ", 1")
-    if valueType.kind.Matches("Own") {
+    if valueType.kind == .Own {
         const storage = llvmAllocate(&program, &builder, &module, &state, &contractType)
         llvmStore(&program, &builder, &state, &contractType, contractResult, storage)
         return llvmEmitted(
@@ -298,7 +298,7 @@ fn llvmEmitContractCall(
     var receiverType = semanticTypeArenaAt(&types, 0)
     var receiver = llvmOrderedArgument(&call, &values, 0)
     var contractType = declaredSemanticType(.ContractValue, call.contractID)
-    if receiverType.kind.Matches("Own") {
+    if receiverType.kind == .Own {
         receiver = llvmLoad(&program, &builder, &state, &contractType, receiver)
     }
     const data = llvmNextTemporary(&state)
@@ -330,7 +330,7 @@ fn llvmEmitContractCall(
     if cContractCallConsumesReceiver(&program, &call) {
         llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
     }
-    if valueType.kind.Matches("Void") {
+    if valueType.kind == .Void {
         llvmInstruction(&builder, &state, callText)
         if cContractCallConsumesReceiver(&program, &call) {
             llvmInstruction(&builder, &state,

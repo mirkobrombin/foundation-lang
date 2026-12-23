@@ -118,7 +118,7 @@ methods parser {
                 }
             }
         }
-        match self.currentSnapshot.kind {
+        match self.tokens.kindAt(self.current) {
             Pipe: .Some(parsedOperator { kind = .BitwiseOr precedence = 3 })
             Caret: .Some(parsedOperator { kind = .BitwiseXor precedence = 4 })
             Ampersand: .Some(parsedOperator { kind = .BitwiseAnd precedence = 5 })
@@ -241,7 +241,7 @@ methods parser {
             value as inspectedValue
             folded
         } = inspectNegation($value)
-        self.program.expressions.restore(operand, $expressionNode {
+        self.program.expressions.restore(operand, $own expressionNode {
             value = inspectedValue span = span
         })
         match folded {
@@ -968,7 +968,7 @@ methods parser {
         }
         const body = self.parseBlock(inferredReturn || returnType.name != "void")
         const id = self.program.functions.len()
-        discard self.program.functions.add($functionDeclaration {
+        discard self.program.functions.add($own functionDeclaration {
             name = "$closure_" + decimalText(id)
             typeParameters = copyStringList(&self.activeTypeParameters)
             parameters = reverseList($parameters)
@@ -1011,7 +1011,7 @@ methods parser {
                 "FDN1029", "expression exceeds 1024 nodes", span)
             self.expressionLimitReported = true
         }
-        self.program.expressions.add($expressionNode { value = value span = span })
+        self.program.expressions.add($own expressionNode { value = value span = span })
     }
 
     fn addBinary(
@@ -1049,7 +1049,7 @@ methods parser {
             value as inspectedValue
             expression
         } = inspectStatementValue($value)
-        self.program.statements.restore(id, $statementNode {
+        self.program.statements.restore(id, $own statementNode {
             value = inspectedValue
             span = span
         })

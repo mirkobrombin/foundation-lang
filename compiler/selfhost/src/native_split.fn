@@ -6,27 +6,27 @@ fn nativeTakeField(
     local u64,
     storage nativeStorage
 ) bool {
-    if storage.count != 1 return false
     var type = cLocalTypeAt(&function, local)
+    if storage.count != 1 && type.kind != .Array return false
     if nativeCodeType(&type) || isCSemanticFunction(&type) {
         nativeReadPointer(&machine, 8)
         const offset = nativeSlot(&machine, local)
         x64InitializeElement(&machine, offset, 8)
         return !machine.failed
     }
-    if nativeValueWord(type.kind) || nativeEndpoint(type.kind) || type.kind.Matches("Task") {
+    if nativeValueWord(type.kind) || nativeEndpoint(type.kind) || type.kind == .Task {
         nativeReadMember(&machine, storage)
         nativeTransfer(&machine, local, true, false)
         nativeForget(&machine.bounds, local)
         return true
     }
-    if !type.kind.Matches("Own") && !type.kind.Matches("StructValue") &&
-        !type.kind.Matches("EnumValue") && !type.kind.Matches("StringValue") return false
+    if type.kind != .Own && type.kind != .StructValue &&
+        type.kind != .EnumValue && type.kind != .StringValue && type.kind != .Array return false
     const target = nativeSlot(&machine, local)
     x64(&machine, 0xc68948, 3)
     x64(&machine, 0xbd8d48, 3)
     x64(&machine, target, 4)
-    nativeCopyBytes(&machine, storage.stride)
+    nativeCopyBytes(&machine, storage.stride * storage.count)
     !machine.failed
 }
 
@@ -37,10 +37,10 @@ fn nativeSplit(
     &function firFunction,
     &split firStructDestructureStatement
 ) bool {
-    if split.type.kind.Matches("Channel") {
+    if split.type.kind == .Channel {
         return nativeOpenChannel(&machine, &function, &split)
     }
-    if !split.type.kind.Matches("StructValue") return false
+    if split.type.kind != .StructValue return false
     const plan = nativeKnownRecord(&machine, split.type.declaration) else { return false }
     if plan.guarded || split.bindings.len() != plan.count return false
     const base = machine.frameBytes
@@ -132,7 +132,7 @@ fn nativeChannelSlots(
 }
 
 fn nativeEndpoint(kind semanticTypeKind) bool {
-    kind.Matches("Sender") || kind.Matches("Receiver")
+    kind == .Sender || kind == .Receiver
 }
 
 fn nativeEndpointValue(
@@ -176,7 +176,7 @@ fn nativeSenderArgument(&machine nativeMachine, &function firFunction, id u64) b
         _: {
             const local = nativeLocalID(&function, id) else { return false }
             const source = cLocalTypeAt(&function, local)
-            if !source.kind.Matches("Sender") return false
+            if source.kind != .Sender return false
             const slot = nativeSlot(&machine, local)
             x64(&machine, 0xbd8b48, 3)
             x64(&machine, slot, 4)
@@ -189,12 +189,13 @@ fn nativeChannelStorage(
     &machine nativeMachine,
     &type semanticType
 ) Option<nativeStorage> {
-    if type.kind.Matches("Own") || nativeEndpoint(type.kind) {
+    if type.kind == .Own || nativeEndpoint(type.kind) {
         return nativeStagingStorage(&machine, &type)
     }
     match type.kind {
         Void: { return .Some(nativeStorage { stride = 0 cleanup = .Trivial }) }
         StringValue: { return nativeStagingStorage(&machine, &type) }
+        Array: { return nativeStagingStorage(&machine, &type) }
         StructValue: { return nativeStagingStorage(&machine, &type) }
         EnumValue: { return nativeStagingStorage(&machine, &type) }
         _: {}
@@ -211,7 +212,7 @@ fn nativeSendPayload(
 ) bool {
     const address = nativeSlot(&machine, local)
     var type = cLocalTypeAt(&function, local)
-    if type.kind.Matches("StringValue") {
+    if type.kind == .StringValue {
         return nativeStoreString(&machine, &function, id, address, false)
     }
     const payload = nativeChannelStorage(&machine, &type) else { return false }
@@ -229,7 +230,7 @@ fn nativeChannelSend(
     target u64
 ) bool {
     var address u64 = 0
-    var cleanup nativeCleanup = .Trivial
+    var held = nativeStorage { stride = 8 }
     match send.value {
         None: {}
         Some(id): {
@@ -237,11 +238,11 @@ fn nativeChannelSend(
             address = nativeSlot(&machine, storage)
             var type = cLocalTypeAt(&function, storage)
             const payload = nativeChannelStorage(&machine, &type) else { return false }
-            cleanup = payload.cleanup
+            held = payload
             if !nativeSendPayload(&machine, &function, id, storage) return false
         }
     }
-    nativeChannelPoll(&machine, send.sender, address, true, cleanup, span, target)
+    nativeChannelPoll(&machine, send.sender, address, true, held, span, target)
 }
 
 fn nativeChannelPoll(
@@ -249,7 +250,7 @@ fn nativeChannelPoll(
     endpoint u64,
     address u64,
     sending bool,
-    cleanup nativeCleanup,
+    held nativeStorage,
     span sourceSpan,
     target u64
 ) bool {
@@ -280,10 +281,10 @@ fn nativeChannelPoll(
     x64InitializeElement(&machine, target + 8, 8)
     x64LoadConstant(&machine, 0, 1)
     x64InitializeElement(&machine, target, 8)
-    if match cleanup { Trivial: false _: true } {
+    if match held.cleanup { Trivial: false _: true } {
         x64(&machine, 0xbd8d48, 3)
         x64(&machine, address, 4)
-        nativeDropOne(&machine, cleanup)
+        nativeDropAt(&machine, held)
     }
     x64PatchHere(&machine, success)
     !machine.failed

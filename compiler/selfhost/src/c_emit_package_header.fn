@@ -100,7 +100,7 @@ fn cPackageExports(&program firProgram) own arena<cHeaderExport> {
 // Collects every struct that a header type names by value, through its
 // fields, or through type arguments.
 fn collectCPackageLayouts(&program firProgram, &type semanticType, &layouts arena<u64>) void {
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
         if formatOffsetKnown(&layouts, type.declaration) return
         discard layouts.add(type.declaration)
         var declaration = piiStructCopy(&program, type.declaration)
@@ -122,7 +122,7 @@ fn collectCPackageLayouts(&program firProgram, &type semanticType, &layouts aren
 }
 
 fn collectCPackageFunctionTypes(&type semanticType, &found arena<semanticType>) void {
-    if type.kind.Matches("Function") && !cPackageTypeKnown(&found, &type) {
+    if type.kind == .Function && !cPackageTypeKnown(&found, &type) {
         discard found.add(copySemanticType(&type))
     }
     var index u64 = 0
@@ -211,7 +211,7 @@ fn collectCPackageTypeDependencies(
     var index u64 = 0
     while index < type.arguments.len() {
         var argument = semanticTypeArgument(&type, index)
-        if argument.kind.Matches("Function") {
+        if argument.kind == .Function {
             match cPackageTypeIndex(&types, &argument) {
                 None: {}
                 Some(found): {
@@ -287,15 +287,15 @@ fn orderCPackageFunctionTypes(&found arena<semanticType>) own arena<semanticType
 // name, pointers and borrows as C pointers, and every other type as the
 // runtime does.
 fn cPackagePublicType(&program firProgram, &type semanticType, library String) String {
-    if type.kind.Matches("StructValue") && type.declaration < program.structs.len() {
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
         return packageCTypeName(library, piiStructName(&program, type.declaration))
     }
-    const pointer = type.kind.Matches("Raw") || type.kind.Matches("RawConst") ||
-        type.kind.Matches("View") || type.kind.Matches("Edit")
+    const pointer = type.kind == .Raw || type.kind == .RawConst ||
+        type.kind == .View || type.kind == .Edit
     if pointer && type.arguments.len() == 1 {
         var argument = semanticTypeArgument(&type, 0)
         const target = cPackagePublicType(&program, &argument, library)
-        if type.kind.Matches("RawConst") || type.kind.Matches("View") {
+        if type.kind == .RawConst || type.kind == .View {
             return "const " + target + " *"
         }
         return target + " *"
@@ -353,11 +353,11 @@ fn cEmitPackageStructDefinitions(
         while field < members.len() {
             var value = semanticTypeArenaAt(&members, field)
             var stored = copySemanticType(&value)
-            while stored.kind.Matches("Array") && stored.arguments.len() == 1 {
+            while stored.kind == .Array && stored.arguments.len() == 1 {
                 stored = semanticTypeArgument(&stored, 0)
             }
             const held = stored.declaration
-            if stored.kind.Matches("StructValue") && formatOffsetKnown(&layouts, held) {
+            if stored.kind == .StructValue && formatOffsetKnown(&layouts, held) {
                 const count = importArenaAt(&counts, id) + 1
                 setArenaValue<u64>(&counts, id, count)
                 var group = match dependents.take(held) {

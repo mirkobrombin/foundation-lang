@@ -1,0 +1,250 @@
+package main
+
+import std.format
+import std.memory
+
+fn upTo(first u64, last u64) u64 {
+    var i = first
+    var n u64 = 0
+    while i <= last {
+        n += 1
+        if n > 5 { return n }
+        i += 1
+    }
+    n
+}
+
+fn twice(first u64, last u64) u64 {
+    var i = first
+    while i < last {
+        i += 1
+        i += 1
+    }
+    i
+}
+
+fn moved(first u64, last u64, other u64) u64 {
+    var i = first
+    while i < last {
+        if last - i == 1 { i = other }
+        i += 1
+    }
+    i
+}
+
+fn down(first u64) u64 {
+    var i = first
+    var n u64 = 0
+    while n < 4 {
+        i -= 1
+        n += 1
+    }
+    i
+}
+
+fn positive(first u64) u64 {
+    var i = first
+    while i > 0 { i -= 1 }
+    i
+}
+
+fn signedUp(first i32, last i32) i32 {
+    var i = first
+    while i <= last { i += 1 }
+    i
+}
+
+fn signedDown(first i32) i32 {
+    var i = first
+    while i != 0 { i -= 1 }
+    i
+}
+
+fn mixed(first i64, last i64) i64 {
+    var i = first
+    while i >= last { i -= 1 }
+    i
+}
+
+fn small(first u32, last u32) u32 {
+    var i = first
+    while i != last { i += 1 }
+    i
+}
+
+fn fill(count usize, start usize, value u64) u64 {
+    // SAFETY: Every index stays below the count of the block.
+    unsafe {
+        const block = pointerCast<*u64>(memory.Allocate(80 * 8))
+        if isNull(block) { panic("allocation") }
+        var i usize = 0
+        while i < 80 {
+            *(block + i) = u64.From(i)
+            i += 1
+        }
+        i = start
+        while i < count {
+            *(block + i) = 0
+            i += 1
+        }
+        const after = u64.From(i)
+        i = start
+        while i < count / 2 {
+            *(block + i) = 18446744073709551615
+            i += 1
+        }
+        i = start
+        while i < count / 4 {
+            *(block + i) = 258
+            i += 1
+        }
+        var h = value + after
+        i = 0
+        while i < 80 {
+            h = (h ^ (*(block + i) & 65535)) & 1099511627775
+            h = h * 31 + 7
+            i += 1
+        }
+        memory.Release(pointerCast<*void>(block), 80 * 8)
+        return h
+    }
+}
+
+/// Count the wrong elements around ranges of every length and several places.
+fn ranges() u64 {
+    var wrong u64 = 0
+    // SAFETY: Every index stays below the count of the block.
+    unsafe {
+        const block = pointerCast<*u64>(memory.Allocate(200 * 8))
+        if isNull(block) { panic("allocation") }
+        var i usize = 0
+        while i < 200 {
+            *(block + i) = 0
+            i += 1
+        }
+        var last u64 = 0
+        var start usize = 0
+        while start < 4 {
+            var count usize = 0
+            while count <= 200 {
+                i = start
+                while i < count {
+                    *(block + i) = 18446744073709551615
+                    i += 1
+                }
+                i = 0
+                while i < 200 {
+                    const inside = i >= start && i < count
+                    const wanted u64 = if inside { 18446744073709551615 } else { last }
+                    if *(block + i) != wanted { wrong += 1 }
+                    i += 1
+                }
+                last = 18446744073709551615
+                i = 0
+                while i < 200 {
+                    *(block + i) = last
+                    i += 1
+                }
+                i = start
+                while i < count {
+                    *(block + i) = 3110627432037296939
+                    i += 1
+                }
+                i = 0
+                while i < 200 {
+                    const inside = i >= start && i < count
+                    const wanted u64 = if inside { 3110627432037296939 } else { last }
+                    if *(block + i) != wanted { wrong += 1 }
+                    i += 1
+                }
+                last = 3110627432037296939
+                i = 0
+                while i < 200 {
+                    *(block + i) = last
+                    i += 1
+                }
+                i = start
+                while i < count {
+                    *(block + i) = 0
+                    i += 1
+                }
+                i = 0
+                while i < 200 {
+                    const inside = i >= start && i < count
+                    const wanted u64 = if inside { 0 } else { last }
+                    if *(block + i) != wanted { wrong += 1 }
+                    i += 1
+                }
+                last = 0
+                i = 0
+                while i < 200 {
+                    *(block + i) = last
+                    i += 1
+                }
+                count += 1
+            }
+            start += 1
+        }
+        memory.Release(pointerCast<*void>(block), 200 * 8)
+    }
+    wrong
+}
+
+fn bytes(count usize) u64 {
+    // SAFETY: Every index stays below the count of the block.
+    unsafe {
+        const block = pointerCast<*u8>(memory.Allocate(64))
+        if isNull(block) { panic("allocation") }
+        var i usize = 0
+        while i < 64 {
+            *(block + i) = 9
+            i += 1
+        }
+        i = 3
+        while i < count {
+            *(block + i) = 171
+            i += 1
+        }
+        var h u64 = 0
+        i = 0
+        while i < 64 {
+            h = (h & 1099511627775) * 31 + u64.From(*(block + i))
+            i += 1
+        }
+        memory.Release(pointerCast<*void>(block), 64)
+        return h
+    }
+}
+
+fn run(name String) u64 {
+    const top u64 = 18446744073709551615
+    if name == "up-near" return upTo(top - 2, top - 1)
+    if name == "up-wraps" return upTo(top - 2, top)
+    if name == "twice-even" return twice(0, 8)
+    if name == "twice-wraps" return twice(top - 1, top)
+    if name == "moved-stays" return moved(1, 9, 20)
+    if name == "moved-wraps" return moved(1, 9, top)
+    if name == "down-stays" return down(4)
+    if name == "down-wraps" return down(3)
+    if name == "positive" return positive(9)
+    if name == "signed-stays" return if signedUp(1, 9) == 0 { 1 } else { 2 }
+    if name == "signed-wraps" return if signedUp(2147483640, 2147483647) == 0 { 1 } else { 2 }
+    if name == "signed-down" return if signedDown(9) == 0 { 1 } else { 2 }
+    if name == "signed-down-wraps" return if signedDown(-2147483647) == 0 { 1 } else { 2 }
+    if name == "mixed-stays" return if mixed(9, 3) == 0 { 1 } else { 2 }
+    if name == "mixed-wraps" return if mixed(-9223372036854775800, -9223372036854775807 - 1) == 0 { 1 } else { 2 }
+    if name == "small-stays" return u64.From(small(3, 9))
+    if name == "small-wraps" return u64.From(small(4294967290, 3))
+    if name == "fill-all" return fill(80, 0, 1)
+    if name == "fill-part" return fill(61, 7, 2)
+    if name == "fill-none" return fill(5, 9, 3)
+    if name == "fill-equal" return fill(9, 9, 3)
+    if name == "fill-ranges" return ranges() + 1
+    if name == "bytes" return bytes(64) + bytes(2) + bytes(3) + bytes(4)
+    0
+}
+
+fn main(args [String]) i32 {
+    print(format.U64(run(args[0])))
+    0
+}

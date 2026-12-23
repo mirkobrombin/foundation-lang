@@ -62,6 +62,11 @@ foreach(path IN ITEMS
     endif()
 endforeach()
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND
+        NOT EXISTS "${staging}/libexec/foundation/foundation-llvm.so")
+    message(FATAL_ERROR "installed SDK is missing its LLVM library")
+endif()
+
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E compare_files
         "${staging}/bin/foundationc${EXECUTABLE_SUFFIX}"

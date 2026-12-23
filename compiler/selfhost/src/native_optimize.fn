@@ -13,7 +13,7 @@ struct nativeCountedLoop {
 fn nativeLiteralUsize(&function firFunction, id u64) Option<u64> {
     const firExpression { value type span } = cExpressionAt(&function, id)
     discard span
-    if !type.kind.Matches("Usize") return .None
+    if type.kind != .Usize return .None
     match value {
         Integer(number): if number.negative {.None } else {.Some(number.magnitude) }
         _: .None
@@ -264,4 +264,146 @@ fn nativeTerminalLoop(
     const result = nativeExpand(&machine, &function, loop, plan, depth, false)
     nativeRestore(&machine.bounds, mark)
     result
+}
+
+fn nativePrivateFill(&function firFunction, base u64, limit u64) bool {
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const id = i
+        i += 1
+        match nativeOperand(&function, id) {
+            Closure(found): { discard found return false }
+            Call(call): {
+                if match call.kind { AddressOf: true _: false } return false
+            }
+            Ownership(loan): {
+                const local = nativeLocalID(&function, loan.operand) else {
+                    return false
+                }
+                if local == base || local == limit return false
+            }
+            _: {}
+        }
+    }
+    true
+}
+
+fn nativeFillSlot(
+    &machine nativeMachine,
+    &function firFunction,
+    target u64,
+    counter u64,
+    limit u64
+) Option<u64> {
+    if firExpressionTypeKind(&function, target) != .Usize {
+        return .None
+    }
+    const unary = match nativeOperand(&function, target) {
+        Unary(item): item
+        _: { return .None }
+    }
+    if !match unary.operation { Dereference: true _: false } return .None
+    const sum = match nativeOperand(&function, unary.operand) {
+        Binary(item): item
+        _: { return .None }
+    }
+    if !match sum.operation { Add: true _: false } return .None
+    const index = nativeLocalID(&function, sum.right) else { return .None }
+    if index != counter return .None
+    const field = match nativeOperand(&function, sum.left) {
+        Field(item): item
+        _: { return .None }
+    }
+    const base = nativeLocalID(&function, field.base) else { return .None }
+    const owner = cLocalTypeAt(&function, base)
+    if owner.kind != .StructValue || nativeAlias(&machine, base) {
+        return .None
+    }
+    const lane = nativeFieldStorage(&machine, &function, field) else {
+        return .None
+    }
+    if lane.stride != 8 || lane.bits != 0 return .None
+    if !nativePrivateFill(&function, base, limit) return .None
+    .Some(nativeSlot(&machine, base) + lane.offset)
+}
+
+fn nativeFillWords(&machine nativeMachine) void {
+    x64(&machine, 0x10f98348, 4)
+    x64(&machine, 0x0372, 2)
+    x64(&machine, 0xab48f3, 3)
+    // RCX is zero after rep stosq and for an empty range.
+    x64(&machine, 0x0ce3, 2)
+    x64(&machine, 0x078948, 3)
+    x64(&machine, 0x08c78348, 4)
+    x64(&machine, 0xc9ff48, 3)
+    x64(&machine, 0xf475, 2)
+}
+
+fn nativeFillPair(
+    &machine nativeMachine,
+    &function firFunction,
+    &body firBlock,
+    counter u64,
+    limit u64
+) bool {
+    if body.statements.len() != 2 || body.drops.len() != 0 return false
+    const last = cU64At(&body.statements, 1)
+    const update = match nativeStatementAt(&function, last) {
+        Assignment(item): item
+        _: { return false }
+    }
+    if !match update.operation { Add: true _: false } return false
+    const dest = nativeLocalID(&function, update.target) else { return false }
+    const step = nativeLiteralUsize(&function, update.value) else {
+        return false
+    }
+    if dest != counter || step != 1 return false
+    const first = cU64At(&body.statements, 0)
+    const store = match nativeStatementAt(&function, first) {
+        Assignment(item): item
+        _: { return false }
+    }
+    if !firPlainStore(store.operation) return false
+    const word = nativeLocalID(&function, store.value) else { return false }
+    if word == counter || nativeResident(&machine, word) == 0 return false
+    const slot = nativeFillSlot(&machine, &function, store.target,
+        counter, limit) else { return false }
+    nativeTransfer(&machine, limit, false, false)
+    nativeTransfer(&machine, counter, true, false)
+    x64(&machine, 0xc18948, 3)
+    x64(&machine, 0xbd8b48, 3)
+    x64(&machine, slot, 4)
+    nativeTransfer(&machine, word, false, false)
+    nativeFillWords(&machine)
+    nativeForget(&machine.bounds, counter)
+    machine.bounds.epoch += 1
+    true
+}
+
+fn nativeDynamicFill(
+    &machine nativeMachine,
+    &function firFunction,
+    &block firBlock,
+    before u64,
+    loop firWhileStatement
+) bool {
+    if machine.resume.allocation != 0 || machine.environment != 0 return false
+    if monomorphU64Present(machine.traceBlock) return false
+    if match machine.induction { None: false _: true } return false
+    const test = match nativeOperand(&function, loop.condition) {
+        Binary(item): item
+        _: { return false }
+    }
+    if !match test.operation { Less: true _: false } return false
+    const index = nativeLocalID(&function, test.left) else { return false }
+    if nativeResident(&machine, index) == 0 return false
+    const limit = nativeLocalID(&function, test.right) else { return false }
+    const type = cLocalTypeAt(&function, limit)
+    if index == limit || type.kind != .Usize return false
+    const start = nativeInitial(&function, &block, before, index) else {
+        return false
+    }
+    if start != 0 return false
+    var body = cBlockAt(&function, loop.body)
+    nativeFillPair(&machine, &function, &body, index, limit)
 }
