@@ -1,0 +1,140 @@
+import std.io
+import std.format
+
+@layout(c)
+struct Node { Id u32 X f64 Y f64 Eye f64 Next i32 }
+
+@layout(c)
+struct Tiny { A u8 B i32 }
+
+extern c fn down(value f64) f64 as floor
+extern c fn memory(count usize, size usize) *void as calloc
+
+fn toI32(value f64) i32 {
+    const whole = i32.From(value) else error { discard error return -7 }
+    whole
+}
+
+fn toU8(value f64) u8 {
+    const whole = u8.From(value) else error { discard error return 77 }
+    whole
+}
+
+fn toI64(value f64) i64 {
+    const whole = i64.From(value) else error { discard error return -9 }
+    whole
+}
+
+fn narrow(value i64) i32 {
+    const whole = i32.From(value) else error { discard error return -5 }
+    whole
+}
+
+fn unsigned(value i32) u32 {
+    const whole = u32.From(value) else error { discard error return 5 }
+    whole
+}
+
+fn size(value i32) usize {
+    const whole = usize.From(value) else error { discard error return 6 }
+    whole
+}
+
+fn signedWord(value u64) i64 {
+    const whole = i64.From(value) else error { discard error return -6 }
+    whole
+}
+
+fn tiny(value i32) i8 {
+    const whole = i8.From(value) else error { discard error return -8 }
+    whole
+}
+
+fn cells(count i32, step f64) i64 {
+    var total i64 = 0
+    var i i32 = 0
+    while i < count {
+        const cell = i32.From(down(f64.From(i) * step)) else error {
+            discard error
+            return -1
+        }
+        const index = usize.From(cell) else error {
+            discard error
+            i += 1
+            continue
+        }
+        total += i64.From(cell) * 3
+        if index > 40 { total += 1 }
+        i += 1
+    }
+    total
+}
+
+fn walk(nodes *const Node, count usize) f64 {
+    var total = 0.0
+    var i usize = 0
+    // SAFETY: The array holds `count` nodes.
+    unsafe {
+        while i < count {
+            const node = *(nodes + i)
+            total += node.X * 2.0 + node.Y - node.Eye + f64.From(node.Id) + f64.From(node.Next)
+            i += 1
+        }
+        const first = *nodes
+        const third = *(nodes + 2)
+        total = total * 100.0 + first.X + third.Y
+    }
+    total
+}
+
+fn small(items *const Tiny, count usize) i64 {
+    var total i64 = 0
+    var i usize = 0
+    // SAFETY: The array holds `count` items.
+    unsafe {
+        while i < count {
+            const item = *(items + i)
+            total = total * 10 + i64.From(item.A) + i64.From(item.B)
+            i += 1
+        }
+    }
+    total
+}
+
+fn show(value i64) void { discard io.WriteStdoutText(format.I64(value) + "\n") }
+
+fn main() i32 {
+    const zero = 0.0
+    const reals = [0.0, -0.0, 1.0, -1.0, 0.5, 255.0, 256.0, -3.0, 2147483647.0, 2147483648.0, -2147483648.0, -2147483649.0, 9223372036854774784.0, 9223372036854775808.0, -9223372036854775808.0, -9223372036854777856.0, 1.0 / zero, -1.0 / zero, zero / zero]
+    for value in reals {
+        show(i64.From(toI32(value)))
+        show(i64.From(toU8(value)))
+        show(toI64(value))
+    }
+    const words [10]i64 = [0, -1, 127, 128, -128, -129, 2147483647, 2147483648, -2147483648, -2147483649]
+    for value in words {
+        const part = narrow(value)
+        show(i64.From(part))
+        show(i64.From(unsigned(part)))
+        show(i64.From(tiny(part)))
+        show(if size(part) == 6 { 1 } else { 0 })
+    }
+    show(signedWord(9223372036854775807))
+    show(signedWord(9223372036854775808))
+    show(cells(100, 0.75))
+    show(cells(10, -0.75))
+    // SAFETY: The arrays hold three zeroed elements each and live until exit.
+    unsafe {
+        const nodes = pointerCast<*Node>(memory(3, 40))
+        *nodes = Node { Id = 1 X = 1.5 Y = 2.0 Eye = 0.25 Next = -3 }
+        *(nodes + 1) = Node { Id = 4000000000 X = -1.5 Y = 8.0 Eye = 0.5 Next = 7 }
+        *(nodes + 2) = Node { Id = 3 X = 100.0 Y = 2.75 Eye = 4.0 Next = 1 }
+        const items = pointerCast<*Tiny>(memory(3, 40))
+        *items = Tiny { A = 1 B = 2 }
+        *(items + 1) = Tiny { A = 250 B = -249 }
+        *(items + 2) = Tiny { A = 3 B = 4 }
+        show(toI64(walk(nodes, 3) * 4.0))
+        show(small(items, 3))
+    }
+    0
+}

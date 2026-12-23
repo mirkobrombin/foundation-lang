@@ -36,6 +36,7 @@ fn irCollectSplit(
     if renames.find(register, loop) != 0 return
     unit.registers += 1
     const split = unit.registers
+    if unit.isReal(register) { unit.markReal(split) }
     const next = renames.heads.at(register)
     const id = renames.entries.add(irRename {
         loop = loop
@@ -286,7 +287,7 @@ fn irFoldCompares(&unit irUnit) void {
         i += 1
         if block.end < block.start + 2 continue
         const branch = irReadInstruction(&unit, block.end - 1)
-        if !match branch.operation { Branch: true _: false } || branch.memory ||
+        if !match branch.operation { Branch: true _: false } || branch.memory || branch.real ||
             branch.right != 0 || !irFitsImmediate(branch.literal, branch.wide) ||
             readers.at(branch.left) != 1 continue
         var at = block.end - 2
@@ -313,6 +314,7 @@ fn irVacant(&unit irUnit, at u64) bool {
 
 /// Allocate, split what stayed in the frame around its loops, and allocate again.
 fn irSettle(&unit irUnit) irAllocation {
+    irFoldWhole(&unit)
     irArrange(&unit, true)
     irClean(&unit)
     if irFillLoops(&unit) { irArrange(&unit, true) }

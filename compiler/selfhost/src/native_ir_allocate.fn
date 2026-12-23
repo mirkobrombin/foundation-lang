@@ -16,6 +16,8 @@ struct irAllocation {
     segments wordTable = newWordTable()
     slotCount u64 = 0
     saved u64 = 0
+    // Rows of physical registers: the vector registers follow row 16.
+    rows u64 = 17
 }
 
 struct irLiveness {
@@ -445,6 +447,7 @@ fn irCovers(&allocation irAllocation, register u64, position u64) bool {
 }
 
 fn irClobbersData(instruction irInstruction) bool {
+    if instruction.real return false
     match instruction.operation {
         Divide: true
         Multiply: !instruction.signed && instruction.trap != 0
@@ -454,6 +457,7 @@ fn irClobbersData(instruction irInstruction) bool {
 
 /// Whether the emitter always writes RCX for this instruction.
 fn irClobbersCounter(instruction irInstruction) bool {
+    if instruction.real return false
     const literal = instruction.right == 0 &&
         !irFitsImmediate(instruction.literal, instruction.wide)
     match instruction.operation {
@@ -536,11 +540,11 @@ fn irCounterConflicts(&unit irUnit, &allocation irAllocation, &counters wordTabl
     found
 }
 
-fn irCalls(&unit irUnit, operation irOperation) bool {
-    match operation {
+/// A library links its frame with a call, right before the first call it makes.
+fn irCalls(&unit irUnit, instruction irInstruction) bool {
+    match instruction.operation {
         Call: true
-        Enter: unit.library
-        Leave: unit.library
+        Enter: unit.library && instruction.signed
         _: false
     }
 }
@@ -553,7 +557,38 @@ fn irCandidate(rank u64) u64 {
 }
 
 fn irPreserved(physical u64) bool {
-    physical == 3 || physical >= 12
+    physical == 3 || physical >= 12 && physical < 16
+}
+
+/// Row 17 stands for XMM0. The emitter keeps XMM0 and XMM1 as scratch registers.
+fn irVectorRow() u64 { 17 }
+
+fn irVectorCandidate(rank u64) u64 { irVectorRow() + 2 + rank }
+
+/// Where the C convention passes values: six general registers, eight vector
+/// registers and then the stack.
+struct irPassing {
+    words u64 = 0
+    reals u64 = 0
+    stack u64 = 0
+
+    /// The row of the physical register, or 33 and more for a place on the stack.
+    fn next(&self, real bool, stacked bool) u64 {
+        if stacked {
+            self.stack += 1
+            return 32 + self.stack
+        }
+        if real && self.reals < 8 {
+            self.reals += 1
+            return irVectorRow() + self.reals - 1
+        }
+        if !real && self.words < 6 {
+            self.words += 1
+            return nativeArgumentRegister(self.words - 1)
+        }
+        self.stack += 1
+        32 + self.stack
+    }
 }
 
 struct irDemand {
@@ -592,8 +627,12 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
     }
     var operands = newWordTable()
     var i u64 = 0
-    while i < unit.parameters.len() && i < 6 {
-        demand.hint(unit.parameters.at(i), nativeArgumentRegister(i), true, irWeightUnit())
+    var passing = irPassing {}
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        const register = value.register
+        const place = passing.next(unit.isReal(register), value.stacked)
+        if place < 33 { demand.hint(register, place, true, irWeightUnit()) }
         i += 1
     }
     i = 0
@@ -612,7 +651,10 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                 k += 1
             }
             if instruction.target != 0 {
-                demand.weigh(instruction.target, weight)
+                // A float in the frame is stored and then waited for. One that a
+                // loop only reads is part of the instruction that uses it.
+                const copies u64 = if unit.isReal(instruction.target) { 2 } else { 1 }
+                demand.weigh(instruction.target, weight * copies)
                 match instruction.operation {
                     Copy: demand.pair(instruction.target, instruction.left, weight)
                     Load: {}
@@ -622,7 +664,7 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                     _: demand.pair(instruction.target, instruction.left, weight)
                 }
             }
-            if irCalls(&unit, instruction.operation) {
+            if irCalls(&unit, instruction) {
                 discard demand.crossings.add(at * 2 + 1)
                 discard demand.crossings.add(weight)
             }
@@ -633,10 +675,12 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
             if match instruction.operation { Call: true _: false } {
                 const call = irReadCall(&unit, instruction.call)
                 k = 0
-                while k < call.count && k < 6 {
+                passing = irPassing {}
+                while k < call.count {
                     const value = irReadArgument(&unit, call.first + k)
-                    if value.register != 0 {
-                        demand.hint(value.register, nativeArgumentRegister(k), true, weight)
+                    const place = passing.next(unit.isReal(value.register), value.stacked)
+                    if value.register != 0 && place < 33 {
+                        demand.hint(value.register, place, true, weight)
                     }
                     k += 1
                 }
@@ -742,7 +786,7 @@ fn irOverlaps(&allocation irAllocation, &occupied irOccupied, row u64, register 
 /// How much each physical register would save the copies of a register.
 fn irHintBonuses(&allocation irAllocation, &demand irDemand, register u64, &bonuses wordTable) void {
     var physical u64 = 0
-    while physical < 16 {
+    while physical < bonuses.len() {
         bonuses.set(physical, 0)
         physical += 1
     }
@@ -768,6 +812,7 @@ fn irAllocate(&unit irUnit) irAllocation {
         homes = newWordTable()
         slots = newWordTable()
         heads = zeroWords(unit.registers + 1)
+        rows = if unit.reals.len() == 0 { 17 } else { 33 }
     }
     irBuildSegments(&unit, &plan)
     var busy = newWordTable()
@@ -781,7 +826,7 @@ fn irAllocate(&unit irUnit) irAllocation {
         plan.slots = zeroWords(unit.registers + 1)
         plan.slotCount = 0
         plan.saved = 0
-        var occupied = irOccupied { words = words bits = zeroWords(words * 17) }
+        var occupied = irOccupied { words = words bits = zeroWords(words * plan.rows) }
         irReserveClobbers(&occupied, &busy, &known)
         irAssignHomes(&unit, &plan, &demand, &sorted, &occupied, tries < 3)
         if tries == 3 || !irCounterConflicts(&unit, &plan, &known) return plan
@@ -843,12 +888,12 @@ fn irMoveCosts(
     &costs wordTable
 ) u64 {
     var fixed u64 = 0
-    var bonuses = zeroWords(16)
+    var bonuses = zeroWords(allocation.rows)
     var holder u64 = 0
     while holder + 1 < allocation.homes.len() {
         holder += 1
         const home = allocation.homes.at(holder)
-        if home == 0 || ((fixed >> (home - 1)) & 1) != 0 ||
+        if home == 0 || home > 16 || ((fixed >> (home - 1)) & 1) != 0 ||
             !irMeets(&allocation, register, holder) continue
         if irOverlaps(&allocation, &occupied, 1, holder) {
             fixed = fixed | (irBit() << (home - 1))
@@ -929,7 +974,7 @@ fn irAssignHomes(
     &occupied irOccupied,
     exchange bool
 ) void {
-    var bonuses = zeroWords(16)
+    var bonuses = zeroWords(allocation.rows)
     var i u64 = 0
     while i < sorted.len() {
         const register = sorted.at(i)
@@ -941,9 +986,11 @@ fn irAssignHomes(
         // Costs start at an offset so that a bonus never goes below zero.
         const offset u64 = 1 << 40
         var bestCost = offset + weight
+        const real = unit.isReal(register)
+        const ranks u64 = if real { 14 } else { 12 }
         var rank u64 = 0
-        while rank < 12 {
-            const physical = irCandidate(rank)
+        while rank < ranks {
+            const physical = if real { irVectorCandidate(rank) } else { irCandidate(rank) }
             rank += 1
             const preserved = irPreserved(physical)
             const used = (allocation.saved >> physical) & 1
@@ -956,10 +1003,10 @@ fn irAssignHomes(
             best = physical
             bestCost = total
         }
-        if best == 16 && exchange {
+        if best == 16 && exchange && !real {
             best = irExchange(&allocation, &demand, &occupied, register, crossed)
         }
-        if best < 16 {
+        if best != 16 {
             allocation.homes.set(register, best + 1)
             if irPreserved(best) { allocation.saved = allocation.saved | (irBit() << best) }
             irReserveAll(&allocation, &occupied, register, best)

@@ -1,7 +1,7 @@
 package foundation.compiler
 
 fn irWordKind(kind semanticTypeKind) bool {
-    nativeScalar(kind) || kind == .Raw || kind == .RawConst
+    nativeScalar(kind) || kind == .F64 || kind == .Raw || kind == .RawConst
 }
 
 fn irFieldKind(&program firProgram, declaration u64, field u64) semanticTypeKind {
@@ -75,13 +75,76 @@ fn irOrdinaryFunction(&function firFunction) bool {
         !function.sharedExport && !function.sessionDefinition
 }
 
+fn irArgumentLimit() u64 { 24 }
+
+/// The mathematical function that an immutable local names for its whole life.
+fn irNamedOperation(&program firProgram, &function firFunction, local u64) Option<u64> {
+    if local >= function.locals.len() return .None
+    const declaration = cLocalAt(&function, local)
+    if declaration.mutableBinding || declaration.captured return .None
+    var type = cLocalTypeAt(&function, local)
+    if !isCSemanticFunction(&type) return .None
+    var i u64 = 0
+    while i < function.statements.len() {
+        const id = i
+        i += 1
+        const initializer = match nativeStatementAt(&function, id) {
+            Variable(item): { if item.local != local { continue } item.initializer }
+            _: { continue }
+        }
+        return irOperationValue(&program, &function, initializer)
+    }
+    .None
+}
+
+/// The target of an expression that only names a mathematical function.
+fn irOperationValue(&program firProgram, &function firFunction, id u64) Option<u64> {
+    match nativeOperand(&function, id) {
+        FunctionValue(item): {
+            if item.typeArguments.len() != 0 return .None
+            if !irOperationPresent(irMathOperation(&program, item.function)) return .None
+            .Some(item.function)
+        }
+        _: .None
+    }
+}
+
+fn irNamed(found Option<u64>) bool {
+    match found { Some(id): { discard id true } None: false }
+}
+
+/// Call a mathematical function directly when a local names it. Such a
+/// function never enters a frame, so traces stay the same.
+fn irFoldNamedCall(&program firProgram, &function firFunction, id u64) void {
+    const local = match nativeOperand(&function, id) {
+        Call(call): { if !cCallKindFunctionValue(call.kind) { return } call.local }
+        _: { return }
+    }
+    const target = irNamedOperation(&program, &function, local) else { return }
+    const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    const firExpression { value type span } = taken
+    var folded = value
+    match folded {
+        Call(found): {
+            var call = found
+            call.kind = .Function
+            call.function = target
+            function.expressions.restore(id, $own firExpression {
+                value = .Call($call) type = type span = span
+            })
+        }
+        _: panic("FIR call changed its form")
+    }
+}
+
 fn irAcceptedLocals(&machine nativeMachine, &program firProgram, &function firFunction) bool {
     var i u64 = 0
     while i < function.locals.len() {
         const local = cLocalAt(&function, i)
         if local.captured || local.sessionImport || local.sessionSlot != "" return false
         var type = cLocalTypeAt(&function, i)
-        if !irAcceptedType(&machine, &program, &type, true) return false
+        if !irAcceptedType(&machine, &program, &type, true) && !irErrorLocal(&function, i) &&
+            !irNamed(irNamedOperation(&program, &function, i)) return false
         i += 1
     }
     true
@@ -93,6 +156,10 @@ fn irRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
     const imported = !selected.hasBody
     program.functions.restore(id, $selected)
     imported && firFrameRuntimeLeaf(&program, id, callerPackage)
+}
+
+fn irOperationPresent(operation Option<irOperation>) bool {
+    match operation { Some(found): { discard found true } None: false }
 }
 
 fn irAcceptedCall(
@@ -114,8 +181,9 @@ fn irAcceptedCall(
         Function: {}
         _: { return false }
     }
-    if call.typeArguments.len() != 0 || call.arguments.len() > 12 return false
+    if call.typeArguments.len() != 0 || call.arguments.len() > irArgumentLimit() return false
     if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
+    if irOperationPresent(irMathOperation(&program, call.function)) return true
     const selected = program.functions.take(call.function) else { return false }
     var callee = selected
     const accepted = if callee.hasBody {
@@ -139,6 +207,7 @@ fn irAcceptedForm(&value firExpressionValue) irForm {
     match value {
         Integer(item): { discard item irForm.Plain }
         Boolean(item): { discard item irForm.Plain }
+        Floating(item): { discard item irForm.Plain }
         StringValue(item): { discard item irForm.Text }
         Local(item): { discard item irForm.Plain }
         Read(item): { discard item irForm.Plain }
@@ -153,6 +222,7 @@ fn irAcceptedForm(&value firExpressionValue) irForm {
             _: .Plain
         }
         Call(item): { discard item irForm.Call }
+        FunctionValue(item): { discard item irForm.Plain }
         _: .Refused
     }
 }
@@ -168,6 +238,7 @@ fn irAcceptedExpressions(
     while i < function.expressions.len() {
         // The stack path folds these in place too, so fold before any decision.
         nativePlanLayoutQuery(&machine, &program, &function, i)
+        irFoldNamedCall(&program, &function, i)
         const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
         var expression = taken
         const form = irAcceptedForm(&expression.value)
@@ -192,11 +263,21 @@ fn irAcceptedExpressions(
             discard value
             discard span
             var type = source
-            if !irAcceptedType(&machine, &program, &type, true) return false
+            if !irAcceptedType(&machine, &program, &type, true) &&
+                !irUnkeptExpression(&function, i) &&
+                !irNamed(irOperationValue(&program, &function, i)) return false
         }
         i += 1
     }
     true
+}
+
+/// A conversion that an else block unwraps, or its error.
+fn irUnkeptExpression(&function firFunction, id u64) bool {
+    match irLocalOf(&function, id) {
+        Some(local): irErrorLocal(&function, local)
+        None: irCheckedPresent(irCheckedSite(&function, id))
+    }
 }
 
 fn irAcceptedStatements(&function firFunction) bool {
@@ -204,6 +285,7 @@ fn irAcceptedStatements(&function firFunction) bool {
     while i < function.statements.len() {
         const accepted = match nativeStatementAt(&function, i) {
             Variable(item): { discard item true }
+            LetElse(item): irCheckedPresent(irCheckedSite(&function, item.initializer))
             Assignment(item): { discard item true }
             Expression(item): !item.display
             Discard(item): { discard item true }
@@ -265,11 +347,9 @@ fn irAcceptedFunction(
         optionStringPresent(copyFirStringOption(function.testName)) return false
     if !irWrittenBody(&function) return false
     if function.expressions.len() > 1200 || function.locals.len() > 200 ||
-        function.parameters.len() > 12 || !firHasEntryBlock(&function) return false
+        function.parameters.len() > irArgumentLimit() || !firHasEntryBlock(&function) return false
     if function.returnType.kind != .Void && function.returnType.kind != .Never {
         if !irAcceptedType(&machine, &program, &function.returnType, false) return false
-        if level == 0 && function.returnType.kind == .StructValue &&
-            !nativeIndirectResult(&machine, &function.returnType) return false
     }
     irAcceptedLocals(&machine, &program, &function) && irAcceptedStatements(&function) &&
         irAcceptedExpressions(&machine, &program, &function, level)
@@ -364,6 +444,7 @@ fn irQuiet(&function firFunction, id u64, depth u64) bool {
     match nativeOperand(&function, id) {
         Integer(item): { discard item true }
         Boolean(item): { discard item true }
+        Floating(item): { discard item true }
         Local(item): { discard item true }
         Read(item): { discard item true }
         Move(item): { discard item true }

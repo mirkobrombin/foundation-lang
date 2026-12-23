@@ -1,0 +1,43 @@
+if(NOT COMPILER OR NOT SOURCES OR NOT WORK OR NOT BACKENDS)
+    message(FATAL_ERROR "backend agreement test requires COMPILER, SOURCES, WORK and BACKENDS")
+endif()
+
+string(REPLACE "," ";" backends "${BACKENDS}")
+string(REPLACE "," ";" modes "${MODES}")
+list(PREPEND modes "")
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+
+function(check_program source)
+    get_filename_component(name "${source}" NAME_WE)
+    foreach(backend IN LISTS backends)
+        execute_process(COMMAND "${COMPILER}" build "${source}" --backend ${backend}
+            -o "${WORK}/${name}-${backend}"
+            RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 120)
+        if(NOT status STREQUAL "0")
+            message(FATAL_ERROR "${name}: ${backend} build failed: ${errors}")
+        endif()
+    endforeach()
+    foreach(mode IN LISTS modes)
+        set(expected "")
+        foreach(backend IN LISTS backends)
+            execute_process(COMMAND "${WORK}/${name}-${backend}" ${mode}
+                RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 30)
+            set(actual "exit ${status}\n${output}\n${errors}")
+            if(expected STREQUAL "")
+                set(expected "${actual}")
+            elseif(NOT actual STREQUAL expected)
+                message(FATAL_ERROR
+                    "${name} ${mode}: ${backend} differs\nexpected ${expected}\nactual ${actual}")
+            endif()
+        endforeach()
+        if(mode STREQUAL "" AND NOT expected MATCHES "^exit 0\n")
+            message(FATAL_ERROR "${name}: ${expected}")
+        endif()
+    endforeach()
+endfunction()
+
+string(REPLACE "," ";" sources "${SOURCES}")
+foreach(source IN LISTS sources)
+    check_program("${source}")
+endforeach()

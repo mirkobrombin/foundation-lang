@@ -149,6 +149,17 @@ struct nativeUnitReader {
         var sites = nativeSites {}
         if !self.references(data, code, &sites.calls, false) return .None
         if !self.references(data, code, &sites.literals, true) return .None
+        const reals = self.count(data, 12) else { return .None }
+        while sites.reals.len() < reals {
+            const offset = self.word(data) else { return .None }
+            if !self.layout.rel32(code, offset, .Real) return .None
+            const low = self.word(data) else { return .None }
+            const high = self.word(data) else { return .None }
+            discard sites.reals.add(nativeRealSite {
+                offset = offset
+                bits = low | (high << 32)
+            })
+        }
         const direct = self.count(data, 16) else { return .None }
         while sites.direct.len() < direct {
             const site = self.direct(data, code, &keys) else { return .None }

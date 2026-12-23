@@ -1,0 +1,56 @@
+fn log(value i32) void {
+    print(if value == 1 { "one" } else { "other" })
+}
+
+fn keep<R>(visitor fn(i32) R) R {
+    var result Option<R> = .None
+    result = .Some(visitor(1))
+    match result {
+        None: panic("nothing came back")
+        Some(value): value
+    }
+}
+
+fn hold<R>(visitor fn(i32) R) R {
+    const value = visitor(2)
+    value
+}
+
+fn storeInto<R>(visitor fn(i32) R, &result Option<R>) void {
+    const run = fn() void capture(visitor, &result) {
+        result = .Some(visitor(1))
+    }
+    run()
+}
+
+fn stored<R>(visitor fn(i32) R) void {
+    var result Option<R> = .None
+    storeInto<R>(visitor, &result)
+    match result {
+        None: print("empty")
+        Some(value): {
+            discard value
+            print("full")
+        }
+    }
+}
+
+fn attempt<R>(visitor fn(i32) R, fail bool) Result<R, String> {
+    if fail return .Err("failed")
+    .Ok(visitor(1))
+}
+
+fn main() i32 {
+    keep<void>(log)
+    hold<void>(log)
+    stored<void>(log)
+    match attempt<void>(log, false) {
+        Ok: print("ok")
+        Err(error): print(error)
+    }
+    match attempt<void>(log, true) {
+        Ok: print("ok")
+        Err(error): print(error)
+    }
+    0
+}

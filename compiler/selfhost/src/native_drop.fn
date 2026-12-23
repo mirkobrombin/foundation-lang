@@ -12,8 +12,58 @@ struct nativeDropSite {
     kind nativeDropKind
 }
 
+fn nativeNoPlace() sourceSpan {
+    sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+}
+
+/// Show the current statement in the trace when a destructor fails. Shared drop code has
+/// no place, because it runs in the frame of its caller.
+fn nativeDropPlace(&machine nativeMachine) void {
+    if machine.place.line == 0 return
+    const place = machine.place
+    x64Location(&machine, place)
+}
+
+/// Release a value from code that the runtime calls. It has no frame of its own to describe.
+fn nativeSharedDrop(&machine nativeMachine, field nativeStorage) void {
+    const place = replace machine.place with nativeNoPlace()
+    nativeDropAt(&machine, field)
+    machine.place = place
+}
+
+/// Whether releasing a value can run a destructor written in the program.
+fn nativeDropsCode(&machine nativeMachine, cleanup nativeCleanup) bool {
+    match cleanup {
+        Trivial: false
+        StringValue: false
+        Embedded(id): nativeRecordDropsCode(&machine, id)
+        Pointer(id): nativeRecordDropsCode(&machine, id)
+        Variant(id): {
+            if id >= machine.variants.len() return true
+            const state = machine.variants.take(id) else { return true }
+            machine.variants.restore(id, state)
+            match state {
+                Ready(plan): plan.custom
+                _: true
+            }
+        }
+        Owned(id): {
+            const payload = machine.owned.take(id) else { panic("missing owned storage") }
+            machine.owned.restore(id, payload)
+            nativeDropsCode(&machine, payload.cleanup)
+        }
+        _: true
+    }
+}
+
+fn nativeRecordDropsCode(&machine nativeMachine, id u64) bool {
+    const plan = nativeKnownRecord(&machine, id) else { return true }
+    plan.custom
+}
+
 fn nativeDropAt(&machine nativeMachine, field nativeStorage) void {
     if match field.cleanup { Trivial: true _: false } return
+    if nativeDropsCode(&machine, field.cleanup) { nativeDropPlace(&machine) }
     const count = field.count * field.leaves
     const stride = field.stride / field.leaves
     if count == 1 {

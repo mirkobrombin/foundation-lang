@@ -1217,13 +1217,13 @@ test("grammar and completions track compiler keywords", () => {
         path.join(extensionRoot, "syntaxes/foundation.tmLanguage.json"),
         "utf8"
     );
-    const recognizedKeywords = [...lexer.matchAll(/if value == "(\w+)" return \.Some\(\./g)]
+    const recognizedKeywords = [...lexer.matchAll(/if value == "(\w+)" return \.[A-Z]/g)]
         .map((match) => match[1]);
     const compilerKeywords = recognizedKeywords.filter((keyword) => keyword !== "let");
     const completionLabels = new Set(staticCompletions.map((entry) => entry.label));
     const completionByLabel = new Map(staticCompletions.map((entry) => [entry.label, entry]));
 
-    assert.deepEqual(compilerKeywords, [
+    assert.deepEqual(compilerKeywords.toSorted(), [
         "package",
         "import",
         "as",
@@ -1269,7 +1269,7 @@ test("grammar and completions track compiler keywords", () => {
         "edit",
         "true",
         "false"
-    ]);
+    ].toSorted());
     for (const keyword of compilerKeywords) {
         assert.match(grammar, new RegExp(`\\b${keyword}\\b`));
         assert.ok(completionLabels.has(keyword));

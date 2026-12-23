@@ -1,0 +1,111 @@
+import std.io
+import std.format
+
+struct Pair { A u32 B u32 }
+
+struct Bounds { Low i32 High i32 Left i32 Right i32 }
+
+struct Mix { Value f64 Count i32 Flag bool }
+
+struct Turn { Count i64 Value f64 }
+
+struct Point { X f64 Y f64 }
+
+struct Body { Id u32 Team u32 X f64 Y f64 Tag u8 Far i16 }
+
+fn deep(n i32) i64 { if n <= 0 { 0 } else { i64.From(n) + deep(n - 1) } }
+
+fn pair(value Pair, n i32) i64 {
+    const more = if n > 0 { pair(Pair { A = value.B B = value.A + 1 }, n - 1) } else { 0 }
+    more * 3 + i64.From(value.A) - i64.From(value.B)
+}
+
+fn bounds(x i32, n i32) Bounds {
+    if n > 0 {
+        const next = bounds(x + 1, n - 1)
+        return Bounds { Low = next.High High = next.Low - 1 Left = next.Right Right = next.Left + x }
+    }
+    Bounds { Low = -x High = x Left = x * 2 Right = -7 }
+}
+
+fn mix(value Mix, n i32) Mix {
+    if n > 0 {
+        return mix(Mix { Value = value.Value * 1.5 Count = value.Count - 3 Flag = !value.Flag }, n - 1)
+    }
+    value
+}
+
+fn turn(value Turn, n i32) Turn {
+    if n > 0 { return turn(Turn { Count = value.Count + 2 Value = value.Value - 0.5 }, n - 1) }
+    value
+}
+
+fn point(value Point, n i32) Point {
+    if n > 0 { return point(Point { X = value.Y Y = value.X + 1.0 }, n - 1) }
+    value
+}
+
+fn body(value Body, n i32) Body {
+    if n > 0 {
+        var next = value
+        next.Id += 1
+        next.X = next.X * 2.0
+        next.Tag = 200
+        next.Far = -300
+        return body(next, n - 1)
+    }
+    value
+}
+
+fn many(
+    a i32, first Point, b i64, second Bounds, third Body, c f64, fourth Point, fifth Point,
+    d i32, sixth Pair, seventh Point, e f64, eighth Mix, n i32
+) f64 {
+    if n > 0 {
+        return many(a + 1, fourth, b - 1, second, third, e, first, seventh,
+            d * 2, Pair { A = sixth.B B = sixth.A }, fifth, c, eighth, n - 1)
+    }
+    f64.From(a) + first.X * 2.0 + first.Y * 3.0 + f64.From(second.Low) + f64.From(second.Right) * 5.0 +
+        f64.From(third.Id) + third.X + third.Y * 7.0 + c * 11.0 + fourth.X + fourth.Y * 13.0 + fifth.X * 17.0 +
+        f64.From(d) + f64.From(sixth.A) * 19.0 + f64.From(sixth.B) + seventh.Y * 23.0 + e +
+        eighth.Value * 29.0 + f64.From(eighth.Count) + f64.From(third.Far) + f64.From(third.Tag)
+}
+
+fn show(name String, value i64) void { discard io.WriteStdoutText(name + " " + format.I64(value) + "\n") }
+
+fn whole(value f64) i64 {
+    const scaled = i64.From(value * 1024.0) else error { discard error return -1 }
+    scaled
+}
+
+fn main() i32 {
+    show("deep", deep(10))
+    show("pair", pair(Pair { A = 7 B = 9 }, 9))
+    const made = bounds(5, 6)
+    show("low", i64.From(made.Low))
+    show("high", i64.From(made.High))
+    show("left", i64.From(made.Left))
+    show("right", i64.From(made.Right))
+    const mixed = mix(Mix { Value = 3.0 Count = -4 Flag = true }, 5)
+    show("value", whole(mixed.Value))
+    show("count", i64.From(mixed.Count))
+    show("flag", if mixed.Flag { 1 } else { 0 })
+    const turned = turn(Turn { Count = 40 Value = 8.25 }, 3)
+    show("turn", turned.Count)
+    show("turned", whole(turned.Value))
+    const moved = point(Point { X = 1.25 Y = -2.0 }, 7)
+    show("x", whole(moved.X))
+    show("y", whole(moved.Y))
+    const start = Body { Id = 9 Team = 4 X = 0.25 Y = -3.5 Tag = 3 Far = 12 }
+    const grown = body(start, 4)
+    show("id", i64.From(grown.Id))
+    show("team", i64.From(grown.Team))
+    show("bodyx", whole(grown.X))
+    show("bodyy", whole(grown.Y))
+    show("tag", i64.From(grown.Tag))
+    show("far", i64.From(grown.Far))
+    const total = many(1, Point { X = 1.0 Y = 2.0 }, 3, made, grown, 4.0, Point { X = 5.0 Y = 6.0 },
+        Point { X = 7.0 Y = 8.0 }, 9, Pair { A = 10 B = 11 }, Point { X = 12.0 Y = 13.0 }, 14.0, mixed, 3)
+    show("many", whole(total))
+    0
+}

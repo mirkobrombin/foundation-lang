@@ -115,7 +115,7 @@ fn nativeChannelSlots(
         const skip = x64Branch(&machine, 0xe9)
         const release = machine.stream.len()
         x64(&machine, 0x55, 1)
-        nativeDropAt(&machine, payload)
+        nativeSharedDrop(&machine, payload)
         x64(&machine, 0xc35d, 2)
         x64PatchHere(&machine, skip)
         nativeTaskAddress(&machine, 0x158d48, release)
@@ -141,7 +141,7 @@ fn nativeEndpointValue(
     id u64,
     depth u64
 ) bool {
-    if depth > 64 return false
+    if depth > nativeDepthLimit() return false
     const firExpression { value type span } = firExpressionAt(&function, id)
     if !nativeEndpoint(type.kind) return false
     match value {
@@ -284,7 +284,9 @@ fn nativeChannelPoll(
     if match held.cleanup { Trivial: false _: true } {
         x64(&machine, 0xbd8d48, 3)
         x64(&machine, address, 4)
+        const place = replace machine.place with span
         nativeDropAt(&machine, held)
+        machine.place = place
     }
     x64PatchHere(&machine, success)
     !machine.failed

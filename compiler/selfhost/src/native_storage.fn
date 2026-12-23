@@ -111,6 +111,9 @@ fn nativeStagingStorage(
     .Some(storage)
 }
 
+/// The parser accepts 1024 nodes in one expression and 128 nested blocks.
+fn nativeDepthLimit() u64 { 1280 }
+
 /// Frame offsets are signed 32-bit displacements, so one value stays well below their range.
 fn nativeStorageLimit() u64 { 268435456 }
 
@@ -142,6 +145,7 @@ fn nativeFieldAt(&machine nativeMachine, index u64) nativeStorage {
 struct nativeVariantInfo {
     alignment u64 = 8
     managed bool = false
+    custom bool = false
     stride u64 = 16
     pair bool = true
 }
@@ -176,7 +180,7 @@ fn nativeVariantLayout(
     id u64,
     depth u64
 ) Option<nativeVariantInfo> {
-    if id >= program.enums.len() || depth > 64 return .None
+    if id >= program.enums.len() || depth > nativeDepthLimit() return .None
     while machine.variants.len() <= id { discard machine.variants.add(.Unknown) }
     const state = machine.variants.take(id) else { return .None }
     match state {
@@ -230,13 +234,22 @@ fn nativeComputeVariant(
     id u64,
     depth u64
 ) Option<nativeVariantInfo> {
-    if id >= program.enums.len() || depth > 64 return .None
+    if id >= program.enums.len() || depth > nativeDepthLimit() return .None
     const count = firEnumVariantCount(&program, id)
     var tag u64 = 0
     var layout = nativeVariantInfo {}
     while tag < count {
         var type = firEnumPayloadType(&program, id, tag)
-        if firTypeRequiresDrop(&program, &type) { layout.managed = true }
+        if firTypeRequiresDrop(&program, &type) {
+            layout.managed = true
+            if type.kind == .Own { layout.custom = true }
+            if type.kind != .StringValue && type.kind != .Own {
+                const storage = nativeStorageFor(&machine, &program, &type, depth) else {
+                    return .None
+                }
+                if nativeDropsCode(&machine, storage.cleanup) { layout.custom = true }
+            }
+        }
         const width = nativePayloadBytes(&machine, &program, &type, &layout, depth) else {
             return .None
         }
@@ -471,7 +484,7 @@ fn nativeStoreElement(
     target u64,
     stride u64
 ) bool {
-    if machine.aggregateDepth >= 64 return false
+    if machine.aggregateDepth >= nativeDepthLimit() return false
     machine.aggregateDepth += 1
     const ok = nativeInitializeElement(&machine, &function, id, target, stride)
     machine.aggregateDepth -= 1

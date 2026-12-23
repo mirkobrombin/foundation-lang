@@ -241,7 +241,7 @@ fn nativeDirect(
     depth u64,
     result nativeCallResult
 ) bool {
-    if depth > 128 return false
+    if depth > nativeDepthLimit() return false
     const base = machine.frameBytes
     const loans = machine.loans.len()
     const mark = machine.construction.mark()
@@ -333,7 +333,9 @@ fn nativeDirect(
     if pending {
         machine.construction.delivered(mark)
     } else {
+        const place = replace machine.place with span
         nativeReleaseLoans(&machine, loans)
+        machine.place = place
         machine.construction.complete(mark)
         machine.frameBytes = base
     }
@@ -553,7 +555,10 @@ fn nativeCompileFunction(
     const size = nativeStack(&machine, &program, &function) else { return false }
     nativePlanStaging(&machine, &program, &function)
     if function.taskFunction && !nativeTaskFactory(&machine, &function, &target) return false
-    if !nativeFunctionBody(&machine, &program, &function, input, size) return false
+    machine.place = function.sourceSpan
+    const complete = nativeFunctionBody(&machine, &program, &function, input, size)
+    machine.place = nativeNoPlace()
+    if !complete return false
     if machine.frameBytes != size || machine.failed ||
         machine.loans.len() != 0 || machine.construction.mark() != 0 return false
     const at = machine.frameOperand

@@ -402,6 +402,16 @@ void fdn_frame_enter(fdn_frame *frame, const char *package_name, const char *fun
 #endif
 }
 
+fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const char *function_name,
+                           const char *source_file, uint32_t line, uint32_t column) {
+    fdn_frame_enter(frame, package_name, function_name, source_file, line, column);
+#if defined(FOUNDATION_FREESTANDING)
+    return (fdn_frame **)&fdn_hook_context()->fdn_reserved[0];
+#else
+    return &fdn_frame_current_slot;
+#endif
+}
+
 fdn_frame *fdn_frame_current(void) {
 #if defined(FOUNDATION_FREESTANDING)
     return (fdn_frame *)fdn_hook_context()->fdn_reserved[0];

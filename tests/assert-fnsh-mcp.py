@@ -40,6 +40,10 @@ if len(sys.argv) > 3:
     ]:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+    library = Path("libexec/foundation/foundation-llvm.so")
+    if (compiler.parent / library).exists():
+        (sdk / library).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(compiler.parent / library, sdk / library)
     fnsh = bin_dir / "fnsh"
 system = directory / "system" / "fnsh"
 user = directory / "user" / "fnsh"

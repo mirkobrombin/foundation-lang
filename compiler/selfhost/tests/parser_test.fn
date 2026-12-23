@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.collections
 
 test "parser builds a program with stable expression precedence" {
@@ -432,9 +433,9 @@ test "arena and token storage preserve stable indexes" {
     expect(values.add($replacement) == 65)
 
     var source = "name"
-    const scanResult { tokens diagnostics } = scan($source, 53)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(source), 53)
     expect(!diagnostics.hasErrors())
-    var buffer = newTokenBuffer($tokens)
+    var buffer = tokens
     const before = buffer.snapshot(0)
     const again = buffer.snapshot(0)
     expect(before.text == "name")
@@ -505,7 +506,7 @@ fn parseForTarget(
     target targetPlatform,
     sourceID u64
 ) own parseResult {
-    const scanResult { tokens diagnostics } = scan($source, sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(source), sourceID)
     parse($tokens, $diagnostics, true, target)
 }
 
@@ -658,7 +659,7 @@ fn countConditionalExpressions(&program program) u64 {
         if conditional {
             count += 1
         }
-        program.expressions.restore(index, $expressionNode {
+        program.expressions.restore(index, $own expressionNode {
             value = inspectedValue span = span
         })
         index += 1
@@ -739,7 +740,7 @@ fn expectIntegerSign(
     match value {
         Integer(value): {
             expect(value.negative == negative)
-            program.expressions.restore(id, $expressionNode {
+            program.expressions.restore(id, $own expressionNode {
                 value = .Integer(value) span = span
             })
         }
@@ -761,7 +762,7 @@ fn expectFloatingText(
     match value {
         Floating(value): {
             expect(value.text == expected)
-            program.expressions.restore(id, $expressionNode {
+            program.expressions.restore(id, $own expressionNode {
                 value = .Floating(value) span = span
             })
         }
@@ -785,7 +786,7 @@ fn expectStructType(
         StructValue(value): {
             expect(value.type.name == name)
             expect(value.fields.Len() == fields)
-            program.expressions.restore(id, $expressionNode {
+            program.expressions.restore(id, $own expressionNode {
                 value = .StructValue(value) span = span
             })
         }

@@ -82,10 +82,10 @@ fn cGuardedDivision(
 ) String {
     const region = firCheckedDivision(isSignedSemanticInteger(&type), remainder)
     const suffix = match region.operation {
-        SignedDivide: "_divide_at("
-        UnsignedDivide: "_divide_at("
-        SignedRemainder: "_remainder_at("
-        UnsignedRemainder: "_remainder_at("
+        SignedDivide: "_divide_from("
+        UnsignedDivide: "_divide_from("
+        SignedRemainder: "_remainder_from("
+        UnsignedRemainder: "_remainder_from("
         _: panic("invalid C division operation")
     }
     "fdn_" + cTypeTag(&type) + suffix + left + ", " + right + location + ")"
@@ -108,7 +108,7 @@ fn cArithmeticValue(
                 isSemanticFloating(&valueType) {
                 return left + " + " + right
             }
-            "fdn_" + cTypeTag(&valueType) + "_add_at(" + left + ", " + right + location + ")"
+            "fdn_" + cTypeTag(&valueType) + "_add_from(" + left + ", " + right + location + ")"
         }
         Subtract: {
             if valueType.kind == .Raw ||
@@ -116,13 +116,13 @@ fn cArithmeticValue(
                 isSemanticFloating(&valueType) {
                 return left + " - " + right
             }
-            "fdn_" + cTypeTag(&valueType) + "_subtract_at(" + left +
+            "fdn_" + cTypeTag(&valueType) + "_subtract_from(" + left +
                 ", " + right + location + ")"
         }
         Multiply: if isSemanticFloating(&valueType) {
             left + " * " + right
         } else {
-            "fdn_" + cTypeTag(&valueType) + "_multiply_at(" + left +
+            "fdn_" + cTypeTag(&valueType) + "_multiply_from(" + left +
                 ", " + right + location + ")"
         }
         Divide: if isSemanticFloating(&valueType) {
@@ -131,9 +131,9 @@ fn cArithmeticValue(
             cGuardedDivision(&valueType, false, left, right, location)
         }
         Remainder: cGuardedDivision(&valueType, true, left, right, location)
-        ShiftLeft: "fdn_" + cTypeTag(&valueType) + "_shift_left_at(" +
+        ShiftLeft: "fdn_" + cTypeTag(&valueType) + "_shift_left_from(" +
             left + ", " + right + location + ")"
-        ShiftRight: "fdn_" + cTypeTag(&valueType) + "_shift_right_at(" +
+        ShiftRight: "fdn_" + cTypeTag(&valueType) + "_shift_right_from(" +
             left + ", " + right + location + ")"
         BitwiseAnd: left + " & " + right
         BitwiseXor: left + " ^ " + right

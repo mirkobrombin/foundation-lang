@@ -12,7 +12,14 @@ struct nativeSites {
     traps own arena<nativeTrap> = newArena<nativeTrap>()
     calls nativeReferences = nativeReferences {}
     literals nativeReferences = nativeReferences {}
+    reals own arena<nativeRealSite> = newArena<nativeRealSite>()
     dropCalls own arena<nativeDropSite> = newArena<nativeDropSite>()
+}
+
+/// A vector instruction that reads a float constant beside the code.
+struct nativeRealSite {
+    offset u64
+    bits u64
 }
 
 struct nativeSourceLine {
@@ -302,6 +309,12 @@ fn nativeAppendSites(
         i += 1
     }
     if !output.literals.append(&sites.literals, base) return false
+    i = 0
+    while i < sites.reals.len() {
+        const item = sites.reals.take(i) else { return false }
+        discard output.reals.add(nativeRealSite { offset = base + item.offset bits = item.bits })
+        i += 1
+    }
     i = 0
     while i < sites.traps.len() {
         const item = sites.traps.take(i) else { return false }

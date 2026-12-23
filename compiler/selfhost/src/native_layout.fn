@@ -15,6 +15,7 @@ struct nativeRecordPlan {
     vectors u64
     guarded bool
     managed bool
+    custom bool = false
 }
 
 enum nativeLayoutState {
@@ -53,7 +54,7 @@ fn nativeRecordLayout(
     id u64,
     depth u64
 ) Option<nativeRecordPlan> {
-    if id >= program.structs.len() || depth > 64 return .None
+    if id >= program.structs.len() || depth > nativeDepthLimit() return .None
     while machine.records.len() <= id { discard machine.records.add(.Unknown) }
     const state = machine.records.take(id) else { return .None }
     match state {
@@ -97,6 +98,7 @@ fn nativeComputeRecord(
     const guarded = monomorphU64Present(record.dropFunction)
     var remaining = record.fields.len()
     const managed = guarded || monomorphU64Present(firNextDropField(&program, &record, &remaining))
+    var custom = guarded
     var physical = !managed
     var byteAddressed = record.cUnion
     var cursor = firRecordCursor {}
@@ -113,6 +115,7 @@ fn nativeComputeRecord(
             byteAddressed = true
             storage.signedBits = isSignedSemanticInteger(&field.type)
         }
+        custom = custom || nativeDropsCode(&machine, plan.cleanup)
         physical = physical && plan.physical
         const size = plan.count * plan.stride
         storage.offset = firPlaceField(&cursor, size, plan.alignment, field.alignment, record.packed)
@@ -130,6 +133,7 @@ fn nativeComputeRecord(
         vectors = 0
         guarded = guarded
         managed = managed
+        custom = custom
     }
     if physical {
         if !nativePhysicalRecord(&program, id, &fields, &layout) return .None

@@ -539,7 +539,7 @@ The following deliverables support the same goal and do not change the language:
 - Kernel soundness: false postconditions and false `prove` statements are rejected; tactic
   outputs are rechecked by the kernel and rejections fail closed as `FDN2612` or `FDN2605`.
 - Backend check elision: `tests/verification/report` and `elision_plain` verify that a discharged
-  index drops `fdn_bounds_check_at` in C output while a Language 1 index keeps it; the
+  index drops `fdn_bounds_check_from` in C output while a Language 1 index keeps it; the
   differential suite compares LLVM, C11, and JavaScript output and exit status.
 - ABI and PII: Language 1 PII fixtures and golden checks are unchanged; `tests/verification/pii`
   checks PII minor 7 `specifications` for `spec fn` and clauses; `pii_plain` checks that Language

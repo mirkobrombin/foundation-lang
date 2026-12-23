@@ -53,6 +53,7 @@ struct nativeMachine {
     owned own arena<nativeStorage> = newArena<nativeStorage>()
     records own arena<nativeLayoutState> = newArena<nativeLayoutState>()
     deferTrace bool = false
+    place sourceSpan = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
     traceBlock Option<u64> = .None
     frameBytes u64 = 0
     peakBytes u64 = 0
@@ -219,6 +220,31 @@ fn x64TraceEnter(&machine nativeMachine, &function firFunction, input String) vo
     x64Call(&machine, "fdn_frame_enter")
 }
 
+/// Write each float constant once, aligned, after the code that reads it.
+fn x64RealPool(&machine nativeMachine) void {
+    if machine.sites.reals.len() == 0 return
+    while machine.stream.len() % 8 != 0 { x64(&machine, 0xcc, 1) }
+    var known = newWordTable()
+    var i u64 = 0
+    while i < machine.sites.reals.len() {
+        const site = machine.sites.reals.take(i) else { panic("missing float constant") }
+        i += 1
+        var place u64 = 0
+        var k u64 = 0
+        while k < known.len() && place == 0 {
+            if known.at(k) == site.bits { place = known.at(k + 1) }
+            k += 2
+        }
+        if place == 0 {
+            place = machine.stream.len()
+            x64(&machine, site.bits, 8)
+            discard known.add(site.bits)
+            discard known.add(place)
+        }
+        x64Relative(&machine, site.offset, place)
+    }
+}
+
 fn x64Finish(&machine nativeMachine, mainSize u64) Option<own bytes.Bytes> {
     if machine.failed return .None
     var trapIndex u64 = 0
@@ -247,6 +273,7 @@ fn x64Finish(&machine nativeMachine, mainSize u64) Option<own bytes.Bytes> {
         if machine.failed return .None
         i += 1
     }
+    x64RealPool(&machine)
     if machine.failed return .None
     const code = machine.stream.data.Finish() else error { discard error return .None }
     nativeElfObject(code, mainSize, &machine)

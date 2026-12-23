@@ -1,0 +1,118 @@
+import std.format
+import std.io
+
+extern c fn cut(value f64) f64 as trunc
+extern c fn down(value f64) f64 as floor
+
+fn toI32(value f64) i64 {
+    const whole = i32.From(cut(value)) else error {
+        discard error
+        return -7
+    }
+    i64.From(whole)
+}
+
+fn lowI32(value f64) i64 {
+    const whole = i32.From(down(value)) else error {
+        discard error
+        return -8
+    }
+    i64.From(whole)
+}
+
+fn toU8(value f64) i64 {
+    const whole = u8.From(cut(value)) else error {
+        discard error
+        return -9
+    }
+    i64.From(whole)
+}
+
+fn toI64(value f64) i64 {
+    const whole = i64.From(cut(value)) else error {
+        discard error
+        return -10
+    }
+    whole
+}
+
+fn exact(value f64) i64 {
+    const whole = i32.From(value) else error {
+        discard error
+        return -11
+    }
+    i64.From(whole)
+}
+
+// The rounded variable changes before it is converted.
+fn changed(value f64) i64 {
+    var rounded = cut(value)
+    if value > 1.0 { rounded = value }
+    const whole = i32.From(rounded) else error {
+        discard error
+        return -12
+    }
+    i64.From(whole)
+}
+
+// The value changes after it was rounded.
+fn later(value f64) i64 {
+    var source = value
+    var total i64 = 0
+    var i = 0
+    while i < 4 {
+        const rounded = cut(source)
+        source = source * 1.75 + 0.5
+        const whole = i32.From(rounded) else error {
+            discard error
+            return total - 13
+        }
+        total = total * 3 + i64.From(whole)
+        i += 1
+    }
+    total
+}
+
+// The value was an integer before.
+fn back(value i32) i64 {
+    const real = f64.From(value)
+    const whole = u32.From(real) else error {
+        discard error
+        return -14
+    }
+    i64.From(whole)
+}
+
+fn same(left f64, right f64) i64 {
+    if left == right return 1
+    if left != right return 2
+    3
+}
+
+fn show(name String, value i64) void {
+    discard io.WriteStdoutText(name + " " + format.I64(value) + "\n")
+}
+
+fn main() i32 {
+    const zero = 0.0
+    const values = [
+        0.0, -0.0, 0.4, -0.4, 0.9999, -0.9999, 1.0, 1.5, -1.5, 254.9, 255.0,
+        255.9, 256.0, 2147483647.0, 2147483647.9, 2147483648.0, -2147483648.0,
+        -2147483648.9, -2147483649.0, 4294967296.0, 9007199254740993.0,
+        9223372036854774784.0, 9223372036854775808.0, -9223372036854775808.0,
+        1e300, -1e300, 1.0 / zero, -1.0 / zero, zero / zero
+    ]
+    for value in values {
+        show("cut", toI32(value))
+        show("down", lowI32(value))
+        show("byte", toU8(value))
+        show("wide", toI64(value))
+        show("exact", exact(value))
+        show("changed", changed(value))
+        show("later", later(value))
+        show("same", same(value, 1.5) * 10 + same(value, value))
+    }
+    show("back", back(7))
+    show("back", back(-7))
+    0
+}

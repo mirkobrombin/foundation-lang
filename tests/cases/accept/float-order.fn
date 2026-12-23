@@ -1,0 +1,47 @@
+import std.io
+import std.format
+
+extern c fn down(value f64) f64 as floor
+extern c fn toward(value f64) f64 as trunc
+
+fn show(name String, value bool) void {
+    discard io.WriteStdoutText(name + (if value { " yes\n" } else { " no\n" }))
+}
+
+fn greater(a f64, b f64) bool { a > b }
+
+fn greaterEqual(a f64, b f64) bool { a >= b }
+
+fn less(a f64, b f64) bool { a < b }
+
+fn equal(a f64, b f64) bool { a == b }
+
+fn unequal(a f64, b f64) bool { a != b }
+
+fn floorIs(a f64, b f64) bool { down(a) == b }
+
+fn truncIs(a f64, b f64) bool { toward(a) == b }
+
+fn negative(a f64) bool { 1.0 / a < 0.0 }
+
+fn main() i32 {
+    const zero = 0.0
+    const nan = zero / zero
+    show("gt", greater(nan, 1.0))
+    show("ge", greaterEqual(nan, 1.0))
+    show("lt", less(nan, 1.0))
+    show("eq", equal(nan, 1.0))
+    show("ne", unequal(nan, 1.0))
+    show("self", unequal(nan, nan))
+    show("gt2", greater(2.0, 1.0))
+    show("ge1", greaterEqual(1.0, 1.0))
+    show("lt2", less(2.0, 1.0))
+    show("eq1", equal(1.0, 1.0))
+    show("floor", floorIs(2.5, 2.0))
+    show("floor-", floorIs(-2.5, -3.0))
+    show("trunc-", truncIs(-2.5, -2.0))
+    show("neg0", negative(-0.0))
+    show("pos0", negative(0.0))
+    show("floor-0", negative(down(-0.0)))
+    0
+}

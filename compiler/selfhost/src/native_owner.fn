@@ -51,7 +51,7 @@ fn nativeOwnerValue(
     id u64,
     depth u64
 ) bool {
-    if depth > 64 return false
+    if depth > nativeDepthLimit() return false
     const firExpression { value type span } = firExpressionAt(&function, id)
     if type.kind != .Own return false
     match value {
@@ -303,7 +303,7 @@ fn nativeProjectField(
     field firFieldExpression,
     depth u64
 ) Option<nativeStorage> {
-    if depth > 64 return .None
+    if depth > nativeDepthLimit() return .None
     const firExpression { value type as baseType span } = firExpressionAt(&function, field.base)
     match value {
         Ownership(loan): {

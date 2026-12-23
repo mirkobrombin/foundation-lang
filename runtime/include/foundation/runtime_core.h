@@ -125,6 +125,9 @@ void fdn_frame_enter(fdn_frame *frame, const char *package_name, const char *fun
                      const char *source_file, uint32_t line, uint32_t column);
 void fdn_frame_enter_native(fdn_frame *frame, const char *function_name, const char *source_file,
                             uint32_t line, uint32_t column);
+/* Enter a frame and return the slot of this thread that names the innermost one. */
+fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const char *function_name,
+                           const char *source_file, uint32_t line, uint32_t column);
 void fdn_frame_leave(fdn_frame *frame);
 static inline void fdn_frame_location(fdn_frame *frame, uint32_t line, uint32_t column) {
     frame->line = line;
@@ -324,8 +327,17 @@ static inline void fdn_frame_fail(fdn_frame *frame, const fdn_frame_site *site, 
 }
 
 static inline size_t fdn_bounds_check_at(size_t index, size_t length, fdn_frame *frame,
-                                         const fdn_frame_site *site, uint32_t line,
-                                         uint32_t column) {
+                                         uint32_t line, uint32_t column) {
+    if (FDN_FRAME_UNLIKELY(index >= length)) {
+        fdn_frame_location(frame, line, column);
+        return fdn_bounds_check(index, length);
+    }
+    return index;
+}
+
+static inline size_t fdn_bounds_check_from(size_t index, size_t length, fdn_frame *frame,
+                                           const fdn_frame_site *site, uint32_t line,
+                                           uint32_t column) {
     if (FDN_FRAME_UNLIKELY(index >= length)) {
         fdn_frame_fail(frame, site, line, column);
         return fdn_bounds_check(index, length);

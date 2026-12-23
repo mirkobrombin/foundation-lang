@@ -96,8 +96,17 @@ struct nativeUnitWriter {
     fn sites(&self, code bytes.Bytes, &sites nativeSites, &keys firCacheIndex) bool {
         if !self.references(code, &sites.calls, false) return false
         if !self.references(code, &sites.literals, true) return false
-        if !self.count(sites.direct.len()) return false
+        if !self.count(sites.reals.len()) return false
         var i u64 = 0
+        while i < sites.reals.len() {
+            const site = sites.reals.take(i) else { return false }
+            sites.reals.restore(i, site)
+            if !self.layout.rel32(code, site.offset, .Real) || !self.word(site.offset) ||
+                !self.word(site.bits & 0xffffffff) || !self.word(site.bits >> 32) return false
+            i += 1
+        }
+        if !self.count(sites.direct.len()) return false
+        i = 0
         while i < sites.direct.len() {
             const site = sites.direct.take(i) else { return false }
             const ok = self.direct(code, site, &keys)

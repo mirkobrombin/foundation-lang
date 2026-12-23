@@ -1,0 +1,175 @@
+package foundation.compiler
+
+/// Conversions that can fail, where an else block takes the failure. The block
+/// must not look at the error, which has no register.
+struct irChecked {
+    source semanticTypeKind
+    target semanticTypeKind
+    argument u64
+}
+
+fn irCheckedCall(&call firCallExpression) Option<irChecked> {
+    if !cCallKindNumericConversion(call.kind) || call.typeArguments.len() != 2 ||
+        call.arguments.len() != 1 return .None
+    const source = semanticTypeArenaAt(&call.typeArguments, 0).kind
+    const target = semanticTypeArenaAt(&call.typeArguments, 1).kind
+    if !nativeScalar(target) || target == .Bool || source == .Bool return .None
+    const real = source == .F64
+    if !real && !nativeScalar(source) return .None
+    // Integers above the signed range need more than one instruction.
+    if real && irWide(target) && !semanticSignedKind(target) return .None
+    .Some(irChecked { source = source target = target argument = cU64At(&call.arguments, 0) })
+}
+
+fn irCheckedSite(&function firFunction, id u64) Option<irChecked> {
+    match nativeOperand(&function, id) {
+        Call(found): {
+            var call = found
+            irCheckedCall(&call)
+        }
+        _: .None
+    }
+}
+
+fn irCheckedPresent(found Option<irChecked>) bool {
+    match found { Some(item): { discard item true } None: false }
+}
+
+/// Whether a local is the error of a conversion that the register path lowers.
+fn irErrorLocal(&function firFunction, local u64) bool {
+    var i u64 = 0
+    while i < function.statements.len() {
+        const id = i
+        i += 1
+        match nativeStatementAt(&function, id) {
+            LetElse(item): {
+                if item.errorLocal == local {
+                    return irCheckedPresent(irCheckedSite(&function, item.initializer))
+                }
+            }
+            _: {}
+        }
+    }
+    false
+}
+
+fn irFits(&b irBuilder, value irValue, kept irValue, wide bool, bad u64) void {
+    const good = b.reserve(b.weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = wide
+        left = value
+        right = kept
+    }, good, bad)
+    b.begin(good)
+}
+
+/// Leave for the failing block unless the target can hold the integer.
+fn irFitInteger(
+    &b irBuilder,
+    value irValue,
+    source semanticTypeKind,
+    target semanticTypeKind,
+    bad u64
+) irValue {
+    const from = newSemanticType(source)
+    const to = newSemanticType(target)
+    var origin = from
+    var destination = to
+    const range = firConversionRange(&origin, &destination, 64)
+    var word = value
+    if !irWide(source) {
+        word = b.define(irInstruction {
+            operation = .Extend
+            signed = semanticSignedKind(source)
+            width = 4
+            left = value.register
+        })
+    }
+    if !range.lower && !range.upper return word
+    if irWide(target) {
+        const good = b.reserve(b.weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x8d
+            wide = true
+            left = word
+            right = irValue {}
+        }, good, bad)
+        b.begin(good)
+        return word
+    }
+    const narrow = irNormalize(&b, target, word)
+    const kept = b.define(irInstruction {
+        operation = .Extend
+        signed = semanticSignedKind(target)
+        width = 4
+        left = narrow.register
+    })
+    irFits(&b, word, kept, true, bad)
+    narrow
+}
+
+fn irFitReal(&b irBuilder, value irValue, target semanticTypeKind, bad u64) irValue {
+    const whole = b.define(irInstruction { operation = .Integer real = true left = value.register })
+    const back = b.defineReal(irInstruction { operation = .Convert left = whole.register })
+    const good = b.reserve(b.weight, false)
+    // A float outside 64 bits converts to a word that no narrow target holds.
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = true
+        left = value
+        right = back
+        real = true
+        whole = !irWide(target)
+    }, good, bad)
+    b.begin(good)
+    irFitInteger(&b, whole, .I64, target, bad)
+}
+
+fn irLetElse(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firLetElseStatement
+) bool {
+    const checked = irCheckedSite(&function, item.initializer) else { return false }
+    const weight = b.weight
+    const found = irWord(&b, &machine, &program, &function, checked.argument) else { return false }
+    const result = b.registerFor(checked.target)
+    const cold = !irDeparting(irDepartureOf(&function, item.elseBlock), false)
+    const bad = b.reserve(weight / 64, cold)
+    const done = b.reserve(weight, false)
+    const value = if checked.source == .F64 {
+        const real = irMaterializeReal(&b, found)
+        irFitReal(&b, real, checked.target, bad)
+    } else {
+        const word = irMaterialize(&b, found)
+        irFitInteger(&b, word, checked.source, checked.target, bad)
+    }
+    b.move(result, value)
+    b.jump(done)
+    b.begin(bad)
+    if b.open {
+        if !irStatements(&b, &machine, &program, &function, item.elseBlock) return false
+        match item.fallback {
+            Some(id): {
+                if b.open {
+                    if firExpressionTypeKind(&function, id) == .Never {
+                        if !irEffect(&b, &machine, &program, &function, id) return false
+                    } else {
+                        const other = irWord(&b, &machine, &program, &function, id) else {
+                            return false
+                        }
+                        b.move(result, other)
+                    }
+                }
+            }
+            None: {}
+        }
+        b.jump(done)
+    }
+    b.begin(done)
+    b.bind(item.local, .Word(irValue { register = result }))
+    true
+}

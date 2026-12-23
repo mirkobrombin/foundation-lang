@@ -180,6 +180,11 @@ endif()
 
 get_filename_component(compiler_name "${COMPILER}" NAME)
 file(COPY "${COMPILER}" DESTINATION "${WORK}/isolated")
+get_filename_component(compiler_directory "${COMPILER}" DIRECTORY)
+set(llvm_library "${compiler_directory}/libexec/foundation/foundation-llvm.so")
+if(EXISTS "${llvm_library}")
+    file(COPY "${llvm_library}" DESTINATION "${WORK}/isolated/libexec/foundation")
+endif()
 set(isolated "${WORK}/isolated/${compiler_name}")
 
 execute_process(

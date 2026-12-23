@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.bytes
+
 test "project linking resolves declarations across packages" {
     var application = parseSource(
         "package app\n" +
@@ -126,7 +128,7 @@ fn parseProjectTestSource(
     $source String,
     sourceID u64
 ) own parseResult {
-    const scanResult { tokens diagnostics } = scan($source, sourceID)
+    const scannedTokens { tokens diagnostics } = scanTokens($bytes.FromText(source), sourceID)
     parse($tokens, $diagnostics, false, hostTargetPlatform())
 }
 

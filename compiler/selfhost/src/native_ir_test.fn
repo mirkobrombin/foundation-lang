@@ -5,6 +5,9 @@ struct irComparison {
     wide bool
     left irValue
     right irValue
+    real bool = false
+    // Equality that only asks whether the left float has a fraction.
+    whole bool = false
 }
 
 /// The x86 condition that holds after CMP left, right.
@@ -60,6 +63,48 @@ fn irOrderOperands(&b irBuilder, comparison irComparison) irComparison {
     }
 }
 
+/// Only tests for above are false for unordered operands, so the operands of
+/// the other direction change places.
+fn irCompareFloats(
+    &b irBuilder,
+    op firBinaryOperator,
+    first irValue,
+    second irValue
+) Option<irComparison> {
+    const swapped = match op { Less: true LessEqual: true _: false }
+    // The second operand of the instruction can be a constant.
+    const left = if swapped { first } else { irMaterializeReal(&b, first) }
+    const right = if swapped { irMaterializeReal(&b, second) } else { second }
+    const condition u64 = match op {
+        Less: 0x87
+        Greater: 0x87
+        LessEqual: 0x83
+        GreaterEqual: 0x83
+        Equal: 0x84
+        NotEqual: 0x85
+        _: { return .None }
+    }
+    .Some(irComparison {
+        condition = condition
+        wide = true
+        left = if swapped { right } else { left }
+        right = if swapped { left } else { right }
+        real = true
+    })
+}
+
+fn irSetComparison(&b irBuilder, test irComparison) irValue {
+    b.define(irInstruction {
+        operation = .Set
+        wide = test.wide
+        real = test.real
+        condition = test.condition
+        left = test.left.register
+        right = test.right.register
+        literal = test.right.literal
+    })
+}
+
 fn irCompare(
     &b irBuilder,
     &machine nativeMachine,
@@ -75,6 +120,7 @@ fn irCompare(
     const first = irWord(&b, &machine, &program, &function, item.left) else { return .None }
     const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
     const right = irWord(&b, &machine, &program, &function, item.right) else { return .None }
+    if kind == .F64 return irCompareFloats(&b, item.operation, left, right)
     .Some(irComparison {
         condition = condition
         wide = irWide(kind)
@@ -104,14 +150,7 @@ fn irTruth(
             }
         }
         const test = irOrderOperands(&b, found)
-        return .Some(b.define(irInstruction {
-            operation = .Set
-            wide = test.wide
-            condition = test.condition
-            left = test.left.register
-            right = test.right.register
-            literal = test.right.literal
-        }))
+        return .Some(irSetComparison(&b, test))
     }
     const result = b.register()
     const weight = b.weight
@@ -139,12 +178,33 @@ fn irBranch(&b irBuilder, found irComparison, yes u64, no u64) void {
             None: {}
         }
     }
+    if found.real && found.condition < 0x86 && found.condition > 0x83 {
+        const same = found.condition == 0x84
+        const equal = if same { yes } else { no }
+        const other = if same { no } else { yes }
+        b.reference(equal)
+        b.reference(other)
+        b.emit(irInstruction {
+            operation = .Branch
+            real = true
+            signed = found.whole
+            condition = 0x84
+            left = found.left.register
+            right = found.right.register
+            literal = found.right.literal
+            taken = equal
+            other = other
+        })
+        b.finish()
+        return
+    }
     const test = irOrderOperands(&b, found)
     b.reference(yes)
     b.reference(no)
     b.emit(irInstruction {
         operation = .Branch
         wide = test.wide
+        real = test.real
         condition = test.condition
         left = test.left.register
         right = test.right.register

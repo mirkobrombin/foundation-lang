@@ -1,0 +1,170 @@
+package foundation.compiler
+
+/// Records by value. A record of up to two words travels in registers and a
+/// larger one on the stack, as the C convention wants. In registers every field
+/// has its own, so fields are packed into words before a call.
+struct irLanes {
+    words irValues = irValues {}
+    reals u64 = 0
+}
+
+fn irLaneCount(plan nativeRecordPlan) u64 { firAlignUp(plan.size, 8) / 8 }
+
+fn irInMemory(plan nativeRecordPlan) bool { plan.indirect || plan.size > 16 }
+
+/// Whether a word of the record is a float.
+fn irRealLane(
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64,
+    plan nativeRecordPlan,
+    lane u64
+) bool {
+    var i u64 = 0
+    while i < plan.count {
+        if irFieldAt(&machine, plan, i).offset / 8 == lane &&
+            irFieldKind(&program, declaration, i) == .F64 return true
+        i += 1
+    }
+    false
+}
+
+/// The convention sends a record that does not fit into the free registers to
+/// the stack as a whole.
+fn irLanesOnStack(
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64,
+    plan nativeRecordPlan,
+    &passing irPassing
+) bool {
+    if irInMemory(plan) return true
+    var reals u64 = 0
+    var lane u64 = 0
+    while lane < irLaneCount(plan) {
+        if irRealLane(&machine, &program, declaration, plan, lane) { reals += 1 }
+        lane += 1
+    }
+    passing.words + (lane - reals) > 6 || passing.reals + reals > 8
+}
+
+fn irPackLane(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64,
+    plan nativeRecordPlan,
+    first u64,
+    lane u64
+) irValue {
+    var word = irValue {}
+    var i u64 = 0
+    while i < plan.count {
+        const field = first + i
+        const offset = irFieldAt(&machine, plan, i).offset
+        const width = irWidth(irFieldKind(&program, declaration, i))
+        i += 1
+        if offset / 8 != lane continue
+        if width == 8 return irValue { register = field }
+        var part = b.define(irInstruction { operation = .Extend width = width left = field })
+        if offset % 8 != 0 {
+            part = b.define(irInstruction {
+                operation = .ShiftLeft
+                wide = true
+                left = part.register
+                literal = offset % 8 * 8
+            })
+        }
+        if word.register != 0 {
+            part = b.define(irInstruction {
+                operation = .Or
+                wide = true
+                left = word.register
+                right = part.register
+            })
+        }
+        word = part
+    }
+    word
+}
+
+/// Move the fields of a record out of its words.
+fn irUnpackLanes(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64,
+    plan nativeRecordPlan,
+    &words irValues,
+    first u64
+) void {
+    var i u64 = 0
+    while i < plan.count {
+        const offset = irFieldAt(&machine, plan, i).offset
+        const kind = irFieldKind(&program, declaration, i)
+        var value = words.at(offset / 8)
+        if offset % 8 != 0 {
+            value = b.define(irInstruction {
+                operation = .ShiftRight
+                wide = true
+                left = value.register
+                literal = offset % 8 * 8
+            })
+        }
+        b.move(first + i, irNormalize(&b, kind, irValue { register = value.register }))
+        i += 1
+    }
+}
+
+/// Add the words of a record argument to those of a call.
+fn irPassRecord(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64,
+    first u64,
+    &words irValues,
+    &passing irPassing
+) bool {
+    var type = declaredSemanticType(.StructValue, declaration)
+    const plan = irRecordPlan(&machine, &program, &type) else { return false }
+    if plan.alignment > 8 return false
+    const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)
+    var lane u64 = 0
+    while lane < irLaneCount(plan) {
+        var word = irPackLane(&b, &machine, &program, declaration, plan, first, lane)
+        word.stacked = stacked
+        discard passing.next(b.unit.isReal(word.register), stacked)
+        discard words.add(word)
+        lane += 1
+    }
+    true
+}
+
+/// Receive a record parameter.
+fn irTakeRecord(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    &passing irPassing
+) Option<u64> {
+    const plan = irRecordPlan(&machine, &program, &type) else { return .None }
+    if plan.alignment > 8 return .None
+    const declaration = type.declaration
+    const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)
+    var words = irValues {}
+    var lane u64 = 0
+    while lane < irLaneCount(plan) {
+        const real = irRealLane(&machine, &program, declaration, plan, lane)
+        const register = b.registerFor(if real { semanticTypeKind.F64 } else { semanticTypeKind.U64 })
+        const word = irValue { register = register stacked = stacked }
+        discard passing.next(real, stacked)
+        discard words.add(word)
+        discard b.unit.parameters.add(word)
+        lane += 1
+    }
+    const first = irAllocateRecord(&b, &program, declaration, plan.count)
+    irUnpackLanes(&b, &machine, &program, declaration, plan, &words, first)
+    .Some(first)
+}

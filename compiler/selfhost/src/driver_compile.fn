@@ -723,18 +723,20 @@ fn runCompilerBuild(
     status
 }
 
+fn compilerControlsAllowed(&options compilerNativeOptions) bool {
+    const forge = match options.backend { Native: true _: false }
+    if !forge || (options.codegenJobs == 0 && options.codegenMemoryMiB == 0) return true
+    compilerProcessFailure("parallel code generation controls require the LLVM backend")
+    false
+}
+
 fn prepareCompilerExecutable(
     input String,
     mode projectMode,
     target targetPlatform,
     &options compilerNativeOptions
 ) i32 {
-    if match options.backend { Native: true _: false } {
-        if options.codegenJobs != 0 || options.codegenMemoryMiB != 0 {
-            compilerProcessFailure("parallel code generation controls require the LLVM backend")
-            return 2
-        }
-    }
+    if !compilerControlsAllowed(&options) return 2
     if !addCompilerPackageNativeOptions(input, mode, target, &options) return 1
     if options.sharedPackages.len() != 0 {
         match options.backend {
@@ -765,6 +767,8 @@ fn runCompilerBuildWithOverlays(
         compilerProcessFailure("executables cannot target freestanding; use build-library")
         return 2
     }
+    // A kept result must not hide options that a fresh build rejects.
+    if !compilerControlsAllowed(&options) return 2
     const place = buildResultPlace(input, &options, &overlays)
     if buildResultReuse(place, outputPath) return 0
     if place.usable { options.record = newBuildRecord() }

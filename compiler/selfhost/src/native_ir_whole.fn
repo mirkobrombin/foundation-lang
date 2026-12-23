@@ -1,0 +1,72 @@
+package foundation.compiler
+
+/// Conversions of floats that are known to have no fraction.
+fn irSeveral() u64 { irBit() << 63 }
+
+/// Record where each register gets its only value, plus one. A register with
+/// more than one value has no such place, and a parameter has none to show.
+fn irOnlyValues(&unit irUnit) wordTable {
+    var made = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        made.set(unit.parameters.at(i).register, irSeveral() >> 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        const target = irReadInstruction(&unit, i).target
+        i += 1
+        if target != 0 { made.set(target, if made.at(target) == 0 { i } else { irSeveral() }) }
+    }
+    made
+}
+
+/// The instruction behind a register, seen through copies.
+fn irOrigin(&unit irUnit, &made wordTable, register u64) irInstruction {
+    var at = register
+    while true {
+        const place = made.at(at)
+        if place == 0 || place > unit.instructions.len() break
+        const found = irReadInstruction(&unit, place - 1)
+        if !match found.operation { Copy: true _: false } || found.left == 0 return found
+        at = found.left
+    }
+    irInstruction { operation = .Empty }
+}
+
+/// The conversion to an integer truncates by itself, and a value that was
+/// rounded or converted needs no test for a fraction.
+fn irFoldWhole(&unit irUnit) void {
+    var made = irOnlyValues(&unit)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const id = i
+        i += 1
+        var item = irReadInstruction(&unit, id)
+        if !item.real continue
+        match item.operation {
+            Integer: {
+                const origin = irOrigin(&unit, &made, item.left)
+                if match origin.operation { Truncate: true _: false } &&
+                    made.at(origin.left) != irSeveral() {
+                    item.left = origin.left
+                    unit.instructions.set(id, item)
+                }
+            }
+            Branch: {
+                if !item.signed continue
+                match irOrigin(&unit, &made, item.left).operation {
+                    Truncate: irAlways(&unit, id, item.taken)
+                    Floor: irAlways(&unit, id, item.taken)
+                    Convert: irAlways(&unit, id, item.taken)
+                    _: {}
+                }
+            }
+            _: {}
+        }
+    }
+}
+
+fn irAlways(&unit irUnit, id u64, target u64) void {
+    unit.instructions.set(id, irInstruction { operation = .Jump taken = target })
+}

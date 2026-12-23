@@ -8742,6 +8742,50 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frames-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deferred-frames.cmake
     )
+    set(agreement_backends c,llvm)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        string(APPEND agreement_backends ",forge")
+    endif()
+    set(agreement_sources "")
+    foreach(program IN ITEMS accept/value-places accept/temporary-places accept/generic-void
+            accept/record-values accept/float-conversions accept/float-rounding
+            accept/float-order
+            selfhost/once-closure selfhost/transferable-once-closure
+            selfhost/thread-local-variable selfhost/task-local-variable)
+        list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
+    endforeach()
+    string(REPLACE ";" "," agreement_sources "${agreement_sources}")
+    add_test(
+        NAME compiler.run.backends-agree
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${agreement_sources}
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.deferred-frame-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/deferred.fn
+            -DMODES=store,early,late,count,box
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frame-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(
+            NAME compiler.build.library-frames
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                -DPROJECT=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/library-frames
+                -DBACKENDS=${agreement_backends}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/library-frames-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-frames.cmake
+        )
+    endif()
     add_test(
         NAME compiler.emit.guarded-inline
         COMMAND ${CMAKE_COMMAND}

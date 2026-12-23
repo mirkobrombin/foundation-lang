@@ -6,7 +6,7 @@ fn nativeTaskValue(
     id u64,
     depth u64
 ) bool {
-    if depth > 64 return false
+    if depth > nativeDepthLimit() return false
     const firExpression { value type span } = firExpressionAt(&function, id)
     if type.kind != .Task return false
     const source = match value {
@@ -146,7 +146,7 @@ fn nativeTaskRelease(&machine nativeMachine, result nativeStorage) void {
     x64(&machine, 0x003f80, 3)
     const moved = x64Branch(&machine, 0x84)
     x64(&machine, 0x08c78348, 4)
-    nativeDropAt(&machine, result)
+    nativeSharedDrop(&machine, result)
     x64PatchHere(&machine, moved)
     x64(&machine, 0x243c8b48, 4)
     x64Call(&machine, "fdn_dealloc")

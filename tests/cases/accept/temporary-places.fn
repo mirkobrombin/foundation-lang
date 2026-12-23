@@ -1,0 +1,66 @@
+import std.format
+
+struct Guard {
+    id i32
+
+    fn drop(&self) void {
+        print("drop " + format.I64(i64.From(self.id)))
+    }
+}
+
+struct Holder {
+    tag u8
+    guards [2]Guard
+    names [2]String
+}
+
+fn guards(first i32) [2]Guard {
+    [Guard { id = first }, Guard { id = first + 1 }]
+}
+
+fn holder(first i32) Holder {
+    Holder { tag = 9 guards = guards(first) names = ["left" + "!", "right" + "!"] }
+}
+
+fn owned(first i32) own Holder {
+    own holder(first)
+}
+
+fn show(guard Guard) void {
+    print("see " + format.I64(i64.From(guard.id)))
+}
+
+fn numbers() [3]i32 {
+    [4, 5, 6]
+}
+
+fn finish($guard Guard) once fn(i32) i32 {
+    fn(value i32) i32 capture($guard) {
+        show(guard)
+        value + guard.id
+    }
+}
+
+fn spend($guard Guard) once fn() void {
+    fn() void capture($guard) {
+        discard guard
+        print("spent")
+    }
+}
+
+fn main() i32 {
+    show(guards(1)[1])
+    show(holder(3).guards[0])
+    print(holder(5).names[1])
+    if owned(7).tag != 9 return 1
+    if numbers()[2] + [7, 8][1] != 14 return 2
+
+    const add = finish(Guard { id = 20 })
+    if add(1) != 21 return 3
+    const last = spend(Guard { id = 30 })
+    last()
+    const unused = finish(Guard { id = 40 })
+    discard unused
+    print("done")
+    0
+}

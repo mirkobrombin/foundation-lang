@@ -72,7 +72,9 @@ fn nativeProjectElement(
     x64(&machine, layout.stride, 4)
     x64(&machine, 0xaaf3, 2)
     machine.construction.complete(mark)
+    const place = replace machine.place with span
     nativeDropTemporary(&machine, slot, whole)
+    machine.place = place
     machine.frameBytes = base
     !machine.failed
 }
@@ -155,6 +157,10 @@ fn nativeDestination(&machine nativeMachine, &function firFunction, id u64) bool
     match value {
         Index(index): { return nativeIndexedField(&machine, &function, index, span) }
         Field(field): { return nativeFieldPointer(&machine, &function, field) }
+        Unary(unary): {
+            if !match unary.operation { Dereference: true _: false } return false
+            return nativeValue(&machine, &function, unary.operand, 0)
+        }
         _: {}
     }
     const local = nativeLocalID(&function, id) else { return false }

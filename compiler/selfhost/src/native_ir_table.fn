@@ -31,16 +31,22 @@ fn irOperationCode(operation irOperation) u64 {
         Jump: 24
         Return: 25
         Panic: 26
+        Convert: 27
+        Root: 28
+        Floor: 29
+        Truncate: 30
+        Integer: 31
     }
 }
 
 /// The operations in the order of their codes.
-fn irOperationNames() [27]irOperation {
+fn irOperationNames() [32]irOperation {
     [
         .Empty, .Copy, .Extend, .Add, .Subtract, .Multiply, .And,
         .Or, .Xor, .ShiftLeft, .ShiftRight, .Negate, .Not, .Divide,
         .Load, .Store, .Fill, .Address, .Set, .Check, .Call,
-        .Enter, .Leave, .Branch, .Jump, .Return, .Panic
+        .Enter, .Leave, .Branch, .Jump, .Return, .Panic,
+        .Convert, .Root, .Floor, .Truncate, .Integer
     ]
 }
 
@@ -63,7 +69,7 @@ fn irSmall(value u64, bit u64) u64 {
 
 struct irInstructions {
     words wordTable = newWordTable()
-    names [27]irOperation = irOperationNames()
+    names [32]irOperation = irOperationNames()
 
     fn len(self) u64 { self.words.length / 7 }
 
@@ -83,6 +89,7 @@ struct irInstructions {
                 remainder = (shape & 1024) != 0
                 frame = (shape & 2048) != 0
                 memory = (shape & 4096) != 0
+                real = (shape & 8192) != 0
                 target = irLow(first)
                 left = first >> 32
                 right = irLow(second)
@@ -105,6 +112,7 @@ struct irInstructions {
         const row = self.words.row(id * 7, 7)
         const shape = irOperationCode(item.operation) | irFlag(item.wide, 8) | irFlag(item.signed, 9) |
             irFlag(item.remainder, 10) | irFlag(item.frame, 11) | irFlag(item.memory, 12) |
+            irFlag(item.real, 13) |
             irSmall(item.width, 16) | irSmall(item.condition, 24) | irSmall(item.trap, 32) |
             irSmall(item.scale, 40)
         // SAFETY: The table holds seven words from here on.
@@ -179,7 +187,7 @@ struct irValues {
         const row = self.words.row(id * 3, 3)
         // SAFETY: The table holds three words from here on.
         unsafe {
-            return irValue { register = *row literal = *(row + 1) temporary = *(row + 2) != 0 }
+            return irValue { register = *row literal = *(row + 1) temporary = (*(row + 2) & 1) != 0 stacked = *(row + 2) > 1 }
         }
     }
 
@@ -189,7 +197,7 @@ struct irValues {
         unsafe {
             *row = value.register
             *(row + 1) = value.literal
-            *(row + 2) = irFlag(value.temporary, 0)
+            *(row + 2) = irFlag(value.temporary, 0) + irFlag(value.stacked, 1)
         }
     }
 

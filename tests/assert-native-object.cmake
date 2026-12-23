@@ -1169,7 +1169,7 @@ execute_process(COMMAND "${COMPILER}" emit-native "${cases}/rejectreturn.fn" -o 
 string(REGEX MATCHALL "unsupported native statement" failures "${errors}")
 list(LENGTH failures count)
 if(NOT "${status}" STREQUAL "1" OR NOT count EQUAL 1 OR
-    NOT errors MATCHES "rejectreturn[.]fn:3:9")
+    NOT errors MATCHES "rejectreturn[.]fn:7:9")
     message(FATAL_ERROR "expected the innermost return location: ${errors}")
 endif()
 file(SHA256 "${WORK}/main.o" after)

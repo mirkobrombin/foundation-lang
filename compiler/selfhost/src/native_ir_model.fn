@@ -19,6 +19,14 @@ enum irOperation {
     Negate
     Not
     Divide
+    // Turn an integer of up to 32 bits into a float.
+    Convert
+    Root
+    // Round to an integral float, down or toward zero.
+    Floor
+    Truncate
+    // The integer part of a float. A value out of range gives the lowest integer.
+    Integer
     Load
     Store
     // Write its literal to every byte of a range of eight byte elements.
@@ -43,6 +51,8 @@ struct irInstruction {
     frame bool = false
     // A branch that compares the word at its address with its literal.
     memory bool = false
+    // The operands are floats, which live in vector registers.
+    real bool = false
     target u64 = 0
     left u64 = 0
     right u64 = 0
@@ -63,6 +73,8 @@ struct irValue {
     register u64 = 0
     literal u64 = 0
     temporary bool = false
+    // An argument that the convention passes on the stack in any case.
+    stacked bool = false
 }
 
 struct irBlock {
@@ -130,7 +142,7 @@ struct irUnit {
     calls irCalls = irCalls {}
     symbols own arena<String> = newArena<String>()
     arguments irValues = irValues {}
-    parameters wordTable = newWordTable()
+    parameters irValues = irValues {}
     scopes own arena<irScope> = newArena<irScope>()
     sites own arena<irSite> = newArena<irSite>()
     inlined wordTable = newWordTable()
@@ -140,11 +152,24 @@ struct irUnit {
     traced bool = false
     // A library reaches its thread-local frame pointer through the runtime.
     library bool = false
+    // Where a library function keeps that pointer once its frame is linked.
+    linked u64 = 0
     loops irLoopTable = irLoopTable {}
     // First block of the body of every loop.
     heads wordTable = newWordTable()
     // Pairs of a register split for a loop and the register it came from.
     splits wordTable = newWordTable()
+    // One bit for every register that holds a float.
+    reals wordTable = newWordTable()
+
+    fn markReal(&self, register u64) void {
+        while self.reals.len() <= register / 64 { discard self.reals.add(0) }
+        irSetBit(&self.reals, 0, register)
+    }
+
+    fn isReal(&self, register u64) bool {
+        register / 64 < self.reals.len() && irHasBit(&self.reals, 0, register)
+    }
 }
 
 struct irBuilder {
@@ -173,6 +198,13 @@ struct irBuilder {
         self.unit.registers
     }
 
+    /// A register for a value of this type.
+    fn registerFor(&self, kind semanticTypeKind) u64 {
+        const register = self.register()
+        if kind == .F64 { self.unit.markReal(register) }
+        register
+    }
+
     fn temporary(&self) irValue {
         irValue { register = self.register() temporary = true }
     }
@@ -187,6 +219,13 @@ struct irBuilder {
         var defined = instruction
         defined.target = value.register
         self.emit(defined)
+        value
+    }
+
+    /// Define a new temporary that holds a float.
+    fn defineReal(&self, instruction irInstruction) irValue {
+        const value = self.define(instruction)
+        self.unit.markReal(value.register)
         value
     }
 
@@ -274,7 +313,8 @@ struct irBuilder {
     /// Keep an operand that a later operand could change.
     fn hold(&self, value irValue) irValue {
         if value.register == 0 || value.temporary return value
-        self.define(irInstruction { operation = .Copy left = value.register })
+        const copy = irInstruction { operation = .Copy left = value.register }
+        if self.unit.isReal(value.register) { self.defineReal(copy) } else { self.define(copy) }
     }
 
     fn bind(&self, local u64, binding irBinding) void {

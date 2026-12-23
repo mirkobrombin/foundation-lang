@@ -1,0 +1,35 @@
+package library.frames
+
+fn deep(value i32, limit i32) i32 {
+    if value == limit { panic("limit reached") }
+    if value > limit + 100 return value
+    deep(value + 1, limit) + 1
+}
+
+fn mixed(value i32, x f64, y f64) f64 {
+    var total = x * 2.0
+    if value > 10 { total += f64.From(deep(0, 200 + value)) }
+    if value > 20 { total += y }
+    if value == 7 { panic("before any call") }
+    if value == 17 { panic("after a call") }
+    total + y * x
+}
+
+extern c fn FramesMixed(value i32, x f64, y f64) f64 as frames_mixed {
+    mixed(value, x, y)
+}
+
+extern c fn FramesDeep(value i32, limit i32) i32 as frames_deep {
+    deep(value, limit)
+}
+
+extern c fn FramesSum(value i32) i32 as frames_sum {
+    var i i32 = 0
+    var sum i32 = 0
+    while i < value {
+        if i % 3 == 0 { sum += deep(i, i - 200) }
+        sum += 2147483 * i
+        i += 1
+    }
+    sum
+}
