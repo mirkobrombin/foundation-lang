@@ -341,6 +341,8 @@ foreach(case IN ITEMS
         "once-closure-borrowed;FDN2127"
         "numeric-literal-context-range;FDN2005"
         "else-fallback-branch-move;FDN2066"
+        "closure-view-after-move;FDN2065"
+        "closure-edit-after-move;FDN2065"
         "borrowed-string-return;FDN2011")
     list(GET case 0 name)
     list(GET case 1 code)

@@ -664,6 +664,21 @@ fn analyzeSemanticClosure(
             }
         } else {
             if !semanticCaptureModeMatches(mode, "Copy") {
+                const move = semanticMoveAt(&analyzer.state.moveStates, local)
+                if move.Matches("Moved") {
+                    analyzer.diagnostics.reportError(
+                        "FDN2065",
+                        "use of moved binding " + captureInfo.name,
+                        captureInfo.span
+                    )
+                }
+                if move.Matches("MaybeMoved") {
+                    analyzer.diagnostics.reportError(
+                        "FDN2066",
+                        "binding may have moved " + captureInfo.name,
+                        captureInfo.span
+                    )
+                }
                 const editCapture = semanticCaptureModeMatches(mode, "Edit")
                 if editCapture && !semanticLocalMutable(&analyzer, local) &&
                     type.kind != .Edit {
