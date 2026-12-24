@@ -65,8 +65,9 @@ static int32_t foundation_watch_write_changed(void) {
 static void foundation_watch_change_run(foundation_watch_change *change) {
     foundation_watch_sleep(change->delay_milliseconds);
     const int32_t status = foundation_watch_write_changed();
-    fdn_reactor_complete(change->operation, status);
+    fdn_reactor_operation *operation = change->operation;
     fdn_dealloc(change);
+    fdn_reactor_complete(operation, status);
 }
 
 #if defined(_WIN32)
