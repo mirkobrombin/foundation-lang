@@ -24,7 +24,6 @@
 enum {
     FDN_BLOCKING_WAIT = 4,
     FDN_BLOCKING_READY = 1,
-    FDN_BLOCKING_INITIAL_WORKERS = 4,
     FDN_BLOCKING_WORKER_LIMIT = 256,
 };
 
@@ -286,9 +285,6 @@ static fdn_blocking_executor *fdn_blocking_open(void) {
 #endif
     executor->source =
         fdn_task_external_source_open(fdn_blocking_wake_completed, executor);
-    for (size_t index = 0; index < FDN_BLOCKING_INITIAL_WORKERS; ++index) {
-        fdn_blocking_start_worker(executor);
-    }
     fdn_blocking_current = executor;
     return executor;
 }
