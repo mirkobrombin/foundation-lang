@@ -197,6 +197,9 @@ fn cIntegerConstant(
         if valueType.kind == .Isize return "((intptr_t)INT64_MIN)"
         if valueType.kind == .I64 return "INT64_MIN"
     }
+    if value.negative && value.magnitude == 2147483648 && valueType.kind == .I32 {
+        return "INT32_MIN"
+    }
     const magnitude = format.U64(value.magnitude)
     const constant = cIntegerMacro(&valueType) + "(" + magnitude + ")"
     if valueType.kind == .Usize {
