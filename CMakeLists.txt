@@ -8776,10 +8776,11 @@ if(BUILD_TESTING)
         string(APPEND agreement_backends ",forge")
     endif()
     set(agreement_sources "")
-    foreach(program IN ITEMS accept/value-places accept/temporary-places accept/generic-void
+    foreach(program IN ITEMS accept/value-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
             accept/float-order accept/loop-memory accept/operand-order
-            selfhost/once-closure selfhost/transferable-once-closure
+            selfhost/once-closure selfhost/temporary-places
+            selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable)
         list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
     endforeach()
