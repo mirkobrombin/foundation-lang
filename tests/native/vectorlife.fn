@@ -1,0 +1,425 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+@blocking
+extern c fn magnitude(value i32) i32 as abs
+
+struct Cell {
+    mark u8
+    numbers simd.F64x4
+    lanes simd.I64x4
+    last u8
+}
+
+struct Scale {
+    head f64
+    factor f64
+    more [2]f64
+}
+
+struct Holder<T> {
+    cells [2]T
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn row(start f64) simd.F64x4 {
+    simd.F64x4.Of(number(start), number(start + 1.0), number(start + 2.0), number(start + 3.0))
+}
+
+fn holds(got simd.F64x4, expected [4]f64) bool {
+    const lanes = got.ToArray()
+    var i usize = 0
+    while i < 4 {
+        if lanes[i] != expected[i] return false
+        i += 1
+    }
+    true
+}
+
+// Every call can use all vector registers.
+fn across() bool {
+    const a = row(1.0)
+    const b = row(10.0)
+    const sum = a.Add(b)
+    const c = row(100.0)
+    const product = a.Multiply(c)
+    const far = a.Greater(simd.F64x4.Splat(number(2.0)))
+    const shift = number(3.0)
+    if !holds(sum.Add(simd.F64x4.Splat(shift)), [14.0, 16.0, 18.0, 20.0]) return false
+    if !holds(product, [100.0, 202.0, 306.0, 412.0]) return false
+    number(1.0) == 1.0 && far.Bits() == 12 && holds(b, [10.0, 11.0, 12.0, 13.0])
+}
+
+// One lane of crowd.
+fn alone(lane f64) f64 {
+    var values [16]f64 = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ]
+    var i usize = 0
+    var start = lane
+    while i < 16 {
+        values[i] = start
+        start += 10.0
+        i += 1
+    }
+    var round = 0
+    while round < 5 {
+        const first = values[0]
+        i = 0
+        while i < 15 {
+            values[i] = values[i] * 0.5 + values[i + 1]
+            i += 1
+        }
+        values[15] = values[15] * 0.5 + first
+        round += 1
+    }
+    var result = 0.0
+    i = 0
+    while i < 16 {
+        result = result * 1.5 + values[i]
+        i += 1
+    }
+    result
+}
+
+// More vectors than registers.
+fn crowd() bool {
+    var a = row(0.0)
+    var b = row(10.0)
+    var c = row(20.0)
+    var d = row(30.0)
+    var e = row(40.0)
+    var f = row(50.0)
+    var g = row(60.0)
+    var h = row(70.0)
+    var i = row(80.0)
+    var j = row(90.0)
+    var k = row(100.0)
+    var l = row(110.0)
+    var m = row(120.0)
+    var n = row(130.0)
+    var o = row(140.0)
+    var p = row(150.0)
+    const half = simd.F64x4.Splat(number(0.5))
+    var round = 0
+    while round < 5 {
+        const first = a
+        a = a.Multiply(half).Add(b)
+        b = b.Multiply(half).Add(c)
+        c = c.Multiply(half).Add(d)
+        d = d.Multiply(half).Add(e)
+        e = e.Multiply(half).Add(f)
+        f = f.Multiply(half).Add(g)
+        g = g.Multiply(half).Add(h)
+        h = h.Multiply(half).Add(i)
+        i = i.Multiply(half).Add(j)
+        j = j.Multiply(half).Add(k)
+        k = k.Multiply(half).Add(l)
+        l = l.Multiply(half).Add(m)
+        m = m.Multiply(half).Add(n)
+        n = n.Multiply(half).Add(o)
+        o = o.Multiply(half).Add(p)
+        p = p.Multiply(half).Add(first)
+        round += 1
+    }
+    const more = simd.F64x4.Splat(number(1.5))
+    var all = a.Multiply(more).Add(b).Multiply(more).Add(c).Multiply(more).Add(d)
+    all = all.Multiply(more).Add(e).Multiply(more).Add(f).Multiply(more).Add(g)
+    all = all.Multiply(more).Add(h).Multiply(more).Add(i).Multiply(more).Add(j)
+    all = all.Multiply(more).Add(k).Multiply(more).Add(l).Multiply(more).Add(m)
+    all = all.Multiply(more).Add(n).Multiply(more).Add(o).Multiply(more).Add(p)
+    holds(all, [alone(0.0), alone(1.0), alone(2.0), alone(3.0)])
+}
+
+// A function that calls itself takes and gives vectors through memory.
+fn climb(
+    steps i32,
+    a simd.F64x4,
+    mask simd.I64x4,
+    shift f64,
+    b simd.F64x4,
+    last i32
+) simd.F64x4 {
+    if steps == 0 return simd.F64x4.Select(mask, a, b.Add(simd.F64x4.Splat(shift)))
+    if last != 7 return a
+    climb(steps - 1, a.Add(simd.F64x4.Splat(shift)), mask, shift, b.Subtract(a), last)
+}
+
+fn arguments() bool {
+    const a = row(1.0)
+    const b = row(100.0)
+    const mask = a.Less(simd.F64x4.Splat(number(3.0)))
+    const got = climb(3, a, mask, number(2.0), b, 7)
+    holds(got, [7.0, 8.0, 89.0, 87.0]) && holds(a, [1.0, 2.0, 3.0, 4.0])
+}
+
+fn places() bool {
+    const zero = row(0.0)
+    var cells [3]Cell = [
+        Cell { mark = 1 numbers = zero lanes = simd.I64x4.Splat(0) last = 2 },
+        Cell { mark = 3 numbers = zero lanes = simd.I64x4.Splat(0) last = 4 },
+        Cell { mark = 5 numbers = zero lanes = simd.I64x4.Splat(0) last = 6 }
+    ]
+    var i usize = 0
+    var start = number(1.0)
+    while i < 3 {
+        cells[i].numbers = row(start).Add(cells[i].numbers)
+        cells[i].lanes = cells[i].numbers.Equal(simd.F64x4.Splat(start + 2.0))
+        start *= 10.0
+        i += 1
+    }
+    const copy = cells
+    cells[1].numbers = zero
+    if copy[1].lanes.Bits() != 2 || copy[1].mark != 3 || copy[1].last != 4 return false
+    if !holds(cells[1].numbers, [0.0, 1.0, 2.0, 3.0]) return false
+    holds(copy[1].numbers, [10.0, 12.0, 14.0, 16.0]) &&
+        holds(copy[2].numbers, [100.0, 102.0, 104.0, 106.0]) && copy[2].last == 6
+}
+
+fn total(&rows [simd.F64x4]) simd.F64x4 {
+    var sum = simd.F64x4.Splat(0.0)
+    var i usize = 0
+    while i < len(rows) {
+        rows[i] = rows[i].Multiply(simd.F64x4.Splat(0.5))
+        sum = sum.Add(rows[i])
+        i += 1
+    }
+    sum
+}
+
+// The index changes between two reads of a row, and numbers come from a record in memory.
+fn stepped(&rows [simd.F64x4], scale Scale, first usize) simd.F64x4 {
+    var i = first
+    var sum = rows[i].Multiply(rows[i])
+    i += 1
+    sum = sum.Add(rows[i]).Subtract(rows[i - 1])
+    rows[i] = sum
+    i += 1
+    sum = rows[i].Multiply(simd.F64x4.Splat(scale.factor)).Add(rows[i - 1])
+    sum.Add(simd.F64x4.Of(scale.head, scale.factor, scale.more[0], scale.more[1]))
+}
+
+fn steps() bool {
+    var rows [4]simd.F64x4 = [row(5.0), row(1.0), row(10.0), row(100.0)]
+    const scale = Scale {
+        head = number(1000.0)
+        factor = number(2.0)
+        more = [number(3000.0), number(4000.0)]
+    }
+    var first usize = 0
+    if number(1.0) == 1.0 { first = 1 }
+    if !holds(stepped(&rows, scale, first), [1210.0, 217.0, 3222.0, 4231.0]) return false
+    holds(rows[2], [10.0, 13.0, 18.0, 25.0]) && holds(rows[1], [1.0, 2.0, 3.0, 4.0])
+}
+
+// Masks decide whether the bits of a word change.
+fn answers() bool {
+    const a = row(1.0)
+    var at = simd.F64x4.Splat(number(1.0))
+    var bits u32 = 12
+    var round = 0
+    while round < 4 {
+        if a.Greater(at).Any() {
+            bits = bits | 1
+        }
+        if a.Less(at).All() {
+            bits = bits ^ 6
+        }
+        if a.Equal(at).Any() {
+            bits = bits & 4294967291
+        }
+        bits = bits * 16 + 4
+        at = at.Add(simd.F64x4.Splat(1.5))
+        round += 1
+    }
+    bits == 610340
+}
+
+// A few bytes are cleared and copied beside vectors.
+fn cleared() bool {
+    const full u64 = 18446744073709551615
+    var room [6]u64 = [7, full, full, full, full, full]
+    const a = row(1.0)
+    // SAFETY: All bytes lie in room, and the ranges of the copy are apart.
+    unsafe {
+        const first = pointerCast<*u8>(addressOf(room[0]))
+        setMemory(first + 8, 0, 11)
+        copyMemory(first + 32, first, 9)
+    }
+    if room[0] != 7 || room[1] != 0 || room[2] != full - 16777215 || room[3] != full return false
+    room[4] == 7 && room[5] == full - 255 && holds(a.Add(a), [2.0, 4.0, 6.0, 8.0])
+}
+
+fn captured() bool {
+    const a = row(1.0)
+    const mask = a.Greater(simd.F64x4.Splat(number(2.0)))
+    const pick = fn(other simd.F64x4) simd.F64x4 capture(a, mask) {
+        simd.F64x4.Select(mask, a, other)
+    }
+    if !holds(pick(row(7.0)), [7.0, 8.0, 3.0, 4.0]) return false
+    holds(pick(a.Add(a)), [2.0, 4.0, 3.0, 4.0])
+}
+
+task waiting(start simd.F64x4, shift f64) simd.F64x4 {
+    const before = start.Add(simd.F64x4.Splat(shift))
+    const mask = before.Less(start)
+    const count = magnitude(-17)
+    const after = before.Multiply(simd.F64x4.Splat(f64.From(count)))
+    const again = magnitude(-2)
+    if mask.Any() || again != 2 return start
+    after.Subtract(before)
+}
+
+fn suspended() bool {
+    const a = row(1.0)
+    const first = spawn waiting(a, number(1.0))
+    const second = spawn waiting(row(5.0), number(2.0))
+    const b = $second.wait()
+    const c = $first.wait()
+    holds(c, [32.0, 48.0, 64.0, 80.0]) && holds(b, [112.0, 128.0, 144.0, 160.0]) &&
+        holds(a, [1.0, 2.0, 3.0, 4.0])
+}
+
+fn mixed(a simd.F64x4, b simd.F64x4) simd.F64x4 {
+    a.Multiply(b).Subtract(a)
+}
+
+fn divided(a simd.F64x4, b simd.F64x4) simd.F64x4 {
+    a.Divide(b)
+}
+
+fn apply(
+    step fn(simd.F64x4, simd.F64x4) simd.F64x4,
+    a simd.F64x4,
+    b simd.F64x4
+) simd.F64x4 {
+    step(step(a, b), b)
+}
+
+fn values() bool {
+    var step fn(simd.F64x4, simd.F64x4) simd.F64x4 = mixed
+    const a = row(1.0)
+    const b = row(2.0)
+    if !holds(apply(step, a, b), [1.0, 8.0, 27.0, 64.0]) return false
+    if number(1.0) == 1.0 {
+        step = divided
+    }
+    holds(apply(step, a.Multiply(b).Multiply(b), b), [1.0, 2.0, 3.0, 4.0])
+}
+
+fn maybe(start f64) Option<simd.F64x4> {
+    if number(start) > 2.0 {
+        .Some(row(start))
+    } else {
+        .None
+    }
+}
+
+fn visit<T, R>(held Holder<T>, visitor fn(T, T) R) R {
+    visitor(held.cells[0], held.cells[1])
+}
+
+fn same<T>($value T) T {
+    value
+}
+
+fn wrapped() bool {
+    const found = maybe(3.0) else {
+        return false
+    }
+    match maybe(1.0) {
+        Some(value): {
+            return holds(value, [0.0, 0.0, 0.0, 0.0])
+        }
+        None: {}
+    }
+    const other = row(20.0)
+    const held = Holder<simd.F64x4> { cells = [found, found.Add(found)] }
+    const far = number(1.0) > 2.0
+    const chosen = found if far else other
+    if !holds(chosen, [20.0, 21.0, 22.0, 23.0]) return false
+    const both = visit<simd.F64x4, simd.F64x4>(held, mixed)
+    holds(both, [15.0, 28.0, 45.0, 66.0]) &&
+        holds(same<simd.F64x4>(row(9.0)), [9.0, 10.0, 11.0, 12.0])
+}
+
+// Numbers without an order, zeros of both signs and infinities.
+fn special() bool {
+    const zero = number(0.0)
+    const least = -zero
+    const none = zero / zero
+    const huge = 1.0 / zero
+    const a = simd.F64x4.Of(none, least, huge, number(1.0))
+    const b = simd.F64x4.Of(none, zero, huge, number(2.0))
+    if a.Equal(b).Bits() != 6 || a.NotEqual(b).Bits() != 9 return false
+    if a.Less(b).Bits() != 8 || a.LessEqual(b).Bits() != 14 return false
+    if a.Greater(b).Bits() != 0 || a.GreaterEqual(b).Bits() != 6 return false
+    if b.Greater(a).Bits() != 8 || b.GreaterEqual(a).Bits() != 14 return false
+    // A division shows the sign of a zero.
+    const one = simd.F64x4.Splat(number(1.0))
+    const signs = one.Divide(simd.F64x4.Of(least, zero, least, zero)).Less(one)
+    if signs.Bits() != 5 return false
+    const low = one.Divide(a.Min(b)).ToArray()
+    const high = one.Divide(b.Max(a)).ToArray()
+    if low[0] == low[0] || low[1] != huge || low[2] != 0.0 || low[3] != 1.0 return false
+    if high[1] != -huge || high[3] != 0.5 return false
+    const roots = simd.F64x4.Of(least, huge, -huge, number(4.0)).Sqrt().ToArray()
+    if 1.0 / roots[0] != -huge || roots[1] != huge || roots[2] == roots[2] return false
+    const whole = simd.F64x4.Of(number(-0.5), number(2.75), number(-2.75), -huge).Truncate()
+    const cut = whole.ToArray()
+    roots[3] == 2.0 && 1.0 / cut[0] == -huge && cut[1] == 2.0 && cut[2] == -2.0 && cut[3] == -huge
+}
+
+// Shuffles of known lanes, with one and with two sources.
+fn turned() bool {
+    const a = row(0.0)
+    const b = row(4.0)
+    if !holds(a.Shuffle(b, 0, 4, 2, 6), [0.0, 4.0, 2.0, 6.0]) return false
+    if !holds(a.Shuffle(b, 1, 5, 3, 7), [1.0, 5.0, 3.0, 7.0]) return false
+    if !holds(a.Shuffle(b, 1, 4, 3, 6), [1.0, 4.0, 3.0, 6.0]) return false
+    if !holds(a.Shuffle(b, 0, 1, 4, 5), [0.0, 1.0, 4.0, 5.0]) return false
+    if !holds(a.Shuffle(b, 2, 3, 6, 7), [2.0, 3.0, 6.0, 7.0]) return false
+    if !holds(a.Shuffle(b, 6, 7, 0, 1), [6.0, 7.0, 0.0, 1.0]) return false
+    if !holds(a.Shuffle(b, 3, 2, 1, 0), [3.0, 2.0, 1.0, 0.0]) return false
+    holds(a.Shuffle(b, 7, 0, 5, 5), [7.0, 0.0, 5.0, 5.0])
+}
+
+// The number of the first case that fails, or 0.
+fn lived() i32 {
+    if !across() return 1
+    if !crowd() return 2
+    if !arguments() return 3
+    if !places() return 4
+    var rows [3]simd.F64x4 = [row(2.0), row(4.0), row(8.0)]
+    if !holds(total(&rows), [7.0, 8.5, 10.0, 11.5]) return 5
+    if !captured() return 6
+    if !suspended() return 7
+    0
+}
+
+fn counted() i32 {
+    if !values() return 8
+    if !wrapped() return 9
+    if !special() return 10
+    if !turned() return 11
+    if !steps() return 12
+    if !answers() return 13
+    if !cleared() return 14
+    0
+}
+
+fn main() i32 {
+    var failed = lived()
+    if failed == 0 {
+        failed = counted()
+    }
+    if failed == 0 {
+        print("ok")
+    }
+    failed
+}

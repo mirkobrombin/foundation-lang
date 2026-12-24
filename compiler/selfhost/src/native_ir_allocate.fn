@@ -1211,7 +1211,9 @@ fn irAssignHomes(
         const offset u64 = 1 << 40
         var bestCost = offset + weight
         const real = unit.isReal(register)
-        const kept = allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)
+        const vector = unit.isVector(register)
+        const kept = vector ||
+            allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)
         const ranks u64 = if kept { 0 } else {
             if real { irVectorCandidates(arm) } else { irCandidates(arm) }
         }
@@ -1241,7 +1243,8 @@ fn irAssignHomes(
             irReserveAll(&allocation, &occupied, register, best)
         }
         if best == nowhere || (crossed != 0 && !irPreserved(arm, best)) {
-            allocation.slotCount += 1
+            // The last of its slots is the lowest one.
+            allocation.slotCount += if vector { 4 } else { 1 }
             const slot = allocation.slotCount
             allocation.slots.set(register, slot)
         }

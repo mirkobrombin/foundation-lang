@@ -72,6 +72,7 @@ fn irUnsignedKind(width u64) semanticTypeKind {
 
 fn irFieldAt(&machine nativeMachine, plan nativeRecordPlan, field u64) nativeStorage {
     if plan.start == irPairStart() return nativeStorage { offset = field * 8 stride = 8 }
+    if plan.start == irVectorStart() return nativeStorage { stride = 32 }
     if plan.start > irPairStart() {
         if field == 0 return nativeStorage { stride = 4 }
         const declaration = plan.start - irPairStart() - 1
@@ -120,6 +121,7 @@ fn irShapePlan(
     shape u64
 ) Option<nativeRecordPlan> {
     if shape == irPairShape(&program) return .Some(irPairPlan())
+    if irVectorShape(&machine, shape) return .Some(irVectorPlan())
     if shape > irPairShape(&program) {
         return .Some(irVariantPlan(&machine, shape - irPairShape(&program) - 1))
     }
@@ -152,7 +154,7 @@ fn irCarrierOf(
         return .Fields(irVariantShape(&program, type.declaration))
     }
     if type.kind == .StructValue && type.arguments.len() == 0 {
-        match irRecordPlan(&machine, &program, type.declaration) {
+        match irShapePlan(&machine, &program, type.declaration) {
             Some(plan): {
                 discard plan
                 return .Fields(type.declaration)

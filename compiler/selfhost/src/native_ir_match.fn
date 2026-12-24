@@ -887,7 +887,7 @@ fn irSplit(
     var record = declaredSemanticType(.StructValue, item.type.declaration)
     match irShapeOf(&machine, &program, &record) {
         Some(shape): {
-            if !item.owned {
+            if !item.owned && !irVectorShape(&machine, shape) {
                 const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
                 if !irRecord(&b, &machine, &program, &function, item.initializer, first) return false
                 var i u64 = 0

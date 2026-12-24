@@ -149,6 +149,10 @@ fn irPassRecord(
     &words irValues,
     &passing irPassing
 ) bool {
+    if irVectorShape(&machine, shape) {
+        irPassVector(&b, first, &words, &passing)
+        return true
+    }
     const form = irSentFormOf(&machine, &program, shape) else { return false }
     const irSentForm { shape as declaration plan } = form
     const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)
@@ -174,6 +178,7 @@ fn irTakeRecord(
     shape u64,
     &passing irPassing
 ) Option<u64> {
+    if irVectorShape(&machine, shape) return .Some(irTakeVector(&b, &passing))
     const form = irSentFormOf(&machine, &program, shape) else { return .None }
     const irSentForm { shape as declaration plan } = form
     const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)

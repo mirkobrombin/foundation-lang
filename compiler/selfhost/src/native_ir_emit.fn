@@ -768,6 +768,11 @@ fn irWriteTransfer(&w irWriter, &machine nativeMachine, item irInstruction) void
     const load u64 = 0x100f
     const store u64 = 0x110f
     var at u64 = 0
+    while machine.vex && at + 32 <= item.size {
+        irVexMemory(&machine, irWholeMove(0x10), 0, 0, irLater(source, at))
+        irVexMemory(&machine, irWholeMove(0x11), 0, 0, irLater(target, at))
+        at += 32
+    }
     while at + 16 <= item.size {
         const pair = at + 32 <= item.size
         irVectorOperand(&machine, 0, load, 0, irLater(source, at))
@@ -1279,6 +1284,10 @@ fn irWriteInstruction(
     item irInstruction,
     position u64
 ) void {
+    if machine.vex && irOnVectors(&unit, item) {
+        irWriteVector(&w, &machine, &unit, item)
+        return
+    }
     if item.real {
         irWriteReal(&w, &machine, item)
         return
@@ -1355,6 +1364,7 @@ fn irWriteInstruction(
         Ceiling: irWriteReal(&w, &machine, item)
         Truncate: irWriteReal(&w, &machine, item)
         Integer: irWriteReal(&w, &machine, item)
+        Vector: irWriteVector(&w, &machine, &unit, item)
         Panic: irWritePanic(&w, &machine, &unit, &function, input, item.site)
     }
 }

@@ -241,6 +241,7 @@ fn irAssign(
         }
         _: { return false }
     }
+    if irNamesLane(&machine, &function, item.target) return false
     if irHasBits(&machine, &program, &function, item.target) {
         return irAssignBits(&b, &machine, &program, &function, item, kind, span)
     }
@@ -342,6 +343,9 @@ fn irRecord(
             const firStructExpression { type as declared fields as given } = item
             discard declared
             var fields = given
+            if irVectorShape(&machine, shape) {
+                return irVectorFields(&b, &machine, &program, &function, &fields, first)
+            }
             const plan = irShapePlan(&machine, &program, shape) else { return false }
             if fields.len() != plan.count return false
             var i u64 = 0
@@ -1041,6 +1045,14 @@ fn irLeavesGap(alignment u64, &passing irPassing) bool {
 }
 
 /// A value on the stack belongs to the callee and stays where it is.
+fn irArrival(&b irBuilder, &passing irPassing) irMemory {
+    if b.holder != 0 {
+        irShifted(irBehind(irValue { register = b.holder }), b.unit.header)
+    } else {
+        irMemory { frame = true displacement = 16 + passing.stack * 8 }
+    }
+}
+
 fn irReceiveMemory(
     &b irBuilder,
     local u64,
@@ -1052,11 +1064,7 @@ fn irReceiveMemory(
     var lane u64 = 0
     if irOnStack(storage, string, &passing) {
         if irLeavesGap(storage.alignment, &passing) { irReceiveWord(&b, irValue { stacked = true }) }
-        const place = if b.holder != 0 {
-            irShifted(irBehind(irValue { register = b.holder }), b.unit.header)
-        } else {
-            irMemory { frame = true displacement = 16 + passing.stack * 8 }
-        }
+        const place = irArrival(&b, &passing)
         while lane < lanes {
             discard passing.next(false, true)
             irReceiveWord(&b, irValue { stacked = true })

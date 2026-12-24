@@ -117,7 +117,11 @@ fn irRewind(&b irBuilder, mark irCheckpoint) void {
             const word = b.unit.reals.at(register / 64)
             b.unit.reals.set(register / 64, word & ~(irBit() << (register % 64)))
         }
+        if b.unit.isVector(register) { irForgetBit(&b.unit.vectors, register) }
         register -= 1
+    }
+    while b.unit.vectors.len() != 0 && b.unit.vectors.at(b.unit.vectors.len() - 1) == 0 {
+        b.unit.vectors.shrink(b.unit.vectors.len() - 1)
     }
     b.unit.registers = mark.registers
     b.pending.truncate(mark.pending)
