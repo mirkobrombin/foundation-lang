@@ -224,7 +224,16 @@ _Noreturn void fdn_invalid_enum_tag(void);
 #else
 #define FDN_FRAME_SLOT_VISIBILITY
 #endif
-extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE fdn_frame *fdn_frame_current_slot;
+/* The shared runtime reserves its thread storage when it loads, so no access asks the loader for
+   the address. */
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__ELF__) && \
+    defined(FOUNDATION_SHARED_RUNTIME)
+#define FDN_RUNTIME_TLS_MODEL __attribute__((tls_model("initial-exec")))
+#else
+#define FDN_RUNTIME_TLS_MODEL
+#endif
+extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE FDN_RUNTIME_TLS_MODEL
+    fdn_frame *fdn_frame_current_slot;
 #endif
 
 static inline void fdn_frame_push(fdn_frame *frame, const char *package_name,

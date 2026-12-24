@@ -1080,6 +1080,24 @@ fn llvmEmitRawMemory(
     panic("unhandled raw memory call")
 }
 
+// Reads the environment and the function of a shared record. The runtime asserts these offsets.
+fn llvmReadSharedRecord(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    handle String,
+    environment String,
+    invoke String
+) void {
+    const record = llvmNextTemporary(&state)
+    const environmentSlot = llvmNextTemporary(&state)
+    const invokeSlot = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, record + " = inttoptr i64 " + handle + " to ptr")
+    llvmInstruction(&builder, &state, environmentSlot + " = getelementptr i8, ptr " + record + ", i64 8")
+    llvmInstruction(&builder, &state, environment + " = load ptr, ptr " + environmentSlot)
+    llvmInstruction(&builder, &state, invokeSlot + " = getelementptr i8, ptr " + record + ", i64 16")
+    llvmInstruction(&builder, &state, invoke + " = load ptr, ptr " + invokeSlot)
+}
+
 fn llvmEmitSharedCall(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -1107,12 +1125,16 @@ fn llvmEmitSharedCall(
             " @fdn_shared_open(ptr " + environment + ", ptr " + invoke + ", ptr " + drop + ")")
         return llvmEmitted(handle, copySemanticType(&valueType), false, false)
     }
-    llvmRequireExternal(&module, "fdn_shared_environment", "ptr @fdn_shared_environment(" + width + ")")
-    llvmRequireExternal(&module, "fdn_shared_invoke", "ptr @fdn_shared_invoke(" + width + ")")
     const environment = llvmNextTemporary(&state)
     const invoke = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, environment + " = call ptr @fdn_shared_environment(" + width + " " + first + ")")
-    llvmInstruction(&builder, &state, invoke + " = call ptr @fdn_shared_invoke(" + width + " " + first + ")")
+    if width == "i64" {
+        llvmReadSharedRecord(&builder, &state, first, environment, invoke)
+    } else {
+        llvmRequireExternal(&module, "fdn_shared_environment", "ptr @fdn_shared_environment(" + width + ")")
+        llvmRequireExternal(&module, "fdn_shared_invoke", "ptr @fdn_shared_invoke(" + width + ")")
+        llvmInstruction(&builder, &state, environment + " = call ptr @fdn_shared_environment(" + width + " " + first + ")")
+        llvmInstruction(&builder, &state, invoke + " = call ptr @fdn_shared_invoke(" + width + " " + first + ")")
+    }
     const visitor = llvmOrderedArgument(&call, &values, 1)
     var visitorType = semanticTypeArenaAt(&types, 1)
     llvmInstruction(&builder, &state, "call void " + invoke + "(ptr " + environment +

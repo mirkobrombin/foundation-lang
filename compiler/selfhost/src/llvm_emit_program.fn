@@ -209,7 +209,7 @@ fn llvmEmitFunctionPrototypes(
 
 // Declares the hidden thread-local slot that holds the innermost frame. An executable contains the
 // runtime that defines it, so its accesses use the local-exec model. Images that share the runtime
-// library reach the slot it exports instead.
+// library reach the slot it exports instead, at an offset the loader fixed when it loaded.
 fn llvmEmitFrameSlot(
     &builder text.Builder,
     &program firProgram,
@@ -217,7 +217,9 @@ fn llvmEmitFrameSlot(
     sharedRuntime bool
 ) void {
     const visibility = "" if program.targetWindows || sharedRuntime else "hidden "
-    const model = "" if library || sharedRuntime else "(localexec)"
+    var model = "(localexec)"
+    if library { model = "" }
+    if sharedRuntime { model = "" if program.targetWindows else "(initialexec)" }
     llvmWrite(&builder, "@fdn_frame_current_slot = external " + visibility + "thread_local" +
         model + " global ptr\n\n")
 }

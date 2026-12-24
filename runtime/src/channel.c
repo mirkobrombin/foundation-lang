@@ -29,7 +29,7 @@ enum {
 #if defined(_MSC_VER)
 #define FDN_CHANNEL_THREAD_LOCAL __declspec(thread)
 #else
-#define FDN_CHANNEL_THREAD_LOCAL _Thread_local
+#define FDN_CHANNEL_THREAD_LOCAL _Thread_local FDN_RUNTIME_TLS_MODEL
 #endif
 
 /* MSVC for arm64 reports the C11 flexible array member below as warning C4200. */

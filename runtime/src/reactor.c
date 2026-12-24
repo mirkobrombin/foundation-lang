@@ -13,7 +13,7 @@
 #if defined(_MSC_VER)
 #define FDN_REACTOR_THREAD_LOCAL __declspec(thread)
 #else
-#define FDN_REACTOR_THREAD_LOCAL _Thread_local
+#define FDN_REACTOR_THREAD_LOCAL _Thread_local FDN_RUNTIME_TLS_MODEL
 #endif
 
 enum {
