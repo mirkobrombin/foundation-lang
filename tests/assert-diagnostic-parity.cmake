@@ -93,13 +93,37 @@ foreach(source IN LISTS freestanding)
     compare_check("freestanding-reject/${name}" "${source}" --target freestanding)
 endforeach()
 
+# These projects use language features that the historical compiler lacks, so
+# only the self-hosted compiler checks them, and it must accept them.
+file(STRINGS "${ROOT}/tests/fixtures/selfhost-projects.txt" updated_projects)
+
+function(check_updated_project name)
+    file(REMOVE_RECURSE "${project_copy}")
+    file(COPY "${project_source}/" DESTINATION "${project_copy}")
+    execute_process(
+        COMMAND "${COMPILER}" check "${project_copy}"
+        RESULT_VARIABLE status
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE error
+    )
+    if(NOT status EQUAL 0 OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+        message(FATAL_ERROR
+            "projects/${name} expected no diagnostics, exited with ${status}:\n${output}${error}")
+    endif()
+endfunction()
+
 file(GLOB projects LIST_DIRECTORIES true "${ROOT}/tests/projects/*")
 list(SORT projects)
 foreach(project_source IN LISTS projects)
     if(IS_DIRECTORY "${project_source}")
         get_filename_component(name "${project_source}" NAME)
         set(project_copy "${WORK}/${name}")
-        compare_check("projects/${name}" "${project_copy}")
+        if(name IN_LIST updated_projects)
+            check_updated_project("${name}")
+            math(EXPR checked_updates "${checked_updates} + 1")
+        else()
+            compare_check("projects/${name}" "${project_copy}")
+        endif()
     endif()
 endforeach()
 file(REMOVE_RECURSE "${WORK}")
@@ -108,4 +132,4 @@ if(NOT differences STREQUAL "")
     message(FATAL_ERROR "diagnostics differ from stage0:\n${differences}")
 endif()
 message(STATUS "diagnostics of ${compared} inputs match stage0 byte for byte")
-message(STATUS "diagnostics of ${checked_updates} updated inputs match their snapshots")
+message(STATUS "diagnostics of ${checked_updates} updated inputs match their expected results")
