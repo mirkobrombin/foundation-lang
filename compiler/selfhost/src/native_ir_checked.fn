@@ -101,9 +101,10 @@ fn irFitInteger(
         b.begin(good)
     }
     if irWide(source) || !irWide(target) return value
+    // Zeros extend what is not negative, and an unsigned target holds nothing else.
     b.define(irInstruction {
         operation = .Extend
-        signed = semanticSignedKind(source)
+        signed = semanticSignedKind(source) && semanticSignedKind(target)
         width = 4
         left = value.register
     })

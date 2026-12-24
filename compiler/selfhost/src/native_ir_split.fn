@@ -456,8 +456,12 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
-    irDropChecks(&unit)
+    if irDropChecks(&unit) {
+        irMoveHeads(&unit)
+        irArrange(&unit, true)
+    }
     irJoinCopies(&unit, &known)
+    if !unit.arm { irDropExtends(&unit) }
     irForwardCopies(&unit)
     irClean(&unit)
     irHoist(&unit)

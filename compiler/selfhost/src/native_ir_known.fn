@@ -107,3 +107,100 @@ fn irSkipTests(&unit irUnit) void {
         unit.instructions.set(block.end - 1, last)
     }
 }
+
+/// Whether an instruction leaves the upper half of its register zero, as every
+/// result of 32 bits does on x86-64. One that works in place in the frame keeps the
+/// zeros that are there. A shift by a register can leave the upper half alone.
+fn irClearsUpper(instruction irInstruction) bool {
+    match instruction.operation {
+        Copy: instruction.literal >> 32 == 0
+        Extend: !instruction.signed || instruction.width < 4
+        Load: !instruction.real && instruction.width < 8
+        Set: !instruction.real
+        Integer: !instruction.wide
+        Add: !instruction.wide
+        Subtract: !instruction.wide
+        Multiply: !instruction.wide
+        Divide: !instruction.wide
+        And: !instruction.wide
+        Or: !instruction.wide
+        Xor: !instruction.wide
+        Negate: !instruction.wide
+        Not: !instruction.wide
+        ShiftLeft: !instruction.wide && instruction.right == 0
+        ShiftRight: !instruction.wide && instruction.right == 0
+        _: false
+    }
+}
+
+fn irExtendsWithZeros(instruction irInstruction) bool {
+    !instruction.signed && instruction.width == 4 &&
+        match instruction.operation { Extend: true _: false }
+}
+
+/// Find the registers whose upper half may hold something, or is never written.
+fn irFindRough(&unit irUnit) wordTable {
+    var rough = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i <= unit.registers {
+        rough.set(i, 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        rough.set(irReadInstruction(&unit, i).target, 0)
+        i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        rough.set(unit.parameters.at(i).register, 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.arrivals.len() {
+        rough.set(unit.arrivals.at(i).register, 1)
+        i += 1
+    }
+    rough.set(unit.environment, 1)
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < unit.instructions.len() {
+            const item = irReadInstruction(&unit, i)
+            i += 1
+            if rough.at(item.target) != 0 continue
+            const copies = item.left != 0 && match item.operation { Copy: true _: false }
+            const clean = if copies { rough.at(item.left) == 0 } else { irClearsUpper(item) }
+            if clean continue
+            rough.set(item.target, 1)
+            changed = true
+        }
+    }
+    rough
+}
+
+/// A register whose upper half is zero needs no extension with zeros.
+fn irDropExtends(&unit irUnit) void {
+    var wanted = false
+    var i u64 = 0
+    while i < unit.instructions.len() && !wanted {
+        wanted = irExtendsWithZeros(irReadInstruction(&unit, i))
+        i += 1
+    }
+    if !wanted return
+    var rough = irFindRough(&unit)
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        if irExtendsWithZeros(item) && rough.at(item.left) == 0 {
+            unit.instructions.set(i, irInstruction {
+                operation = .Copy
+                target = item.target
+                left = item.left
+                spot = item.spot
+            })
+        }
+        i += 1
+    }
+}
