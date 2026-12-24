@@ -50,6 +50,23 @@ fn irCopyVector(&b irBuilder, source irPlace, target irPlace) void {
     }
 }
 
+/// Every call empties the vector registers. Copy or clear a few bytes without one.
+fn irMovesFew(&b irBuilder, plan firMemoryTransfer, &words irValues) bool {
+    const target = words.at(0)
+    const source = words.at(1)
+    const size = words.at(2)
+    if b.unit.vectors.len() == 0 || target.register == 0 || size.register != 0 ||
+        size.literal > irInlineBytes() return false
+    if plan.copy {
+        if source.register == 0 return false
+        irCopyBytes(&b, irBehind(source), irBehind(target), size.literal)
+        return true
+    }
+    if source.register != 0 || source.literal != 0 return false
+    irClearBytes(&b, irBehind(target), size.literal)
+    true
+}
+
 /// Where a field of a shape in registers is. A vector shows its numbers in memory only.
 fn irPartPlace(
     &b irBuilder,
