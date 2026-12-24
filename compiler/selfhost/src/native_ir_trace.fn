@@ -143,6 +143,8 @@ fn irWriteRecords(
     input String
 ) void {
     if w.trace.uses.len() == 0 return
+    const code = machine.stream.len()
+    x64(&machine, 0, (4 - code % 4) % 4)
     var i u64 = 0
     while i < w.trace.uses.len() {
         x64PatchHere(&machine, w.trace.uses.at(i))
@@ -166,6 +168,6 @@ fn irWriteRecords(
     if machine.stream.len() - start != w.trace.size {
         panic("trace table has the wrong size")
     }
-    discard machine.sites.records.add(start)
+    discard machine.sites.records.add(code)
     discard machine.sites.records.add(start + w.trace.size)
 }

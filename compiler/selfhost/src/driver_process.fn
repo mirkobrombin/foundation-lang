@@ -630,6 +630,7 @@ fn compileGeneratedProgram(
     if output.ExitCode == 0 {
         match fs.ReadTextSync(rules, 16777216) {
             Ok(found): {
+                options.record.companion = text.Copy(options.companion.directory)
                 buildRecordDependencies(&options.record, found, directory)
                 return 0 if compilerRelayRecorded(output, &options.record) else 1
             }
@@ -748,6 +749,11 @@ fn compilerThinLtoJobs(&options compilerNativeOptions) u64 {
     available
 }
 
+fn compilerReportMissingClang(generated String, clang String) void {
+    discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
+        "no runtime bitcode for the host triple and no Clang to build it: " + clang + "\n")
+}
+
 // Links the program with the runtime through LLVM link-time optimization, so
 // the runtime's checked operations, strings, and allocation inline into the
 // program. The SDK's Clang drives the link with lld and hands the runtime
@@ -772,9 +778,7 @@ fn compileGeneratedLlvm(
         } else {
             match compilerToolLine(clang, "-dumpmachine") {
                 None: {
-                    discard io.WriteStderrText(generated + ":0:0: error[FDN8014]: " +
-                        "no runtime bitcode for the host triple and no Clang to build it: " +
-                        clang + "\n")
+                    compilerReportMissingClang(generated, clang)
                     return 1
                 }
                 Some(value): value
@@ -938,7 +942,15 @@ fn compileGeneratedLlvm(
         !compilerAddArgument(&command, outputPath) {
         return 1
     }
-    compilerRunCommand($command, true)
+    const output = command.Capture() else error {
+        match error {
+            NotFound: { compilerReportMissingClang(generated, clang) }
+            _: { compilerProcessFailure("cannot start native compiler") }
+        }
+        return 1
+    }
+    if !compilerRelayOutput(output, true) return 1
+    output.ExitCode
 }
 
 fn runCompiledProgram(

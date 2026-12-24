@@ -278,7 +278,9 @@ exec "$FOUNDATION_TEST_CLANG" "$@"
     list(REMOVE_ITEM edited ${cold})
     list(LENGTH cold cold_count)
     list(LENGTH edited edited_count)
-    if(edited_count EQUAL 0 OR edited_count GREATER_EQUAL cold_count)
+    # Without runtime bitcode every part of this small program imports from another one.
+    if(edited_count EQUAL 0 OR
+       ("$ENV{FOUNDATION_TEST_SANITIZER}" STREQUAL "" AND edited_count GREATER_EQUAL cold_count))
         message(FATAL_ERROR "editing one source did not reuse LLVM cache entries")
     endif()
 

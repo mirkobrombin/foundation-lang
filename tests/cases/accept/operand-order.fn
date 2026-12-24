@@ -1,0 +1,76 @@
+struct Span {
+    line i32
+}
+
+struct Name {
+    text String
+    span Span
+}
+
+struct Holder {
+    span Span
+    name Name
+}
+
+struct Pair {
+    first i32
+    second i32
+}
+
+fn makeName() Name {
+    Name {
+        text = "a" + "b"
+        span = Span { line = 7 }
+    }
+}
+
+fn bump(&value i32) i32 {
+    value += 1
+    value + 0
+}
+
+fn turn(&value Pair) i32 {
+    value = Pair {
+        first = 80
+        second = 90
+    }
+    1
+}
+
+fn lines(span Span, $name Name) i32 {
+    span.line * 10 + name.span.line
+}
+
+fn total(pair Pair, more i32) i32 {
+    pair.first + pair.second + more
+}
+
+fn main() i32 {
+    // A field read before its owner moves keeps the value it had.
+    const name = makeName()
+    const holder = Holder {
+        span = name.span
+        name = name
+    }
+    if holder.span.line != 7 || holder.name.text != "ab" return 1
+    const other = makeName()
+    if lines(other.span, $other) != 77 return 2
+
+    // A later operand that writes a place leaves the earlier reads alone.
+    var count = 1
+    const pair = Pair {
+        first = count
+        second = bump(&count)
+    }
+    if pair.first != 1 || pair.second != 2 return 3
+    const list = [count, bump(&count), count]
+    if list[0] != 2 || list[1] != 3 || list[2] != 3 return 4
+    var changed = Pair {
+        first = 1
+        second = 2
+    }
+    if total(changed, turn(&changed)) != 4 || changed.first != 80 return 5
+    const join = fn(left i32, right i32) i32 { left * 10 + right }
+    if join(count, bump(&count)) != 34 return 6
+    0
+}

@@ -215,6 +215,10 @@ fn compileCompilerLibraryObject(
         compilerAddArgument(&command, "-Wno-psabi") && compilerAddArgument(&command, "-Werror")
     if ready && positionIndependent {
         ready = compilerAddArgument(&command, "-fPIC")
+        // A program and its libraries share the allocation counters of one runtime.
+        if sameTarget(target.platform, .Linux) {
+            ready = ready && compilerAddArgument(&command, "-fsemantic-interposition")
+        }
     }
     if ready && tlsDescriptors {
         ready = compilerAddArgument(&command, "-mtls-dialect=gnu2")

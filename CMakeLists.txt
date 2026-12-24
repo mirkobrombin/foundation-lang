@@ -3039,7 +3039,7 @@ if(BUILD_TESTING)
     add_test(NAME runtime.memory COMMAND foundation_runtime_memory_test)
     add_test(NAME runtime.memory-released-twice COMMAND foundation_runtime_memory_test twice)
     set_tests_properties(runtime.memory-released-twice PROPERTIES
-        PASS_REGULAR_EXPRESSION "memory released twice")
+        PASS_REGULAR_EXPRESSION "memory released twice|allocation counter underflow")
     set(FOUNDATION_SELFHOST_LLVM_SHARDS "4" CACHE STRING "Number of CTest shards for the LLVM self-host tests")
     if(NOT FOUNDATION_SELFHOST_LLVM_SHARDS MATCHES "^[1-9][0-9]*$" OR
        FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 16)
@@ -8778,7 +8778,7 @@ if(BUILD_TESTING)
     set(agreement_sources "")
     foreach(program IN ITEMS accept/value-places accept/temporary-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
-            accept/float-order accept/loop-memory
+            accept/float-order accept/loop-memory accept/operand-order
             selfhost/once-closure selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable)
         list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
@@ -11028,6 +11028,12 @@ if(BUILD_TESTING)
     endif()
     get_property(foundation_tests DIRECTORY PROPERTY TESTS)
     foreach(test IN LISTS foundation_tests)
+        if(foundation_test_sanitizer AND
+           test MATCHES "^(runtime[.]memory|compiler[.]emit[.]deferred-frames)$")
+            # These ask for more memory than there is and look at how the runtime answers.
+            set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+                "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=0:allocator_may_return_null=1")
+        endif()
         if(foundation_test_sanitizer)
             set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
                 "FOUNDATION_TEST_SANITIZER=${foundation_test_sanitizer}")

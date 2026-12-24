@@ -218,8 +218,8 @@ fn cArithmeticUnchecked(
     }
 }
 
-// A C place is still a deferred read. Freeze its scalar value before
-// emitting a later operand that may write through the same place.
+// A C place is still a deferred read. Freeze a value that needs no drop before
+// emitting a later operand that may write to the same place or move out of it.
 fn cSnapshotOperand(
     &builder text.Builder,
     &program firProgram,
@@ -231,10 +231,7 @@ fn cSnapshotOperand(
 ) void {
     if !firIsPlaceExpression(&function, id) return
     var type = cExpressionTypeAt(&function, id)
-    if !isSemanticNumeric(&type) && type.kind != .Bool {
-        if type.kind != .EnumValue && type.kind != .StructValue return
-        if cTypeRequiresDrop(&program, &type) return
-    }
+    if type.kind == .Void || cTypeRequiresDrop(&program, &type) return
     const temporary = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&type) + " " +
         temporary + " = " + emitted.value + ";\n")

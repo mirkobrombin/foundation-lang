@@ -248,11 +248,14 @@ fn cEmitSpawnExpression(
     var index u64 = 0
     while index < call.arguments.len() {
         const argument = cU64At(&call.arguments, index)
-        const emitted = cEmitExpression(
+        var emitted = cEmitExpression(
             &builder, &program, &function, &state, argument, depth)
         if emitted.diverges {
             state.construction.complete(mark)
             return emitted
+        }
+        if index + 1 < call.arguments.len() {
+            cSnapshotOperand(&builder, &program, &function, &state, argument, &emitted, depth)
         }
         if index < lastEdge && firPendingTransfer(&function, &call, index) {
             const address = text.Copy(emitted.value)

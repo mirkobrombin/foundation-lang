@@ -25,6 +25,8 @@ struct buildRecord {
     written buildWritten = buildWritten {}
     started u64
     valid bool = true
+    // Where this build put the objects of its C files.
+    companion String = ""
     // Whether this compiler linked the program without other tools.
     linked bool = false
 
@@ -311,7 +313,8 @@ fn buildRuleSpace(byte u64) bool {
 }
 
 fn buildDependency(&record buildRecord, &seen arena<String>, file String, skipped String) void {
-    if text.IsEmpty(file) || text.StartsWith(file, skipped + "/") return
+    if text.IsEmpty(file) || text.StartsWith(file, skipped + "/") ||
+        !text.IsEmpty(record.companion) && text.StartsWith(file, record.companion + "/") return
     if arenaContainsString(&seen, file) return
     discard seen.add(text.Copy(file))
     record.distinct(file)

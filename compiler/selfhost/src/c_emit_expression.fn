@@ -331,6 +331,9 @@ fn cEmitArrayExpression(
             state.construction.complete(mark)
             return emitted
         }
+        if index + 1 < array.elements.len() {
+            cSnapshotOperand(&builder, &program, &function, &state, element, &emitted, depth)
+        }
         state.construction.initialized(
             element, emitted.value, array.elements.len() - index - 1, suspended)
         cMoveCleanups(&result, &emitted)
@@ -615,6 +618,9 @@ fn cEmitStructExpression(
             state.construction.complete(mark)
             return emitted
         }
+        if index + 1 < literal.fields.len() {
+            cSnapshotOperand(&builder, &program, &function, &state, field.value, &emitted, depth)
+        }
         const suspended = state.taskPoll
         state.construction.initialized(
             field.value, emitted.value, literal.fields.len() - index - 1, suspended)
@@ -751,6 +757,10 @@ fn cEmitIndexExpression(
         format.U64(sequence.declaration)
     } else {
         base.value + ".fdn_length"
+    }
+    if proved {
+        cSnapshotOperand(
+            &builder, &program, &function, &state, indexValue.index, &index, depth)
     }
     var place = "(size_t)(" + index.value + ")"
     if !proved {
