@@ -266,7 +266,8 @@ fn irArrange(&unit irUnit, keep bool) void {
         }
         pass += 1
     }
-    // A block that is gone, or that is part of another one now, holds nothing.
+    // A block that is gone, or that is part of another one now, holds nothing. The
+    // passes over loops leave cold ones alone.
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -275,6 +276,7 @@ fn irArrange(&unit irUnit, keep bool) void {
         var block = irReadBlock(&unit, id)
         block.start = 0
         block.end = 0
+        block.cold = true
         unit.blocks.set(id, block)
     }
     unit.instructions = instructions

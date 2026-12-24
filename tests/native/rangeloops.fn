@@ -1,0 +1,224 @@
+struct Known {
+    low i32
+    long i64
+    small u32
+    large u64
+    step i32
+}
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print(self.name) }
+}
+
+task echo(value i32) i32 { value }
+
+task waits() i32 {
+    var total = 0
+    for value in range(0, 4, 1) {
+        const pending = spawn echo(value)
+        const delivered = $pending.wait()
+        total = total * 10 + delivered
+    }
+    total
+}
+
+fn sum(first i32, last i32, step i32) i64 {
+    var total i64 = 0
+    for value in range(first, last, step) { total = total * 3 + i64.From(value) }
+    total
+}
+
+fn up(first i32, last i32) i64 {
+    var total i64 = 0
+    for value in range(first, last, 1) { total = total * 3 + i64.From(value) }
+    total
+}
+
+fn down(first i32, last i32) i64 {
+    var total i64 = 0
+    for value in range(first, last, -1) { total = total * 3 + i64.From(value) }
+    total
+}
+
+fn lowest(first i32, last i32) i64 {
+    var total i64 = 0
+    for value in range(first, last, -2147483648) { total = total * 3 + i64.From(value) + 1 }
+    total
+}
+
+fn find(last i32, wanted i32) i32 {
+    for value in range(0, last, 1) {
+        if value * value == wanted return value
+    }
+    return -1
+}
+
+fn has(last i32, wanted i32) bool {
+    var found = false
+    for value in range(0, last, 1) {
+        if value == wanted {
+            found = true
+            break
+        }
+    }
+    if found return true
+    false
+}
+
+fn table(rows i32) i32 {
+    var total = 0
+    for y in range(0, rows, 1) {
+        for x in range(y, rows, 1) {
+            if x == y + 2 continue
+            if x > 5 break
+            total += y * 10 + x
+        }
+    }
+    total
+}
+
+fn places(last i32) usize {
+    var total usize = 0
+    for index, value in range(10, last, 5) {
+        if index == 1 continue
+        var changed = value
+        changed += 1
+        const wide = usize.From(changed * 100 + value) else { return 0 }
+        total += wide * (index + 1)
+    }
+    total
+}
+
+fn resumed() i32 {
+    var numbers = range(0, 20, 3)
+    var total = 0
+    for value in numbers {
+        if value == 6 break
+        total += value
+    }
+    for value in numbers { total += value * 100 }
+    for value in numbers { total += value * 10000 }
+    total
+}
+
+fn guards(last i32) i32 {
+    var count = 0
+    for value in range(0, last, 1) {
+        const guard = Guard { name = if value == 1 { "one" } else { "other" } }
+        if value == 1 continue
+        if value == 3 return count
+        count += 1
+        discard guard
+    }
+    count + 100
+}
+
+// The first test of a round is of a flag that the round before it wrote.
+fn flagged(limit i32) i32 {
+    var going = true
+    var rounds = 0
+    while going {
+        rounds += 1
+        if rounds == 2 {
+            going = true
+            continue
+        }
+        going = rounds < limit
+    }
+    rounds
+}
+
+// The number that a block writes last is not the one that the loop tests.
+fn marked(limit i32) i32 {
+    var going = true
+    var rounds = 0
+    var mark = 0
+    while going {
+        rounds += 1
+        if rounds > limit return -1
+        if rounds == 3 {
+            going = false
+            mark = 5
+            continue
+        }
+        mark = rounds
+    }
+    rounds * 10 + mark
+}
+
+// Every test has a known answer, and most loops never run.
+fn known(last i32) i32 {
+    const a = Known {
+        low = -5
+        long = -7
+        small = 4294967295
+        large = 18446744073709551615
+        step = 1
+    }
+    const b = Known { low = 0 long = 1 small = 5 large = 0 step = 2 }
+    var seen = 0
+    if a.low < 0 { seen += 1 }
+    if b.low < 0 { seen += 2 }
+    if a.low <= -5 { seen += 4 }
+    if b.low <= -5 { seen += 8 }
+    if a.low > -5 { seen += 16 }
+    if b.low > -5 { seen += 32 }
+    if a.long >= 1 { seen += 64 }
+    if b.long >= 1 { seen += 128 }
+    if a.small > 5 { seen += 256 }
+    if b.small > 5 { seen += 512 }
+    if a.large < 1 { seen += 1024 }
+    if b.large < 1 { seen += 2048 }
+    if a.step == b.step { seen += 4096 }
+    if a.step != 1 {
+        for value in range(0, last, a.step) { seen += value * 8192 }
+    }
+    if b.step != 2 {
+        while seen > 0 { seen -= last }
+    }
+    seen
+}
+
+fn sums(x i32, y u32, z u64) bool {
+    const a = Known {
+        low = -5
+        long = -7
+        small = 4294967295
+        large = 18446744073709551615
+        step = 1
+    }
+    const wide = i64.From(x)
+    x + a.low == x - 5 && x - a.low == x + 5 && wide + a.long == wide - 7 &&
+        y + a.small == 4294967295 && z + a.large == 18446744073709551615 &&
+        y + a.small - a.small == y && x + a.step - 1 == x
+}
+
+fn main(args [String]) i32 {
+    // Both numbers are out of reach of the compiler.
+    const one = if len(args) > 100 { 2 } else { 1 }
+    const zero u32 = if len(args) > 100 { 1 } else { 0 }
+    if sum(1, 6, 2) != 23 || sum(one, 6 * one, 2 * one) != 23 return 1
+    if sum(5, 0, -2) != 55 || sum(5 * one, one - 1, -2 * one) != 55 return 2
+    if sum(3, 3, one) != 0 || sum(5, 3, one) != 0 || sum(3, 5, -one) != 0 return 3
+    if up(2147483645, 2147483647) != 8589934581 return 4
+    if up(4, 4) != 0 || up(5, 4 * one) != 0 || up(-1, 2) != -8 return 5
+    if down(-2147483647, -2147483648) != -2147483647 return 6
+    if down(2, -1) != 21 || down(2, 2 * one) != 0 || down(2, 3) != 0 return 7
+    if lowest(0, -5) != 1 || lowest(-6 * one, -5) != 0 return 8
+    if find(10 * one, 49) != 7 || find(5, 49) != -1 return 9
+    if !has(5 * one, 3) || has(3, 3) return 10
+    if table(9 * one) != 346 return 11
+    if places(25 * one) != 7470 return 12
+    if resumed() != 5403 return 13
+    if guards(9 * one) != 2 || guards(one) != 101 return 14
+    if flagged(one) != 1 || flagged(2) != 3 || flagged(5) != 5 return 15
+    if known(7 * one) != 2469 return 16
+    if !sums(one, zero, u64.From(zero)) return 17
+    const pending = spawn waits()
+    const waited = $pending.wait()
+    if waited != 123 return 18
+    if marked(5 * one) != 35 return 19
+    0
+}

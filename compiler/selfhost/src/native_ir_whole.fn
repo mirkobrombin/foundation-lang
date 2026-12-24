@@ -43,7 +43,10 @@ fn irFoldWhole(&unit irUnit) void {
         const id = i
         i += 1
         var item = irReadInstruction(&unit, id)
-        if !item.real continue
+        if !item.real {
+            irFoldNumbers(&unit, &made, id, item)
+            continue
+        }
         match item.operation {
             Integer: {
                 const origin = irOrigin(&unit, &made, item.left)

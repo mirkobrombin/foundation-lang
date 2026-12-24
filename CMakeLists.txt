@@ -8845,6 +8845,7 @@ if(BUILD_TESTING)
     foreach(program IN ITEMS accept/value-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
             accept/float-order accept/loop-memory accept/operand-order
+            accept/loop-jumps accept/range
             selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable)

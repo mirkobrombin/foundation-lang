@@ -1049,11 +1049,14 @@ fn irFor(
     b.begin(latch)
     if b.open {
         if firCheckedLatch(test) {
-            const next = irBinary(
-                &b, .Add, .Usize, position, irValue { literal = 1 }, false, span) else {
-                return false
+            // Nothing can read an index that the source does not name.
+            if nativeSourceName(cLocalAt(&function, loop.index).name) {
+                const next = irBinary(
+                    &b, .Add, .Usize, position, irValue { literal = 1 }, false, span) else {
+                    return false
+                }
+                b.move(index, next)
             }
-            b.move(index, next)
             b.jump(head)
         } else {
             b.move(index, b.define(irInstruction {

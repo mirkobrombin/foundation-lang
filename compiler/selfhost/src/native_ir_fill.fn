@@ -34,6 +34,27 @@ fn irUniformBytes(literal u64, width u64) bool {
     true
 }
 
+/// Whether every way into a loop is the test that also ends its rounds.
+fn irTestsFirst(&unit irUnit, loop u64, test irInstruction) bool {
+    const before = irLoopAt(&unit, loop).before
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start continue
+        const last = irReadInstruction(&unit, block.end - 1)
+        if !match last.operation { Jump: true Branch: true _: false } continue
+        if last.taken != before && last.other != before continue
+        if last.taken != before || last.other == before || last.condition != test.condition ||
+            last.wide != test.wide || last.left != test.left || last.right != test.right ||
+            last.literal != test.literal {
+            return false
+        }
+    }
+    true
+}
+
 fn irFillAt(&unit irUnit, loop u64) Option<irFill> {
     const head = unit.heads.at(loop - 1)
     const body = irReadBlock(&unit, head)
@@ -69,7 +90,9 @@ fn irFillAt(&unit irUnit, loop u64) Option<irFill> {
         test.right == index || test.taken != head return .None
     if store.index != index || store.left == 0 || store.left == index || store.right != 0 ||
         store.frame || store.scale != store.width ||
-        !irUniformBytes(store.literal, store.width) return .None
+        !irUniformBytes(store.literal, store.width) || !irTestsFirst(&unit, loop, test) {
+        return .None
+    }
     .Some(irFill { store = store step = step test = test })
 }
 
