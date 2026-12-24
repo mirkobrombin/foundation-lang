@@ -1,0 +1,57 @@
+import std.format
+
+struct Counter {
+    current i32
+
+    fn Next(&self) Option<i32> {
+        if self.current >= 3 return .None
+        self.current = self.current + 1
+        .Some(self.current)
+    }
+}
+
+struct Shelf {
+    label String
+
+    fn Items(self) Counter {
+        Counter { current = 0 }
+    }
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+fn make(label String) Shelf {
+    Shelf { label = label + " shelf" }
+}
+
+fn find(wanted i32) i32 {
+    for item in make("outer").Items() {
+        if item == wanted return item
+    }
+    0
+}
+
+fn findNested(wanted i32) i32 {
+    for first in make("first").Items() {
+        for second in make("second").Items() {
+            if first + second == wanted return second
+        }
+    }
+    0
+}
+
+fn visit(wanted i32) void {
+    for item in make("visited").Items() {
+        if item == wanted return
+    }
+}
+
+fn main() i32 {
+    print(format.I32(find(2)))
+    print(format.I32(find(9)))
+    print(format.I32(findNested(3)))
+    visit(1)
+    0
+}

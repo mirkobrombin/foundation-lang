@@ -332,6 +332,8 @@ fn llvmEmitMatchExpression(
     const doneBlock = llvmNextBlock(&state, "match.end")
     var nextBlock = llvmNextBlock(&state, "match.arm.check")
     llvmBranch(&builder, &state, nextBlock)
+    const pending = state.construction.mark()
+    state.construction.argument(&source.cleanups, if borrowed { 1 } else { 0 }, state.taskPoll)
     var armIndex u64 = 0
     while armIndex < matchValue.arms.len() {
         const routed = firMatchRoute(&function, &matchValue.arms, &armIndex) else { break }
@@ -418,6 +420,7 @@ fn llvmEmitMatchExpression(
         reaches = true
         llvmBranch(&builder, &state, doneBlock)
     }
+    state.construction.complete(pending)
     llvmBlock(&builder, &state, nextBlock)
     llvmRequireExternal(&module, "fdn_invalid_enum_tag",
         "void @fdn_invalid_enum_tag()")
