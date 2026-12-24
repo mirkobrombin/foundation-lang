@@ -422,7 +422,8 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
 /* Generated code can leave the place of a call to a table next to it. Such a frame has two as
    its native boundary, the start of the table as its package name and the distance to a record as
    its line. A record counts its entries and lists them from the innermost call to the function
-   of the frame. Texts are distances from the word that holds them. */
+   of the frame. Texts are distances from the word that holds them. The table follows the code
+   without padding, so nothing in it is aligned. */
 #define FDN_FRAME_RECORDED 2
 
 typedef struct fdn_frame_entry {
@@ -434,31 +435,37 @@ typedef struct fdn_frame_entry {
     uint32_t native_boundary;
 } fdn_frame_entry;
 
-static const char *fdn_frame_text(const int32_t *distance) {
-    return (const char *)distance + sizeof(*distance) + *distance;
+static const char *fdn_frame_text(const char *place) {
+    int32_t distance;
+    (void)memcpy(&distance, place, sizeof(distance));
+    return place + sizeof(distance) + distance;
 }
 
 static uint32_t fdn_frame_count(const fdn_frame *frame) {
     if (frame->native_boundary != FDN_FRAME_RECORDED) {
         return 1;
     }
-    return *(const uint32_t *)(const void *)(frame->package_name + frame->line);
+    uint32_t count;
+    (void)memcpy(&count, frame->package_name + frame->line, sizeof(count));
+    return count;
 }
 
 /* What a trace shows for one of the calls behind a frame, the innermost first. */
 static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
     fdn_frame shown = *frame;
     if (frame->native_boundary == FDN_FRAME_RECORDED) {
-        const char *record = frame->package_name + frame->line;
-        const fdn_frame_entry *entry =
-            (const fdn_frame_entry *)(const void *)(record + sizeof(uint32_t)) + index;
-        shown.package_name =
-            entry->native_boundary != 0 ? NULL : fdn_frame_text(&entry->package_name);
-        shown.function_name = fdn_frame_text(&entry->function_name);
-        shown.source_file = fdn_frame_text(&entry->source_file);
-        shown.line = entry->line;
-        shown.column = entry->column;
-        shown.native_boundary = (uint8_t)entry->native_boundary;
+        const char *place = frame->package_name + frame->line + sizeof(uint32_t) +
+                            index * sizeof(fdn_frame_entry);
+        fdn_frame_entry entry;
+        (void)memcpy(&entry, place, sizeof(entry));
+        shown.package_name = entry.native_boundary != 0
+                                 ? NULL
+                                 : fdn_frame_text(place + offsetof(fdn_frame_entry, package_name));
+        shown.function_name = fdn_frame_text(place + offsetof(fdn_frame_entry, function_name));
+        shown.source_file = fdn_frame_text(place + offsetof(fdn_frame_entry, source_file));
+        shown.line = entry.line;
+        shown.column = entry.column;
+        shown.native_boundary = (uint8_t)entry.native_boundary;
     }
     return shown;
 }
