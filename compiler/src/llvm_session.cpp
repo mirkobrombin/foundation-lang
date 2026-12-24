@@ -4,6 +4,8 @@
 
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h>
+#include <llvm/ExecutionEngine/Orc/SelfExecutorProcessControl.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Module.h>
@@ -35,6 +37,19 @@ LlvmSession::LlvmSession(std::unique_ptr<llvm::orc::LLJIT> jit, llvm::orc::LLLaz
     std::fputs("fnsh: cannot compile a prelude function\n", stderr);
     std::_Exit(EXIT_FAILURE);
 }
+
+// A prelude is compiled in parts that reach each other with 32-bit offsets, so
+// they all come from one reserved range.
+static llvm::Expected<std::unique_ptr<llvm::orc::ExecutorProcessControl>> createProcessControl() {
+    constexpr std::size_t reservation = std::size_t{256} << 20;
+    auto memory =
+        llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<llvm::orc::InProcessMemoryMapper>(
+            reservation);
+    if (!memory) {
+        return memory.takeError();
+    }
+    return llvm::orc::SelfExecutorProcessControl::Create(nullptr, nullptr, std::move(*memory));
+}
 #endif
 
 LlvmSession::~LlvmSession() {
@@ -53,15 +68,22 @@ llvm::Expected<std::unique_ptr<LlvmSession>> LlvmSession::create() {
     }
     target->setCodeGenOptLevel(llvm::CodeGenOptLevel::None);
 #if defined(__linux__) && defined(__x86_64__)
-    auto lazy = llvm::orc::LLLazyJITBuilder()
-                    .setJITTargetMachineBuilder(*target)
-                    .setLazyCompileFailureAddr(llvm::orc::ExecutorAddr::fromPtr(&reportPreludeCompilationFailure))
-                    .create();
-    if (lazy) {
-        auto *session = lazy->get();
-        return std::unique_ptr<LlvmSession>(new LlvmSession(std::move(*lazy), session));
+    if (auto control = createProcessControl()) {
+        auto lazy =
+            llvm::orc::LLLazyJITBuilder()
+                .setExecutorProcessControl(std::move(*control))
+                .setJITTargetMachineBuilder(*target)
+                .setLazyCompileFailureAddr(
+                    llvm::orc::ExecutorAddr::fromPtr(&reportPreludeCompilationFailure))
+                .create();
+        if (lazy) {
+            auto *session = lazy->get();
+            return std::unique_ptr<LlvmSession>(new LlvmSession(std::move(*lazy), session));
+        }
+        llvm::consumeError(lazy.takeError());
+    } else {
+        llvm::consumeError(control.takeError());
     }
-    llvm::consumeError(lazy.takeError());
 #endif
     auto jit = llvm::orc::LLJITBuilder().setJITTargetMachineBuilder(std::move(*target)).create();
     if (!jit) {
