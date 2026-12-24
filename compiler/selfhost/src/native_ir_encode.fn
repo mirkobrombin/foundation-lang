@@ -108,3 +108,81 @@ fn irLoadLiteral(&machine nativeMachine, register u64, value u64, wide bool) voi
 fn irMoveRegister(&machine nativeMachine, target u64, source u64) void {
     if target != source { irRegisters(&machine, true, false, 0x89, 1, source, target) }
 }
+
+/// An instruction on vector registers, or on one of them and a general one. Zero stands
+/// for no prefix.
+fn irVectorRegisters(
+    &machine nativeMachine,
+    prefix u64,
+    wide bool,
+    opcode u64,
+    register u64,
+    base u64
+) void {
+    if prefix != 0 { x64(&machine, prefix, 1) }
+    irRegisters(&machine, wide, false, opcode, 2, register, base)
+}
+
+/// The same on a vector register and memory.
+fn irVectorOperand(
+    &machine nativeMachine,
+    prefix u64,
+    opcode u64,
+    vector u64,
+    address irLocation
+) void {
+    if prefix != 0 { x64(&machine, prefix, 1) }
+    irMemoryOperand(&machine, false, false, opcode, 2, vector, address)
+}
+
+/// The same on a vector register and four bytes that say how far away a constant is.
+fn irVectorPool(&machine nativeMachine, prefix u64, opcode u64, vector u64) void {
+    if prefix != 0 { x64(&machine, prefix, 1) }
+    irPrefix(&machine, false, false, vector, 16, 0)
+    x64(&machine, opcode, 2)
+    x64(&machine, 5 + (vector % 8) * 8, 1)
+}
+
+/// Shift both halves of a vector register, up with the digit 6 and down with 2.
+fn irVectorShift(&machine nativeMachine, digit u64, vector u64, count u64) void {
+    irVectorRegisters(&machine, 0x66, false, 0x730f, digit, vector)
+    x64(&machine, count, 1)
+}
+
+/// Clear a vector register.
+fn irVectorZero(&machine nativeMachine, vector u64) void {
+    irVectorRegisters(&machine, 0, false, 0x570f, vector, vector)
+}
+
+/// Set every bit of a vector register.
+fn irVectorOnes(&machine nativeMachine, vector u64) void {
+    irVectorRegisters(&machine, 0x66, false, 0x760f, vector, vector)
+}
+
+/// Emit a short jump forward and return the place of its distance.
+fn irShortJump(&machine nativeMachine, opcode u64) u64 {
+    x64(&machine, opcode, 1)
+    const at = machine.stream.len()
+    x64(&machine, 0, 1)
+    at
+}
+
+fn irShortHere(&machine nativeMachine, at u64) void {
+    const distance = machine.stream.len() - at - 1
+    if distance > 127 {
+        machine.failed = true
+        return
+    }
+    machine.stream.data.setLow(at, distance)
+}
+
+/// Emit a short jump back to a place.
+fn irShortBack(&machine nativeMachine, opcode u64, start u64) void {
+    const distance = machine.stream.len() + 2 - start
+    if distance > 128 {
+        machine.failed = true
+        return
+    }
+    x64(&machine, opcode, 1)
+    x64(&machine, 256 - distance, 1)
+}

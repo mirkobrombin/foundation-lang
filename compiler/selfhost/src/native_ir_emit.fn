@@ -596,8 +596,8 @@ fn irWriteCall(
         if source.stored {
             const origin = irLocation { base = 5 displacement = source.literal }
             if i < call.count && irFollows(source, irReadArgument(&unit, call.first + i)) {
-                irMemoryOperand(&machine, false, false, 0x100f, 2, 0, origin)
-                irMemoryOperand(&machine, false, false, 0x110f, 2, 0, outgoingWord)
+                irVectorOperand(&machine, 0, 0x100f, 0, origin)
+                irVectorOperand(&machine, 0, 0x110f, 0, outgoingWord)
                 i += 1
                 continue
             }
@@ -768,10 +768,10 @@ fn irWriteTransfer(&w irWriter, &machine nativeMachine, item irInstruction) void
     var at u64 = 0
     while at + 16 <= item.size {
         const pair = at + 32 <= item.size
-        irMemoryOperand(&machine, false, false, load, 2, 0, irLater(source, at))
-        if pair { irMemoryOperand(&machine, false, false, load, 2, 1, irLater(source, at + 16)) }
-        irMemoryOperand(&machine, false, false, store, 2, 0, irLater(target, at))
-        if pair { irMemoryOperand(&machine, false, false, store, 2, 1, irLater(target, at + 16)) }
+        irVectorOperand(&machine, 0, load, 0, irLater(source, at))
+        if pair { irVectorOperand(&machine, 0, load, 1, irLater(source, at + 16)) }
+        irVectorOperand(&machine, 0, store, 0, irLater(target, at))
+        if pair { irVectorOperand(&machine, 0, store, 1, irLater(target, at + 16)) }
         at += if pair { 32 } else { 16 }
     }
     if at == item.size return
@@ -792,10 +792,10 @@ fn irLater(address irLocation, offset u64) irLocation {
 
 fn irWriteClear(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const target = irAddressOf(&w, &machine, item)
-    x64(&machine, 0xc0570f, 3)
+    irVectorZero(&machine, 0)
     var at u64 = 0
     while at + 16 <= item.size {
-        irMemoryOperand(&machine, false, false, 0x110f, 2, 0, irLater(target, at))
+        irVectorOperand(&machine, 0, 0x110f, 0, irLater(target, at))
         at += 16
     }
     if at == item.size return
@@ -897,19 +897,7 @@ fn irLinkedSlot(&unit irUnit) irLocation {
 fn irUnlessLinked(&machine nativeMachine, &unit irUnit) u64 {
     irMemoryOperand(&machine, true, false, 0x83, 1, 7, irLinkedSlot(&unit))
     x64(&machine, 0, 1)
-    x64(&machine, 0x75, 1)
-    const at = machine.stream.len()
-    x64(&machine, 0, 1)
-    at
-}
-
-fn irShortHere(&machine nativeMachine, at u64) void {
-    const distance = machine.stream.len() - at - 1
-    if distance > 127 {
-        machine.failed = true
-        return
-    }
-    machine.stream.data.setLow(at, distance)
+    irShortJump(&machine, 0x75)
 }
 
 /// Link the frame of a library function before a call unless it is linked.
@@ -1236,38 +1224,44 @@ fn irWriteReturn(&w irWriter, &machine nativeMachine, item irInstruction) void {
 /// bytes go first, so that whole steps can stop anywhere inside of them.
 fn irWriteFill(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if item.literal == 0 {
-        x64(&machine, 0xc0570f, 3)
+        irVectorZero(&machine, 0)
     } else {
         if item.literal == 255 {
-            x64(&machine, 0xc0760f66, 4)
+            irVectorOnes(&machine, 0)
         } else {
             // mov eax, pattern; movd xmm0, eax; pshufd xmm0, xmm0, 0
             irLoadLiteral(&machine, 0, item.literal * 0x01010101, false)
-            x64(&machine, 0xc06e0f66, 4)
-            x64(&machine, 0x00c0700f66, 5)
+            irVectorPair(&machine, 0x66, 0x6e0f, 0, 0)
+            irVectorPair(&machine, 0x66, 0x700f, 0, 0)
+            x64(&machine, 0, 1)
         }
     }
     irFetch(&w, &machine, item.left, 0)
     irFetch(&w, &machine, item.right, 1)
     // cmp rcx, 32; jb small; lea rcx, [rax + rcx - 32]
+    const place = irLocation { base = 0 }
+    const last = irLocation { base = 1 }
     x64(&machine, 0x20f98348, 4)
-    x64(&machine, 0x1e72, 2)
+    const small = irShortJump(&machine, 0x72)
     x64(&machine, 0xe0084c8d48, 5)
-    // movups [rcx], xmm0; movups [rcx + 16], xmm0
-    x64(&machine, 0x01110f, 3)
-    x64(&machine, 0x1041110f, 4)
+    irVectorOperand(&machine, 0, 0x110f, 0, last)
+    irVectorOperand(&machine, 0, 0x110f, 0, irLater(last, 16))
     // movups [rax], xmm0; movups [rax + 16], xmm0; add rax, 32; cmp rax, rcx; jb
-    x64(&machine, 0x00110f, 3)
-    x64(&machine, 0x1040110f, 4)
+    const steps = machine.stream.len()
+    irVectorOperand(&machine, 0, 0x110f, 0, place)
+    irVectorOperand(&machine, 0, 0x110f, 0, irLater(place, 16))
     x64(&machine, 0x20c08348, 4)
     x64(&machine, 0xc83948, 3)
-    x64(&machine, 0xf072, 2)
-    x64(&machine, 0x0eeb, 2)
+    irShortBack(&machine, 0x72, steps)
+    const end = irShortJump(&machine, 0xeb)
     // small: movq [rax], xmm0; add rax, 8; sub rcx, 8; jne small
-    x64(&machine, 0x00d60f66, 4)
+    irShortHere(&machine, small)
+    const words = machine.stream.len()
+    irVectorOperand(&machine, 0x66, 0xd60f, 0, place)
     x64(&machine, 0x08c08348, 4)
     x64(&machine, 0x08e98348, 4)
-    x64(&machine, 0xf275, 2)
+    irShortBack(&machine, 0x75, words)
+    irShortHere(&machine, end)
 }
 
 fn irWriteInstruction(

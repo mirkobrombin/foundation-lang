@@ -5,8 +5,7 @@ fn irVectorOf(home u64) u64 { home - irVectorRow(false) }
 
 /// Move 64 bits between a vector register and a general register.
 fn irVectorWord(&machine nativeMachine, opcode u64, vector u64, word u64) void {
-    x64(&machine, 0x66, 1)
-    irRegisters(&machine, true, false, opcode, 2, vector, word)
+    irVectorRegisters(&machine, 0x66, true, opcode, vector, word)
 }
 
 /// The prefix that selects the precision of a scalar operation.
@@ -20,23 +19,21 @@ fn irVectorPair(
     target u64,
     source u64
 ) void {
-    x64(&machine, prefix, 1)
-    irRegisters(&machine, false, false, opcode, 2, target, source)
+    irVectorRegisters(&machine, prefix, false, opcode, target, source)
 }
 
 fn irVectorMemory(&machine nativeMachine, opcode u64, vector u64, address irLocation) void {
-    x64(&machine, 0xf2, 1)
-    irMemoryOperand(&machine, false, false, opcode, 2, vector, address)
+    irVectorOperand(&machine, 0xf2, opcode, vector, address)
 }
 
 /// Move sixteen bytes between a vector register and the frame.
 fn irMoveWide(&machine nativeMachine, opcode u64, vector u64, displacement u64) void {
     const place = irLocation { base = 5 displacement = displacement }
-    irMemoryOperand(&machine, false, false, opcode, 2, vector, place)
+    irVectorOperand(&machine, 0, opcode, vector, place)
 }
 
 fn irMoveVector(&machine nativeMachine, target u64, source u64) void {
-    if target != source { irRegisters(&machine, false, false, 0x280f, 2, target, source) }
+    if target != source { irVectorPair(&machine, 0, 0x280f, target, source) }
 }
 
 fn irFloatMemory(
@@ -46,8 +43,7 @@ fn irFloatMemory(
     vector u64,
     address irLocation
 ) void {
-    x64(&machine, irRealPrefix(item), 1)
-    irMemoryOperand(&machine, false, false, opcode, 2, vector, address)
+    irVectorOperand(&machine, irRealPrefix(item), opcode, vector, address)
 }
 
 /// Return the vector register that holds an operand, loading a slot into scratch.
@@ -83,7 +79,7 @@ fn irCopyReal(&w irWriter, &machine nativeMachine, item irInstruction, home u64)
     if home > 16 && item.left == 0 {
         const target = irVectorOf(home)
         if item.literal == 0 {
-            irRegisters(&machine, false, false, 0x570f, 2, target, target)
+            irVectorZero(&machine, target)
         } else {
             irRealConstant(&machine, 0xf2, 0x100f, target, item.literal)
         }
@@ -118,10 +114,7 @@ fn irRealConstant(
     vector u64,
     bits u64
 ) void {
-    if prefix != 0 { x64(&machine, prefix, 1) }
-    if vector >= 8 { x64(&machine, 0x44, 1) }
-    x64(&machine, opcode, 2)
-    x64(&machine, 5 + (vector % 8) * 8, 1)
+    irVectorPool(&machine, prefix, opcode, vector)
     discard machine.sites.reals.add(nativeRealSite {
         offset = machine.stream.len()
         bits = bits
@@ -143,12 +136,11 @@ fn irRealOperand(
         irRealConstant(&machine, prefix, opcode, vector, item.literal)
         return
     }
-    if prefix != 0 { x64(&machine, prefix, 1) }
     const home = irHome(&w, item.right)
     if home > 16 {
-        irRegisters(&machine, false, false, opcode, 2, vector, irVectorOf(home))
+        irVectorPair(&machine, prefix, opcode, vector, irVectorOf(home))
     } else {
-        irMemoryOperand(&machine, false, false, opcode, 2, vector, irSlot(&w, item.right))
+        irVectorOperand(&machine, prefix, opcode, vector, irSlot(&w, item.right))
     }
 }
 
@@ -209,42 +201,41 @@ fn irWriteRealAlu(&w irWriter, &machine nativeMachine, item irInstruction, opcod
 fn irWriteRound(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irFetchReal(&w, &machine, item.left, 1)
     // cvttsd2si rax, xmm1; cmp rax, 1; jo end
-    x64(&machine, 0xc12c0f48f2, 5)
+    irVectorRegisters(&machine, 0xf2, true, 0x2c0f, 0, 1)
     x64(&machine, 0x01f88348, 4)
-    x64(&machine, 0x70, 1)
-    const at = machine.stream.len()
-    x64(&machine, 0, 1)
+    const end = irShortJump(&machine, 0x70)
     // xorps xmm0, xmm0; cvtsi2sd xmm0, rax
-    x64(&machine, 0xc0570f, 3)
-    x64(&machine, 0xc02a0f48f2, 5)
+    irVectorZero(&machine, 0)
+    irVectorRegisters(&machine, 0xf2, true, 0x2a0f, 0, 0)
     if match item.operation { Floor: true _: false } {
-        // ucomisd xmm0, xmm1; jbe +8; dec rax; cvtsi2sd xmm0, rax
-        x64(&machine, 0xc12e0f66, 4)
-        x64(&machine, 0x0876, 2)
+        // ucomisd xmm0, xmm1; jbe; dec rax; cvtsi2sd xmm0, rax
+        irVectorPair(&machine, 0x66, 0x2e0f, 0, 1)
+        const below = irShortJump(&machine, 0x76)
         x64(&machine, 0xc8ff48, 3)
-        x64(&machine, 0xc02a0f48f2, 5)
+        irVectorRegisters(&machine, 0xf2, true, 0x2a0f, 0, 0)
+        irShortHere(&machine, below)
     }
     if match item.operation { Ceiling: true _: false } {
-        // ucomisd xmm1, xmm0; jbe +8; inc rax; cvtsi2sd xmm0, rax
-        x64(&machine, 0xc82e0f66, 4)
-        x64(&machine, 0x0876, 2)
+        // ucomisd xmm1, xmm0; jbe; inc rax; cvtsi2sd xmm0, rax
+        irVectorPair(&machine, 0x66, 0x2e0f, 1, 0)
+        const above = irShortJump(&machine, 0x76)
         x64(&machine, 0xc0ff48, 3)
-        x64(&machine, 0xc02a0f48f2, 5)
+        irVectorRegisters(&machine, 0xf2, true, 0x2a0f, 0, 0)
+        irShortHere(&machine, above)
     }
     // The result keeps the sign, also of zero: psrlq xmm1, 63; psllq xmm1, 63; orps xmm1, xmm0
-    x64(&machine, 0x3fd1730f66, 5)
-    x64(&machine, 0x3ff1730f66, 5)
-    x64(&machine, 0xc8560f, 3)
-    machine.stream.data.setLow(at, machine.stream.len() - at - 1)
+    irVectorShift(&machine, 2, 1, 63)
+    irVectorShift(&machine, 6, 1, 63)
+    irVectorPair(&machine, 0, 0x560f, 1, 0)
+    irShortHere(&machine, end)
     irKeepReal(&w, &machine, item.target, 1)
 }
 
 fn irWriteConvert(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const source = irSource(&w, &machine, item.left, 0)
     const target = irTargetReal(&w, item.target)
-    irRegisters(&machine, false, false, 0x570f, 2, target, target)
-    x64(&machine, irRealPrefix(item), 1)
-    irRegisters(&machine, item.wide, false, 0x2a0f, 2, target, source)
+    irVectorZero(&machine, target)
+    irVectorRegisters(&machine, irRealPrefix(item), item.wide, 0x2a0f, target, source)
     irKeepReal(&w, &machine, item.target, target)
 }
 
@@ -271,8 +262,7 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
         Integer: {
             const source = irSourceReal(&w, &machine, item.left, 0)
             const target = irTarget(&w, item.target)
-            x64(&machine, irRealPrefix(item), 1)
-            irRegisters(&machine, item.wide, false, 0x2c0f, 2, target, source)
+            irVectorRegisters(&machine, irRealPrefix(item), item.wide, 0x2c0f, target, source)
             irKeep(&w, &machine, item.target, target)
         }
         Set: irSetReal(&w, &machine, item)
@@ -288,19 +278,18 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
             const target = irTargetReal(&w, item.target)
             irFetchReal(&w, &machine, item.left, target)
             // pcmpeqd xmm1, xmm1; psllq xmm1, bits - 1
-            x64(&machine, 0xc9760f66, 4)
-            x64(&machine, 0xf1730f66, 4)
-            x64(&machine, item.width * 8 - 1, 1)
-            irRegisters(&machine, false, false, 0x570f, 2, target, 1)
+            irVectorOnes(&machine, 1)
+            irVectorShift(&machine, 6, 1, item.width * 8 - 1)
+            irVectorPair(&machine, 0, 0x570f, target, 1)
             irKeepReal(&w, &machine, item.target, target)
         }
         Magnitude: {
             const target = irTargetReal(&w, item.target)
             irFetchReal(&w, &machine, item.left, target)
             // pcmpeqd xmm1, xmm1; psrlq xmm1, 1
-            x64(&machine, 0xc9760f66, 4)
-            x64(&machine, 0x01d1730f66, 5)
-            irRegisters(&machine, false, false, 0x540f, 2, target, 1)
+            irVectorOnes(&machine, 1)
+            irVectorShift(&machine, 2, 1, 1)
+            irVectorPair(&machine, 0, 0x540f, target, 1)
             irKeepReal(&w, &machine, item.target, target)
         }
         Load: {
