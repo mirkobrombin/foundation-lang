@@ -265,6 +265,13 @@ fn irLend(
     }
     const source = irPeel(&function, id)
     var held = cExpressionTypeAt(&function, source)
+    if held.kind != .Own && passed.compound && irVectorShape(&machine, passed.shape) {
+        // It waits in a register, like a local does.
+        const first = irAllocateRecord(&b, &machine, &program, passed.shape, 1)
+        if !irRecord(&b, &machine, &program, &function, source, first) return .None
+        passed.argument = .Loan(.Register(first))
+        return .Some(passed)
+    }
     b.passing = irPassesOn(&function, source)
     const slot = irOwedValue(&b, &machine, &program, &function, source) else { return .None }
     b.passing = false

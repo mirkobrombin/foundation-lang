@@ -297,6 +297,16 @@ fn irAssignFields(
     }
     const source = irAllocateRecord(&b, &machine, &program, shape, plan.count)
     if !irRecord(&b, &machine, &program, &function, item.value, source) return false
+    match kept {
+        Register(first): {
+            if irVectorShape(&machine, shape) {
+                // The last instruction can write the vector where it belongs.
+                b.move(first, irValue { register = source temporary = true })
+                return true
+            }
+        }
+        _: {}
+    }
     irCopyFields(&b, &machine, &program, shape, .Register(source), kept)
 }
 
