@@ -9,11 +9,20 @@ struct nativeSites {
     lineOrigin u64 = 0
     lines own arena<nativeSourceLine> = newArena<nativeSourceLine>()
     direct own arena<nativeDirectSite> = newArena<nativeDirectSite>()
-    traps own arena<nativeTrap> = newArena<nativeTrap>()
     calls nativeReferences = nativeReferences {}
     literals nativeReferences = nativeReferences {}
     reals own arena<nativeRealSite> = newArena<nativeRealSite>()
     dropCalls own arena<nativeDropSite> = newArena<nativeDropSite>()
+    tables own arena<nativeTableSite> = newArena<nativeTableSite>()
+    parts own arena<nativePartSite> = newArena<nativePartSite>()
+    notes nativeNotes = nativeNotes {}
+}
+
+/// An address on ARM64 that names code of the same unit. It counts from the
+/// page of the instruction, so it depends on where the unit ends up.
+struct nativePartSite {
+    offset u64
+    target u64
 }
 
 /// A vector instruction that reads a float constant beside the code.
@@ -134,6 +143,19 @@ fn irCacheContext(
         program.functions.restore(id, $callee)
         if !key return ""
     }
+    i = 0
+    while i < unit.scopes.len() {
+        const scope = unit.scopes.take(i) else { return "" }
+        if scope.native {
+            h.string(scope.name)
+            h.string(scope.file)
+            h.position(scope.position)
+            // A library passes this line as a plain number, which nothing shifts.
+            if unit.library { h.number(scope.position.line) }
+        }
+        unit.scopes.restore(i, $scope)
+        i += 1
+    }
     h.finish()
 }
 
@@ -159,35 +181,17 @@ fn nativeCachedUnit(
         }
         None: {}
     }
-    if machine.paths.len() != 0 {
-        var h = firFingerprint { lineOrigin = function.sourceSpan.line }
-        h.string(context)
-        var i u64 = 0
-        while i < machine.paths.len() {
-            const path = machine.paths.take(i) else { return .None }
-            h.number(path.site)
-            h.number(path.predicate)
-            h.number(path.begin)
-            h.number(path.end)
-            h.string(path.module)
-            h.string(path.name)
-            h.string(path.file)
-            h.position(path.position)
-            machine.paths.restore(i, $path)
-            i += 1
-        }
-        context = h.finish()
-        if !context return .None
-    }
     const key = firFunctionFingerprint(&cache.keys, &function, id, input, context)
     if !key {
         cache.skipped += 1
         return nativeBuildUnit(&machine, &program, &function, input)
     }
     const directory = text.Copy(cache.directory)
-    match nativeReadUnit(directory, key, &cache.keys) {
-        Some(found): {
-            if found.factory == function.taskFunction {
+    match nativeReadUnit(directory, key, &cache.keys, machine.arm) {
+        Some(read): {
+            var found = read
+            if found.factory == function.taskFunction &&
+                nativeLinesFit(machine.arm, &found.sites, function.sourceSpan.line) {
                 cache.hits += 1
                 machine.planned = .None
                 return .Some(found)
@@ -198,7 +202,7 @@ fn nativeCachedUnit(
     cache.misses += 1
     const emitted = nativeBuildUnit(&machine, &program, &function, input) else { return .None }
     var unit = emitted
-    match nativeEncodeUnit(&unit, &cache.keys) {
+    match nativeEncodeUnit(&unit, &cache.keys, machine.arm) {
         None: { cache.skipped += 1 }
         Some(payload): {
             if nativeWriteUnit(cache.root, key, payload) {
@@ -227,8 +231,17 @@ fn nativeBuildUnit(
     var target = nativeCallTarget { address = 1 }
     const ok = nativeCompileFunction(&machine, &program, &function, input, &target)
     var output = replace machine.stream with $parent
-    const sites = replace machine.sites with $previous
-    if !ok || output.failed || target.address == 0 return .None
+    var sites = replace machine.sites with $previous
+    if !ok || output.failed || target.address == 0 {
+        // The calls of a rejected function are checked too, but never linked.
+        var i u64 = 0
+        while machine.rejected != 0 && i < sites.direct.len() {
+            const site = sites.direct.take(i) else { return .None }
+            discard machine.sites.direct.add(site)
+            i += 1
+        }
+        return .None
+    }
     const code = output.data.Finish() else error { discard error return .None }
     .Some(nativeUnit {
         code = code
@@ -247,6 +260,20 @@ fn nativeShiftLine(line u64, old u64, current u64) Option<u64> {
     .Some(shifted)
 }
 
+/// On ARM64 a line of more than sixteen bits takes a second instruction. Code
+/// from the cache fits only while its lines stay on the same side.
+fn nativeLinesFit(arm bool, &sites nativeSites, origin u64) bool {
+    var i u64 = 0
+    while arm && i < sites.lines.len() {
+        const site = sites.lines.take(i) else { return false }
+        sites.lines.restore(i, site)
+        const line = nativeShiftLine(site.line, sites.lineOrigin, origin) else { return false }
+        if (line > 0xffff) != (site.line > 0xffff) return false
+        i += 1
+    }
+    true
+}
+
 fn nativePatchLines(
     &machine nativeMachine,
     &sites nativeSites,
@@ -258,7 +285,9 @@ fn nativePatchLines(
         const site = sites.lines.take(i) else { return false }
         const line = nativeShiftLine(site.line, sites.lineOrigin, origin)
         else { return false }
-        x64PatchWord(&machine, base + site.offset, line)
+        if machine.arm { armPatchLine(&machine, base + site.offset, line) } else {
+            x64PatchWord(&machine, base + site.offset, line)
+        }
         i += 1
     }
     !machine.failed
@@ -308,22 +337,30 @@ fn nativeAppendSites(
         discard output.dropCalls.add($site)
         i += 1
     }
+    i = 0
+    while i < sites.tables.len() {
+        const item = sites.tables.take(i) else { return false }
+        var site = item
+        site.offset += base
+        discard output.tables.add(site)
+        i += 1
+    }
+    i = 0
+    while i < sites.parts.len() {
+        const item = sites.parts.take(i) else { return false }
+        discard output.parts.add(nativePartSite {
+            offset = base + item.offset
+            target = base + item.target
+        })
+        i += 1
+    }
     if !output.literals.append(&sites.literals, base) return false
+    const old = sites.lineOrigin
+    if !nativeAppendNotes(&output.notes, &sites.notes, base, old, origin) return false
     i = 0
     while i < sites.reals.len() {
         const item = sites.reals.take(i) else { return false }
         discard output.reals.add(nativeRealSite { offset = base + item.offset bits = item.bits })
-        i += 1
-    }
-    i = 0
-    while i < sites.traps.len() {
-        const item = sites.traps.take(i) else { return false }
-        var site = item
-        site.branch += base
-        const shifted = nativeShiftLine(site.position.line,
-            sites.lineOrigin, origin) else { return false }
-        site.position.line = shifted
-        discard output.traps.add($site)
         i += 1
     }
     true

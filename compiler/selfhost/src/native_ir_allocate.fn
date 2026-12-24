@@ -16,12 +16,23 @@ struct irAllocation {
     segments wordTable = newWordTable()
     slotCount u64 = 0
     saved u64 = 0
-    // Rows of physical registers: the vector registers follow row 16.
+    // Values around calls, four words each, and the first one of every list.
+    saves wordTable = newWordTable()
+    saveHeads wordTable = newWordTable()
+    // Values that a suspended task needs again, which only its frame keeps.
+    kept wordTable = newWordTable()
+    // Rows of physical registers: the vector registers follow the row that
+    // stands for no register.
     rows u64 = 17
+    arm bool = false
 }
 
+/// Bit tables with a row per block. Only registers that some block reads before
+/// it writes them can live between blocks, and only they have a bit.
 struct irLiveness {
     words u64
+    // The register behind every bit, in ascending order.
+    names wordTable = newWordTable()
     entry wordTable = newWordTable()
     exit wordTable = newWordTable()
     reads wordTable = newWordTable()
@@ -55,18 +66,24 @@ fn irLowest(word u64) u64 {
     at
 }
 
-/// List the registers in one row of a bit table.
-fn irListBits(&values wordTable, base u64, words u64, &registers wordTable) void {
+/// List the registers of a block that live at its entry, or at its exit.
+fn irListLive(&live irLiveness, block u64, entry bool, &registers wordTable) void {
     registers.clear()
+    const base = block * live.words
     var word u64 = 0
-    while word < words {
-        var bits = values.at(base + word)
+    while word < live.words {
+        var bits = if entry { live.entry.at(base + word) } else { live.exit.at(base + word) }
         while bits != 0 {
-            discard registers.add(word * 64 + irLowest(bits))
+            discard registers.add(live.names.at(word * 64 + irLowest(bits)))
             bits = bits & (bits - 1)
         }
         word += 1
     }
+}
+
+/// The words that a call reads: its arguments and the code it enters.
+fn irCallWords(call irCall) u64 {
+    match call.entry { Code: call.count + 2 _: call.count }
 }
 
 fn irOperands(&unit irUnit, instruction irInstruction, &registers wordTable) void {
@@ -77,7 +94,7 @@ fn irOperands(&unit irUnit, instruction irInstruction, &registers wordTable) voi
     if !match instruction.operation { Call: true _: false } return
     const call = irReadCall(&unit, instruction.call)
     var i u64 = 0
-    while i < call.count {
+    while i < irCallWords(call) {
         const value = irReadArgument(&unit, call.first + i)
         if value.register != 0 { discard registers.add(value.register) }
         i += 1
@@ -198,14 +215,58 @@ fn irArrange(&unit irUnit, keep bool) void {
 
 fn irPure(instruction irInstruction) bool {
     if instruction.target == 0 || instruction.trap != 0 return false
-    !match instruction.operation { Call: true _: false }
+    match instruction.operation {
+        Call: false
+        // A volatile read happens even when nothing uses its value.
+        Load: instruction.condition == 0
+        _: true
+    }
+}
+
+/// Give a number to every register that a block reads before it writes it. Return
+/// the numbers plus one by register.
+fn irNumberShared(&unit irUnit, &names wordTable) wordTable {
+    var numbers = zeroWords(unit.registers + 1)
+    var written = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            at += 1
+            irOperands(&unit, instruction, &operands)
+            var k u64 = 0
+            while k < operands.len() {
+                const register = operands.at(k)
+                if written.at(register) != i { numbers.set(register, 1) }
+                k += 1
+            }
+            if instruction.target != 0 { written.set(instruction.target, i) }
+        }
+    }
+    var register u64 = 1
+    while register <= unit.registers {
+        if numbers.at(register) != 0 {
+            const number = names.add(register)
+            numbers.set(register, number + 1)
+        }
+        register += 1
+    }
+    numbers
 }
 
 fn irComputeLiveness(&unit irUnit) irLiveness {
-    const words = unit.registers / 64 + 1
+    var names = newWordTable()
+    var numbers = irNumberShared(&unit, &names)
+    const words = names.len() / 64 + 1
     const count = unit.blocks.len() * words
     var live = irLiveness {
         words = words
+        names = names
         entry = zeroWords(count)
         exit = zeroWords(count)
         reads = zeroWords(count)
@@ -223,13 +284,14 @@ fn irComputeLiveness(&unit irUnit) irLiveness {
             irOperands(&unit, instruction, &operands)
             var k u64 = 0
             while k < operands.len() {
-                const register = operands.at(k)
-                if !irHasBit(&live.writes, base, register) {
-                    irSetBit(&live.reads, base, register)
-                }
+                const number = numbers.at(operands.at(k))
                 k += 1
+                if number != 0 && !irHasBit(&live.writes, base, number - 1) {
+                    irSetBit(&live.reads, base, number - 1)
+                }
             }
-            if instruction.target != 0 { irSetBit(&live.writes, base, instruction.target) }
+            const number = numbers.at(instruction.target)
+            if number != 0 { irSetBit(&live.writes, base, number - 1) }
             at += 1
         }
         i += 1
@@ -321,6 +383,8 @@ fn irPrune(&unit irUnit) bool {
 /// Remove results that no path reads. Return whether anything changed.
 fn irSweep(&unit irUnit) bool {
     var live = irComputeLiveness(&unit)
+    // The last block, counted from one, that reads each register further on.
+    var needed = zeroWords(unit.registers + 1)
     var operands = newWordTable()
     var changed = false
     var i u64 = 0
@@ -328,29 +392,28 @@ fn irSweep(&unit irUnit) bool {
         const id = unit.order.at(i)
         i += 1
         const block = irReadBlock(&unit, id)
-        const base = id * live.words
+        irListLive(&live, id, false, &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            needed.set(operands.at(k), i)
+            k += 1
+        }
         var at = block.end
         while at > block.start {
             at -= 1
             var instruction = irReadInstruction(&unit, at)
             if instruction.target != 0 {
-                const word = base + instruction.target / 64
-                const used = irHasBit(&live.exit, base, instruction.target)
-                if !used && irPure(instruction) {
+                if needed.at(instruction.target) != i && irPure(instruction) {
                     unit.instructions.set(at, irInstruction { operation = .Empty })
                     changed = true
                     continue
                 }
-                if used {
-                    const bit = irBit() << (instruction.target % 64)
-                    const bits = live.exit.at(word)
-                    live.exit.set(word, bits - bit)
-                }
+                needed.set(instruction.target, 0)
             }
             irOperands(&unit, instruction, &operands)
-            var k u64 = 0
+            k = 0
             while k < operands.len() {
-                irSetBit(&live.exit, base, operands.at(k))
+                needed.set(operands.at(k), i)
                 k += 1
             }
         }
@@ -383,9 +446,25 @@ fn irAddSegment(&allocation irAllocation, register u64, start u64, end u64) void
     allocation.heads.set(register, id + 1)
 }
 
+fn irKeepSuspended(&unit irUnit, &live irLiveness, &allocation irAllocation) void {
+    if unit.resumes.len() == 0 return
+    allocation.kept = zeroWords(unit.registers / 64 + 1)
+    var registers = newWordTable()
+    var i u64 = 0
+    while i < unit.resumes.len() {
+        irListLive(&live, unit.resumes.at(i), true, &registers)
+        var k u64 = 0
+        while k < registers.len() {
+            irSetBit(&allocation.kept, 0, registers.at(k))
+            k += 1
+        }
+        i += 1
+    }
+}
+
 fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
     var live = irComputeLiveness(&unit)
-    const words = live.words
+    irKeepSuspended(&unit, &live, &allocation)
     var ends = zeroWords(unit.registers + 1)
     var crossing = newWordTable()
     var operands = newWordTable()
@@ -394,8 +473,7 @@ fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
         i -= 1
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
-        const base = id * words
-        irListBits(&live.exit, base, words, &crossing)
+        irListLive(&live, id, false, &crossing)
         var entry u64 = 0
         while entry < crossing.len() {
             ends.set(crossing.at(entry), block.end * 2)
@@ -420,7 +498,7 @@ fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
                 k += 1
             }
         }
-        irListBits(&live.entry, base, words, &crossing)
+        irListLive(&live, id, true, &crossing)
         entry = 0
         while entry < crossing.len() {
             const register = crossing.at(entry)
@@ -434,16 +512,74 @@ fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
     }
 }
 
-/// Segments of a register are linked in ascending order.
-fn irCovers(&allocation irAllocation, register u64, position u64) bool {
-    var at = allocation.heads.at(register)
-    while at != 0 {
-        const segment = irSegmentAt(&allocation.segments, at - 1)
-        if segment.start >= position return false
-        if position < segment.end return true
-        at = segment.next
+/// The part of the life of a register that calls can interrupt.
+struct irSave {
+    register u64
+    start u64
+    end u64
+    next u64
+}
+
+fn irReadSave(&allocation irAllocation, id u64) irSave {
+    const at = id * 4
+    irSave {
+        register = allocation.saves.at(at)
+        start = allocation.saves.at(at + 1)
+        end = allocation.saves.at(at + 2)
+        next = allocation.saves.at(at + 3)
     }
-    false
+}
+
+/// How many positions share one list of saves.
+fn irSaveSpan() u64 { 128 }
+
+/// List what calls destroy by its place in the code, in the order of registers,
+/// so that a call looks at the values around it only.
+fn irListSaves(&unit irUnit, &allocation irAllocation) void {
+    const lists = unit.instructions.len() * 2 / irSaveSpan() + 2
+    allocation.saveHeads = zeroWords(lists)
+    var tails = zeroWords(lists)
+    var register u64 = 1
+    while register <= unit.registers {
+        const home = allocation.homes.at(register)
+        var at u64 = if home == 0 || allocation.slots.at(register) == 0 ||
+            irPreserved(allocation.arm, home - 1) { 0 } else { allocation.heads.at(register) }
+        while at != 0 {
+            const segment = irSegmentAt(&allocation.segments, at - 1)
+            at = segment.next
+            var list = segment.start / irSaveSpan()
+            while list * irSaveSpan() < segment.end {
+                const id = allocation.saves.add(register) / 4 + 1
+                discard allocation.saves.add(segment.start)
+                discard allocation.saves.add(segment.end)
+                discard allocation.saves.add(0)
+                const tail = tails.at(list)
+                if tail == 0 { allocation.saveHeads.set(list, id) } else {
+                    allocation.saves.set(tail * 4 - 1, id)
+                }
+                tails.set(list, id)
+                list += 1
+            }
+        }
+        register += 1
+    }
+}
+
+/// The next value at or after a save in its list that lives across a position.
+/// Return its number plus one, or zero.
+fn irNextSave(&allocation irAllocation, first u64, position u64) u64 {
+    var id = first
+    while id != 0 {
+        const save = irReadSave(&allocation, id - 1)
+        if save.start < position && position < save.end return id
+        id = save.next
+    }
+    0
+}
+
+fn irFirstSave(&allocation irAllocation, position u64) u64 {
+    const first = allocation.saveHeads.at(position / irSaveSpan())
+    irNextSave(&allocation, first, position)
 }
 
 fn irClobbersData(instruction irInstruction) bool {
@@ -492,6 +628,7 @@ fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
         Branch: index && instruction.memory
         Store: index ||
             instruction.right != 0 && allocation.homes.at(instruction.right) == 0
+        Transfer: instruction.right != 0 && allocation.homes.at(instruction.right) == 0
         _: false
     }
 }
@@ -549,47 +686,82 @@ fn irCalls(&unit irUnit, instruction irInstruction) bool {
     }
 }
 
-/// RAX and RCX stay free as scratch registers of the emitter. RCX can still
-/// take over values where the emitter does not need it.
-fn irCandidate(rank u64) u64 {
+/// Register 11 takes the address of the code that a call enters and register 10
+/// its environment, on both processors.
+fn irCodePlace(index u64) u64 { 11 - index }
+
+/// The number that stands for no register. General registers come before it and
+/// vector registers after it.
+fn irNowhere(arm bool) u64 { if arm { 32 } else { 16 } }
+
+/// How many general registers a value can live in.
+fn irCandidates(arm bool) u64 { if arm { 25 } else { 12 } }
+
+/// The emitter keeps RAX and RCX free as scratch registers. RCX can still take
+/// over values where the emitter does not need it. On ARM64 it keeps X15 to X17,
+/// and X18 belongs to the platform.
+fn irCandidate(arm bool, rank u64) u64 {
+    if arm {
+        if rank < 7 return 8 + rank
+        return if rank < 15 { rank - 7 } else { rank + 4 }
+    }
     const registers [12]u64 = [6, 7, 2, 8, 9, 10, 11, 3, 14, 15, 12, 13]
     registers[usize.From(rank)]
 }
 
-fn irPreserved(physical u64) bool {
+fn irPreserved(arm bool, physical u64) bool {
+    if arm return physical >= 19 && physical < 29 || physical >= 41 && physical < 49
     physical == 3 || physical >= 12 && physical < 16
 }
 
-/// Row 17 stands for XMM0. The emitter keeps XMM0 and XMM1 as scratch registers.
-fn irVectorRow() u64 { 17 }
+/// The row of the first vector register.
+fn irVectorRow(arm bool) u64 { irNowhere(arm) + 1 }
 
-fn irVectorCandidate(rank u64) u64 { irVectorRow() + 2 + rank }
+fn irVectorCandidates(arm bool) u64 { if arm { 30 } else { 14 } }
 
-/// Where the C convention passes values: six general registers, eight vector
-/// registers and then the stack.
+/// The emitter keeps XMM0 and XMM1 as scratch registers, V30 and V31 on ARM64.
+fn irVectorCandidate(arm bool, rank u64) u64 {
+    if arm return irVectorRow(true) + (rank + 16) % 30
+    irVectorRow(false) + 2 + rank
+}
+
+/// The first place on the stack. It follows every register.
+fn irStackPlace() u64 { 65 }
+
+/// Where the C convention passes values: six general registers, or eight on
+/// ARM64, eight vector registers and then the stack.
 struct irPassing {
+    arm bool = false
     words u64 = 0
     reals u64 = 0
     stack u64 = 0
 
-    /// The row of the physical register, or 33 and more for a place on the stack.
+    /// Where a value of a unit goes.
+    fn place(&self, &unit irUnit, value irValue) u64 {
+        const real = value.wide || value.register != 0 && unit.isReal(value.register)
+        self.next(real, value.stacked)
+    }
+
+    /// The row of the physical register, or a place on the stack.
     fn next(&self, real bool, stacked bool) u64 {
         if stacked {
             self.stack += 1
-            return 32 + self.stack
+            return irStackPlace() + self.stack - 1
         }
         if real && self.reals < 8 {
             self.reals += 1
-            return irVectorRow() + self.reals - 1
+            return irVectorRow(self.arm) + self.reals - 1
         }
-        if !real && self.words < 6 {
+        if !real && self.words < irWordRegisters(self.arm) {
             self.words += 1
-            return nativeArgumentRegister(self.words - 1)
+            return if self.arm { self.words - 1 } else { nativeArgumentRegister(self.words - 1) }
         }
         self.stack += 1
-        32 + self.stack
+        irStackPlace() + self.stack - 1
     }
 }
+
+fn irWordRegisters(arm bool) u64 { if arm { 8 } else { 6 } }
 
 struct irDemand {
     weights wordTable
@@ -597,8 +769,10 @@ struct irDemand {
     // physical register has an odd first word.
     hints wordTable = newWordTable()
     heads wordTable
-    // Position and weight of every call.
+    // Position of every call, and the cost of all calls before it.
     crossings wordTable = newWordTable()
+    costs wordTable = newWordTable()
+    crossed u64 = 0
 
     fn hint(&self, register u64, other u64, physical bool, weight u64) void {
         const next = self.heads.at(register)
@@ -627,14 +801,17 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
     }
     var operands = newWordTable()
     var i u64 = 0
-    var passing = irPassing {}
+    var passing = irPassing { arm = unit.arm }
     while i < unit.parameters.len() {
         const value = unit.parameters.at(i)
         const register = value.register
-        const place = passing.next(unit.isReal(register), value.stacked)
-        if place < 33 { demand.hint(register, place, true, irWeightUnit()) }
+        const place u64 = if i == 0 && unit.foreign { 8 } else {
+            passing.place(&unit, value)
+        }
+        if place < irStackPlace() { demand.hint(register, place, true, irWeightUnit()) }
         i += 1
     }
+    if unit.environment != 0 { demand.hint(unit.environment, 10, true, irWeightUnit()) }
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -660,28 +837,42 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                     Load: {}
                     Set: {}
                     Address: {}
-                    Call: demand.hint(instruction.target, 0, true, weight)
+                    Call: {
+                        const real = unit.arm && unit.isReal(instruction.target)
+                        const place u64 = if real { irVectorRow(true) } else { 0 }
+                        demand.hint(instruction.target, place, true, weight)
+                    }
                     _: demand.pair(instruction.target, instruction.left, weight)
                 }
             }
             if irCalls(&unit, instruction) {
                 discard demand.crossings.add(at * 2 + 1)
-                discard demand.crossings.add(weight)
+                discard demand.costs.add(demand.crossed)
+                demand.crossed += weight * 2 + 1
             }
-            if irClobbersData(instruction) {
-                discard busy.add(at * 2 + 1)
+            if !unit.arm {
+                if irClobbersData(instruction) { discard busy.add(at * 2 + 1) }
+                if irClobbersCounter(instruction) { discard counters.add(at * 2) }
             }
-            if irClobbersCounter(instruction) { discard counters.add(at * 2) }
             if match instruction.operation { Call: true _: false } {
                 const call = irReadCall(&unit, instruction.call)
                 k = 0
-                passing = irPassing {}
+                passing = irPassing { arm = unit.arm }
                 while k < call.count {
                     const value = irReadArgument(&unit, call.first + k)
-                    const place = passing.next(unit.isReal(value.register), value.stacked)
-                    if value.register != 0 && place < 33 {
+                    const named = unit.arm && call.foreign && call.indirect && k == 0
+                    const place u64 = if named { 8 } else {
+                        passing.place(&unit, value)
+                    }
+                    if value.register != 0 && place < irStackPlace() {
                         demand.hint(value.register, place, true, weight)
                     }
+                    k += 1
+                }
+                while k < irCallWords(call) {
+                    const value = irReadArgument(&unit, call.first + k)
+                    const place = irCodePlace(k - call.count)
+                    if value.register != 0 { demand.hint(value.register, place, true, weight) }
                     k += 1
                 }
             }
@@ -812,7 +1003,8 @@ fn irAllocate(&unit irUnit) irAllocation {
         homes = newWordTable()
         slots = newWordTable()
         heads = zeroWords(unit.registers + 1)
-        rows = if unit.reals.len() == 0 { 17 } else { 33 }
+        rows = irNowhere(unit.arm) * (if unit.reals.len() == 0 { 1 } else { 2 }) + 1
+        arm = unit.arm
     }
     irBuildSegments(&unit, &plan)
     var busy = newWordTable()
@@ -820,6 +1012,7 @@ fn irAllocate(&unit irUnit) irAllocation {
     var demand = irMeasureDemand(&unit, &busy, &known)
     var sorted = irPriorities(&unit, &plan, &demand)
     const words = unit.instructions.len() / 32 + 1
+    const arm = unit.arm
     var tries u64 = 0
     while true {
         plan.homes = zeroWords(unit.registers + 1)
@@ -828,8 +1021,9 @@ fn irAllocate(&unit irUnit) irAllocation {
         plan.saved = 0
         var occupied = irOccupied { words = words bits = zeroWords(words * plan.rows) }
         irReserveClobbers(&occupied, &busy, &known)
-        irAssignHomes(&unit, &plan, &demand, &sorted, &occupied, tries < 3)
-        if tries == 3 || !irCounterConflicts(&unit, &plan, &known) return plan
+        irAssignHomes(&unit, &plan, &demand, &sorted, &occupied,
+            !arm && tries < 3)
+        if arm || tries == 3 || !irCounterConflicts(&unit, &plan, &known) return plan
         tries += 1
     }
     panic("register allocation did not finish")
@@ -921,9 +1115,9 @@ fn irExchange(
     const fixed = irMoveCosts(&allocation, &demand, &occupied, register, &costs)
     var rank u64 = 0
     while rank < 12 {
-        const physical = irCandidate(rank)
+        const physical = irCandidate(false, rank)
         rank += 1
-        const crossing u64 = if irPreserved(physical) { 0 } else { crossed }
+        const crossing u64 = if irPreserved(false, physical) { 0 } else { crossed }
         if crossing >= bestCost continue
         if physical == 2 && irOverlaps(&allocation, &occupied, 16, register) continue
         if ((fixed >> physical) & 1) != 0 continue
@@ -946,20 +1140,25 @@ fn irExchange(
     best
 }
 
-/// What a register pays for the calls it lives across. Calls come in the order
-/// of the code, as the segments do.
+/// The cost of all calls before a position. Calls come in the order of the code.
+fn irCostBefore(&demand irDemand, position u64) u64 {
+    var low u64 = 0
+    var high = demand.crossings.len()
+    while low < high {
+        const middle = (low + high) / 2
+        if demand.crossings.at(middle) < position { low = middle + 1 } else { high = middle }
+    }
+    if low == demand.crossings.len() { demand.crossed } else { demand.costs.at(low) }
+}
+
+/// What a register pays for the calls it lives across.
 fn irCrossingCost(&allocation irAllocation, &demand irDemand, register u64) u64 {
     var cost u64 = 0
-    var k u64 = 0
     var at = allocation.heads.at(register)
-    while at != 0 && k < demand.crossings.len() {
+    while at != 0 {
         const segment = irSegmentAt(&allocation.segments, at - 1)
-        while k < demand.crossings.len() && demand.crossings.at(k) < segment.end {
-            if demand.crossings.at(k) > segment.start {
-                cost += demand.crossings.at(k + 1) * 2 + 1
-            }
-            k += 2
-        }
+        const until = irCostBefore(&demand, segment.end)
+        cost += until - irCostBefore(&demand, segment.start + 1)
         at = segment.next
     }
     cost
@@ -974,6 +1173,8 @@ fn irAssignHomes(
     &occupied irOccupied,
     exchange bool
 ) void {
+    const arm = allocation.arm
+    const nowhere = irNowhere(arm)
     var bonuses = zeroWords(allocation.rows)
     var i u64 = 0
     while i < sorted.len() {
@@ -982,17 +1183,22 @@ fn irAssignHomes(
         const crossed = irCrossingCost(&allocation, &demand, register)
         irHintBonuses(&allocation, &demand, register, &bonuses)
         const weight = demand.weights.at(register)
-        var best u64 = 16
+        var best = nowhere
         // Costs start at an offset so that a bonus never goes below zero.
         const offset u64 = 1 << 40
         var bestCost = offset + weight
         const real = unit.isReal(register)
-        const ranks u64 = if real { 14 } else { 12 }
+        const kept = allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)
+        const ranks u64 = if kept { 0 } else {
+            if real { irVectorCandidates(arm) } else { irCandidates(arm) }
+        }
         var rank u64 = 0
         while rank < ranks {
-            const physical = if real { irVectorCandidate(rank) } else { irCandidate(rank) }
+            const physical = if real { irVectorCandidate(arm, rank) } else {
+                irCandidate(arm, rank)
+            }
             rank += 1
-            const preserved = irPreserved(physical)
+            const preserved = irPreserved(arm, physical)
             const used = (allocation.saved >> physical) & 1
             const cost = if preserved {
                 if used == 0 { irWeightUnit() * 2 } else { 0 }
@@ -1003,15 +1209,15 @@ fn irAssignHomes(
             best = physical
             bestCost = total
         }
-        if best == 16 && exchange && !real {
+        if best == nowhere && exchange && !real && !kept {
             best = irExchange(&allocation, &demand, &occupied, register, crossed)
         }
-        if best != 16 {
+        if best != nowhere {
             allocation.homes.set(register, best + 1)
-            if irPreserved(best) { allocation.saved = allocation.saved | (irBit() << best) }
+            if irPreserved(arm, best) { allocation.saved = allocation.saved | (irBit() << best) }
             irReserveAll(&allocation, &occupied, register, best)
         }
-        if best == 16 || (crossed != 0 && !irPreserved(best)) {
+        if best == nowhere || (crossed != 0 && !irPreserved(arm, best)) {
             allocation.slotCount += 1
             const slot = allocation.slotCount
             allocation.slots.set(register, slot)

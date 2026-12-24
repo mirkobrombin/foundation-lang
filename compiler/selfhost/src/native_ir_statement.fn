@@ -1,7 +1,5 @@
 package foundation.compiler
 
-import std.text
-
 fn irDeparting(departure irDeparture, fails bool) bool {
     match departure {
         Stays: false
@@ -10,22 +8,62 @@ fn irDeparting(departure irDeparture, fails bool) bool {
     }
 }
 
-fn irStatements(
+/// Lower the statements of a block, deliver its value and release its locals.
+fn irBody(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    id u64
+    id u64,
+    &drops arena<u64>,
+    value Option<u64>,
+    sink irSink
 ) bool {
     var block = firBlockAt(&function, id)
+    const top = b.top
+    const floor = b.floor
+    b.retain()
     var i u64 = 0
     while i < block.statements.len() && b.open {
         const key = cU64At(&block.statements, i)
         i += 1
-        const firStatement { value span } = firStatementAt(&function, key)
-        if !irStatement(&b, &machine, &program, &function, $value, span) return false
+        const firStatement { value as statement span } = firStatementAt(&function, key)
+        const outer = replace b.place with span
+        const spot = replace b.spot with irSpot(b.scope, span)
+        const mark = b.pending.len()
+        if !irStatement(&b, &machine, &program, &function, $statement, span) return false
+        if !irSettleOwed(&b, &machine, mark) return false
+        b.place = outer
+        b.spot = spot
+        b.top = b.floor
     }
+    if b.open {
+        match value {
+            Some(result): {
+                const mark = b.pending.len()
+                if !irDeliver(&b, &machine, &program, &function, result, sink) return false
+                if !irSettleOwed(&b, &machine, mark) return false
+            }
+            None: {}
+        }
+    }
+    if b.open && !irDrops(&b, &machine, &program, &function, &drops) return false
+    b.top = top
+    b.floor = floor
     true
+}
+
+fn irBlockBody(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    value Option<u64>,
+    sink irSink
+) bool {
+    var block = firBlockAt(&function, id)
+    irBody(&b, &machine, &program, &function, id, &block.drops, value, sink)
 }
 
 fn irBindVariable(
@@ -35,40 +73,103 @@ fn irBindVariable(
     &function firFunction,
     item firVariableStatement
 ) bool {
-    const local = cLocalAt(&function, item.local)
     var type = cLocalTypeAt(&function, item.local)
-    if type.kind == .StructValue {
-        const plan = irRecordPlan(&machine, &program, &type) else { return false }
-        const first = irAllocateRecord(&b, &program, type.declaration, plan.count)
-        if !irRecord(&b, &machine, &program, &function, item.initializer, first) return false
-        b.bind(item.local, .Record(first))
-        return true
-    }
     // Every call through such a name is already direct.
     if irNamed(irNamedOperation(&program, &function, item.local)) return true
-    if !irWordKind(type.kind) return false
-    const value = irWord(&b, &machine, &program, &function, item.initializer) else {
+    if monomorphU64Present(irLentTarget(&type)) {
+        return irBindView(&b, &machine, &program, &function, item, &type)
+    }
+    if irHandleType(&type) || nativeSliceType(&type) || nativeBorrowedContract(&type) {
+        // What such a value names lives as long as the local.
+        const mark = b.pending.len()
+        if !irBindValue(&b, &machine, &program, &function, item, &type) return false
+        b.retain()
+        return b.pending.len() == mark
+    }
+    irBindValue(&b, &machine, &program, &function, item, &type)
+}
+
+fn irBindValue(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firVariableStatement,
+    &type semanticType
+) bool {
+    match irCarrierOf(&machine, &program, &type) {
+        Refused: false
+        Nothing: irEffect(&b, &machine, &program, &function, item.initializer)
+        Memory(storage): {
+            const slot = b.claimFor(storage)
+            b.retain()
+            b.bind(item.local, .Place(slot))
+            irConstruct(&b, &machine, &program, &function, item.initializer, slot)
+        }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return false }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            if !irRecord(&b, &machine, &program, &function, item.initializer, first) return false
+            irBindFields(&b, &machine, &program, item.local, shape, first)
+        }
+        Word(kind): {
+            const value = irWord(&b, &machine, &program, &function, item.initializer) else {
+                return false
+            }
+            const local = cLocalAt(&function, item.local)
+            if !local.mutableBinding && !irPinned(&b, item.local) {
+                const shared = match irLocalOf(&function, item.initializer) {
+                    Some(source): {
+                        const original = cLocalAt(&function, source)
+                        !original.mutableBinding && irWordKind(original.type.kind)
+                    }
+                    None: false
+                }
+                if shared {
+                    b.bind(item.local, .Word(irValue {
+                        register = value.register
+                        literal = value.literal
+                    }))
+                    return true
+                }
+            }
+            irBindWord(&b, &function, item.local, kind, value)
+            true
+        }
+    }
+}
+
+fn irLentTarget(&type semanticType) Option<u64> {
+    match irLentType(&type) { Some(target): .Some(target.declaration) None: .None }
+}
+
+/// A local that names a value which lives elsewhere.
+fn irBindView(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firVariableStatement,
+    &type semanticType
+) bool {
+    if !irNamesPlace(&function, item.initializer) || !irQuiet(&function, item.initializer, 0) {
         return false
     }
-    if !local.mutableBinding {
-        const shared = match irLocalOf(&function, item.initializer) {
-            Some(source): {
-                const original = cLocalAt(&function, source)
-                !original.mutableBinding && irWordKind(original.type.kind)
-            }
-            None: false
+    var target = semanticTypeArgument(&type, 0)
+    const place = irLocateAs(&b, &machine, &program, &function, item.initializer, &target) else {
+        return false
+    }
+    match place {
+        Memory(address): {
+            const held = irHoldPlace(&b, address)
+            irBindLent(&b, item.local, held)
         }
-        if value.register == 0 || value.temporary || shared {
-            b.bind(item.local, .Word(irValue {
-                register = value.register
-                literal = value.literal
-            }))
-            return true
+        Register(first): match irCarrierOf(&machine, &program, &target) {
+            Word(kind): { discard kind b.bind(item.local, .Word(irValue { register = first })) }
+            Fields(shape): { discard shape b.bind(item.local, .Record(first)) }
+            _: { return false }
         }
     }
-    const register = b.registerFor(type.kind)
-    b.move(register, value)
-    b.bind(item.local, .Word(irValue { register = register }))
     true
 }
 
@@ -99,7 +200,7 @@ fn irStoreValue(
     true
 }
 
-/// The memory behind a raw pointer.
+/// The memory behind a raw pointer, an owner or a loan.
 fn irDereferenced(
     &b irBuilder,
     &machine nativeMachine,
@@ -107,82 +208,16 @@ fn irDereferenced(
     &function firFunction,
     operand u64
 ) Option<irMemory> {
-    match irLocalOf(&function, operand) {
-        Some(local): {
-            match b.binding(local) {
-                Pointer(pointer): {
-                    return .Some(irMemory { base = irValue { register = pointer } })
-                }
-                _: {}
-            }
+    var type = cExpressionTypeAt(&function, operand)
+    if type.kind == .Own || irLoaned(&type) {
+        const place = irLocate(&b, &machine, &program, &function, operand) else { return .None }
+        var held = irValueType(&type)
+        return match irOpened(&b, place, &held) {
+            Memory(address): .Some(address)
+            Register(first): { discard first return .None }
         }
-        None: {}
     }
     irPointer(&b, &machine, &program, &function, operand)
-}
-
-fn irStoreRecord(
-    &b irBuilder,
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction,
-    value u64,
-    declaration u64,
-    plan nativeRecordPlan,
-    address irMemory
-) bool {
-    const source = irAllocateRecord(&b, &program, declaration, plan.count)
-    if !irRecord(&b, &machine, &program, &function, value, source) return false
-    var i u64 = 0
-    while i < plan.count {
-        var place = address
-        place.displacement += irFieldAt(&machine, plan, i).offset
-        const width = irWidth(irFieldKind(&program, declaration, i))
-        irStore(&b, place, width, irValue { register = source + i })
-        i += 1
-    }
-    true
-}
-
-fn irAssignRecord(
-    &b irBuilder,
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction,
-    item firAssignmentStatement,
-    &type semanticType
-) bool {
-    if !firPlainStore(item.operation) return false
-    const plan = irRecordPlan(&machine, &program, &type) else { return false }
-    match nativeOperand(&function, item.target) {
-        Unary(unary): {
-            if !match unary.operation { Dereference: true _: false } return false
-            const address = irDereferenced(
-                &b, &machine, &program, &function, unary.operand) else { return false }
-            return irStoreRecord(
-                &b, &machine, &program, &function, item.value, type.declaration, plan, address)
-        }
-        _: {}
-    }
-    const place = irPeel(&function, item.target)
-    const local = irLocalOf(&function, place) else { return false }
-    const source = irAllocateRecord(&b, &program, type.declaration, plan.count)
-    if !irRecord(&b, &machine, &program, &function, item.value, source) return false
-    var i u64 = 0
-    while i < plan.count {
-        const field = irValue { register = source + i }
-        match b.binding(local) {
-            Record(first): b.move(first + i, field)
-            Pointer(pointer): {
-                const storage = irFieldAt(&machine, plan, i)
-                const width = irWidth(irFieldKind(&program, type.declaration, i))
-                irStore(&b, irFieldMemory(pointer, storage), width, field)
-            }
-            _: { return false }
-        }
-        i += 1
-    }
-    true
 }
 
 fn irAssign(
@@ -193,38 +228,26 @@ fn irAssign(
     item firAssignmentStatement,
     span sourceSpan
 ) bool {
-    var type = cExpressionTypeAt(&function, item.target)
-    if type.kind == .StructValue {
-        return irAssignRecord(&b, &machine, &program, &function, item, &type)
-    }
-    if !irWordKind(type.kind) return false
-    const place irPlace = match nativeOperand(&function, item.target) {
-        Local(target): {
-            const found = irWordPlace(&b, target.local) else { return false }
-            found
-        }
-        Read(target): {
-            const found = irWordPlace(&b, target.local) else { return false }
-            found
-        }
-        Field(field): {
-            const found = irFieldPlace(&b, &machine, &program, &function, field) else {
-                return false
-            }
-            found
-        }
-        Unary(unary): {
-            if !match unary.operation { Dereference: true _: false } return false
-            const found = irPointer(&b, &machine, &program, &function, unary.operand) else {
-                return false
-            }
-            .Memory(found)
+    var target = cExpressionTypeAt(&function, item.target)
+    var type = irValueType(&target)
+    const kind = match irCarrierOf(&machine, &program, &type) {
+        Word(found): found
+        Fields(shape): { return irAssignFields(&b, &machine, &program, &function, item, shape) }
+        Memory(storage): {
+            return irOverwrite(
+                &b, &machine, &program, &function, item, &type, storage, span)
         }
         _: { return false }
     }
+    if irHasBits(&machine, &program, &function, item.target) {
+        return irAssignBits(&b, &machine, &program, &function, item, kind, span)
+    }
+    const place = irLocateAs(&b, &machine, &program, &function, item.target, &type) else {
+        return false
+    }
     match place {
         Memory(address): {
-            irStoreValue(&b, &machine, &program, &function, item, address, type.kind, span)
+            irStoreValue(&b, &machine, &program, &function, item, address, kind, span)
         }
         Register(register): {
             const value = irWord(&b, &machine, &program, &function, item.value) else {
@@ -236,7 +259,7 @@ fn irAssign(
             }
             const op = firUpdateOperator(item.operation)
             const current = irValue { register = register }
-            const updated = irBinary(&b, op, type.kind, current, value, span) else {
+            const updated = irBinary(&b, op, kind, current, value, span) else {
                 return false
             }
             b.move(register, updated)
@@ -245,18 +268,35 @@ fn irAssign(
     }
 }
 
-fn irWordPlace(&b irBuilder, local u64) Option<irPlace> {
-    match b.binding(local) {
-        Word(value): {
-            if value.register == 0 return .None
-            .Some(.Register(value.register))
+/// The new fields wait in registers, because they can come from the old ones.
+fn irAssignFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firAssignmentStatement,
+    shape u64
+) bool {
+    if !firPlainStore(item.operation) return false
+    const plan = irShapePlan(&machine, &program, shape) else { return false }
+    const place = irLocate(&b, &machine, &program, &function, item.target) else { return false }
+    var target = cExpressionTypeAt(&function, item.target)
+    var held = irValueType(&target)
+    if held.kind == .Own return false
+    const kept irPlace = match place {
+        Memory(address): {
+            if irQuiet(&function, item.value, 0) { place } else {
+                irPlace.Memory(irHoldPlace(&b, address))
+            }
         }
-        Pointer(pointer): .Some(.Memory(irMemory { base = irValue { register = pointer } }))
-        _: .None
+        Register(first): { discard first place }
     }
+    const source = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+    if !irRecord(&b, &machine, &program, &function, item.value, source) return false
+    irCopyFields(&b, &machine, &program, shape, .Register(source), kept)
 }
 
-/// Evaluate a record straight into consecutive registers.
+/// Evaluate the fields of a shape straight into consecutive registers.
 fn irRecord(
     &b irBuilder,
     &machine nativeMachine,
@@ -267,15 +307,39 @@ fn irRecord(
 ) bool {
     const firExpression { value type as source span } = firExpressionAt(&function, id)
     var type = source
-    const plan = irRecordPlan(&machine, &program, &type) else { return false }
+    if nativeSliceType(&type) {
+        const sequence = irSequenceAt(&b, &machine, &program, &function, id) else { return false }
+        b.move(first, irAddress(&b, sequence.first))
+        b.move(first + 1, sequence.count)
+        return true
+    }
+    if nativeBorrowedContract(&type) {
+        match irContractFields(&b, &machine, &program, &function, id, first) {
+            Some(done): { return done }
+            None: {}
+        }
+    }
+    if irNamesPlace(&function, id) {
+        var held = irValueType(&type)
+        const shape = irShapeOf(&machine, &program, &held) else { return false }
+        const place = irLocateAs(&b, &machine, &program, &function, id, &held) else { return false }
+        return irCopyFields(&b, &machine, &program, shape, place, .Register(first))
+    }
+    const shape = irShapeOf(&machine, &program, &type) else { return false }
     match value {
         Ownership(item): {
-            return irRecord(&b, &machine, &program, &function, item.operand, first)
+            if firOwnershipOwn(item.operation) return false
+            irRecord(&b, &machine, &program, &function, item.operand, first)
+        }
+        Move(item): {
+            const place = irBoundPlace(&b, item.local) else { return false }
+            irCopyFields(&b, &machine, &program, shape, place, .Register(first))
         }
         StructValue(item): {
             const firStructExpression { type as declared fields as given } = item
             discard declared
             var fields = given
+            const plan = irShapePlan(&machine, &program, shape) else { return false }
             if fields.len() != plan.count return false
             var i u64 = 0
             while i < fields.len() {
@@ -286,50 +350,83 @@ fn irRecord(
                 b.move(first + field.field, word)
                 i += 1
             }
-            return true
+            true
         }
-        Unary(item): {
-            if !match item.operation { Dereference: true _: false } return false
-            const address = irDereferenced(
-                &b, &machine, &program, &function, item.operand) else { return false }
-            var i u64 = 0
-            while i < plan.count {
-                const kind = irFieldKind(&program, type.declaration, i)
-                var place = address
-                place.displacement += irFieldAt(&machine, plan, i).offset
-                const loaded = irLoad(&b, place, kind)
-                b.move(first + i, loaded)
-                i += 1
+        EnumValue(item): irVariantFields(&b, &machine, &program, &function, item, first)
+        TaskWait(item): irWaitFields(&b, &machine, &program, &function, item, shape, first)
+        ChannelSend(item): {
+            const slot = b.claim(cU64At(&machine.variantBytes, type.declaration))
+            if !irSend(&b, &machine, &program, &function, item, type.declaration, span, slot) {
+                return false
             }
-            return true
+            irCopyFields(&b, &machine, &program, shape, .Memory(slot), .Register(first))
+        }
+        ChannelReceive(item): {
+            const slot = b.claim(cU64At(&machine.variantBytes, type.declaration))
+            const receiver = item.receiver
+            if !irReceiveFrom(&b, &machine, &program, receiver, &type, span, slot) return false
+            irCopyFields(&b, &machine, &program, shape, .Memory(slot), .Register(first))
+        }
+        MatchValue(item): {
+            var selection = item
+            irMatch(&b, &machine, &program, &function, &selection, span, .Fields(first))
+        }
+        Conditional(item): irSelect(&b, &machine, &program, &function, item, .Fields(first))
+        ReplaceValue(item): {
+            irReplace(&b, &machine, &program, &function, item, &type, .Fields(first))
+        }
+        Field(item): {
+            irProject(&b, &machine, &program, &function, item, &type, .Fields(first))
+        }
+        Index(item): {
+            irTakeElement(&b, &machine, &program, &function, item, &type, .Fields(first), span)
         }
         Call(item): {
             var call = item
-            if !cCallKindFunction(call.kind) return false
-            const outer = replace b.recordType with type.declaration
-            const done = irCallFunction(
-                &b, &machine, &program, &function, &call, first, type.kind, span)
-            b.recordType = outer
-            return match done { Some(found): { discard found true } None: false }
+            irCallInto(&b, &machine, &program, &function, &call, &type, .Fields(first), span)
         }
-        _: {}
+        _: false
     }
-    const local = irLocalOf(&function, id) else { return false }
-    const binding = b.binding(local)
-    var i u64 = 0
-    while i < plan.count {
-        match binding {
-            Record(origin): b.move(first + i, irValue { register = origin + i })
-            Pointer(pointer): {
-                const kind = irFieldKind(&program, type.declaration, i)
-                const storage = irFieldAt(&machine, plan, i)
-                const loaded = irLoad(&b, irFieldMemory(pointer, storage), kind)
-                b.move(first + i, loaded)
+}
+
+/// The tag of a variant and its payload in the word beside it.
+fn irVariantFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firEnumExpression,
+    first u64
+) bool {
+    var word = irValue {}
+    match item.payload {
+        None: {}
+        Some(id): {
+            var type = cExpressionTypeAt(&function, id)
+            if irTagPayload(&machine, &type) {
+                const tag = irTagOf(&b, &machine, &program, &function, id) else { return false }
+                word = tag
+            } else {
+                match irCarrierOf(&machine, &program, &type) {
+                    Nothing: {
+                        if !irEffect(&b, &machine, &program, &function, id) return false
+                    }
+                    Word(kind): {
+                        discard kind
+                        const found = irWord(&b, &machine, &program, &function, id) else {
+                            return false
+                        }
+                        word = if b.unit.isReal(found.register) {
+                            b.define(irInstruction { operation = .Copy left = found.register })
+                        } else { found }
+                    }
+                    _: { return false }
+                }
             }
-            _: { return false }
         }
-        i += 1
     }
+    b.move(first + 1, word)
+    b.move(first, irValue { literal = item.variant })
     true
 }
 
@@ -343,52 +440,165 @@ fn irEffect(
 ) bool {
     const firExpression { value type as source span } = firExpressionAt(&function, id)
     var type = source
-    if irWordKind(type.kind) {
-        return match irWord(&b, &machine, &program, &function, id) {
-            Some(found): { discard found true }
+    if irNamesPlace(&function, id) {
+        // An element still has to exist, and the error of a failed conversion has no place.
+        const peeled = irPeel(&function, id)
+        match irLocalOf(&function, peeled) {
+            Some(local): { discard local return true }
+            None: {}
+        }
+        if irHasBits(&machine, &program, &function, id) {
+            return irValuePresent(irWord(&b, &machine, &program, &function, id))
+        }
+        return match irLocate(&b, &machine, &program, &function, id) {
+            Some(place): { discard place true }
             None: false
         }
     }
-    if type.kind == .StructValue {
-        const plan = irRecordPlan(&machine, &program, &type) else { return false }
-        const first = irAllocateRecord(&b, &program, type.declaration, plan.count)
-        return irRecord(&b, &machine, &program, &function, id, first)
-    }
     match value {
-        // The error of a failed conversion, which nothing keeps.
-        Local(item): irErrorLocal(&function, item.local)
-        Read(item): irErrorLocal(&function, item.local)
-        Move(item): irErrorLocal(&function, item.local)
+        Move(item): { if type.kind == .Void || irErrorLocal(&function, item.local) return true }
         Conditional(item): {
-            const effect = firIfStatement {
-                condition = item.condition
-                thenBlock = item.thenBlock
-                elseBlock = .Some(item.elseBlock)
+            if type.kind == .Void || type.kind == .Never {
+                const effect = firIfStatement {
+                    condition = item.condition
+                    thenBlock = item.thenBlock
+                    elseBlock = .Some(item.elseBlock)
+                }
+                return irChoose(&b, &machine, &program, &function, effect,
+                    .Some(item.thenValue), .Some(item.elseValue))
             }
-            irChoose(&b, &machine, &program, &function, effect, item.thenValue + 1,
-                item.elseValue + 1)
+        }
+        MatchValue(item): {
+            if type.kind == .Void || type.kind == .Never {
+                var selection = item
+                return irMatch(
+                    &b, &machine, &program, &function, &selection, span, .Nothing)
+            }
+        }
+        TaskWait(item): {
+            if type.kind == .Void {
+                return irWait(&b, &machine, &program, &function, item, .None)
+            }
+        }
+        BlockingCall(item): {
+            if type.kind == .Void {
+                var work = item
+                var call = irBlockingCall(&work)
+                b.purpose = .Block
+                return irValuePresent(irInvoke(
+                        &b, &machine, &program, &function, &call, &type, .Nothing, span))
+            }
         }
         Call(item): {
-            var call = item
-            if cCallKindFunction(call.kind) {
-                return match irCallFunction(
-                    &b, &machine, &program, &function, &call, 0, type.kind, span) {
-                    Some(found): { discard found true }
-                    None: false
-                }
+            if type.kind == .Void || type.kind == .Never {
+                var call = item
+                return irEffectCall(&b, &machine, &program, &function, &call, &type, span)
             }
-            if !firMessageDiverges(call.kind) || call.arguments.len() != 1 return false
-            const literal = match nativeOperand(&function, cU64At(&call.arguments, 0)) {
-                StringValue(found): text.Copy(found.value)
-                _: { return false }
-            }
-            const site = b.site(span, literal)
-            b.emit(irInstruction { operation = .Panic site = site })
-            b.finish()
-            true
         }
+        _: {}
+    }
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            discard kind
+            match irWord(&b, &machine, &program, &function, id) {
+                Some(found): { discard found true }
+                None: false
+            }
+        }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return false }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            irRecord(&b, &machine, &program, &function, id, first)
+        }
+        Memory(storage): irDiscard(&b, &machine, &program, &function, id, storage)
         _: false
     }
+}
+
+fn irEffectCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    &type semanticType,
+    span sourceSpan
+) bool {
+    match firMemoryTransferFor(&call) {
+        Some(plan): { return irTransferMemory(&b, &machine, &program, &function, &call, plan) }
+        None: {}
+    }
+    if match call.kind { VolatileWrite: true _: false } {
+        return irVolatileStore(&b, &machine, &program, &function, &call)
+    }
+    const message = firMessageCall(call.kind) else {
+        return irCallInto(&b, &machine, &program, &function, &call, &type, .Nothing, span)
+    }
+    if call.arguments.len() != 1 return false
+    const argument = cU64At(&call.arguments, 0)
+    match nativeOperand(&function, argument) {
+        StringValue(found): {
+            if message.diverges {
+                const site = b.site(span, found.value)
+                b.emit(irInstruction { operation = .Panic site = site })
+                b.finish()
+                return true
+            }
+        }
+        _: {}
+    }
+    const mark = b.pending.len()
+    b.passing = irPassesOn(&function, argument)
+    const place = irTextOperand(&b, &machine, &program, &function, argument, true) else {
+        return false
+    }
+    b.passing = false
+    if !b.open return true
+    var words = irValues {}
+    discard words.add(irAddress(&b, place))
+    const done = irTracedCall(&b, message.indirectSymbol, &words, false, span) else {
+        return false
+    }
+    discard done
+    if message.diverges {
+        b.emit(irInstruction { operation = .Panic })
+        b.finish()
+    }
+    irSettleOwed(&b, &machine, mark)
+}
+
+/// The operands run in the order of the source and move to their parameters.
+fn irTransferMemory(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    plan firMemoryTransfer
+) bool {
+    var found = irValues {}
+    var i u64 = 0
+    while i < 3 {
+        const argument = cU64At(&call.arguments, i)
+        i += 1
+        const value = irWord(&b, &machine, &program, &function, argument) else { return false }
+        // A later operand can change the variable that this one names.
+        const kept = if value.register == 0 || value.temporary { value } else {
+            const copy = b.register()
+            b.move(copy, value)
+            irValue { register = copy temporary = true }
+        }
+        discard found.add(kept)
+    }
+    var words = irValues {}
+    i = 0
+    while i < 3 {
+        const word = found.at(firArgumentSource(&call, i))
+        discard words.add(word)
+        i += 1
+    }
+    discard irRuntimeCall(&b, if plan.copy { "memcpy" } else { "memset" }, &words, false)
+    true
 }
 
 /// Whether a block begun at or after this place in the order makes a call.
@@ -427,8 +637,8 @@ fn irChoose(
     &program firProgram,
     &function firFunction,
     branch firIfStatement,
-    thenValue u64,
-    elseValue u64
+    thenValue Option<u64>,
+    elseValue Option<u64>
 ) bool {
     const weight = b.weight
     const guarded = replace b.guarded with false
@@ -456,10 +666,8 @@ fn irChoose(
     b.begin(yes)
     if b.open {
         const first = b.unit.order.len() - 1
-        if !irStatements(&b, &machine, &program, &function, branch.thenBlock) return false
-        if b.open && thenValue != 0 {
-            if !irEffect(&b, &machine, &program, &function, thenValue - 1) return false
-        }
+        if !irBlockBody(&b, &machine, &program, &function, branch.thenBlock, thenValue,
+            .Nothing) return false
         b.jump(done)
         if b.loop != 0 && no == done && (early || irBeganCall(&b, first)) {
             irSetAside(&b, first)
@@ -469,9 +677,8 @@ fn irChoose(
         Some(other): {
             b.begin(no)
             if b.open {
-                if !irStatements(&b, &machine, &program, &function, other) return false
-                if b.open && elseValue != 0 {
-                    if !irEffect(&b, &machine, &program, &function, elseValue - 1) return false
+                if !irBlockBody(&b, &machine, &program, &function, other, elseValue, .Nothing) {
+                    return false
                 }
                 b.jump(done)
             }
@@ -508,15 +715,19 @@ fn irLoop(
     const body = b.reserve(inner, false)
     discard b.unit.heads.add(body)
     const latch = b.reserve(inner, false)
+    // The first test runs before the loop, so its blocks stay outside.
+    const inside = replace b.loop with outer
     if !irTest(&b, &machine, &program, &function, loop.condition, before, exit) return false
     b.begin(before)
     b.jump(body)
+    b.loop = inside
     const outerNext = replace b.next with latch
     const outerStop = replace b.stop with after
+    const outerFence = replace b.fence with b.pending.len()
     b.guarded = false
     b.begin(body)
     if b.open {
-        if !irStatements(&b, &machine, &program, &function, loop.body) return false
+        if !irBlockBody(&b, &machine, &program, &function, loop.body, .None, .Nothing) return false
         b.jump(latch)
     }
     b.begin(latch)
@@ -528,16 +739,19 @@ fn irLoop(
     b.jump(exit)
     b.next = outerNext
     b.stop = outerStop
+    b.fence = outerFence
     b.begin(exit)
     true
 }
 
+/// Leave a function. Its value is complete before the locals end.
 fn irLeave(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    returned Option<u64>
+    returned Option<u64>,
+    &drops arena<u64>
 ) bool {
     var value = irValue {}
     var second = irValue {}
@@ -545,59 +759,103 @@ fn irLeave(
     match returned {
         None: {}
         Some(id): {
-            var type = cExpressionTypeAt(&function, id)
-            if type.kind == .StructValue {
-                const plan = irRecordPlan(&machine, &program, &type) else { return false }
-                if b.depth != 0 {
-                    const result = b.result
-                    if !irRecord(&b, &machine, &program, &function, id, result) return false
-                } else {
-                    const first = irAllocateRecord(&b, &program, type.declaration, plan.count)
-                    if !irRecord(&b, &machine, &program, &function, id, first) return false
-                    const pointer = b.resultPointer
-                    if pointer == 0 {
-                        if plan.alignment > 8 return false
-                        const declaration = type.declaration
-                        value = irPackLane(
-                            &b, &machine, &program, declaration, plan, first, 0)
-                        if irLaneCount(plan) == 2 {
-                            second = irPackLane(
-                                &b, &machine, &program, declaration, plan, first, 1)
+            if b.depth != 0 {
+                const sink = b.result
+                if !irDeliver(&b, &machine, &program, &function, id, sink) return false
+            } else {
+                var type = cExpressionTypeAt(&function, id)
+                match irCarrierOf(&machine, &program, &type) {
+                    Refused: { return false }
+                    Nothing: { if !irEffect(&b, &machine, &program, &function, id) return false }
+                    Word(kind): {
+                        const word = irWord(&b, &machine, &program, &function, id) else {
+                            return false
+                        }
+                        value = if firFloatingKind(kind) { irMaterializeReal(&b, word) } else { word }
+                        if b.holder != 0 {
+                            const width u64 = if kind == .F32 { 4 } else { 8 }
+                            const pointer = irResultPointer(&b)
+                            irStore(&b, irBehind(pointer), width, value)
+                        }
+                        if drops.len() != 0 { value = b.hold(value) }
+                    }
+                    Fields(shape): {
+                        const plan = irShapePlan(&machine, &program, shape) else { return false }
+                        const pointer = irResultPointer(&b)
+                        const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+                        if !irRecord(&b, &machine, &program, &function, id, first) return false
+                        if b.open {
+                            if pointer.register != 0 {
+                                if !irCopyFields(&b, &machine, &program, shape, .Register(first),
+                                    .Memory(irBehind(pointer))) return false
+                                value = pointer
+                            } else {
+                                const form = irSentFormOf(&machine, &program, shape) else {
+                                    return false
+                                }
+                                const irSentForm { shape as sent plan as words } = form
+                                value = irPackLane(&b, &machine, &program, sent, words, first, 0)
+                                if irLaneCount(words) == 2 {
+                                    second = irPackLane(
+                                        &b, &machine, &program, sent, words, first, 1)
+                                }
+                            }
                         }
                     }
-                    var i u64 = 0
-                    while pointer != 0 && i < plan.count {
-                        const width = irWidth(irFieldKind(&program, type.declaration, i))
-                        const storage = irFieldAt(&machine, plan, i)
-                        const field = irValue { register = first + i }
-                        irStore(&b, irFieldMemory(pointer, storage), width, field)
-                        i += 1
+                    Memory(storage): {
+                        const pointer = irResultPointer(&b)
+                        if pointer.register != 0 {
+                            if !irConstruct(&b, &machine, &program, &function, id,
+                                irBehind(pointer)) return false
+                            value = pointer
+                        } else {
+                            const slot = b.claimFor(storage)
+                            if !irConstruct(&b, &machine, &program, &function, id, slot) {
+                                return false
+                            }
+                            value = irLoad(&b, slot, irLaneKind(storage, 0))
+                            if storage.stride > 8 {
+                                second = irLoad(&b, irShifted(slot, 8), irLaneKind(storage, 1))
+                            }
+                        }
                     }
-                    if pointer != 0 { value = irValue { register = pointer } }
-                    present = true
                 }
-            } else {
-                if irWordKind(type.kind) {
-                    const word = irWord(&b, &machine, &program, &function, id) else {
-                        return false
-                    }
-                    if b.depth != 0 { b.move(b.result, word) }
-                    value = if type.kind == .F64 && b.depth == 0 {
-                        irMaterializeReal(&b, word)
-                    } else { word }
-                    present = true
-                } else {
-                    if !irEffect(&b, &machine, &program, &function, id) return false
-                }
+                present = type.kind != .Void
             }
         }
     }
+    irDepart(&b, &machine, &program, &function, value, second, present, &drops)
+}
+
+/// Release what is left and return a value of up to two words.
+fn irDepart(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    value irValue,
+    second irValue,
+    present bool,
+    &drops arena<u64>
+) bool {
     if !b.open return true
+    const barrier = b.barrier
+    if !irAbandon(&b, &machine, barrier) return false
+    if !irDrops(&b, &machine, &program, &function, &drops) return false
     if b.depth != 0 {
         b.jump(b.exit)
         return true
     }
+    if b.latched {
+        const environment = irBehind(irValue { register = b.environment })
+        irStore(&b, environment, 1, irValue {})
+    }
     b.emit(irInstruction { operation = .Leave })
+    if b.holder != 0 {
+        b.emit(irInstruction { operation = .Return literal = 1 other = 1 })
+        b.finish()
+        return true
+    }
     b.emit(irInstruction {
         operation = .Return
         real = b.unit.isReal(value.register)
@@ -611,6 +869,35 @@ fn irLeave(
     true
 }
 
+/// Where the caller of a function that is not inlined wants a large result.
+fn irResultPointer(&b irBuilder) irValue {
+    match b.result {
+        Word(register): irValue { register = register }
+        _: irValue {}
+    }
+}
+
+/// The class of one word of a value that travels in registers.
+fn irLaneKind(storage nativeStorage, lane u64) semanticTypeKind {
+    if ((storage.vectors >> lane) & 1) != 0 { semanticTypeKind.F64 } else { semanticTypeKind.U64 }
+}
+
+/// Leave a loop body or start its next round.
+fn irJump(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &drops arena<u64>,
+    target u64
+) bool {
+    const fence = b.fence
+    if !irAbandon(&b, &machine, fence) return false
+    if !irDrops(&b, &machine, &program, &function, &drops) return false
+    b.jump(target)
+    true
+}
+
 fn irStatement(
     &b irBuilder,
     &machine nativeMachine,
@@ -621,90 +908,270 @@ fn irStatement(
 ) bool {
     match value {
         Variable(item): irBindVariable(&b, &machine, &program, &function, item)
-        LetElse(item): irLetElse(&b, &machine, &program, &function, item)
+        LetElse(item): {
+            if irCheckedPresent(irBlindSite(&function, item)) {
+                return irLetElse(&b, &machine, &program, &function, item)
+            }
+            irUnwrap(&b, &machine, &program, &function, firBindingSite(item), span)
+        }
+        ResultElse(item): {
+            irUnwrap(&b, &machine, &program, &function, firEffectSite(item), span)
+        }
+        StructDestructure(item): {
+            var split = item
+            irSplit(&b, &machine, &program, &function, &split)
+        }
         Assignment(item): irAssign(&b, &machine, &program, &function, item, span)
         Expression(item): irEffect(&b, &machine, &program, &function, item.expression)
         Discard(item): irEffect(&b, &machine, &program, &function, item.expression)
-        UnsafeValue(item): irStatements(&b, &machine, &program, &function, item.body)
-        ScopedBlock(body): irStatements(&b, &machine, &program, &function, body)
-        IfValue(item): irChoose(&b, &machine, &program, &function, item, 0, 0)
+        UnsafeValue(item): {
+            irBlockBody(&b, &machine, &program, &function, item.body, .None, .Nothing)
+        }
+        ScopedBlock(body): {
+            irBlockBody(&b, &machine, &program, &function, body, .None, .Nothing)
+        }
+        SelectValue(item): {
+            var choice = item
+            irWaitForOne(&b, &machine, &program, &function, &choice, span)
+        }
+        IfValue(item): irChoose(&b, &machine, &program, &function, item, .None, .None)
         WhileValue(item): irLoop(&b, &machine, &program, &function, item)
+        ForValue(item): irFor(&b, &machine, &program, &function, item, span)
         BreakValue(item): {
-            discard item
-            b.jump(b.stop)
-            true
+            var jump = item
+            const target = b.stop
+            irJump(&b, &machine, &program, &function, &jump.drops, target)
         }
         ContinueValue(item): {
-            discard item
-            b.jump(b.next)
-            true
+            var jump = item
+            const target = b.next
+            irJump(&b, &machine, &program, &function, &jump.drops, target)
         }
-        ReturnValue(item): irLeave(&b, &machine, &program, &function, item.value)
+        ReturnValue(item): {
+            const firReturnStatement { value as result drops as listed } = item
+            var drops = listed
+            irLeave(&b, &machine, &program, &function, result, &drops)
+        }
         _: false
     }
 }
 
-/// Lower a whole function, or return nothing and leave it to the stack path.
-fn irLower(
+/// Take the next word of the parameters. A task finds it in its block.
+fn irReceiveWord(&b irBuilder, value irValue) void {
+    if b.holder == 0 {
+        discard b.unit.parameters.add(value)
+        return
+    }
+    const place = irShifted(irBehind(irValue { register = b.holder }), b.unit.header)
+    b.unit.header += 8
+    discard b.unit.arrivals.add(value)
+    if value.register == 0 return
+    const real = b.unit.isReal(value.register)
+    b.move(value.register, irLoad(&b, place, if real { semanticTypeKind.F64 } else { semanticTypeKind.U64 }))
+}
+
+/// Take the parameters from where the convention puts them.
+fn irReceive(
+    &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
-    &function firFunction
-) Option<irUnit> {
-    if !irAcceptedFunction(&machine, &program, &function, 0) return .None
-    var b = irBuilder {}
-    b.unit.library = machine.library
+    &function firFunction,
+    &passing irPassing
+) bool {
     var i u64 = 0
-    while i < function.locals.len() {
-        discard b.bindings.add(.Unset)
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
         i += 1
+        if monomorphU64Present(irLentTarget(&type)) {
+            if b.holder != 0 return false
+            const register = b.register()
+            irReceiveWord(&b, irValue { register = register })
+            discard passing.next(false, false)
+            irBindLent(&b, local, irBehind(irValue { register = register }))
+            continue
+        }
+        match irCarrierOf(&machine, &program, &type) {
+            Fields(shape): {
+                const first = irTakeRecord(&b, &machine, &program, shape, &passing) else {
+                    return false
+                }
+                if !irBindFields(&b, &machine, &program, local, shape, first) return false
+            }
+            Word(kind): {
+                const register = b.registerFor(kind)
+                irReceiveWord(&b, irValue { register = register })
+                discard passing.next(firFloatingKind(kind), false)
+                const received = irValue { register = register }
+                const value = if kind == .Bool && function.closure {
+                    b.define(irInstruction { operation = .And left = register literal = 1 })
+                } else { irNormalize(&b, kind, received) }
+                if irPinned(&b, local) {
+                    irBindWord(&b, &function, local, kind, value)
+                } else {
+                    b.bind(local, .Word(irValue { register = value.register }))
+                }
+            }
+            Memory(storage): {
+                irReceiveMemory(&b, local, storage, type.kind == .StringValue, &passing)
+            }
+            _: { return false }
+        }
     }
+    true
+}
+
+/// Whether the convention sends a value of some words to the stack.
+fn irOnStack(storage nativeStorage, string bool, &passing irPassing) bool {
+    const reals = (storage.vectors & 1) + ((storage.vectors >> 1) & 1)
+    const lanes = firAlignUp(storage.stride, 8) / 8
+    if string || storage.memory || lanes > 2 return true
+    passing.words + (lanes - reals) > irWordRegisters(passing.arm) || passing.reals + reals > 8
+}
+
+/// Whether a word of the stack stays unused in front of an argument.
+fn irLeavesGap(alignment u64, &passing irPassing) bool {
+    if alignment != 16 || passing.stack % 2 == 0 return false
+    discard passing.next(false, true)
+    true
+}
+
+/// A value on the stack belongs to the callee and stays where it is.
+fn irReceiveMemory(
+    &b irBuilder,
+    local u64,
+    storage nativeStorage,
+    string bool,
+    &passing irPassing
+) void {
+    const lanes = firAlignUp(storage.stride, 8) / 8
+    var lane u64 = 0
+    if irOnStack(storage, string, &passing) {
+        if irLeavesGap(storage.alignment, &passing) { irReceiveWord(&b, irValue { stacked = true }) }
+        const place = if b.holder != 0 {
+            irShifted(irBehind(irValue { register = b.holder }), b.unit.header)
+        } else {
+            irMemory { frame = true displacement = 16 + passing.stack * 8 }
+        }
+        while lane < lanes {
+            discard passing.next(false, true)
+            irReceiveWord(&b, irValue { stacked = true })
+            lane += 1
+        }
+        // The stack promises sixteen bytes, and the block of a task eight.
+        const promised u64 = if b.holder != 0 { 8 } else { 16 }
+        if storage.alignment <= promised {
+            b.bind(local, .Place(place))
+            return
+        }
+        const slot = b.claimFor(storage)
+        b.retain()
+        irCopyBytes(&b, place, slot, storage.stride)
+        b.bind(local, .Place(slot))
+        return
+    }
+    const slot = b.claimFor(storage)
+    b.retain()
+    b.bind(local, .Place(slot))
+    while lane < lanes {
+        const kind = irLaneKind(storage, lane)
+        const register = b.registerFor(kind)
+        discard passing.next(firFloatingKind(kind), false)
+        irReceiveWord(&b, irValue { register = register })
+        irStore(&b, irShifted(slot, lane * 8), 8, irValue { register = register })
+        lane += 1
+    }
+}
+
+/// Open the first block of a unit.
+fn irOpenUnit(&b irBuilder) void {
     const entry = b.reserve(irWeightUnit(), false)
     var first = irBlockAt(&b.unit, entry)
     first.referenced = true
     b.unit.blocks.set(entry, first)
     b.begin(entry)
-    var passing = irPassing {}
-    if function.returnType.kind == .StructValue &&
-        nativeIndirectResult(&machine, &function.returnType) {
-        b.resultPointer = b.register()
-        discard b.unit.parameters.add(irValue { register = b.resultPointer })
+}
+
+/// Lower a whole function, or return nothing and leave where it stopped.
+fn irLower(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) Option<irUnit> {
+    var b = irBuilder { place = function.sourceSpan spot = irSpot(0, function.sourceSpan) }
+    if irLowerWhole(&b, &machine, &program, &function) {
+        irCountNames(&b.unit, &machine, &program, &function)
+        return .Some(replace b.unit with irUnit {})
+    }
+    const place = b.crowd else { b.place }
+    machine.refusal = .Some(place)
+    .None
+}
+
+fn irLowerWhole(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    if !irAcceptedFunction(&machine, &program, &function, 0) return false
+    b.unit.library = machine.library
+    irOpenLocals(&b, &function)
+    irOpenUnit(&b)
+    var passing = irPassing { arm = machine.arm }
+    if !function.taskFunction && nativeIndirectResult(&machine, &function.returnType) {
+        const pointer = b.register()
+        b.result = .Word(pointer)
+        discard b.unit.parameters.add(irValue { register = pointer })
         discard passing.next(false, false)
     }
-    b.emit(irInstruction { operation = .Enter })
-    i = 0
-    while i < function.parameters.len() {
-        const local = cU64At(&function.parameters, i)
-        var type = cLocalTypeAt(&function, local)
-        if type.kind == .StructValue {
-            const first = irTakeRecord(&b, &machine, &program, &type, &passing) else {
-                return .None
-            }
-            b.bind(local, .Record(first))
-            i += 1
-            continue
-        }
-        const register = b.registerFor(type.kind)
-        discard b.unit.parameters.add(irValue { register = register })
-        discard passing.next(type.kind == .F64, false)
-        if irWordKind(type.kind) {
-            const value = irNormalize(&b, type.kind, irValue { register = register })
-            b.bind(local, .Word(irValue { register = value.register }))
-        } else {
-            b.bind(local, .Pointer(register))
-        }
-        i += 1
+    const captures = irHasCaptures(&function)
+    if irOpenClosure(&machine, &program, &function) {
+        const register = b.register()
+        irReceiveWord(&b, irValue { register = register })
+        discard passing.next(false, false)
+        if captures { b.environment = register }
+    } else { if captures {
+            b.environment = b.register()
+            b.unit.environment = b.environment
+        } }
+    var result = nativeStorage { stride = 0 }
+    if function.taskFunction {
+        b.exchanged = nativeChannelTemporaries(&function)
+        const held = irOpenTask(&b, &machine, &program, &function) else { return false }
+        result = held
     }
-    const body = function.body
-    if !irStatements(&b, &machine, &program, &function, body) return .None
+    b.emit(irInstruction { operation = .Enter })
+    const dispatch = irEnterTask(&b)
+    if !irReceive(&b, &machine, &program, &function, &passing) return false
+    if b.environment != 0 {
+        if !irBindCaptures(&b, &machine, &function) return false
+    }
+    if irSynthetic(&function) {
+        if !irSyntheticBody(&b, &machine, &program, &function) return false
+    } else {
+        const body = function.body
+        if !irBlockBody(&b, &machine, &program, &function, body, .None, .Nothing) return false
+    }
     if b.open {
-        if function.returnType.kind != .Void return .None
-        if !irLeave(&b, &machine, &program, &function, .None) return .None
+        if function.returnType.kind != .Void return false
+        var drops = newArena<u64>()
+        if !irLeave(&b, &machine, &program, &function, .None, &drops) return false
     }
     b.finish()
+    if function.taskFunction && !irCloseTask(&b, &machine, &function, result, dispatch) {
+        return false
+    }
+    if b.frames {
+        b.unit.storage += irFrameSize() * 5
+        b.unit.frames = b.unit.storage
+    }
     if b.unit.library && b.unit.traced {
         b.unit.storage += 8
         b.unit.linked = b.unit.storage
     }
-    if b.unit.registers > 1500 || b.unit.instructions.len() > 12000 return .None
-    .Some(replace b.unit with irUnit {})
+    match b.crowd {
+        None: true
+        Some(place): { discard place false }
+    }
 }

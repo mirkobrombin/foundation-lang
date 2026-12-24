@@ -158,6 +158,59 @@ fn irEdgeCopies(
     }
 }
 
+/// Whether an edge out of a loop needs copies of its own. A return from an inlined
+/// body leaves its loops without passing through the block after them.
+fn irLeavesAside(&unit irUnit, &renames irRenames, from u64, id u64) bool {
+    var unused = irInstructions {}
+    irLeavingCopies(&unit, &renames, &unused, from, id)
+    unused.len() != 0
+}
+
+fn irLeavingCopies(
+    &unit irUnit,
+    &renames irRenames,
+    &output irInstructions,
+    from u64,
+    id u64
+) void {
+    const goal = irReadBlock(&unit, id).loop
+    var at = from
+    while at != 0 && !irInsideLoop(&unit, goal, at) {
+        const loop = irLoopAt(&unit, at)
+        var i u64 = 0
+        while loop.after != id && i < renames.entries.len() {
+            const entry = renames.entries.take(i) else { panic("register rename is missing") }
+            renames.entries.restore(i, entry)
+            i += 1
+            if entry.loop != at || !entry.changed continue
+            const outside = irRenameAt(&unit, &renames, entry.original, loop.parent)
+            discard output.add(irInstruction {
+                operation = .Copy
+                target = outside
+                left = entry.split
+            })
+        }
+        at = loop.parent
+    }
+}
+
+/// The block that holds the copies of an edge, or its target without any.
+fn irLeavingBlock(
+    &unit irUnit,
+    &renames irRenames,
+    &aside wordTable,
+    from u64,
+    id u64
+) u64 {
+    if !irLeavesAside(&unit, &renames, from, id) return id
+    var block = irReadBlock(&unit, id)
+    block.kept = false
+    const added = unit.blocks.add(block)
+    discard aside.add(added)
+    discard aside.add(id)
+    added
+}
+
 /// Marks the blocks where a renamed register is copied.
 fn irEdgeBlocks(&unit irUnit, &renames irRenames) wordTable {
     var edges = zeroWords(unit.blocks.len())
@@ -176,9 +229,12 @@ fn irEdgeBlocks(&unit irUnit, &renames irRenames) wordTable {
 fn irApplySplits(&unit irUnit, &renames irRenames) void {
     var output = irInstructions {}
     var edges = irEdgeBlocks(&unit, &renames)
+    var order = newWordTable()
+    var aside = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
+        discard order.add(id)
         i += 1
         var block = irReadBlock(&unit, id)
         const start = output.len()
@@ -197,7 +253,7 @@ fn irApplySplits(&unit irUnit, &renames irRenames) void {
             if match instruction.operation { Call: true _: false } {
                 const call = irReadCall(&unit, instruction.call)
                 var k u64 = 0
-                while k < call.count {
+                while k < irCallWords(call) {
                     const slot = call.first + k
                     var value = irReadArgument(&unit, slot)
                     value.register = irRenameAt(&unit, &renames, value.register, loop)
@@ -205,12 +261,37 @@ fn irApplySplits(&unit irUnit, &renames irRenames) void {
                     k += 1
                 }
             }
+            match instruction.operation {
+                Jump: irLeavingCopies(&unit, &renames, &output, loop, instruction.taken)
+                Branch: {
+                    instruction.taken = irLeavingBlock(
+                        &unit, &renames, &aside, loop, instruction.taken)
+                    instruction.other = irLeavingBlock(
+                        &unit, &renames, &aside, loop, instruction.other)
+                }
+                _: {}
+            }
             discard output.add(instruction)
         }
         block.start = start
         block.end = output.len()
         unit.blocks.set(id, block)
+        var k u64 = 0
+        while k < aside.len() {
+            const added = aside.at(k)
+            const target = aside.at(k + 1)
+            var between = irReadBlock(&unit, added)
+            between.start = output.len()
+            irLeavingCopies(&unit, &renames, &output, loop, target)
+            discard output.add(irInstruction { operation = .Jump taken = target })
+            between.end = output.len()
+            unit.blocks.set(added, between)
+            discard order.add(added)
+            k += 2
+        }
+        aside.clear()
     }
+    unit.order = order
     unit.instructions = output
 }
 
@@ -295,9 +376,10 @@ fn irFoldCompares(&unit irUnit) void {
         const load = irReadInstruction(&unit, at)
         const width u64 = if branch.wide { 8 } else { 4 }
         if !match load.operation { Load: true _: false } || load.target != branch.left ||
-            load.width != width || load.frame || load.left == 0 continue
+            load.width != width || (!load.frame && load.left == 0) continue
         var fused = branch
         fused.memory = true
+        fused.frame = load.frame
         fused.left = load.left
         fused.index = load.index
         fused.scale = load.scale
@@ -312,14 +394,61 @@ fn irVacant(&unit irUnit, at u64) bool {
     match instruction.operation { Empty: true _: false }
 }
 
+/// Open the unit with a block that rounds the start of its storage down to every
+/// alignment that the frame does not promise.
+fn irDropAnchors(&unit irUnit) void {
+    if unit.anchors.len() == 0 return
+    const start = unit.instructions.len()
+    var i u64 = 0
+    while i < unit.anchors.len() {
+        const alignment = unit.anchors.at(i)
+        const register = unit.anchors.at(i + 1)
+        i += 2
+        unit.registers += 1
+        const frame = unit.registers
+        discard unit.instructions.add(irInstruction {
+            operation = .Address
+            target = frame
+            frame = true
+            displacement = irFrameOffset(0)
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = .And
+            target = register
+            left = frame
+            literal = irOpposite(alignment)
+        })
+    }
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = unit.order.at(0) })
+    const end = unit.instructions.len()
+    const block = unit.blocks.add(irBlock {
+        weight = irWeightUnit()
+        start = start
+        end = end
+        referenced = true
+        begun = true
+    })
+    var order = newWordTable()
+    discard order.add(block)
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        discard order.add(id)
+        i += 1
+    }
+    unit.order = order
+}
+
 /// Allocate, split what stayed in the frame around its loops, and allocate again.
 fn irSettle(&unit irUnit) irAllocation {
+    irDropAnchors(&unit)
     irFoldWhole(&unit)
     irArrange(&unit, true)
     irClean(&unit)
     if irFillLoops(&unit) { irArrange(&unit, true) }
     irDropChecks(&unit)
-    irFoldCompares(&unit)
+    // ARM64 compares registers only.
+    if !unit.arm { irFoldCompares(&unit) }
     if irSplits(&unit) {
         var trial = irAllocate(&unit)
         if irSplitLoops(&unit, &trial) { irClean(&unit) }
@@ -327,5 +456,6 @@ fn irSettle(&unit irUnit) irAllocation {
     irArrange(&unit, false)
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
+    irListSaves(&unit, &allocation)
     allocation
 }

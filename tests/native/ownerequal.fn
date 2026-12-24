@@ -1,0 +1,40 @@
+struct Pair {
+    A i32
+    B i32
+
+    fn drop(&self) void { print("drop") }
+}
+
+contract Shape {
+    fn Area(self) i32
+}
+
+struct Square implements Shape {
+    Side i32
+
+    fn Area(self) i32 { self.Side * self.Side }
+}
+
+fn make(n i32) own Pair { own Pair { A = n B = 4 } }
+
+fn shape(n i32) own Shape { own Square { Side = n } }
+
+fn same(left Pair, right Pair) i32 { left.A - right.A }
+
+fn main() i32 {
+    const a = make(1)
+    const b = make(1)
+    if a == b { print("equal") } else { print("different") }
+    if a != b { print("different") }
+    if a == a { print("itself") }
+    const direct = make(2) == make(2)
+    if direct { print("equal") } else { print("different") }
+    const mixed = a == make(1)
+    if mixed { print("equal") } else { print("different") }
+    const c = shape(2)
+    const d = shape(2)
+    if c == d { print("equal") } else { print("different") }
+    const e = shape(3) != shape(3)
+    if e { print("different") }
+    same(a, b)
+}

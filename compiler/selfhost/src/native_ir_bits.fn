@@ -1,0 +1,265 @@
+package foundation.compiler
+
+/// Members that share bytes with others. They are read and written byte by
+/// byte, so that an access never leaves the bytes of the member.
+struct irPacked {
+    place irMemory
+    storage nativeStorage
+}
+
+/// The member that a field expression names, when it is narrower than its type.
+fn irBitMember(
+    &machine nativeMachine,
+    &program firProgram,
+    record u64,
+    field u64
+) Option<nativeStorage> {
+    const plan = nativeRecordLayout(&machine, &program, record, 0) else { return .None }
+    if field >= plan.count return .None
+    const member = irFieldAt(&machine, plan, field)
+    if member.bits == 0 return .None
+    .Some(member)
+}
+
+fn irBitField(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<nativeStorage> {
+    const field = match nativeOperand(&function, id) {
+        Field(item): item
+        _: { return .None }
+    }
+    var type = cExpressionTypeAt(&function, field.base)
+    var held = irValueType(&type)
+    if held.kind == .Own { held = semanticTypeArgument(&held, 0) }
+    if held.kind != .StructValue return .None
+    irBitMember(&machine, &program, held.declaration, field.field)
+}
+
+fn irHasBits(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) bool {
+    if !irNamesPlace(&function, id) return false
+    const peeled = irPeel(&function, id)
+    match irBitField(&machine, &program, &function, peeled) {
+        Some(found): { discard found true }
+        None: false
+    }
+}
+
+fn irBitPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irPacked> {
+    const peeled = irPeel(&function, id)
+    const member = irBitField(&machine, &program, &function, peeled) else { return .None }
+    const field = match nativeOperand(&function, peeled) {
+        Field(item): item
+        _: { return .None }
+    }
+    const base = irLocate(&b, &machine, &program, &function, field.base) else { return .None }
+    var type = cExpressionTypeAt(&function, field.base)
+    var held = irValueType(&type)
+    match irOpened(&b, base, &held) {
+        Memory(address): .Some(irPacked {
+            place = irShifted(address, member.offset)
+            storage = member
+        })
+        Register(first): { discard first return .None }
+    }
+}
+
+fn irReadBits(&b irBuilder, place irMemory, storage nativeStorage) irValue {
+    var result = irValue {}
+    var used u64 = 0
+    var index u64 = 0
+    var shift = storage.bitOffset
+    while used < storage.bits {
+        const left = storage.bits - used
+        const count = if left < 8 - shift { left } else { 8 - shift }
+        var part = irLoad(&b, irShifted(place, index), .U8)
+        if shift != 0 {
+            part = b.define(irInstruction {
+                operation = .ShiftRight
+                left = part.register
+                literal = shift
+            })
+        }
+        if count + shift != 8 {
+            part = b.define(irInstruction {
+                operation = .And
+                left = part.register
+                literal = (irBit() << count) - 1
+            })
+        }
+        if used == 0 { result = part } else {
+            const moved = b.define(irInstruction {
+                operation = .ShiftLeft
+                left = part.register
+                literal = used
+            })
+            result = b.define(irInstruction {
+                operation = .Or
+                left = result.register
+                right = moved.register
+            })
+        }
+        used += count
+        index += 1
+        shift = 0
+    }
+    if !storage.signedBits || used >= 64 return result
+    const raised = b.define(irInstruction {
+        operation = .ShiftLeft
+        left = result.register
+        literal = 64 - used
+    })
+    b.define(irInstruction {
+        operation = .ShiftRight
+        signed = true
+        left = raised.register
+        literal = 64 - used
+    })
+}
+
+/// Panic unless a value survives in the bits of its member.
+fn irCheckBits(
+    &b irBuilder,
+    kind semanticTypeKind,
+    storage nativeStorage,
+    value irValue,
+    span sourceSpan
+) void {
+    const signed = semanticSignedKind(kind)
+    if storage.bits >= firIntegerBits(kind, 64) return
+    const spare u64 = if signed { 1 } else { 0 }
+    const end = irBit() << (storage.bits - spare)
+    if value.register == 0 && value.literal < end return
+    const word = irMaterialize(&b, value)
+    const site = b.site(span, "arithmetic error: bitfield overflow")
+    const wide = irWide(kind)
+    if !signed && end <= 0x40000000 {
+        b.emit(irInstruction {
+            operation = .Check
+            wide = wide
+            left = word.register
+            literal = end
+            trap = 0x83
+            site = site
+        })
+        return
+    }
+    const width u64 = if wide { 64 } else { 32 }
+    const raised = b.define(irInstruction {
+        operation = .ShiftLeft
+        wide = wide
+        left = word.register
+        literal = width - storage.bits
+    })
+    const kept = b.define(irInstruction {
+        operation = .ShiftRight
+        wide = wide
+        signed = signed
+        left = raised.register
+        literal = width - storage.bits
+    })
+    b.emit(irInstruction {
+        operation = .Check
+        wide = wide
+        left = kept.register
+        right = word.register
+        trap = 0x85
+        site = site
+    })
+}
+
+fn irWriteBits(&b irBuilder, place irMemory, storage nativeStorage, value irValue) void {
+    const word = irMaterialize(&b, value)
+    var used u64 = 0
+    var index u64 = 0
+    var shift = storage.bitOffset
+    while used < storage.bits {
+        const left = storage.bits - used
+        const count = if left < 8 - shift { left } else { 8 - shift }
+        const mask = (irBit() << count) - 1
+        const address = irShifted(place, index)
+        var part = word
+        if used != 0 {
+            part = b.define(irInstruction {
+                operation = .ShiftRight
+                left = part.register
+                literal = used
+            })
+        }
+        if count != 8 {
+            part = b.define(irInstruction { operation = .And left = part.register literal = mask })
+            if shift != 0 {
+                part = b.define(irInstruction {
+                    operation = .ShiftLeft
+                    left = part.register
+                    literal = shift
+                })
+            }
+            const old = irLoad(&b, address, .U8)
+            const kept = b.define(irInstruction {
+                operation = .And
+                left = old.register
+                literal = 255 - (mask << shift)
+            })
+            part = b.define(irInstruction {
+                operation = .Or
+                left = kept.register
+                right = part.register
+            })
+        }
+        irStore(&b, address, 1, part)
+        used += count
+        index += 1
+        shift = 0
+    }
+}
+
+/// Assign to a member that shares its bytes.
+fn irAssignBits(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firAssignmentStatement,
+    kind semanticTypeKind,
+    span sourceSpan
+) bool {
+    const found = irBitPlace(&b, &machine, &program, &function, item.target) else { return false }
+    const place = irHoldPlace(&b, found.place)
+    const word = irWord(&b, &machine, &program, &function, item.value) else { return false }
+    if !b.open return true
+    var value = word
+    if !firPlainStore(item.operation) {
+        const held = b.hold(word)
+        const current = irReadBits(&b, place, found.storage)
+        const op = firUpdateOperator(item.operation)
+        const updated = irBinary(&b, op, kind, current, held, span) else { return false }
+        value = updated
+    }
+    if !b.open return true
+    irCheckBits(&b, kind, found.storage, value, span)
+    irWriteBits(&b, place, found.storage, value)
+    true
+}
+
+fn irHoldsBits(&machine nativeMachine, plan nativeRecordPlan) bool {
+    var i u64 = 0
+    while i < plan.count {
+        if irFieldAt(&machine, plan, i).bits != 0 return true
+        i += 1
+    }
+    false
+}

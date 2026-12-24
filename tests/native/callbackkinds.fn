@@ -1,0 +1,38 @@
+import std.format
+
+@callback
+extern c fn send(
+    a f32, b i32, c *const u8, d f64, e u64, f u64, g u64, h u64, i u8, &out f64
+) i32 as kinds_send
+
+@callback
+extern c fn ping(&count i32) i32 as kinds_ping
+
+task sender() f64 {
+    var out f64 = 0.0
+    var bytes [2]u8 = [7, 8]
+    // SAFETY: the array stays in the task frame until the operation completes.
+    unsafe {
+        const status = send(1.5, -2, addressOf(bytes[1]), 0.25, 10, 20, 30, 40, 5, &out)
+        if status != 112 return 0.0
+    }
+    out
+}
+
+task counter() i32 {
+    var count = 40
+    discard ping(&count)
+    const status = ping(&count)
+    if status != count return 0
+    count
+}
+
+fn main() i32 {
+    const sent = spawn sender()
+    const real = $sent.wait()
+    print(format.F64(real))
+    const counted = spawn counter()
+    const total = $counted.wait()
+    print(format.I32(total))
+    0
+}

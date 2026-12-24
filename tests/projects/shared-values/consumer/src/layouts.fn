@@ -1,0 +1,59 @@
+package main
+
+import producer
+
+fn wide(value producer.Line, a i64, b f64) bool { value.A == a && value.B == b }
+
+fn layouts() i32 {
+    const tight = producer.TightOf(5, producer.Tight { A = 1 B = 2 C = 3 D = 4 }, 6)
+    if tight.A != 2 || tight.B != 3 || tight.C != 4 || tight.D != 15 { return 1 }
+    const real = producer.RealOf(producer.TightReal { A = 1.5 B = 2.5 }, 3.0)
+    if real.A != 3.0 || real.B != 5.5 { return 2 }
+    const even = producer.EvenOf(1, producer.Even { A = 7 }, 3)
+    if even.A != 173 { return 3 }
+    const one = producer.Line { A = 1 B = 0.5 }
+    const made = producer.WideOf(1, one, 2, producer.Line { A = 3 B = 1.0 })
+    if !wide(made, 2131, 1.5) { return 4 }
+    const flags = producer.FlagsOf(producer.Flags { Kind = 1 Mode = 2 Level = -3 Rest = 99999 }, 3)
+    if flags.Kind != 2 || flags.Mode != 5 || flags.Level != -4 || flags.Rest != 199998 { return 5 }
+    const word = producer.WordOf(producer.Word { Whole = 40 }, 2)
+    const big = producer.BigOf(3, producer.Big { Family = 258 })
+    // SAFETY: Both unions were written in full.
+    unsafe {
+        if word.Whole != 42 { return 6 }
+        if big.Family != 258 || big.Bytes[39] != 3 { return 7 }
+    }
+    const small = producer.SmallOf(producer.Small { Head = 4 Tight = producer.TightReal { A = 1.0 B = 2.0 } })
+    if small.Head != 5 || small.Tight.A != 2.0 || small.Tight.B != 3.0 { return 8 }
+    const mixed = producer.MixedOf(producer.Mixed {
+        Head = 1
+        Tight = producer.Tight { A = 1 B = 2 C = 3 D = 4 }
+        Even = producer.Even { A = 7 }
+        Tail = "tail"
+    }, small)
+    if mixed.Head != 6 || mixed.Tight.D != 15 || mixed.Even.A != 172 || mixed.Tail != "tail!" { return 9 }
+    const broad = producer.BroadOf(producer.Broad { Name = "name" Line = one }, 2)
+    if broad.Name != "name?" || !wide(broad.Line, 1211, 1.0) { return 10 }
+    const first = producer.ChoiceOf(.None, 1)
+    match first { Packed(item): { if item.D != 4 { return 11 } } _: { return 12 } }
+    const second = producer.ChoiceOf(first, 5)
+    match second { Broad(item): { if !wide(item, 7, 0.5) { return 13 } } _: { return 14 } }
+    const third = producer.ChoiceOf(second, 5)
+    match third { Level(item): { if item.A != 12 { return 15 } } _: { return 16 } }
+    const maybe = producer.WideMaybe(.None, 4) else { return 17 }
+    if !wide(maybe, 4, 9.5) { return 18 }
+    match producer.WideMaybe(.Some(maybe), 4) { None: {} Some(value): { discard value return 19 } }
+    const list = producer.ListOf([producer.Even { A = 1 }, producer.Even { A = 2 }], [made, one])
+    if !wide(list[0], 2, 1.0) || !wide(list[1], 2131, 1.5) { return 20 }
+    var edited = one
+    var marks = flags
+    var close = tight
+    producer.Edit(&edited, &marks, &close)
+    if edited.A != 2 || marks.Mode != 6 || close.B != 4 { return 21 }
+    const key i64 = 5
+    const got = producer.ApplyLine(fn(value producer.Line, item producer.Tight) producer.Even capture(key, made) {
+        producer.Even { A = value.A + key + i64.From(item.C) + made.A }
+    }, one)
+    if got.A != 2140 { return 22 }
+    0
+}

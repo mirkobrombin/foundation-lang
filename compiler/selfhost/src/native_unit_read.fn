@@ -57,7 +57,7 @@ struct nativeUnitReader {
             if literal && got return false
             const index = tagged & 0x7fffffff
             const kind = if got { nativeUnitOperand.Global } else { ordinary }
-            if index > refs.names.len() || !self.layout.rel32(code, offset, kind) return false
+            if index > refs.names.len() || !self.layout.operand(code, offset, kind) return false
             if index == refs.names.len() {
                 const name = self.string(data) else { return false }
                 if !nativeUnitName(index, name, literal) return false
@@ -80,7 +80,7 @@ struct nativeUnitReader {
         if !nativeUnitCall(count, flags) return .None
         const addressOnly = (flags & 8) != 0
         const kind nativeUnitOperand = if addressOnly {.Address } else {.Call }
-        if !self.layout.rel32(code, offset, kind) return .None
+        if !self.layout.operand(code, offset, kind) return .None
         const name = self.string(data) else { return .None }
         if !name return .None
         const id = keys.functions.resolve(name) else { return .None }
@@ -92,7 +92,24 @@ struct nativeUnitReader {
             taskFactory = (flags & 2) != 0
             worker = (flags & 4) != 0
             addressOnly = addressOnly
+            callable = (flags & 16) != 0
         })
+    }
+
+    fn table(
+        &self,
+        data bytes.Bytes,
+        code bytes.Bytes,
+        &keys firCacheIndex
+    ) Option<nativeTableSite> {
+        const offset = self.word(data) else { return .None }
+        if !self.layout.operand(code, offset, .Address) return .None
+        const surface = self.string(data) else { return .None }
+        const record = self.string(data) else { return .None }
+        if !surface || !record return .None
+        const owner = keys.contracts.resolve(surface) else { return .None }
+        const id = keys.records.resolve(record) else { return .None }
+        .Some(nativeTableSite { offset = offset surface = owner record = id origin = owner })
     }
 
     fn dropCall(
@@ -102,7 +119,7 @@ struct nativeUnitReader {
         &keys firCacheIndex
     ) Option<nativeDropSite> {
         const offset = self.word(data) else { return .None }
-        if !self.layout.rel32(code, offset, .Call) return .None
+        if !self.layout.operand(code, offset, .Call) return .None
         const tag = self.word(data) else { return .None }
         if tag > 2 return .None
         const name = self.string(data) else { return .None }
@@ -121,28 +138,45 @@ struct nativeUnitReader {
         .Some(nativeDropSite { offset = offset declaration = id kind = kind })
     }
 
-    fn trap(&self, data bytes.Bytes, code bytes.Bytes) Option<nativeTrap> {
-        const branch = self.word(data) else { return .None }
-        if !self.layout.rel32(code, branch, .Guard) return .None
-        const offset = self.word(data) else { return .None }
-        const length = self.word(data) else { return .None }
-        if length > 0xffffffff - offset return .None
-        const line = self.word(data) else { return .None }
-        const column = self.word(data) else { return .None }
-        const source = self.word(data) else { return .None }
-        const message = self.string(data) else { return .None }
-        if !message return .None
-        .Some(nativeTrap {
-            branch = branch
-            position = sourceSpan {
-                offset = offset
-                length = length
-                line = line
-                column = column
-                source = source
+    fn numbers(&self, data bytes.Bytes) Option<wordTable> {
+        const count = self.word(data) else { return .None }
+        if count > self.limit - self.cursor return .None
+        var values = newWordTable()
+        while values.len() < count {
+            var value u64 = 0
+            var shift u64 = 0
+            var more = true
+            while more {
+                if shift > 63 || self.cursor == self.limit return .None
+                const byte = data.At(self.cursor) else error { discard error return .None }
+                self.cursor += 1
+                if shift == 63 && byte > 1 return .None
+                value = value | ((byte & 127) << shift)
+                shift += 7
+                more = byte >= 128
             }
-            message = message
-        })
+            discard values.add(value)
+        }
+        .Some(values)
+    }
+
+    fn notes(&self, data bytes.Bytes) Option<nativeNotes> {
+        const rows = self.numbers(data) else { return .None }
+        const parts = self.numbers(data) else { return .None }
+        const moves = self.numbers(data) else { return .None }
+        const values = self.numbers(data) else { return .None }
+        const places = self.numbers(data) else { return .None }
+        const passed = self.numbers(data) else { return .None }
+        var notes = nativeNotes {
+            rows = rows
+            parts = parts
+            moves = moves
+            values = values
+            places = places
+            passed = passed
+        }
+        if !nativeUnitNotes(&notes, self.layout.size) return .None
+        .Some(notes)
     }
 
     fn sites(&self, data bytes.Bytes, code bytes.Bytes, &keys firCacheIndex) Option<nativeSites> {
@@ -152,7 +186,7 @@ struct nativeUnitReader {
         const reals = self.count(data, 12) else { return .None }
         while sites.reals.len() < reals {
             const offset = self.word(data) else { return .None }
-            if !self.layout.rel32(code, offset, .Real) return .None
+            if !self.layout.operand(code, offset, .Real) return .None
             const low = self.word(data) else { return .None }
             const high = self.word(data) else { return .None }
             discard sites.reals.add(nativeRealSite {
@@ -170,28 +204,38 @@ struct nativeUnitReader {
             const site = self.dropCall(data, code, &keys) else { return .None }
             discard sites.dropCalls.add($site)
         }
-        const traps = self.count(data, 28) else { return .None }
-        while sites.traps.len() < traps {
-            const trap = self.trap(data, code) else { return .None }
-            discard sites.traps.add($trap)
+        const tables = self.count(data, 12) else { return .None }
+        while sites.tables.len() < tables {
+            const site = self.table(data, code, &keys) else { return .None }
+            discard sites.tables.add(site)
+        }
+        const parts = self.count(data, 8) else { return .None }
+        while sites.parts.len() < parts {
+            const offset = self.word(data) else { return .None }
+            const target = self.word(data) else { return .None }
+            const site = nativePartSite { offset = offset target = target }
+            if !self.layout.part(code, site) return .None
+            discard sites.parts.add(site)
         }
         const origin = self.word(data) else { return .None }
         sites.lineOrigin = origin
         const lines = self.count(data, 8) else { return .None }
         while sites.lines.len() < lines {
             const offset = self.word(data) else { return .None }
-            if !self.layout.rel32(code, offset, .SourceLine) return .None
+            if !self.layout.operand(code, offset, .SourceLine) return .None
             const line = self.word(data) else { return .None }
             discard sites.lines.add(nativeSourceLine {
                 offset = offset
                 line = line
             })
         }
+        const notes = self.notes(data) else { return .None }
+        sites.notes = notes
         .Some(sites)
     }
 }
 
-fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex) Option<nativeUnit> {
+fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex, arm bool) Option<nativeUnit> {
     const length = data.Len() else error { discard error return .None }
     if length > nativeUnitLimit() return .None
     var reader = nativeUnitReader { limit = length }
@@ -206,6 +250,7 @@ fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex) Option<nativeUnit> {
     const size = code.Len() else error { discard error return .None }
     if entry >= size return .None
     reader.layout.size = size
+    reader.layout.arm = arm
     reader.layout.entry = entry
     const sites = reader.sites(data, code, &keys) else { return .None }
     if reader.cursor != length return .None

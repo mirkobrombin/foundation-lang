@@ -52,14 +52,14 @@ struct companionBuild {
 fn companionHeader(&options compilerNativeOptions, generated String) bool {
     const place = path.Join(options.companion.directory, "foundation_abi.h")
     if text.IsEmpty(generated) {
-        return writeCompilerOutput(place, "#error \"foundation_abi.h is not ready\"\n") == 0
+        return writeCompilerScratch(place, "#error \"foundation_abi.h is not ready\"\n")
     }
     const header = fs.ReadTextSync(path.Join(generated, "foundation_abi.h"), 1073741824) else error {
         discard error
         compilerProcessFailure("cannot read the generated header")
         return false
     }
-    if writeCompilerOutput(place, header) != 0 return false
+    if !writeCompilerScratch(place, header) return false
     options.companion.header = true
     true
 }
@@ -99,7 +99,7 @@ fn companionLimit() u64 { 8 }
 fn companionPrepare(input String, &target compilerBuildTarget, &options compilerNativeOptions) void {
     if target.toolchain || !match options.backend { Native: true _: false } return
     const compiler = compilerProgram(.C)
-    if !options.record.valid && !linkerDirect(compiler, &options) return
+    if !options.record.valid && !linkerDirect(compiler, &target, &options) return
     const root = findProjectSdkRoot(input) else { return }
     if companionHasSource(&options) { discard companionOpen(compiler, root, "", &options) }
 }

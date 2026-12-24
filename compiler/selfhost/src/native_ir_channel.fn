@@ -1,0 +1,469 @@
+package foundation.compiler
+
+/// A channel is its sender followed by its receiver.
+fn irOpenChannel(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &channel firChannelExpression,
+    place irMemory
+) bool {
+    const payload = irMessageStorage(&machine, &program, &channel.payload) else { return false }
+    const capacity = irWord(&b, &machine, &program, &function, channel.capacity) else {
+        return false
+    }
+    if !b.open return true
+    var release = irValue {}
+    if nativeManaged(&machine, payload.cleanup) {
+        const position = b.place
+        var w = irOpenPart(position)
+        const value = irPartParameter(&w)
+        if !irDropAt(&w, &machine, irBehind(value), payload) return false
+        const worker = irClosePart(&w, irValue {}, false)
+        release = irAddWorker(&b, $worker)
+    }
+    var words = irValues {}
+    discard words.add(irValue { literal = payload.stride })
+    discard words.add(capacity)
+    discard words.add(release)
+    discard words.add(irAddress(&b, place))
+    discard words.add(irAddress(&b, irShifted(place, 8)))
+    discard irRuntimeCall(&b, "fdn_channel_open", &words, false)
+    true
+}
+
+/// How a message lies in memory.
+fn irMessageStorage(
+    &machine nativeMachine,
+    &program firProgram,
+    &payload semanticType
+) Option<nativeStorage> {
+    match irCarrierOf(&machine, &program, &payload) {
+        Refused: .None
+        Nothing: .Some(nativeStorage { stride = 0 })
+        Word(kind): .Some(nativeStorage { stride = irWidth(kind) })
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            .Some(nativeStorage { stride = plan.size })
+        }
+        Memory(found): .Some(found)
+    }
+}
+
+fn irDropEnds(&b irBuilder, place irMemory) bool {
+    if !irDropHandle(&b, "fdn_channel_drop_sender", place) return false
+    irDropHandle(&b, "fdn_channel_drop_receiver", irShifted(place, 8))
+}
+
+fn irSplitChannel(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &item firStructDestructureStatement
+) bool {
+    if item.owned || item.bindings.len() != 2 return false
+    const first = firStructBindingAt(&item.bindings, 0)
+    const second = firStructBindingAt(&item.bindings, 1)
+    if first.field > 1 || second.field != 1 - first.field return false
+    const slot = b.claim(16)
+    b.retain()
+    if !irConstruct(&b, &machine, &program, &function, item.initializer, slot) return false
+    b.bind(first.local, .Place(irShifted(slot, first.field * 8)))
+    b.bind(second.local, .Place(irShifted(slot, second.field * 8)))
+    true
+}
+
+fn irCloneSender(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    clone firChannelSenderCloneExpression,
+    place irMemory
+) bool {
+    var type = cExpressionTypeAt(&function, clone.sender)
+    var held = irValueType(&type)
+    if held.kind != .Sender return false
+    const origin = irLocateAs(&b, &machine, &program, &function, clone.sender, &held) else {
+        return false
+    }
+    var words = irValues {}
+    discard words.add(irReadWord(&b, origin, .U64))
+    const sender = irRuntimeCall(&b, "fdn_channel_clone_sender", &words, true)
+    irStore(&b, place, 8, sender)
+    true
+}
+
+/// The end of a channel that a local holds.
+fn irEndOf(&b irBuilder, local u64) Option<irValue> {
+    const place = irBoundPlace(&b, local) else { return .None }
+    match place {
+        Memory(address): .Some(irLoad(&b, address, .U64))
+        Register(register): .Some(irValue { register = register })
+    }
+}
+
+/// Send a message and leave a result in a place. A message that the channel
+/// refused ends here.
+fn irSend(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    send firChannelSendExpression,
+    result u64,
+    span sourceSpan,
+    place irMemory
+) bool {
+    var message = irValue {}
+    var held = nativeStorage { stride = 0 }
+    match send.value {
+        None: {}
+        Some(id): {
+            const local = send.valueStorage else { return false }
+            const sent = irMessage(&b, &machine, &program, &function, id, local) else {
+                return false
+            }
+            held = sent.storage
+            message = irAddress(&b, sent.place)
+        }
+    }
+    if !b.open return true
+    irMeet(&b, &machine, send.sender, "fdn_channel_poll_send", message, held, span, result, place)
+}
+
+/// Whether a message has a place, in the frame or at an aligned base in it.
+fn irPlaced(place irMemory) bool { place.frame || place.base.register != 0 }
+
+/// Build a message where it stays while the task waits.
+fn irMessage(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    local u64
+) Option<irOwned> {
+    var type = cLocalTypeAt(&function, local)
+    const storage = irMessageStorage(&machine, &program, &type) else { return .None }
+    const slot = b.claimAligned(
+        if storage.stride == 0 { 8 } else { storage.stride }, storage.alignment)
+    if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
+    .Some(irOwned { place = slot storage = storage })
+}
+
+/// Receive a message into the payload of a result.
+fn irReceiveFrom(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    receiver u64,
+    &type semanticType,
+    span sourceSpan,
+    place irMemory
+) bool {
+    if type.kind != .EnumValue return false
+    const payload = firEnumPayloadType(&program, type.declaration, 0)
+    const empty = payload.kind == .Invalid || payload.kind == .Void
+    const offset = cU64At(&machine.variantOffsets, type.declaration)
+    const message = if empty { irValue {} } else { irAddress(&b, irShifted(place, offset)) }
+    irMeet(&b, &machine, receiver, "fdn_channel_poll_receive", message,
+        nativeStorage { stride = 0 }, span, type.declaration, place)
+}
+
+/// The other end of the channel answers with a status. One is success, and the
+/// errors follow in the order of their declaration.
+fn irMeet(
+    &b irBuilder,
+    &machine nativeMachine,
+    local u64,
+    symbol String,
+    message irValue,
+    held nativeStorage,
+    span sourceSpan,
+    result u64,
+    place irMemory
+) bool {
+    if b.holder == 0 || b.depth != 0 return false
+    irClearBytes(&b, place, cU64At(&machine.variantBytes, result))
+    const channel = irEndOf(&b, local) else { return false }
+    var words = irValues {}
+    discard words.add(channel)
+    discard words.add(message)
+    const status = irPoll(&b, symbol, &words, span) else { return false }
+    const done = b.reserve(b.weight, false)
+    const failed = b.reserve(b.weight / 64, true)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = true
+        left = status
+        right = irValue { literal = 1 }
+    }, done, failed)
+    b.begin(failed)
+    const error = b.define(irInstruction { operation = .Subtract left = status.register literal = 2 })
+    irStore(&b, irShifted(place, cU64At(&machine.variantOffsets, result)), 4, error)
+    irStore(&b, place, 4, irValue { literal = 1 })
+    if held.stride != 0 && nativeManaged(&machine, held.cleanup) {
+        const before = replace b.place with span
+        if !irDropAt(&b, &machine, irBehind(message), held) return false
+        b.place = before
+    }
+    b.jump(done)
+    b.begin(done)
+    true
+}
+
+/// Wait until one of several channels is ready or the time is over.
+fn irWaitForOne(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &choice firSelectStatement,
+    span sourceSpan
+) bool {
+    const count = choice.operations.len()
+    if b.holder == 0 || b.depth != 0 || count == 0 || count > 1364 return false
+    const top = b.top
+    const cases = b.claim(count * 24)
+    const chosen = b.claim(8)
+    var messages = newArena<irOwned>()
+    var i u64 = 0
+    while i < count {
+        const arm = cSelectOperationAt(&choice, i)
+        const message = irSelectCase(
+            &b, &machine, &program, &function, arm, irShifted(cases, i * 24)) else { return false }
+        discard messages.add(message)
+        i += 1
+    }
+    const deadline = irDeadline(&b, &machine, &program, &function, &choice) else { return false }
+    if !b.open return true
+    irStore(&b, chosen, 8, irValue {})
+    var words = irValues {}
+    discard words.add(irValue { register = b.holder })
+    discard words.add(irAddress(&b, cases))
+    discard words.add(irValue { literal = count })
+    discard words.add(deadline)
+    discard words.add(irAddress(&b, chosen))
+    const status = irPoll(&b, "fdn_channel_poll_select", &words, span) else { return false }
+    const selected = b.register()
+    const ready = b.reserve(b.weight, false)
+    const failed = b.reserve(b.weight / 2, false)
+    const settled = b.reserve(b.weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = true
+        left = status
+        right = irValue { literal = 1 }
+    }, ready, failed)
+    b.begin(ready)
+    b.move(selected, irLoad(&b, chosen, .U64))
+    b.jump(settled)
+    b.begin(failed)
+    b.move(selected, irValue { literal = count })
+    b.jump(settled)
+    b.begin(settled)
+    if !irDropUnsent(&b, &machine, &choice, &messages, selected, span) return false
+    const done = b.reserve(b.weight, false)
+    i = 0
+    while i < count {
+        const arm = cSelectOperationAt(&choice, i)
+        const message = messages.take(i) else { return false }
+        const body = b.reserve(b.weight / (count + 1) + 1, false)
+        const next = b.reserve(b.weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = true
+            left = irValue { register = selected }
+            right = irValue { literal = i }
+        }, body, next)
+        b.begin(body)
+        if !arm.send && !irBindMessage(&b, &machine, &program, &function, arm, message) return false
+        if !irBlockBody(&b, &machine, &program, &function, arm.body, .None, .Nothing) return false
+        b.jump(done)
+        b.begin(next)
+        i += 1
+    }
+    match choice.timeoutArm {
+        None: {}
+        Some(timer): {
+            const body = b.reserve(b.weight / (count + 1) + 1, false)
+            const next = b.reserve(b.weight / 64, true)
+            irBranch(&b, irComparison {
+                condition = 0x84
+                wide = true
+                left = status
+                right = irValue { literal = 4 }
+            }, body, next)
+            b.begin(body)
+            if !irBlockBody(&b, &machine, &program, &function, timer.body, .None, .Nothing) {
+                return false
+            }
+            b.jump(done)
+            b.begin(next)
+        }
+    }
+    const error = b.define(irInstruction { operation = .Subtract left = status.register literal = 2 })
+    const first = irAllocatePair(&b)
+    b.move(first, irValue { register = error.register })
+    const failure = cLocalTypeAt(&function, choice.errorLocal)
+    const shape = irVariantShape(&program, failure.declaration)
+    if !irBindFields(&b, &machine, &program, choice.errorLocal, shape, first) return false
+    if !irBlockBody(&b, &machine, &program, &function, choice.errorBlock, .None, .Nothing) {
+        return false
+    }
+    b.jump(done)
+    b.begin(done)
+    b.top = top
+    true
+}
+
+/// Fill the case of an arm. Return the place of its message.
+fn irSelectCase(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    arm firSelectOperationArm,
+    place irMemory
+) Option<irOwned> {
+    var held = irOwned { place = irMemory {} storage = nativeStorage { stride = 0 } }
+    if arm.send {
+        match arm.value {
+            None: {}
+            Some(id): {
+                const local = arm.valueStorage else { return .None }
+                const sent = irMessage(&b, &machine, &program, &function, id, local) else {
+                    return .None
+                }
+                held = sent
+            }
+        }
+    } else {
+        const result = cLocalTypeAt(&function, arm.resultStorage)
+        if result.kind != .EnumValue return .None
+        var payload = firEnumPayloadType(&program, result.declaration, 0)
+        if payload.kind != .Invalid && payload.kind != .Void {
+            const storage = irMessageStorage(&machine, &program, &payload) else { return .None }
+            const size u64 = if storage.stride == 0 { 8 } else { firAlignUp(storage.stride, 8) }
+            const slot = b.claimAligned(size, storage.alignment)
+            irClearBytes(&b, slot, size)
+            held = irOwned { place = slot storage = storage }
+        }
+    }
+    if !b.open return .Some(held)
+    const channel = irEndOf(&b, arm.endpoint) else { return .None }
+    irStore(&b, place, 8, channel)
+    const message = if irPlaced(held.place) { irAddress(&b, held.place) } else { irValue {} }
+    irStore(&b, irShifted(place, 8), 8, message)
+    irStore(&b, irShifted(place, 16), 8, irValue { literal = if arm.send { 1 } else { 2 } })
+    .Some(held)
+}
+
+/// The moment at which waiting ends. All bits set stand for never.
+fn irDeadline(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &choice firSelectStatement
+) Option<irValue> {
+    const never u64 = 18446744073709551615
+    const timer = choice.timeoutArm else { return .Some(irValue { literal = never }) }
+    var duration = irValue { literal = timer.nanoseconds }
+    match timer.duration {
+        None: {}
+        Some(id): {
+            const found = irWord(&b, &machine, &program, &function, id) else { return .None }
+            duration = b.hold(found)
+        }
+    }
+    if !b.open return .Some(irValue {})
+    var words = irValues {}
+    const now = irRuntimeCall(&b, "fdn_monotonic_nanoseconds", &words, true)
+    const wait = irMaterialize(&b, duration)
+    const moment = b.register()
+    const sum = b.define(irInstruction {
+        operation = .Add
+        left = now.register
+        right = wait.register
+    })
+    b.move(moment, irValue { register = sum.register })
+    const late = b.reserve(b.weight / 64, true)
+    const done = b.reserve(b.weight, false)
+    // The sum wrapped around when it is below one of its parts.
+    irBranch(&b, irComparison {
+        condition = 0x82
+        wide = true
+        left = irValue { register = moment }
+        right = irValue { register = now.register }
+    }, late, done)
+    b.begin(late)
+    b.move(moment, irValue { literal = never })
+    b.jump(done)
+    b.begin(done)
+    .Some(irValue { register = moment })
+}
+
+/// Release the messages of the arms that did not run.
+fn irDropUnsent(
+    &b irBuilder,
+    &machine nativeMachine,
+    &choice firSelectStatement,
+    &messages arena<irOwned>,
+    selected u64,
+    span sourceSpan
+) bool {
+    const before = replace b.place with span
+    var i u64 = 0
+    while i < messages.len() {
+        const arm = cSelectOperationAt(&choice, i)
+        const message = messages.take(i) else { return false }
+        messages.restore(i, message)
+        const index = i
+        i += 1
+        if !arm.send || message.storage.stride == 0 ||
+            !nativeManaged(&machine, message.storage.cleanup) continue
+        const kept = b.reserve(b.weight, false)
+        const unsent = b.reserve(b.weight / 2, false)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = true
+            left = irValue { register = selected }
+            right = irValue { literal = index }
+        }, kept, unsent)
+        b.begin(unsent)
+        if !irDropAt(&b, &machine, message.place, message.storage) return false
+        b.jump(kept)
+        b.begin(kept)
+    }
+    b.place = before
+    true
+}
+
+/// Give the received message to the local of the arm.
+fn irBindMessage(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    arm firSelectOperationArm,
+    message irOwned
+) bool {
+    const local = arm.binding else {
+        if message.storage.stride == 0 return true
+        return irDropAt(&b, &machine, message.place, message.storage)
+    }
+    if !irPlaced(message.place) return true
+    const result = cLocalTypeAt(&function, arm.resultStorage)
+    var payload = firEnumPayloadType(&program, result.declaration, 0)
+    var subject = irSubject {
+        place = .Memory(message.place)
+        tag = irValue {}
+        payload = .Memory(message.place)
+        owned = true
+    }
+    irBindPayload(&b, &machine, &program, &function, local, &payload, &subject)
+}

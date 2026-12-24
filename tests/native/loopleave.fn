@@ -1,0 +1,39 @@
+fn seek(wanted u64, start u64) u64 {
+    var i = start
+    var seen u64 = 3
+    while i < 64 {
+        seen = seen ^ (i * 5)
+        if seen > wanted return seen
+        i += 1
+    }
+    1000
+}
+
+fn mix(value u64) u64 {
+    const found0 = seek(value ^ 1, 0)
+    const found1 = seek(value ^ 8, 1)
+    const found2 = seek(value ^ 15, 2)
+    const found3 = seek(value ^ 22, 3)
+    const found4 = seek(value ^ 29, 4)
+    const found5 = seek(value ^ 36, 5)
+    const found6 = seek(value ^ 43, 6)
+    const found7 = seek(value ^ 50, 7)
+    const found8 = seek(value ^ 57, 8)
+    const found9 = seek(value ^ 64, 9)
+    const found10 = seek(value ^ 71, 10)
+    const found11 = seek(value ^ 78, 11)
+    const found12 = seek(value ^ 85, 12)
+    const found13 = seek(value ^ 92, 13)
+    (found0 ^ 3) + (found1 ^ 4) + (found2 ^ 5) + (found3 ^ 6) +
+        (found4 ^ 7) + (found5 ^ 8) + (found6 ^ 9) + (found7 ^ 10) +
+        (found8 ^ 11) + (found9 ^ 12) + (found10 ^ 13) + (found11 ^ 14) +
+        (found12 ^ 15) + (found13 ^ 16)
+}
+
+fn main() i32 {
+    if mix(21) != 1095 return 1
+    if mix(210) != 3153 return 2
+    if mix(100) != 1722 return 3
+    print("left")
+    0
+}

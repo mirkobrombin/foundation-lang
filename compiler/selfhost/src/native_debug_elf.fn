@@ -1,0 +1,120 @@
+package foundation.compiler
+
+import std.text
+
+/// Sections that others name through a symbol: all but the information.
+fn nativeDebugSymbols(&machine nativeMachine) u64 { if machine.described { 5 } else { 0 } }
+
+/// Give the sections their numbers and their names a place, and return how many
+/// sections the object has.
+fn nativeDebugSections(&debug nativeDebug, first u64, &strings u64) u64 {
+    var count = first
+    var i u64 = 0
+    while i < debug.sections.len() {
+        const taken = debug.sections.take(i) else { return 0 }
+        var section = taken
+        section.index = count
+        section.nameOffset = strings + 0
+        const length = text.ByteLen(section.name)
+        strings += length + 1
+        count += 1
+        if section.links.len() != 0 {
+            strings += length + 6
+            count += 1
+        }
+        debug.sections.restore(i, $section)
+        i += 1
+    }
+    count
+}
+
+fn nativeDebugOffsets(&debug nativeDebug, first u64) u64 {
+    var end = first
+    var i u64 = 0
+    while i < debug.sections.len() {
+        const taken = debug.sections.take(i) else { return 0 }
+        var section = taken
+        section.offset = end
+        section.relocations = firAlignUp(end + section.size, 8)
+        end = section.relocations + section.links.len() / 4 * 24
+        debug.sections.restore(i, $section)
+        i += 1
+        if end > nativeCodeLimit() return 0
+    }
+    end
+}
+
+fn nativeDebugSectionSymbols(&output nativeBuffer, &debug nativeDebug) bool {
+    var i u64 = 1
+    while i < debug.sections.len() {
+        const section = debug.sections.take(i) else { return false }
+        const index = section.index
+        debug.sections.restore(i, $section)
+        nativeSectionSymbol(&output, index)
+        i += 1
+    }
+    !output.failed
+}
+
+fn nativeDebugTexts(&output nativeBuffer, &debug nativeDebug) bool {
+    var i u64 = 0
+    while i < debug.sections.len() {
+        const section = debug.sections.take(i) else { return false }
+        nativeTerminatedText(&output, section.name)
+        if section.links.len() != 0 { nativeTerminatedText(&output, ".rela" + section.name) }
+        debug.sections.restore(i, $section)
+        i += 1
+    }
+    !output.failed
+}
+
+fn nativeWriteDebug(
+    &output nativeBuffer,
+    &debug nativeDebug,
+    &machine nativeMachine
+) bool {
+    const wide u64 = if machine.arm { 257 } else { 1 }
+    const narrow u64 = if machine.arm { 258 } else { 10 }
+    const code = nativeCodeSymbol(&machine)
+    // The symbols of the sections follow the ones of the code and of the tables.
+    const others = nativeFirstSymbol(&machine) - nativeDebugSymbols(&machine) -
+        (if machine.library { 0 } else { 1 })
+    var i u64 = 0
+    while i < debug.sections.len() {
+        const taken = debug.sections.take(i) else { return false }
+        var section = taken
+        const reached = output.len()
+        nativeWord(&output, 0, section.offset - reached)
+        const data = replace section.data with nativeDebugBuffer()
+        nativeAppend(&output, $data)
+        nativeWord(&output, 0, section.relocations - section.offset - section.size)
+        var k u64 = 0
+        while k < section.links.len() {
+            const target = section.links.at(k + 2)
+            nativeWord(&output, section.links.at(k), 8)
+            nativeWord(&output, if section.links.at(k + 1) == 8 { wide } else { narrow }, 4)
+            nativeWord(&output, if target == 0 { code } else { others + target - 2 }, 4)
+            nativeWord(&output, section.links.at(k + 3), 8)
+            k += 4
+        }
+        debug.sections.restore(i, $section)
+        i += 1
+    }
+    !output.failed
+}
+
+fn nativeDebugHeaders(&output nativeBuffer, &debug nativeDebug) bool {
+    var i u64 = 0
+    while i < debug.sections.len() {
+        const section = debug.sections.take(i) else { return false }
+        nativeSection(&output, section.nameOffset, 1, 0, section.offset, section.size, 0, 0,
+            if i + 1 == debug.sections.len() { 8 } else { 1 }, 0)
+        if section.links.len() != 0 {
+            nativeSection(&output, section.nameOffset + text.ByteLen(section.name) + 1, 4, 64,
+                section.relocations, section.links.len() / 4 * 24, 2, section.index, 8, 24)
+        }
+        debug.sections.restore(i, $section)
+        i += 1
+    }
+    !output.failed
+}

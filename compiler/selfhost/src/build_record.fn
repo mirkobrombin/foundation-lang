@@ -6,10 +6,23 @@ import std.fs
 import std.path
 import std.text
 
+/// What a build writes itself. Listings leave it out, since the next build
+/// would otherwise take the first one for a change.
+struct buildWritten {
+    output String = ""
+    cache String = ""
+
+    fn holds(&self, file String) bool {
+        file == self.output || !text.IsEmpty(self.cache) &&
+            (file == self.cache || text.StartsWith(file, self.cache + "/"))
+    }
+}
+
 /// What one build read, so that a later one can tell whether anything changed.
 /// Each line holds a kind, the state it had and its path.
 struct buildRecord {
     lines String = ""
+    written buildWritten = buildWritten {}
     started u64
     valid bool = true
     // Whether this compiler linked the program without other tools.
@@ -19,6 +32,11 @@ struct buildRecord {
         if text.Contains(file, "\n") { self.valid = false }
         if !self.valid return
         self.lines = self.lines + kind + " " + state + " " + file + "\n"
+    }
+
+    /// An output named like an input could take its place in the next build.
+    fn distinct(&self, file String) void {
+        if path.FileName(file) == path.FileName(self.written.output) { self.valid = false }
     }
 
     /// Record a file that this build has read. A file changed while the build
@@ -37,6 +55,7 @@ struct buildRecord {
 
     /// Record a source whose exact text the build has used.
     fn source(&self, file String, contents String) void {
+        self.distinct(file)
         if !self.valid return
         var identity = ""
         var changed u64 = 0
@@ -68,7 +87,7 @@ struct buildRecord {
 
     fn directory(&self, directory String, nested bool) void {
         if !self.valid return
-        match buildListing(directory, nested) {
+        match buildListing(directory, nested, &self.written) {
             None: { self.valid = false }
             Some(digest): self.add("tree" if nested else "names", digest, directory)
         }
@@ -97,8 +116,19 @@ fn buildSettled() u64 {
     2000000000
 }
 
-fn newBuildRecord() buildRecord {
-    buildRecord { started = fnshcache.ClockNanoseconds() }
+fn newBuildRecord(output String, cache String) buildRecord {
+    const written = buildWritten { output = buildPlace(output) cache = buildPlace(cache) }
+    var record = buildRecord { started = fnshcache.ClockNanoseconds() }
+    record.add("output", "-", written.output)
+    record.add("cache", "-", written.cache)
+    record.written = written
+    record
+}
+
+/// The full path of a file that may not exist yet.
+fn buildPlace(file String) String {
+    const parent = path.Parent(file)
+    path.Join(projectSourceIdentity("." if text.IsEmpty(parent) else parent), path.FileName(file))
 }
 
 fn buildDigest(value bytes.Bytes) Option<String> {
@@ -114,8 +144,9 @@ fn buildFileDigest(file String) Option<String> {
 }
 
 /// Digest of the names below a directory, in byte order.
-fn buildListing(directory String, nested bool) Option<String> {
+fn buildListing(directory String, nested bool, &written buildWritten) Option<String> {
     var names = newArena<String>()
+    const place = projectSourceIdentity(directory)
     if nested {
         const opened = fs.OpenTree(directory, 100000, 4096) else error { discard error return .None }
         var reader = opened
@@ -130,6 +161,7 @@ fn buildListing(directory String, nested bool) Option<String> {
                 Directory: "d"
                 _: "o"
             }
+            if written.holds(path.Join(place, entry.Path)) continue
             discard names.add(kind + entry.Path)
         }
     } else {
@@ -139,7 +171,10 @@ fn buildListing(directory String, nested bool) Option<String> {
             const next = reader.Next() else error { discard error return .None }
             match next {
                 None: { break }
-                Some(name): { discard names.add($name) }
+                Some(name): {
+                    if written.holds(path.Join(place, name)) continue
+                    discard names.add($name)
+                }
             }
         }
     }
@@ -155,7 +190,20 @@ fn buildListing(directory String, nested bool) Option<String> {
     .Some(fnshcache.DigestHex(digest))
 }
 
-fn buildLineCurrent(kind String, state String, file String) bool {
+fn buildLineCurrent(
+    &written buildWritten,
+    kind String,
+    state String,
+    file String
+) bool {
+    if kind == "output" {
+        written.output = text.Copy(file)
+        return true
+    }
+    if kind == "cache" {
+        written.cache = text.Copy(file)
+        return true
+    }
     if kind == "stamp" || kind == "absent" {
         var identity = ""
         var changed u64 = 0
@@ -163,11 +211,12 @@ fn buildLineCurrent(kind String, state String, file String) bool {
         if kind == "absent" return changed == 0
         return identity == state
     }
+    if kind == "kept" return buildKeptCurrent(state, file)
     const digest = if kind == "content" {
         buildFileDigest(file)
     } else {
         if kind != "tree" && kind != "names" return false
-        buildListing(file, kind == "tree")
+        buildListing(file, kind == "tree", &written)
     }
     match digest {
         None: false
@@ -175,9 +224,35 @@ fn buildLineCurrent(kind String, state String, file String) bool {
     }
 }
 
+/// When this system started, or nothing where it does not say.
+fn buildStart() String {
+    const found = fs.ReadTextSync("/proc/sys/kernel/random/boot_id", 64) else error {
+        discard error
+        return ""
+    }
+    // The name takes 36 bytes and ends its line.
+    if text.ByteLen(found) < 36 return ""
+    packageSlice(found, 0, 36)
+}
+
+/// Whether a kept executable still has its contents. No write waited for the
+/// disk, so a stamp proves them only until the system starts again.
+fn buildKeptCurrent(state String, file String) bool {
+    var identity = ""
+    var changed u64 = 0
+    if !fnshcache.PathIdentity(file, &identity, &changed) || text.ByteLen(state) < 65 return false
+    const contents = packageSlice(state, 0, 64)
+    const start = buildStart()
+    const place = contents + "/" + start + "/" + identity
+    if !text.IsEmpty(start) && state == place return true
+    const found = buildFileDigest(file) else { return false }
+    found == contents && text.EndsWith(state, "/" + identity)
+}
+
 /// Whether everything in a record still has the state it was built from.
 fn buildRecordCurrent(lines String) bool {
     const length = text.ByteLen(lines)
+    var written = buildWritten {}
     var start u64 = 0
     while start < length {
         var first = start
@@ -187,7 +262,7 @@ fn buildRecordCurrent(lines String) bool {
         var end = second + 1
         while end < length && packageByteAt(lines, end) != 10 { end += 1 }
         if end >= length return false
-        if !buildLineCurrent(packageSlice(lines, start, first),
+        if !buildLineCurrent(&written, packageSlice(lines, start, first),
             packageSlice(lines, first + 1, second), packageSlice(lines, second + 1, end)) {
             return false
         }
@@ -239,5 +314,6 @@ fn buildDependency(&record buildRecord, &seen arena<String>, file String, skippe
     if text.IsEmpty(file) || text.StartsWith(file, skipped + "/") return
     if arenaContainsString(&seen, file) return
     discard seen.add(text.Copy(file))
+    record.distinct(file)
     record.file(file)
 }

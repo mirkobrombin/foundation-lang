@@ -1,0 +1,278 @@
+package foundation.compiler
+
+import std.bytes
+import std.format
+
+/// The tables of methods. They share one section, where each table is known by
+/// its contract, its type and the contract whose methods it lists: a default
+/// method sees its receiver through the contract that brought it.
+struct nativeTables {
+    uses own semanticSymbolTable = newSemanticSymbolTable()
+    targets own arena<own arena<firContractMethodTarget>> =
+        newArena<own arena<firContractMethodTarget>>()
+    known own semanticSymbolTable = newSemanticSymbolTable()
+    pointers own arena<nativeDataPointer> = newArena<nativeDataPointer>()
+    size u64 = 0
+}
+
+/// Code that loads the address of a table.
+struct nativeTableSite {
+    offset u64
+    surface u64
+    record u64
+    origin u64
+    // The place of the table in its section, once that is known.
+    place u64 = 0
+}
+
+/// What a table holds for a method: code that is written, or a function.
+struct nativeTableEntry {
+    address u64 = 0
+    function u64 = 0
+    count u64 = 0
+    indirect bool = false
+    direct bool = false
+}
+
+fn nativeTableKey(surface u64, record u64, origin u64) String {
+    format.U64(surface) + ":" + format.U64(record) + ":" + format.U64(origin)
+}
+
+fn nativeResolveTables(&machine nativeMachine, &program firProgram, &index u64) bool {
+    while index < machine.sites.tables.len() {
+        const found = machine.sites.tables.take(index) else { return false }
+        var site = found
+        machine.sites.tables.restore(index, found)
+        const key = nativeTableKey(site.surface, site.record, site.origin)
+        if !monomorphU64Present(findSemanticTableSymbol(&machine.tables.known, key)) &&
+            !nativeWriteTables(&machine, &program, site.surface, site.record) return false
+        const place = findSemanticTableSymbol(&machine.tables.known, key) else { return false }
+        site.place = place
+        setArenaValue<nativeTableSite>(&machine.sites.tables, index, site)
+        index += 1
+    }
+    !machine.failed
+}
+
+fn nativeReserveTable(
+    &machine nativeMachine,
+    surface u64,
+    record u64,
+    origin u64
+) bool {
+    const place = machine.tables.size
+    const key = nativeTableKey(surface, record, origin)
+    if !addSemanticTableSymbol(&machine.tables.known, key, place) return false
+    const start = cU64At(&machine.contractStarts, origin)
+    const end = cU64At(&machine.contractStarts, origin + 1)
+    machine.tables.size += (end - start + 1) * 8
+    true
+}
+
+/// Write the table of a type for a contract, and those that its default
+/// methods need.
+fn nativeWriteTables(
+    &machine nativeMachine,
+    &program firProgram,
+    surface u64,
+    record u64
+) bool {
+    const key = nativeTableKey(surface, record, surface)
+    const use = findSemanticTableSymbol(&machine.tables.uses, key) else { return false }
+    const held = machine.tables.targets.take(use) else { return false }
+    var taken = $held
+    var targets = copyFirContractMethodTargetArena(&taken)
+    machine.tables.targets.restore(use, $taken)
+    if !nativeReserveTable(&machine, surface, record, surface) return false
+    var origins = newArena<u64>()
+    discard origins.add(surface)
+    var i u64 = 0
+    while i < targets.len() {
+        const selected = targets.take(i) else { return false }
+        const origin = selected.defaultContract.declaration
+        const separate = selected.contractDefault && !cU64ArenaContains(&origins, origin)
+        targets.restore(i, $selected)
+        i += 1
+        if !separate continue
+        discard origins.add(origin)
+        if !nativeReserveTable(&machine, surface, record, origin) return false
+    }
+    const release = irReceiverRelease(&machine, record) else { return false }
+    const drop = irWriteUnit(&machine, &program, $release) else { return false }
+    var entries = newArena<nativeTableEntry>()
+    i = 0
+    while i < targets.len() {
+        const selected = targets.take(i) else { return false }
+        var target = selected
+        const entry = nativeTableMethod(&machine, &program, &target, surface, record) else {
+            return false
+        }
+        targets.restore(i, $target)
+        discard entries.add(entry)
+        i += 1
+    }
+    i = 0
+    while i < origins.len() {
+        const origin = cU64At(&origins, i)
+        i += 1
+        if !nativeFillTable(&machine, surface, record, origin, drop, &entries) return false
+    }
+    true
+}
+
+fn nativeTableMethod(
+    &machine nativeMachine,
+    &program firProgram,
+    &target firContractMethodTarget,
+    surface u64,
+    record u64
+) Option<nativeTableEntry> {
+    const selected = program.functions.take(target.function) else { return .None }
+    var function = selected
+    nativePlanResult(&machine, &program, &function.returnType)
+    const plain = !target.contractDefault && target.delegatePath.len() == 0 &&
+        irOpenMethod(&machine, &program, &function)
+    var entry = nativeTableEntry {
+        function = target.function
+        count = function.parameters.len()
+        indirect = nativeIndirectResult(&machine, &function.returnType)
+        direct = plain
+    }
+    var written = plain
+    if !plain {
+        const lowered = irMethodEntry(
+            &machine, &program, &function, &target, surface, record)
+        match lowered {
+            None: {}
+            Some(found): {
+                var unit = found
+                var place = nativeCallTarget {}
+                entry.address = machine.stream.len()
+                written = irEmit(&machine, &unit, &function, "", &place)
+            }
+        }
+    }
+    program.functions.restore(target.function, $function)
+    if !written return .None
+    .Some(entry)
+}
+
+/// List the methods of a contract, which another one can hold in another order.
+fn nativeFillTable(
+    &machine nativeMachine,
+    surface u64,
+    record u64,
+    origin u64,
+    drop u64,
+    &entries arena<nativeTableEntry>
+) bool {
+    const key = nativeTableKey(surface, record, origin)
+    const place = findSemanticTableSymbol(&machine.tables.known, key) else { return false }
+    discard machine.tables.pointers.add(nativeDataPointer {
+        offset = place
+        symbol = ""
+        addend = drop
+    })
+    const start = cU64At(&machine.contractStarts, surface)
+    const first = cU64At(&machine.contractStarts, origin)
+    const end = cU64At(&machine.contractStarts, origin + 1)
+    var i = first
+    while i < end {
+        const name = cStringAt(&machine.contractNames, i)
+        const slot = place + 8 + (i - first) * 8
+        i += 1
+        var k u64 = 0
+        while k < entries.len() && cStringAt(&machine.contractNames, start + k) != name { k += 1 }
+        const entry = entries.take(k) else { return false }
+        entries.restore(k, entry)
+        if entry.direct {
+            discard machine.sites.direct.add(nativeDirectSite {
+                offset = slot
+                function = entry.function
+                count = entry.count
+                indirect = entry.indirect
+                listed = true
+            })
+        } else {
+            discard machine.tables.pointers.add(nativeDataPointer {
+                offset = slot
+                symbol = ""
+                addend = entry.address
+            })
+        }
+    }
+    true
+}
+
+/// Give the tables a section behind the data of the program.
+fn nativeFinishTables(&machine nativeMachine) bool {
+    if machine.tables.size == 0 return true
+    const size = machine.tables.size
+    const target = bytes.NewBuilder(size) else error {
+        discard error
+        return false
+    }
+    var buffer = nativeBuffer { data = target }
+    nativeWord(&buffer, 0, size)
+    const image = buffer.data.Finish() else error {
+        discard error
+        return false
+    }
+    discard machine.globals.add(nativeGlobal {
+        name = ""
+        tls = false
+        alignment = 8
+        section = ".data.rel.ro"
+        flags = 3
+        size = size
+        image = .Some(image)
+        pointers = replace machine.tables.pointers with newArena<nativeDataPointer>()
+    })
+    true
+}
+
+/// The addresses of tables in the code. ARM64 takes the page and the place in
+/// it, x86-64 the distance from the end of the word.
+fn nativeTableRelocations(&output nativeBuffer, &machine nativeMachine) bool {
+    const symbol = nativeTableSymbol(&machine)
+    var i u64 = 0
+    while i < machine.sites.tables.len() {
+        const site = machine.sites.tables.take(i) else { return false }
+        machine.sites.tables.restore(i, site)
+        i += 1
+        if machine.arm {
+            nativeWord(&output, site.offset, 8)
+            nativeWord(&output, 275, 4)
+            nativeWord(&output, symbol, 4)
+            nativeWord(&output, site.place, 8)
+            nativeWord(&output, site.offset + 4, 8)
+            nativeWord(&output, 277, 4)
+            nativeWord(&output, symbol, 4)
+            nativeWord(&output, site.place, 8)
+            continue
+        }
+        nativeWord(&output, site.offset, 8)
+        nativeWord(&output, 2, 4)
+        nativeWord(&output, symbol, 4)
+        if site.place >= 4 { nativeWord(&output, site.place - 4, 8) } else {
+            nativeWord(&output, 0xfffffffc + site.place, 4)
+            nativeWord(&output, 0xffffffff, 4)
+        }
+    }
+    true
+}
+
+/// Local symbols come first: the code of a library, then the tables.
+fn nativeCodeSymbol(&machine nativeMachine) u64 {
+    if machine.library return 1
+    const before u64 = if machine.tables.size == 0 { 1 } else { 2 }
+    before + nativeDebugSymbols(&machine)
+}
+
+fn nativeTableSymbol(&machine nativeMachine) u64 { if machine.library { 2 } else { 1 } }
+
+/// Where the symbols start that others know.
+fn nativeFirstSymbol(&machine nativeMachine) u64 {
+    const before u64 = if machine.tables.size == 0 { 2 } else { 3 }
+    before + nativeDebugSymbols(&machine)
+}

@@ -1,0 +1,769 @@
+package foundation.compiler
+
+import std.text
+
+/// Add to a displacement, which wraps for places below the frame pointer.
+fn irDisplace(value u64, offset u64) u64 {
+    const room u64 = 18446744073709551615 - value
+    if offset <= room { value + offset } else { offset - room - 1 }
+}
+
+fn irShifted(address irMemory, offset u64) irMemory {
+    var moved = address
+    moved.displacement = irDisplace(address.displacement, offset)
+    moved
+}
+
+fn irBehind(pointer irValue) irMemory { irMemory { base = pointer } }
+
+/// Keep the registers of an address that later operands could change.
+fn irHoldPlace(&b irBuilder, address irMemory) irMemory {
+    var held = address
+    held.base = b.hold(address.base)
+    held.index = b.hold(address.index)
+    held
+}
+
+/// An address without an index, for operations on more than one word.
+fn irFlat(&b irBuilder, address irMemory) irMemory {
+    if address.index.register == 0 && (address.frame || address.base.register != 0) return address
+    irBehind(irAddress(&b, address))
+}
+
+/// Use an address as the base of an element of any size.
+fn irElement(&b irBuilder, address irMemory, index irValue, stride u64) irMemory {
+    if index.register == 0 {
+        return irShifted(address, index.literal * stride)
+    }
+    var place = address
+    if address.index.register != 0 { place = irBehind(irAddress(&b, address)) }
+    if stride == 1 || stride == 2 || stride == 4 || stride == 8 {
+        place.index = index
+        place.scale = stride
+        return place
+    }
+    place.index = b.define(irInstruction {
+        operation = .Multiply
+        left = index.register
+        literal = stride
+    })
+    place.scale = 1
+    place
+}
+
+fn irPartKind(size u64) semanticTypeKind {
+    if size >= 8 { return .U64 }
+    if size >= 4 { return .U32 }
+    if size >= 2 { semanticTypeKind.U16 } else { semanticTypeKind.U8 }
+}
+
+/// Larger pieces go through the C library.
+fn irInlineBytes() u64 { 256 }
+
+fn irCopyBytes(&b irBuilder, source irMemory, target irMemory, size u64) void {
+    if size > irInlineBytes() {
+        var words = irValues {}
+        discard words.add(irAddress(&b, target))
+        discard words.add(irAddress(&b, source))
+        discard words.add(irValue { literal = size })
+        discard irRuntimeCall(&b, "memcpy", &words, false)
+        return
+    }
+    if size > 8 {
+        const from = irFlat(&b, source)
+        const into = irFlat(&b, target)
+        b.emit(irInstruction {
+            operation = .Transfer
+            size = size
+            left = from.base.register
+            frame = from.frame
+            displacement = from.displacement
+            right = into.base.register
+            literal = into.displacement
+        })
+        return
+    }
+    var at u64 = 0
+    while at < size {
+        const kind = irPartKind(size - at)
+        const part = irLoad(&b, irShifted(source, at), kind)
+        irStore(&b, irShifted(target, at), irWidth(kind), part)
+        at += irWidth(kind)
+    }
+}
+
+fn irClearBytes(&b irBuilder, target irMemory, size u64) void {
+    if size > irInlineBytes() {
+        var words = irValues {}
+        discard words.add(irAddress(&b, target))
+        discard words.add(irValue {})
+        discard words.add(irValue { literal = size })
+        discard irRuntimeCall(&b, "memset", &words, false)
+        return
+    }
+    if size > 8 {
+        const place = irFlat(&b, target)
+        b.emit(irInstruction {
+            operation = .Clear
+            size = size
+            left = place.base.register
+            frame = place.frame
+            displacement = place.displacement
+        })
+        return
+    }
+    var at u64 = 0
+    while at < size {
+        const width = irWidth(irPartKind(size - at))
+        irStore(&b, irShifted(target, at), width, irValue {})
+        at += width
+    }
+}
+
+/// Prepare for a call that can show a trace. Inlined bodies open frames for it.
+fn irTraced(&b irBuilder) bool {
+    if b.bare return true
+    if b.scope != 0 {
+        if b.unit.library return false
+        b.frames = true
+    }
+    b.unit.traced = true
+    if b.unit.library { b.emit(irInstruction { operation = .Enter signed = true }) }
+    true
+}
+
+fn irNameSymbol(&b irBuilder, symbol String) u64 { b.unit.symbols.add(text.Copy(symbol)) + 1 }
+
+fn irQueue(&b irBuilder, call irCall, &words irValues, span Option<sourceSpan>) irInstruction {
+    var queued = call
+    queued.first = b.unit.arguments.len()
+    var i u64 = 0
+    while i < words.len() {
+        const word = words.at(i)
+        discard b.unit.arguments.add(word)
+        i += 1
+    }
+    const site u64 = match span {
+        Some(found): b.site(found, "")
+        None: 0
+    }
+    const index = b.unit.calls.add(queued)
+    irInstruction { operation = .Call call = index site = site }
+}
+
+/// Call a runtime function that needs no frame.
+fn irRuntimeCall(&b irBuilder, symbol String, &words irValues, result bool) irValue {
+    const name = irNameSymbol(&b, symbol)
+    const count = words.len()
+    const call = irCall { symbol = name count = count declared = count leaf = true }
+    const invoke = irQueue(&b, call, &words, .None)
+    if result return b.define(invoke)
+    b.emit(invoke)
+    irValue {}
+}
+
+/// Call a runtime function that can show a trace from this place.
+fn irTracedCall(
+    &b irBuilder,
+    symbol String,
+    &words irValues,
+    result bool,
+    span sourceSpan
+) Option<irValue> {
+    if b.bare return .Some(irRuntimeCall(&b, symbol, &words, result))
+    if !irTraced(&b) return .None
+    const name = irNameSymbol(&b, symbol)
+    const count = words.len()
+    const call = irCall { symbol = name count = count declared = count }
+    const invoke = irQueue(&b, call, &words, .Some(span))
+    if result return .Some(b.define(invoke))
+    b.emit(invoke)
+    .Some(irValue {})
+}
+
+fn irAllocateBytes(&b irBuilder, size u64, span sourceSpan) Option<irValue> {
+    var words = irValues {}
+    discard words.add(irValue { literal = size })
+    irTracedCall(&b, "fdn_alloc", &words, true, span)
+}
+
+fn irReleaseBlock(&b irBuilder, pointer irValue) void {
+    var words = irValues {}
+    discard words.add(pointer)
+    discard irRuntimeCall(&b, "fdn_dealloc", &words, false)
+}
+
+/// Continue in a block that runs only when the word is not zero.
+fn irWhenSet(&b irBuilder, value irValue, wide bool, done u64) void {
+    const then = b.reserve(b.weight / 2, false)
+    irBranch(&b, irComparison {
+        condition = 0x85
+        wide = wide
+        left = value
+        right = irValue {}
+    }, then, done)
+    b.begin(then)
+}
+
+/// Release a value in place. Zeroed storage has nothing to release.
+fn irDropAt(
+    &b irBuilder,
+    &machine nativeMachine,
+    address irMemory,
+    storage nativeStorage
+) bool {
+    if !b.open || !nativeManaged(&machine, storage.cleanup) return true
+    const count = storage.count * storage.leaves
+    const stride = storage.stride / storage.leaves
+    if count == 1 return irDropOne(&b, &machine, address, storage.cleanup)
+    const base = irFlat(&b, address)
+    if count <= 3 {
+        var left = count
+        while left > 0 {
+            left -= 1
+            if !irDropOne(&b, &machine, irShifted(base, left * stride), storage.cleanup) return false
+        }
+        return true
+    }
+    const cursor = b.register()
+    b.move(cursor, irValue { literal = count * stride })
+    const head = b.reserve(b.weight * 4, false)
+    const done = b.reserve(b.weight, false)
+    b.jump(head)
+    b.begin(head)
+    b.move(cursor, b.define(irInstruction {
+        operation = .Subtract
+        left = cursor
+        literal = stride
+    }))
+    var element = base
+    element.index = irValue { register = cursor }
+    if !irDropOne(&b, &machine, element, storage.cleanup) return false
+    irBranch(&b, irComparison {
+        condition = 0x85
+        wide = true
+        left = irValue { register = cursor }
+        right = irValue {}
+    }, head, done)
+    b.begin(done)
+    true
+}
+
+fn irDropRoutine(
+    &b irBuilder,
+    entry irEntry,
+    id u64,
+    address irMemory,
+    custom bool
+) bool {
+    if custom && !irTraced(&b) return false
+    var words = irValues {}
+    discard words.add(irAddress(&b, address))
+    const place = b.place
+    const shown = custom && !b.bare
+    b.emit(irQueue(
+            &b,
+            irCall { function = id entry = entry count = 1 declared = 1 leaf = !shown },
+            &words,
+            if shown { Option<sourceSpan>.Some(place) } else { Option<sourceSpan>.None }))
+    true
+}
+
+/// Enter code by its address with one argument and no environment.
+fn irDropThrough(&b irBuilder, code irValue, argument irValue) bool {
+    if !irTraced(&b) return false
+    var words = irValues {}
+    discard words.add(argument)
+    discard words.add(code)
+    discard words.add(irValue {})
+    const place = b.place
+    const bare = b.bare
+    b.emit(irQueue(
+            &b,
+            irCall { entry = .Code count = 1 declared = 1 leaf = bare },
+            &words,
+            if bare { Option<sourceSpan>.None } else { Option<sourceSpan>.Some(place) }))
+    true
+}
+
+fn irDropHandle(&b irBuilder, symbol String, address irMemory) bool {
+    var words = irValues {}
+    discard words.add(irAddress(&b, address))
+    const place = b.place
+    match irTracedCall(&b, symbol, &words, false, place) {
+        Some(found): { discard found true }
+        None: false
+    }
+}
+
+fn irDropOne(
+    &b irBuilder,
+    &machine nativeMachine,
+    address irMemory,
+    cleanup nativeCleanup
+) bool {
+    const weight = b.weight
+    match cleanup {
+        Trivial: { return true }
+        Sender: { return irDropHandle(&b, "fdn_channel_drop_sender", address) }
+        Receiver: { return irDropHandle(&b, "fdn_channel_drop_receiver", address) }
+        Task: { return irDropHandle(&b, "fdn_task_drop", address) }
+        Variant(id): {
+            return irDropRoutine(
+                &b, .Variant, id, address, nativeDropsCode(&machine, cleanup))
+        }
+        Embedded(id): {
+            return irDropRoutine(&b, .Record, id, address, nativeDropsCode(&machine, cleanup))
+        }
+        StringValue: {
+            const done = b.reserve(weight, false)
+            const owned = irLoad(&b, irShifted(address, 16), .U8)
+            irWhenSet(&b, owned, false, done)
+            const block = irLoad(&b, address, .U64)
+            irReleaseBlock(&b, block)
+            b.jump(done)
+            b.begin(done)
+        }
+        Pointer(id): {
+            const done = b.reserve(weight, false)
+            const pointer = irLoad(&b, address, .U64)
+            irWhenSet(&b, pointer, true, done)
+            if nativeManaged(&machine, .Embedded(id)) {
+                const custom = nativeDropsCode(&machine, cleanup)
+                if !irDropRoutine(&b, .Owner, id, address, custom) return false
+            } else {
+                irReleaseBlock(&b, pointer)
+            }
+            b.jump(done)
+            b.begin(done)
+        }
+        Owned(id): {
+            const payload = machine.owned.take(id) else { panic("missing owned storage") }
+            machine.owned.restore(id, payload)
+            const done = b.reserve(weight, false)
+            const pointer = irLoad(&b, address, .U64)
+            irWhenSet(&b, pointer, true, done)
+            if !irDropAt(&b, &machine, irBehind(pointer), payload) return false
+            irReleaseBlock(&b, pointer)
+            b.jump(done)
+            b.begin(done)
+        }
+        Closure: {
+            const done = b.reserve(weight, false)
+            const code = irLoad(&b, irShifted(address, 16), .U64)
+            irWhenSet(&b, code, true, done)
+            const environment = irLoad(&b, address, .U64)
+            if !irDropThrough(&b, code, environment) return false
+            b.jump(done)
+            b.begin(done)
+        }
+        Contract(id): {
+            discard id
+            const done = b.reserve(weight, false)
+            const pointer = irLoad(&b, address, .U64)
+            irWhenSet(&b, pointer, true, done)
+            const object = irBehind(pointer)
+            const value = irLoad(&b, object, .U64)
+            const table = irLoad(&b, irShifted(object, 8), .U64)
+            const code = irLoad(&b, irBehind(table), .U64)
+            if !irDropThrough(&b, code, value) return false
+            irReleaseBlock(&b, pointer)
+            b.jump(done)
+            b.begin(done)
+        }
+    }
+    true
+}
+
+/// Whether nothing ever puts a value into this local.
+fn irExchanged(&b irBuilder, local u64) bool {
+    if b.depth != 0 || !firBoolAt(&b.exchanged, local) return false
+    match b.binding(local) { Unset: true _: false }
+}
+
+/// Release the locals that leave their scope, in the order of the list.
+fn irDrops(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &drops arena<u64>
+) bool {
+    var i u64 = 0
+    while i < drops.len() {
+        const local = cU64At(&drops, i)
+        i += 1
+        var type = cLocalTypeAt(&function, local)
+        const storage = match irCarrierOf(&machine, &program, &type) {
+            Memory(found): found
+            Refused: { return false }
+            _: { continue }
+        }
+        if type.kind == .Channel {
+            const ends = irBoundPlace(&b, local) else { return false }
+            match ends {
+                Memory(address): { if !irDropEnds(&b, address) return false }
+                Register(first): { discard first return false }
+            }
+            continue
+        }
+        if !nativeManaged(&machine, storage.cleanup) || irExchanged(&b, local) continue
+        match b.binding(local) {
+            Place(address): { if !irDropAt(&b, &machine, address, storage) return false }
+            _: { return false }
+        }
+    }
+    true
+}
+
+/// Remember a temporary that has to outlive the operation that borrows it.
+fn irOwe(&b irBuilder, &machine nativeMachine, address irMemory, storage nativeStorage) void {
+    if !nativeManaged(&machine, storage.cleanup) return
+    discard b.pending.add(irOwned { place = address storage = storage })
+}
+
+/// Release what is unfinished since this mark, on a path that leaves it for good.
+fn irAbandon(&b irBuilder, &machine nativeMachine, mark u64) bool {
+    var i = b.pending.len()
+    while i > mark {
+        i -= 1
+        const owed = b.pending.take(i) else { return false }
+        b.pending.restore(i, owed)
+        if !irDropAt(&b, &machine, owed.place, owed.storage) return false
+    }
+    true
+}
+
+/// Release the temporaries since this mark, the newest first.
+fn irSettleOwed(&b irBuilder, &machine nativeMachine, mark u64) bool {
+    while b.pending.len() > mark {
+        const last = b.pending.len() - 1
+        const owed = b.pending.take(last) else { return false }
+        b.pending.restore(last, owed)
+        b.pending.truncate(last)
+        if !irDropAt(&b, &machine, owed.place, owed.storage) return false
+    }
+    true
+}
+
+fn irReadWord(&b irBuilder, place irPlace, kind semanticTypeKind) irValue {
+    match place {
+        Register(register): irValue { register = register }
+        Memory(address): irLoad(&b, address, kind)
+    }
+}
+
+/// Copy the fields of a shape between registers and memory.
+fn irCopyFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    shape u64,
+    source irPlace,
+    target irPlace
+) bool {
+    const plan = irShapePlan(&machine, &program, shape) else { return false }
+    match source {
+        Memory(origin): {
+            match target {
+                Memory(address): {
+                    irCopyBytes(&b, origin, address, plan.size)
+                    return true
+                }
+                Register(first): { discard first }
+            }
+        }
+        Register(first): { discard first }
+    }
+    var i u64 = 0
+    while i < plan.count {
+        const kind = irFieldKind(&machine, &program, shape, i)
+        const offset = irFieldAt(&machine, plan, i).offset
+        const value = match source {
+            Register(first): irValue { register = first + i }
+            Memory(address): irLoad(&b, irShifted(address, offset), kind)
+        }
+        match target {
+            Register(first): b.move(first + i, value)
+            Memory(address): irStore(&b, irShifted(address, offset), irWidth(kind), value)
+        }
+        i += 1
+    }
+    true
+}
+
+/// Copy a value without a cleanup of its own.
+fn irCopyPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    carrier irCarrier,
+    source irPlace,
+    sink irSink
+) bool {
+    match carrier {
+        Refused: false
+        Nothing: true
+        Word(kind): {
+            const value = irReadWord(&b, source, kind)
+            match sink {
+                Nothing: true
+                Word(register): { b.move(register, value) true }
+                Memory(address): { irStore(&b, address, irWidth(kind), value) true }
+                Fields(first): { discard first false }
+            }
+        }
+        Fields(shape): match sink {
+            Nothing: true
+            Word(register): { discard register false }
+            Fields(first): {
+                irCopyFields(&b, &machine, &program, shape, source, .Register(first))
+            }
+            Memory(address): {
+                irCopyFields(&b, &machine, &program, shape, source, .Memory(address))
+            }
+        }
+        Memory(storage): {
+            const origin = match source {
+                Memory(address): address
+                Register(first): { discard first return false }
+            }
+            match sink {
+                Nothing: true
+                Memory(address): {
+                    irCopyBytes(&b, origin, address, storage.stride)
+                    true
+                }
+                _: false
+            }
+        }
+    }
+}
+
+fn irBoundPlace(&b irBuilder, local u64) Option<irPlace> {
+    match b.binding(local) {
+        Word(value): if value.register == 0 { Option<irPlace>.None } else {
+            .Some(.Register(value.register))
+        }
+        Record(first): .Some(.Register(first))
+        Place(address): .Some(.Memory(address))
+        Unset: .None
+    }
+}
+
+/// Whether an expression names storage that outlives it, seen through loans.
+fn irNamesPlace(&function firFunction, id u64) bool {
+    match nativeOperand(&function, id) {
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        Field(item): irNamesPlace(&function, item.base)
+        Index(item): irNamesPlace(&function, item.base)
+        Ownership(item): !firOwnershipOwn(item.operation) && irNamesPlace(&function, item.operand)
+        Unary(item): match item.operation { Dereference: true _: false }
+        _: false
+    }
+}
+
+/// Go through an owner to the value that it holds.
+fn irOpened(&b irBuilder, place irPlace, &type semanticType) irPlace {
+    if type.kind != .Own return place
+    .Memory(irBehind(irReadWord(&b, place, .U64)))
+}
+
+/// The storage that an expression names. Loans stand for their values.
+fn irLocate(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irPlace> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    match value {
+        Local(item): irBoundPlace(&b, item.local)
+        Read(item): irBoundPlace(&b, item.local)
+        Move(item): irBoundPlace(&b, item.local)
+        Ownership(item): {
+            if firOwnershipOwn(item.operation) return .None
+            var outer = type
+            var target = irValueType(&outer)
+            irLocateAs(&b, &machine, &program, &function, item.operand, &target)
+        }
+        Field(item): irFieldPlace(&b, &machine, &program, &function, item)
+        Index(item): irIndexPlace(&b, &machine, &program, &function, item, span)
+        Unary(item): {
+            if !match item.operation { Dereference: true _: false } return .None
+            const address = irDereferenced(
+                &b, &machine, &program, &function, item.operand) else { return .None }
+            .Some(.Memory(address))
+        }
+        _: .None
+    }
+}
+
+/// The storage of an expression that is read as a value of the wanted type.
+fn irLocateAs(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &wanted semanticType
+) Option<irPlace> {
+    const place = irLocate(&b, &machine, &program, &function, id) else { return .None }
+    var type = cExpressionTypeAt(&function, id)
+    var held = irValueType(&type)
+    if wanted.kind == .Own return .Some(place)
+    .Some(irOpened(&b, place, &held))
+}
+
+fn irFieldPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    field firFieldExpression
+) Option<irPlace> {
+    if !irNamesPlace(&function, field.base) return .None
+    const base = irLocate(&b, &machine, &program, &function, field.base) else { return .None }
+    var type = cExpressionTypeAt(&function, field.base)
+    var held = irValueType(&type)
+    const place = irOpened(&b, base, &held)
+    const record = if held.kind == .Own { semanticTypeArgument(&held, 0) } else {
+        copySemanticType(&held)
+    }
+    if record.kind != .StructValue return .None
+    match place {
+        Register(first): .Some(.Register(first + field.field))
+        Memory(address): {
+            const member = irMember(&machine, &program, record.declaration, field.field) else {
+                return .None
+            }
+            .Some(.Memory(irShifted(address, member.offset)))
+        }
+    }
+}
+
+/// A member that starts at a byte of its own.
+fn irMember(
+    &machine nativeMachine,
+    &program firProgram,
+    record u64,
+    field u64
+) Option<nativeStorage> {
+    const plan = nativeRecordLayout(&machine, &program, record, 0) else { return .None }
+    if field >= plan.count return .None
+    const member = irFieldAt(&machine, plan, field)
+    if member.bits != 0 return .None
+    .Some(member)
+}
+
+/// The first element and the number of elements of a sequence.
+struct irSequence {
+    first irMemory
+    count irValue
+}
+
+/// The type of the elements of an array or a slice, seen through loans and owners.
+fn irElementType(&type semanticType) semanticType {
+    if type.kind == .Slice return semanticTypeArgument(&type, 0)
+    if nativeSliceType(&type) return firSliceElementType(&type)
+    var sequence = nativeSequenceType(&type)
+    if sequence.arguments.len() != 1 return invalidSemanticType()
+    semanticTypeArgument(&sequence, 0)
+}
+
+fn irSequenceAt(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irSequence> {
+    const source = irPeel(&function, id)
+    var type = cExpressionTypeAt(&function, source)
+    if irSliceType(&type) {
+        const shape = irPairShape(&program)
+        const first = match irLocate(&b, &machine, &program, &function, source) {
+            Some(place): match place {
+                Register(register): register
+                Memory(address): {
+                    const loaded = irAllocateRecord(&b, &machine, &program, shape, 2)
+                    if !irCopyFields(&b, &machine, &program, shape, .Memory(address),
+                        .Register(loaded)) return .None
+                    loaded
+                }
+            }
+            None: { return .None }
+        }
+        return .Some(irSequence {
+            first = irBehind(irValue { register = first })
+            count = irValue { register = first + 1 }
+        })
+    }
+    var held = irValueType(&type)
+    const array = nativeSequenceType(&held)
+    if array.kind != .Array return .None
+    const count = irValue { literal = array.declaration }
+    if irNamesPlace(&function, source) {
+        const place = irLocate(&b, &machine, &program, &function, source) else { return .None }
+        match irOpened(&b, place, &held) {
+            Memory(address): { return .Some(irSequence { first = address count = count }) }
+            Register(first): { discard first return .None }
+        }
+    }
+    if array.declaration == 0 { return .Some(irSequence { first = b.claim(8) count = count }) }
+    const slot = irOwedValue(&b, &machine, &program, &function, source) else { return .None }
+    match irOpened(&b, .Memory(slot), &held) {
+        Memory(address): .Some(irSequence { first = address count = count })
+        Register(first): { discard first return .None }
+    }
+}
+
+fn irIndexPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firIndexExpression,
+    span sourceSpan
+) Option<irPlace> {
+    if !irNamesPlace(&function, item.base) return .None
+    irElementPlace(&b, &machine, &program, &function, item, span)
+}
+
+/// The place of an element, also when the sequence is a temporary.
+fn irElementPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firIndexExpression,
+    span sourceSpan
+) Option<irPlace> {
+    var type = cExpressionTypeAt(&function, item.base)
+    var element = irElementType(&type)
+    const storage = nativeStorageFor(&machine, &program, &element, 0) else { return .None }
+    const stride = storage.stride * storage.count
+    const opened = irSequenceAt(&b, &machine, &program, &function, item.base) else { return .None }
+    var sequence = opened
+    if !irWide(firExpressionTypeKind(&function, item.index)) return .None
+    if !irQuiet(&function, item.index, 0) {
+        sequence.first = irHoldPlace(&b, sequence.first)
+        sequence.count = b.hold(sequence.count)
+    }
+    const found = irWord(&b, &machine, &program, &function, item.index) else { return .None }
+    if !irLiterals(found, sequence.count) || found.literal >= sequence.count.literal {
+        const index = irMaterialize(&b, found)
+        const site = b.site(span, "index out of bounds")
+        b.emit(irInstruction {
+            operation = .Check
+            left = index.register
+            right = sequence.count.register
+            literal = sequence.count.literal
+            trap = 0x83
+            site = site
+        })
+    }
+    .Some(.Memory(irElement(&b, sequence.first, found, stride)))
+}

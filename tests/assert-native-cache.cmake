@@ -145,12 +145,13 @@ file(READ "${WORK}/not-a-directory" marker)
 if(NOT before STREQUAL after OR NOT marker STREQUAL "unchanged")
     message(FATAL_ERROR "failed cache request modified existing output")
 endif()
-set(channel_source [=[fn capacity() u64 {
+set(channel_source [=[fn capacity(n u64) u64 {
+    if n > 1000 return capacity(n - 1)
     2
 }
 
 fn main() i32 {
-    const Channel { sender receiver } = channel<String>(capacity())
+    const Channel { sender receiver } = channel<String>(capacity(1))
     0
 }
 ]=])
@@ -203,14 +204,14 @@ function(check_cached_edits)
 
     file(READ "${CMAKE_CURRENT_LIST_DIR}/native/recordstride.fn" original)
     file(WRITE "${input}" "${original}")
-    check_reuse(0 2 0)
-    check_reuse(2 0 0)
+    check_reuse(0 1 0)
+    check_reuse(1 0 0)
     string(REPLACE "middle u32" "middle u32
     pad u32 = 0" changed "${original}")
     file(WRITE "${input}" "${changed}")
-    check_reuse(0 3 0)
+    check_reuse(0 1 0)
     file(WRITE "${input}" "${original}")
-    check_reuse(2 0 0)
+    check_reuse(1 0 0)
 endfunction()
 check_cached_edits()
 
@@ -245,7 +246,8 @@ function(check_cached_data)
     set(source [=[
 export c var sample i32 as regular = 13
 
-fn get() i32 {
+fn get(n i32) i32 {
+    if n > 1000 return get(n - 1)
     // SAFETY: this program reads the static variable on its only thread.
     unsafe {
         return sample
@@ -253,7 +255,7 @@ fn get() i32 {
 }
 
 fn main() i32 {
-    get()
+    get(1)
 }
 ]=])
     set(cache "${cache}-data")
@@ -387,21 +389,21 @@ fn main() i32 {
     file(WRITE "${input}" "${original}")
     check_reuse(1 0 8)
 
-    # A caller that prints inlines the hot path and keeps a call for the cold one.
+    # A caller that prints has a frame, and inlines the callee all the same.
     set(cache "${cache}-guard")
     foreach(program IN ITEMS original cold hot)
         string(REPLACE "    update(&d, n)" "    update(&d, n)\n    print(\"updated\")"
             ${program} "${${program}}")
     endforeach()
     file(WRITE "${input}" "${original}")
-    check_reuse(0 2 8 "updated\n")
-    check_reuse(2 0 8 "updated\n")
+    check_reuse(0 1 8 "updated\n")
+    check_reuse(1 0 8 "updated\n")
     file(WRITE "${input}" "${cold}")
-    check_reuse(1 1 6 "updated\n")
+    check_reuse(0 1 6 "updated\n")
     file(WRITE "${input}" "${hot}")
-    check_reuse(0 2 8 "updated\n")
+    check_reuse(0 1 8 "updated\n")
     file(WRITE "${input}" "${original}")
-    check_reuse(2 0 8 "updated\n")
+    check_reuse(1 0 8 "updated\n")
 endfunction()
 check_guarded_call()
 function(check_shifted_trace label units body)
@@ -432,7 +434,7 @@ endfunction()
 file(READ "${CMAKE_CURRENT_LIST_DIR}/native/inlinetrap.fn" trap)
 check_shifted_trace(whole 1 "${trap}")
 string(REPLACE "    0\n}" "    print(\"unreachable\")\n    0\n}" guarded "${trap}")
-check_shifted_trace(guard 2 "${guarded}")
+check_shifted_trace(guard 1 "${guarded}")
 
 function(check_nested_layout)
     set(cache "${cache}-nested")
@@ -454,18 +456,20 @@ struct Root {
 }
 
 fn read(root Root) i32 {
+    if root.branch.leaf.first > 1000 return read(root)
     root.branch.leaf.first
 }
 
-fn stable() i32 {
-    4
+fn stable(n i32) i32 {
+    if n > 1000 return stable(n - 1)
+    n
 }
 
 fn main() i32 {
     const leaf = Leaf { first = 3 other = 8 }
     const branch = Branch { leaf = leaf }
     const root = Root { branch = branch }
-    read(root) + stable()
+    read(root) + stable(4)
 }
 ]=])
     file(WRITE "${input}" "${body}")

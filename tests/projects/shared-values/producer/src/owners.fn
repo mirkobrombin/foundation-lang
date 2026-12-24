@@ -1,0 +1,90 @@
+package producer
+
+import std.format
+import std.text
+
+struct Node {
+    Value i64
+    Name String
+    Next Option<own Node>
+
+    fn drop(&self) void { print("drop " + self.Name) }
+}
+
+struct Guard {
+    Lock String
+    Count i32
+}
+
+task Work($name String, count i32) String {
+    print("work " + name)
+    name + format.I32(count)
+}
+
+task Pump($sender Sender<String>, count i32) i32 {
+    var i = 0
+    while i < count {
+        sender.send("item" + format.I32(i)) else error { discard error
+            return i }
+        i += 1
+    }
+    i
+}
+
+fn Start($name String) Task<String> { spawn Work($name, 3) }
+
+fn Finish($pending Task<String>) String {
+    const got = $pending.wait()
+    got + "."
+}
+
+fn Chain(count i64) own Node {
+    var head = own Node { Value = 0 Name = "end" Next = .None }
+    var i i64 = 1
+    while i <= count {
+        const rest = $head
+        head = own Node { Value = i Name = "node" + format.I64(i) Next = .Some($rest) }
+        i += 1
+    }
+    head
+}
+
+fn Length(node Node) i64 { node.Value }
+
+fn Push($next own Node, value i64) own Node { own Node { Value = value Name = "pushed" Next = .Some($next) } }
+
+fn Fill(&values [i64], count usize, from i64) void {
+    var i usize = 0
+    var next = from
+    while i < count {
+        values[i] = next
+        next += 1
+        i += 1
+    }
+}
+
+fn Longest(words [String]) u64 {
+    var most u64 = 0
+    for word in words { if text.ByteLen(word) > most { most = text.ByteLen(word) } }
+    most
+}
+
+fn Swap(&first Guard, &second Guard) void {
+    const old = replace first.Lock with second.Lock + "'"
+    second.Lock = old
+    second.Count = first.Count
+}
+
+fn Maybe(flag bool, $node own Node) Option<own Node> {
+    if flag { return .Some($node) }
+    .None
+}
+
+fn Try(value i32) Result<own Guard, String> {
+    if value < 0 { return .Err("negative" + format.I32(value)) }
+    .Ok(own Guard { Lock = "l" + "ock" Count = value })
+}
+
+fn First<T>(values [T], $fallback T) T { discard values fallback }
+
+fn Zeros() [4]i64 { [0, 0, 0, 0] }

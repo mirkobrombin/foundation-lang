@@ -14,7 +14,7 @@ fn irCheckedCall(&call firCallExpression) Option<irChecked> {
     const source = semanticTypeArenaAt(&call.typeArguments, 0).kind
     const target = semanticTypeArenaAt(&call.typeArguments, 1).kind
     if !nativeScalar(target) || target == .Bool || source == .Bool return .None
-    const real = source == .F64
+    const real = firFloatingKind(source)
     if !real && !nativeScalar(source) return .None
     // Integers above the signed range need more than one instruction.
     if real && irWide(target) && !semanticSignedKind(target) return .None
@@ -35,6 +35,39 @@ fn irCheckedPresent(found Option<irChecked>) bool {
     match found { Some(item): { discard item true } None: false }
 }
 
+/// The conversion of a binding whose else block does not look at the error.
+fn irBlindSite(&function firFunction, item firLetElseStatement) Option<irChecked> {
+    const checked = irCheckedSite(&function, item.initializer) else { return .None }
+    var uses u64 = 0
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const found = match nativeOperand(&function, i) {
+            Local(leaf): leaf.local == item.errorLocal
+            Read(leaf): leaf.local == item.errorLocal
+            Move(leaf): leaf.local == item.errorLocal
+            _: false
+        }
+        if found { uses += 1 }
+        i += 1
+    }
+    i = 0
+    while i < function.statements.len() && uses != 0 {
+        match nativeStatementAt(&function, i) {
+            Discard(dropped): {
+                const peeled = irPeel(&function, dropped.expression)
+                match irLocalOf(&function, peeled) {
+                    Some(local): { if local == item.errorLocal { uses -= 1 } }
+                    None: {}
+                }
+            }
+            _: {}
+        }
+        i += 1
+    }
+    if uses != 0 return .None
+    .Some(checked)
+}
+
 /// Whether a local is the error of a conversion that the register path lowers.
 fn irErrorLocal(&function firFunction, local u64) bool {
     var i u64 = 0
@@ -44,7 +77,7 @@ fn irErrorLocal(&function firFunction, local u64) bool {
         match nativeStatementAt(&function, id) {
             LetElse(item): {
                 if item.errorLocal == local {
-                    return irCheckedPresent(irCheckedSite(&function, item.initializer))
+                    return irCheckedPresent(irBlindSite(&function, item))
                 }
             }
             _: {}
@@ -140,8 +173,9 @@ fn irLetElse(
     const cold = !irDeparting(irDepartureOf(&function, item.elseBlock), false)
     const bad = b.reserve(weight / 64, cold)
     const done = b.reserve(weight, false)
-    const value = if checked.source == .F64 {
-        const real = irMaterializeReal(&b, found)
+    const value = if firFloatingKind(checked.source) {
+        const given = irMaterializeReal(&b, found)
+        const real = if checked.source == .F32 { irResize(&b, given, 8) } else { given }
         irFitReal(&b, real, checked.target, bad)
     } else {
         const word = irMaterialize(&b, found)
@@ -151,25 +185,248 @@ fn irLetElse(
     b.jump(done)
     b.begin(bad)
     if b.open {
-        if !irStatements(&b, &machine, &program, &function, item.elseBlock) return false
-        match item.fallback {
-            Some(id): {
-                if b.open {
-                    if firExpressionTypeKind(&function, id) == .Never {
-                        if !irEffect(&b, &machine, &program, &function, id) return false
-                    } else {
-                        const other = irWord(&b, &machine, &program, &function, id) else {
-                            return false
-                        }
-                        b.move(result, other)
-                    }
-                }
-            }
-            None: {}
-        }
+        if !irBlockBody(&b, &machine, &program, &function, item.elseBlock, item.fallback,
+            .Word(result)) return false
         b.jump(done)
     }
     b.begin(done)
-    b.bind(item.local, .Word(irValue { register = result }))
+    irBindWord(&b, &function, item.local, checked.target, irValue {
+        register = result
+        temporary = true
+    })
     true
+}
+
+/// The errors of a conversion, in the order of their declaration.
+fn irNumberRange() u64 { 0 }
+
+fn irNumberFinite() u64 { 1 }
+
+fn irNumberExact() u64 { 2 }
+
+/// Write an error to a result and leave when a comparison does not hold.
+fn irRequire(
+    &b irBuilder,
+    found irComparison,
+    error u64,
+    first u64,
+    done u64
+) void {
+    const good = b.reserve(b.weight, false)
+    const bad = b.reserve(b.weight / 64, true)
+    irBranch(&b, found, good, bad)
+    b.begin(bad)
+    b.move(first + 1, irValue { literal = error })
+    b.move(first, irValue { literal = 1 })
+    b.jump(done)
+    b.begin(good)
+}
+
+/// A float less itself is zero, unless it is infinite or not a number.
+fn irFinite(&b irBuilder, value irValue) irComparison {
+    const none = b.defineReal(irInstruction {
+        operation = .Subtract
+        real = true
+        left = value.register
+        right = value.register
+    })
+    irComparison { condition = 0x84 wide = true left = none right = irValue {} real = true }
+}
+
+fn irSameReal(left irValue, right irValue) irComparison {
+    irComparison { condition = 0x84 wide = true left = left right = right real = true }
+}
+
+/// Conversions from or to a float that report why they fail.
+fn irCheckedReal(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    first u64
+) bool {
+    var source = semanticTypeArenaAt(&call.typeArguments, 0)
+    var target = semanticTypeArenaAt(&call.typeArguments, 1)
+    const id = cU64At(&call.arguments, 0)
+    const found = irWord(&b, &machine, &program, &function, id) else { return false }
+    const done = b.reserve(b.weight, false)
+    var result = irValue {}
+    if firFloatingKind(source.kind) {
+        const given = irMaterializeReal(&b, found)
+        const value = if source.kind == .F32 { irResize(&b, given, 8) } else { given }
+        const finite = irFinite(&b, value)
+        irRequire(&b, finite, irNumberFinite(), first, done)
+        if firFloatingKind(target.kind) {
+            result = irResize(&b, value, 4)
+            const back = irResize(&b, result, 8)
+            const bounded = irFinite(&b, back)
+            irRequire(&b, bounded, irNumberRange(), first, done)
+            irRequire(&b, irSameReal(value, back), irNumberExact(), first, done)
+        } else {
+            const range = firFloatIntegerRange(&target, 64)
+            result = irRealInteger(&b, value, range, first, done)
+        }
+    } else {
+        const word = irMaterialize(&b, found)
+        result = irIntegerReal(&b, word, source.kind, target.kind, first, done)
+    }
+    const payload = b.define(irInstruction { operation = .Copy left = result.register })
+    b.move(first + 1, irValue { register = payload.register })
+    b.move(first, irValue {})
+    b.jump(done)
+    b.begin(done)
+    true
+}
+
+/// Turn a finite float into an integer of a range.
+fn irRealInteger(
+    &b irBuilder,
+    value irValue,
+    range firFloatRange,
+    first u64,
+    done u64
+) irValue {
+    const upper = (range.exponent + 1023) << 52
+    const lower u64 = if range.signed { upper + (irBit() << 63) } else { 0 }
+    irRequire(&b, irComparison {
+        condition = 0x83
+        wide = true
+        left = value
+        right = irValue { literal = lower }
+        real = true
+    }, irNumberRange(), first, done)
+    const limit = irMaterializeReal(&b, irValue { literal = upper })
+    irRequire(&b, irComparison {
+        condition = 0x87
+        wide = true
+        left = limit
+        right = value
+        real = true
+    }, irNumberRange(), first, done)
+    const result = b.register()
+    const ready = b.reserve(b.weight, false)
+    if range.exponent == 64 {
+        // Every float from 2^63 on is an integer.
+        const half u64 = 0x43e0000000000000
+        const high = b.reserve(b.weight / 64, true)
+        const low = b.reserve(b.weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x83
+            wide = true
+            left = value
+            right = irValue { literal = half }
+            real = true
+        }, high, low)
+        b.begin(high)
+        const rest = b.defineReal(irInstruction {
+            operation = .Subtract
+            real = true
+            left = value.register
+            literal = half
+        })
+        const part = b.define(irInstruction { operation = .Integer real = true left = rest.register })
+        const bit = b.define(irInstruction { operation = .Copy literal = irBit() << 63 })
+        const joined = b.define(irInstruction {
+            operation = .Or
+            left = part.register
+            right = bit.register
+        })
+        b.move(result, irValue { register = joined.register })
+        b.jump(ready)
+        b.begin(low)
+    }
+    const whole = b.define(irInstruction { operation = .Integer real = true left = value.register })
+    const back = b.defineReal(irInstruction { operation = .Convert left = whole.register })
+    irRequire(&b, irSameReal(value, back), irNumberExact(), first, done)
+    b.move(result, irValue { register = whole.register })
+    b.jump(ready)
+    b.begin(ready)
+    irValue { register = result }
+}
+
+/// Convert an integer to a float and require that it returns unchanged.
+fn irRoundTrip(
+    &b irBuilder,
+    word irValue,
+    width u64,
+    first u64,
+    done u64
+) irValue {
+    const real = b.defineReal(irInstruction {
+        operation = .Convert
+        width = width
+        left = word.register
+    })
+    const back = b.define(irInstruction {
+        operation = .Integer
+        real = true
+        width = width
+        left = real.register
+    })
+    irRequire(&b, irComparison {
+        condition = 0x84
+        wide = true
+        left = word
+        right = back
+    }, irNumberExact(), first, done)
+    real
+}
+
+fn irIntegerReal(
+    &b irBuilder,
+    value irValue,
+    source semanticTypeKind,
+    target semanticTypeKind,
+    first u64,
+    done u64
+) irValue {
+    const width = irWidth(target)
+    const signed = semanticSignedKind(source)
+    if !irWide(source) {
+        const word = b.define(irInstruction {
+            operation = .Extend
+            signed = signed
+            width = 4
+            left = value.register
+        })
+        return irRoundTrip(&b, word, width, first, done)
+    }
+    if signed return irRoundTrip(&b, value, width, first, done)
+    const result = b.registerFor(target)
+    const ready = b.reserve(b.weight, false)
+    const high = b.reserve(b.weight / 64, true)
+    const low = b.reserve(b.weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x8c
+        wide = true
+        left = value
+        right = irValue {}
+    }, high, low)
+    b.begin(high)
+    // A float above the signed range is even, and its half converts as a signed integer.
+    const odd = b.define(irInstruction { operation = .And left = value.register literal = 1 })
+    irRequire(&b, irComparison {
+        condition = 0x84
+        wide = true
+        left = odd
+        right = irValue {}
+    }, irNumberExact(), first, done)
+    const half = b.define(irInstruction { operation = .ShiftRight left = value.register literal = 1 })
+    const part = irRoundTrip(&b, half, width, first, done)
+    const whole = b.defineReal(irInstruction {
+        operation = .Add
+        real = true
+        width = width
+        left = part.register
+        right = part.register
+    })
+    b.move(result, irValue { register = whole.register })
+    b.jump(ready)
+    b.begin(low)
+    const usual = irRoundTrip(&b, value, width, first, done)
+    b.move(result, irValue { register = usual.register })
+    b.jump(ready)
+    b.begin(ready)
+    irValue { register = result }
 }

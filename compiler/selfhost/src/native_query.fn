@@ -1,0 +1,109 @@
+package foundation.compiler
+
+fn nativeOperand(&function firFunction, id u64) firExpressionValue {
+    var selected = match function.expressions.take(id) {
+        None: panic("FIR expression slot is empty")
+        Some(found): found
+    }
+    const result = firCopyOperand(&selected)
+    function.expressions.restore(id, $selected)
+    result
+}
+
+fn nativeStatementAt(&function firFunction, id u64) firStatementValue {
+    const firStatement { value span } = cStatementAt(&function, id)
+    discard span
+    value
+}
+
+fn nativeChannelTemporaries(&function firFunction) own arena<bool> {
+    var slots = newArena<bool>()
+    if !function.taskFunction return $slots
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const operand = nativeOperand(&function, i)
+        i += 1
+        var outgoing Option<u64> = .None
+        const result = match operand {
+            BlockingCall(call): {
+                const local = call.resultStorage else { continue }
+                local
+            }
+            ChannelReceive(receive): receive.resultStorage
+            ChannelSend(send): {
+                outgoing = send.valueStorage
+                send.resultStorage
+            }
+            _: { continue }
+        }
+        while slots.len() < function.locals.len() { discard slots.add(false) }
+        setArenaValue<bool>(&slots, result, true)
+        match outgoing {
+            Some(local): setArenaValue<bool>(&slots, local, true)
+            None: {}
+        }
+    }
+    i = 0
+    while i < function.statements.len() {
+        const firStatement { value span } = cStatementAt(&function, i)
+        discard span
+        i += 1
+        var choice = match value {
+            SelectValue(found): found
+            _: { continue }
+        }
+        while slots.len() < function.locals.len() { discard slots.add(false) }
+        var index u64 = 0
+        while index < choice.operations.len() {
+            const arm = cSelectOperationAt(&choice, index)
+            setArenaValue<bool>(&slots, arm.resultStorage, true)
+            match arm.valueStorage {
+                Some(local): setArenaValue<bool>(&slots, local, true)
+                None: {}
+            }
+            index += 1
+        }
+    }
+    $slots
+}
+
+fn nativeRecordQuery(
+    &machine nativeMachine,
+    &program firProgram,
+    &call firCallExpression
+) Option<u64> {
+    const alignment = match call.kind {
+        SizeOf: false
+        AlignOf: true
+        _: { return .None }
+    }
+    if call.typeArguments.len() != 1 || call.arguments.len() != 0 return .None
+    const type = semanticTypeArenaAt(&call.typeArguments, 0)
+    if type.kind != .StructValue return .None
+    const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return .None }
+    if !plan.physical return .None
+    .Some(if alignment { plan.alignment } else { plan.size })
+}
+
+fn nativePlanLayoutQuery(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) void {
+    const glance = firGlanceAt(&function, id)
+    if !glance.layoutQuery return
+    var call = match nativeOperand(&function, id) {
+        Call(found): found
+        _: { return }
+    }
+    const result = match firLayoutQuery(&program, &call) {
+        Some(value): Option<u64>.Some(value)
+        None: nativeRecordQuery(&machine, &program, &call)
+    }
+    const magnitude = result else { return }
+    const found = function.expressions.take(id) else { panic("missing layout query") }
+    var expression = found
+    expression.value = .Integer(firIntegerExpression { magnitude = magnitude negative = false })
+    function.expressions.restore(id, $expression)
+}

@@ -1,0 +1,239 @@
+package foundation.compiler
+
+/// Calls that a task hands to other threads. The words of the arguments go into
+/// a context in the frame, which stays in place while the task waits. The code
+/// that enters the function takes them from there and puts the result behind
+/// them. The first word of the context leads to the operation in progress.
+fn irReacts(&function firFunction) bool {
+    var i u64 = 0
+    while i < function.expressions.len() {
+        match nativeOperand(&function, i) {
+            CallbackCall(item): { discard item return true }
+            _: {}
+        }
+        i += 1
+    }
+    false
+}
+
+fn irWorkCall(function u64, $arguments own arena<u64>, $parameters own arena<u64>) firCallExpression {
+    firCallExpression {
+        kind = .Function
+        function = function
+        typeArguments = newArena<semanticType>()
+        arguments = arguments
+        argumentDrops = newArena<bool>()
+        contractID = 0
+        method = 0
+        local = 0
+        argumentParameters = parameters
+        constrainedType = invalidSemanticType()
+    }
+}
+
+fn irBlockingCall(&work firBlockingCallExpression) firCallExpression {
+    var arguments = replace work.arguments with newArena<u64>()
+    var parameters = replace work.argumentParameters with newArena<u64>()
+    irWorkCall(work.function, $arguments, $parameters)
+}
+
+fn irCallbackCall(&work firCallbackCallExpression) firCallExpression {
+    var arguments = replace work.arguments with newArena<u64>()
+    var parameters = replace work.argumentParameters with newArena<u64>()
+    irWorkCall(work.function, $arguments, $parameters)
+}
+
+fn irAddWorker(&b irBuilder, $worker irUnit) irValue {
+    const part = irPartCount() + b.unit.workers.add($worker)
+    b.define(irInstruction { operation = .Name condition = 3 literal = part })
+}
+
+/// Take the words of the call from its context.
+fn irTakeContext(&b irBuilder, &body irUnit, &words irValues, context irValue) irValues {
+    var taken = irValues {}
+    var i u64 = 0
+    while i < words.len() {
+        const word = words.at(i)
+        i += 1
+        const real = word.register != 0 && body.isReal(word.register)
+        const value = irLoad(&b, irShifted(irBehind(context), i * 8),
+            if real { semanticTypeKind.F64 } else { semanticTypeKind.U64 })
+        discard taken.add(irValue { register = value.register stacked = word.stacked })
+    }
+    taken
+}
+
+/// Enter a foreign function on a worker thread.
+fn irWorkPart(
+    &b irBuilder,
+    id u64,
+    declared u64,
+    &words irValues,
+    kind Option<semanticTypeKind>,
+    indirect bool
+) irUnit {
+    const place = b.place
+    var w = irOpenPart(place)
+    const context = irPartParameter(&w)
+    var taken = irTakeContext(&w, &b.unit, &words, context)
+    const call = irCall {
+        function = id
+        entry = .Worker
+        foreign = true
+        count = taken.len()
+        declared = declared
+        indirect = indirect
+        leaf = true
+    }
+    const invoke = irQueue(&w, call, &taken, .None)
+    const result = irShifted(irBehind(context), 8 + words.len() * 8)
+    match kind {
+        None: w.emit(invoke)
+        Some(found): {
+            const word = if firFloatingKind(found) { w.defineReal(invoke) } else { w.define(invoke) }
+            const value = irNormalize(&w, found, word)
+            irStore(&w, result, if found == .F32 { 4 } else { 8 }, value)
+        }
+    }
+    irClosePart(&w, irValue {}, false)
+}
+
+/// Start an operation that a callback completes.
+fn irStartPart(&b irBuilder, symbol String, &words irValues) irUnit {
+    const place = b.place
+    var w = irOpenPart(place)
+    const context = irPartParameter(&w)
+    const operation = irPartParameter(&w)
+    var taken = irTakeContext(&w, &b.unit, &words, context)
+    discard taken.add(operation)
+    discard irRuntimeCall(&w, symbol, &taken, false)
+    irClosePart(&w, irValue {}, false)
+}
+
+fn irCancelPart(place sourceSpan, symbol String) irUnit {
+    var w = irOpenPart(place)
+    const context = irPartParameter(&w)
+    const slot = irLoad(&w, irBehind(context), .U64)
+    const operation = irLoad(&w, irBehind(slot), .U64)
+    irPanicUnless(&w, operation, 0x85, "callback cancellation has no operation")
+    var words = irValues {}
+    discard words.add(operation)
+    discard irRuntimeCall(&w, symbol, &words, false)
+    irClosePart(&w, irValue {}, false)
+}
+
+/// Run a foreign function elsewhere and wait for its result.
+fn irAwait(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    reacts bool,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    if b.holder == 0 || b.depth != 0 return .None
+    const indirect = type.kind == .StringValue
+    const kind = match irCarrierOf(&machine, &program, &type) {
+        Nothing: Option<semanticTypeKind>.None
+        Word(found): Option<semanticTypeKind>.Some(found)
+        Memory(storage): {
+            discard storage
+            if !indirect return .None
+            Option<semanticTypeKind>.None
+        }
+        _: { return .None }
+    }
+    var words = irValues {}
+    var passing = irPassing { arm = machine.arm }
+    if indirect {
+        discard passing.next(false, false)
+        discard words.add(irValue {})
+    }
+    const lent = irPassWords(&b, &machine, &program, &values, &words, &passing) else {
+        return .None
+    }
+    var spilled = lent
+    if words.len() > irWordLimit() return .None
+    const count = words.len()
+    const context = b.claim(8 + count * 8 + 24)
+    const result = irShifted(context, 8 + count * 8)
+    if indirect { words.set(0, irAddress(&b, result)) }
+    var i u64 = 0
+    while i < count {
+        const word = words.at(i)
+        i += 1
+        const value = if word.stored {
+            irLoad(&b, irMemory { frame = true displacement = word.literal }, .U64)
+        } else { word }
+        // A float of four bytes travels as the low part of its word.
+        irStore(&b, irShifted(context, i * 8), 8, value)
+    }
+    const answer = if reacts {
+        irReact(&b, &program, id, &words, context, result, span)
+    } else {
+        const job = b.claim(8)
+        irStore(&b, job, 8, irValue {})
+        const worker = irWorkPart(&b, id, values.len(), &words, kind, indirect)
+        const code = irAddWorker(&b, $worker)
+        var parameters = irValues {}
+        discard parameters.add(irAddress(&b, job))
+        discard parameters.add(irAddress(&b, context))
+        discard parameters.add(code)
+        irPoll(&b, "fdn_blocking_poll", &parameters, span)
+    }
+    if !irValuePresent(answer) return .None
+    if !irTakeBack(&b, &machine, &program, &values, &spilled) return .None
+    if indirect {
+        match sink {
+            Memory(place): irCopyBytes(&b, result, place, 24)
+            _: { return .None }
+        }
+        return .Some(irValue {})
+    }
+    const found = kind else { return .Some(irValue {}) }
+    .Some(irLoad(&b, result, found))
+}
+
+fn irReact(
+    &b irBuilder,
+    &program firProgram,
+    id u64,
+    &words irValues,
+    context irMemory,
+    status irMemory,
+    span sourceSpan
+) Option<irValue> {
+    const selected = program.functions.take(id) else { return .None }
+    var callee = selected
+    const usable = callee.callback && !callee.variadic && callee.returnType.kind == .I32
+    const symbol = firExternalSymbol(&callee)
+    const cancel = copyFirStringOption(callee.callbackCancelSymbol)
+    program.functions.restore(id, $callee)
+    if !usable || b.unit.operation == 0 return .None
+    const name = symbol else { return .None }
+    const block = irBehind(irValue { register = b.holder })
+    const slot = irShifted(block, b.unit.operation)
+    const operation = irAddress(&b, slot)
+    irStore(&b, context, 8, operation)
+    irStore(&b, status, 8, irValue {})
+    const starter = irStartPart(&b, name, &words)
+    const start = irAddWorker(&b, $starter)
+    const stop = match cancel {
+        Some(found): {
+            const place = b.place
+            const canceller = irCancelPart(place, found)
+            irAddWorker(&b, $canceller)
+        }
+        None: irValue {}
+    }
+    var parameters = irValues {}
+    discard parameters.add(operation)
+    discard parameters.add(irAddress(&b, context))
+    discard parameters.add(start)
+    discard parameters.add(stop)
+    discard parameters.add(irAddress(&b, status))
+    irPoll(&b, "fdn_reactor_poll", &parameters, span)
+}

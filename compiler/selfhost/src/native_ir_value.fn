@@ -2,15 +2,6 @@ package foundation.compiler
 
 import std.text
 
-/// An address in registers: base + index * scale + displacement.
-struct irMemory {
-    base irValue = irValue {}
-    index irValue = irValue {}
-    scale u64 = 1
-    displacement u64 = 0
-    frame bool = false
-}
-
 enum irPlace {
     Register(u64)
     Memory(irMemory)
@@ -44,10 +35,14 @@ fn irNormalize(&b irBuilder, kind semanticTypeKind, value irValue) irValue {
 }
 
 fn irLoad(&b irBuilder, address irMemory, kind semanticTypeKind) irValue {
-    const real = kind == .F64
-    const load = irInstruction {
+    const load = irLoadFrom(address, kind)
+    if load.real { b.defineReal(load) } else { b.define(load) }
+}
+
+fn irLoadFrom(address irMemory, kind semanticTypeKind) irInstruction {
+    irInstruction {
         operation = .Load
-        real = real
+        real = firFloatingKind(kind)
         wide = irWide(kind)
         signed = semanticSignedKind(kind)
         width = irWidth(kind)
@@ -58,7 +53,6 @@ fn irLoad(&b irBuilder, address irMemory, kind semanticTypeKind) irValue {
         displacement = address.displacement
         frame = address.frame
     }
-    if real { b.defineReal(load) } else { b.define(load) }
 }
 
 fn irStore(&b irBuilder, address irMemory, width u64, value irValue) void {
@@ -93,6 +87,7 @@ fn irMaterializeReal(&b irBuilder, value irValue) irValue {
 
 fn irBinaryReal(
     &b irBuilder,
+    kind semanticTypeKind,
     op firBinaryOperator,
     first irValue,
     second irValue
@@ -111,6 +106,7 @@ fn irBinaryReal(
     .Some(b.defineReal(irInstruction {
         operation = operation
         real = true
+        width = irWidth(kind)
         left = left.register
         right = right.register
         literal = right.literal
@@ -135,15 +131,9 @@ fn irMathOperation(&program firProgram, id u64) Option<irOperation> {
     .None
 }
 
-fn irFieldMemory(pointer u64, storage nativeStorage) irMemory {
-    irMemory {
-        base = irValue { register = pointer }
-        displacement = storage.offset
-    }
-}
-
 fn irPeel(&function firFunction, id u64) u64 {
     const glance = firGlanceAt(&function, id)
+    if glance.owning return id
     const operand = glance.operand else { return id }
     irPeel(&function, operand)
 }
@@ -151,29 +141,6 @@ fn irPeel(&function firFunction, id u64) u64 {
 fn irLocalOf(&function firFunction, id u64) Option<u64> {
     const glance = firGlanceAt(&function, id)
     glance.local
-}
-
-fn irFieldPlace(
-    &b irBuilder,
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction,
-    field firFieldExpression
-) Option<irPlace> {
-    const base = irPeel(&function, field.base)
-    const local = irLocalOf(&function, base) else { return .None }
-    match b.binding(local) {
-        Record(first): .Some(.Register(first + field.field))
-        Pointer(pointer): {
-            var type = cLocalTypeAt(&function, local)
-            if type.arguments.len() != 1 return .None
-            var record = semanticTypeArgument(&type, 0)
-            const plan = irRecordPlan(&machine, &program, &record) else { return .None }
-            if field.field >= plan.count return .None
-            .Some(.Memory(irFieldMemory(pointer, irFieldAt(&machine, plan, field.field))))
-        }
-        _: .None
-    }
 }
 
 /// Bytes between two elements behind a pointer. Records are scaled apart from
@@ -185,7 +152,8 @@ fn irStride(&machine nativeMachine, &program firProgram, &pointer semanticType) 
     }
     if pointer.arguments.len() != 1 return 0
     var element = semanticTypeArgument(&pointer, 0)
-    const plan = irRecordPlan(&machine, &program, &element) else { return 0 }
+    if element.kind != .StructValue return 0
+    const plan = nativeRecordLayout(&machine, &program, element.declaration, 0) else { return 0 }
     if plan.size % plan.alignment != 0 return 0
     plan.size
 }
@@ -293,7 +261,7 @@ fn irBinary(
     second irValue,
     span sourceSpan
 ) Option<irValue> {
-    if kind == .F64 return irBinaryReal(&b, op, first, second)
+    if firFloatingKind(kind) return irBinaryReal(&b, kind, op, first, second)
     const wide = irWide(kind)
     const signed = semanticSignedKind(kind)
     if wide || !irNarrowKind(kind) {
@@ -392,7 +360,12 @@ fn irShift(
     const bits = firIntegerBits(kind, 64)
     const left = irMaterialize(&b, value)
     if count.register == 0 {
-        if count.literal >= bits return .None
+        if count.literal >= bits {
+            const site = b.site(span, "arithmetic error: shift count out of range")
+            b.emit(irInstruction { operation = .Panic site = site })
+            b.finish()
+            return .Some(irValue {})
+        }
         if count.literal == 0 return .Some(left)
     } else {
         const site = b.site(span, "arithmetic error: shift count out of range")
@@ -446,50 +419,92 @@ fn irDivide(
     const wide = irWide(kind)
     const signed = semanticSignedKind(kind)
     const left = irMaterialize(&b, value)
-    if divisor.register == 0 {
-        const amount = divisor.literal
-        if amount == 0 || amount > 0x7fffffff return .None
-        if !signed && (amount & (amount - 1)) == 0 {
-            if remainder {
-                return .Some(b.define(irInstruction {
-                    operation = .And
-                    wide = wide
-                    left = left.register
-                    literal = amount - 1
-                }))
-            }
-            var count u64 = 0
-            while (amount >> count) > 1 { count += 1 }
-            if count == 0 return .Some(left)
+    const amount = divisor.literal
+    if divisor.register == 0 && amount != 0 && amount <= 0x7fffffff {
+        if signed || (amount & (amount - 1)) != 0 {
+            return .Some(irQuotient(&b, kind, remainder, left, divisor))
+        }
+        if remainder {
             return .Some(b.define(irInstruction {
-                operation = .ShiftRight
+                operation = .And
                 wide = wide
                 left = left.register
-                literal = count
+                literal = amount - 1
             }))
         }
-    } else {
-        // The minimum divided by minus one needs its own test.
-        if signed return .None
-        const site = b.site(span, firZeroDivisor(remainder))
-        b.emit(irInstruction {
-            operation = .Check
+        var count u64 = 0
+        while (amount >> count) > 1 { count += 1 }
+        if count == 0 return .Some(left)
+        return .Some(b.define(irInstruction {
+            operation = .ShiftRight
             wide = wide
-            left = divisor.register
-            trap = 0x84
-            site = site
-        })
+            left = left.register
+            literal = count
+        }))
     }
+    const right = irMaterialize(&b, divisor)
+    const site = b.site(span, firZeroDivisor(remainder))
+    b.emit(irInstruction {
+        operation = .Check
+        wide = wide
+        left = right.register
+        trap = 0x84
+        site = site
+    })
+    if !signed return .Some(irQuotient(&b, kind, remainder, left, right))
+    // The minimum has no quotient by minus one, and the processor would stop there.
+    const weight = b.weight
+    const negated = b.reserve(weight / 64, true)
+    const usual = b.reserve(weight, false)
+    const done = b.reserve(weight, false)
+    const result = b.registerFor(kind)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = wide
+        left = right
+        right = irValue { literal = 18446744073709551615 }
+    }, negated, usual)
+    b.begin(negated)
+    if remainder {
+        b.move(result, irValue {})
+    } else {
+        const overflow = b.site(span, firIntegerOverflow(kind))
+        const opposite = b.define(irInstruction {
+            operation = .Negate
+            wide = wide
+            left = left.register
+            trap = 0x80
+            site = overflow
+        })
+        const checked = irCheckNarrow(&b, kind, opposite, span)
+        b.move(result, checked)
+    }
+    b.jump(done)
+    b.begin(usual)
+    const quotient = irQuotient(&b, kind, remainder, left, right)
+    b.move(result, quotient)
+    b.jump(done)
+    b.begin(done)
+    .Some(irValue { register = result temporary = true })
+}
+
+fn irQuotient(
+    &b irBuilder,
+    kind semanticTypeKind,
+    remainder bool,
+    left irValue,
+    right irValue
+) irValue {
     const result = b.define(irInstruction {
         operation = .Divide
-        wide = wide
-        signed = signed
+        wide = irWide(kind)
+        signed = semanticSignedKind(kind)
         remainder = remainder
         left = left.register
-        right = divisor.register
-        literal = divisor.literal
+        right = right.register
+        literal = right.literal
     })
-    .Some(irNormalize(&b, kind, result))
+    irNormalize(&b, kind, result)
 }
 
 fn irUnary(
@@ -501,34 +516,20 @@ fn irUnary(
     kind semanticTypeKind,
     span sourceSpan
 ) Option<irValue> {
-    if match item.operation { Dereference: true _: false } {
-        const local = irLocalOf(&function, item.operand)
-        match local {
-            Some(id): {
-                match b.binding(id) {
-                    Pointer(pointer): {
-                        const address = irMemory { base = irValue { register = pointer } }
-                        return .Some(irLoad(&b, address, kind))
-                    }
-                    _: {}
-                }
-            }
-            None: {}
-        }
-        const address = irPointer(&b, &machine, &program, &function, item.operand) else {
-            return .None
-        }
-        return .Some(irLoad(&b, address, kind))
+    if match item.operation { Empty: true _: false } {
+        const query = firMeasureValue(&function, item.operand, true)
+        return irMeasure(&b, &machine, &program, &function, query)
     }
     const found = irWord(&b, &machine, &program, &function, item.operand) else { return .None }
-    if kind == .F64 {
+    if firFloatingKind(kind) {
         if !match item.operation { Negate: true _: false } return .None
         if found.register == 0 {
-            return .Some(irValue { literal = found.literal ^ (irBit() << 63) })
+            return .Some(irValue { literal = found.literal ^ (irBit() << (irWidth(kind) * 8 - 1)) })
         }
         return .Some(b.defineReal(irInstruction {
             operation = .Negate
             real = true
+            width = irWidth(kind)
             left = found.register
         }))
     }
@@ -567,24 +568,45 @@ fn irUnary(
     }
 }
 
+/// Change the precision of a float, or turn an integer that fits into one.
 fn irConversionReal(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
     &call firCallExpression,
-    source semanticTypeKind
+    source semanticTypeKind,
+    target semanticTypeKind
 ) Option<irValue> {
-    if source != .F64 && (!nativeScalar(source) || source == .Bool || irWide(source)) return .None
+    const real = firFloatingKind(source)
+    if !real && (!nativeScalar(source) || source == .Bool || irWide(source)) return .None
     const id = cU64At(&call.arguments, 0)
     const value = irWord(&b, &machine, &program, &function, id) else { return .None }
-    if source == .F64 return .Some(value)
+    if source == target return .Some(value)
+    if real {
+        const float = irMaterializeReal(&b, value)
+        return .Some(irResize(&b, float, irWidth(target)))
+    }
     var word = irMaterialize(&b, value)
     const signed = semanticSignedKind(source)
     if !signed {
         word = b.define(irInstruction { operation = .Extend width = 4 left = word.register })
     }
-    .Some(b.defineReal(irInstruction { operation = .Convert wide = !signed left = word.register }))
+    .Some(b.defineReal(irInstruction {
+        operation = .Convert
+        wide = !signed
+        width = irWidth(target)
+        left = word.register
+    }))
+}
+
+fn irResize(&b irBuilder, value irValue, width u64) irValue {
+    b.defineReal(irInstruction {
+        operation = .Resize
+        real = true
+        width = width
+        left = value.register
+    })
 }
 
 fn irConversion(
@@ -597,8 +619,9 @@ fn irConversion(
     if call.typeArguments.len() != 2 || call.arguments.len() != 1 return .None
     var source = semanticTypeArenaAt(&call.typeArguments, 0)
     var target = semanticTypeArenaAt(&call.typeArguments, 1)
-    if target.kind == .F64 {
-        return irConversionReal(&b, &machine, &program, &function, &call, source.kind)
+    if firFloatingKind(target.kind) {
+        return irConversionReal(
+            &b, &machine, &program, &function, &call, source.kind, target.kind)
     }
     if !nativeScalar(source.kind) || !nativeScalar(target.kind) return .None
     const range = firConversionRange(&source, &target, 64)
@@ -614,39 +637,135 @@ fn irConversion(
     }))
 }
 
-fn irConditional(
+/// Compare an integer with what is left of it in the target type.
+fn irOutOfRange(
+    &b irBuilder,
+    source semanticTypeKind,
+    target semanticTypeKind,
+    value irValue
+) irComparison {
+    const from = firIntegerBits(source, 64)
+    const to = firIntegerBits(target, 64)
+    const wide = from == 64
+    const signed = semanticSignedKind(source)
+    const negative = semanticSignedKind(target)
+    if to >= 32 && to >= from {
+        return irComparison { condition = 0x8c wide = wide left = value right = irValue {} }
+    }
+    if !signed && negative {
+        const unit u64 = 1
+        const maximum = (unit << (to - 1)) - 1
+        return irComparison {
+            condition = 0x87
+            wide = wide
+            left = value
+            right = irValue { literal = maximum }
+        }
+    }
+    var kept = b.define(irInstruction {
+        operation = .Extend
+        signed = negative
+        width = to / 8
+        left = value.register
+    })
+    if wide && negative && to < 32 {
+        kept = b.define(irInstruction {
+            operation = .Extend
+            signed = true
+            width = 4
+            left = kept.register
+        })
+    }
+    irComparison { condition = 0x85 wide = wide left = value right = kept }
+}
+
+/// Convert between integers into a result, with the error when the value does not fit.
+fn irCheckedConversion(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    choice firConditionalExpression,
-    kind semanticTypeKind
-) Option<irValue> {
-    const result = b.registerFor(kind)
-    const weight = b.weight
-    const yes = b.reserve(weight / 2, false)
-    const no = b.reserve(weight / 2, false)
-    const done = b.reserve(weight, false)
-    if !irTest(&b, &machine, &program, &function, choice.condition, yes, no) return .None
-    var side u64 = 0
-    while side < 2 {
-        b.begin(if side == 0 { yes } else { no })
-        const block = if side == 0 { choice.thenBlock } else { choice.elseBlock }
-        const id = if side == 0 { choice.thenValue } else { choice.elseValue }
-        side += 1
-        if !b.open continue
-        if !irStatements(&b, &machine, &program, &function, block) return .None
-        if !b.open continue
-        if firExpressionTypeKind(&function, id) == .Never {
-            if !irEffect(&b, &machine, &program, &function, id) return .None
-            continue
-        }
-        const value = irWord(&b, &machine, &program, &function, id) else { return .None }
-        b.move(result, value)
-        b.jump(done)
+    &call firCallExpression,
+    first u64
+) bool {
+    if call.typeArguments.len() != 2 || call.arguments.len() != 1 return false
+    var source = semanticTypeArenaAt(&call.typeArguments, 0)
+    var target = semanticTypeArenaAt(&call.typeArguments, 1)
+    if firFloatingKind(source.kind) || firFloatingKind(target.kind) {
+        return irCheckedReal(&b, &machine, &program, &function, &call, first)
     }
+    if !nativeScalar(source.kind) || !nativeScalar(target.kind) return false
+    const id = cU64At(&call.arguments, 0)
+    const found = irWord(&b, &machine, &program, &function, id) else { return false }
+    const value = irMaterialize(&b, found)
+    const range = firConversionRange(&source, &target, 64)
+    const done = b.reserve(b.weight, false)
+    if range.lower || range.upper {
+        const weight = b.weight
+        const refused = b.reserve(weight / 64, true)
+        const fits = b.reserve(weight, false)
+        const outside = irOutOfRange(&b, source.kind, target.kind, value)
+        irBranch(&b, outside, refused, fits)
+        b.begin(refused)
+        b.move(first + 1, irValue {})
+        b.move(first, irValue { literal = 1 })
+        b.jump(done)
+        b.begin(fits)
+    }
+    const converted = if irWide(source.kind) || !irWide(target.kind) { value } else {
+        b.define(irInstruction {
+            operation = .Extend
+            signed = semanticSignedKind(source.kind)
+            width = 4
+            left = value.register
+        })
+    }
+    b.move(first + 1, converted)
+    b.move(first, irValue {})
+    b.jump(done)
     b.begin(done)
-    .Some(irValue { register = result temporary = true })
+    true
+}
+
+/// The number of elements of a sequence, or whether it has none.
+fn irMeasure(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    query firMeasure
+) Option<irValue> {
+    match query.constant {
+        Some(found): { return .Some(irValue { literal = found }) }
+        None: {}
+    }
+    const size = match query.length {
+        Fixed(count): {
+            if !irEffect(&b, &machine, &program, &function, query.source) return .None
+            irValue { literal = count }
+        }
+        Slice: {
+            const sequence = irSequenceAt(
+                &b, &machine, &program, &function, query.source) else { return .None }
+            sequence.count
+        }
+        Text(loan): {
+            discard loan
+            const mark = b.pending.len()
+            const source = irPeel(&function, query.source)
+            const place = irTextOperand(&b, &machine, &program, &function, source, true) else {
+                return .None
+            }
+            const length = irLoad(&b, irShifted(place, 8), .U64)
+            if !irSettleOwed(&b, &machine, mark) return .None
+            length
+        }
+    }
+    if !query.empty return .Some(size)
+    if size.register == 0 {
+        return .Some(irValue { literal = if size.literal == 0 { 1 } else { 0 } })
+    }
+    .Some(b.define(irInstruction { operation = .Set condition = 0x84 left = size.register }))
 }
 
 /// Return the operand for a word expression, or nothing if it is unsupported.
@@ -657,8 +776,31 @@ fn irWord(
     &function firFunction,
     id u64
 ) Option<irValue> {
-    const firExpression { value type span } = firExpressionAt(&function, id)
-    if !irWordKind(type.kind) return .None
+    const firExpression { value type as source span } = firExpressionAt(&function, id)
+    var type = source
+    if type.kind == .Never {
+        if !irEffect(&b, &machine, &program, &function, id) || b.open return .None
+        return .Some(irValue {})
+    }
+    const handle = irHandleType(&type)
+    const kind = if handle { semanticTypeKind.U64 } else { type.kind }
+    if !irWordKind(kind) return .None
+    if irHasBits(&machine, &program, &function, id) {
+        const packed = irBitPlace(&b, &machine, &program, &function, id) else { return .None }
+        return .Some(irReadBits(&b, packed.place, packed.storage))
+    }
+    const peeled = irPeel(&function, id)
+    match irLocalOf(&function, peeled) {
+        Some(local): match b.binding(local) {
+            Word(found): { return .Some(found) }
+            _: {}
+        }
+        None: {}
+    }
+    if irNamesPlace(&function, id) {
+        const place = irLocateAs(&b, &machine, &program, &function, id, &type) else { return .None }
+        return .Some(irReadWord(&b, place, kind))
+    }
     match value {
         Integer(item): irLiteral(type.kind, item)
         Floating(item): {
@@ -666,21 +808,65 @@ fn irWord(
             .Some(irValue { literal = bits })
         }
         Boolean(item): .Some(irValue { literal = if item.value { 1 } else { 0 } })
-        Local(item): irLocalWord(&b, item.local, type.kind)
-        Read(item): irLocalWord(&b, item.local, type.kind)
-        Move(item): irLocalWord(&b, item.local, type.kind)
-        Ownership(item): irWord(&b, &machine, &program, &function, item.operand)
-        Conditional(item): irConditional(&b, &machine, &program, &function, item, type.kind)
-        Unary(item): irUnary(&b, &machine, &program, &function, item, type.kind, span)
-        Field(item): {
-            const place = irFieldPlace(&b, &machine, &program, &function, item) else {
+        Ownership(item): {
+            irWord(&b, &machine, &program, &function, item.operand)
+        }
+        RawPointer(item): {
+            const sequence = irSequenceAt(&b, &machine, &program, &function, item.base) else {
                 return .None
             }
-            match place {
-                Register(register): .Some(irValue { register = register })
-                Memory(address): .Some(irLoad(&b, address, type.kind))
-            }
+            .Some(irAddress(&b, sequence.first))
         }
+        TaskWait(item): irWaitWord(&b, &machine, &program, &function, item, kind)
+        BlockingCall(item): {
+            var work = item
+            var call = irBlockingCall(&work)
+            b.purpose = .Block
+            irInvoke(&b, &machine, &program, &function, &call, &type, .Nothing, span)
+        }
+        CallbackCall(item): {
+            var work = item
+            var call = irCallbackCall(&work)
+            b.purpose = .React
+            irInvoke(&b, &machine, &program, &function, &call, &type, .Nothing, span)
+        }
+        FunctionValue(item): {
+            irCodeName(&b, &machine, &program, item.function, &type, false)
+        }
+        Conditional(item): {
+            const result = b.registerFor(kind)
+            if !irSelect(&b, &machine, &program, &function, item, .Word(result)) return .None
+            .Some(irValue { register = result temporary = true })
+        }
+        MatchValue(item): {
+            var selection = item
+            const result = b.registerFor(kind)
+            if !irMatch(&b, &machine, &program, &function, &selection, span, .Word(result)) {
+                return .None
+            }
+            .Some(irValue { register = result temporary = true })
+        }
+        ReplaceValue(item): {
+            const result = b.registerFor(kind)
+            if !irReplace(&b, &machine, &program, &function, item, &type, .Word(result)) {
+                return .None
+            }
+            .Some(irValue { register = result temporary = true })
+        }
+        Field(item): {
+            const result = b.registerFor(kind)
+            if !irProject(&b, &machine, &program, &function, item, &type, .Word(result)) {
+                return .None
+            }
+            .Some(irValue { register = result temporary = true })
+        }
+        Index(item): {
+            const result = b.registerFor(kind)
+            if !irTakeElement(
+                &b, &machine, &program, &function, item, &type, .Word(result), span) return .None
+            .Some(irValue { register = result temporary = true })
+        }
+        Unary(item): irUnary(&b, &machine, &program, &function, item, type.kind, span)
         Binary(item): {
             if type.kind == .Bool {
                 return irTruth(&b, &machine, &program, &function, id)
@@ -699,17 +885,7 @@ fn irWord(
         }
         Call(item): {
             var call = item
-            irCallWord(&b, &machine, &program, &function, &call, id, type.kind, span)
-        }
-        _: .None
-    }
-}
-
-fn irLocalWord(&b irBuilder, local u64, kind semanticTypeKind) Option<irValue> {
-    match b.binding(local) {
-        Word(value): .Some(value)
-        Pointer(pointer): {
-            .Some(irLoad(&b, irMemory { base = irValue { register = pointer } }, kind))
+            irCallWord(&b, &machine, &program, &function, &call, &type, kind, span)
         }
         _: .None
     }
@@ -725,13 +901,21 @@ fn irPointerSum(
 ) Option<irValue> {
     if match sum.operation { Subtract: true _: false } {
         var pointer = cExpressionTypeAt(&function, sum.left)
-        const scale = nativeElementStride(&pointer) else { return .None }
-        if !irWide(firExpressionTypeKind(&function, sum.right)) return .None
+        const scale = irStride(&machine, &program, &pointer)
+        if scale == 0 || !irWide(firExpressionTypeKind(&function, sum.right)) return .None
         const first = irWord(&b, &machine, &program, &function, sum.left) else { return .None }
         const left = if irQuiet(&function, sum.right, 0) { first } else { b.hold(first) }
         const right = irWord(&b, &machine, &program, &function, sum.right) else { return .None }
         const amount = irMaterialize(&b, right)
         const index = b.define(irInstruction { operation = .Negate left = amount.register })
+        if scale > 8 || (scale & (scale - 1)) != 0 {
+            const offset = b.define(irInstruction {
+                operation = .Multiply
+                left = index.register
+                literal = scale
+            })
+            return .Some(irAddress(&b, irMemory { base = left index = offset }))
+        }
         return .Some(irAddress(&b, irMemory { base = left index = index scale = scale }))
     }
     var pointer = cExpressionTypeAt(&function, sum.left)

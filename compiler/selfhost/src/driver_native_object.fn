@@ -3,6 +3,7 @@ package foundation.compiler
 import std.bytes
 import std.fs
 import std.path
+import std.text
 
 enum nativeObjectLifetime {
     Published
@@ -56,15 +57,20 @@ fn nativePublishObject(
     published
 }
 
-fn runCompilerEmitNative(input String, outputPath String) i32 {
-    if !nativeHostSupported() {
-        compilerProcessFailure("emit-native requires a Linux x86-64 host")
+fn runCompilerEmitNative(
+    input String,
+    outputPath String,
+    options compilerTargetOptions
+) i32 {
+    const architecture = nativeTargetArchitecture(options) else {
+        compilerProcessFailure("emit-native requires Linux on x86-64 or ARM64")
         return 2
     }
-    const selected = loadLoweredProgram(input, true, .Production, hostTargetPlatform()) else {
+    const selected = loadLoweredProgram(input, true, .Production, .Linux) else {
         return 1
     }
     var lowered = selected
+    lowered.program.targetArchitecture = architecture
     if !writeNativeObject(&lowered.program, input, outputPath, .None, .None, .Published, .None) return 1
     0
 }
@@ -86,6 +92,7 @@ fn writeNativeObject(
     }
     source.instances.enabled = optionStringPresent(cacheDirectory)
     var program = firBackendProgram(&source, testEntry, library, 0)
+    program.targetArchitecture = text.Copy(source.targetArchitecture)
     source.instances.enabled = false
     const testing = monomorphU64Present(testEntry)
     writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
@@ -103,17 +110,12 @@ fn writeNativeProgramObject(
 ) bool {
     const teardown = firProgramUsesLocals(&program)
     var exports = newArena<u64>()
-    var variadics = newArena<u64>()
     var i u64 = 0
     while i < program.functions.len() {
         const target = program.functions.take(i) else { return false }
         if target.hasBody &&
             (target.sharedExport || optionStringPresent(target.cSymbol)) {
             discard exports.add(i)
-        }
-        if target.variadic && !target.hasBody {
-            discard variadics.add(i)
-            discard variadics.add(target.parameters.len())
         }
         program.functions.restore(i, $target)
         i += 1
@@ -129,7 +131,7 @@ fn writeNativeProgramObject(
             cache = .Some(active)
         }
     }
-    const result = nativeObject(&program, &exports, $variadics, input,
+    const result = nativeObject(&program, &exports, input,
         testing, teardown, isLibrary, $cache)
     const object = result else {
         compilerProcessFailure("unsupported operation or encoding limit in native program")

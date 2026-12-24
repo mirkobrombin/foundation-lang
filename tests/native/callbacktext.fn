@@ -1,0 +1,19 @@
+extern c fn describe(value i32, scale f64, data *void, call extern c fn(i32, f64, *void) String) String as kinds_describe
+
+fn label(value i32, scale f64) String {
+    if value > 3 {
+        if scale > 1.0 { "big and scaled" } else { "big" }
+    } else { "small" }
+}
+
+fn main() i32 {
+    const prefix = "it is " + "really "
+    const callback = cCallback<extern c fn(i32, f64, *void) String>(
+        fn(value i32, scale f64) String capture($prefix) { prefix + label(value, scale) })
+    // SAFETY: the box outlives the two calls and each one frees nothing.
+    unsafe {
+        print(describe(5, 2.5, callback.Data, callback.Function))
+        print(describe(2, 0.5, callback.Data, callback.Function))
+    }
+    0
+}

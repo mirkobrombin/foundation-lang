@@ -1,0 +1,388 @@
+package foundation.compiler
+
+/// Start a task. The factory takes the arguments of the function and returns
+/// the handle in a register.
+fn irSpawn(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firSpawnExpression,
+    &type semanticType,
+    place irMemory,
+    span sourceSpan
+) bool {
+    var call = match nativeOperand(&function, item.call) {
+        Call(found): found
+        _: { return false }
+    }
+    if !cCallKindFunction(call.kind) return false
+    b.purpose = .Spawn
+    const done = irInvoke(
+        &b, &machine, &program, &function, &call, &type, .Memory(place), span)
+    irValuePresent(done)
+}
+
+/// Wait for a task and take its result into a place. The runtime consumes the
+/// handle where it is.
+fn irWait(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    wait firTaskWaitExpression,
+    target Option<irMemory>
+) bool {
+    const plan = firPlanWait(&function, wait)
+    const handle = match plan.local {
+        Some(local): match b.binding(local) {
+            Place(address): address
+            _: { return false }
+        }
+        None: {
+            const slot = b.claim(8)
+            if !irConstruct(&b, &machine, &program, &function, wait.taskValue, slot) return false
+            slot
+        }
+    }
+    if !b.open return true
+    var words = irValues {}
+    discard words.add(irAddress(&b, handle))
+    match target {
+        Some(place): { discard words.add(irAddress(&b, place)) }
+        None: { discard words.add(irValue {}) }
+    }
+    if b.holder != 0 && b.depth == 0 {
+        return irValuePresent(irPoll(&b, "fdn_task_poll_wait", &words, plan.span))
+    }
+    irValuePresent(irTracedCall(&b, "fdn_task_wait", &words, false, plan.span))
+}
+
+/// Take a result that lives in registers.
+fn irWaitWord(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    wait firTaskWaitExpression,
+    kind semanticTypeKind
+) Option<irValue> {
+    const slot = b.claim(8)
+    if !irWait(&b, &machine, &program, &function, wait, .Some(slot)) return .None
+    .Some(irLoad(&b, slot, kind))
+}
+
+fn irWaitFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    wait firTaskWaitExpression,
+    shape u64,
+    first u64
+) bool {
+    const plan = irShapePlan(&machine, &program, shape) else { return false }
+    const slot = b.claim(firAlignUp(plan.size, 8))
+    if !irWait(&b, &machine, &program, &function, wait, .Some(slot)) return false
+    irCopyFields(&b, &machine, &program, shape, .Memory(slot), .Register(first))
+}
+
+/// The parts of a task. The factory starts it, and the runtime enters the ones
+/// before.
+enum irPart {
+    Body
+    Poll
+    Transfer
+    Release
+}
+
+/// The number of a worker follows the ones of the parts.
+fn irPartCount() u64 { 4 }
+
+fn irPartNumber(part irPart) u64 { match part { Body: 0 Poll: 1 Transfer: 2 Release: 3 } }
+
+/// The block of a task starts with a byte that is set while it holds a result
+/// and the state in which it continues. The result follows.
+fn irStatePlace() u64 { 4 }
+
+fn irResultPlace() u64 { 8 }
+
+/// Take the block of a task and find what its result needs.
+fn irOpenTask(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) Option<nativeStorage> {
+    const result = match irCarrierOf(&machine, &program, &function.returnType) {
+        Refused: { return .None }
+        Nothing: nativeStorage { stride = 0 }
+        Word(kind): { discard kind nativeStorage { stride = 8 } }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            nativeStorage { stride = plan.size }
+        }
+        Memory(found): {
+            found
+        }
+    }
+    const block = b.register()
+    b.holder = block
+    b.unit.resident = firTaskSuspensionCount(&function) != 0
+    discard b.unit.parameters.add(irValue { register = block })
+    if result.stride != 0 {
+        const place = irShifted(irBehind(irValue { register = block }), irResultPlace())
+        b.result = .Word(irAddress(&b, place).register)
+    }
+    const width = firAlignUp(result.stride * result.count, 8)
+    b.unit.header = irResultPlace() + width
+    if irReacts(&function) {
+        b.unit.operation = b.unit.header
+        b.unit.header += 8
+    }
+    b.unit.first = b.unit.header
+    .Some(result)
+}
+
+/// A task that can suspend continues where its state tells. Return the block
+/// that finds that place.
+fn irEnterTask(&b irBuilder) u64 {
+    if !b.unit.resident return 0
+    const start = b.reserve(b.weight, false)
+    const dispatch = b.reserve(1, true)
+    const block = irBehind(irValue { register = b.holder })
+    const state = irLoad(&b, irShifted(block, irStatePlace()), .U32)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = false
+        left = state
+        right = irValue {}
+    }, start, dispatch)
+    b.begin(start)
+    dispatch
+}
+
+/// Call a function of the runtime until it reports a result. Until then the
+/// task returns and later continues with this call.
+fn irPoll(
+    &b irBuilder,
+    symbol String,
+    &words irValues,
+    span sourceSpan
+) Option<irValue> {
+    if !b.open return .Some(irValue {})
+    const again = b.reserve(b.weight, false)
+    const state = b.unit.resumes.add(again) + 1
+    const block = irBehind(irValue { register = b.holder })
+    irStore(&b, irShifted(block, irStatePlace()), 4, irValue { literal = state })
+    b.jump(again)
+    b.begin(again)
+    const answer = irTracedCall(&b, symbol, &words, true, span) else { return .None }
+    const found = b.define(irInstruction { operation = .Extend width = 1 left = answer.register })
+    const ready = b.reserve(b.weight, false)
+    const pending = b.reserve(b.weight / 2, false)
+    irBranch(&b, irComparison {
+        condition = 0x85
+        wide = true
+        left = found
+        right = irValue {}
+    }, ready, pending)
+    b.begin(pending)
+    b.emit(irInstruction { operation = .Leave })
+    b.emit(irInstruction { operation = .Return other = 1 })
+    b.finish()
+    b.begin(ready)
+    .Some(irValue { register = found.register })
+}
+
+fn irCloseTask(
+    &b irBuilder,
+    &machine nativeMachine,
+    &function firFunction,
+    result nativeStorage,
+    dispatch u64
+) bool {
+    if b.unit.resident {
+        b.begin(dispatch)
+        const block = irBehind(irValue { register = b.holder })
+        const state = irLoad(&b, irShifted(block, irStatePlace()), .U32)
+        var i u64 = 0
+        while i < b.unit.resumes.len() {
+            const target = b.unit.resumes.at(i)
+            const next = b.reserve(1, true)
+            i += 1
+            irBranch(&b, irComparison {
+                condition = 0x84
+                wide = false
+                left = state
+                right = irValue { literal = i }
+            }, target, next)
+            b.begin(next)
+        }
+        b.emit(irInstruction { operation = .Panic })
+        b.finish()
+    }
+    b.unit.header = firAlignUp(b.unit.header, 16)
+    const place = function.sourceSpan
+    const poll = irPollPart(place)
+    discard b.unit.parts.add($poll)
+    const transfer = irTransferPart(place, result)
+    discard b.unit.parts.add($transfer)
+    const operation = b.unit.operation
+    const release = irReleasePart(&machine, place, result, operation) else { return false }
+    discard b.unit.parts.add($release)
+    const factory = irFactoryPart(place, &b.unit)
+    discard b.unit.parts.add($factory)
+    true
+}
+
+fn irOpenPart(place sourceSpan) irBuilder {
+    var b = irBuilder { place = place bare = true }
+    irOpenUnit(&b)
+    b
+}
+
+fn irClosePart(&b irBuilder, value irValue, present bool) irUnit {
+    const real = value.register != 0 && b.unit.isReal(value.register)
+    b.emit(irInstruction {
+        operation = .Return
+        real = real
+        left = value.register
+        literal = value.literal
+        other = if present { 1 } else { 0 }
+    })
+    b.finish()
+    replace b.unit with irUnit {}
+}
+
+fn irPartParameter(&b irBuilder) irValue {
+    const value = irValue { register = b.register() }
+    discard b.unit.parameters.add(value)
+    value
+}
+
+/// Continue only when a comparison with zero holds.
+fn irPanicUnless(&b irBuilder, value irValue, condition u64, message String) void {
+    const good = b.reserve(b.weight, false)
+    const bad = b.reserve(1, true)
+    irBranch(&b, irComparison {
+        condition = condition
+        wide = true
+        left = value
+        right = irValue {}
+    }, good, bad)
+    b.begin(bad)
+    var words = irValues {}
+    discard words.add(irTextAddress(&b, message))
+    discard irRuntimeCall(&b, "fdn_panic_cstr", &words, false)
+    b.emit(irInstruction { operation = .Panic })
+    b.finish()
+    b.begin(good)
+}
+
+fn irPartAddress(&b irBuilder, part irPart) irValue {
+    b.define(irInstruction { operation = .Name condition = 3 literal = irPartNumber(part) })
+}
+
+/// The runtime calls this part with the block and whether the task must stop.
+fn irPollPart(place sourceSpan) irUnit {
+    var b = irOpenPart(place)
+    const block = irPartParameter(&b)
+    const stop = irPartParameter(&b)
+    var words = irValues {}
+    discard words.add(stop)
+    const before = irRuntimeCall(&b, "fdn_task_cancellation_enter", &words, true)
+    words = irValues {}
+    discard words.add(block)
+    const enter = irCall {
+        function = irPartNumber(.Body)
+        entry = .Part
+        count = 1
+        declared = 1
+        leaf = true
+    }
+    const ready = b.define(irQueue(&b, enter, &words, .None))
+    irStore(&b, irBehind(block), 1, ready)
+    words = irValues {}
+    discard words.add(before)
+    discard irRuntimeCall(&b, "fdn_task_cancellation_leave", &words, false)
+    irClosePart(&b, ready, true)
+}
+
+/// Move the result to the place of the one who waits.
+fn irTransferPart(place sourceSpan, result nativeStorage) irUnit {
+    var b = irOpenPart(place)
+    const block = irPartParameter(&b)
+    const target = irPartParameter(&b)
+    const size = result.stride * result.count
+    if size == 0 return irClosePart(&b, irValue {}, false)
+    const flag = irLoad(&b, irBehind(block), .U8)
+    irPanicUnless(&b, flag, 0x85, "task result is unavailable")
+    irPanicUnless(&b, target, 0x85, "task result is unavailable")
+    irStore(&b, irBehind(block), 1, irValue {})
+    irCopyBytes(&b, irShifted(irBehind(block), irResultPlace()), irBehind(target), size)
+    irClosePart(&b, irValue {}, false)
+}
+
+/// Release the block, and the result that nobody took.
+fn irReleasePart(
+    &machine nativeMachine,
+    place sourceSpan,
+    result nativeStorage,
+    operation u64
+) Option<irUnit> {
+    var b = irOpenPart(place)
+    const block = irPartParameter(&b)
+    if operation != 0 {
+        const word = irLoad(&b, irShifted(irBehind(block), operation), .U64)
+        irPanicUnless(&b, word, 0x84, "task frame still has callback work")
+    }
+    if result.stride != 0 && nativeManaged(&machine, result.cleanup) {
+        const done = b.reserve(b.weight, false)
+        const flag = irLoad(&b, irBehind(block), .U8)
+        irWhenSet(&b, flag, false, done)
+        const held = irShifted(irBehind(block), irResultPlace())
+        if !irDropAt(&b, &machine, held, result) return .None
+        b.jump(done)
+        b.begin(done)
+    }
+    irReleaseBlock(&b, block)
+    .Some(irClosePart(&b, irValue {}, false))
+}
+
+/// Put the arguments into a new block and hand it to the runtime.
+fn irFactoryPart(place sourceSpan, &body irUnit) irUnit {
+    var b = irOpenPart(place)
+    var taken = irValues {}
+    var i u64 = 0
+    while i < body.arrivals.len() {
+        const word = body.arrivals.at(i)
+        const real = word.register != 0 && body.isReal(word.register)
+        const register = b.registerFor(if real { semanticTypeKind.F64 } else { semanticTypeKind.U64 })
+        const value = irValue { register = register stacked = word.stacked }
+        discard b.unit.parameters.add(value)
+        discard taken.add(irValue { register = register })
+        i += 1
+    }
+    var words = irValues {}
+    discard words.add(irValue {})
+    const block = irRuntimeCall(&b, "fdn_alloc", &words, true)
+    b.unit.extent = b.unit.arguments.len()
+    const first = body.first
+    i = 0
+    while i < taken.len() {
+        irStore(&b, irShifted(irBehind(block), first + i * 8), 8, taken.at(i))
+        i += 1
+    }
+    irStore(&b, irBehind(block), 8, irValue {})
+    if body.operation != 0 {
+        irStore(&b, irShifted(irBehind(block), body.operation), 8, irValue {})
+    }
+    words = irValues {}
+    discard words.add(block)
+    discard words.add(irPartAddress(&b, .Poll))
+    discard words.add(irPartAddress(&b, .Transfer))
+    discard words.add(irPartAddress(&b, .Release))
+    const handle = irRuntimeCall(&b, "fdn_task_spawn", &words, true)
+    irClosePart(&b, handle, true)
+}

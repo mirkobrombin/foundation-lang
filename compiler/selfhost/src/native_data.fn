@@ -90,7 +90,7 @@ fn nativeDataConstant(
             nativeTerminatedText(&machine.stream, constant.text)
             discard item.pointers.add(nativeDataPointer {
                 offset = start / 8
-                symbol = "main"
+                symbol = ""
                 addend = position
             })
             return !machine.stream.failed
@@ -139,21 +139,6 @@ fn nativeDataConstant(
             return true
         }
     }
-}
-
-fn nativeDataAddress(&machine nativeMachine, index u64) bool {
-    const item = machine.globals.take(index) else { return false }
-    const symbol = internSemanticName(&machine.sites.calls.names, item.name)
-    x64(&machine, 0x058b48, 3)
-    const at = machine.stream.len()
-    x64(&machine, 0, 4)
-    discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
-    if item.tls {
-        x64(&machine, 0x2504034864, 5)
-        x64(&machine, 0, 4)
-    }
-    machine.globals.restore(index, $item)
-    !machine.failed
 }
 
 fn nativePlanData(&machine nativeMachine, &program firProgram) bool {
@@ -254,5 +239,5 @@ fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
         machine.globals.restore(i, $item)
         i += 1
     }
-    true
+    nativeFinishTables(&machine)
 }

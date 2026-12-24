@@ -30,7 +30,8 @@ fn compilerUsage() String {
         "  foundationc emit-app-host <source-or-project> " +
         "-o <output.fn> [--target <platform>]\n" +
         "  foundationc emit-native <source-or-project> -o <output.o> " +
-        "(experimental, Linux x86-64)\n" +
+        "[<target-option>]...\n" +
+        "    (experimental, Linux on x86-64 and ARM64)\n" +
         "  foundationc emit-llvm <source-or-project> -o <output.ll> " +
         "[<target-option>]...\n" +
         "  foundationc emit-metadata <source-or-project> -o <output.json> " +
@@ -709,8 +710,10 @@ fn runCompilerCommand(args [String]) Option<i32> {
             }
         }
     }
-    if command == "emit-native" && len(args) == 4 && compilerArgument(args, 2) == "-o" {
-        return .Some(runCompilerEmitNative(compilerArgument(args, 1), compilerArgument(args, 3)))
+    if command == "emit-native" {
+        const options = parseCompilerOutputTargetOptions(args) else { return .None }
+        return .Some(runCompilerEmitNative(
+                compilerArgument(args, 1), compilerArgument(args, 3), options))
     }
     if command == "emit-llvm" {
         match parseCompilerOutputTargetOptions(args) {

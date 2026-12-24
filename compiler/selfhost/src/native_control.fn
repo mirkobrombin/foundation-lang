@@ -2,541 +2,27 @@ package foundation.compiler
 
 import std.bytes
 import std.format
+import std.text
 
-fn nativeBlock(
-    &machine nativeMachine,
-    &function firFunction,
-    id u64,
-    depth u64
-) bool {
-    var ended = false
-    nativeFlowBlock(&machine, &function, id, depth, &ended)
+/// Keep looking for unsupported code after a rejection, up to a readable list.
+fn nativeRecover(&machine nativeMachine) bool {
+    if machine.stream.failed || machine.rejected > 100 return false
+    machine.failed = false
+    true
 }
 
-fn nativeFlowBlock(
-    &machine nativeMachine,
-    &function firFunction,
-    id u64,
-    depth u64,
-    &ended bool
-) bool {
-    var block = firBlockAt(&function, id)
-    const guarded = match machine.traceBlock {
-        Some(selected): id == selected
-        None: false
-    }
-    if guarded {
-        machine.deferTrace = false
-        nativePreserve(&machine, false, true)
-        x64TraceEnter(&machine, &function, "")
-        nativePreserve(&machine, false, false)
-    }
-    const ok = nativeBlockBody(
-        &machine, &function, &block, depth, .None, &ended)
-    if guarded {
-        if !ended {
-            nativePreserve(&machine, false, true)
-            x64(&machine, 0xd07d8d48, 4)
-            x64Call(&machine, "fdn_frame_leave")
-            nativePreserve(&machine, false, false)
-        }
-        machine.deferTrace = true
-    }
-    ok
-}
-
-fn nativeResultExit(
-    &machine nativeMachine,
-    indirect bool,
-    variant bool,
-    slot nativeResultSlot
-) bool {
-    nativeCaptureExit(&machine)
-    if !machine.deferTrace {
-        x64(&machine, 0xd07d8d48, 4)
-        x64Call(&machine, "fdn_frame_leave")
-    }
-    nativePreserve(&machine, true, false)
-    if indirect {
-        nativeReturnIndirect(&machine, slot)
-    } else {
-        if slot.size != 0 {
-            nativeLoadField(&machine, slot.offset, 8)
-            if slot.size > 8 {
-                x64(&machine, 0x958b48, 3)
-                x64(&machine, slot.offset + 8, 4)
-            }
-        } else {
-            x64(&machine, 0xb0458b48, 4)
-            if variant { x64(&machine, 0xb8558b48, 4) }
-        }
-    }
-    if machine.resume.allocation != 0 {
-        nativePollResult(&machine)
-    } else {
-        nativeResultRegisters(&machine, slot.vectors, true)
-        x64(&machine, 0xc3c9, 2)
-    }
-    return !machine.failed
-}
-
-fn nativeVoidExit(&machine nativeMachine) bool {
-    nativeCaptureExit(&machine)
-    if !machine.deferTrace {
-        x64(&machine, 0xd07d8d48, 4)
-        x64Call(&machine, "fdn_frame_leave")
-    }
-    nativePreserve(&machine, true, false)
-    if machine.resume.allocation != 0 {
-        nativePollReturn(&machine, true)
-    } else {
-        x64(&machine, 0xc3c9, 2)
-    }
-    !machine.failed
-}
-
-fn nativeEffect(
-    &machine nativeMachine,
-    &function firFunction,
-    id u64,
-    depth u64,
-    &ended bool
-) bool {
-    if depth > nativeDepthLimit() return false
-    const firExpression { value type span } = firExpressionAt(&function, id)
-    ended = type.kind == .Never
-    match value {
-        Conditional(choice): {
-            if !ended && type.kind != .Void return false
-            return nativeChoice(&machine, &function, choice, .Empty, 0, depth + 1)
-        }
-        MatchValue(found): {
-            if !ended && type.kind != .Void return false
-            var selection = found
-            return nativeMatch(&machine, &function, &selection, span, depth, true, 0)
-        }
-        TaskWait(wait): {
-            if type.kind != .Void return false
-            nativeTaskWait(&machine, &function, wait, 0)
-        }
-        Call(call): {
-            if !nativeEffectCall(&machine, &function, id) return false
-            if firMessageDiverges(call.kind) { ended = true }
-            !machine.failed
-        }
-        Local(found): {
-            discard found
-            type.kind == .Void
-        }
-        Move(found): {
-            discard found
-            type.kind == .Void
-        }
-        _: false
-    }
-}
-
-fn nativeEmitStatement(
-    &machine nativeMachine,
-    &function firFunction,
-    &block firBlock,
-    position u64,
-    $value firStatementValue,
-    span sourceSpan,
-    depth u64,
-    &ended bool
-) bool {
-    match value {
-        Variable(binding): nativeBinding(&machine, &function, binding)
-        StructDestructure(found): {
-            var split = found
-            return nativeSplit(&machine, &function, &split)
-        }
-        SelectValue(found): {
-            var choice = found
-            return nativeSelect(&machine, &function, &choice, span, depth, &ended)
-        }
-        LetElse(binding): nativeUnwrap(&machine, &function, firBindingSite(binding), span, depth)
-        ResultElse(binding): nativeUnwrap(&machine, &function, firEffectSite(binding), span, depth)
-        Discard(ignored): nativeDiscard(&machine, &function, ignored.expression, span)
-        Assignment(assignment): nativeAssignment(&machine, &function, assignment, span)
-        Expression(expression): {
-            if firIgnoredValue(&function, expression) {
-                return nativeDiscard(&machine, &function, expression.expression, span)
-            }
-            return nativeEffect(&machine, &function, expression.expression, depth, &ended)
-        }
-        UnsafeValue(blockValue): {
-            return nativeFlowBlock(&machine, &function, blockValue.body, depth + 1, &ended)
-        }
-        ScopedBlock(body): nativeFlowBlock(&machine, &function, body, depth + 1, &ended)
-        ForValue(loop): nativeFor(&machine, &function, loop, span, depth + 1)
-        WhileValue(loop): {
-            var region = lowerLoopTest(&function, loop.condition)
-            if firLoopSkipped(&region) return true
-            const mark = machine.bounds.trail.len()
-            if nativeDynamicFill(&machine, &function, &block, position, loop) {
-                return !machine.failed
-            }
-            const counted = if machine.expressionWrites {
-                Option<nativeCountedLoop>.None
-            } else {
-                nativeCounted(&function, &block, position, loop)
-            }
-            match counted {
-                Some(plan): {
-                    match nativeExpand(&machine, &function, loop, plan, depth, true) {
-                        Some(expanded): {
-                            if !expanded return false
-                            nativeRestore(&machine.bounds, mark)
-                            return true
-                        }
-                        None: {}
-                    }
-                }
-                None: {}
-            }
-            nativeRotatedLoop(&machine, &function, loop, &region, mark, depth + 1)
-        }
-        IfValue(branch): {
-            const testBranch = match firBranchSuccessor(
-                &function, branch.condition, branch.thenBlock, branch.elseBlock) {
-                Test(found): found
-                Fallthrough: { return true }
-                Block(id): {
-                    if !nativeFlowBlock(
-                        &machine, &function, id, depth + 1, &ended) {
-                        return false
-                    }
-                    if ended return !machine.failed
-                    return true
-                }
-            }
-            const test = nativeCondition(&machine, &function, firValueCondition(testBranch)) else {
-                return false
-            }
-            const skipTest = if testBranch.positive.target == 1 { test ^ 1 } else { test }
-            if !monomorphU64Present(branch.elseBlock) &&
-                nativeConditionalJump(&machine, &function, branch.thenBlock, skipTest ^ 1) {
-                return !machine.failed
-            }
-            const skip = x64Branch(&machine, skipTest)
-            const mark = machine.bounds.trail.len()
-            nativeTrueEdge(&machine.bounds, &function, branch.condition)
-            const selected = branch.thenBlock
-            var thenEnded = false
-            if !nativeFlowBlock(
-                &machine, &function, selected, depth + 1, &thenEnded) {
-                return false
-            }
-            nativeRestore(&machine.bounds, mark)
-            match branch.elseBlock {
-                None: x64PatchHere(&machine, skip)
-                Some(other): {
-                    const done u64 = if thenEnded { 0 } else { x64Branch(&machine, 0xe9) }
-                    x64PatchHere(&machine, skip)
-                    var elseEnded = false
-                    if !nativeFlowBlock(
-                        &machine, &function, other, depth + 1, &elseEnded) {
-                        return false
-                    }
-                    nativeRestore(&machine.bounds, mark)
-                    if !thenEnded { x64PatchHere(&machine, done) }
-                    if thenEnded && elseEnded {
-                        ended = true
-                        return !machine.failed
-                    }
-                }
-            }
-            true
-        }
-        ContinueValue(next): {
-            var jump = next
-            ended = true
-            return nativeLoopJump(&machine, &function, &jump.drops, true)
-        }
-        BreakValue(stop): {
-            var jump = stop
-            ended = true
-            return nativeLoopJump(&machine, &function, &jump.drops, false)
-        }
-        ReturnValue(returned): {
-            ended = true
-            const firReturnStatement { value as selected drops } = returned
-            var cleanups = drops
-            const result = selected else {
-                if function.returnType.kind != .Void return false
-                if !nativeExitDrops(&machine, &function, &cleanups, false) return false
-                return nativeVoidExit(&machine)
-            }
-            if nativeTerminalEffect(&machine, &function, result, depth) return !machine.failed
-            if function.returnType.kind == .Void {
-                var terminal = false
-                if !nativeEffect(&machine, &function, result, depth, &terminal) return false
-                if terminal return true
-                if !nativeExitDrops(&machine, &function, &cleanups, false) return false
-                return nativeVoidExit(&machine)
-            }
-            const indirect = nativeIndirectResult(&machine, &function.returnType)
-            const variant = function.returnType.kind == .EnumValue
-            var slot = nativeResultSlot { offset = 0 size = 0 }
-            if indirect || function.returnType.kind == .StructValue ||
-                function.returnType.kind == .Array {
-                const staged = nativeStageResult(&machine, &function, result) else {
-                    return false
-                }
-                slot = staged
-            } else {
-                if !nativeRegisterResult(&machine, &function, result, 0) return false
-                if machine.deferTrace && cleanups.len() == 0 &&
-                    machine.construction.mark() == 0 {
-                    nativePreserve(&machine, true, false)
-                    x64(&machine, 0xc3c9, 2)
-                    return !machine.failed
-                }
-                if variant { x64(&machine, 0xb8558948, 4) }
-                x64(&machine, 0xb0458948, 4)
-            }
-            if !nativeExitDrops(&machine, &function, &cleanups, false) return false
-            if !indirect && !function.taskFunction {
-                const storage = nativeStagedAggregate(&machine, &function.returnType)
-                slot.vectors = nativeVectors(&function.returnType, storage)
-            }
-            return nativeResultExit(&machine, indirect, variant, slot)
-        }
-        _: false
-    }
-}
-
-fn nativeBlockBody(
-    &machine nativeMachine,
-    &function firFunction,
-    &block firBlock,
-    depth u64,
-    outgoing Option<nativeOutgoing>,
-    &ended bool
-) bool {
-    ended = false
-    if depth > nativeDepthLimit() return false
-    var i u64 = 0
-    while i < block.statements.len() {
-        const key = cU64At(&block.statements, i)
-        const firStatement { value span } = cStatementAt(&function, key)
-        i += 1
-        match machine.induction {
-            Some(plan): {
-                if key == plan.update || (plan.factor != 0 && key == plan.scaleUpdate) {
-                    continue
-                }
-            }
-            None: {}
-        }
-        if i < block.statements.len() && block.statements.len() - i <= 2 &&
-            !machine.expressionWrites && !machine.bounds.rawMemory &&
-            machine.resume.allocation == 0 && !machine.embeddedStatements &&
-            match outgoing { None: true _: false } {
-            match nativeTerminalLoop(&machine, &function, &block, i - 1, depth) {
-                Some(ok): {
-                    if !ok return false
-                    break
-                }
-                None: {}
-            }
-        }
-        const place = replace machine.place with span
-        const ok = nativeEmitStatement(
-            &machine, &function, &block, i - 1, $value, span, depth, &ended)
-        machine.place = place
-        if !ok || machine.failed {
-            if !machine.reported {
-                machine.reported = true
-                compilerProcessFailure("unsupported native statement in " + function.name + " at " +
-                    function.sourcePath + ":" + format.U64(span.line) + ":" +
-                    format.U64(span.column))
-            }
-            return false
-        }
-        if ended return true
-    }
-    match outgoing {
-        Some(edge): {
-            return nativeYield(&machine, &function, &block, edge, depth)
-        }
-        None: {}
-    }
-    if !nativeDrops(&machine, &block.drops) return false
-    if depth == 0 && function.returnType.kind == .Void {
-        return nativeVoidExit(&machine)
-    }
-    depth != 0
-}
-
-fn nativeLocalSize(&machine nativeMachine, &type semanticType) Option<u64> {
-    if type.kind == .EnumValue {
-        const width = cU64At(&machine.variantBytes, type.declaration)
-        if width == 0 return .None
-        return .Some(width)
-    }
-    if type.kind == .Void return .Some(0)
-    if type.kind == .Channel return .Some(16)
-    if nativeEndpoint(type.kind) || nativeBorrowedContract(&type) return .Some(8)
-    if type.kind == .Task || nativeCodeType(&type) || isCSemanticFunction(&type) {
-        return .Some(8)
-    }
-    if type.kind == .StringValue return .Some(24)
-    if nativeSliceType(&type) return .Some(16)
-    if nativeValueWord(type.kind) || nativeStringLoanType(&type) || nativeScalarLoan(&type) ||
-        nativeArrayLoan(&type) || nativeCodeEdit(&type) {
-        return .Some(8)
-    }
-    .None
-}
-
-fn nativePlanLocal(
-    &machine nativeMachine,
-    &program firProgram,
-    &type semanticType,
-    channelTemporary bool
-) Option<u64> {
-    match nativeContractOwner(&type) {
-        Some(id): {
-            discard machine.fieldStarts.add(0)
-            discard machine.ownerSizes.add(0)
-            discard machine.dropStarts.add(machine.dropSteps.len())
-            discard machine.dropSteps.add(.Member(nativeStorage {
-                stride = 8
-                cleanup = .Contract(id)
-            }))
-            return .Some(8)
-        }
-        None: {}
-    }
-    const owner = type.kind == .Own
-    const handle = nativeOwnerView(&type)
-    const borrowed = handle || firRecordLoan(&type) || nativeVariantLoan(&machine, &type)
-    var stored = if owner || borrowed {
-        if type.arguments.len() != 1 return .None
-        var payload = semanticTypeArgument(&type, 0)
-        if handle {
-            if payload.arguments.len() != 1 return .None
-            payload = semanticTypeArgument(&payload, 0)
-            if payload.kind != .StructValue {
-                discard machine.fieldStarts.add(0)
-                discard machine.ownerSizes.add(0)
-                discard machine.dropStarts.add(machine.dropSteps.len())
-                return .Some(8)
-            }
-        }
-        if !owner && payload.kind != .StructValue && payload.kind != .EnumValue return .None
-        payload
-    } else { copySemanticType(&type) }
-    if stored.kind == .Array && stored.declaration == 0 {
-        if owner || borrowed || stored.arguments.len() != 1 return .None
-        discard machine.fieldStarts.add(1)
-        discard machine.ownerSizes.add(0)
-        const first = machine.dropSteps.len()
-        discard machine.dropStarts.add(first)
-        return .Some(8)
-    }
-    var start u64 = 0
-    const width = if stored.kind == .StructValue {
-        const plan = nativeRecordLayout(&machine, &program, stored.declaration, 0) else {
-            return .None
-        }
-        if plan.loanOnly && !borrowed return .None
-        start = plan.start
-        plan.size
-    } else {
-        if stored.kind == .Array {
-            const layout = nativeStorageFor(&machine, &program, &stored, 0) else { return .None }
-            start = layout.stride
-            firAlignUp(layout.count * layout.stride, 8)
-        } else {
-            const size = nativeLocalSize(&machine, &stored) else { return .None }
-            size
-        }
-    }
-    discard machine.fieldStarts.add(start)
-    discard machine.ownerSizes.add(if owner && !channelTemporary { width } else { 0 })
-    const firstDrop = machine.dropSteps.len()
-    discard machine.dropStarts.add(firstDrop)
-    if borrowed return .Some(8)
-    if nativeCodeType(&stored) {
-        if stored.kind == .Function {
-            discard machine.dropSteps.add(.Member(nativeStorage { stride = 8 cleanup = .Closure }))
-        }
-        return .Some(8)
-    }
-    if !channelTemporary && !nativePlanDrops(&machine, &program, &stored, start) return .None
-    if owner return .Some(8)
-    .Some(firAlignUp(width, 8))
-}
-
-fn nativeLocalTypeName(&program firProgram, &type semanticType) String {
-    if type.kind == .StructValue && type.declaration < program.structs.len() {
-        const record = cStructAt(&program, type.declaration)
-        return "struct " + record.name
-    }
-    if type.kind == .EnumValue && type.declaration < program.enums.len() {
-        const declaration = cEnumAt(&program, type.declaration)
-        return "enum " + declaration.name
-    }
-    if type.kind == .Own && type.arguments.len() == 1 {
-        var payload = semanticTypeArgument(&type, 0)
-        return "own " + nativeLocalTypeName(&program, &payload)
-    }
-    semanticTypeName(type.kind)
-}
-
-fn nativeStack(
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction
-) Option<u64> {
-    const indirect = nativeIndirectResult(&machine, &function.returnType)
-    var size u64 = if indirect { 152 } else { 144 }
-    if machine.resume.resident { size = 176 }
-    if machine.resume.reactors.len() != 0 { size = 184 }
-    if machine.environment != 0 {
-        size += 8
-        machine.environment = 4294967296 - size
-    }
-    var temporaries = nativeChannelTemporaries(&function)
-    var i u64 = 0
-    while i < function.locals.len() {
-        var type = cLocalTypeAt(&function, i)
-        const temporary = firBoolAt(&temporaries, i)
-        const width = nativePlanLocal(&machine, &program, &type, temporary) else {
-            const local = cLocalAt(&function, i)
-            compilerProcessFailure("unsupported native local " + local.name + " of type " +
-                nativeLocalTypeName(&program, &type) + " in " + function.name + " at " +
-                function.sourcePath + ":" + format.U64(function.sourceSpan.line))
-            return .None
-        }
-        size += width
-        if width >= 16 && type.kind == .StructValue {
-            const plan = nativeKnownRecord(&machine, type.declaration) else { return .None }
-            if plan.alignment == 16 { size = firAlignUp(size, 16) }
-        }
-        if type.kind == .EnumValue && cU64At(&machine.variantOffsets, type.declaration) == 16 {
-            size = firAlignUp(size, 16)
-        }
-        if size > nativeStorageLimit() {
-            compilerProcessFailure("native stack frame is too large in " + function.name)
-            return .None
-        }
-        const wrap u64 = 4294967296
-        discard machine.slots.add(wrap - size)
-        discard machine.registers.add(0)
-        discard machine.bounds.versions.add(0)
-        discard machine.bounds.limits.add(0)
-        discard machine.bounds.tables.add(0)
-        discard machine.bounds.immutable.add(0)
-        i += 1
-    }
-    const end = machine.dropSteps.len()
-    discard machine.dropStarts.add(end)
-    .Some(size)
+/// Report a function once and drop what its unfinished body left behind.
+fn nativeRejectFunction(&machine nativeMachine, &function firFunction) bool {
+    machine.rejected += 1
+    const place = replace machine.refusal with .None else { function.sourceSpan }
+    const reason = if place.offset == function.sourceSpan.offset {
+        "cannot lower native function "
+    } else { "unsupported native statement in " }
+    compilerProcessFailure(function.sourcePath + ":" + format.U64(place.line) + ":" +
+        format.U64(place.column) + ": " + reason + function.name)
+    if !nativeRecover(&machine) return false
+    machine.planned = .None
+    true
 }
 
 fn nativeProgramEntry(
@@ -553,7 +39,6 @@ fn nativeProgramEntry(
         if function.parameters.len() != 0 || function.returnType.kind != .Void {
             return false
         }
-        nativeTestEntry(&machine, teardown)
     } else {
         if function.returnType.kind != .I32 return false
     }
@@ -561,41 +46,24 @@ fn nativeProgramEntry(
         const parameter = cU64At(&function.parameters, 0)
         var type = cLocalTypeAt(&function, parameter)
         if !firStringSlice(&type) return false
-        nativeMainEntry(&machine, true, teardown)
+        machine.entryParameters = 1
     }
-    const closed = if !testing && machine.entryParameters == 0 && !hasExports {
-        nativeLowerEntry(&function)
-    } else { Option<nativeTerminator>.None }
-    match closed {
-        Some(terminator): {
-            match terminator {
-                ReturnI32(bits): {
-                    x64(&machine, 0xb8, 1)
-                    x64(&machine, bits, 4)
-                    x64(&machine, 0xc3, 1)
-                }
-                Overflow(span): {
-                    x64Enter(&machine, &function, input, 80)
-                    x64Panic(&machine, span, "arithmetic error: i32 overflow")
-                }
-            }
-        }
-        None: {
-            nativeVariantLayouts(&machine, &program)
-            if !nativeContractLayouts(&machine, &program) return false
-            if !testing && machine.entry == 0 { nativeMainEntry(&machine, false, teardown) }
-            var entry = nativeCallTarget {}
-            const id = program.main
-            if !nativeEmitUnit(&machine, &program, &function, id, input, &entry) return false
-        }
-    }
+    nativeVariantLayouts(&machine, &program)
+    if !nativeContractLayouts(&machine, &program) return false
+    const id = program.main
+    var target = nativeCallTarget {}
+    var unit = irEntryUnit(id, machine.entryParameters != 0, testing, teardown)
+    if !irEmit(&machine, &unit, &function, input, &target) return false
+    target = nativeCallTarget { address = machine.stream.len() + 1 }
+    if !nativeEmitUnit(&machine, &program, &function, id, input, &target) &&
+        !nativeRejectFunction(&machine, &function) return false
+    machine.entry = target.address - 1
     true
 }
 
 fn nativeObject(
     &program firProgram,
     &exports arena<u64>,
-    $variadics own arena<u64>,
     input String,
     testing bool,
     teardown bool,
@@ -610,7 +78,7 @@ fn nativeObject(
         stream = nativeBuffer { data = buffer }
         library = library
         cache = cache
-        variadics = variadics
+        arm = text.StartsWith(program.targetArchitecture, "aarch64")
     }
     if !nativePlanData(&machine, &program) return .None
     if library {
@@ -625,13 +93,16 @@ fn nativeObject(
         program.functions.restore(id, $function)
         if !ok return .None
     }
-    const mainSize = if machine.entry == 0 { machine.stream.len() } else { machine.entry }
+    // The symbol covers the wrapper and the body that follows it.
+    const mainSize = machine.stream.len()
     if !nativeEmitExports(&machine, &program, &exports, input) return .None
-    if !nativeResolveCalls(&machine, &program, input) return .None
+    if !nativeResolveCalls(&machine, &program, input) || machine.rejected != 0 return .None
     match replace machine.cache with .None {
         None: {}
         Some(active): active.report()
     }
     if !nativeFinishData(&machine, &program) return .None
-    x64Finish(&machine, mainSize)
+    machine.described = true
+    var debug = nativeDescribe(&machine, &program, input)
+    x64Finish(&machine, mainSize, &debug)
 }

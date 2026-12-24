@@ -1,0 +1,300 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+/// The DWARF 5 sections of an object. They hold one compilation unit, whose
+/// addresses count from the start of the code.
+struct nativeDebug {
+    sections own arena<nativeDebugSection> = newArena<nativeDebugSection>()
+    // Places in the information that wait for an entry: offset, whether it is a
+    // type, an inlined function or a function, and its number.
+    waits wordTable = newWordTable()
+    // Types by number: kind, declaration and argument, and their entries.
+    types wordTable = newWordTable()
+    typeEntries wordTable = newWordTable()
+    typeValues own arena<semanticType> = newArena<semanticType>()
+    typeChains wordTable = zeroWords(1024)
+    // Functions that some other one inlines, and their entries.
+    inlined wordTable = newWordTable()
+    inlinedEntries wordTable = newWordTable()
+    inlinedNumbers wordTable = newWordTable()
+    // The entry of every function with code, and the next call to describe.
+    functions wordTable = newWordTable()
+    calls wordTable = newWordTable()
+    nextCall u64 = 0
+    nextPart u64 = 0
+    files own arena<String> = newArena<String>()
+    // One more than the file of every source.
+    sources wordTable = newWordTable()
+    // Lists of places and of ranges, by the offset of each one.
+    placeLists wordTable = newWordTable()
+    rangeLists wordTable = newWordTable()
+}
+
+struct nativeDebugSection {
+    name String
+    data nativeBuffer
+    // Offset, width, section plus one or zero for the code, and addend.
+    links wordTable = newWordTable()
+    nameOffset u64 = 0
+    offset u64 = 0
+    relocations u64 = 0
+    index u64 = 0
+    size u64 = 0
+}
+
+/// The order of the sections in the object.
+enum nativeDebugPart {
+    Information
+    Abbreviations
+    Lines
+    Places
+    Ranges
+    Frames
+}
+
+fn nativeDebugNumber(part nativeDebugPart) u64 {
+    match part {
+        Information: 0
+        Abbreviations: 1
+        Lines: 2
+        Places: 3
+        Ranges: 4
+        Frames: 5
+    }
+}
+
+fn nativeDebugBuffer() nativeBuffer {
+    const data = bytes.NewBuilder(nativeCodeLimit()) else error {
+        discard error
+        panic("cannot create a buffer for debug information")
+    }
+    nativeBuffer { data = data }
+}
+
+fn nativeDebugAdd(&debug nativeDebug, name String, $data nativeBuffer, $links wordTable) void {
+    const size = data.len()
+    discard debug.sections.add(nativeDebugSection {
+        name = text.Copy(name)
+        data = data
+        links = links
+        size = size
+    })
+}
+
+fn nativeUnsigned(&output nativeBuffer, value u64) void {
+    var rest = value
+    while rest >= 128 {
+        nativeWord(&output, (rest & 127) | 128, 1)
+        rest = rest >> 7
+    }
+    nativeWord(&output, rest, 1)
+}
+
+/// A number in two's complement.
+fn nativeSigned(&output nativeBuffer, value u64) void {
+    var rest = value
+    const negative = value >> 63 != 0
+    while true {
+        const low = rest & 127
+        rest = rest >> 7
+        if negative { rest = rest | (127 << 57) }
+        const done = if negative { ~rest == 0 && low >= 64 } else { rest == 0 && low < 64 }
+        nativeWord(&output, if done { low } else { low | 128 }, 1)
+        if done return
+    }
+}
+
+fn nativeAppend(&output nativeBuffer, $data nativeBuffer) void {
+    var source = data
+    const finished = source.data.Finish() else error {
+        output.reject(error)
+        return
+    }
+    output.data.Write(finished) else error {
+        output.reject(error)
+        return
+    }
+}
+
+fn nativePatch(&output nativeBuffer, at u64, value u64) void {
+    var rest = value
+    var i u64 = 0
+    while i < 4 {
+        output.data.SetByte(at + i, rest & 255) else error {
+            output.reject(error)
+            return
+        }
+        rest = rest >> 8
+        i += 1
+    }
+}
+
+/// Numbers of the forms of entries.
+enum nativeEntry {
+    Program
+    Function
+    FunctionOfNothing
+    Body
+    BodyOfNothing
+    Inlined
+    Parameter
+    ParameterList
+    ParameterLost
+    Variable
+    VariableList
+    VariableLost
+    Basic
+    Pointer
+    PointerToNothing
+    Record
+    RecordAt
+    Member
+    MemberBits
+    Array
+    Bound
+    Unspecified
+    Call
+    Passed
+}
+
+fn nativeEntryNumber(entry nativeEntry) u64 {
+    match entry {
+        Program: 1
+        Function: 2
+        FunctionOfNothing: 3
+        Body: 4
+        BodyOfNothing: 5
+        Inlined: 6
+        Parameter: 7
+        ParameterList: 8
+        ParameterLost: 9
+        Variable: 10
+        VariableList: 11
+        VariableLost: 12
+        Basic: 13
+        Pointer: 14
+        PointerToNothing: 15
+        Record: 16
+        RecordAt: 17
+        Member: 18
+        MemberBits: 19
+        Array: 20
+        Bound: 21
+        Unspecified: 22
+        Call: 23
+        Passed: 24
+    }
+}
+
+/// Describe a form: its tag, whether it has children, and pairs of an attribute
+/// and the form of its value. A zero in the pairs ends the description.
+fn nativeAbbreviate(
+    &output nativeBuffer,
+    entry nativeEntry,
+    tag u64,
+    children bool,
+    pairs [18]u64
+) void {
+    nativeUnsigned(&output, nativeEntryNumber(entry))
+    nativeUnsigned(&output, tag)
+    nativeWord(&output, if children { 1 } else { 0 }, 1)
+    var i usize = 0
+    while i < 18 && pairs[i] != 0 {
+        nativeUnsigned(&output, pairs[i])
+        i += 1
+    }
+    nativeWord(&output, 0, 2)
+}
+
+fn nativeAbbreviations() nativeBuffer {
+    var o = nativeDebugBuffer()
+    // producer, language, name, directory, lines, start, size, places and ranges
+    nativeAbbreviate(&o, .Program, 0x11, true, [
+            0x25, 8, 0x13, 5, 3, 8, 0x1b, 8, 0x10, 0x17, 0x11, 1, 0x12, 6, 0x8c, 0x17, 0x74, 0x17
+        ])
+    // name, file, line, prototype, start, size, frame, no jumps to other functions
+    // and type
+    nativeAbbreviate(&o, .Function, 0x2e, true, [
+            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x11, 1, 0x12, 6, 0x40, 0x18, 0x7c, 0x19, 0x49, 0x13
+        ])
+    nativeAbbreviate(&o, .FunctionOfNothing, 0x2e, true, [
+            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x11, 1, 0x12, 6, 0x40, 0x18, 0x7c, 0x19, 0, 0
+        ])
+    // name, file, line, prototype, inlined and type
+    nativeAbbreviate(&o, .Body, 0x2e, false, [
+            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x20, 11, 0x49, 0x13, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .BodyOfNothing, 0x2e, false, [
+            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x20, 11, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    // origin, ranges and the place of the call
+    nativeAbbreviate(&o, .Inlined, 0x1d, true, [
+            0x31, 0x13, 0x55, 0x23, 0x58, 15, 0x59, 15, 0x57, 15, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    var kind u64 = 0
+    while kind < 2 {
+        const tag u64 = if kind == 0 { 5 } else { 0x34 }
+        const plain = if kind == 0 { nativeEntry.Parameter } else { nativeEntry.Variable }
+        const list = if kind == 0 { nativeEntry.ParameterList } else { nativeEntry.VariableList }
+        const lost = if kind == 0 { nativeEntry.ParameterLost } else { nativeEntry.VariableLost }
+        // name, file, line, type and place
+        nativeAbbreviate(&o, plain, tag, false, [
+                3, 8, 0x3a, 15, 0x3b, 15, 0x49, 0x13, 2, 0x18, 0, 0, 0, 0, 0, 0, 0, 0
+            ])
+        nativeAbbreviate(&o, list, tag, false, [
+                3, 8, 0x3a, 15, 0x3b, 15, 0x49, 0x13, 2, 0x22, 0, 0, 0, 0, 0, 0, 0, 0
+            ])
+        nativeAbbreviate(&o, lost, tag, false, [
+                3, 8, 0x3a, 15, 0x3b, 15, 0x49, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ])
+        kind += 1
+    }
+    // name, encoding and size
+    nativeAbbreviate(&o, .Basic, 0x24, false, [
+            3, 8, 0x3e, 11, 11, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .Pointer, 15, false, [
+            3, 8, 11, 15, 0x49, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .PointerToNothing, 15, false, [
+            3, 8, 11, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .Record, 0x13, true, [
+            3, 8, 11, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .RecordAt, 0x13, true, [
+            3, 8, 11, 15, 0x3a, 15, 0x3b, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .Member, 13, false, [
+            3, 8, 0x49, 0x13, 0x38, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    // name, type, first bit and bits
+    nativeAbbreviate(&o, .MemberBits, 13, false, [
+            3, 8, 0x49, 0x13, 0x6b, 15, 13, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .Array, 1, true, [
+            0x49, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .Bound, 0x21, false, [
+            0x37, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeAbbreviate(&o, .Unspecified, 0x3b, false, [
+            3, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    // where it returns to and the function
+    nativeAbbreviate(&o, .Call, 0x48, true, [
+            0x7d, 1, 0x7f, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    // register and value
+    nativeAbbreviate(&o, .Passed, 0x49, false, [
+            2, 0x18, 0x7e, 0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    nativeWord(&o, 0, 1)
+    o
+}
+
+fn nativeEntryStart(&output nativeBuffer, entry nativeEntry) void {
+    nativeUnsigned(&output, nativeEntryNumber(entry))
+}

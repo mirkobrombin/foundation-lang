@@ -1,0 +1,41 @@
+extern c fn kindsText(scale f64, count u64) String as kinds_text
+
+extern c fn textFactory() String as shell_text_factory {
+    "made " + "here"
+}
+
+extern c fn twice(value i32) i32 as shell_twice {
+    value * 2
+}
+
+fn pointer() extern c fn(i32) i32 { twice }
+
+fn textPointer() extern c fn() String { textFactory }
+
+fn scaledPointer() extern c fn(f64, u64) String { kindsText }
+
+fn main() i32 {
+    var key = ""
+    var direct = ""
+    // SAFETY: every address comes from a function with the same signature.
+    unsafe {
+        const address = pointerAddress(textPointer())
+        const factory = pointerFromAddress<extern c fn() String>(address)
+        key = factory()
+        const scaled = pointerFromAddress<extern c fn(f64, u64) String>(
+            pointerAddress(scaledPointer()))
+        direct = scaled(1.0, 6)
+        discard factory()
+        const raw = pointerAddress(pointer())
+        const kept = pointer()
+        if raw != pointerAddress(kept) return 1
+        const again = pointerFromAddress<extern c fn(i32) i32>(raw)
+        if again(21) != 42 return 2
+        var slot usize = 0
+        *addressOf(slot) = pointerAddress(pointer())
+        if slot != raw return 3
+    }
+    print(key)
+    print(direct)
+    0
+}

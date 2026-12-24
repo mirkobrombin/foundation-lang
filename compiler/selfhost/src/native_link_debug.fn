@@ -1,0 +1,178 @@
+package foundation.compiler
+
+/// Debugging sections of the output, which the system does not load.
+struct linkDebug {
+    // Four words each: name, its length, size and alignment.
+    groups wordTable = newWordTable()
+    // Object, section and group of every input.
+    inputs wordTable = newWordTable()
+    // Offset of each group in the file.
+    places wordTable = newWordTable()
+}
+
+fn linkDebugGroup(&debug linkDebug, name u64, length u64) u64 {
+    var i u64 = 0
+    while i < debug.groups.len() {
+        if debug.groups.at(i + 1) == length && linkSameName(debug.groups.at(i), name, length) {
+            return i / 4
+        }
+        i += 4
+    }
+    discard debug.groups.add(name)
+    discard debug.groups.add(length)
+    discard debug.groups.add(0)
+    discard debug.groups.add(1)
+    i / 4
+}
+
+/// Join the debugging sections of the same name in the order of the objects.
+fn linkPlanDebug(&link nativeLink) linkDebug {
+    var debug = linkDebug {}
+    var object u64 = 0
+    while object * linkObjectFields() < link.objects.len() {
+        const address = link.objects.at(object * linkObjectFields())
+        const first = link.objects.at(object * linkObjectFields() + 1)
+        const count = link.objects.at(object * linkObjectFields() + 2)
+        const headers = address + linkLong(address + 40)
+        const names = address + linkLong(headers + linkHalf(address + 62) * 64 + 24)
+        const limit = names + linkLong(headers + linkHalf(address + 62) * 64 + 32)
+        var section u64 = 0
+        while section < count {
+            const at = (first + section) * linkSectionFields()
+            if link.sections.at(at + 2) == linkKindNumber(.Debug) {
+                const name = names + linkWord(headers + section * 64)
+                const length = linkNameLength(name, limit) else {
+                    linkFail(&link)
+                    return debug
+                }
+                const group = linkDebugGroup(&debug, name, length)
+                const align = link.sections.at(at + 3)
+                const place = linkAlign(debug.groups.at(group * 4 + 2), align)
+                link.sections.set(at + 6, place)
+                debug.groups.set(group * 4 + 2, place + link.sections.at(at + 1))
+                if align > debug.groups.at(group * 4 + 3) {
+                    debug.groups.set(group * 4 + 3, align)
+                }
+                discard debug.inputs.add(object)
+                discard debug.inputs.add(first + section)
+                discard debug.inputs.add(group)
+            }
+            section += 1
+        }
+        object += 1
+    }
+    debug
+}
+
+/// Place the sections behind an offset of the file and return their end.
+fn linkPlaceDebug(&debug linkDebug, start u64) u64 {
+    var at = start
+    var i u64 = 0
+    while i < debug.groups.len() {
+        at = linkAlign(at, debug.groups.at(i + 3))
+        discard debug.places.add(at)
+        at += debug.groups.at(i + 2)
+        i += 4
+    }
+    at
+}
+
+/// The names of the sections with a zero behind each one.
+fn linkDebugNameSize(&debug linkDebug) u64 {
+    var size u64 = 0
+    var i u64 = 0
+    while i < debug.groups.len() {
+        size += debug.groups.at(i + 1) + 1
+        i += 4
+    }
+    size
+}
+
+/// What a debugging section refers to: an address, or an offset in another one.
+/// Nothing stands for code that is not in the file.
+fn linkDebugTarget(&link nativeLink, object u64, index u64) u64 {
+    var owner = object
+    if index >= link.objects.at(object * linkObjectFields() + 4) {
+        linkFail(&link)
+        return 0
+    }
+    if index == 0 return 0
+    const global = link.symbols.at(link.objects.at(object * linkObjectFields() + 8) + index)
+    var symbol = link.objects.at(object * linkObjectFields() + 3) + index * 24
+    if global != 0 {
+        if linkGlobal(&link, global - 1, 3) < 2 return linkGlobal(&link, global - 1, 11)
+        owner = linkGlobal(&link, global - 1, 4)
+        symbol = linkGlobal(&link, global - 1, 5)
+    }
+    const section = linkHalf(symbol + 6)
+    if section == 0 || section >= link.objects.at(owner * linkObjectFields() + 2) {
+        linkFail(&link)
+        return 0
+    }
+    const at = (link.objects.at(owner * linkObjectFields() + 1) + section) * linkSectionFields()
+    if link.sections.at(at + 2) == 0 return 0
+    // Variables of a thread have an offset instead of an address.
+    if (link.sections.at(at + 7) & 0x400) != 0 {
+        linkFail(&link)
+        return 0
+    }
+    link.sections.at(at + 6) + linkLong(symbol + 8)
+}
+
+fn linkWriteDebug(&link nativeLink, &debug linkDebug, &image linkImage) void {
+    var i u64 = 0
+    while i < debug.inputs.len() && !link.failed {
+        const object = debug.inputs.at(i)
+        const at = debug.inputs.at(i + 1) * linkSectionFields()
+        const place = debug.places.at(debug.inputs.at(i + 2)) + link.sections.at(at + 6)
+        const size = link.sections.at(at + 1)
+        i += 3
+        image.copy(place, link.sections.at(at), size)
+        const relocations = link.sections.at(at + 4)
+        const count = link.sections.at(at + 5)
+        var k u64 = 0
+        while k < count && !link.failed {
+            const relocation = relocations + k * 24
+            k += 1
+            const offset = linkLong(relocation)
+            const type = linkLong(relocation + 8) & 0xffffffff
+            if type == 0 continue
+            const width u64 = if type == 1 { 8 } else { 4 }
+            if type != 1 && type != 10 || width > size || offset > size - width {
+                linkFail(&link)
+                return
+            }
+            const target = linkDebugTarget(&link, object, linkLong(relocation + 8) >> 32)
+            const value = linkWrap(target, linkLong(relocation + 16))
+            if width == 4 && value >> 32 != 0 { linkFail(&link) }
+            image.put(place + offset, value, width)
+        }
+    }
+}
+
+/// Write the headers from a number on, and the names behind a table at an address.
+fn linkDebugHeaders(
+    &debug linkDebug,
+    &image linkImage,
+    headers u64,
+    first u64,
+    table u64,
+    offset u64
+) void {
+    var next = offset
+    var i u64 = 0
+    while i < debug.groups.len() {
+        const length = debug.groups.at(i + 1)
+        const title = debug.groups.at(i)
+        const strings = linkNamed(title, length, ".debug_str") ||
+            linkNamed(title, length, ".debug_line_str")
+        const flags u64 = if strings { 0x30 } else { 0 }
+        const stride u64 = if strings { 1 } else { 0 }
+        linkWriteSectionHeader(&image, headers, first + i / 4, 1, flags, debug.places.at(i / 4),
+            debug.groups.at(i + 2), 0, 0, debug.groups.at(i + 3), stride)
+        image.put(headers + (first + i / 4) * 64, next, 4)
+        image.copy(table + next, title, length)
+        next += length + 1
+        i += 4
+    }
+}

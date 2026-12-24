@@ -1,0 +1,54 @@
+struct Pair {
+    A i32
+    B i32
+}
+
+struct Triple {
+    A u64
+    B u64
+    C u8
+}
+
+enum Shade {
+    Red
+    Green
+}
+
+enum Choice {
+    Number(i32)
+    Real(f64)
+    Nothing
+}
+
+fn isPresent<T>(value Option<T>) bool {
+    match value {
+        Some(_): true
+        None: false
+    }
+}
+
+fn IsPresent<T>(value Option<T>) bool { isPresent(value) }
+
+fn count(wanted bool) i32 {
+    if wanted { 1 } else { 0 }
+}
+
+fn main() i32 {
+    const pair Option<Pair> = .Some(Pair { A = 1 B = 2 })
+    const triple Option<Triple> = .Some(Triple { A = 1 B = 2 C = 3 })
+    const shade Option<Shade> = .Some(.Green)
+    const choice Option<Choice> = .Some(.Number(3))
+    const nested Option<Option<i32>> = .Some(.None)
+    const flag Option<bool> = .Some(false)
+    const word Option<u64> = .Some(7)
+    const text Option<String> = .Some("a" + "b")
+    const none Option<Pair> = .None
+    const code Option<fn(i32) i32> = .Some(fn(value i32) i32 { value + 1 })
+    const list Option< [2]i32> = .Some([1, 2])
+    var total = count(IsPresent(pair)) + count(IsPresent(triple)) + count(IsPresent(shade))
+    total += count(IsPresent(choice)) + count(IsPresent(nested)) + count(IsPresent(flag))
+    total += count(IsPresent(word)) + count(IsPresent(text)) + count(IsPresent(none))
+    total += count(IsPresent(code)) + count(IsPresent(list))
+    if total != 10 return 1
+    0
+}

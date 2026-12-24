@@ -1,0 +1,36 @@
+struct Note {
+    Name String
+
+    fn drop(&self) void { print("drop " + self.Name) }
+}
+
+enum Word {
+    Text(String)
+    Kept(own Note)
+}
+
+fn kept(name String) Word {.Kept(own Note { Name = name + "!" }) }
+
+fn show(value Word) String {
+    match value {
+        Text(found): "" + found
+        Kept(note): "" + note.Name
+    }
+}
+
+fn both(left Word, right Word) String { show(left) + show(right) }
+
+fn run(stop bool) i32 {
+    print(both(kept("a"), if stop {
+        print("stop")
+        return 1
+        kept("c")
+    } else { kept("b") }))
+    2
+}
+
+fn main() i32 {
+    if run(true) != 1 return 1
+    if run(false) != 2 return 2
+    0
+}

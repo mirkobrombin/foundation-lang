@@ -1,0 +1,355 @@
+package foundation.compiler
+
+import std.text
+
+/// What an entry refers to by its number.
+enum nativeAwaited {
+    Type
+    Inlined
+    Function
+}
+
+/// Leave room for a reference to an entry that comes later.
+fn nativeWait(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    entry nativeAwaited,
+    number u64
+) void {
+    discard debug.waits.add(output.len())
+    discard debug.waits.add(match entry { Type: 0 Inlined: 1 Function: 2 })
+    discard debug.waits.add(number)
+    nativeWord(&output, 0, 4)
+}
+
+/// Types whose description names one other type.
+fn nativeDebugPoints(kind semanticTypeKind) bool {
+    match kind {
+        Raw: true
+        RawConst: true
+        Own: true
+        View: true
+        Edit: true
+        Task: true
+        Sender: true
+        Receiver: true
+        _: false
+    }
+}
+
+fn nativeDebugKind(kind semanticTypeKind) u64 {
+    match kind {
+        I8: 1
+        I16: 2
+        I32: 3
+        I64: 4
+        U8: 5
+        U16: 6
+        U32: 7
+        U64: 8
+        Isize: 9
+        Usize: 10
+        F32: 11
+        F64: 12
+        Bool: 13
+        StringValue: 14
+        Raw: 15
+        RawConst: 16
+        Array: 17
+        Slice: 18
+        Own: 19
+        View: 20
+        Edit: 21
+        StructValue: 22
+        EnumValue: 23
+        ContractValue: 24
+        Task: 25
+        Channel: 26
+        Sender: 27
+        Receiver: 28
+        Function: 29
+        _: 0
+    }
+}
+
+/// Number a type. Zero stands for no value.
+fn nativeDebugType(&debug nativeDebug, &type semanticType) u64 {
+    const kind = nativeDebugKind(type.kind)
+    if type.kind == .Void || type.kind == .Never return 0
+    var child u64 = 0
+    if type.arguments.len() == 1 {
+        var target = semanticTypeArgument(&type, 0)
+        if (type.kind == .View || type.kind == .Edit) &&
+            (target.kind == .Slice || target.kind == .ContractValue) {
+            return nativeDebugType(&debug, &target)
+        }
+        if nativeDebugPoints(type.kind) || type.kind == .Array || type.kind == .Slice {
+            child = nativeDebugType(&debug, &target)
+        }
+    }
+    const declaration = match type.kind {
+        StructValue: type.declaration
+        EnumValue: type.declaration
+        ContractValue: type.declaration
+        Array: type.declaration
+        _: 0
+    }
+    const chain = (kind + declaration * 31 + child * 1021) % 1024
+    var id = debug.typeChains.at(chain)
+    while id != 0 {
+        const at = (id - 1) * 4
+        if debug.types.at(at) == kind && debug.types.at(at + 1) == declaration &&
+            debug.types.at(at + 2) == child return id
+        id = debug.types.at(at + 3)
+    }
+    discard debug.types.add(kind)
+    discard debug.types.add(declaration)
+    discard debug.types.add(child)
+    discard debug.types.add(debug.typeChains.at(chain))
+    discard debug.typeEntries.add(0)
+    const number = debug.typeValues.add(copySemanticType(&type)) + 1
+    debug.typeChains.set(chain, number)
+    number
+}
+
+fn nativeDebugScalar(&output nativeBuffer, name String, encoding u64, size u64) void {
+    nativeEntryStart(&output, .Basic)
+    nativeTerminatedText(&output, name)
+    nativeWord(&output, encoding, 1)
+    nativeUnsigned(&output, size)
+}
+
+fn nativeDebugMember(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    name String,
+    &type semanticType,
+    offset u64
+) void {
+    const number = nativeDebugType(&debug, &type)
+    if number == 0 return
+    nativeEntryStart(&output, .Member)
+    nativeTerminatedText(&output, name)
+    nativeWait(&debug, &output, .Type, number)
+    nativeUnsigned(&output, offset)
+}
+
+fn nativeDebugRecord(&output nativeBuffer, name String, size u64) void {
+    nativeEntryStart(&output, .Record)
+    nativeTerminatedText(&output, name)
+    nativeUnsigned(&output, size)
+}
+
+fn nativeDebugPointer(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    name String,
+    target u64
+) void {
+    const entry = if target == 0 { nativeEntry.PointerToNothing } else { nativeEntry.Pointer }
+    nativeEntryStart(&output, entry)
+    nativeTerminatedText(&output, name)
+    nativeUnsigned(&output, 8)
+    if target != 0 { nativeWait(&debug, &output, .Type, target) }
+}
+
+fn nativeDebugStruct(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64
+) bool {
+    const plan = nativeRecordLayout(&machine, &program, id, 0) else { return false }
+    var declaration = cStructAt(&program, id)
+    if declaration.fields.len() != plan.count return false
+    const line = declaration.sourceSpan.line
+    const file u64 = if line == 0 { 0 } else {
+        nativeDebugFile(&debug, &program, declaration.sourceSpan.source, "")
+    }
+    if file == 0 { nativeDebugRecord(&output, declaration.name, plan.size) } else {
+        nativeEntryStart(&output, .RecordAt)
+        nativeTerminatedText(&output, declaration.name)
+        nativeUnsigned(&output, plan.size)
+        nativeUnsigned(&output, file - 1)
+        nativeUnsigned(&output, line)
+    }
+    var i u64 = 0
+    while i < plan.count {
+        const taken = declaration.fields.take(i) else { return false }
+        var field = taken
+        const storage = irFieldAt(&machine, plan, i)
+        var type = copySemanticType(&field.type)
+        if storage.bits == 0 {
+            nativeDebugMember(&debug, &output, field.name, &type, storage.offset)
+        } else {
+            nativeEntryStart(&output, .MemberBits)
+            nativeTerminatedText(&output, field.name)
+            const number = nativeDebugType(&debug, &type)
+            nativeWait(&debug, &output, .Type, number)
+            nativeUnsigned(&output, storage.offset * 8 + storage.bitOffset)
+            nativeUnsigned(&output, storage.bits)
+        }
+        declaration.fields.restore(i, $field)
+        i += 1
+    }
+    nativeWord(&output, 0, 1)
+    true
+}
+
+fn nativeDebugEnum(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) bool {
+    const id = type.declaration
+    if id >= machine.variantOffsets.len() return false
+    const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
+    const offset = cU64At(&machine.variantOffsets, id)
+    var declaration = cEnumAt(&program, id)
+    nativeDebugRecord(&output, declaration.name, storage.stride)
+    var tag = newSemanticType(.U32)
+    nativeDebugMember(&debug, &output, "tag", &tag, 0)
+    var i u64 = 0
+    while i < declaration.variants.len() {
+        const taken = declaration.variants.take(i) else { return false }
+        var variant = taken
+        match replace variant.payload with .None {
+            None: {}
+            Some(found): {
+                var payload = found
+                nativeDebugMember(&debug, &output, variant.name, &payload, offset)
+                variant.payload = .Some(payload)
+            }
+        }
+        declaration.variants.restore(i, $variant)
+        i += 1
+    }
+    nativeWord(&output, 0, 1)
+    true
+}
+
+/// Write the entry of a type.
+fn nativeDebugDescribe(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    &machine nativeMachine,
+    &program firProgram,
+    number u64
+) void {
+    const taken = debug.typeValues.take(number - 1) else { return }
+    var held = taken
+    var type = copySemanticType(&held)
+    debug.typeValues.restore(number - 1, $held)
+    const child = debug.types.at((number - 1) * 4 + 2)
+    const name = llvmDebugTypeName(&program, &type)
+    if nativeDebugPoints(type.kind) {
+        nativeDebugPointer(&debug, &output, name, child)
+        return
+    }
+    match type.kind {
+        I8: {
+            nativeDebugScalar(&output, name, 5, 1)
+            return
+        }
+        I16: {
+            nativeDebugScalar(&output, name, 5, 2)
+            return
+        }
+        I32: {
+            nativeDebugScalar(&output, name, 5, 4)
+            return
+        }
+        I64: {
+            nativeDebugScalar(&output, name, 5, 8)
+            return
+        }
+        Isize: {
+            nativeDebugScalar(&output, name, 5, 8)
+            return
+        }
+        U8: {
+            nativeDebugScalar(&output, name, 7, 1)
+            return
+        }
+        U16: {
+            nativeDebugScalar(&output, name, 7, 2)
+            return
+        }
+        U32: {
+            nativeDebugScalar(&output, name, 7, 4)
+            return
+        }
+        U64: {
+            nativeDebugScalar(&output, name, 7, 8)
+            return
+        }
+        Usize: {
+            nativeDebugScalar(&output, name, 7, 8)
+            return
+        }
+        F32: {
+            nativeDebugScalar(&output, name, 4, 4)
+            return
+        }
+        F64: {
+            nativeDebugScalar(&output, name, 4, 8)
+            return
+        }
+        Bool: {
+            nativeDebugScalar(&output, name, 2, 1)
+            return
+        }
+        StringValue: {
+            var byte = newSemanticType(.U8)
+            var length = newSemanticType(.Usize)
+            var data = newSemanticType(.Raw)
+            discard data.arguments.add(newSemanticType(.U8))
+            nativeDebugRecord(&output, "String", 24)
+            nativeDebugMember(&debug, &output, "data", &data, 0)
+            nativeDebugMember(&debug, &output, "length", &length, 8)
+            nativeDebugMember(&debug, &output, "owned", &byte, 16)
+            nativeWord(&output, 0, 1)
+            return
+        }
+        Slice: {
+            var length = newSemanticType(.Usize)
+            var data = newSemanticType(.Raw)
+            if type.arguments.len() == 1 {
+                discard data.arguments.add(semanticTypeArgument(&type, 0))
+            }
+            nativeDebugRecord(&output, name, 16)
+            nativeDebugMember(&debug, &output, "data", &data, 0)
+            nativeDebugMember(&debug, &output, "length", &length, 8)
+            nativeWord(&output, 0, 1)
+            return
+        }
+        ContractValue: {
+            var data = newSemanticType(.Raw)
+            nativeDebugRecord(&output, name, 16)
+            nativeDebugMember(&debug, &output, "data", &data, 0)
+            nativeDebugMember(&debug, &output, "methods", &data, 8)
+            nativeWord(&output, 0, 1)
+            return
+        }
+        Array: {
+            if child != 0 {
+                nativeEntryStart(&output, .Array)
+                nativeWait(&debug, &output, .Type, child)
+                nativeEntryStart(&output, .Bound)
+                nativeUnsigned(&output, type.declaration)
+                nativeWord(&output, 0, 1)
+                return
+            }
+        }
+        StructValue: {
+            if nativeDebugStruct(&debug, &output, &machine, &program, type.declaration) return
+        }
+        EnumValue: { if nativeDebugEnum(&debug, &output, &machine, &program, &type) return }
+        _: {}
+    }
+    nativeEntryStart(&output, .Unspecified)
+    nativeTerminatedText(&output, name)
+}

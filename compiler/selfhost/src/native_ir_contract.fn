@@ -1,0 +1,320 @@
+package foundation.compiler
+
+/// A contract is two words: its receiver, and a table with the routine that
+/// releases an owned receiver and the code of every method, which takes the
+/// receiver first. An owner of a contract holds both words in a block.
+fn irContractFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    first u64
+) Option<bool> {
+    const source = irPeel(&function, id)
+    match nativeOperand(&function, source) {
+        ContractValue(item): {
+            var conversion = item
+            return .Some(irLendContract(
+                    &b, &machine, &program, &function, &conversion, first))
+        }
+        _: {}
+    }
+    var type = cExpressionTypeAt(&function, source)
+    const owned = monomorphU64Present(nativeContractOwner(&type))
+    if irNamesPlace(&function, source) {
+        const place = irLocate(&b, &machine, &program, &function, source) else { return .None }
+        if owned {
+            const block = irReadWord(&b, place, .U64)
+            irReadContract(&b, block, first)
+            return .Some(true)
+        }
+        const shape = irPairShape(&program)
+        return .Some(irCopyFields(&b, &machine, &program, shape, place, .Register(first)))
+    }
+    if !owned return .None
+    const slot = irOwedValue(&b, &machine, &program, &function, source) else {
+        return .Some(false)
+    }
+    const block = irLoad(&b, slot, .U64)
+    irReadContract(&b, block, first)
+    .Some(true)
+}
+
+/// Read both words of an owned contract.
+fn irReadContract(&b irBuilder, block irValue, first u64) void {
+    const held = b.hold(block)
+    const object = irBehind(irValue { register = held.register })
+    const value = irLoad(&b, object, .U64)
+    b.move(first, value)
+    const table = irLoad(&b, irShifted(object, 8), .U64)
+    b.move(first + 1, table)
+}
+
+/// Look at a value that stays where it is through a contract.
+fn irLendContract(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &conversion firContractExpression,
+    first u64
+) bool {
+    var target = copySemanticType(&conversion.concreteType)
+    const passed = irLend(&b, &machine, &program, &function, conversion.value, &target,
+        false, true) else { return false }
+    const value = match passed.argument {
+        Loan(place): match place {
+            Memory(address): irAddress(&b, address)
+            Register(found): { discard found return false }
+        }
+        _: { return false }
+    }
+    const table = irNameTable(&b, &machine, &conversion) else { return false }
+    b.move(first, value)
+    b.move(first + 1, table)
+    true
+}
+
+/// Put a value and its table into a block of their own.
+fn irOwnContract(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &conversion firContractExpression,
+    place irMemory,
+    span sourceSpan
+) bool {
+    const holder = b.claim(8)
+    if !irConstruct(&b, &machine, &program, &function, conversion.value, holder) return false
+    if !b.open return true
+    const value = irLoad(&b, holder, .U64)
+    const block = irAllocateBytes(&b, 16, span) else { return false }
+    const object = irBehind(block)
+    irStore(&b, object, 8, value)
+    const table = irNameTable(&b, &machine, &conversion) else { return false }
+    irStore(&b, irShifted(object, 8), 8, table)
+    irStore(&b, place, 8, block)
+    true
+}
+
+/// The address of the table for a type and a contract. The table itself is
+/// written once, after the functions that use it.
+fn irNameTable(
+    &b irBuilder,
+    &machine nativeMachine,
+    &conversion firContractExpression
+) Option<irValue> {
+    if conversion.concreteType.kind != .StructValue return .None
+    const surface = conversion.contractType.declaration
+    const record = conversion.concreteType.declaration
+    const key = nativeTableKey(surface, record, surface)
+    const next = machine.tables.targets.len()
+    if addSemanticTableSymbol(&machine.tables.uses, key, next) {
+        discard machine.tables.targets.add(
+            copyFirContractMethodTargetArena(&conversion.methodTargets))
+    }
+    .Some(irTableAddress(&b, surface, record, surface))
+}
+
+fn irTableAddress(&b irBuilder, surface u64, record u64, origin u64) irValue {
+    b.define(irInstruction {
+        operation = .Name
+        condition = 6
+        literal = surface
+        width = record
+        other = origin
+    })
+}
+
+/// Evaluate the object of a method call. A method that takes its receiver
+/// leaves an empty object, which ends after the call.
+fn irReceiver(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    id u64
+) Option<irPassed> {
+    const method = nativeSelectedMethod(&machine, &call) else { return .None }
+    const first = irAllocatePair(&b)
+    const passed = irPassed {
+        argument = .Fields(first)
+        compound = true
+        shape = irPairShape(&program)
+    }
+    if method.consumes {
+        var type = cExpressionTypeAt(&function, id)
+        const owner = nativeContractOwner(&type) else { return .None }
+        if owner != call.contractID return .None
+        const slot = irOwedValue(&b, &machine, &program, &function, id) else { return .None }
+        const block = b.hold(irLoad(&b, slot, .U64))
+        irReadContract(&b, block, first)
+        irStore(&b, irBehind(block), 8, irValue {})
+        return .Some(passed)
+    }
+    const read = irContractFields(&b, &machine, &program, &function, id, first) else {
+        if !irRecord(&b, &machine, &program, &function, id, first) return .None
+        return .Some(passed)
+    }
+    if !read return .None
+    .Some(passed)
+}
+
+fn irCallContract(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &call firCallExpression,
+    &given arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    const method = nativeSelectedMethod(&machine, &call) else { return .None }
+    if method.count != given.len() return .None
+    const first = match irReadPassed(&given, 0).argument {
+        Fields(found): found
+        _: { return .None }
+    }
+    var types = nativeMethodTypes(&program, call.contractID, call.method)
+    var values = newArena<irPassed>()
+    var i u64 = 1
+    while i < given.len() {
+        discard values.add(irReadPassed(&given, i))
+        i += 1
+    }
+    const table = irBehind(irValue { register = first + 1 })
+    var extra = irValues {}
+    discard extra.add(irLoad(&b, irShifted(table, 8 + call.method * 8), .U64))
+    discard extra.add(irValue {})
+    irPublicCall(&b, &machine, &program, irCall { entry = .Code }, .Some(irValue { register = first }),
+        &types, &values, &extra, &type, sink, .Some(span))
+}
+
+/// Whether the code of a method can stand in a table. Then the receiver is its
+/// first word and every other argument is one word that needs no care.
+fn irOpenMethod(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    if irCrosses(&machine, &program, &function.returnType) return false
+    var i u64 = 1
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        if type.kind == .Bool || irCrosses(&machine, &program, &type) return false
+    }
+    true
+}
+
+/// The entry of a method for a table, when the method takes something else
+/// than the receiver of the table, or its arguments in another form.
+fn irMethodEntry(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &target firContractMethodTarget,
+    surface u64,
+    record u64
+) Option<irUnit> {
+    if function.parameters.len() == 0 return .None
+    const place = nativeNoPlace()
+    var b = irOpenPart(place)
+    var type = copySemanticType(&function.returnType)
+    const opened = irOpenGate(&b, &machine, &program, &type, true) else { return .None }
+    var gate = opened
+    const receiver = irMethodReceiver(&b, &machine, &program, &function, &target,
+        surface, record, gate.environment) else { return .None }
+    var values = newArena<irPassed>()
+    discard values.add(receiver)
+    var i u64 = 1
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var parameter = cLocalTypeAt(&function, local)
+        i += 1
+        const passed = irTakePublic(
+            &b, &machine, &program, &parameter, &gate.crossing) else { return .None }
+        discard values.add(passed)
+    }
+    const carrier = irCarrierOf(&machine, &program, &type)
+    var slot = irBehind(gate.pointer)
+    const sink = irResultSink(&b, &machine, &program, carrier, gate.pointer, &slot) else {
+        return .None
+    }
+    const entry = irCall { function = target.function leaf = true }
+    var extra = irValues {}
+    const answer = irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink,
+        place) else { return .None }
+    if function.diverges && b.open {
+        b.emit(irInstruction { operation = .Panic })
+        b.finish()
+    }
+    if !b.open return .Some(replace b.unit with irUnit {})
+    const kept = b.hold(answer)
+    irCloseGate(&b, &machine, &program, &type, &gate, sink, slot, kept)
+}
+
+/// The receiver of a method: the value of the table, a part of it that does the
+/// work, or the value as the contract that brings a default method.
+fn irMethodReceiver(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &target firContractMethodTarget,
+    surface u64,
+    record u64,
+    value irValue
+) Option<irPassed> {
+    if target.contractDefault {
+        const first = irAllocatePair(&b)
+        b.move(first, value)
+        b.move(first + 1, irTableAddress(
+                &b, surface, record, target.defaultContract.declaration))
+        return .Some(irPassed {
+            argument = .Fields(first)
+            compound = true
+            shape = irPairShape(&program)
+        })
+    }
+    const local = cU64At(&function.parameters, 0)
+    if cLocalTypeAt(&function, local).kind == .Own {
+        if target.delegatePath.len() != 0 return .None
+        return .Some(irPassed { argument = .Word(value) })
+    }
+    var receiver = irBehind(value)
+    var owner = record
+    var i u64 = 0
+    while i < target.delegatePath.len() {
+        const field = cU64At(&target.delegatePath, i)
+        const member = irMember(&machine, &program, owner, field) else { return .None }
+        receiver = irShifted(receiver, member.offset)
+        owner = match member.cleanup {
+            Embedded(inner): inner
+            Pointer(inner): {
+                receiver = irBehind(irLoad(&b, receiver, .U64))
+                inner
+            }
+            _: { return .None }
+        }
+        i += 1
+    }
+    .Some(irPassed { argument = .Loan(.Memory(receiver)) })
+}
+
+/// The routine of a table, which releases a receiver that nothing consumed.
+fn irReceiverRelease(&machine nativeMachine, record u64) Option<irUnit> {
+    const place = nativeNoPlace()
+    var b = irOpenPart(place)
+    const value = irPartParameter(&b)
+    const slot = b.claim(8)
+    irStore(&b, slot, 8, value)
+    const storage = nativeStorage { stride = 8 cleanup = .Pointer(record) }
+    if !irDropAt(&b, &machine, slot, storage) return .None
+    .Some(irClosePart(&b, irValue {}, false))
+}

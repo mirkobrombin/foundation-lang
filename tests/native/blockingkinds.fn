@@ -1,0 +1,193 @@
+import std.format
+
+@layout(c)
+struct Point {
+    X i32
+    Y f64
+}
+
+@blocking
+extern c fn blend(
+    a f64, b f32, c i32, d f64, e f64, f f64, g f64, h f64, i f64, j f64, k f32, l i64,
+    m u8, n i16, o u32, p usize, q bool, r i32, s f64
+) f64 as kinds_blend
+
+@blocking
+extern c fn tiny(value u64) i8 as kinds_i8
+
+@blocking
+extern c fn byte(value u64) u8 as kinds_u8
+
+@blocking
+extern c fn short(value u64) i16 as kinds_i16
+
+@blocking
+extern c fn half(value u64) u16 as kinds_u16
+
+@blocking
+extern c fn word(value u64) u32 as kinds_u32
+
+@blocking
+extern c fn wide(value u64) i64 as kinds_i64
+
+@blocking
+extern c fn whole(value u64) u64 as kinds_u64
+
+@blocking
+extern c fn offset(value u64) isize as kinds_isize
+
+@blocking
+extern c fn size(value u64) usize as kinds_usize
+
+@blocking
+extern c fn large(value u64) bool as kinds_bool
+
+@blocking
+extern c fn quarter(value u64) f32 as kinds_f32
+
+@blocking
+extern c fn eighth(value u64) f64 as kinds_f64
+
+extern c fn plainTiny(value u64) i8 as kinds_plain_i8
+
+extern c fn plainByte(value u64) u8 as kinds_plain_u8
+
+extern c fn plainShort(value u64) i16 as kinds_plain_i16
+
+extern c fn plainHalf(value u64) u16 as kinds_plain_u16
+
+@blocking
+extern c fn allocate(count usize, fill u8) *u8 as kinds_allocate
+
+@blocking
+extern c fn skip(block *const u8, count usize) *const u8 as kinds_skip
+
+@blocking
+extern c fn sum(block *const u8, count usize) i32 as kinds_sum
+
+@blocking
+extern c fn release(block *u8) void as kinds_release
+
+@blocking
+extern c fn change(&integer i32, &flag bool, &real f64, &byte u8) void as kinds_edit
+
+@blocking
+extern c fn measure(point Point) f64 as kinds_read
+
+@blocking
+extern c fn shift(&point Point, x i32, y f64) void as kinds_move
+
+@blocking
+extern c fn length(text String, extra i32) usize as kinds_length
+
+@blocking
+extern c fn scaled(scale f64, count u64) String as kinds_text
+
+task floats() f64 {
+    const result = blend(
+        1.5, 2.5, 3, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12, 13, -14, 15, 16, true, -18, 19.5)
+    result
+}
+
+task integers(value u64) i32 {
+    const a = tiny(value)
+    const b = byte(value)
+    const c = short(value)
+    const d = half(value)
+    const e = word(value)
+    print(format.I8(a) + " " + format.U8(b) + " " + format.I16(c) + " " + format.U16(d) + " " +
+        format.U32(e))
+    print(format.I64(i64.From(a)) + " " + format.U64(u64.From(b)) + " " + format.I64(i64.From(c)) +
+        " " + format.U64(u64.From(d)) + " " + format.U64(u64.From(e)))
+    const f = wide(value)
+    const g = whole(value)
+    const h = offset(value)
+    const i = size(value)
+    const j = large(value)
+    print(format.I64(f) + " " + format.U64(g) + " " + format.Isize(h) + " " + format.Usize(i) +
+        " " + format.Bool(j))
+    const k = quarter(10)
+    const l = eighth(10)
+    print(format.F32(k) + " " + format.F64(l))
+    0
+}
+
+task pointers() i32 {
+    // SAFETY: the block outlives every call and is released once.
+    unsafe {
+        const block = allocate(8, 3)
+        *(block + 7) = 9
+        const total = sum(block, 8)
+        const rest = skip(block, 6)
+        const tail = sum(rest, 2)
+        release(block)
+        return total * 100 + tail
+    }
+}
+
+task edits() i32 {
+    var integer i32 = 1
+    var flag = false
+    var real = 1.5
+    var byte u8 = 4
+    change(&integer, &flag, &real, &byte)
+    discard change(&integer, &flag, &real, &byte)
+    print(format.I32(integer) + " " + format.Bool(flag) + " " + format.F64(real) + " " +
+        format.U8(byte))
+    0
+}
+
+struct Box {
+    Name String
+    Corner Point
+}
+
+task records($name String) i32 {
+    var point = Point { X = 3 Y = 0.5 }
+    shift(&point, 4, 1.25)
+    const first = measure(point)
+    var held = Box { Name = name + "!" Corner = Point { X = 1 Y = 2.0 } }
+    shift(&held.Corner, -2, 0.5)
+    const second = measure(held.Corner)
+    const letters = length(held.Name, 1)
+    const direct = length(name, 2)
+    print(format.F64(first) + " " + format.F64(second) + " " + format.Usize(letters) + " " +
+        format.Usize(direct))
+    0
+}
+
+task texts() i32 {
+    const text = scaled(0.5, 22)
+    print(text)
+    discard scaled(0.25, 24)
+    discard byte(300)
+    discard quarter(3)
+    const last = scaled(1.0, 6)
+    print(last)
+    0
+}
+
+fn plain(value u64) void {
+    print(format.I64(i64.From(plainTiny(value))) + " " + format.U64(u64.From(plainByte(value))) +
+        " " + format.I64(i64.From(plainShort(value))) + " " +
+        format.U64(u64.From(plainHalf(value))))
+}
+
+fn main() i32 {
+    const blended = spawn floats()
+    const real = $blended.wait()
+    print(format.F64(real))
+    const numbers = spawn integers(18446744073709486983)
+    if $numbers.wait() != 0 return 1
+    plain(18446744073709486983)
+    const memory = spawn pointers()
+    if $memory.wait() != 3012 return 2
+    const changed = spawn edits()
+    if $changed.wait() != 0 return 3
+    const text = "name" + ""
+    const moved = spawn records($text)
+    if $moved.wait() != 0 return 4
+    const written = spawn texts()
+    if $written.wait() != 0 return 5
+    0
+}

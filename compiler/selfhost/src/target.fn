@@ -35,10 +35,16 @@ fn hostTargetArchitecture() String {
     }
 }
 
+/// The name of a processor that the native backend knows.
+fn nativeProcessor(architecture String) Option<String> {
+    if architecture == "amd64" || architecture == "x86_64" return .Some("x86_64")
+    if architecture == "arm64" || architecture == "aarch64" return .Some("aarch64")
+    .None
+}
+
 fn nativeHostSupported() bool {
     if !sameTarget(hostTargetPlatform(), .Linux) return false
-    const architecture = hostTargetArchitecture()
-    architecture == "amd64" || architecture == "x86_64"
+    optionStringPresent(nativeProcessor(hostTargetArchitecture()))
 }
 
 fn hostTargetPlatform() targetPlatform {

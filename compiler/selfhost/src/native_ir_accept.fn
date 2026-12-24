@@ -1,81 +1,20 @@
 package foundation.compiler
 
 fn irWordKind(kind semanticTypeKind) bool {
-    nativeScalar(kind) || kind == .F64 || kind == .Raw || kind == .RawConst
-}
-
-fn irFieldKind(&program firProgram, declaration u64, field u64) semanticTypeKind {
-    const selected = program.structs.take(declaration) else { panic("struct slot is empty") }
-    var record = selected
-    const member = record.fields.take(field) else { panic("struct field slot is empty") }
-    const kind = member.type.kind
-    record.fields.restore(field, $member)
-    program.structs.restore(declaration, $record)
-    kind
-}
-
-fn irFieldAt(&machine nativeMachine, plan nativeRecordPlan, field u64) nativeStorage {
-    const storage = machine.fields.take(plan.start + field) else {
-        panic("native record field is missing")
-    }
-    machine.fields.restore(plan.start + field, storage)
-    storage
-}
-
-/// A record can live in registers when every field is one plain word.
-fn irRecordPlan(
-    &machine nativeMachine,
-    &program firProgram,
-    &type semanticType
-) Option<nativeRecordPlan> {
-    if type.kind != .StructValue || type.arguments.len() != 0 return .None
-    const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return .None }
-    if plan.guarded || plan.managed || plan.cUnion || plan.byteAddressed || plan.loanOnly ||
-        plan.count == 0 || plan.count > 8 return .None
-    var i u64 = 0
-    while i < plan.count {
-        const storage = irFieldAt(&machine, plan, i)
-        if storage.count != 1 || storage.bits != 0 ||
-            !irWordKind(irFieldKind(&program, type.declaration, i)) return .None
-        i += 1
-    }
-    .Some(plan)
-}
-
-fn irLoan(&machine nativeMachine, &program firProgram, &type semanticType) bool {
-    if !firRecordLoan(&type) {
-        const kind = firLoanKind(&type) else { return false }
-        return irWordKind(kind)
-    }
-    var record = semanticTypeArgument(&type, 0)
-    irRecordPresent(irRecordPlan(&machine, &program, &record))
-}
-
-fn irRecordPresent(plan Option<nativeRecordPlan>) bool {
-    match plan { Some(found): { discard found true } None: false }
-}
-
-fn irAcceptedType(
-    &machine nativeMachine,
-    &program firProgram,
-    &type semanticType,
-    loan bool
-) bool {
-    if irWordKind(type.kind) return true
-    if type.kind == .StructValue {
-        return irRecordPresent(irRecordPlan(&machine, &program, &type))
-    }
-    loan && irLoan(&machine, &program, &type)
+    nativeScalar(kind) || firFloatingKind(kind) || kind == .Raw || kind == .RawConst
 }
 
 fn irOrdinaryFunction(&function firFunction) bool {
-    !function.generic && function.typeParameterCount == 0 && !function.variadic &&
-        !function.closure && !function.taskFunction && !function.blocking &&
-        !function.callback && !function.sessionImport && !function.sharedImport &&
-        !function.sharedExport && !function.sessionDefinition
+    !function.taskFunction && irPlainFunction(&function)
 }
 
-fn irArgumentLimit() u64 { 24 }
+fn irPlainFunction(&function firFunction) bool {
+    function.typeParameterCount == 0 && !function.variadic && !function.blocking &&
+        !function.callback && !function.sessionImport && !function.sharedImport &&
+        !function.sessionDefinition
+}
+
+fn irArgumentLimit() u64 { 4096 }
 
 /// The mathematical function that an immutable local names for its whole life.
 fn irNamedOperation(&program firProgram, &function firFunction, local u64) Option<u64> {
@@ -141,9 +80,10 @@ fn irAcceptedLocals(&machine nativeMachine, &program firProgram, &function firFu
     var i u64 = 0
     while i < function.locals.len() {
         const local = cLocalAt(&function, i)
-        if local.captured || local.sessionImport || local.sessionSlot != "" return false
+        if local.sessionImport || local.sessionSlot != "" return false
         var type = cLocalTypeAt(&function, i)
-        if !irAcceptedType(&machine, &program, &type, true) && !irErrorLocal(&function, i) &&
+        if type.kind != .Void && type.kind != .Never &&
+            !irAcceptedType(&machine, &program, &type) && !irErrorLocal(&function, i) &&
             !irNamed(irNamedOperation(&program, &function, i)) return false
         i += 1
     }
@@ -172,12 +112,25 @@ fn irAcceptedCall(
 ) bool {
     match call.kind {
         Panic: { return true }
+        Print: { return level == 0 }
+        Len: { return true }
         Null: { return true }
         IsNull: { return true }
+        CString: { return true }
+        AddressOf: { return level == 0 }
+        CopyMemory: { return true }
+        SetMemory: { return true }
         PointerCast: { return true }
         PointerFromAddress: { return true }
         PointerAddress: { return true }
+        VolatileRead: { return true }
+        VolatileWrite: { return true }
+        DataAddress: { return true }
+        Syscall: { return level == 0 }
+        CCallback: { return level == 0 }
         NumericConversion: { return true }
+        FunctionValue: { return level == 0 }
+        ContractValue: { return level == 0 }
         Function: {}
         _: { return false }
     }
@@ -197,33 +150,28 @@ fn irAcceptedCall(
 }
 
 enum irForm {
-    Text
     Plain
+    // Something that needs the frame of its function, such as an allocation.
+    Framed
     Call
     Refused
 }
 
 fn irAcceptedForm(&value firExpressionValue) irForm {
     match value {
-        Integer(item): { discard item irForm.Plain }
-        Boolean(item): { discard item irForm.Plain }
-        Floating(item): { discard item irForm.Plain }
-        StringValue(item): { discard item irForm.Text }
-        Local(item): { discard item irForm.Plain }
-        Read(item): { discard item irForm.Plain }
-        Move(item): { discard item irForm.Plain }
-        Ownership(item): { discard item irForm.Plain }
-        Binary(item): { discard item irForm.Plain }
-        Field(item): { discard item irForm.Plain }
-        Conditional(item): { discard item irForm.Plain }
-        StructValue(item): { discard item irForm.Plain }
-        Unary(item): match item.operation {
-            Empty: .Refused
-            _: .Plain
-        }
+        Closure(item): if item.captures.len() == 0 { irForm.Plain } else { irForm.Framed }
+        ContractValue(item): { discard item irForm.Framed }
+        Ownership(item): if firOwnershipOwn(item.operation) { irForm.Framed } else { irForm.Plain }
         Call(item): { discard item irForm.Call }
-        FunctionValue(item): { discard item irForm.Plain }
-        _: .Refused
+        Spawn(item): { discard item irForm.Framed }
+        TaskWait(item): { discard item irForm.Framed }
+        BlockingCall(item): { discard item irForm.Framed }
+        CallbackCall(item): { discard item irForm.Framed }
+        ChannelValue(item): { discard item irForm.Framed }
+        ChannelSenderClone(item): { discard item irForm.Framed }
+        ChannelSend(item): { discard item irForm.Framed }
+        ChannelReceive(item): { discard item irForm.Framed }
+        _: .Plain
     }
 }
 
@@ -242,12 +190,11 @@ fn irAcceptedExpressions(
         const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
         var expression = taken
         const form = irAcceptedForm(&expression.value)
-        const typed = irWordKind(expression.type.kind) ||
-            expression.type.kind == .Void || expression.type.kind == .Never
+        const kind = expression.type.kind
         function.expressions.restore(i, $expression)
         const accepted = match form {
-            Text: { i += 1 continue }
-            Plain: true
+            Plain: level == 0 || kind != .StringValue || !irJoins(&function, i)
+            Framed: level == 0
             Refused: false
             Call: {
                 var call = match nativeOperand(&function, i) {
@@ -258,18 +205,21 @@ fn irAcceptedExpressions(
             }
         }
         if !accepted return false
-        if !typed {
-            const firExpression { value type as source span } = firExpressionAt(&function, i)
-            discard value
-            discard span
-            var type = source
-            if !irAcceptedType(&machine, &program, &type, true) &&
+        if !irWordKind(kind) && kind != .Void && kind != .Never {
+            var type = cExpressionTypeAt(&function, i)
+            if !(type.kind == .Slice && irNamesPlace(&function, i)) &&
+                !irAcceptedType(&machine, &program, &type) &&
                 !irUnkeptExpression(&function, i) &&
                 !irNamed(irOperationValue(&program, &function, i)) return false
         }
         i += 1
     }
     true
+}
+
+/// Joining two texts allocates.
+fn irJoins(&function firFunction, id u64) bool {
+    match nativeOperand(&function, id) { Binary(item): { discard item true } _: false }
 }
 
 /// A conversion that an else block unwraps, or its error.
@@ -284,30 +234,22 @@ fn irAcceptedStatements(&function firFunction) bool {
     var i u64 = 0
     while i < function.statements.len() {
         const accepted = match nativeStatementAt(&function, i) {
-            Variable(item): { discard item true }
-            LetElse(item): irCheckedPresent(irCheckedSite(&function, item.initializer))
-            Assignment(item): { discard item true }
             Expression(item): !item.display
-            Discard(item): { discard item true }
-            ReturnValue(item): item.drops.len() == 0
-            IfValue(item): { discard item true }
-            WhileValue(item): { discard item true }
-            BreakValue(item): item.drops.len() == 0
-            ContinueValue(item): item.drops.len() == 0
-            ScopedBlock(item): { discard item true }
-            UnsafeValue(item): { discard item true }
-            _: false
+            _: true
         }
         if !accepted return false
         i += 1
     }
-    i = 0
-    while i < function.blocks.len() {
-        const block = firBlockAt(&function, i)
-        if block.drops.len() != 0 return false
-        i += 1
-    }
     true
+}
+
+/// Whether the statements of a function do not describe what it does.
+fn irSynthetic(&function firFunction) bool {
+    if !irWrittenBody(&function) || localRuntimeOperation(function) != 0 return true
+    match sharedRuntimeOperation(function) {
+        Some(open): { discard open true }
+        None: false
+    }
 }
 
 /// Workflows and state machines have bodies that no statement describes.
@@ -342,14 +284,14 @@ fn irAcceptedFunction(
     &function firFunction,
     level u64
 ) bool {
-    if !function.hasBody || !irOrdinaryFunction(&function) || function.packageName == "std.shared" ||
-        localRuntimeOperation(function) != 0 ||
-        optionStringPresent(copyFirStringOption(function.testName)) return false
-    if !irWrittenBody(&function) return false
-    if function.expressions.len() > 1200 || function.locals.len() > 200 ||
-        function.parameters.len() > irArgumentLimit() || !firHasEntryBlock(&function) return false
+    const synthetic = irSynthetic(&function)
+    if !function.hasBody || !irPlainFunction(&function) || (synthetic && level != 0) ||
+        (function.taskFunction && (level != 0 || irHasCaptures(&function))) return false
+    if function.parameters.len() > irArgumentLimit() ||
+        (!synthetic && !firHasEntryBlock(&function)) return false
     if function.returnType.kind != .Void && function.returnType.kind != .Never {
-        if !irAcceptedType(&machine, &program, &function.returnType, false) return false
+        if irLoaned(&function.returnType) ||
+            !irAcceptedType(&machine, &program, &function.returnType) return false
     }
     irAcceptedLocals(&machine, &program, &function) && irAcceptedStatements(&function) &&
         irAcceptedExpressions(&machine, &program, &function, level)
@@ -364,7 +306,7 @@ fn irInlinable(
     level u64
 ) bool {
     if level > 4 || callee.expressions.len() > 160 || callee.statements.len() > 40 ||
-        callee.returnType.kind == .Never return false
+        callee.returnType.kind == .Never || callee.closure return false
     irAcceptedFunction(&machine, &program, &callee, level)
 }
 
@@ -445,12 +387,18 @@ fn irQuiet(&function firFunction, id u64, depth u64) bool {
         Integer(item): { discard item true }
         Boolean(item): { discard item true }
         Floating(item): { discard item true }
+        StringValue(item): { discard item true }
+        FunctionValue(item): { discard item true }
         Local(item): { discard item true }
         Read(item): { discard item true }
         Move(item): { discard item true }
         Field(item): irQuiet(&function, item.base, depth + 1)
         Unary(item): irQuiet(&function, item.operand, depth + 1)
         Ownership(item): irQuiet(&function, item.operand, depth + 1)
+        EnumValue(item): {
+            const payload = item.payload else { return true }
+            irQuiet(&function, payload, depth + 1)
+        }
         Binary(item): {
             irQuiet(&function, item.left, depth + 1) && irQuiet(&function, item.right, depth + 1)
         }

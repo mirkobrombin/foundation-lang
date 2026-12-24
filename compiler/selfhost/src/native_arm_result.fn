@@ -1,0 +1,103 @@
+package foundation.compiler
+
+/// How C returns a record on ARM64: up to four floats of one kind in as many
+/// vector registers, up to sixteen other bytes in two general ones, and the
+/// rest in memory, which a count of zero stands for.
+struct armResult {
+    count u64 = 0
+    width u64 = 8
+    // How many of the last ones are floats. On x86-64 a multiple of 256 stands
+    // for those that the older float unit returns.
+    reals u64 = 0
+}
+
+fn armResultOf(&program firProgram, &type semanticType) armResult {
+    const size = firMemberSize(&program, &type)
+    if size > 32 return armResult {}
+    var pieces = firCPiecesFor(&program, &type)
+    const count = pieces.offsets.len()
+    const width u64 = if count == 0 { 8 } else { cU64At(&pieces.sizes, 0) }
+    var same = count != 0 && count <= 4 && size == count * width
+    var i u64 = 0
+    while same && i < count {
+        same = cU64At(&pieces.floating, i) != 0 && cU64At(&pieces.sizes, i) == width
+        i += 1
+    }
+    if same return armResult { count = count width = width reals = count }
+    if size > 16 return armResult {}
+    armResult { count = firAlignUp(size, 8) / 8 }
+}
+
+/// Whether a call or a function that C sees follows the rules above.
+fn armRecordResult(&machine nativeMachine, foreign bool, &type semanticType) bool {
+    machine.arm && foreign && type.kind == .StructValue
+}
+
+/// Let a call or a return exchange the registers of a result with a slot.
+fn armThroughSlot(instruction irInstruction, result armResult, slot irMemory) irInstruction {
+    var item = instruction
+    item.frame = true
+    item.displacement = slot.displacement
+    item.size = result.count
+    item.width = result.width
+    item.literal = result.reals
+    item
+}
+
+/// Move a record between its slot and the place where its value belongs.
+fn armSettleRecord(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    carrier irCarrier,
+    slot irMemory,
+    sink irSink
+) bool {
+    match carrier {
+        Fields(shape): match sink {
+            Fields(first): {
+                irCopyFields(&b, &machine, &program, shape, .Memory(slot), .Register(first))
+            }
+            _: false
+        }
+        Memory(storage): match sink {
+            Memory(place): {
+                irCopyBytes(&b, slot, place, storage.stride)
+                true
+            }
+            _: false
+        }
+        _: false
+    }
+}
+
+/// Where a register of a result lies in its slot: words, vectors and the floats
+/// of the older unit. Vectors of sixteen bytes start at a multiple of that.
+fn irCellPlace(index u64, words u64, vectors u64, width u64) u64 {
+    if width != 16 return index * width
+    if index < words return index * 8
+    const start = firAlignUp(words * 8, 16)
+    const vector = index - words
+    if vector < vectors return start + vector * 16
+    start + vectors * 16 + (vector - vectors) * 8
+}
+
+/// Load or store the registers of a result, which begin with number zero.
+fn armExchangeResult(
+    &w armWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    load bool
+) void {
+    const words = item.size - item.literal
+    var i u64 = 0
+    while i < item.size {
+        const inside = irCellPlace(i, words, item.literal, item.width)
+        const place = armFrame(&w, irDisplace(item.displacement, inside))
+        const real = i >= words
+        const width u64 = if real || item.width != 16 { item.width } else { 8 }
+        const access = armAccess(width, load, false, real)
+        armTouch(&machine, access, width, if real { i - words } else { i }, place)
+        i += 1
+    }
+}

@@ -1,0 +1,769 @@
+package foundation.compiler
+
+import std.text
+
+/// One more than the number of a source file.
+fn nativeDebugFile(
+    &debug nativeDebug,
+    &program firProgram,
+    source u64,
+    path String
+) u64 {
+    while debug.sources.len() <= source { discard debug.sources.add(0) }
+    const known = debug.sources.at(source)
+    if known != 0 return known
+    const identity = if source < program.debugSources.len() {
+        cStringAt(&program.debugSources, source)
+    } else { "" }
+    const name = if identity == "" { text.Copy(path) } else { identity }
+    if name == "" return 0
+    var i u64 = 0
+    while i < debug.files.len() {
+        if cStringAt(&debug.files, i) == name {
+            debug.sources.set(source, i + 1)
+            return i + 1
+        }
+        i += 1
+    }
+    const number = debug.files.add($name) + 1
+    debug.sources.set(source, number)
+    number
+}
+
+/// The parts of the code that every scope of a function covers.
+struct nativeReach {
+    // The first and the last range of every scope, plus one.
+    heads wordTable
+    tails wordTable
+    // Start, end and the next range plus one.
+    ranges wordTable = newWordTable()
+    // The chain of the scopes in every scope, and of the names in it.
+    children wordTable
+    siblings wordTable
+    names wordTable
+    following wordTable
+}
+
+fn nativeCover(&reach nativeReach, scope u64, from u64, to u64) void {
+    const tail = reach.tails.at(scope)
+    if tail != 0 && reach.ranges.at((tail - 1) * 3 + 1) == from {
+        reach.ranges.set((tail - 1) * 3 + 1, to)
+        return
+    }
+    const id = reach.ranges.add(from) / 3 + 1
+    discard reach.ranges.add(to)
+    discard reach.ranges.add(0)
+    if tail == 0 { reach.heads.set(scope, id) } else { reach.ranges.set((tail - 1) * 3 + 2, id) }
+    reach.tails.set(scope, id)
+}
+
+/// Nine words describe a function, from the place that unit names.
+fn nativeReachOf(&notes nativeNotes, unit u64) nativeReach {
+    const end = notes.units.at(unit + 2)
+    const firstScope = notes.units.at(unit + 5)
+    const scopes = (notes.units.at(unit + 6) - firstScope) / 4
+    const firstValue = notes.units.at(unit + 7)
+    const values = (notes.units.at(unit + 8) - firstValue) / 4
+    var reach = nativeReach {
+        heads = zeroWords(scopes + 1)
+        tails = zeroWords(scopes + 1)
+        children = zeroWords(scopes + 1)
+        siblings = zeroWords(scopes + 1)
+        names = zeroWords(scopes + 1)
+        following = zeroWords(values + 1)
+    }
+    var row = notes.units.at(unit + 3)
+    const last = notes.units.at(unit + 4)
+    while row < last {
+        const from = notes.rows.at(row)
+        const to = if row + 2 < last { notes.rows.at(row + 2) } else { end }
+        var scope = irSpotScope(notes.rows.at(row + 1))
+        row += 2
+        if to <= from continue
+        while scope != 0 && scope <= scopes {
+            nativeCover(&reach, scope, from, to)
+            scope = notes.scopes.at(firstScope + (scope - 1) * 4)
+        }
+    }
+    var i = scopes
+    while i > 0 {
+        const parent = notes.scopes.at(firstScope + (i - 1) * 4)
+        if parent < i {
+            reach.siblings.set(i, reach.children.at(parent))
+            reach.children.set(parent, i)
+        }
+        i -= 1
+    }
+    i = values
+    while i > 0 {
+        i -= 1
+        const scope = notes.values.at(firstValue + i * 4)
+        if scope > scopes continue
+        reach.following.set(i, reach.names.at(scope))
+        reach.names.set(scope, i + 1)
+    }
+    reach
+}
+
+/// The number that debuggers give to a register.
+fn nativeDebugRegister(arm bool, home u64) u64 {
+    if arm return if home > 32 { 64 + armVector(home) } else { home }
+    if home > 16 return 17 + irVectorOf(home)
+    if home == 1 return 2
+    if home == 2 return 1
+    if home == 4 return 7
+    if home == 5 return 6
+    if home == 6 return 4
+    if home == 7 return 5
+    home
+}
+
+/// Name a register or an address relative to one.
+fn nativeBased(&output nativeBuffer, register u64, displacement u64) void {
+    nativeWord(&output, 0x70 + register, 1)
+    nativeSigned(&output, displacement)
+}
+
+/// Name a place of the frame. It counts from the caller if the frame has a fixed
+/// distance to it, because a panic moves the frame pointer.
+fn nativeFramed(&output nativeBuffer, steady bool, frame u64, displacement u64) void {
+    if !steady {
+        nativeBased(&output, frame, displacement)
+        return
+    }
+    nativeWord(&output, 0x91, 1)
+    nativeSigned(&output, irDisplace(displacement, irOpposite(16)))
+}
+
+/// What a debugger computes to find a value of some bytes. A pointer is the
+/// address itself.
+fn nativePlaceCode(
+    &output nativeBuffer,
+    &notes nativeNotes,
+    place u64,
+    arm bool,
+    size u64,
+    pointer bool
+) void {
+    const at = place * 6
+    const way = notes.places.at(at + 2)
+    const where = notes.places.at(at + 3)
+    const displacement = notes.places.at(at + 5)
+    const frame u64 = if arm { 29 } else { 6 }
+    if way == 0 {
+        nativeWord(&output, 0x9e, 1)
+        nativeUnsigned(&output, size)
+        var i u64 = 0
+        while i < size {
+            nativeWord(&output, if i < 8 { (where >> (i * 8)) & 255 } else { 0 }, 1)
+            i += 1
+        }
+        return
+    }
+    if way == 1 {
+        const register = nativeDebugRegister(arm, where)
+        if register < 32 { nativeWord(&output, 0x50 + register, 1) } else {
+            nativeWord(&output, 0x90, 1)
+            nativeUnsigned(&output, register)
+        }
+        return
+    }
+    if way == 5 || way == 6 {
+        const register = nativeDebugRegister(arm, where)
+        nativeWord(&output, 0x01a3, 2)
+        nativeWord(&output, 0x50 + register, 1)
+        if way == 5 && displacement != 0 {
+            // Move the bits to the top and back.
+            const bits = irCutBits(displacement)
+            const up u64 = 64 - bits - irCutShift(displacement)
+            nativeWord(&output, 0x08, 1)
+            nativeWord(&output, up, 1)
+            nativeWord(&output, 0x24, 1)
+            nativeWord(&output, 0x08, 1)
+            nativeWord(&output, 64 - bits, 1)
+            nativeWord(&output, if irCutSigned(displacement) { 0x26 } else { 0x25 }, 1)
+        }
+        if way == 6 && displacement != 0 {
+            nativeWord(&output, 0x11, 1)
+            nativeSigned(&output, displacement)
+            nativeWord(&output, 0x22, 1)
+        }
+        if way == 5 { nativeWord(&output, 0x9f, 1) }
+    }
+    if way == 2 || way == 7 { nativeFramed(&output, notes.steady, frame, where) }
+    if way == 7 { nativeWord(&output, 0x9f, 1) }
+    if way == 3 { nativeBased(&output, nativeDebugRegister(arm, where), displacement) }
+    if way == 4 {
+        nativeFramed(&output, notes.steady, frame, where)
+        nativeWord(&output, 6, 1)
+        if displacement != 0 {
+            nativeWord(&output, 0x11, 1)
+            nativeSigned(&output, displacement)
+            nativeWord(&output, 0x22, 1)
+        }
+    }
+    if pointer { nativeWord(&output, 0x9f, 1) }
+}
+
+/// The places of one name of a function, and the type it is shown with.
+struct nativeNamed {
+    places wordTable = newWordTable()
+    type semanticType
+    size u64 = 0
+    pointer bool = false
+    // Offset and size of every register of a record.
+    fields wordTable = newWordTable()
+}
+
+fn nativeNamedPlaces(
+    &named nativeNamed,
+    &notes nativeNotes,
+    &reach nativeReach,
+    unit u64,
+    first u64,
+    local u64
+) void {
+    const values = notes.units.at(unit + 7)
+    var next = first
+    while next != 0 {
+        const at = values + (next - 1) * 4
+        next = reach.following.at(next - 1)
+        if notes.values.at(at + 1) != local continue
+        var place = notes.values.at(at + 2)
+        const end = place + notes.values.at(at + 3)
+        while place < end {
+            discard named.places.add(place)
+            place += 1
+        }
+    }
+}
+
+/// Choose how to show a name: a loan that is an address stays a pointer, and one
+/// that lives in registers shows its value.
+fn nativeNamedType(
+    &named nativeNamed,
+    &machine nativeMachine,
+    &program firProgram,
+    &declared semanticType
+) void {
+    var i u64 = 0
+    var addressed = false
+    while i < named.places.len() {
+        if machine.sites.notes.places.at(named.places.at(i) * 6 + 4) == nativeWholeField() {
+            addressed = true
+        }
+        i += 1
+    }
+    var value = irValueType(&declared)
+    named.pointer = addressed && monomorphU64Present(irLentTarget(&declared))
+    named.type = if named.pointer { copySemanticType(&declared) } else {
+        copySemanticType(&value)
+    }
+    if value.kind != .Void && value.kind != .Never {
+        match nativeStorageFor(&machine, &program, &value, 0) {
+            Some(storage): { named.size = storage.stride * storage.count }
+            None: {}
+        }
+    }
+    if nativeScalar(value.kind) || firFloatingKind(value.kind) { named.size = irWidth(value.kind) }
+    if named.size == 0 { named.size = 8 }
+    if addressed return
+    match irCarrierOf(&machine, &program, &value) {
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return }
+            named.size = plan.size
+            i = 0
+            while i < plan.count {
+                discard named.fields.add(irFieldAt(&machine, plan, i).offset)
+                discard named.fields.add(irWidth(irFieldKind(&machine, &program, shape, i)))
+                i += 1
+            }
+        }
+        _: {}
+    }
+}
+
+/// Put the registers of a record together. Zero stands for a lost one.
+fn nativeRecordCode(
+    &output nativeBuffer,
+    &notes nativeNotes,
+    &named nativeNamed,
+    &active wordTable,
+    arm bool
+) void {
+    var at u64 = 0
+    var field u64 = 0
+    while field * 2 < named.fields.len() {
+        const offset = named.fields.at(field * 2)
+        const size = named.fields.at(field * 2 + 1)
+        if offset > at {
+            nativeWord(&output, 0x93, 1)
+            nativeUnsigned(&output, offset - at)
+        }
+        const place = active.at(field)
+        if place != 0 { nativePlaceCode(&output, &notes, place - 1, arm, size, false) }
+        nativeWord(&output, 0x93, 1)
+        nativeUnsigned(&output, size)
+        at = offset + size
+        field += 1
+    }
+    if named.size > at {
+        nativeWord(&output, 0x93, 1)
+        nativeUnsigned(&output, named.size - at)
+    }
+}
+
+/// Add an expression to a list for a part of the code.
+fn nativeListPlace(&list nativeBuffer, from u64, to u64, $code nativeBuffer) void {
+    if to <= from return
+    nativeWord(&list, 4, 1)
+    nativeUnsigned(&list, from)
+    nativeUnsigned(&list, to)
+    nativeUnsigned(&list, code.len())
+    nativeAppend(&list, $code)
+}
+
+/// Where a name lives: nowhere, always at one place, or in a list.
+struct nativeWhere {
+    lost bool = false
+    listed bool = false
+    code nativeBuffer
+}
+
+fn nativeNowhere() nativeWhere {
+    nativeWhere { lost = true code = nativeDebugBuffer() }
+}
+
+fn nativeWherePlaces(
+    &debug nativeDebug,
+    &lists nativeBuffer,
+    &notes nativeNotes,
+    &named nativeNamed,
+    arm bool,
+    start u64,
+    end u64
+) nativeWhere {
+    const count = named.places.len()
+    if count == 0 return nativeNowhere()
+    const record = named.fields.len() != 0
+    if !record {
+        const only = named.places.at(0)
+        if count == 1 && notes.places.at(only * 6 + 1) == 0 {
+            var code = nativeDebugBuffer()
+            nativePlaceCode(&code, &notes, only, arm, named.size, named.pointer)
+            return nativeWhere { code = code }
+        }
+        discard debug.placeLists.add(lists.len())
+        var i u64 = 0
+        while i < count {
+            const place = named.places.at(i)
+            i += 1
+            const bounded = notes.places.at(place * 6 + 1) != 0
+            var code = nativeDebugBuffer()
+            nativePlaceCode(&code, &notes, place, arm, named.size, named.pointer)
+            const from = if bounded { notes.places.at(place * 6) } else { start }
+            const to = if bounded { notes.places.at(place * 6 + 1) } else { end }
+            nativeListPlace(&lists, from, to, $code)
+        }
+        nativeWord(&lists, 0, 1)
+        return nativeWhere { listed = true code = nativeDebugBuffer() }
+    }
+    // Every start and end in the order of the code, ends first.
+    var events = newWordTable()
+    var i u64 = 0
+    var active = zeroWords(named.fields.len() / 2)
+    while i < count {
+        const place = named.places.at(i)
+        if notes.places.at(place * 6 + 4) * 2 < named.fields.len() {
+            const bounded = notes.places.at(place * 6 + 1) != 0
+            const from = if bounded { notes.places.at(place * 6) } else { start }
+            const to = if bounded { notes.places.at(place * 6 + 1) } else { end }
+            discard events.add((from << 32) | (1 << 31) | i)
+            discard events.add((to << 32) | i)
+        }
+        i += 1
+    }
+    if events.len() == 0 return nativeNowhere()
+    linkSort(&events)
+    discard debug.placeLists.add(lists.len())
+    var from = events.at(0) >> 32
+    i = 0
+    while i < events.len() {
+        const event = events.at(i)
+        const at = event >> 32
+        if at > from {
+            var some = false
+            var k u64 = 0
+            while k < active.len() {
+                if active.at(k) != 0 { some = true }
+                k += 1
+            }
+            if some {
+                var code = nativeDebugBuffer()
+                nativeRecordCode(&code, &notes, &named, &active, arm)
+                nativeListPlace(&lists, from, at, $code)
+            }
+            from = at
+        }
+        const place = named.places.at(event & 0x7fffffff)
+        const field = notes.places.at(place * 6 + 4)
+        if (event & (1 << 31)) != 0 { active.set(field, place + 1) } else {
+            if active.at(field) == place + 1 { active.set(field, 0) }
+        }
+        i += 1
+    }
+    nativeWord(&lists, 0, 1)
+    nativeWhere { listed = true code = nativeDebugBuffer() }
+}
+
+/// The line that declares every local of a function.
+fn nativeDeclaredLines(&function firFunction) wordTable {
+    var lines = zeroWords(function.locals.len())
+    var i u64 = 0
+    while i < function.statements.len() {
+        const firStatement { value span } = cStatementAt(&function, i)
+        i += 1
+        const line = span.line
+        const local = match value {
+            Variable(item): item.local
+            _: function.locals.len()
+        }
+        if local < lines.len() { lines.set(local, line) }
+    }
+    lines
+}
+
+struct nativeInformation {
+    output nativeBuffer
+    lists nativeBuffer
+    ranges nativeBuffer
+    links wordTable = newWordTable()
+
+    /// Leave room for an address that the linker knows.
+    fn link(&self, width u64, section u64, addend u64) void {
+        const at = self.output.len()
+        nativeDebugLink(&self.links, at, width, section, addend)
+        nativeWord(&self.output, 0, width)
+    }
+}
+
+fn nativeDebugNames(
+    &debug nativeDebug,
+    &information nativeInformation,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &reach nativeReach,
+    unit u64,
+    scope u64
+) void {
+    const first = reach.names.at(scope)
+    if first == 0 return
+    const arm = machine.arm
+    var lines = nativeDeclaredLines(&function)
+    var seen = zeroWords(function.locals.len() / 64 + 1)
+    const values = machine.sites.notes.units.at(unit + 7)
+    const start = machine.sites.notes.units.at(unit + 1)
+    const end = machine.sites.notes.units.at(unit + 2)
+    const file = nativeDebugFile(
+        &debug, &program, function.sourceSpan.source, function.sourcePath)
+    var next = first
+    while next != 0 {
+        const local = machine.sites.notes.values.at(values + (next - 1) * 4 + 1)
+        const from = next
+        next = reach.following.at(next - 1)
+        if local >= function.locals.len() || irHasBit(&seen, 0, local) continue
+        irSetBit(&seen, 0, local)
+        var declared = cLocalAt(&function, local)
+        if declared.name == "" || !nativeSourceName(declared.name) continue
+        var named = nativeNamed { type = newSemanticType(.Void) }
+        nativeNamedPlaces(&named, &machine.sites.notes, &reach, unit, from, local)
+        nativeNamedType(&named, &machine, &program, &declared.type)
+        const type = nativeDebugType(&debug, &named.type)
+        if type == 0 continue
+        const known = debug.placeLists.len()
+        var place = nativeWherePlaces(&debug, &information.lists, &machine.sites.notes,
+            &named, arm, start, end)
+        const parameter = llvmDebugArgument(&function, local) != 0
+        const line = if lines.at(local) == 0 { function.sourceSpan.line } else { lines.at(local) }
+        const entry = if parameter {
+            if place.lost { nativeEntry.ParameterLost } else {
+                if place.listed { nativeEntry.ParameterList } else { nativeEntry.Parameter }
+            }
+        } else {
+            if place.lost { nativeEntry.VariableLost } else {
+                if place.listed { nativeEntry.VariableList } else { nativeEntry.Variable }
+            }
+        }
+        nativeEntryStart(&information.output, entry)
+        nativeTerminatedText(&information.output, declared.name)
+        nativeUnsigned(&information.output, if file == 0 { 0 } else { file - 1 })
+        nativeUnsigned(&information.output, line)
+        nativeWait(&debug, &information.output, .Type, type)
+        if place.listed { nativeUnsigned(&information.output, known) } else {
+            if !place.lost {
+                nativeUnsigned(&information.output, place.code.len())
+                const code = replace place.code with nativeDebugBuffer()
+                nativeAppend(&information.output, $code)
+            }
+        }
+    }
+}
+
+/// Names that the compiler makes up contain what no source can write.
+fn nativeSourceName(name String) bool {
+    const first = packageByteAt(name, 0)
+    first == 95 || (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first >= 128
+}
+
+/// Number a function that others inline.
+fn nativeInlinedNumber(&debug nativeDebug, function u64) u64 {
+    while debug.inlinedNumbers.len() <= function { discard debug.inlinedNumbers.add(0) }
+    const known = debug.inlinedNumbers.at(function)
+    if known != 0 return known
+    discard debug.inlinedEntries.add(0)
+    const number = debug.inlined.add(function) + 1
+    debug.inlinedNumbers.set(function, number)
+    number
+}
+
+fn nativeDebugScopes(
+    &debug nativeDebug,
+    &information nativeInformation,
+    &machine nativeMachine,
+    &program firProgram,
+    &reach nativeReach,
+    unit u64,
+    scope u64,
+    file u64
+) void {
+    const firstScope = machine.sites.notes.units.at(unit + 5)
+    var child = reach.children.at(scope)
+    while child != 0 {
+        const at = firstScope + (child - 1) * 4
+        const inner = child
+        child = reach.siblings.at(child)
+        const function = machine.sites.notes.scopes.at(at + 3)
+        if function == 0 || reach.heads.at(inner) == 0 continue
+        const taken = program.functions.take(function - 1) else { continue }
+        var body = taken
+        nativeEntryStart(&information.output, .Inlined)
+        const number = nativeInlinedNumber(&debug, function - 1)
+        nativeWait(&debug, &information.output, .Inlined, number)
+        const covered = information.ranges.len()
+        nativeUnsigned(&information.output, debug.rangeLists.add(covered))
+        var next = reach.heads.at(inner)
+        while next != 0 {
+            nativeWord(&information.ranges, 4, 1)
+            nativeUnsigned(&information.ranges, reach.ranges.at((next - 1) * 3))
+            nativeUnsigned(&information.ranges, reach.ranges.at((next - 1) * 3 + 1))
+            next = reach.ranges.at((next - 1) * 3 + 2)
+        }
+        nativeWord(&information.ranges, 0, 1)
+        nativeUnsigned(&information.output, if file == 0 { 0 } else { file - 1 })
+        nativeUnsigned(&information.output, machine.sites.notes.scopes.at(at + 1))
+        nativeUnsigned(&information.output, machine.sites.notes.scopes.at(at + 2))
+        nativeDebugNames(&debug, &information, &machine, &program, &body, &reach, unit, inner)
+        const place = nativeDebugFile(
+            &debug, &program, body.sourceSpan.source, body.sourcePath)
+        program.functions.restore(function - 1, $body)
+        nativeDebugScopes(
+            &debug, &information, &machine, &program, &reach, unit, inner, place)
+        nativeWord(&information.output, 0, 1)
+    }
+}
+
+/// Every direct call that passes registers: where it returns to and the function
+/// plus one, in the order of the code.
+fn nativeDebugTargets(&machine nativeMachine) wordTable {
+    var sites = newWordTable()
+    var i u64 = 0
+    while i < machine.sites.direct.len() {
+        const site = machine.sites.direct.take(i) else { return sites }
+        machine.sites.direct.restore(i, site)
+        i += 1
+        if site.listed || site.addressOnly || site.callable || site.worker ||
+            site.taskFactory continue
+        discard sites.add((site.offset << 32) | site.function)
+    }
+    linkSort(&sites)
+    sites
+}
+
+/// Describe the calls up to an address and what they pass.
+fn nativeDebugCalls(
+    &debug nativeDebug,
+    &information nativeInformation,
+    &machine nativeMachine,
+    end u64
+) void {
+    const arm = machine.arm
+    const frame u64 = if arm { 29 } else { 6 }
+    var i = debug.nextCall
+    while i < machine.sites.notes.passed.len() && machine.sites.notes.passed.at(i) <= end {
+        const back = machine.sites.notes.passed.at(i)
+        var target = nativeDebugTarget(&debug.calls, back - 4)
+        // Bridges to other languages have no source to describe.
+        if target > debug.functions.len() ||
+            target != 0 && debug.functions.at(target - 1) == 0 { target = 0 }
+        if target != 0 {
+            nativeEntryStart(&information.output, .Call)
+            information.link(8, 0, back)
+            nativeWait(&debug, &information.output, .Function, target)
+        }
+        while i < machine.sites.notes.passed.len() && machine.sites.notes.passed.at(i) == back {
+            const place = machine.sites.notes.passed.at(i + 1)
+            const way = machine.sites.notes.passed.at(i + 2)
+            const value = machine.sites.notes.passed.at(i + 3)
+            i += 4
+            if target == 0 continue
+            nativeEntryStart(&information.output, .Passed)
+            nativeWord(&information.output, 1, 1)
+            nativeWord(&information.output, 0x50 + nativeDebugRegister(arm, place), 1)
+            var code = nativeDebugBuffer()
+            if way == 0 {
+                nativeWord(&code, 0x10, 1)
+                nativeUnsigned(&code, value)
+            } else {
+                if way == 1 { nativeBased(&code, nativeDebugRegister(arm, value), 0) } else {
+                    nativeBased(&code, frame, value)
+                    if way == 2 { nativeWord(&code, 6, 1) }
+                }
+            }
+            nativeUnsigned(&information.output, code.len())
+            nativeAppend(&information.output, $code)
+        }
+        if target != 0 { nativeWord(&information.output, 0, 1) }
+    }
+    debug.nextCall = i
+}
+
+fn nativeDebugTarget(&calls wordTable, offset u64) u64 {
+    var low u64 = 0
+    var high = calls.len()
+    while low < high {
+        const middle = (low + high) / 2
+        if calls.at(middle) >> 32 < offset { low = middle + 1 } else { high = middle }
+    }
+    if low == calls.len() || calls.at(low) >> 32 != offset return 0
+    (calls.at(low) & 0xffffffff) + 1
+}
+
+fn nativeDebugResult(&debug nativeDebug, &function firFunction) u64 {
+    if function.diverges return 0
+    nativeDebugType(&debug, &function.returnType)
+}
+
+fn nativeDebugFunction(
+    &debug nativeDebug,
+    &information nativeInformation,
+    &machine nativeMachine,
+    &program firProgram,
+    unit u64
+) void {
+    const id = machine.sites.notes.units.at(unit) - 1
+    const start = machine.sites.notes.units.at(unit + 1)
+    const end = machine.sites.notes.units.at(unit + 2)
+    var steady = true
+    while debug.nextPart < machine.sites.notes.parts.len() &&
+        machine.sites.notes.parts.at(debug.nextPart) < end {
+        if machine.sites.notes.parts.at(debug.nextPart) >= start &&
+            machine.sites.notes.parts.at(debug.nextPart + 3) == 2 { steady = false }
+        debug.nextPart += 8
+    }
+    machine.sites.notes.steady = steady
+    const taken = program.functions.take(id) else { return }
+    var function = taken
+    const result = nativeDebugResult(&debug, &function)
+    const file = nativeDebugFile(
+        &debug, &program, function.sourceSpan.source, function.sourcePath)
+    debug.functions.set(id, information.output.len())
+    nativeEntryStart(&information.output, if result == 0 { nativeEntry.FunctionOfNothing } else {
+        nativeEntry.Function
+    })
+    nativeTerminatedText(&information.output, llvmDebugFunctionName(&function))
+    nativeUnsigned(&information.output, if file == 0 { 0 } else { file - 1 })
+    nativeUnsigned(&information.output, function.sourceSpan.line)
+    information.link(8, 0, start)
+    nativeWord(&information.output, end - start, 4)
+    nativeWord(&information.output, 0x9c01, 2)
+    if result != 0 { nativeWait(&debug, &information.output, .Type, result) }
+    var reach = nativeReachOf(&machine.sites.notes, unit)
+    nativeDebugNames(&debug, &information, &machine, &program, &function, &reach, unit, 0)
+    program.functions.restore(id, $function)
+    nativeDebugScopes(&debug, &information, &machine, &program, &reach, unit, 0, file)
+    nativeDebugCalls(&debug, &information, &machine, end)
+    nativeWord(&information.output, 0, 1)
+}
+
+/// A place that the linker fills in: its width, the section it names plus one or
+/// zero for the code, and the offset there.
+fn nativeDebugLink(&links wordTable, at u64, width u64, section u64, addend u64) void {
+    discard links.add(at)
+    discard links.add(width)
+    discard links.add(section)
+    discard links.add(addend)
+}
+
+/// Write the entries of inlined functions and of types that others name.
+fn nativeDebugEntries(
+    &debug nativeDebug,
+    &output nativeBuffer,
+    &machine nativeMachine,
+    &program firProgram
+) void {
+    var i u64 = 0
+    while i < debug.inlined.len() {
+        const id = debug.inlined.at(i)
+        debug.inlinedEntries.set(i, output.len())
+        i += 1
+        const taken = program.functions.take(id) else { continue }
+        var function = taken
+        const result = nativeDebugResult(&debug, &function)
+        const file = nativeDebugFile(
+            &debug, &program, function.sourceSpan.source, function.sourcePath)
+        const entry = if result == 0 { nativeEntry.BodyOfNothing } else { nativeEntry.Body }
+        nativeEntryStart(&output, entry)
+        nativeTerminatedText(&output, llvmDebugFunctionName(&function))
+        nativeUnsigned(&output, if file == 0 { 0 } else { file - 1 })
+        nativeUnsigned(&output, function.sourceSpan.line)
+        nativeWord(&output, 1, 1)
+        if result != 0 { nativeWait(&debug, &output, .Type, result) }
+        program.functions.restore(id, $function)
+    }
+    i = 0
+    while i < debug.typeEntries.len() {
+        debug.typeEntries.set(i, output.len())
+        i += 1
+        nativeDebugDescribe(&debug, &output, &machine, &program, i)
+    }
+    i = 0
+    while i < debug.waits.len() {
+        const number = debug.waits.at(i + 2) - 1
+        const kind = debug.waits.at(i + 1)
+        var entry u64 = 0
+        if kind == 0 { entry = debug.typeEntries.at(number) }
+        if kind == 1 { entry = debug.inlinedEntries.at(number) }
+        if kind == 2 { entry = debug.functions.at(number) }
+        nativePatch(&output, debug.waits.at(i), entry)
+        i += 3
+    }
+}
+
+/// Lists begin with a table that gives the offset of each one.
+fn nativeDebugLists(&offsets wordTable, $lists nativeBuffer) nativeBuffer {
+    var output = nativeDebugBuffer()
+    const table = offsets.len() * 4
+    nativeWord(&output, 8 + table + lists.len(), 4)
+    nativeWord(&output, 5, 2)
+    nativeWord(&output, 8, 1)
+    nativeWord(&output, 0, 1)
+    nativeWord(&output, offsets.len(), 4)
+    var i u64 = 0
+    while i < offsets.len() {
+        nativeWord(&output, table + offsets.at(i), 4)
+        i += 1
+    }
+    nativeAppend(&output, $lists)
+    output
+}

@@ -1,0 +1,41 @@
+package producer
+
+struct Spot {
+    X f64
+    Y i32
+}
+
+struct Hook {
+    Before i64
+    Run fn(i64) i64
+    After i64
+}
+
+fn Apply(run fn(i64) i64, value i64) i64 { run(value) + 1 }
+
+fn Join(join fn(String, String) String, left String, right String) String {
+    join(left, right)
+}
+
+fn Move(move fn(Spot, i8, bool) Spot, point Spot) Spot { move(point, -3, true) }
+
+fn Fire(hook Hook) i64 { hook.Before + hook.After * 10 }
+
+fn Adder(base i64) fn(i64) i64 {
+    fn(value i64) i64 capture(base) { value + base }
+}
+
+fn Greeter($name String) fn(String) String {
+    fn(greeting String) String capture($name) { greeting + ", " + name }
+}
+
+fn Shifter(by f64) fn(Spot, i8, bool) Spot {
+    fn(point Spot, step i8, up bool) Spot capture(by) {
+        const y = if up { point.Y + 1 } else { point.Y - 1 }
+        Spot { X = point.X + by Y = y + i32.From(step) }
+    }
+}
+
+fn Double(value i64) i64 { value * 2 }
+
+fn Named() fn(i64) i64 { Double }

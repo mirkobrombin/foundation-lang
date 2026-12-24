@@ -24,7 +24,10 @@ struct irWriter {
     fixups own arena<irFixup> = newArena<irFixup>()
     stubs own arena<irStub> = newArena<irStub>()
     origin u64 = 0
+    // End of the code that opens the frame.
+    opening u64 = 0
     framed bool = false
+    resident bool = false
     storage u64 = 0
     next u64 = 0
     // The loop that starts at every block, and where the blocks may go.
@@ -261,14 +264,21 @@ fn irWriteDivide(&w irWriter, &machine nativeMachine, item irInstruction) void {
 }
 
 fn irAddressOf(&w irWriter, &machine nativeMachine, item irInstruction) irLocation {
-    if item.frame return irLocation { base = 5 displacement = item.displacement }
+    const index u64 = if item.index == 0 { 16 } else { irSource(&w, &machine, item.index, 1) }
+    if item.frame {
+        return irLocation {
+            base = 5
+            index = index
+            scale = item.scale
+            displacement = item.displacement
+        }
+    }
     var base u64 = 0
     if item.left == 0 {
         irLoadLiteral(&machine, 0, item.literal, true)
     } else {
         base = irSource(&w, &machine, item.left, 0)
     }
-    const index u64 = if item.index == 0 { 16 } else { irSource(&w, &machine, item.index, 1) }
     irLocation { base = base index = index scale = item.scale displacement = item.displacement }
 }
 
@@ -412,7 +422,7 @@ fn irTransferAll(&w irWriter, &machine nativeMachine, &moves arena<irTransfer>) 
             if done.at(at) != 0 continue
             const move = irTransferAt(&moves, at)
             if irStillRead(&w, &moves, &done, at, move.target, renamed) continue
-            irWriteTransfer(&w, &machine, move, renamed)
+            irWriteMove(&w, &machine, move, renamed)
             done.set(at, 1)
             left -= 1
             progress = true
@@ -455,7 +465,7 @@ fn irStillRead(
     false
 }
 
-fn irWriteTransfer(
+fn irWriteMove(
     &w irWriter,
     &machine nativeMachine,
     move irTransfer,
@@ -477,24 +487,21 @@ fn irWriteTransfer(
 fn irAcross(
     &w irWriter,
     &machine nativeMachine,
-    &unit irUnit,
     position u64,
     save bool
 ) void {
-    var register u64 = 1
-    while register <= unit.registers {
-        const home = irHome(&w, register)
-        if home > 16 && w.allocation.slots.at(register) != 0 &&
-            irCovers(&w.allocation, register, position) {
+    var id = irFirstSave(&w.allocation, position)
+    while id != 0 {
+        const found = irReadSave(&w.allocation, id - 1)
+        const home = irHome(&w, found.register)
+        const slot = irSlot(&w, found.register)
+        if home > 16 {
             const opcode u64 = if save { 0x110f } else { 0x100f }
-            irVectorMemory(&machine, opcode, irVectorOf(home), irSlot(&w, register))
-        }
-        if home < 16 && !irPreserved(home) && w.allocation.slots.at(register) != 0 &&
-            irCovers(&w.allocation, register, position) {
-            const slot = irSlot(&w, register)
+            irVectorMemory(&machine, opcode, irVectorOf(home), slot)
+        } else {
             irMemoryOperand(&machine, true, false, if save { 0x89 } else { 0x8b }, 1, home, slot)
         }
-        register += 1
+        id = irNextSave(&w.allocation, found.next, position)
     }
 }
 
@@ -532,13 +539,14 @@ fn irOpenFrames(&machine nativeMachine, &unit irUnit, site irSite) u64 {
     irFrameText(&machine, module, irFrameField(&unit, count, 8))
     irFrameText(&machine, text.Copy(found.name), irFrameField(&unit, count, 16))
     irFrameText(&machine, text.Copy(found.file), irFrameField(&unit, count, 24))
+    const native = found.native
     unit.scopes.restore(site.scope - 1, $found)
     irMemoryOperand(&machine, false, false, 0xc7, 1, 0, irFrameField(&unit, count, 32))
     x64SourceLine(&machine, site.span.line)
     irMemoryOperand(&machine, false, false, 0xc7, 1, 0, irFrameField(&unit, count, 36))
     x64(&machine, site.span.column, 4)
     irMemoryOperand(&machine, false, false, 0xc6, 1, 0, irFrameField(&unit, count, 40))
-    x64(&machine, 0, 1)
+    x64(&machine, if native { 1 } else { 0 }, 1)
     count
 }
 
@@ -562,7 +570,8 @@ fn irWriteCall(
     item irInstruction,
     position u64
 ) void {
-    irAcross(&w, &machine, &unit, position, true)
+    irAcross(&w, &machine, position, true)
+    machine.trail.safe = machine.stream.len()
     const call = irReadCall(&unit, item.call)
     var opened u64 = 0
     if !call.leaf {
@@ -580,35 +589,66 @@ fn irWriteCall(
     var i u64 = 0
     while i < call.count {
         const source = irReadArgument(&unit, call.first + i)
-        discard places.add(passing.next(unit.isReal(source.register), source.stacked))
+        discard places.add(passing.place(&unit, source))
         i += 1
     }
     const outgoing = firAlignUp(passing.stack * 8, 16)
-    if outgoing != 0 { irAluLiteral(&machine, 0x29, true, 4, outgoing) }
+    if outgoing != 0 {
+        irAluLiteral(&machine, 0x29, true, 4, outgoing)
+        if w.resident { nativeNoteMove(&machine, outgoing) }
+    }
     i = 0
     while i < call.count {
         const source = irReadArgument(&unit, call.first + i)
         const place = places.at(i)
         i += 1
         if place < 16 { discard moves.add(irTransfer { target = place source = source }) }
-        if place < 33 continue
-        if source.register == 0 {
-            irLoadLiteral(&machine, 0, source.literal, true)
+        if place < irStackPlace() continue
+        const offset = (place - irStackPlace()) * 8
+        const outgoingWord = irLocation { base = 4 displacement = offset }
+        if source.stored {
+            const origin = irLocation { base = 5 displacement = source.literal }
+            if i < call.count && irFollows(source, irReadArgument(&unit, call.first + i)) {
+                irMemoryOperand(&machine, false, false, 0x100f, 2, 0, origin)
+                irMemoryOperand(&machine, false, false, 0x110f, 2, 0, outgoingWord)
+                i += 1
+                continue
+            }
+            irMemoryOperand(&machine, true, false, 0x8b, 1, 0, origin)
         } else {
-            irFetch(&w, &machine, source.register, 0)
+            if source.register == 0 {
+                irLoadLiteral(&machine, 0, source.literal, true)
+            } else {
+                irFetch(&w, &machine, source.register, 0)
+            }
         }
-        irMemoryOperand(&machine, true, false, 0x89, 1, 0,
-            irLocation { base = 4 displacement = (place - 33) * 8 })
+        irMemoryOperand(&machine, true, false, 0x89, 1, 0, outgoingWord)
+    }
+    while i < irCallWords(call) {
+        const source = irReadArgument(&unit, call.first + i)
+        if source.register != 0 || source.literal != 0 {
+            discard moves.add(irTransfer { target = irCodePlace(i - call.count) source = source })
+        }
+        i += 1
     }
     if passing.reals != 0 { irPassReals(&w, &machine, &unit, call, &places) }
     irTransferAll(&w, &machine, &moves)
-    if call.symbol == 0 {
-        nativeQueueCall(&machine, call.function, call.declared, call.indirect, false)
-    } else {
-        x64Call(&machine, cStringAt(&unit.symbols, call.symbol - 1))
+    i = 0
+    while i < call.count {
+        const source = irReadArgument(&unit, call.first + i)
+        if source.wide { irMoveWide(&machine, 0x100f, irVectorOf(places.at(i)), source.literal) }
+        i += 1
     }
-    if outgoing != 0 { irAluLiteral(&machine, 0x01, true, 4, outgoing) }
-    if item.frame {
+    if call.variadic { irLoadLiteral(&machine, 0, passing.reals, false) }
+    irEnterCall(&machine, &unit, call)
+    const storage = w.storage
+    nativeNoteCall(&machine, &unit, &w.allocation, call, &places, storage)
+    if outgoing != 0 {
+        irAluLiteral(&machine, 0x01, true, 4, outgoing)
+        if w.resident { nativeNoteMove(&machine, 0) }
+    }
+    if item.size != 0 { irExchangeResult(&machine, item, false) }
+    if item.frame && item.size == 0 {
         // The second word of a small record, in the first or second register of
         // its class.
         const slot = irLocation { base = 5 displacement = item.displacement }
@@ -628,7 +668,152 @@ fn irWriteCall(
         }
     }
     if opened != 0 { irCloseFrames(&machine, &unit, opened) }
-    irAcross(&w, &machine, &unit, position, false)
+    irAcross(&w, &machine, position, false)
+}
+
+/// Whether two words of the frame are neighbours, on their way to the stack.
+fn irFollows(first irValue, second irValue) bool {
+    second.stored && second.literal == irDisplace(first.literal, 8)
+}
+
+/// Leave room for the distance to a part of this unit.
+fn irReachPart(&machine nativeMachine, part u64) void {
+    discard machine.partUses.add(machine.stream.len())
+    discard machine.partUses.add(part)
+    x64(&machine, 0, 4)
+}
+
+fn irEnterCall(&machine nativeMachine, &unit irUnit, call irCall) void {
+    if call.symbol != 0 {
+        x64Call(&machine, cStringAt(&unit.symbols, call.symbol - 1))
+        return
+    }
+    match call.entry {
+        Function: {
+            nativeQueueCall(&machine, call.function, call.declared, call.indirect, false)
+        }
+        Factory: {
+            nativeQueueCall(&machine, call.function, call.declared, call.indirect, true)
+        }
+        Worker: {
+            x64(&machine, 0xe8, 1)
+            discard machine.sites.direct.add(nativeDirectSite {
+                offset = machine.stream.len()
+                function = call.function
+                count = call.declared
+                indirect = call.indirect
+                worker = true
+            })
+            x64(&machine, 0, 4)
+        }
+        Part: {
+            x64(&machine, 0xe8, 1)
+            irReachPart(&machine, call.function)
+        }
+        Variant: nativeQueueDrop(&machine, call.function, .Variant)
+        Owner: nativeQueueDrop(&machine, call.function, .Pointer)
+        Record: nativeQueueDrop(&machine, call.function, .Embedded)
+        // call r11
+        Code: x64(&machine, 0xd3ff41, 3)
+        // mov r10, rcx; mov rax, [rsp]; syscall
+        Kernel: {
+            x64(&machine, 0xca8949, 3)
+            x64(&machine, 0x24048b48, 4)
+            x64(&machine, 0x050f, 2)
+        }
+    }
+}
+
+/// Load the address of a text or of a function.
+fn irWriteName(&w irWriter, &machine nativeMachine, &unit irUnit, item irInstruction) void {
+    const target = irTarget(&w, item.target)
+    const prefix u64 = if target >= 8 { 0x4c } else { 0x48 }
+    const load = prefix + 0x8d00 + (5 + target % 8 * 8) * 65536
+    if item.condition == 0 {
+        x64String(&machine, load, cStringAt(&unit.symbols, item.literal))
+    }
+    if item.condition == 3 {
+        x64(&machine, load, 3)
+        irReachPart(&machine, item.literal)
+    }
+    if item.condition == 4 {
+        irReachSymbol(&machine, target, cStringAt(&unit.symbols, item.literal))
+        // add target, fs:[0]
+        if item.signed {
+            x64(&machine, if target >= 8 { 0x034c64 } else { 0x034864 }, 3)
+            x64(&machine, 0x2504 + target % 8 * 8, 2)
+            x64(&machine, 0, 4)
+        }
+    }
+    if item.condition == 6 {
+        x64(&machine, load, 3)
+        discard machine.sites.tables.add(nativeTableSite {
+            offset = machine.stream.len()
+            surface = item.literal
+            record = item.width
+            origin = item.other
+        })
+        x64(&machine, 0, 4)
+    }
+    if item.condition == 1 || item.condition == 5 {
+        x64(&machine, load, 3)
+        discard machine.sites.direct.add(nativeDirectSite {
+            offset = machine.stream.len()
+            function = item.literal
+            count = item.width
+            indirect = item.signed
+            addressOnly = true
+            callable = item.condition == 5
+        })
+        x64(&machine, 0, 4)
+    }
+    irKeep(&w, &machine, item.target, target)
+}
+
+/// Move the widest parts first. The last eight bytes can overlap the ones before.
+fn irWriteTransfer(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    var source = irLocation { base = 5 displacement = item.displacement }
+    var target = irLocation { base = 5 displacement = item.literal }
+    if !item.frame { source.base = irSource(&w, &machine, item.left, 0) }
+    if item.right != 0 { target.base = irSource(&w, &machine, item.right, 1) }
+    const load u64 = 0x100f
+    const store u64 = 0x110f
+    var at u64 = 0
+    while at + 16 <= item.size {
+        const pair = at + 32 <= item.size
+        irMemoryOperand(&machine, false, false, load, 2, 0, irLater(source, at))
+        if pair { irMemoryOperand(&machine, false, false, load, 2, 1, irLater(source, at + 16)) }
+        irMemoryOperand(&machine, false, false, store, 2, 0, irLater(target, at))
+        if pair { irMemoryOperand(&machine, false, false, store, 2, 1, irLater(target, at + 16)) }
+        at += if pair { 32 } else { 16 }
+    }
+    if at == item.size return
+    if item.size - at > 8 {
+        irVectorMemory(&machine, load, 0, irLater(source, at))
+        irVectorMemory(&machine, store, 0, irLater(target, at))
+    }
+    const last = item.size - 8
+    irVectorMemory(&machine, load, 0, irLater(source, last))
+    irVectorMemory(&machine, store, 0, irLater(target, last))
+}
+
+fn irLater(address irLocation, offset u64) irLocation {
+    var later = address
+    later.displacement = irDisplace(address.displacement, offset)
+    later
+}
+
+fn irWriteClear(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const target = irAddressOf(&w, &machine, item)
+    x64(&machine, 0xc0570f, 3)
+    var at u64 = 0
+    while at + 16 <= item.size {
+        irMemoryOperand(&machine, false, false, 0x110f, 2, 0, irLater(target, at))
+        at += 16
+    }
+    if at == item.size return
+    if item.size - at > 8 { irVectorMemory(&machine, 0x110f, 0, irLater(target, at)) }
+    irVectorMemory(&machine, 0x110f, 0, irLater(target, item.size - 8))
 }
 
 fn irSiteAt(&unit irUnit, site u64) irSite {
@@ -675,11 +860,15 @@ fn irOwnFrame(
 }
 
 /// Load the address of the innermost frame of this thread into RAX.
-fn irFrameSlot(&machine nativeMachine) void {
-    x64(&machine, 0x058b48, 3)
+fn irFrameSlot(&machine nativeMachine) void { irReachSymbol(&machine, 0, nativeFrameSlot()) }
+
+/// Load the entry of a symbol in the global offset table.
+fn irReachSymbol(&machine nativeMachine, target u64, name String) void {
+    x64(&machine, if target >= 8 { 0x8b4c } else { 0x8b48 }, 2)
+    x64(&machine, 0x05 + target % 8 * 8, 1)
     const at = machine.stream.len()
     x64(&machine, 0, 4)
-    const symbol = internSemanticName(&machine.sites.calls.names, nativeFrameSlot())
+    const symbol = internSemanticName(&machine.sites.calls.names, name)
     discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
 }
 
@@ -761,10 +950,11 @@ fn irLinkFrame(
     irMemoryOperand(&machine, true, false, 0x83, 1, 7, irLinkedSlot(&unit))
     x64(&machine, 0, 1)
     const linked = x64Branch(&machine, 0x85)
-    irAcross(&w, &machine, &unit, position, true)
+    irAcross(&w, &machine, position, true)
+    machine.trail.safe = machine.stream.len()
     irOwnFrame(&machine, &function, input, "fdn_frame_open")
     irMemoryOperand(&machine, true, false, 0x89, 1, 0, irLinkedSlot(&unit))
-    irAcross(&w, &machine, &unit, position, false)
+    irAcross(&w, &machine, position, false)
     x64PatchHere(&machine, linked)
 }
 
@@ -783,9 +973,12 @@ fn irUnlinkFrame(&machine nativeMachine, &unit irUnit) void {
     x64(&machine, 0x018948, 3)
 }
 
+/// Make room for the frame of a trace, and keep the frame below it for debuggers.
 fn irNewFrame(&machine nativeMachine) void {
-    x64(&machine, 0xf0e48348, 4)
+    x64(&machine, 0x55, 1)
     x64(&machine, 0xe58948, 3)
+    nativeNoteNested(&machine)
+    x64(&machine, 0xf0e48348, 4)
     x64(&machine, 0x30ec8348, 4)
 }
 
@@ -835,6 +1028,7 @@ fn irWritePanic(
     }
     const site = irSiteAt(&unit, index)
     const message = text.Copy(site.message)
+    nativeNoteAside(&machine)
     irUnwind(&machine, &unit, &function, input, site)
     x64(&machine, 0x20ec8348, 4)
     x64String(&machine, 0x058d48, message)
@@ -846,6 +1040,7 @@ fn irWritePanic(
     x64(&machine, 0xe78948, 3)
     x64Call(&machine, "fdn_abi_panic")
     x64(&machine, 0x0b0f, 2)
+    nativeNoteMove(&machine, nativeReopened())
 }
 
 fn irWriteStubs(
@@ -860,13 +1055,18 @@ fn irWriteStubs(
         const stub = w.stubs.take(i) else { panic("register stub is missing") }
         x64PatchHere(&machine, stub.at)
         const site = irSiteAt(&unit, stub.site)
+        if w.final { nativeNoteSpot(&machine, &unit, 0, stub.site) }
+        nativeNoteAside(&machine)
+        discard machine.trail.stubs.add(machine.stream.len())
         const message = text.Copy(site.message)
         irUnwind(&machine, &unit, &function, input, site)
         x64String(&machine, 0x3d8d48, message)
         x64Call(&machine, "fdn_panic_cstr")
         x64(&machine, 0x0b0f, 2)
+        nativeNoteMove(&machine, nativeReopened())
         i += 1
     }
+    discard machine.trail.stubs.add(machine.stream.len())
 }
 
 fn irShort(from u64, target u64) bool {
@@ -933,7 +1133,7 @@ fn irWriteBranch(&w irWriter, &machine nativeMachine, item irInstruction) void {
 fn irPreserveAll(&w irWriter, &machine nativeMachine, save bool) void {
     var rank u64 = 0
     while rank < 5 {
-        const physical = irCandidate(rank + 7)
+        const physical = irCandidate(false, rank + 7)
         if ((w.allocation.saved >> physical) & 1) != 0 {
             const slot = irLocation {
                 base = 5
@@ -946,7 +1146,42 @@ fn irPreserveAll(&w irWriter, &machine nativeMachine, save bool) void {
     }
 }
 
+/// Load or store all registers of a result: three words, then the vector
+/// registers and the stack of the older float unit, which gives its floats back
+/// in the opposite order.
+fn irExchangeResult(&machine nativeMachine, item irInstruction, load bool) void {
+    const vectors = item.literal % 256
+    const floats = item.literal / 256
+    const words = item.size - vectors - floats
+    const wide = item.width == 16
+    var i u64 = 0
+    while i < item.size {
+        const index = if load { item.size - i - 1 } else { i }
+        i += 1
+        const cell = irLocation {
+            base = 5
+            displacement = irDisplace(
+                item.displacement, irCellPlace(index, words, vectors, item.width))
+        }
+        if index < words {
+            const register = if index == 0 { index } else { 3 - index }
+            const opcode u64 = if load { 0x8b } else { 0x89 }
+            irMemoryOperand(&machine, true, false, opcode, 1, register, cell)
+            continue
+        }
+        if index < words + vectors {
+            const opcode u64 = if load { 0x100f } else { 0x110f }
+            if wide { irMoveWide(&machine, opcode, index - words, cell.displacement) } else {
+                irVectorMemory(&machine, opcode, index - words, cell)
+            }
+            continue
+        }
+        irMemoryOperand(&machine, false, false, 0xdd, 1, if load { 0 } else { 3 }, cell)
+    }
+}
+
 fn irWriteReturn(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if item.size != 0 { irExchangeResult(&machine, item, true) }
     if item.real {
         irFetchReal(&w, &machine, item.left, 0)
     } else { if item.other != 0 {
@@ -964,8 +1199,12 @@ fn irWriteReturn(&w irWriter, &machine nativeMachine, item irInstruction) void {
         }
     }
     irPreserveAll(&w, &machine, false)
-    if w.framed { x64(&machine, 0xc9, 1) }
+    if w.framed {
+        x64(&machine, if w.resident { 0x5d } else { 0xc9 }, 1)
+        nativeNoteMove(&machine, nativeClosed())
+    }
     x64(&machine, 0xc3, 1)
+    if w.framed { nativeNoteMove(&machine, nativeReopened()) }
 }
 
 /// Fill at least eight bytes with only the scratch registers. The last 32
@@ -1037,6 +1276,9 @@ fn irWriteInstruction(
         Load: irWriteLoad(&w, &machine, item)
         Store: irWriteStore(&w, &machine, item)
         Fill: irWriteFill(&w, &machine, item)
+        Name: irWriteName(&w, &machine, &unit, item)
+        Transfer: irWriteTransfer(&w, &machine, item)
+        Clear: irWriteClear(&w, &machine, item)
         Address: {
             const address = irAddressOf(&w, &machine, item)
             const target = irTarget(&w, item.target)
@@ -1079,6 +1321,7 @@ fn irWriteInstruction(
         Jump: { if item.taken != w.next { irWriteJump(&w, &machine, 0xe9, item.taken) } }
         Return: irWriteReturn(&w, &machine, item)
         Convert: irWriteReal(&w, &machine, item)
+        Resize: irWriteReal(&w, &machine, item)
         Root: irWriteReal(&w, &machine, item)
         Floor: irWriteReal(&w, &machine, item)
         Truncate: irWriteReal(&w, &machine, item)
@@ -1096,11 +1339,11 @@ fn irWriteUnary(&w irWriter, &machine nativeMachine, item irInstruction, field u
 }
 
 fn irPassesOnStack(&unit irUnit) bool {
-    var passing = irPassing {}
+    var passing = irPassing { arm = unit.arm }
     var i u64 = 0
     while i < unit.parameters.len() {
         const value = unit.parameters.at(i)
-        discard passing.next(unit.isReal(value.register), value.stacked)
+        discard passing.place(&unit, value)
         i += 1
     }
     passing.stack != 0
@@ -1116,13 +1359,25 @@ fn irWriteIncoming(&w irWriter, &machine nativeMachine, &unit irUnit) void {
     while i < unit.parameters.len() {
         const value = unit.parameters.at(i)
         const register = value.register
+        if value.wide {
+            const vector = irVectorOf(passing.place(&unit, value))
+            irMoveWide(&machine, 0x110f, vector, value.literal)
+            i += 1
+            continue
+        }
+        if register == 0 {
+            // A value on the stack that stays in place.
+            discard passing.next(false, true)
+            i += 1
+            continue
+        }
         const home = irHome(&w, register)
         const source = passing.next(unit.isReal(register), value.stacked)
         i += 1
         if home == source || w.allocation.heads.at(register) == 0 continue
-        if source > 32 {
+        if source >= irStackPlace() {
             discard stacked.add(register)
-            discard stacked.add(16 + (source - 33) * 8)
+            discard stacked.add(16 + (source - irStackPlace()) * 8)
             continue
         }
         if source > 16 {
@@ -1138,6 +1393,12 @@ fn irWriteIncoming(&w irWriter, &machine nativeMachine, &unit irUnit) void {
         } else {
             discard pending.add(source * 16 + home)
         }
+    }
+    if unit.environment != 0 && w.allocation.heads.at(unit.environment) != 0 {
+        const home = irHome(&w, unit.environment)
+        if home == 16 {
+            irKeep(&w, &machine, unit.environment, 10)
+        } else { if home != 10 { discard pending.add(160 + home) } }
     }
     irMoveVectors(&machine, &vectors)
     while pending.len() > 0 {
@@ -1181,6 +1442,13 @@ fn irWriteIncoming(&w irWriter, &machine nativeMachine, &unit irUnit) void {
 
 fn irPad(&machine nativeMachine, count u64) void {
     var left = count
+    if machine.arm {
+        while left != 0 {
+            arm(&machine, 0xd503201f)
+            left -= 4
+        }
+        return
+    }
     while left >= 8 {
         x64(&machine, 0x841f0f, 8)
         left -= 8
@@ -1203,6 +1471,10 @@ fn irAlignLine(&machine nativeMachine) void {
     if inside != 0 { irPad(&machine, 64 - inside) }
 }
 
+fn irFrameBytes(&w irWriter) u64 {
+    firAlignUp(96 + w.storage + w.allocation.slotCount * 8, 16)
+}
+
 fn irWriteBody(
     &w irWriter,
     &machine nativeMachine,
@@ -1215,12 +1487,20 @@ fn irWriteBody(
     w.fixups.clear()
     w.stubs.clear()
     if w.framed {
-        x64(&machine, 0xe5894855, 4)
-        const size = firAlignUp(96 + w.storage + w.allocation.slotCount * 8, 16)
-        irAluLiteral(&machine, 0x29, true, 4, size)
+        if unit.resident {
+            // push rbp; lea rbp, [rdi + end of the block]
+            x64(&machine, 0xaf8d4855, 4)
+            x64(&machine, unit.header + irFrameBytes(&w), 4)
+        } else {
+            x64(&machine, 0xe5894855, 4)
+            irAluLiteral(&machine, 0x29, true, 4, irFrameBytes(&w))
+        }
         irPreserveAll(&w, &machine, true)
     }
+    w.opening = machine.stream.len()
     irWriteIncoming(&w, &machine, &unit)
+    const named = w.final && unit.names.len() != 0
+    if named { irOpenTrail(&machine, &unit) }
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -1240,7 +1520,10 @@ fn irWriteBody(
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
+            const before = machine.stream.len()
+            if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
+            if named { irNoteTrail(&machine, item, at, before, w.stubs.len()) }
             at += 1
         }
     }
@@ -1264,16 +1547,79 @@ fn irWriteBody(
     irWriteStubs(&w, &machine, &unit, &function, input)
 }
 
-/// Measure the code in a separate buffer, then emit it with short jumps
-/// and with every loop where its cache lines cost least.
+/// Write a unit: its body, the other parts of a task and the code of its workers.
 fn irEmit(
     &machine nativeMachine,
     &unit irUnit,
     &function firFunction,
-    input String
+    input String,
+    &target nativeCallTarget
 ) bool {
+    machine.parts.clear()
+    machine.partUses.clear()
+    machine.partNames.clear()
+    discard machine.parts.add(machine.stream.len())
+    const frame = irEmitPart(&machine, &unit, &function, input)
+    const lined = machine.lined
+    const size = unit.header + (if unit.resident { frame } else { 0 })
+    var i u64 = 0
+    while i < unit.parts.len() {
+        const taken = unit.parts.take(i) else { return false }
+        var part = taken
+        if part.extent != 0 { part.arguments.set(part.extent - 1, irValue { literal = size }) }
+        const start = machine.stream.len()
+        if i + 1 < irPartCount() { discard machine.parts.add(start) } else {
+            target.address = start + 1
+            target.taskFactory = true
+            target.indirect = false
+        }
+        discard irEmitPart(&machine, &part, &function, input)
+        unit.parts.restore(i, $part)
+        i += 1
+    }
+    while machine.parts.len() < irPartCount() { discard machine.parts.add(0) }
+    i = 0
+    while i < unit.workers.len() {
+        const taken = unit.workers.take(i) else { return false }
+        var code = taken
+        discard machine.parts.add(machine.stream.len())
+        discard irEmitPart(&machine, &code, &function, input)
+        unit.workers.restore(i, $code)
+        i += 1
+    }
+    i = 0
+    while i < machine.partUses.len() {
+        const at = machine.partUses.at(i)
+        const start = machine.parts.at(machine.partUses.at(i + 1))
+        nativePointCall(&machine, at, start)
+        i += 2
+    }
+    i = 0
+    while i < machine.partNames.len() {
+        const at = machine.partNames.at(i)
+        const start = machine.parts.at(machine.partNames.at(i + 1))
+        if machine.arm {
+            discard machine.sites.parts.add(nativePartSite { offset = at target = start })
+        } else { nativePointAt(&machine, at, start) }
+        i += 2
+    }
+    if lined { machine.lined = true }
+    !machine.failed
+}
+
+/// Measure the code in a separate buffer, then emit it with short jumps
+/// and with every loop where its cache lines cost least.
+fn irEmitPart(
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String
+) u64 {
+    if machine.arm return armEmitPart(&machine, &unit, &function, input)
+    machine.known = irNumberDefinitions(&unit)
     const allocation = irSettle(&unit)
-    var framed = unit.traced || unit.storage != 0 || allocation.slotCount != 0 ||
+    irKnowSplits(&unit, &machine.known)
+    var framed = unit.resident || unit.traced || unit.storage != 0 || allocation.slotCount != 0 ||
         allocation.saved != 0
     if unit.calls.len() != 0 || irPassesOnStack(&unit) { framed = true }
     var w = irWriter {
@@ -1281,25 +1627,45 @@ fn irEmit(
         offsets = zeroWords(unit.blocks.len())
         estimates = newWordTable()
         framed = framed
+        resident = unit.resident
         storage = unit.storage
     }
     w.heads = irLoopHeads(&unit)
     machine.lined = irHasLoops(&unit)
-    machine.deferTrace = false
-    machine.traceBlock = .None
-    const builder = bytes.NewBuilder(1 << 24) else error { discard error return false }
+    const builder = bytes.NewBuilder(1 << 24) else error {
+        discard error
+        machine.failed = true
+        return 0
+    }
     const stream = replace machine.stream with nativeBuffer { data = builder }
     const sites = replace machine.sites with nativeSites {
         lineOrigin = function.sourceSpan.line
     }
+    const uses = machine.partUses.len()
     irWriteBody(&w, &machine, &unit, &function, input)
+    machine.partUses.shrink(uses)
     w.estimates = replace w.offsets with zeroWords(unit.blocks.len())
     w.measured = replace w.jumps with newWordTable()
     if machine.lined { w.placement = irMeasurePlaces(&w, &unit) }
     w.final = true
     discard replace machine.stream with $stream
     discard replace machine.sites with $sites
-    if machine.failed return false
+    if machine.failed return 0
     irWriteBody(&w, &machine, &unit, &function, input)
-    !machine.failed
+    var form u64 = 0
+    if framed { form = if unit.resident { 2 } else { 1 } }
+    nativeNotePart(&machine, w.origin, w.opening, form, w.allocation.saved,
+        irOpposite(irFrameOffset(0) + 40), 0)
+    const size = irFrameBytes(&w)
+    if unit.names.len() != 0 {
+        var placer = nativePlacer {
+            storage = w.storage
+            arm = false
+            start = w.origin
+            end = machine.stream.len()
+            steady = !w.resident
+        }
+        nativeNoteValues(&machine, &unit, &w.allocation, &placer)
+    }
+    size
 }

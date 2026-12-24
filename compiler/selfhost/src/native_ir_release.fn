@@ -1,0 +1,412 @@
+package foundation.compiler
+
+import std.text
+
+/// The routines that release records and enums, and the code around a program.
+/// The runtime and the generated code enter them without a frame of their own.
+fn irWriteUnit(&machine nativeMachine, &program firProgram, $given irUnit) Option<u64> {
+    var unit = given
+    const selected = program.functions.take(0) else { return .None }
+    var function = selected
+    if irHasLoops(&unit) { irAlignLine(&machine) }
+    const start = machine.stream.len()
+    var target = nativeCallTarget {}
+    const written = irEmit(&machine, &unit, &function, "", &target)
+    program.functions.restore(0, $function)
+    if !written return .None
+    .Some(start)
+}
+
+/// Release the fields of a record. An owner also gives its block back.
+fn irRecordRelease(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    pointer bool
+) Option<irUnit> {
+    const layout = nativeRecordLayout(&machine, &program, id, 0) else { return .None }
+    var record = cStructAt(&program, id)
+    var plan = firRecordDropPlan(&program, &record)
+    const place = nativeNoPlace()
+    var b = irOpenPart(place)
+    const address = irPartParameter(&b)
+    const done = b.reserve(b.weight, false)
+    const finish = b.reserve(b.weight, false)
+    var value = address
+    if pointer {
+        value = irLoad(&b, irBehind(address), .U64)
+        const present = b.reserve(b.weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x85
+            wide = true
+            left = value
+            right = irValue {}
+        }, present, done)
+        b.begin(present)
+    }
+    const memory = irBehind(value)
+    match plan.hook {
+        None: {}
+        Some(function): {
+            const active = b.reserve(b.weight, false)
+            const flag = irLoad(&b, memory, .Bool)
+            irBranch(&b, irComparison {
+                condition = 0x85
+                wide = false
+                left = flag
+                right = irValue {}
+            }, active, finish)
+            b.begin(active)
+            irStore(&b, memory, 1, irValue {})
+            var words = irValues {}
+            discard words.add(value)
+            const entry = irCall { function = function count = 1 declared = 1 leaf = true }
+            b.emit(irQueue(&b, entry, &words, .None))
+            irStore(&b, memory, 1, irValue {})
+        }
+    }
+    var cursor u64 = 0
+    while cursor < plan.fields.len() {
+        const storage = nativeFieldAt(&machine, layout.start + cU64At(&plan.fields, cursor))
+        cursor += 1
+        if !irDropAt(&b, &machine, irShifted(memory, storage.offset), storage) return .None
+    }
+    b.jump(finish)
+    b.begin(finish)
+    if pointer { irReleaseBlock(&b, value) }
+    b.jump(done)
+    b.begin(done)
+    .Some(irClosePart(&b, irValue {}, false))
+}
+
+fn irEnumRelease(&machine nativeMachine, &program firProgram, id u64) Option<irUnit> {
+    var plan = firEnumDropPlan(&program, id)
+    const place = nativeNoPlace()
+    var b = irOpenPart(place)
+    const address = irPartParameter(&b)
+    const memory = irBehind(address)
+    const done = b.reserve(b.weight, false)
+    const invalid = b.reserve(1, true)
+    const tag = irLoad(&b, memory, .U32)
+    if plan.dispatch.guarded {
+        const known = b.reserve(b.weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x82
+            wide = false
+            left = tag
+            right = irValue { literal = plan.dispatch.limit }
+        }, known, invalid)
+        b.begin(known)
+    }
+    const count = firDispatchCount(&plan.dispatch)
+    var cursor u64 = 0
+    while cursor < count {
+        const edge = firDispatchAt(&plan.dispatch, cursor)
+        cursor += 1
+        const next = b.reserve(b.weight, false)
+        const comparison = irComparison {
+            condition = 0x84
+            wide = false
+            left = tag
+            right = irValue { literal = edge.value }
+        }
+        match firDropBlock(&plan, edge.block) {
+            None: irBranch(&b, comparison, done, next)
+            Some(found): {
+                var payload = found
+                const selected = b.reserve(b.weight, false)
+                irBranch(&b, comparison, selected, next)
+                b.begin(selected)
+                const storage = nativeStagingStorage(&machine, &payload) else { return .None }
+                const part = irShifted(memory, cU64At(&machine.variantOffsets, id))
+                if !irDropAt(&b, &machine, part, storage) return .None
+                b.jump(done)
+            }
+        }
+        b.begin(next)
+    }
+    b.jump(if plan.dispatch.guarded { done } else { invalid })
+    b.begin(invalid)
+    var words = irValues {}
+    discard irRuntimeCall(&b, "fdn_invalid_enum_tag", &words, false)
+    b.jump(done)
+    b.begin(done)
+    .Some(irClosePart(&b, irValue {}, false))
+}
+
+/// Write the routine for one kind of release and return where it starts.
+fn irWriteRelease(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    kind nativeDropKind
+) Option<u64> {
+    const lowered = match kind {
+        Variant: irEnumRelease(&machine, &program, id)
+        Pointer: irRecordRelease(&machine, &program, id, true)
+        Embedded: irRecordRelease(&machine, &program, id, false)
+    }
+    const unit = lowered else { return .None }
+    irWriteUnit(&machine, &program, $unit)
+}
+
+/// Release the thread values and report storage that is still allocated.
+fn irFinalCheck(&b irBuilder, teardown bool, message String) void {
+    var words = irValues {}
+    if teardown { discard irRuntimeCall(&b, "fdn_local_thread_exit", &words, false) }
+    const left = irRuntimeCall(&b, "fdn_live_allocations", &words, true)
+    irPanicUnless(&b, left, 0x84, message)
+}
+
+/// What the system or the test runner enters. The runner starts a separate
+/// process for each selected test.
+fn irEntryUnit(id u64, arguments bool, testing bool, teardown bool) irUnit {
+    const place = nativeNoPlace()
+    var b = irOpenPart(place)
+    var words = irValues {}
+    if arguments {
+        const count = b.claim(8)
+        var asked = irValues {}
+        discard asked.add(irPartParameter(&b))
+        discard asked.add(irPartParameter(&b))
+        discard asked.add(irAddress(&b, count))
+        discard words.add(b.hold(irRuntimeCall(&b, "fdn_program_arguments", &asked, true)))
+        discard words.add(irLoad(&b, count, .U64))
+    }
+    const total = words.len()
+    const entry = irCall { function = id count = total declared = total / 2 leaf = true }
+    const invoke = irQueue(&b, entry, &words, .None)
+    if testing {
+        b.emit(invoke)
+        irFinalCheck(&b, teardown, "live allocations after test")
+        return irClosePart(&b, irValue {}, true)
+    }
+    const status = b.define(invoke)
+    if arguments { irReleaseBlock(&b, words.at(0)) }
+    irFinalCheck(&b, teardown, "live allocations after main")
+    irClosePart(&b, status, true)
+}
+
+/// A parameter as the argument of another call.
+fn irPassOn(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    local u64,
+    &type semanticType
+) Option<irPassed> {
+    const place = irBoundPlace(&b, local) else { return .None }
+    if monomorphU64Present(irLentTarget(&type)) return .Some(irPassed { argument = .Loan(place) })
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            const word = irReadWord(&b, place, kind)
+            .Some(irPassed { argument = .Word(b.hold(word)) kind = kind })
+        }
+        Fields(shape): match place {
+            Register(first): {
+                .Some(irPassed { argument = .Fields(first) compound = true shape = shape })
+            }
+            Memory(address): { discard address return .None }
+        }
+        Memory(storage): match place {
+            Memory(address): {
+                const string = type.kind == .StringValue
+                .Some(irPassed { argument = .Memory(address) storage = storage string = string })
+            }
+            Register(first): { discard first return .None }
+        }
+        _: .None
+    }
+}
+
+/// A function under the name that C knows, with a frame that names it.
+fn irExportUnit(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    name String,
+    input String
+) Option<irUnit> {
+    const place = nativeNoPlace()
+    var b = irBuilder { place = place bare = true }
+    irOpenLocals(&b, &function)
+    irOpenUnit(&b)
+    var passing = irPassing { arm = machine.arm }
+    var pointer = irValue {}
+    const record = armRecordResult(&machine, true, &function.returnType)
+    const layout = if record { armResultOf(&program, &function.returnType) } else { armResult {} }
+    const pointed = if record { layout.count == 0 } else {
+        nativeIndirectResult(&machine, &function.returnType)
+    }
+    if pointed {
+        pointer = irPartParameter(&b)
+        if machine.arm { b.unit.foreign = true } else { discard passing.next(false, false) }
+    }
+    if !irReceive(&b, &machine, &program, &function, &passing) return .None
+    const file = if function.sourcePath == "" { text.Copy(input) } else {
+        text.Copy(function.sourcePath)
+    }
+    const frame = irEnterExport(&b, &function, name, file)
+    var values = newArena<irPassed>()
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        const passed = irPassOn(&b, &machine, &program, local, &type) else { return .None }
+        discard values.add(passed)
+    }
+    var type = copySemanticType(&function.returnType)
+    const carrier = irCarrierOf(&machine, &program, &type)
+    var slot = irBehind(pointer)
+    const sink = irResultSink(&b, &machine, &program, carrier, pointer, &slot) else {
+        return .None
+    }
+    const entry = irCall { function = id leaf = true }
+    var extra = irValues {}
+    const answer = irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink,
+        place) else { return .None }
+    if function.diverges && b.open {
+        b.emit(irInstruction { operation = .Panic })
+        b.finish()
+    }
+    if !b.open return .Some(replace b.unit with irUnit {})
+    const kept = b.hold(answer)
+    irLeaveExport(&b, frame)
+    if record && !pointed {
+        const place = b.claim(32)
+        const copied = match carrier {
+            Fields(shape): {
+                const first = match sink { Fields(found): found _: { return .None } }
+                irCopyFields(&b, &machine, &program, shape, .Register(first), .Memory(place))
+            }
+            Memory(storage): {
+                irCopyBytes(&b, slot, place, storage.stride)
+                true
+            }
+            _: false
+        }
+        if !copied return .None
+        b.emit(armThroughSlot(irInstruction { operation = .Return }, layout, place))
+        b.finish()
+        return .Some(replace b.unit with irUnit {})
+    }
+    irGiveBack(&b, &machine, &program, &type, carrier, sink, slot, pointer, kept)
+}
+
+/// Link the frame that names an exported function.
+fn irEnterExport(&b irBuilder, &function firFunction, name String, file String) irMemory {
+    const frame = b.claim(irFrameSize())
+    var opening = irValues {}
+    discard opening.add(irAddress(&b, frame))
+    discard opening.add(irTextAddress(&b, name))
+    discard opening.add(irTextAddress(&b, file))
+    discard opening.add(irValue { literal = function.sourceSpan.line })
+    discard opening.add(irValue { literal = function.sourceSpan.column })
+    discard irRuntimeCall(&b, "fdn_frame_enter_native", &opening, false)
+    frame
+}
+
+fn irLeaveExport(&b irBuilder, frame irMemory) void {
+    var closing = irValues {}
+    discard closing.add(irAddress(&b, frame))
+    discard irRuntimeCall(&b, "fdn_frame_leave", &closing, false)
+}
+
+/// Where a call leaves a result that goes on to the caller.
+fn irResultSink(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    carrier irCarrier,
+    pointer irValue,
+    &slot irMemory
+) Option<irSink> {
+    match carrier {
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            .Some(.Fields(irAllocateRecord(&b, &machine, &program, shape, plan.count)))
+        }
+        Memory(storage): {
+            const place = if pointer.register == 0 { b.claimFor(storage) } else {
+                irBehind(pointer)
+            }
+            slot = place
+            .Some(.Memory(place))
+        }
+        _: .Some(.Nothing)
+    }
+}
+
+/// The memory that holds a result, also when registers received it.
+fn irSunkPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    sink irSink,
+    carrier irCarrier
+) Option<irMemory> {
+    match sink {
+        Memory(place): .Some(place)
+        Fields(first): {
+            const shape = match carrier { Fields(found): found _: { return .None } }
+            const passed = irPassed { argument = .Fields(first) compound = true shape = shape }
+            irSpillPassed(&b, &machine, &program, passed)
+        }
+        _: .None
+    }
+}
+
+/// Return a result as this backend does.
+fn irGiveBack(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    carrier irCarrier,
+    sink irSink,
+    slot irMemory,
+    pointer irValue,
+    kept irValue
+) Option<irUnit> {
+    var value = kept
+    var second = irValue {}
+    match carrier {
+        Fields(shape): {
+            const first = match sink { Fields(found): found _: { return .None } }
+            const form = irSentFormOf(&machine, &program, shape) else { return .None }
+            const irSentForm { shape as sent plan } = form
+            if pointer.register != 0 {
+                if !irCopyFields(&b, &machine, &program, shape, .Register(first),
+                    .Memory(slot)) return .None
+                value = pointer
+            } else {
+                value = irPackLane(&b, &machine, &program, sent, plan, first, 0)
+                if irLaneCount(plan) == 2 {
+                    second = irPackLane(&b, &machine, &program, sent, plan, first, 1)
+                }
+            }
+        }
+        Memory(storage): {
+            if pointer.register != 0 { value = pointer } else {
+                value = irLoad(&b, slot, irLaneKind(storage, 0))
+                if storage.stride > 8 {
+                    second = irLoad(&b, irShifted(slot, 8), irLaneKind(storage, 1))
+                }
+            }
+        }
+        _: {}
+    }
+    b.emit(irInstruction {
+        operation = .Return
+        real = b.unit.isReal(value.register)
+        signed = b.unit.isReal(second.register)
+        left = value.register
+        right = second.register
+        literal = value.literal
+        other = if type.kind == .Void { 0 } else { 1 }
+    })
+    b.finish()
+    .Some(replace b.unit with irUnit {})
+}

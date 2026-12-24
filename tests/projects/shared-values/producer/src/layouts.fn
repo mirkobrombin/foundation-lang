@@ -1,0 +1,144 @@
+package producer
+
+@layout(c)
+@packed
+struct Tight {
+    A u8
+    B u32
+    C u16
+    D u64
+}
+
+@layout(c)
+@packed
+struct TightReal {
+    A f32
+    B f64
+}
+
+@layout(c)
+@align(16)
+struct Even {
+    A i64
+}
+
+@layout(c)
+@align(64)
+struct Line {
+    A i64
+    B f64
+}
+
+@layout(c)
+struct Flags {
+    Kind u8
+    @bits(3) Mode u32
+    @bits(5) Level i32
+    @bits(40) Rest u64
+}
+
+@layout(c)
+union Word {
+    Whole u64
+    Real f64
+    Bytes [8]u8
+}
+
+@layout(c)
+union Big {
+    Family u16
+    Bytes [40]u8
+}
+
+struct Mixed {
+    Head u8
+    Tight Tight
+    Even Even
+    Tail String
+}
+
+struct Small {
+    Head u8
+    Tight TightReal
+}
+
+struct Broad {
+    Name String
+    Line Line
+}
+
+enum Choice {
+    None
+    Packed(Tight)
+    Broad(Line)
+    Level(Even)
+}
+
+fn TightOf(lead i32, value Tight, tail i64) Tight {
+    if lead < 1 || tail < 2 { panic("tight") }
+    Tight { A = value.A + 1 B = value.B + 1 C = value.C + 1 D = value.D + 5 + 6 }
+}
+
+fn RealOf(value TightReal, by f64) TightReal { TightReal { A = value.A * 2.0 B = value.B + by } }
+
+fn EvenOf(lead i32, value Even, tail i32) Even { Even { A = value.A * 10 + i64.From(lead) * 100 + i64.From(tail) } }
+
+fn WideOf(lead i32, value Line, tail i32, other Line) Line {
+    Line { A = value.A + other.A * 10 + i64.From(lead) * 100 + i64.From(tail) * 1000 B = value.B + other.B }
+}
+
+fn FlagsOf(value Flags, more u32) Flags {
+    Flags { Kind = value.Kind + 1 Mode = value.Mode + more Level = value.Level - 1 Rest = value.Rest * 2 }
+}
+
+fn WordOf(value Word, by u64) Word {
+    // SAFETY: Every caller writes the whole word.
+    unsafe { return Word { Whole = value.Whole + by } }
+}
+
+fn BigOf(lead u8, value Big) Big {
+    var made = value
+    // SAFETY: Every byte of the union is initialized.
+    unsafe { made.Bytes[39] = made.Bytes[39] + lead }
+    made
+}
+
+fn MixedOf(value Mixed, more Small) Mixed {
+    Mixed {
+        Head = value.Head + more.Head
+        Tight = TightOf(1, value.Tight, 2)
+        Even = EvenOf(1, value.Even, 2)
+        Tail = value.Tail + "!"
+    }
+}
+
+fn SmallOf(value Small) Small { Small { Head = value.Head + 1 Tight = RealOf(value.Tight, 1.0) } }
+
+fn BroadOf(value Broad, lead i32) Broad {
+    Broad { Name = value.Name + "?" Line = WideOf(lead, value.Line, 1, value.Line) }
+}
+
+fn ChoiceOf(value Choice, by i64) Choice {
+    match value {
+        None: .Packed(Tight { A = 1 B = 2 C = 3 D = 4 })
+        Packed(item): .Broad(Line { A = i64.From(item.B) + by B = 0.5 })
+        Broad(item): .Level(Even { A = item.A + by })
+        Level(item): { discard item Choice.None }
+    }
+}
+
+fn WideMaybe(value Option<Line>, by i64) Option<Line> {
+    const found = value else { return .Some(Line { A = by B = 9.5 }) }
+    if found.A == by { return .None }
+    .Some(Line { A = found.A + by B = found.B })
+}
+
+fn ListOf(value [2]Even, more [2]Line) [2]Line { [Line { A = value[1].A B = 1.0 }, more[0]] }
+
+fn Edit(&value Line, &flags Flags, &tight Tight) void {
+    value.A = value.A + 1
+    flags.Mode = flags.Mode + 1
+    tight.B = tight.B + 1
+}
+
+fn ApplyLine(run fn(Line, Tight) Even, value Line) Even { run(value, Tight { A = 1 B = 2 C = 3 D = 4 }) }

@@ -95,48 +95,124 @@ if(LLVM_COMPILER)
     endforeach()
 endif()
 
-set(aggregate "${shared}/aggregate")
-file(COPY "${shared}/producer/foundation.package" DESTINATION "${aggregate}")
-file(MAKE_DIRECTORY "${aggregate}/src")
-function(reject_managed name source)
-    file(WRITE "${aggregate}/src/lib.fn" "package producer
+# What crosses a library has one form, so either backend can stand on either side.
+set(backends forge)
+if(LLVM_COMPILER)
+    list(APPEND backends llvm)
+endif()
 
-${source}
-")
-    check_library_step("${COMPILER}" package resolve "${aggregate}")
-    execute_process(COMMAND "${COMPILER}" build-library "${aggregate}" --backend forge
-        --kind shared --abi fn -o "${aggregate}/dist"
-        RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 120)
-    if(status STREQUAL "0" OR NOT trace MATCHES "unsupported Forge shared signature: producer[.]${name}")
-        message(FATAL_ERROR "Unexpected ${name} export result: ${status}: ${trace}")
-    endif()
+function(build_shared_pairs fixture)
+    set(shared "${WORK}/${fixture}")
+    file(COPY "${CMAKE_CURRENT_LIST_DIR}/projects/${fixture}/" DESTINATION "${shared}")
+    foreach(member IN ITEMS producer consumer)
+        check_library_step("${COMPILER}" package resolve "${shared}/${member}")
+    endforeach()
+    foreach(producer IN LISTS backends)
+        check_library_step("${COMPILER}" build-library "${shared}/producer"
+            --backend "${producer}" --kind shared --abi fn -o "${shared}/${producer}")
+        foreach(consumer IN LISTS backends)
+            check_library_step("${COMPILER}" build "${shared}/consumer"
+                --backend "${consumer}" --library-path "${shared}/${producer}/lib"
+                -o "${shared}/${producer}-${consumer}")
+        endforeach()
+    endforeach()
 endfunction()
 
-reject_managed(Managed [=[
-struct Item {
-    label String
-}
+function(run_shared_pair fixture producer consumer status output errors)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+        "LD_LIBRARY_PATH=${WORK}/${fixture}/${producer}/lib"
+        "${WORK}/${fixture}/${producer}-${consumer}" ${ARGN}
+        RESULT_VARIABLE result OUTPUT_VARIABLE printed ERROR_VARIABLE trace TIMEOUT 20)
+    set(${status} "${result}" PARENT_SCOPE)
+    set(${output} "${printed}" PARENT_SCOPE)
+    set(${errors} "${trace}" PARENT_SCOPE)
+endfunction()
 
-fn Managed() [1]Item {
-    [Item { label = "one" }]
-}
-]=])
-reject_managed(Count [=[
-struct Item {
-    label String
-}
+build_shared_pairs(shared-values)
+set(expected "edges
+functions
+producer drop ours
+consumer drop ours
+producer drop again
+consumer drop ours
+producer drop last
+consumer drop ours
+consumer drop ours
+contracts
+lists
+layouts
+work one!
+one!3.
+work two!
+two!9
+item0
+item1
+item2
+33
+77
+pushed
+85
+right'left1
+drop pushed
+drop node3
+drop node2
+drop node1
+drop end
+none
+node1
+drop node1
+drop end
+negative-4
+lock
+fallback
+owners
+crowded
+")
+foreach(producer IN LISTS backends)
+    foreach(consumer IN LISTS backends)
+        run_shared_pair(shared-values ${producer} ${consumer} status output errors)
+        if(NOT status STREQUAL "0" OR NOT output STREQUAL expected)
+            message(FATAL_ERROR
+                "Shared values ${producer}-${consumer}: ${status}: ${output}${errors}")
+        endif()
+    endforeach()
+endforeach()
 
-fn Count($names [2]Item) usize { len(names) }
-]=])
-reject_managed(Message [=[
-struct Detail {
-    label String
-}
-
-enum Reply {
-    Code(Detail)
-    Text(String)
-}
-
-fn Message() Reply { .Text("hello") }
-]=])
+build_shared_pairs(shared-panics)
+foreach(sample IN ITEMS
+        "read-shared:division by zero:producer_Read"
+        "twice-shared:division by zero:producer_Twice"
+        "label-shared:card text:producer_Label"
+        "read-own:mine title:producer_Read"
+        "twice-own:division by zero:producer_Twice"
+        "twice-local:mine title:main.Mine.Title"
+        "twice-imported:division by zero:main.main"
+        "label-own:mine text:producer_Label"
+        "function-own:own function:producer_Call"
+        "function-shared:library function:producer_Call"
+        "divide:division by zero:producer_Count"
+        "closure:library closure:main.main"
+        "closure-inside:library closure:producer_Count")
+    string(REPLACE ":" ";" sample "${sample}")
+    list(GET sample 0 name)
+    list(GET sample 1 message)
+    list(GET sample 2 frame)
+    unset(reference)
+    foreach(producer IN LISTS backends)
+        foreach(consumer IN LISTS backends)
+            run_shared_pair(shared-panics ${producer} ${consumer} status output errors ${name})
+            if(NOT status STREQUAL "1" OR NOT errors MATCHES "foundation panic: .*${message}"
+                    OR NOT errors MATCHES "at .*${frame}")
+                message(FATAL_ERROR
+                    "Shared panic ${name} ${producer}-${consumer}: ${status}: ${errors}")
+            endif()
+            if(NOT DEFINED reference)
+                set(reference "${errors}")
+            endif()
+            if(NOT errors STREQUAL reference)
+                message(FATAL_ERROR "Shared panic ${name} ${producer}-${consumer} has another "
+                    "trace: ${errors}expected ${reference}")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()

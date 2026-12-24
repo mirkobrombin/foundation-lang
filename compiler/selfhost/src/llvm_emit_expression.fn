@@ -119,8 +119,14 @@ fn llvmEmitStructExpression(
         var bitfield = llvmStructBitfield(&program, &literal.type, field.field)
         if bitfield.bits != 0 {
             const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+            // A value that does not fit is reported where it is written.
+            const line = state.locationLine
+            const column = state.locationColumn
+            llvmSetLocation(&state, firExpressionSpan(&function, field.value))
             llvmEmitBitfieldStore(&program, &builder, &module, &state, &emitted.type, &bitfield,
                 value, target)
+            state.locationLine = line
+            state.locationColumn = column
         } else {
             llvmInitializeStorage(&builder, &module, &program, &state, &emitted, target)
             const suspended = state.taskPoll

@@ -1,18 +1,28 @@
 package foundation.compiler
 
-/// Records by value. A record of up to two words travels in registers and a
-/// larger one on the stack, as the C convention wants. In registers every field
-/// has its own, so fields are packed into words before a call.
-struct irLanes {
-    words irValues = irValues {}
-    reals u64 = 0
+fn irLaneCount(plan nativeRecordPlan) u64 { firAlignUp(plan.size, 8) / 8 }
+
+/// The form of a shape in a call. An enum always takes a word for its tag and
+/// one for its payload.
+struct irSentForm {
+    shape u64
+    plan nativeRecordPlan
 }
 
-fn irLaneCount(plan nativeRecordPlan) u64 { firAlignUp(plan.size, 8) / 8 }
+fn irSentFormOf(&machine nativeMachine, &program firProgram, shape u64) Option<irSentForm> {
+    const known = irShapePlan(&machine, &program, shape) else { return .None }
+    var plan = known
+    if plan.start <= irPairStart() return .Some(irSentForm { shape = shape plan = plan })
+    const count = plan.count
+    plan = irPairPlan()
+    plan.count = count
+    plan.size = count * 8
+    .Some(irSentForm { shape = irPairShape(&program) plan = plan })
+}
 
 fn irInMemory(plan nativeRecordPlan) bool { plan.indirect || plan.size > 16 }
 
-/// Whether a word of the record is a float.
+/// Whether a word of the record holds floats only.
 fn irRealLane(
     &machine nativeMachine,
     &program firProgram,
@@ -20,13 +30,16 @@ fn irRealLane(
     plan nativeRecordPlan,
     lane u64
 ) bool {
+    var real = false
     var i u64 = 0
     while i < plan.count {
-        if irFieldAt(&machine, plan, i).offset / 8 == lane &&
-            irFieldKind(&program, declaration, i) == .F64 return true
+        if irFieldAt(&machine, plan, i).offset / 8 == lane {
+            if !firFloatingKind(irFieldKind(&machine, &program, declaration, i)) return false
+            real = true
+        }
         i += 1
     }
-    false
+    real
 }
 
 /// The convention sends a record that does not fit into the free registers to
@@ -45,7 +58,7 @@ fn irLanesOnStack(
         if irRealLane(&machine, &program, declaration, plan, lane) { reals += 1 }
         lane += 1
     }
-    passing.words + (lane - reals) > 6 || passing.reals + reals > 8
+    passing.words + (lane - reals) > irWordRegisters(passing.arm) || passing.reals + reals > 8
 }
 
 fn irPackLane(
@@ -62,11 +75,14 @@ fn irPackLane(
     while i < plan.count {
         const field = first + i
         const offset = irFieldAt(&machine, plan, i).offset
-        const width = irWidth(irFieldKind(&program, declaration, i))
+        const width = irWidth(irFieldKind(&machine, &program, declaration, i))
         i += 1
         if offset / 8 != lane continue
         if width == 8 return irValue { register = field }
-        var part = b.define(irInstruction { operation = .Extend width = width left = field })
+        const plain = if b.unit.isReal(field) {
+            b.define(irInstruction { operation = .Copy left = field }).register
+        } else { field }
+        var part = b.define(irInstruction { operation = .Extend width = width left = plain })
         if offset % 8 != 0 {
             part = b.define(irInstruction {
                 operation = .ShiftLeft
@@ -85,6 +101,9 @@ fn irPackLane(
         }
         word = part
     }
+    if word.register != 0 && irRealLane(&machine, &program, declaration, plan, lane) {
+        return b.defineReal(irInstruction { operation = .Copy left = word.register })
+    }
     word
 }
 
@@ -101,8 +120,12 @@ fn irUnpackLanes(
     var i u64 = 0
     while i < plan.count {
         const offset = irFieldAt(&machine, plan, i).offset
-        const kind = irFieldKind(&program, declaration, i)
+        const kind = irFieldKind(&machine, &program, declaration, i)
         var value = words.at(offset / 8)
+        const real = b.unit.isReal(value.register)
+        if real && (offset % 8 != 0 || !firFloatingKind(kind)) {
+            value = b.define(irInstruction { operation = .Copy left = value.register })
+        }
         if offset % 8 != 0 {
             value = b.define(irInstruction {
                 operation = .ShiftRight
@@ -121,15 +144,17 @@ fn irPassRecord(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
-    declaration u64,
+    shape u64,
     first u64,
     &words irValues,
     &passing irPassing
 ) bool {
-    var type = declaredSemanticType(.StructValue, declaration)
-    const plan = irRecordPlan(&machine, &program, &type) else { return false }
-    if plan.alignment > 8 return false
+    const form = irSentFormOf(&machine, &program, shape) else { return false }
+    const irSentForm { shape as declaration plan } = form
     const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)
+    if stacked && irLeavesGap(plan.alignment, &passing) {
+        discard words.add(irValue { stacked = true })
+    }
     var lane u64 = 0
     while lane < irLaneCount(plan) {
         var word = irPackLane(&b, &machine, &program, declaration, plan, first, lane)
@@ -146,13 +171,15 @@ fn irTakeRecord(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
-    &type semanticType,
+    shape u64,
     &passing irPassing
 ) Option<u64> {
-    const plan = irRecordPlan(&machine, &program, &type) else { return .None }
-    if plan.alignment > 8 return .None
-    const declaration = type.declaration
+    const form = irSentFormOf(&machine, &program, shape) else { return .None }
+    const irSentForm { shape as declaration plan } = form
     const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)
+    if stacked && irLeavesGap(plan.alignment, &passing) {
+        irReceiveWord(&b, irValue { stacked = true })
+    }
     var words = irValues {}
     var lane u64 = 0
     while lane < irLaneCount(plan) {
@@ -161,10 +188,10 @@ fn irTakeRecord(
         const word = irValue { register = register stacked = stacked }
         discard passing.next(real, stacked)
         discard words.add(word)
-        discard b.unit.parameters.add(word)
+        irReceiveWord(&b, word)
         lane += 1
     }
-    const first = irAllocateRecord(&b, &program, declaration, plan.count)
+    const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
     irUnpackLanes(&b, &machine, &program, declaration, plan, &words, first)
     .Some(first)
 }

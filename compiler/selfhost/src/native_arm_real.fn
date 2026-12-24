@@ -1,0 +1,155 @@
+package foundation.compiler
+
+/// Floats of ARM64 code. The low half of a vector register holds a float of
+/// four bytes, and one bit of an instruction selects its precision.
+fn armPrecision(width u64) u64 { if width == 4 { 0x400000 } else { 0 } }
+
+fn armSourceReal(&w armWriter, &machine nativeMachine, register u64, scratch u64) u64 {
+    const home = armHome(&w, register)
+    if home > 32 return armVector(home)
+    armTouch(&machine, armAccess(8, true, false, true), 8, scratch, armSlot(&w, register))
+    scratch
+}
+
+fn armFetchReal(&w armWriter, &machine nativeMachine, register u64, target u64) void {
+    const source = armSourceReal(&w, &machine, register, target)
+    armMoveOne(&machine, target, source, true)
+}
+
+fn armTargetReal(&w armWriter, register u64) u64 {
+    const home = armHome(&w, register)
+    if home > 32 { armVector(home) } else { 30 }
+}
+
+fn armKeepReal(&w armWriter, &machine nativeMachine, register u64, source u64) void {
+    const home = armHome(&w, register)
+    if home > 32 {
+        armMoveOne(&machine, armVector(home), source, true)
+        return
+    }
+    if home < 32 {
+        arm(&machine, armRealWord(false, home, source))
+        return
+    }
+    if w.allocation.slots.at(register) == 0 return
+    armTouch(&machine, armAccess(8, false, false, true), 8, source, armSlot(&w, register))
+}
+
+/// The eight bits that a move can expand to this float, plus one, or zero.
+fn armShortReal(width u64, bits u64) u64 {
+    const fraction u64 = if width == 4 { 19 } else { 48 }
+    const run u64 = if width == 4 { 5 } else { 8 }
+    if (bits & ((irBit() << fraction) - 1)) != 0 return 0
+    const top = bits >> fraction
+    const repeated = (top >> 6) & ((irBit() << run) - 1)
+    const high = (top >> (6 + run)) & 1
+    const ones = (irBit() << run) - 1
+    if !(repeated == 0 && high == 1 || repeated == ones && high == 0) return 0
+    const sign = (top >> (7 + run)) & 1
+    ((sign << 7) | ((repeated & 1) << 6) | (top & 63)) + 1
+}
+
+/// Load a constant: zero, a short float, or one of the pool behind the code.
+fn armRealLiteral(&machine nativeMachine, width u64, target u64, bits u64) void {
+    if bits == 0 {
+        arm(&machine, 0x2f00e400 | target)
+        return
+    }
+    const short = armShortReal(width, bits)
+    if short != 0 {
+        arm(&machine, (0x1e601000 | ((short - 1) << 13) | target) ^ armPrecision(width))
+        return
+    }
+    discard machine.sites.reals.add(nativeRealSite { offset = machine.stream.len() bits = bits })
+    arm(&machine, 0x90000010)
+    arm(&machine, 0xfd400200 | target)
+}
+
+/// Return the vector register that holds the right operand or its literal.
+fn armRealOperand(
+    &w armWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    scratch u64
+) u64 {
+    if item.right != 0 return armSourceReal(&w, &machine, item.right, scratch)
+    armRealLiteral(&machine, item.width, scratch, item.literal)
+    scratch
+}
+
+/// Write an operation on floats. Return whether it was one: what only moves
+/// words or compares floats takes the common way.
+fn armWriteReal(&w armWriter, &machine nativeMachine, item irInstruction) bool {
+    const single = armPrecision(item.width)
+    match item.operation {
+        Add: armRealSum(&w, &machine, item)
+        Subtract: armRealSum(&w, &machine, item)
+        Multiply: armRealSum(&w, &machine, item)
+        Divide: armRealSum(&w, &machine, item)
+        Negate: armRealChange(&w, &machine, item)
+        Root: armRealChange(&w, &machine, item)
+        Floor: armRealChange(&w, &machine, item)
+        Truncate: armRealChange(&w, &machine, item)
+        Convert: {
+            const source = armSource(&w, &machine, item.left, 16)
+            const target = armTargetReal(&w, item.target)
+            arm(&machine, armRealFrom(item.wide, target, source) ^ single)
+            armKeepReal(&w, &machine, item.target, target)
+        }
+        Resize: {
+            // The width is the one of the result.
+            const source = armSourceReal(&w, &machine, item.left, 30)
+            const target = armTargetReal(&w, item.target)
+            const base u64 = if item.width == 4 { 0x1e624000 } else { 0x1e22c000 }
+            arm(&machine, base | (source << 5) | target)
+            armKeepReal(&w, &machine, item.target, target)
+        }
+        Integer: armRealWhole(&w, &machine, item)
+        Load: {
+            const place = armAddressOf(&w, &machine, item, item.width)
+            const target = armTargetReal(&w, item.target)
+            armTouch(&machine, armAccess(item.width, true, false, true), item.width, target, place)
+            armKeepReal(&w, &machine, item.target, target)
+        }
+        Store: {
+            const source = armSourceReal(&w, &machine, item.right, 30)
+            const place = armAddressOf(&w, &machine, item, item.width)
+            armTouch(&machine, armAccess(item.width, false, false, true), item.width, source,
+                place)
+        }
+        _: { return false }
+    }
+    true
+}
+
+fn armRealSum(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const left = armSourceReal(&w, &machine, item.left, 30)
+    const right = armRealOperand(&w, &machine, item, 31)
+    const target = armTargetReal(&w, item.target)
+    arm(&machine, armRealAlu(item.operation, target, left, right) ^ armPrecision(item.width))
+    armKeepReal(&w, &machine, item.target, target)
+}
+
+fn armRealChange(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const source = armSourceReal(&w, &machine, item.left, 30)
+    const target = armTargetReal(&w, item.target)
+    arm(&machine, armRealUnary(item.operation, target, source) ^ armPrecision(item.width))
+    armKeepReal(&w, &machine, item.target, target)
+}
+
+/// The conversion stops at the limits and turns what is no number into zero.
+/// Every value out of range has to give the lowest integer instead.
+fn armRealWhole(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const source = armSourceReal(&w, &machine, item.left, 30)
+    const target = armTarget(&w, item.target)
+    const single = armPrecision(item.width)
+    arm(&machine, armRealInteger(16, source) ^ single)
+    armLoadLiteral(&machine, 17, irBit() << 63)
+    // cmn x16, 1; csel x16, x17, x16, vs
+    arm(&machine, armAddLiteral(true, false, true, 31, 16, 1))
+    arm(&machine, 0x9a906230)
+    // fcmp source, source; csel target, x17, x16, vs
+    arm(&machine, armRealCompare(source, source) ^ single)
+    arm(&machine, 0x9a906220 | target)
+    armKeep(&w, &machine, item.target, target)
+}

@@ -3,10 +3,10 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-/// FNU v4 uses little-endian u32 words for lengths, counts and offsets.
+/// FNU v6 uses little-endian u32 words for lengths, counts and offsets.
 /// Each reference table introduces its names at the first use of each local index.
 fn nativeUnitMagic() u64 {
-    0x04554e46
+    0x06554e46
 }
 
 fn nativeUnitLimit() u64 {
@@ -30,8 +30,9 @@ fn nativeUnitName(index u64, name String, literal bool) bool {
 /// Workers pass at most six arguments in registers and task factories return a handle.
 fn nativeUnitCall(count u64, flags u64) bool {
     if flags == 4 return count <= 6
-    if count > 128 return false
-    flags == 0 || flags == 1 || flags == 2 || flags == 8 || flags == 9
+    if count > irArgumentLimit() return false
+    flags == 0 || flags == 1 || flags == 2 || flags == 8 || flags == 9 ||
+        flags == 24 || flags == 25
 }
 
 enum nativeUnitOperand {
@@ -58,13 +59,18 @@ fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
             if last == 0xb8 {
                 return at >= 2 && nativeUnitByte(code, at - 2) == 0x41
             }
+            // A frame below the first 128 bytes needs a displacement of four bytes.
+            if last == 0xff {
+                return at >= 6 && nativeUnitByte(code, at - 5) == 0x85 &&
+                    nativeUnitByte(code, at - 6) == 0xc7
+            }
             return at >= 3 && last == 0xf0 &&
                 nativeUnitByte(code, at - 2) == 0x45 &&
                 nativeUnitByte(code, at - 3) == 0xc7
         }
         Global: {
-            return at >= 3 && last == 0x05 && nativeUnitByte(code, at - 2) == 0x8b &&
-                nativeUnitByte(code, at - 3) == 0x48
+            return at >= 3 && (last & 0xc7) == 5 && nativeUnitByte(code, at - 2) == 0x8b &&
+                (nativeUnitByte(code, at - 3) & 0xfb) == 0x48
         }
         Guard: {
             return at >= 2 && last >= 0x80 && last <= 0x8f &&
@@ -73,13 +79,96 @@ fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
         Real: {
             return at >= 3 && (last & 0xc7) == 5 && nativeUnitByte(code, at - 3) == 0x0f
         }
-        Address: { if last != 0x05 return false }
-        Literal: {
-            if last != 0x05 && last != 0x0d && last != 0x15 &&
-                last != 0x35 && last != 0x3d return false
-        }
+        Address: {}
+        Literal: {}
     }
-    at >= 3 && nativeUnitByte(code, at - 2) == 0x8d && nativeUnitByte(code, at - 3) == 0x48
+    at >= 3 && (last & 0xc7) == 5 && nativeUnitByte(code, at - 2) == 0x8d &&
+        (nativeUnitByte(code, at - 3) & 0xfb) == 0x48
+}
+
+/// Notes for debuggers are numbers of one to ten bytes, seven bits each. Rows, moves
+/// and calls follow the code, and no note may lead outside of the unit.
+fn nativeUnitNotes(&notes nativeNotes, size u64) bool {
+    if notes.rows.len() % 2 != 0 || notes.parts.len() % 8 != 0 || notes.moves.len() % 2 != 0 ||
+        notes.values.len() % 4 != 0 || notes.places.len() % 6 != 0 ||
+        notes.passed.len() % 4 != 0 return false
+    if !nativeUnitOrder(&notes.rows, 2, size) || !nativeUnitOrder(&notes.moves, 2, size) ||
+        !nativeUnitOrder(&notes.passed, 4, size) return false
+    var i u64 = 0
+    var last u64 = 0
+    while i < notes.parts.len() {
+        const start = notes.parts.at(i)
+        const end = notes.parts.at(i + 1)
+        const opening = notes.parts.at(i + 2)
+        if start < last || opening < start || end < opening || end > size ||
+            notes.parts.at(i + 3) > 2 return false
+        last = end
+        i += 8
+    }
+    const places = notes.places.len() / 6
+    i = 0
+    while i < notes.values.len() {
+        const first = notes.values.at(i + 2)
+        if first > places || notes.values.at(i + 3) > places - first return false
+        i += 4
+    }
+    i = 0
+    while i < notes.places.len() {
+        const way = notes.places.at(i + 2)
+        const register = way == 1 || way == 3 || way == 5 || way == 6
+        if notes.places.at(i) > notes.places.at(i + 1) || notes.places.at(i + 1) > size ||
+            way > 7 || way == 5 && !irCutFits(notes.places.at(i + 5)) ||
+            register && notes.places.at(i + 3) > 64 return false
+        i += 6
+    }
+    i = 0
+    while i < notes.passed.len() {
+        const way = notes.passed.at(i + 2)
+        if notes.passed.at(i + 1) > 32 || way > 2 && way != 7 ||
+            way == 1 && notes.passed.at(i + 3) > 32 return false
+        i += 4
+    }
+    true
+}
+
+fn nativeUnitOrder(&values wordTable, width u64, size u64) bool {
+    var last u64 = 0
+    var i u64 = 0
+    while i < values.len() {
+        if values.at(i) < last || values.at(i) > size return false
+        last = values.at(i)
+        i += width
+    }
+    true
+}
+
+fn nativeUnitWord(code bytes.Bytes, at u64) u64 {
+    nativeUnitByte(code, at) | (nativeUnitByte(code, at + 1) << 8) |
+        (nativeUnitByte(code, at + 2) << 16) | (nativeUnitByte(code, at + 3) << 24)
+}
+
+/// The words of an ARM64 operand that is still open: one for a call, and two
+/// for an address, whose page goes through X16, or for a line in W16. Zero
+/// stands for anything else.
+fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
+    const first = nativeUnitWord(code, at)
+    const second = nativeUnitWord(code, at + 4)
+    match kind {
+        Call: { return if first == 0x94000000 { 1 } else { 0 } }
+        SourceLine: {
+            if first != 0x52800010 { return 0 }
+            return if second == 0x72a00010 { 2 } else { 1 }
+        }
+        Guard: { return 0 }
+        _: {}
+    }
+    if first != 0x90000010 return 0
+    const base u64 = match kind {
+        Global: 0xf9400200
+        Real: 0xfd400200
+        _: 0x91000200
+    }
+    if (second & 0xffffffe0) == base { 2 } else { 0 }
 }
 
 /// The byte before each rel32 must be nonzero and the operand must still be zero.
@@ -88,14 +177,46 @@ struct nativeUnitLayout {
     size u64 = 0
     entry u64 = 0
     remaining u64 = 65536
+    arm bool = false
     next u64 = 0
     occupied own arena<u64> = newArena<u64>()
 
     fn begin(&self, count u64) bool {
-        if count > self.remaining || count > self.size / 5 return false
+        if count > self.remaining || count > self.size / 4 return false
         self.remaining -= count
         self.next = 0
         true
+    }
+
+    /// Take an operand that the program still has to fill in.
+    fn operand(&self, code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
+        if !self.arm return self.rel32(code, at, kind)
+        if at < self.next || at >= self.size || at % 4 != 0 || self.size - at < 4 return false
+        const words = nativeUnitWords(code, at, kind)
+        if words == 0 || self.size - at < words * 4 return false
+        self.next = at + words * 4
+        var i u64 = 0
+        while i < words {
+            if !self.occupy(at + i * 4) return false
+            i += 1
+        }
+        true
+    }
+
+    /// Take an address that names code of this unit.
+    fn part(&self, code bytes.Bytes, site nativePartSite) bool {
+        self.arm && site.target < self.size && site.target % 4 == 0 &&
+            self.operand(code, site.offset, .Address)
+    }
+
+    fn occupy(&self, at u64) bool {
+        const slot = at / 64
+        const one u64 = 1
+        const bit = one << (at % 64)
+        while self.occupied.len() <= slot { discard self.occupied.add(0) }
+        const used = self.occupied.take(slot) else { return false }
+        self.occupied.restore(slot, used | bit)
+        (used & bit) == 0
     }
 
     fn rel32(&self, code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
@@ -107,13 +228,7 @@ struct nativeUnitLayout {
             if nativeUnitByte(code, i) != 0 return false
             i += 1
         }
-        const slot = at / 64
-        const one u64 = 1
-        const bit = one << (at % 64)
-        while self.occupied.len() <= slot { discard self.occupied.add(0) }
-        const used = self.occupied.take(slot) else { return false }
-        self.occupied.restore(slot, used | bit)
         self.next = at + 4
-        (used & bit) == 0
+        self.occupy(at)
     }
 }

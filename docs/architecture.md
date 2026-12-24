@@ -17,7 +17,7 @@ maintained in the [README](../README.md#status).
     -> Foundation IR
        |-> deterministic typed metadata manifest
        -> ownership and control-flow lowering
-       |-> Forge and direct ELF object emission (experimental, Linux x86-64)
+       |-> Forge and direct ELF object emission (experimental, Linux on x86-64 and ARM64)
        |-> LLVM IR and native object
        |-> C11 source and native C compiler
        -> native linker and Foundation runtime

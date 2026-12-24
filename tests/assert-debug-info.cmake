@@ -2,11 +2,15 @@ if(NOT DEFINED COMPILER OR NOT DEFINED SOURCE OR NOT DEFINED WORK OR NOT DEFINED
     message(FATAL_ERROR "debug info assertion requires COMPILER, SOURCE, WORK, and GDB")
 endif()
 
+if(NOT DEFINED BACKEND)
+    set(BACKEND llvm)
+endif()
+
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 set(executable "${WORK}/debug")
 execute_process(
-    COMMAND "${COMPILER}" build "${SOURCE}" -o "${executable}" --backend llvm
+    COMMAND "${COMPILER}" build "${SOURCE}" -o "${executable}" --backend "${BACKEND}"
     RESULT_VARIABLE build_result
     OUTPUT_VARIABLE build_output
     ERROR_VARIABLE build_error
@@ -59,6 +63,98 @@ foreach(expected IN ITEMS
             "the debugger does not show ${expected}:\n${gdb_output}${gdb_error}")
     endif()
 endforeach()
+
+if(DEFINED INLINE)
+    # A function without a frame of its own still shows as one.
+    set(inlined "${WORK}/inline")
+    execute_process(
+        COMMAND "${COMPILER}" build "${INLINE}" -o "${inlined}" --backend "${BACKEND}"
+        RESULT_VARIABLE build_result
+        OUTPUT_VARIABLE build_output
+        ERROR_VARIABLE build_error
+    )
+    if(NOT build_result EQUAL 0)
+        message(FATAL_ERROR "cannot build the inlined program:\n${build_output}${build_error}")
+    endif()
+    file(WRITE "${WORK}/inline.gdb" [=[
+set pagination off
+set confirm off
+break inline.fn:8
+run
+backtrace
+info locals
+up
+info locals
+kill
+quit
+]=])
+    execute_process(
+        COMMAND "${GDB}" -nx -batch -x "${WORK}/inline.gdb" "${inlined}"
+        OUTPUT_VARIABLE gdb_output
+        ERROR_VARIABLE gdb_error
+    )
+    foreach(expected IN ITEMS
+            "#0  main.joined \\(value=[^\n]*inline.fn:8"
+            "#1  main.main \\(args=[^\n]*\\) at [^\n]*inline.fn:20"
+            "scaled = 20"
+            "count = 0"
+            "total = 0")
+        if(NOT gdb_output MATCHES "${expected}")
+            message(FATAL_ERROR
+                "the debugger does not show ${expected}:\n${gdb_output}${gdb_error}")
+        endif()
+    endforeach()
+    set(executable "${inlined}")
+endif()
+
+if(DEFINED PANIC)
+    # A failed check leaves the callers in place, even if its function has no frame.
+    set(failing "${WORK}/panic")
+    execute_process(
+        COMMAND "${COMPILER}" build "${PANIC}" -o "${failing}" --backend "${BACKEND}"
+        RESULT_VARIABLE build_result
+        OUTPUT_VARIABLE build_output
+        ERROR_VARIABLE build_error
+    )
+    if(NOT build_result EQUAL 0)
+        message(FATAL_ERROR "cannot build the failing program:\n${build_output}${build_error}")
+    endif()
+    file(WRITE "${WORK}/panic.gdb" [=[
+set pagination off
+set confirm off
+break fdn_abi_panic
+run
+backtrace
+kill
+quit
+]=])
+    execute_process(
+        COMMAND "${GDB}" -nx -batch -x "${WORK}/panic.gdb" "${failing}"
+        OUTPUT_VARIABLE gdb_output
+        ERROR_VARIABLE gdb_error
+    )
+    foreach(expected IN ITEMS
+            "#1  [^\n]*main.shift \\(bits=-1\\) at [^\n]*badshift.fn:2"
+            "#2  [^\n]*main.main \\(\\) at [^\n]*badshift.fn:6"
+            "#3  [^\n]*main \\(")
+        if(NOT gdb_output MATCHES "${expected}")
+            message(FATAL_ERROR
+                "the debugger does not show ${expected}:\n${gdb_output}${gdb_error}")
+        endif()
+    endforeach()
+endif()
+
+find_program(ADDR2LINE NAMES addr2line)
+if(ADDR2LINE)
+    execute_process(
+        COMMAND "${ADDR2LINE}" -e "${executable}" 0
+        OUTPUT_QUIET
+        ERROR_VARIABLE address_error
+    )
+    if(address_error MATCHES "DWARF error")
+        message(FATAL_ERROR "the line table is not readable:\n${address_error}")
+    endif()
+endif()
 
 if(DEFINED READELF AND NOT READELF STREQUAL "")
     get_filename_component(readelf_name "${READELF}" NAME)

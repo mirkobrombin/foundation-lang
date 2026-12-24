@@ -1,0 +1,234 @@
+package foundation.compiler
+
+/// What C and the kernel expect: symbols, volatile access, operations of the
+/// kernel, variadic arguments, and C functions that enter closures.
+fn irDataAddress(&b irBuilder, &machine nativeMachine, index u64) Option<irValue> {
+    const item = machine.globals.take(index) else { return .None }
+    const name = irNameSymbol(&b, item.name) - 1
+    const local = item.tls
+    machine.globals.restore(index, $item)
+    .Some(b.define(irInstruction {
+        operation = .Name
+        condition = 4
+        literal = name
+        signed = local
+    }))
+}
+
+fn irVolatileStore(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression
+) bool {
+    if call.arguments.len() != 2 return false
+    var pointer = irValue {}
+    var stored = irValue {}
+    var width u64 = 0
+    var i u64 = 0
+    while i < 2 {
+        const id = cU64At(&call.arguments, i)
+        const found = irWord(&b, &machine, &program, &function, id) else { return false }
+        const kept = if i == 0 { b.hold(found) } else { found }
+        if firArgumentParameter(&call, i) == 0 { pointer = kept } else {
+            stored = kept
+            width = irWidth(firExpressionTypeKind(&function, id))
+        }
+        i += 1
+    }
+    if b.open { irStore(&b, irBehind(pointer), width, stored) }
+    true
+}
+
+/// Hand six words and the number of an operation to the kernel.
+fn irKernelCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression
+) Option<irValue> {
+    const named = call.fieldPath.len() == 2
+    const count = call.arguments.len()
+    if count > (if named { 6 } else { 7 }) || (!named && count == 0) return .None
+    var number = irValue {}
+    if named {
+        const shifted = cU64At(&call.fieldPath, if machine.arm { 1 } else { 0 })
+        if shifted == 0 return .None
+        number.literal = shifted - 1
+    }
+    var words = irValues {}
+    var i u64 = 0
+    while i < count {
+        const id = cU64At(&call.arguments, i)
+        const found = irWord(&b, &machine, &program, &function, id) else { return .None }
+        const kind = firExpressionTypeKind(&function, id)
+        const word = b.hold(irWiden(&b, found, kind))
+        if i == 0 && !named { number = word } else { discard words.add(word) }
+        i += 1
+    }
+    if !b.open return .Some(irValue {})
+    while words.len() < 6 { discard words.add(irValue {}) }
+    number.stacked = true
+    discard words.add(number)
+    const entry = irCall { entry = .Kernel count = 7 declared = 7 leaf = true }
+    .Some(b.define(irQueue(&b, entry, &words, .None)))
+}
+
+/// Give an integer the width of a register.
+fn irWiden(&b irBuilder, value irValue, kind semanticTypeKind) irValue {
+    if !semanticSignedKind(kind) || irWidth(kind) == 8 return value
+    const word = irMaterialize(&b, value)
+    b.define(irInstruction {
+        operation = .Extend
+        signed = true
+        width = irWidth(kind)
+        left = word.register
+    })
+}
+
+/// The arguments behind the declared ones are ints and doubles at least.
+fn irPromote(&b irBuilder, &values arena<irPassed>, fixed u64) void {
+    var i = fixed
+    while i < values.len() {
+        var passed = irReadPassed(&values, i)
+        const index = i
+        i += 1
+        const value = match passed.argument {
+            Word(found): found
+            _: { continue }
+        }
+        if passed.kind == .F32 {
+            const word = irMaterializeReal(&b, value)
+            passed.argument = .Word(irResize(&b, word, 8))
+            setArenaValue<irPassed>(&values, index, passed)
+        }
+    }
+}
+
+/// A C function that takes the place of a closure. It has one parameter more,
+/// which leads to the closure.
+fn irCallbackThunk(
+    &machine nativeMachine,
+    &program firProgram,
+    position sourceSpan,
+    &plan firCallable,
+    data u64,
+    once bool
+) Option<irUnit> {
+    var result = semanticTypeArgument(&plan.signature, 0)
+    var w = irOpenPart(position)
+    var types = newArena<semanticType>()
+    var values = newArena<irPassed>()
+    var returned = irValue {}
+    const indirect = result.kind == .StringValue
+    if indirect {
+        w.unit.foreign = true
+        returned = irPartParameter(&w)
+    }
+    var box = irValue {}
+    var i u64 = 0
+    while i < plan.fixed {
+        var type = semanticTypeArgument(&plan.signature, i + 1)
+        const kind = type.kind
+        const word = irValue {
+            register = w.registerFor(if firFloatingKind(kind) { semanticTypeKind.F64 } else { semanticTypeKind.U64 })
+        }
+        discard w.unit.parameters.add(word)
+        if i == data { box = word } else {
+            if monomorphU64Present(irLentTarget(&type)) {
+                discard values.add(irPassed { argument = .Loan(.Memory(irBehind(word))) })
+            } else {
+                const value = irNormalize(&w, kind, word)
+                discard values.add(irPassed { argument = .Word(value) kind = kind })
+            }
+            discard types.add($type)
+        }
+        i += 1
+    }
+    const frame = w.claim(48)
+    var opening = irValues {}
+    discard opening.add(irAddress(&w, frame))
+    discard opening.add(irTextAddress(&w, "cCallback"))
+    discard opening.add(irTextAddress(&w, "<native>"))
+    discard opening.add(irValue {})
+    discard opening.add(irValue {})
+    discard irRuntimeCall(&w, "fdn_frame_enter_native", &opening, false)
+    const environment = irLoad(&w, irBehind(box), .U64)
+    var extra = irValues {}
+    discard extra.add(irLoad(&w, irShifted(irBehind(box), 8), .U64))
+    discard extra.add(irValue {})
+    const sink = if indirect { irSink.Memory(irBehind(returned)) } else { irSink.Nothing }
+    const present = result.kind != .Void
+    const answer = irPublicCall(&w, &machine, &program, irCall { entry = .Code leaf = true },
+        .Some(environment), &types, &values, &extra, &result, sink, .None) else { return .None }
+    if present && !indirect { returned = answer }
+    if once {
+        var ending = irValues {}
+        discard ending.add(box)
+        discard irRuntimeCall(&w, "foundation_runtime_callback_box_destroy", &ending, false)
+    }
+    var closing = irValues {}
+    discard closing.add(irAddress(&w, frame))
+    discard irRuntimeCall(&w, "fdn_frame_leave", &closing, false)
+    .Some(irClosePart(&w, returned, present))
+}
+
+/// Box a closure so that C can keep it, together with the functions that enter it.
+fn irForeignCallback(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    &type semanticType,
+    place irMemory,
+    span sourceSpan
+) bool {
+    if call.typeArguments.len() != 1 || call.arguments.len() == 0 return false
+    var signature = semanticTypeArenaAt(&call.typeArguments, 0)
+    if !isCSemanticFunction(&signature) return false
+    var plan = firCallablePlan($signature)
+    if !nativeCallbackSignature(&plan) || plan.variadic || plan.fixed > irArgumentLimit() ||
+        call.local >= plan.fixed return false
+    const id = nativeRecordOwner(&type) else { return false }
+    const owner = nativeRecordLayout(&machine, &program, id, 0) else { return false }
+    if owner.count != 5 return false
+    const invoke = nativeFieldAt(&machine, owner.start).offset
+    const data = nativeFieldAt(&machine, owner.start + 1).offset
+    const destroy = nativeFieldAt(&machine, owner.start + 2).offset
+    const box = nativeFieldAt(&machine, owner.start + 3)
+    const single = nativeFieldAt(&machine, owner.start + 4).offset
+    const child = match box.cleanup { Embedded(record): record _: { return false } }
+    const layout = nativeKnownRecord(&machine, child) else { return false }
+    if !layout.guarded || layout.count != 2 return false
+    const cleanup = box.offset + nativeFieldAt(&machine, layout.start).offset
+    const context = box.offset + nativeFieldAt(&machine, layout.start + 1).offset
+    const slot = b.claim(24)
+    const source = cU64At(&call.arguments, 0)
+    if !irConstruct(&b, &machine, &program, &function, source, slot) return false
+    if !b.open return true
+    var words = irClosureParts(&b, slot)
+    const boxed = irRuntimeCall(&b, "fdn_callback_box_new", &words, true)
+    const memory = irAllocateBytes(&b, owner.size, span) else { return false }
+    const target = irBehind(memory)
+    irClearBytes(&b, target, owner.size)
+    const symbol = irNameSymbol(&b, "foundation_runtime_callback_box_destroy") - 1
+    const ending = b.define(irInstruction { operation = .Name condition = 4 literal = symbol })
+    const repeated = irCallbackThunk(
+        &machine, &program, span, &plan, call.local, false) else { return false }
+    const normal = irAddWorker(&b, $repeated)
+    const last = irCallbackThunk(
+        &machine, &program, span, &plan, call.local, true) else { return false }
+    const once = irAddWorker(&b, $last)
+    irStore(&b, irShifted(target, data), 8, boxed)
+    irStore(&b, irShifted(target, context), 8, boxed)
+    irStore(&b, irShifted(target, box.offset), 1, irValue { literal = 1 })
+    irStore(&b, irShifted(target, destroy), 8, ending)
+    irStore(&b, irShifted(target, cleanup), 8, ending)
+    irStore(&b, irShifted(target, invoke), 8, normal)
+    irStore(&b, irShifted(target, single), 8, once)
+    irStore(&b, place, 8, memory)
+    true
+}

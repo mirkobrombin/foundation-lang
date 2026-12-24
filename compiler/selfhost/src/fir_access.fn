@@ -40,6 +40,7 @@ struct firGlance {
     loaned bool = false
     moved bool = false
     operand Option<u64> = .None
+    owning bool = false
     implicitRead bool = false
     contractOperand Option<u64> = .None
     call bool = false
@@ -52,7 +53,9 @@ fn firGlanceValue(&value firExpressionValue) firGlance {
         Read(item): firGlance { local = .Some(item.local) loaned = true }
         Move(item): firGlance { local = .Some(item.local) moved = true }
         Ownership(item): firGlance {
-            operand = .Some(item.operand) implicitRead = item.implicitRead
+            operand = .Some(item.operand)
+            owning = firOwnershipOwn(item.operation)
+            implicitRead = item.implicitRead
         }
         ContractValue(item): firGlance { contractOperand = .Some(item.value) }
         Call(item): firGlance { call = true layoutQuery = firLayoutKind(item.kind) }

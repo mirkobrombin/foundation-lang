@@ -1,0 +1,372 @@
+package foundation.compiler
+
+/// A function value is three words: the environment, the code, which takes the
+/// environment first, and the routine that releases the environment. A closure
+/// that changes its captures starts its environment with a byte that is set
+/// meanwhile.
+fn irCodeName(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    target u64,
+    &signature semanticType,
+    closure bool
+) Option<irValue> {
+    var plan = firCallablePlan(copySemanticType(&signature))
+    if plan.external && !nativeCallbackSignature(&plan) return .None
+    var result = semanticTypeArgument(&plan.signature, 0)
+    // The size of a record is only known once something asked for its layout.
+    discard irCarrierOf(&machine, &program, &result)
+    const indirect = nativeIndirectResult(&machine, &result)
+    if plan.external || (closure && irOpenSignature(&machine, &program, &plan.signature)) {
+        return .Some(irNameCode(&b, target, plan.fixed, indirect))
+    }
+    .Some(irNameCallable(&b, target, plan.fixed, indirect))
+}
+
+fn irNameCallable(&b irBuilder, target u64, count u64, indirect bool) irValue {
+    b.define(irInstruction {
+        operation = .Name
+        condition = 5
+        literal = target
+        width = count
+        signed = indirect
+    })
+}
+
+/// Whether the code of a closure can stand in its value. Then every argument
+/// and the result is one word, and the environment is one more in front.
+fn irOpenSignature(
+    &machine nativeMachine,
+    &program firProgram,
+    &signature semanticType
+) bool {
+    var i u64 = 0
+    while i < signature.arguments.len() {
+        var type = semanticTypeArgument(&signature, i)
+        i += 1
+        if irCrosses(&machine, &program, &type) return false
+    }
+    true
+}
+
+/// The same for the function behind the value.
+fn irOpenClosure(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    if !function.closure || function.taskFunction ||
+        irCrosses(&machine, &program, &function.returnType) return false
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        if irCrosses(&machine, &program, &type) return false
+    }
+    true
+}
+
+/// Write a function value.
+fn irStoreCode(
+    &b irBuilder,
+    place irMemory,
+    environment irValue,
+    code irValue,
+    release irValue
+) void {
+    irStore(&b, place, 8, environment)
+    irStore(&b, irShifted(place, 8), 8, code)
+    irStore(&b, irShifted(place, 16), 8, release)
+}
+
+fn irNameCode(&b irBuilder, target u64, count u64, indirect bool) irValue {
+    b.define(irInstruction {
+        operation = .Name
+        condition = 1
+        literal = target
+        width = count
+        signed = indirect
+    })
+}
+
+/// The address of a routine that releases some parts of a block and the block.
+/// The runtime enters it with that address.
+fn irNameRoutine(
+    &b irBuilder,
+    &machine nativeMachine,
+    &parts arena<irRelease>
+) Option<irValue> {
+    const place = b.place
+    var w = irOpenPart(place)
+    const block = irPartParameter(&w)
+    var i u64 = 0
+    while i < parts.len() {
+        const part = parts.take(i) else { panic("missing part of a block") }
+        if !irDropAt(&w, &machine, irShifted(irBehind(block), part.offset), part.storage) {
+            return .None
+        }
+        i += 1
+    }
+    irReleaseBlock(&w, block)
+    const code = irClosePart(&w, irValue {}, false)
+    .Some(irAddWorker(&b, $code))
+}
+
+fn irMakeClosure(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &closure firClosureExpression,
+    &signature semanticType,
+    place irMemory,
+    span sourceSpan
+) bool {
+    const code = irCodeName(
+        &b, &machine, &program, closure.function, &signature, true) else { return false }
+    if closure.captures.len() == 0 {
+        irStoreCode(&b, place, irValue {}, code, irValue {})
+        return true
+    }
+    var target = cFunctionSignatureAt(&program, closure.function)
+    const header u64 = if firChangesCaptures(&target) { 8 } else { 0 }
+    var parts = newArena<irRelease>()
+    var size = header
+    var i u64 = 0
+    while i < closure.captures.len() {
+        const item = closure.captures.take(i) else { return false }
+        closure.captures.restore(i, item)
+        var type = cLocalTypeAt(&function, item.local)
+        const width = nativeCaptureWidth(&machine, &type, item.mode) else { return false }
+        size = nativeCapturePlace(&machine, &type, item.mode, size)
+        if cCaptureModeOwn(item.mode) && !nativeCopyWord(&type) {
+            const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
+            if nativeManaged(&machine, storage.cleanup) {
+                discard parts.add(irRelease { offset = size storage = storage })
+            }
+        }
+        size += width
+        i += 1
+    }
+    const block = irAllocateBytes(&b, if size == 0 { 1 } else { size }, span) else { return false }
+    const environment = irBehind(block)
+    if header != 0 { irStore(&b, environment, 1, irValue {}) }
+    var offset = header
+    i = 0
+    while i < closure.captures.len() {
+        const item = closure.captures.take(i) else { return false }
+        closure.captures.restore(i, item)
+        var type = cLocalTypeAt(&function, item.local)
+        const width = nativeCaptureWidth(&machine, &type, item.mode) else { return false }
+        offset = nativeCapturePlace(&machine, &type, item.mode, offset)
+        const target = irShifted(environment, offset)
+        if !irCapture(&b, &machine, &program, item, &type, target) return false
+        offset += width
+        i += 1
+    }
+    const routine = irNameRoutine(&b, &machine, &parts) else { return false }
+    irStoreCode(&b, place, block, code, routine)
+    true
+}
+
+/// Put one capture into an environment.
+fn irCapture(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    item firClosureCapture,
+    &type semanticType,
+    target irMemory
+) bool {
+    if cCaptureModeView(item.mode) || cCaptureModeEdit(item.mode) {
+        const home = irHomeOf(&b, item.local, &type) else { return false }
+        const address = irAddress(&b, home)
+        irStore(&b, target, 8, address)
+        return true
+    }
+    const source = irBoundPlace(&b, item.local) else {
+        return match b.binding(item.local) {
+            Word(value): {
+                if value.register != 0 return false
+                irStore(&b, target, 8, irValue { literal = value.literal })
+                true
+            }
+            _: false
+        }
+    }
+    const carrier = irCarrierOf(&machine, &program, &type)
+    match carrier {
+        Word(kind): {
+            var word = irReadWord(&b, source, kind)
+            if irWidth(kind) == 4 {
+                word = b.define(irInstruction {
+                    operation = .Extend
+                    signed = semanticSignedKind(kind)
+                    width = 4
+                    left = word.register
+                })
+            }
+            irStore(&b, target, 8, word)
+            true
+        }
+        Fields(shape): irCopyFields(&b, &machine, &program, shape, source, .Memory(target))
+        Memory(storage): {
+            if !irCopyPlace(&b, &machine, &program, carrier, source, .Memory(target)) return false
+            match source {
+                Memory(address): {
+                    if cCaptureModeOwn(item.mode) && irReleased(&b, item.local) {
+                        irClearBytes(&b, address, storage.stride)
+                    }
+                }
+                Register(first): { discard first }
+            }
+            true
+        }
+        _: false
+    }
+}
+
+/// The place whose address a closure keeps: the value itself, or the slot that
+/// holds a loan.
+fn irHomeOf(&b irBuilder, local u64, &type semanticType) Option<irMemory> {
+    if monomorphU64Present(irLentTarget(&type)) {
+        const displacement = b.homes.at(b.base + local)
+        if displacement == 0 return .None
+        return .Some(irMemory { frame = true displacement = displacement })
+    }
+    match b.binding(local) {
+        Place(address): .Some(address)
+        _: .None
+    }
+}
+
+/// Bind a loan to its value. A closure that captures the loan needs a slot for it.
+fn irBindLent(&b irBuilder, local u64, address irMemory) void {
+    b.bind(local, .Place(address))
+    if !irPinned(&b, local) return
+    const slot = b.claim(8)
+    b.retain()
+    const word = irAddress(&b, address)
+    irStore(&b, slot, 8, word)
+    b.homes.set(b.base + local, slot.displacement)
+}
+
+/// Bind the captures of a closure to the places in its environment.
+fn irBindCaptures(
+    &b irBuilder,
+    &machine nativeMachine,
+    &function firFunction
+) bool {
+    const environment = irBehind(irValue { register = b.environment })
+    var offset u64 = 0
+    if firChangesCaptures(&function) {
+        offset = 8
+        const flag = environment
+        const busy = irLoad(&b, flag, .U8)
+        const site = b.site(function.sourceSpan,
+            "closure called again while it changes its captures")
+        b.emit(irInstruction {
+            operation = .Check
+            wide = false
+            left = busy.register
+            trap = 0x85
+            site = site
+        })
+        irStore(&b, flag, 1, irValue { literal = 1 })
+        b.latched = true
+    }
+    var i u64 = 0
+    while i < function.locals.len() {
+        const local = i
+        i += 1
+        var item = cLocalAt(&function, local)
+        if !item.captured continue
+        const mode = item.captureMode
+        const width = nativeCaptureWidth(&machine, &item.type, mode) else {
+            return false
+        }
+        offset = nativeCapturePlace(&machine, &item.type, mode, offset)
+        const place = irShifted(environment, offset)
+        offset += width
+        if !irBindCapture(&b, local, &item, place) return false
+    }
+    true
+}
+
+fn irBindCapture(&b irBuilder, local u64, &item firLocal, place irMemory) bool {
+    const lent = monomorphU64Present(irLentTarget(&item.type))
+    if !cCaptureModeView(item.captureMode) && !cCaptureModeEdit(item.captureMode) {
+        if lent return false
+        b.bind(local, .Place(place))
+        return true
+    }
+    const home = irBehind(irLoad(&b, place, .U64))
+    if lent {
+        const word = irLoad(&b, home, .U64)
+        irBindLent(&b, local, irBehind(word))
+    } else {
+        b.bind(local, .Place(home))
+    }
+    true
+}
+
+/// Call a function value or a C function by its address.
+fn irCallCode(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    var signature = cLocalTypeAt(&function, call.local)
+    const once = isOnceSemanticFunction(&signature)
+    var plan = firCallablePlan(copySemanticType(&signature))
+    if plan.variadic && plan.external && plan.fixed <= values.len() {
+        irPromote(&b, &values, plan.fixed)
+    } else { if plan.variadic || plan.fixed != values.len() { return .None } }
+    if plan.external && !nativeCallbackSignature(&plan) return .None
+    const place = irBoundPlace(&b, call.local) else { return .None }
+    var extra = irValues {}
+    const entry = irCall { entry = .Code variadic = plan.variadic foreign = plan.external }
+    if plan.external {
+        discard extra.add(irReadWord(&b, place, .U64))
+        discard extra.add(irValue {})
+        return irDirectCall(
+            &b, &machine, &program, entry, &values, &extra, &type, sink, span)
+    }
+    const slot = match place {
+        Memory(address): address
+        Register(register): { discard register return .None }
+    }
+    var types = irParameterTypes(&plan)
+    const environment = irLoad(&b, slot, .U64)
+    discard extra.add(irLoad(&b, irShifted(slot, 8), .U64))
+    discard extra.add(irValue {})
+    const result = irPublicCall(&b, &machine, &program, entry, .Some(environment), &types,
+        &values, &extra, &type, sink, .Some(span)) else { return .None }
+    if once && b.open {
+        const kept = if result.register == 0 { result } else { b.hold(result) }
+        if !irDropAt(&b, &machine, slot, nativeStorage { stride = 24 cleanup = .Closure }) {
+            return .None
+        }
+        irClearBytes(&b, slot, 24)
+        return .Some(kept)
+    }
+    .Some(result)
+}
+
+fn irParameterTypes(&plan firCallable) own arena<semanticType> {
+    var types = newArena<semanticType>()
+    var i u64 = 0
+    while i < plan.fixed {
+        discard types.add(semanticTypeArgument(&plan.signature, i + 1))
+        i += 1
+    }
+    $types
+}

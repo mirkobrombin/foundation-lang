@@ -206,15 +206,24 @@ fn llvmEmitFunctionValueCall(
     var invocation = text.NewBuilder()
     const variadicValue = plan.variadic
     const fixed = plan.fixed
+    // A C function writes a String through its first argument.
+    const indirect = plan.external && valueType.kind == .StringValue
+    const resultType = llvmTypeName(&program, &valueType)
+    const returned = if indirect { "void" } else { text.Copy(resultType) }
     if variadicValue {
-        const resultName = llvmTypeName(&program, &valueType)
         llvmWrite(&invocation, "call " +
-            llvmVariadicCallType(&program, resultName, false, &types, fixed) + " " +
+            llvmVariadicCallType(&program, returned, indirect, &types, fixed) + " " +
             callable + "(")
     }
     if !variadicValue && plan.external {
-        llvmWrite(&invocation, "call " + llvmTypeName(&program, &valueType) + " " +
-            callable + "(")
+        llvmWrite(&invocation, "call " + returned + " " + callable + "(")
+    }
+    var resultAddress = ""
+    if indirect {
+        resultAddress = llvmNextTemporary(&state)
+        llvmStackSlot(&state, resultAddress, resultType)
+        llvmWrite(&invocation, "ptr sret(" + resultType + ") " + resultAddress)
+        if values.len() != 0 { llvmWrite(&invocation, ", ") }
     }
     if !plan.external {
         const environment = llvmNextTemporary(&state)
@@ -237,9 +246,11 @@ fn llvmEmitFunctionValueCall(
     }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
-    if valueType.kind == .Void {
+    if valueType.kind == .Void || indirect {
         llvmInstruction(&builder, &state, callText)
-        return llvmVoidValue()
+        if !indirect return llvmVoidValue()
+        const loaded = llvmLoad(&program, &builder, &state, &valueType, resultAddress)
+        return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
     }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = " + callText)

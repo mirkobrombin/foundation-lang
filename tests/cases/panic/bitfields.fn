@@ -1,0 +1,54 @@
+import std.format
+import std.text
+
+@layout(c)
+struct Bits {
+    @bits(3) Mode u32
+    @bits(5) Level i32
+    @bits(33) Count u64
+    @bits(40) Offset i64
+    @bits(8) Whole u8
+}
+
+fn show(&bits Bits) void {
+    print(format.U32(bits.Mode) + " " + format.I32(bits.Level) + " " + format.U64(bits.Count) +
+        " " + format.I64(bits.Offset) + " " + format.U8(bits.Whole))
+}
+
+fn main(args [String]) i32 {
+    const name = text.Copy(args[0])
+    const one u64 = 1
+    var bits = Bits {
+        Mode = 7
+        Level = -16
+        Count = (one << 33) - 1
+        Offset = -549755813888
+        Whole = 255
+    }
+    show(&bits)
+    const small u32 = 7
+    const signed i32 = 15
+    const large u64 = (one << 33) - 1
+    const far i64 = 549755813887
+    bits.Level = signed
+    bits.Offset = far
+    show(&bits)
+    if name == "unsigned" { bits.Mode = small + 1 }
+    if name == "above" { bits.Level = signed + 1 }
+    if name == "below" { bits.Level = -signed - 2 }
+    if name == "wide" { bits.Count = large + 1 }
+    if name == "wide-signed" { bits.Offset = far + 1 }
+    if name == "compound" { bits.Mode += 1 }
+    if name == "literal" {
+        var other = Bits {
+            Mode = 0
+            Level = 0
+            Count = 0
+            Offset = -far - 2
+            Whole = 0
+        }
+        show(&other)
+    }
+    show(&bits)
+    0
+}

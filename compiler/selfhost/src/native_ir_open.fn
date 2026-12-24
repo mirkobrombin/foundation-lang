@@ -1,0 +1,320 @@
+package foundation.compiler
+
+/// What the lowering of a function changes, so that an inlined body that turns
+/// out to be unsupported can be taken back.
+struct irCheckpoint {
+    instructions u64
+    blocks u64
+    order u64
+    registers u64
+    calls u64
+    symbols u64
+    arguments u64
+    scopes u64
+    sites u64
+    inlined u64
+    loops u64
+    heads u64
+    workers u64
+    pending u64
+    bindings u64
+    top u64
+    floor u64
+    base u64
+    scope u64
+    depth u64
+    block u64
+    weight u64
+    cold bool
+    open bool
+    guarded bool
+    traced bool
+    frames bool
+    passing bool
+    result irSink
+    exit u64
+    next u64
+    stop u64
+    loop u64
+    barrier u64
+    fence u64
+    place sourceSpan
+    spot u64
+    named u64
+    names u64
+    current irBlock
+    last irInstruction
+}
+
+fn irMark(&b irBuilder) irCheckpoint {
+    const count = b.unit.instructions.len()
+    const block = b.block
+    irCheckpoint {
+        instructions = count
+        blocks = b.unit.blocks.len()
+        order = b.unit.order.len()
+        registers = b.unit.registers
+        calls = b.unit.calls.len()
+        symbols = b.unit.symbols.len()
+        arguments = b.unit.arguments.len()
+        scopes = b.unit.scopes.len()
+        sites = b.unit.sites.len()
+        inlined = b.unit.inlined.len()
+        loops = b.unit.loops.len()
+        heads = b.unit.heads.len()
+        workers = b.unit.workers.len()
+        pending = b.pending.len()
+        bindings = b.bindings.len()
+        top = b.top
+        floor = b.floor
+        base = b.base
+        scope = b.scope
+        depth = b.depth
+        block = block
+        weight = b.weight
+        cold = b.cold
+        open = b.open
+        guarded = b.guarded
+        traced = b.unit.traced
+        frames = b.frames
+        passing = b.passing
+        result = b.result
+        exit = b.exit
+        next = b.next
+        stop = b.stop
+        loop = b.loop
+        barrier = b.barrier
+        fence = b.fence
+        place = b.place
+        spot = b.spot
+        named = b.named
+        names = b.unit.names.len()
+        current = irBlockAt(&b.unit, block)
+        last = if count == 0 { irInstruction { operation = .Empty } } else {
+            irInstructionAt(&b.unit, count - 1)
+        }
+    }
+}
+
+fn irRewind(&b irBuilder, mark irCheckpoint) void {
+    b.unit.instructions.words.shrink(mark.instructions * 8)
+    if mark.instructions != 0 { b.unit.instructions.set(mark.instructions - 1, mark.last) }
+    b.unit.blocks.words.shrink(mark.blocks * 5)
+    b.unit.blocks.set(mark.block, mark.current)
+    b.unit.order.shrink(mark.order)
+    b.unit.calls.words.shrink(mark.calls * 6)
+    b.unit.symbols.truncate(mark.symbols)
+    b.unit.arguments.words.shrink(mark.arguments * 3)
+    b.unit.scopes.truncate(mark.scopes)
+    b.unit.sites.truncate(mark.sites)
+    b.unit.inlined.shrink(mark.inlined)
+    b.unit.loops.words.shrink(mark.loops * 3)
+    b.unit.heads.shrink(mark.heads)
+    b.unit.workers.truncate(mark.workers)
+    var register = b.unit.registers
+    while register > mark.registers {
+        if b.unit.isReal(register) {
+            const word = b.unit.reals.at(register / 64)
+            b.unit.reals.set(register / 64, word & ~(irBit() << (register % 64)))
+        }
+        register -= 1
+    }
+    b.unit.registers = mark.registers
+    b.pending.truncate(mark.pending)
+    b.bindings.truncate(mark.bindings)
+    b.traits.shrink(mark.bindings)
+    b.homes.shrink(mark.bindings)
+    b.top = mark.top
+    b.floor = mark.floor
+    b.base = mark.base
+    b.scope = mark.scope
+    b.depth = mark.depth
+    b.block = mark.block
+    b.weight = mark.weight
+    b.cold = mark.cold
+    b.open = mark.open
+    b.guarded = mark.guarded
+    b.unit.traced = mark.traced
+    b.frames = mark.frames
+    b.passing = mark.passing
+    b.result = mark.result
+    b.exit = mark.exit
+    b.next = mark.next
+    b.stop = mark.stop
+    b.loop = mark.loop
+    b.barrier = mark.barrier
+    b.fence = mark.fence
+    b.place = mark.place
+    b.spot = mark.spot
+    b.named = mark.named
+    b.unit.names.shrink(mark.names)
+}
+
+fn irReleased(&b irBuilder, local u64) bool { (b.traits.at(b.base + local) & 1) != 0 }
+
+/// Whether the value of a local needs an address of its own.
+fn irPinned(&b irBuilder, local u64) bool { (b.traits.at(b.base + local) & 2) != 0 }
+
+fn irNote(&b irBuilder, local u64, trait u64) void {
+    const at = b.base + local
+    const known = b.traits.at(at)
+    b.traits.set(at, known | trait)
+}
+
+fn irNoteDrops(&b irBuilder, &drops arena<u64>) void {
+    var i u64 = 0
+    while i < drops.len() {
+        irNote(&b, cU64At(&drops, i), 1)
+        i += 1
+    }
+}
+
+/// The local that a place starts from.
+fn irRootOf(&function firFunction, id u64) Option<u64> {
+    match nativeOperand(&function, id) {
+        Local(item): .Some(item.local)
+        Read(item): .Some(item.local)
+        Move(item): .Some(item.local)
+        Field(item): irRootOf(&function, item.base)
+        Index(item): irRootOf(&function, item.base)
+        Ownership(item): {
+            if firOwnershipOwn(item.operation) return .None
+            irRootOf(&function, item.operand)
+        }
+        _: .None
+    }
+}
+
+/// Something outside of the function keeps the address of this value.
+fn irPin(&b irBuilder, &function firFunction, id u64) void {
+    const local = irRootOf(&function, id) else { return }
+    var type = cLocalTypeAt(&function, local)
+    if !irLoaned(&type) { irNote(&b, local, 2) }
+}
+
+/// The expressions that keep an address or release locals.
+enum irNotable {
+    Closure
+    Address
+    Object(u64)
+    Match
+    Other
+}
+
+fn irNotableForm(&value firExpressionValue) irNotable {
+    match value {
+        Closure(item): if item.captures.len() == 0 { irNotable.Other } else { irNotable.Closure }
+        ContractValue(item): .Object(item.value)
+        MatchValue(item): { discard item irNotable.Match }
+        Call(item): match item.kind { AddressOf: irNotable.Address _: irNotable.Other }
+        _: .Other
+    }
+}
+
+/// Start the bindings of a function. Later ones are found from the base on.
+fn irOpenLocals(&b irBuilder, &function firFunction) void {
+    b.base = b.bindings.len()
+    var i u64 = 0
+    while i < function.locals.len() {
+        const local = cLocalAt(&function, i)
+        discard b.bindings.add(.Unset)
+        discard b.homes.add(0)
+        // A value that can be replaced or that belongs to a closure is cleared
+        // when it moves away.
+        discard b.traits.add(if local.mutableBinding || local.captured { 1 } else { 0 })
+        i += 1
+    }
+    i = 0
+    while i < function.expressions.len() {
+        const id = i
+        i += 1
+        const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+        var expression = taken
+        const form = irNotableForm(&expression.value)
+        function.expressions.restore(id, $expression)
+        match form {
+            Other: {}
+            Object(value): irPin(&b, &function, value)
+            Address: match nativeOperand(&function, id) {
+                Call(found): {
+                    var call = found
+                    if call.arguments.len() == 1 {
+                        irPin(&b, &function, cU64At(&call.arguments, 0))
+                    }
+                }
+                _: {}
+            }
+            Closure: match nativeOperand(&function, id) {
+                Closure(found): {
+                    var closure = found
+                    irNoteCaptures(&b, &closure)
+                }
+                _: {}
+            }
+            Match: match nativeOperand(&function, id) {
+                MatchValue(found): {
+                    var selection = found
+                    irNoteArms(&b, &selection)
+                }
+                _: {}
+            }
+        }
+    }
+    i = 0
+    while i < function.blocks.len() {
+        var block = firBlockAt(&function, i)
+        irNoteDrops(&b, &block.drops)
+        i += 1
+    }
+    i = 0
+    while i < function.statements.len() {
+        match nativeStatementAt(&function, i) {
+            ReturnValue(item): {
+                var leave = item
+                irNoteDrops(&b, &leave.drops)
+            }
+            BreakValue(item): {
+                var leave = item
+                irNoteDrops(&b, &leave.drops)
+            }
+            ContinueValue(item): {
+                var leave = item
+                irNoteDrops(&b, &leave.drops)
+            }
+            ForValue(item): { if item.ownsSequence { irNote(&b, item.sequenceStorage, 1) } }
+            _: {}
+        }
+        i += 1
+    }
+}
+
+fn irNoteCaptures(&b irBuilder, &closure firClosureExpression) void {
+    var i u64 = 0
+    while i < closure.captures.len() {
+        const item = closure.captures.take(i) else { panic("missing capture") }
+        closure.captures.restore(i, item)
+        i += 1
+        if cCaptureModeView(item.mode) || cCaptureModeEdit(item.mode) { irNote(&b, item.local, 2) }
+    }
+}
+
+fn irNoteArms(&b irBuilder, &selection firMatchExpression) void {
+    var i u64 = 0
+    while i < selection.arms.len() {
+        const taken = selection.arms.take(i) else { panic("missing arm") }
+        var arm = taken
+        irNoteDrops(&b, &arm.drops)
+        selection.arms.restore(i, $arm)
+        i += 1
+    }
+}
+
+fn irHasCaptures(&function firFunction) bool {
+    if !function.closure return false
+    var i u64 = 0
+    while i < function.locals.len() {
+        if cLocalAt(&function, i).captured return true
+        i += 1
+    }
+    false
+}

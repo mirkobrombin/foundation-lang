@@ -1,0 +1,89 @@
+@layout(c)
+struct Point {
+    X i32
+    Y i64
+}
+
+@layout(c)
+struct Grid {
+    Id u8
+    Cells [2] [3]i32
+    Points [2]Point
+    Flags [4]bool
+    Next *Grid
+}
+
+export c var grids [2]Grid as probe_grids = [
+    Grid { Id = 1 Cells = [[1, 2, 3], [4, 5, 6]]Points = [Point { X = 1 Y = 2 }, Point { X = 3 Y = 4 }]Flags = [true, false, true, false]Next = null<*Grid>() },
+    Grid { Id = 2 Cells = [[7, 8, 9], [10, 11, 12]]Points = [Point { X = 5 Y = 6 }, Point { X = 7 Y = 8 }]Flags = [false, false, true, true]Next = null<*Grid>() }
+]
+
+fn at(n usize) usize { n }
+
+fn sum(list [i32]) i32 {
+    var total = 0
+    for item in list { total += item }
+    total
+}
+
+fn bump(&list [i32]) void {
+    var i usize = 0
+    while i < len(list) {
+        list[i] += 100
+        i += 1
+    }
+}
+
+fn norm(point Point) i64 { i64.From(point.X) + point.Y }
+
+fn move(&point Point) void {
+    point.X += 1
+    point.Y += 2
+}
+
+fn check(name String, value bool) void {
+    if value { print(name + " ok") } else { print(name + " WRONG") }
+}
+
+fn main() i32 {
+    // SAFETY: one thread touches process data.
+    unsafe {
+        grids[0].Next = addressOf(grids[1])
+        const p = addressOf(grids[0])
+        (*p).Cells[1][at(2)] = 60
+        check("nested element", grids[0].Cells[1][2] == 60)
+        (*(*p).Next).Cells[at(0)][1] = 80
+        check("through next", grids[1].Cells[0][1] == 80)
+        (*p).Points[1].Y = 40
+        check("record in array", grids[0].Points[1].Y == 40)
+        (*p).Flags[at(3)] = true
+        check("flag", grids[0].Flags[3])
+        check("sum", sum((*p).Cells[1]) == 69)
+        bump(&(*p).Cells[0])
+        check("edit slice", grids[0].Cells[0][0] == 101 && grids[0].Cells[0][2] == 103)
+        check("borrow", norm((*p).Points[1]) == 43)
+        move(&(*p).Points[at(0)])
+        check("edit record", grids[0].Points[0].X == 2 && grids[0].Points[0].Y == 4)
+        var total = 0
+        for cell in grids[1].Cells[1] { total += cell }
+        check("loop", total == 33)
+        const row = (*p).Cells[1]
+        (*p).Cells[1][0] = 0
+        check("copy", row[0] == 4 && grids[0].Cells[1][0] == 0)
+        (*p).Cells[0] = [9, 9, 9]
+        check("whole row", sum(grids[0].Cells[0]) == 27)
+        const old = replace (*p).Points[1] with Point { X = 70 Y = 80 }
+        check("replace", old.Y == 40 && grids[0].Points[1].X == 70)
+        const cell = addressOf((*p).Cells[1][at(1)])
+        *cell += 1
+        check("address of element", grids[0].Cells[1][1] == 6)
+        const q = addressOf((*p).Points[at(1)])
+        (*q).X -= 1
+        check("address of record", grids[0].Points[1].X == 69)
+        const whole = *p
+        check("whole copy", whole.Points[1].X == 69 && whole.Cells[0][1] == 9 && whole.Flags[3])
+        *addressOf(grids[1]) = whole
+        check("whole store", grids[1].Id == 1 && grids[1].Cells[1][2] == 60)
+    }
+    0
+}

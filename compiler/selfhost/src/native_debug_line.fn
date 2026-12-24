@@ -1,0 +1,432 @@
+package foundation.compiler
+
+import std.text
+
+/// The state of the machine that computes the table of lines.
+struct nativeLineState {
+    address u64 = 0
+    line u64 = 1
+    column u64 = 0
+    // The machine starts at the second file.
+    file u64 = 1
+}
+
+fn nativeLineRow(
+    &output nativeBuffer,
+    &state nativeLineState,
+    address u64,
+    file u64,
+    line u64,
+    column u64
+) void {
+    if file != state.file {
+        nativeWord(&output, 4, 1)
+        nativeUnsigned(&output, file)
+        state.file = file
+    }
+    if column != state.column {
+        nativeWord(&output, 5, 1)
+        nativeUnsigned(&output, column)
+        state.column = column
+    }
+    const forward = irDisplace(line, irOpposite(state.line))
+    const near = irDisplace(forward, 5)
+    var distance = address - state.address
+    // One byte moves up to eight lines and some bytes of code.
+    if near < 14 && distance * 14 + near + 13 <= 255 {
+        nativeWord(&output, distance * 14 + near + 13, 1)
+    } else {
+        if distance != 0 {
+            nativeWord(&output, 2, 1)
+            nativeUnsigned(&output, distance)
+            distance = 0
+        }
+        if near < 14 { nativeWord(&output, near + 13, 1) } else {
+            nativeWord(&output, 3, 1)
+            nativeSigned(&output, forward)
+            nativeWord(&output, 1, 1)
+        }
+    }
+    state.address = address
+    state.line = line
+}
+
+fn nativeDebugFileEntry(&tables nativeBuffer, path String, directory u64) void {
+    nativeTerminatedText(&tables, llvmDebugFilename(path))
+    nativeUnsigned(&tables, directory)
+}
+
+/// The lines of the whole code in one sequence. Code without a source gets
+/// line zero.
+fn nativeDebugLines(
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    size u64
+) void {
+    var rows = nativeDebugBuffer()
+    var state = nativeLineState {}
+    var unit u64 = 0
+    var reached u64 = 0
+    while unit < machine.sites.notes.units.len() {
+        const start = machine.sites.notes.units.at(unit + 1)
+        const end = machine.sites.notes.units.at(unit + 2)
+        const id = machine.sites.notes.units.at(unit) - 1
+        const scopes = machine.sites.notes.units.at(unit + 5)
+        const scopeCount = (machine.sites.notes.units.at(unit + 6) - scopes) / 4
+        if start > reached { nativeLineRow(&rows, &state, reached, 0, 0, 0) }
+        const taken = program.functions.take(id) else { return }
+        const line = taken.sourceSpan.line
+        const file = nativeDebugFile(&debug, &program, taken.sourceSpan.source, taken.sourcePath)
+        program.functions.restore(id, $taken)
+        if file != 0 { nativeLineRow(&rows, &state, start, file - 1, line, 0) }
+        var row = machine.sites.notes.units.at(unit + 3)
+        const last = machine.sites.notes.units.at(unit + 4)
+        while row < last {
+            const at = machine.sites.notes.rows.at(row)
+            const spot = machine.sites.notes.rows.at(row + 1)
+            row += 2
+            if row < last && machine.sites.notes.rows.at(row) == at continue
+            const scope = irSpotScope(spot)
+            var place = file
+            if scope != 0 && scope <= scopeCount {
+                const function = machine.sites.notes.scopes.at(scopes + (scope - 1) * 4 + 3)
+                if function != 0 && function - 1 != id {
+                    const inner = program.functions.take(function - 1) else { continue }
+                    place = nativeDebugFile(
+                        &debug, &program, inner.sourceSpan.source, inner.sourcePath)
+                    program.functions.restore(function - 1, $inner)
+                }
+            }
+            if place == 0 continue
+            nativeLineRow(
+                &rows, &state, at, place - 1, irSpotLine(spot), irSpotColumn(spot))
+        }
+        reached = end
+        unit += 9
+    }
+    if size > reached { nativeLineRow(&rows, &state, reached, 0, 0, 0) }
+    if size > state.address {
+        nativeWord(&rows, 2, 1)
+        nativeUnsigned(&rows, size - state.address)
+    }
+    // The end of the sequence.
+    nativeWord(&rows, 0x010100, 3)
+
+    var tables = nativeDebugBuffer()
+    var directories = newArena<String>()
+    var places = newWordTable()
+    var i u64 = 0
+    while i < debug.files.len() {
+        const directory = llvmDebugDirectory(cStringAt(&debug.files, i))
+        i += 1
+        var k u64 = 0
+        while k < directories.len() && cStringAt(&directories, k) != directory { k += 1 }
+        if k == directories.len() { discard directories.add($directory) }
+        discard places.add(k)
+    }
+    // Directories are texts, files are a text and the number of a directory.
+    nativeWord(&tables, 0x080101, 3)
+    nativeUnsigned(&tables, directories.len())
+    i = 0
+    while i < directories.len() {
+        nativeTerminatedText(&tables, cStringAt(&directories, i))
+        i += 1
+    }
+    // Some readers look at the second file even if nothing names it.
+    const alone = debug.files.len() == 1
+    nativeWord(&tables, 0x0f02080102, 5)
+    nativeUnsigned(&tables, if alone { 2 } else { debug.files.len() })
+    i = 0
+    while i < debug.files.len() {
+        nativeDebugFileEntry(&tables, cStringAt(&debug.files, i), places.at(i))
+        i += 1
+    }
+    if alone { nativeDebugFileEntry(&tables, cStringAt(&debug.files, 0), places.at(0)) }
+
+    var output = nativeDebugBuffer()
+    var links = newWordTable()
+    // Smallest step, operations, statements, first line step, range of line steps
+    // and the operands of the first twelve operations.
+    const header u64 = tables.len() + 18
+    nativeWord(&output, header + rows.len() + 19, 4)
+    nativeWord(&output, 5, 2)
+    nativeWord(&output, 8, 2)
+    nativeWord(&output, header, 4)
+    nativeWord(&output, 0x0efb010101, 5)
+    nativeWord(&output, 13, 1)
+    nativeWord(&output, 0x0000000101010100, 8)
+    nativeWord(&output, 0x01000001, 4)
+    nativeAppend(&output, $tables)
+    nativeWord(&output, 0x020900, 3)
+    nativeDebugLink(&links, output.len(), 8, 0, 0)
+    nativeWord(&output, 0, 8)
+    nativeAppend(&output, $rows)
+    nativeDebugAdd(&debug, ".debug_line", $output, $links)
+}
+
+fn nativeFrameAdvance(&output nativeBuffer, at u64, to u64, unit u64) void {
+    const distance = (to - at) / unit
+    if distance == 0 return
+    if distance < 64 {
+        nativeWord(&output, 0x40 | distance, 1)
+        return
+    }
+    if distance < 256 {
+        nativeWord(&output, 2 | (distance << 8), 2)
+        return
+    }
+    if distance < 65536 {
+        nativeWord(&output, 3 | (distance << 8), 3)
+        return
+    }
+    nativeWord(&output, 4 | (distance << 8), 5)
+}
+
+/// Say where the caller of a piece of code continues and what it kept.
+fn nativeDebugFrames(&debug nativeDebug, &machine nativeMachine) void {
+    const arm = machine.arm
+    const step u64 = if arm { 4 } else { 1 }
+    const stack u64 = if arm { 31 } else { 7 }
+    const frame u64 = if arm { 29 } else { 6 }
+    const back u64 = if arm { 30 } else { 16 }
+    var output = nativeDebugBuffer()
+    var links = newWordTable()
+    var common = nativeDebugBuffer()
+    nativeWord(&common, 0xffffffff, 4)
+    // Version, no augmentation, eight byte addresses and no segments.
+    nativeWord(&common, 0x00080004, 4)
+    nativeUnsigned(&common, step)
+    nativeWord(&common, 0x78, 1)
+    nativeUnsigned(&common, back)
+    nativeWord(&common, 0x0c, 1)
+    nativeUnsigned(&common, stack)
+    nativeUnsigned(&common, if arm { 0 } else { 8 })
+    if !arm { nativeWord(&common, 0x0190, 2) }
+    while (common.len() + 4) % 8 != 0 { nativeWord(&common, 0, 1) }
+    nativeWord(&output, common.len(), 4)
+    nativeAppend(&output, $common)
+    var move u64 = 0
+    var part u64 = 0
+    while part < machine.sites.notes.parts.len() {
+        const start = machine.sites.notes.parts.at(part)
+        const end = machine.sites.notes.parts.at(part + 1)
+        const opening = machine.sites.notes.parts.at(part + 2)
+        const form = machine.sites.notes.parts.at(part + 3)
+        const saved = machine.sites.notes.parts.at(part + 4)
+        const distance = machine.sites.notes.parts.at(part + 5)
+        const outgoing = machine.sites.notes.parts.at(part + 6)
+        part += 8
+        var body = nativeDebugBuffer()
+        nativeWord(&body, 0, 4)
+        nativeWord(&body, 0, 8)
+        nativeWord(&body, end - start, 8)
+        var at = start
+        if form != 0 {
+            // The pair of the frame pointer and the way back lies below the caller.
+            const pushed = start + step
+            nativeFrameAdvance(&body, at, pushed, step)
+            at = pushed
+            nativeWord(&body, 0x0e | (16 << 8), 2)
+            nativeWord(&body, 0x80 | frame | (2 << 8), 2)
+            if arm { nativeWord(&body, 0x80 | back | (1 << 8), 2) }
+            const settled = if form == 1 { pushed + (if arm { 4 } else { 3 }) } else { opening }
+            nativeFrameAdvance(&body, at, settled, step)
+            at = settled
+            if form == 1 {
+                nativeWord(&body, 0x0d, 1)
+                nativeUnsigned(&body, frame)
+            } else {
+                nativeWord(&body, 0x0e, 1)
+                nativeUnsigned(&body, 16 + outgoing)
+            }
+            if saved != 0 {
+                nativeFrameAdvance(&body, at, opening, step)
+                at = opening
+                nativeDebugSaved(&body, arm, form, saved, distance, 0)
+            }
+        }
+        while move < machine.sites.notes.moves.len() {
+            const place = machine.sites.notes.moves.at(move)
+            const change = machine.sites.notes.moves.at(move + 1)
+            // The end of a part is the start of the next one.
+            if place > end || place == end && change != nativeReopened() break
+            move += 2
+            if place < start || place >= end continue
+            nativeFrameAdvance(&body, at, place, step)
+            at = place
+            if change == nativeReopened() {
+                nativeWord(&body, 0x0b, 1)
+                continue
+            }
+            if change == nativeLeft() {
+                nativeWord(&body, 0x0a, 1)
+                continue
+            }
+            if change >> 8 == 0xffff00 {
+                const nested = change & 255
+                nativeDebugNested(&body, arm, form, outgoing, nested)
+                if form == 2 && !arm && saved != 0 {
+                    nativeDebugSaved(&body, arm, form, saved, distance, nested)
+                }
+                continue
+            }
+            if change == nativeClosed() {
+                nativeWord(&body, 0x0a, 1)
+                nativeWord(&body, 0x0c, 1)
+                nativeUnsigned(&body, stack)
+                nativeUnsigned(&body, if arm { 0 } else { 8 })
+                nativeWord(&body, 0xc0 | frame, 1)
+                if arm { nativeWord(&body, 0xc0 | back, 1) }
+                continue
+            }
+            nativeWord(&body, 0x0e, 1)
+            nativeUnsigned(&body, 16 + change)
+        }
+        while (body.len() + 4) % 8 != 0 { nativeWord(&body, 0, 1) }
+        nativeWord(&output, body.len(), 4)
+        nativeDebugLink(&links, output.len(), 4, nativeDebugNumber(.Frames) + 1, 0)
+        nativeDebugLink(&links, output.len() + 4, 8, 0, start)
+        nativeAppend(&output, $body)
+    }
+    nativeDebugAdd(&debug, ".debug_frame", $output, $links)
+}
+
+fn nativeFollow(&code nativeBuffer, count u64) void {
+    var i u64 = 0
+    while i < count {
+        nativeWord(&code, 6, 1)
+        i += 1
+    }
+}
+
+/// Where the caller is while a panic has frames of its own. On x86-64 each one
+/// keeps the frame pointer before it, on ARM64 only the stack pointer moves.
+fn nativeDebugNested(
+    &body nativeBuffer,
+    arm bool,
+    form u64,
+    outgoing u64,
+    nested u64
+) void {
+    if arm {
+        if form == 1 return
+        if form == 2 {
+            nativeWord(&body, 0x0e, 1)
+            nativeUnsigned(&body, 16 + outgoing + nested * 48)
+            return
+        }
+        nativeWord(&body, 0x101d0c, 3)
+        nativeWord(&body, 0x019e029d, 4)
+        return
+    }
+    var code = nativeDebugBuffer()
+    nativeBased(&code, 6, 0)
+    nativeFollow(&code, if form == 1 { nested } else { nested - 1 })
+    nativeWord(&code, 0x23, 1)
+    nativeUnsigned(&code, if form == 2 { 24 } else { 16 })
+    nativeWord(&body, 0x0f, 1)
+    nativeUnsigned(&body, code.len())
+    nativeAppend(&body, $code)
+    if form == 0 { nativeWord(&body, 0x0286, 2) }
+}
+
+/// The slots of the registers that belong to the caller.
+fn nativeDebugSaved(
+    &body nativeBuffer,
+    arm bool,
+    form u64,
+    saved u64,
+    distance u64,
+    nested u64
+) void {
+    var rank u64 = 0
+    var used u64 = 0
+    while rank < (if arm { 30 } else { 5 }) {
+        const physical = if arm { rank + 19 } else { irCandidate(false, rank + 7) }
+        const below = if arm { distance + used * 8 } else { distance + rank * 8 }
+        rank += 1
+        if ((saved >> physical) & 1) == 0 continue
+        used += 1
+        const register = nativeDebugRegister(arm, physical)
+        if form == 1 {
+            if register < 64 { nativeWord(&body, 0x80 | register, 1) } else {
+                nativeWord(&body, 5, 1)
+                nativeUnsigned(&body, register)
+            }
+            nativeUnsigned(&body, (below + 16) / 8)
+            continue
+        }
+        // The frame of a task is not on the stack, so the slot needs an address.
+        nativeWord(&body, 0x10, 1)
+        nativeUnsigned(&body, register)
+        var code = nativeDebugBuffer()
+        if nested == 0 {
+            nativeBased(&code, if arm { 29 } else { 6 }, irOpposite(below))
+        } else {
+            nativeBased(&code, 6, 0)
+            nativeFollow(&code, nested)
+            nativeWord(&code, 0x11, 1)
+            nativeSigned(&code, irOpposite(below))
+            nativeWord(&code, 0x22, 1)
+        }
+        nativeUnsigned(&body, code.len())
+        nativeAppend(&body, $code)
+    }
+}
+
+/// Describe the code of an object for debuggers. The order of the sections is
+/// the one of their numbers.
+fn nativeDescribe(&machine nativeMachine, &program firProgram, input String) nativeDebug {
+    const size = machine.stream.len()
+    var debug = nativeDebug {}
+    var information = nativeInformation {
+        output = nativeDebugBuffer()
+        lists = nativeDebugBuffer()
+        ranges = nativeDebugBuffer()
+    }
+    nativeWord(&information.output, 0, 4)
+    nativeWord(&information.output, 5, 2)
+    nativeWord(&information.output, 1, 1)
+    nativeWord(&information.output, 8, 1)
+    information.link(4, nativeDebugNumber(.Abbreviations) + 1, 0)
+    nativeEntryStart(&information.output, .Program)
+    nativeTerminatedText(&information.output,
+        "Foundation Lang " + packageVersionString(packageSDKVersion()))
+    nativeWord(&information.output, 0x1d, 2)
+    nativeTerminatedText(&information.output, llvmDebugFilename(input))
+    nativeTerminatedText(&information.output, llvmDebugDirectory(input))
+    information.link(4, nativeDebugNumber(.Lines) + 1, 0)
+    information.link(8, 0, 0)
+    nativeWord(&information.output, size, 4)
+    information.link(4, nativeDebugNumber(.Places) + 1, 12)
+    information.link(4, nativeDebugNumber(.Ranges) + 1, 12)
+    debug.calls = nativeDebugTargets(&machine)
+    debug.functions = zeroWords(program.functions.len())
+    var unit u64 = 0
+    while unit < machine.sites.notes.units.len() {
+        debug.functions.set(machine.sites.notes.units.at(unit) - 1, 1)
+        unit += 9
+    }
+    unit = 0
+    while unit < machine.sites.notes.units.len() {
+        nativeDebugFunction(&debug, &information, &machine, &program, unit)
+        unit += 9
+    }
+    nativeDebugEntries(&debug, &information.output, &machine, &program)
+    nativeWord(&information.output, 0, 1)
+    const length = information.output.len() - 4
+    nativePatch(&information.output, 0, length)
+    nativeDebugAdd(&debug, ".debug_info", replace information.output with nativeDebugBuffer(),
+        replace information.links with newWordTable())
+    nativeDebugAdd(&debug, ".debug_abbrev", nativeAbbreviations(), newWordTable())
+    nativeDebugLines(&debug, &machine, &program, size)
+    const places = nativeDebugLists(
+        &debug.placeLists, replace information.lists with nativeDebugBuffer())
+    nativeDebugAdd(&debug, ".debug_loclists", $places, newWordTable())
+    const ranges = nativeDebugLists(
+        &debug.rangeLists, replace information.ranges with nativeDebugBuffer())
+    nativeDebugAdd(&debug, ".debug_rnglists", $ranges, newWordTable())
+    nativeDebugFrames(&debug, &machine)
+    debug
+}

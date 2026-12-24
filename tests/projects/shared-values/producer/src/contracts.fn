@@ -1,0 +1,79 @@
+package producer
+
+struct Badge {
+    Name String
+    Size i64
+    Rate f64
+}
+
+struct Couple {
+    Left i32
+    Right i32
+}
+
+contract Named {
+    fn Title(self, prefix String) String
+    fn Describe(self, label Badge) Badge
+
+    fn Loud(self) String { self.Title("loud ") + "!" }
+}
+
+contract Item extends Named {
+    fn Flag(self, value bool, count u8) bool
+    fn Scale(self, by f64) f64
+    fn Pair(self) Couple
+    fn Maybe(self, value i64) Option<i64>
+    fn Add(&self, amount i64) void
+    fn Finish($self) i64
+
+    fn AddTwice(&self, amount i64) void {
+        self.Add(amount)
+        self.Add(amount)
+    }
+}
+
+struct Core implements Item {
+    Name String
+    Total i64
+
+    fn Title(self, prefix String) String { prefix + self.Name }
+    fn Describe(self, label Badge) Badge {
+        Badge { Name = label.Name + self.Name Size = label.Size + self.Total Rate = label.Rate * 2.0 }
+    }
+    fn Flag(self, value bool, count u8) bool { value && count == 200 }
+    fn Scale(self, by f64) f64 { by * 1.5 }
+    fn Pair(self) Couple { Couple { Left = 3 Right = -4 } }
+    fn Maybe(self, value i64) Option<i64> {
+        if value == 0 { return .None }
+        .Some(value + self.Total)
+    }
+    fn Add(&self, amount i64) void { self.Total = self.Total + amount }
+    fn Finish($self) i64 { self.Total }
+    fn drop(&self) void { print("producer drop " + self.Name) }
+}
+
+fn Make(name String, total i64) own Item { own Core { Name = name + "" Total = total } }
+
+fn Use(item Item, code i64) i64 {
+    if item.Title("a ") != "a ours" { return code + 1 }
+    if item.Loud() != "loud ours!" { return code + 2 }
+    const label = item.Describe(Badge { Name = "x" Size = 1 Rate = 2.5 })
+    if label.Name != "xours" || label.Size != 41 || label.Rate != 5.0 { return code + 3 }
+    if !item.Flag(true, 200) || item.Flag(false, 200) || item.Flag(true, 1) { return code + 4 }
+    if item.Scale(2.0) != 3.0 { return code + 5 }
+    const pair = item.Pair()
+    if pair.Left != 3 || pair.Right != -4 { return code + 6 }
+    match item.Maybe(0) { None: {} Some(value): { discard value return code + 7 } }
+    match item.Maybe(2) { None: { return code + 8 } Some(value): { if value != 42 { return code + 9 } } }
+    0
+}
+
+fn Change(&item Item) void { item.AddTwice(5) }
+
+fn Consume($item own Item) i64 { item.Finish() }
+
+fn Forget($item own Item) void { discard item }
+
+fn Pass($item own Item) own Item { item }
+
+fn Read(named Named) String { "[" + named.Loud() + "]" }

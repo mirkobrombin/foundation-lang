@@ -1,0 +1,68 @@
+import std.format
+
+@layout(c)
+@align(64)
+struct Wide {
+    first i64
+    second f64
+}
+
+@layout(c)
+struct Holder {
+    lead u8
+    @align(32) body u64
+    tail i32
+}
+
+@layout(c)
+@align(16)
+struct Vector {
+    x f32
+    y f32
+    z f32
+    w f32
+}
+
+fn make(seed i64) Wide { Wide { first = seed second = 2.5 } }
+
+fn twice(value Wide) Wide { Wide { first = value.first * 2 second = value.second * 2.0 } }
+
+fn change(&value Wide) void { value.first = value.first + 1 }
+
+fn total(value Wide, more Holder, count i32) i64 {
+    value.first + i64.From(more.tail) + i64.From(count)
+}
+
+fn sum(value Vector) f32 { value.x + value.y + value.z + value.w }
+
+fn pick(flag bool) Option<Wide> {
+    if flag { return .Some(make(9)) }
+    .None
+}
+
+fn main() i32 {
+    var wide = make(3)
+    change(&wide)
+    const other = twice(wide)
+    const holder = Holder { lead = 1 body = 7 tail = 5 }
+    if total(other, holder, 2) != 15 { return 1 }
+    if other.second != 5.0 { return 2 }
+    const vector = Vector { x = 1.0 y = 2.0 z = 3.0 w = 4.0 }
+    if sum(vector) != 10.0 { return 3 }
+    const list = [make(1), make(2), make(3)]
+    var all i64 = 0
+    for item in list { all += item.first }
+    if all != 6 { return 4 }
+    const run = fn(extra i64) i64 capture(other, vector) {
+        other.first + extra + (if vector.w == 4.0 { 1 } else { 0 })
+    }
+    if run(1) != 10 { return 5 }
+    match pick(true) {
+        None: { return 6 }
+        Some(value): { if value.first != 9 { return 7 } }
+    }
+    const block = own make(12)
+    if block.first != 12 { return 8 }
+    if holder.body != 7 { return 9 }
+    0
+}

@@ -687,6 +687,8 @@ fn llvmEmitFor(
     var sequence = llvmEmitExpression(&builder, &module, &program,
         &function, &state, loop.sequence)
     if sequence.diverges return true
+    const pending = state.construction.mark()
+    state.construction.argument(&sequence.cleanups, 1, false)
     var sequenceType = llvmLocalTypeAt(&function, loop.sequenceStorage)
     const sequenceValue = llvmEnsureValue(&program, &builder, &state, &sequence)
     const sequenceAddress = llvmLocal(&state, loop.sequenceStorage)
@@ -792,6 +794,7 @@ fn llvmEmitFor(
         llvmEmitLocalDrop(&builder, &module, &program,
             &function, &state, loop.sequenceStorage)
     }
+    state.construction.complete(pending)
     llvmEmitCleanups(&builder, &module, &program, &state, &sequence)
     false
 }

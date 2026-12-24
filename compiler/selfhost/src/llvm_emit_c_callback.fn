@@ -15,7 +15,12 @@ fn llvmEmitCallbackThunk(
     var result = semanticTypeArgument(&nativeType, 0)
     const resultName = llvmTypeName(&program, &result)
     const name = cCallbackThunkName(&nativeType, dataParameter, once)
-    llvmWrite(&builder, "define internal " + resultName + " @" + name + "(")
+    const indirect = result.kind == .StringValue
+    llvmWrite(&builder, "define internal " + if indirect {
+        "void @" + name + "(ptr sret(" + resultName + ") %fdn_result, "
+    } else {
+        resultName + " @" + name + "("
+    })
     var arguments = ""
     var index u64 = 1
     while index < nativeType.arguments.len() {
@@ -57,7 +62,10 @@ fn llvmEmitCallbackThunk(
         llvmInstruction(&builder, &state, "call void @foundation_runtime_callback_box_destroy(ptr " + data + ")")
     }
     llvmEmitFramePop(&builder, &module, &state, frame, "")
-    if returnsVoid {
+    if indirect {
+        llvmStore(&program, &builder, &state, &result, value, "%fdn_result")
+    }
+    if returnsVoid || indirect {
         llvmInstruction(&builder, &state, "ret void")
     } else {
         llvmInstruction(&builder, &state, "ret " + resultName + " " + value)

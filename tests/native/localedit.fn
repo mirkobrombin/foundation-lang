@@ -1,0 +1,66 @@
+struct Counter {
+    Total i32
+    Names Option<String>
+    Seen Option<bool>
+}
+
+@threadlocal
+var counters Counter = Counter { Total = 0 Names = .None Seen = .None }
+
+struct Pair {
+    A i64
+    B i64
+}
+
+enum Shade {
+    Red
+    Green
+}
+
+fn keep<R>(change fn(&Counter) R) R {
+    var result Option<R> = .None
+    counters.Edit(fn(&state Counter) void capture(change, &result) {
+        result = .Some(change(&state))
+    })
+    match result {
+        Some(value): value
+        None: panic("missing")
+    }
+}
+
+fn main() i32 {
+    counters.Edit(fn(&state Counter) void { state.Total = 5 })
+    keep<void>(fn(&state Counter) void { state.Total += 1 })
+    const total = keep<i32>(fn(&state Counter) i32 { state.Total })
+    const text = keep<String>(fn(&state Counter) String { "text " + "value" })
+    const pair = keep<Pair>(fn(&state Counter) Pair { Pair { A = 3 B = i64.From(state.Total) } })
+    const shade = keep<Shade>(fn(&state Counter) Shade {.Green })
+    const real = keep<f64>(fn(&state Counter) f64 { 2.5 })
+    const flag = keep<bool>(fn(&state Counter) bool { state.Total == 6 })
+    const maybe = keep<Option<String>>(fn(&state Counter) Option<String> {.Some("a" + "b") })
+    const nested = keep<Option<Option<i32>>>(fn(&state Counter) Option<Option<i32>> {.Some(.None) })
+    const owner = keep<own Pair>(fn(&state Counter) own Pair { own Pair { A = 8 B = 9 } })
+    const list = keep< [2]String>(fn(&state Counter) [2]String { ["c" + "d", "e" + "f"] })
+    const code = keep<fn(i32) i32>(fn(&state Counter) fn(i32) i32 {
+        const base = state.Total
+        fn(value i32) i32 capture(base) { value + base }
+    })
+    counters.With(fn(state Counter) void { if state.Total != 6 { panic("lost") } })
+    if total != 6 || !flag || pair.B != 6 || owner.A != 8 || real != 2.5 return 1
+    print(text)
+    print(list[0] + list[1])
+    match maybe {
+        Some(value): print(value)
+        None: print("none")
+    }
+    match nested {
+        Some(inner): match inner { Some(value): { discard value } None: print("inner none") }
+        None: print("none")
+    }
+    match shade {
+        Red: print("red")
+        Green: print("green")
+    }
+    if code(10) != 16 return 2
+    0
+}

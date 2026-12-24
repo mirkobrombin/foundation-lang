@@ -76,9 +76,10 @@ fn linkListSymbols(&link nativeLink, &names wordTable, &symbols wordTable, &size
             }
             if section == 0 || section >= link.objects.at(object + 2) continue
             const at = (first + section) * linkSectionFields()
-            if link.sections.at(at + 2) == 0 continue
+            const owner = link.sections.at(at + 2)
+            if owner == 0 || owner == linkKindNumber(.Debug) continue
             linkListSymbol(&names, &symbols, &size, name, length, linkByte(symbol + 4),
-                linkKindPart(link.sections.at(at + 2)),
+                linkKindPart(owner),
                 link.sections.at(at + 6) + linkLong(symbol + 8), linkLong(symbol + 16))
         }
         object += linkObjectFields()
@@ -210,7 +211,12 @@ fn linkPartEnd(&plan linkPlan, part linkPart) u64 {
     linkPlace(&plan, part) + linkPlaceSize(&plan, part)
 }
 
-fn linkWriteHeaders(&plan linkPlan, &image linkImage, sections u64) void {
+fn linkWriteHeaders(
+    &plan linkPlan,
+    &image linkImage,
+    sections u64,
+    count u64
+) void {
     image.put(0, 0x464c457f, 4)
     image.put(4, 0x10102, 4)
     image.put(16, 3, 2)
@@ -223,7 +229,7 @@ fn linkWriteHeaders(&plan linkPlan, &image linkImage, sections u64) void {
     image.put(54, 56, 2)
     image.put(56, linkHeaderCount(), 2)
     image.put(58, 64, 2)
-    image.put(60, 26, 2)
+    image.put(60, count, 2)
     image.put(62, 25, 2)
     const headers u64 = 64 + linkHeaderCount() * 56
     const relocations = linkPartEnd(&plan, .Relocations)
@@ -708,6 +714,8 @@ fn linkWriteSectionNames(&image linkImage, headers u64, table u64) void {
 }
 
 fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, start u64) void {
+    var debug = linkPlanDebug(&link)
+    if link.failed return
     var names = newWordTable()
     var symbols = newWordTable()
     var nameSize u64 = 1
@@ -715,8 +723,11 @@ fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, sta
     const table = linkAlign(plan.fileSize, 8)
     const strings = table + (symbols.len() / 6 + 1) * 24
     const sectionNames = strings + nameSize
-    const headers = linkAlign(sectionNames + text.ByteLen(linkSectionNames()), 8)
-    const size = headers + 26 * 64
+    const ownNames = text.ByteLen(linkSectionNames())
+    const nameTotal = ownNames + linkDebugNameSize(&debug)
+    const headers = linkAlign(linkPlaceDebug(&debug, sectionNames + nameTotal), 8)
+    const sections = debug.groups.len() / 4 + 26
+    const size = headers + sections * 64
     // SAFETY: The image owns the new block and clears all of it.
     unsafe {
         const block = memory.Allocate(usize.From(size))
@@ -734,7 +745,8 @@ fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, sta
         const count = link.objects.at(object * linkObjectFields() + 2)
         var section u64 = 0
         while section < count {
-            if link.sections.at((first + section) * linkSectionFields() + 2) != 0 {
+            const kind = link.sections.at((first + section) * linkSectionFields() + 2)
+            if kind != 0 && kind != linkKindNumber(.Debug) {
                 linkWriteSection(&link, &plan, &output, object, first + section)
             }
             section += 1
@@ -744,7 +756,9 @@ fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, sta
     if link.failed return
     linkWriteSlots(&link, &plan, &output)
     linkWriteRelocations(&plan, &output)
-    linkWriteHeaders(&plan, &output.image, headers)
+    linkWriteDebug(&link, &debug, &output.image)
+    if link.failed return
+    linkWriteHeaders(&plan, &output.image, headers, sections)
     linkWriteEntry(&link, &plan, &output.image, main, start)
     const relative = output.relative.len() / 2
     linkWriteDynamic(&link, &plan, &output.image, relative)
@@ -770,8 +784,9 @@ fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, sta
     }
     linkWriteSectionHeader(&output.image, headers, 23, 2, 0, table, strings - table, 24, locals + 1, 8, 24)
     linkWriteSectionHeader(&output.image, headers, 24, 3, 0, strings, nameSize, 0, 0, 1, 0)
-    linkWriteSectionHeader(&output.image, headers, 25, 3, 0, sectionNames, text.ByteLen(linkSectionNames()), 0, 0, 1, 0)
+    linkWriteSectionHeader(&output.image, headers, 25, 3, 0, sectionNames, nameTotal, 0, 0, 1, 0)
     linkWriteSectionNames(&output.image, headers, sectionNames)
+    linkDebugHeaders(&debug, &output.image, headers, 26, sectionNames, ownNames)
     linkWriteIdentity(&link, &plan, &output.image)
 }
 
@@ -864,7 +879,8 @@ fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, 
         var section u64 = 0
         while section < count && !link.failed {
             const kind = link.sections.at((first + section) * linkSectionFields() + 2)
-            if kind != 0 { linkScanSection(&link, &plan, object, first + section) }
+            const loaded = kind != 0 && kind != linkKindNumber(.Debug)
+            if loaded { linkScanSection(&link, &plan, object, first + section) }
             if kind == 7 && !link.failed { linkCountFrames(&link, &plan, first + section) }
             section += 1
         }

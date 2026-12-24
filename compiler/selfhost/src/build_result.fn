@@ -14,6 +14,7 @@ struct buildResult {
     usable bool = false
     record String = ""
     executable String = ""
+    cache String = ""
 }
 
 fn buildResultLimit() u64 {
@@ -79,7 +80,8 @@ fn buildResultPlace(
 ) buildResult {
     if !match options.backend { Native: true _: false } return buildResult {}
     const cache = copyFirStringOption(options.incrementalCache) else { return buildResult {} }
-    if overlays.len() != 0 || options.sharedPackages.len() != 0 || options.fnRoots.len() != 0 ||
+    if !compilerTargetOptionsEmpty(options.target) || overlays.len() != 0 ||
+        options.sharedPackages.len() != 0 || options.fnRoots.len() != 0 ||
         options.resident || !text.IsEmpty(compilerSanitizer()) ||
         optionStringPresent(discoverPackageManifest(input)) return buildResult {}
     const compiler = process.Executable() else error { discard error return buildResult {} }
@@ -93,7 +95,7 @@ fn buildResultPlace(
     discard single.add($tool)
     discard single.add(match linkLibraryDirectory() { Some(found): found None: "" })
     var hash = bytes.NewSha256()
-    if !fnshcache.WriteText(&hash, "foundation-build/v1\n") ||
+    if !fnshcache.WriteText(&hash, "foundation-build/v2\n") ||
         !fnshcache.DigestCompiler(&hash, compiler) ||
         !buildResultSettings(&hash) ||
         !buildResultValues(&hash, "build", &single) ||
@@ -104,13 +106,14 @@ fn buildResultPlace(
     }
     const digest = hash.Finish() else error { discard error return buildResult {} }
     const name = path.Join(path.Join(cache, "result-v1"), fnshcache.DigestHex(digest))
-    buildResult { usable = true record = name + ".record" executable = name + ".bin" }
+    buildResult { usable = true record = name + ".record" executable = name + ".bin" cache = cache }
 }
 
 /// Copy a file over another one in one step.
 fn buildReplace(source String, destination String) bool {
-    const parent = path.Parent(destination)
-    const directory = fs.CreateTempDirectory("." if text.IsEmpty(parent) else parent, ".foundation-") else error {
+    // The host removes trees only by paths without dot components.
+    const place = buildPlace(destination)
+    const directory = fs.CreateTempDirectory(path.Parent(place), ".foundation-") else error {
         discard error
         return false
     }
@@ -157,13 +160,11 @@ fn buildResultKeep(place buildResult, &record buildRecord, outputPath String) vo
     var identity = ""
     var changed u64 = 0
     if !fnshcache.PathIdentity(place.executable, &identity, &changed) || changed == 0 return
-    record.add("stamp", identity, place.executable)
+    const contents = buildFileDigest(place.executable) else { return }
+    record.add("kept", contents + "/" + buildStart() + "/" + identity, place.executable)
     if !record.valid return
     const digest = buildDigest(bytes.FromText(record.lines)) else { return }
-    match fs.WriteTextAtomic(place.record, digest + "\n" + record.lines, buildResultLimit()) {
-        Ok: {}
-        Err(error): { discard error }
-    }
+    discard storeCompilerScratch(place.record, digest + "\n" + record.lines)
 }
 
 /// Record the sources of a checked project and the SDK directories that chose them.

@@ -52,6 +52,19 @@ fn firIsPlaceExpression(&function firFunction, id u64) bool {
     }
 }
 
+/// A place, or a part of what a pointer names.
+fn firNamesPlace(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Field(field): firNamesPlace(&function, field.base)
+        Index(index): firNamesPlace(&function, index.base)
+        Unary(unary): match unary.operation { Dereference: true _: false }
+        _: firIsPlaceExpression(&function, id)
+    }
+}
+
 enum firProjectionOp {
     Address
     Load

@@ -1,0 +1,37 @@
+package main
+
+import producer
+import std.format
+
+fn lists() i32 {
+    const entries = producer.Entries()
+    if entries[0].Name != "one" { return 1 }
+    if producer.Count([producer.Entry { Name = "a" }, producer.Entry { Name = "b" }]) != 2 {
+        return 2
+    }
+    match producer.Message(false) {
+        Code(detail): { discard detail return 3 }
+        Text(value): { if value != "hello" { return 4 } }
+    }
+    match producer.Message(true) {
+        Code(detail): { if detail.Label != "code" { return 5 } }
+        Text(value): { discard value return 6 }
+    }
+    0
+}
+
+fn finish(name String, status i32) void {
+    if status != 0 { panic(name + " " + format.I32(status)) }
+    print(name)
+}
+
+fn main() i32 {
+    finish("edges", edges())
+    finish("functions", functions())
+    finish("contracts", contracts())
+    finish("lists", lists())
+    finish("layouts", layouts())
+    finish("owners", owners())
+    finish("crowded", crowded())
+    0
+}

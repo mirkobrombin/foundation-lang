@@ -8,243 +8,27 @@ struct nativeExport {
     size u64
 }
 
-fn nativeBoundarySlots(
-    &machine nativeMachine,
-    &function firFunction,
-    &layout nativeArguments,
-    publicAbi bool
-) bool {
-    var i u64 = 0
-    var word = newSemanticType(.U64)
-    while i < function.parameters.len() {
-        const local = cU64At(&function.parameters, i)
-        var type = cLocalTypeAt(&function, local)
-        i += 1
-        if publicAbi && nativeBoundaryParameter(&type) {
-            if !nativeBoundaryFields(&machine, &layout, &type) {
-                return false
-            }
-            continue
-        }
-        if publicAbi && type.kind == .StringValue {
-            var part u64 = 0
-            while part < 3 {
-                const slot = nativeClassify(&machine, &layout, &word)
-                discard layout.slots.add(slot)
-                part += 1
-            }
-            continue
-        }
-        if !nativeAppendBoundarySlot(&machine, &layout, &type) return false
-    }
-    true
-}
-
-fn nativeAppendBoundarySlot(
-    &machine nativeMachine,
-    &layout nativeArguments,
-    &type semanticType
-) bool {
-    var slot = nativeClassify(&machine, &layout, &type)
-    if slot.string {
-        if !slot.memory || slot.width != 24 return false
-        slot.width = 8
-        discard layout.slots.add(slot)
-        slot.offset += 8
-        discard layout.slots.add(slot)
-        slot.offset += 8
-    }
-    if slot.width != 8 && !nativeBoundaryParameter(&type) return false
-    discard layout.slots.add(slot)
-    true
-}
-
-fn nativeSaveExportWords(
-    &machine nativeMachine,
-    &layout nativeArguments,
-    &incoming nativeArguments,
-    kind semanticTypeKind,
-    base u64,
-    destination u64,
-    source u64
-) u64 {
-    var i = destination
-    var j = source
-    var words u64 = if kind == .StringValue { 3 } else { 1 }
-    while words != 0 {
-        const slot = nativeSlotAt(&layout, i)
-        const offset = base + nativeArgumentOffset(&layout, slot)
-        nativeBoundarySaveWord(&machine, nativeSlotAt(&incoming, j), offset)
-        words -= 1
-        if kind == .Bool ||
-            (kind == .StringValue && words == 0) {
-            nativeLoadField(&machine, offset, 1)
-            x64InitializeElement(&machine, offset, 8)
-        }
-        i += 1
-        j += 1
-    }
-    i - destination
-}
-
-/// The outgoing stack arguments start at RSP. The staged register bank
-/// follows them, below the saved result pointer and the frame at RBP-48.
-fn nativeSaveExportArguments(
-    &machine nativeMachine,
-    &function firFunction,
-    &layout nativeArguments,
-    size u64,
-    indirect bool,
-    leading u64,
-    imported bool
-) bool {
-    x64(&machine, 0xe5894855, 4)
-    x64(&machine, 0xec8148, 3)
-    x64(&machine, size, 4)
-    if indirect { x64(&machine, 0xc87d8948, 4) }
-    var i u64 = 0
-    var incoming = nativeArguments { next = leading }
-    if !nativeBoundarySlots(&machine, &function, &incoming, !imported) {
-        return false
-    }
-    var j u64 = 0
-    var parameter u64 = 0
-    const base u64 = 4294967296 - size
-    while parameter < function.parameters.len() {
-        const local = cU64At(&function.parameters, parameter)
-        var type = cLocalTypeAt(&function, local)
-        parameter += 1
-        if nativeBoundaryParameter(&type) {
-            const plan = nativeBoundaryArgument(&machine, &type) else {
-                return false
-            }
-            if imported {
-                const source = nativeSlotAt(&incoming, j)
-                nativeBoundaryUnpack(&machine, &layout, i, plan, source, base)
-                i += plan.count
-                j += 1
-            } else {
-                const slot = nativeSlotAt(&layout, i)
-                const offset = base + nativeArgumentOffset(&layout, slot)
-                nativeBoundaryPack(&machine, &incoming, j, plan, offset)
-                i += 1
-                j += plan.count
-            }
-            continue
-        }
-        const words = nativeSaveExportWords(&machine, &layout, &incoming,
-            type.kind, base, i, j)
-        i += words
-        j += words
-    }
-    if i != layout.slots.len() || j != incoming.slots.len() return false
-    !machine.failed
-}
-
-fn nativeExportEnter(
-    &machine nativeMachine,
-    &function firFunction,
-    name String,
-    input String
-) void {
-    x64(&machine, 0xd07d8d48, 4)
-    x64String(&machine, 0x358d48, name)
-    if function.sourcePath == "" {
-        x64String(&machine, 0x158d48, input)
-    } else {
-        x64String(&machine, 0x158d48, function.sourcePath)
-    }
-    x64(&machine, 0xb9, 1)
-    x64(&machine, function.sourceSpan.line, 4)
-    x64(&machine, 0xb841, 2)
-    x64(&machine, function.sourceSpan.column, 4)
-    x64Call(&machine, "fdn_frame_enter_native")
-}
-
-fn nativeExportExit(
-    &machine nativeMachine,
-    &function firFunction,
-    indirect bool,
-    stringResult bool
-) void {
-    if function.diverges {
-        x64(&machine, 0x0b0f, 2)
-        return
-    }
-    const result = function.returnType.kind
-    const storage = nativeStagedAggregate(&machine, &function.returnType)
-    const vectors = nativeVectors(&function.returnType, storage)
-    const pair = !indirect && storage.stride > 8
-    if !indirect && result != .Void {
-        nativeResultRegisters(&machine, vectors, false)
-        x64(&machine, 0xc8458948, 4)
-        if pair { x64(&machine, 0xc0558948, 4) }
-    }
-    x64(&machine, 0xd07d8d48, 4)
-    x64Call(&machine, "fdn_frame_leave")
-    if stringResult {
-        x64(&machine, 0xa8458b48, 4)
-        x64(&machine, 0xb0558b48, 4)
-        x64(&machine, 0xb84db60f, 4)
-    } else {
-        if result != .Void {
-            x64(&machine, 0xc8458b48, 4)
-            if pair { x64(&machine, 0xc0558b48, 4) }
-            nativeResultRegisters(&machine, vectors, true)
-        }
-    }
-    x64(&machine, 0xc3c9, 2)
-}
-
 fn nativeSharedSignature(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction
 ) bool {
-    if function.generic || function.variadic || function.taskFunction ||
-        function.callback || function.sessionImport ||
-        function.blocking || function.closure ||
-        function.parameters.len() > 128 {
-        compilerProcessFailure("unsupported Forge shared signature: " +
-            function.name)
-        return false
+    var valid = !function.generic && !function.variadic && !function.taskFunction &&
+        !function.callback && !function.sessionImport && !function.blocking &&
+        !function.closure && function.parameters.len() <= irArgumentLimit()
+    if valid {
+        var result = copySemanticType(&function.returnType)
+        valid = irBorderKnown(&machine, &program, &result)
     }
-    var valid = nativeValueWord(function.returnType.kind) ||
-        nativeBoundaryAggregate(function.returnType.kind) ||
-        function.returnType.kind == .StringValue ||
-        function.returnType.kind == .Void
     var i u64 = 0
     while valid && i < function.parameters.len() {
         const local = cU64At(&function.parameters, i)
-        i += 1
         var type = cLocalTypeAt(&function, local)
-        if type.kind == .Array || type.kind == .EnumValue {
-            valid = match nativeBoundaryArgument(&machine, &type) {
-                Some(array): array.count != 0
-                None: false
-            }
-            continue
-        }
-        if type.kind == .StructValue || firRecordLoan(&type) {
-            const id = if type.kind == .StructValue {
-                type.declaration
-            } else {
-                const inner = semanticTypeArgument(&type, 0)
-                inner.declaration
-            }
-            valid = match nativeBoundaryShape(&machine, &program, id) {
-                Some(found): found.count != 0
-                None: false
-            }
-        } else {
-            valid = nativeValueWord(type.kind) || firStringView(&type) ||
-                nativeBoundarySlice(&type) ||
-                type.kind == .StringValue
-        }
+        valid = irBorderKnown(&machine, &program, &type)
+        i += 1
     }
     if !valid {
-        compilerProcessFailure("unsupported Forge shared signature: " +
-            function.name)
+        compilerProcessFailure("unsupported Forge shared signature: " + function.name)
     }
     valid
 }
@@ -256,7 +40,7 @@ fn nativeCExportSignature(
 ) bool {
     nativeCFunction(&machine, &program, &function, false) &&
         !function.closure && !function.sharedImport &&
-        function.parameters.len() <= 128
+        function.parameters.len() <= irArgumentLimit()
 }
 
 fn nativeEmitExport(
@@ -269,57 +53,30 @@ fn nativeEmitExport(
     shared bool,
     callable bool
 ) bool {
-    var layout = nativeArguments {}
     if !shared && !nativeCExportSignature(&machine, &program, &function) {
         compilerProcessFailure("unsupported native C ABI export signature: " +
             name)
         return false
     }
-    var result = nativeBoundaryRecord {}
-    if shared {
-        const selected = nativeBoundaryResult(
-            &machine, &program, &function) else {
-            compilerProcessFailure("unsupported Forge shared signature: " +
-                function.name)
-            return false
-        }
-        result = selected
-    }
-    const indirect = nativeIndirectResult(&machine, &function.returnType)
-    if indirect { layout.next = 1 }
-    if !nativeBoundarySlots(&machine, &function, &layout, false) return false
-    const stringResult = shared &&
-        function.returnType.kind == .StringValue
-    const reserved u64 = if result.size != 0 { 128 } else {
-        if stringResult { 88 } else { 80 }
-    }
-    const size = firAlignUp(reserved + layout.stack + layout.staged, 16)
-    if size > nativeStorageLimit() return false
+    const lowered = if shared {
+        irSharedExport(&machine, &program, &function, id, name, input, callable)
+    } else { irExportUnit(&machine, &program, &function, id, name, input) }
+    const unit = lowered else { return false }
+    nativeEmitGlue(&machine, &function, $unit, input, name)
+}
+
+/// Write an export, which only adds a frame and a convention to the function.
+fn nativeEmitGlue(
+    &machine nativeMachine,
+    &function firFunction,
+    $lowered irUnit,
+    input String,
+    name String
+) bool {
+    var unit = lowered
+    var target = nativeCallTarget {}
     const offset = machine.stream.len()
-    const saved = if result.size != 0 { result.publicBuffer } else {
-        indirect && !stringResult
-    }
-    var leading u64 = if saved { 1 } else { 0 }
-    if callable { leading += 1 }
-    if !nativeSaveExportArguments(&machine, &function, &layout, size,
-        saved, leading, false) return false
-    nativeExportEnter(&machine, &function, name, input)
-    if result.variant && result.strings {
-        x64(&machine, 0x807d8d48, 4)
-    } else {
-        if saved && indirect { x64(&machine, 0xc87d8b48, 4) }
-        if result.internalBuffer && !saved { x64(&machine, 0x807d8d48, 4) }
-    }
-    if stringResult { x64(&machine, 0xa87d8d48, 4) }
-    nativeBoundaryScratch(&machine, result)
-    nativeLoadArguments(&machine, &layout)
-    nativeQueueCall(&machine, id, function.parameters.len(), indirect, false)
-    if result.size != 0 {
-        nativeBoundaryReturn(&machine, result, true)
-    } else {
-        nativeExportExit(&machine, &function, indirect, stringResult)
-    }
-    if machine.failed return false
+    if !irEmit(&machine, &unit, &function, input, &target) return false
     discard machine.exports.add(nativeExport {
         name = text.Copy(name)
         offset = offset
@@ -362,16 +119,19 @@ fn nativeEmitExports(
     true
 }
 
-fn nativeNeedsBridge(&function firFunction) bool {
+fn nativeNeedsBridge(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
     if !function.sharedImport return false
-    if nativeBoundaryAggregate(function.returnType.kind) return true
-    if function.returnType.kind == .StringValue return true
+    var result = copySemanticType(&function.returnType)
+    if irCrosses(&machine, &program, &result) return true
     var i u64 = 0
     while i < function.parameters.len() {
         const local = cU64At(&function.parameters, i)
         var type = cLocalTypeAt(&function, local)
-        if type.kind == .StringValue ||
-            nativeBoundaryParameter(&type) return true
+        if irCrosses(&machine, &program, &type) return true
         i += 1
     }
     false
@@ -384,59 +144,10 @@ fn nativeImportBridge(
     &target nativeCallTarget
 ) bool {
     if !nativeSharedSignature(&machine, &program, &function) return false
-    const result = nativeBoundaryResult(&machine, &program, &function) else {
-        compilerProcessFailure("unsupported Forge shared signature: " +
-            function.name)
-        return false
-    }
-    var layout = nativeArguments {}
-    if result.publicBuffer { layout.next = 1 }
-    if !nativeBoundarySlots(&machine, &function, &layout, true) {
-        return false
-    }
-    const reserved u64 = if result.size == 0 { 80 } else { 128 }
-    const size = firAlignUp(reserved + layout.stack + layout.staged, 16)
-    if size > nativeStorageLimit() return false
+    const lowered = irSharedImport(&machine, &program, &function) else { return false }
+    var unit = lowered
     target.address = machine.stream.len() + 1
     target.count = function.parameters.len()
     target.indirect = nativeIndirectResult(&machine, &function.returnType)
-    const leading u64 = if target.indirect { 1 } else { 0 }
-    if !nativeSaveExportArguments(&machine, &function, &layout, size,
-        target.indirect, leading, true) return false
-    nativeFinishImport(&machine, &layout, result, target.indirect,
-        function.stableSymbol)
-}
-
-fn nativeFinishImport(
-    &machine nativeMachine,
-    &layout nativeArguments,
-    result nativeBoundaryRecord,
-    indirect bool,
-    symbol String
-) bool {
-    if result.publicBuffer {
-        if indirect && !(result.variant && result.strings) {
-            x64(&machine, 0xc87d8b48, 4)
-        } else {
-            x64(&machine, 0x807d8d48, 4)
-        }
-    }
-    nativeBoundaryScratch(&machine, result)
-    nativeLoadArguments(&machine, &layout)
-    x64Call(&machine, symbol)
-    if result.size != 0 {
-        nativeBoundaryReturn(&machine, result, false)
-        return !machine.failed
-    }
-    if !indirect {
-        x64(&machine, 0xc3c9, 2)
-        return !machine.failed
-    }
-    x64(&machine, 0xc87d8b48, 4)
-    x64(&machine, 0x078948, 3)
-    x64(&machine, 0x08578948, 4)
-    x64(&machine, 0x104f88, 3)
-    x64(&machine, 0xf88948, 3)
-    x64(&machine, 0xc3c9, 2)
-    !machine.failed
+    irEmit(&machine, &unit, &function, "", &target)
 }

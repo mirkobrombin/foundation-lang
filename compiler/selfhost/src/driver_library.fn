@@ -363,9 +363,15 @@ fn compileCompilerLibraryUnit(
     const llvmBackend = match options.backend {
         Llvm: true
         Native: {
+            const architecture = nativeBuildArchitecture(&target) else {
+                compilerProcessFailure("Forge requires Linux on x86-64 or ARM64")
+                return false
+            }
+            lowered.program.targetArchitecture = text.Copy(architecture)
             if build.fnPackageLibrary {
                 var shared = monomorphizeSharedPackageProgram(
                     &lowered.program, packageName, 0, &options.fnRoots)
+                shared.targetArchitecture = architecture
                 return writeNativeProgramObject(&shared, identity, object,
                     .None, .LinkInput, true, false)
             }
@@ -397,7 +403,7 @@ fn compileCompilerLibraryUnit(
     } else {
         emitSelfHostedLibraryC(&lowered.program, packageName, identity)
     }
-    if writeCompilerOutput(generated, unit) != 0 return false
+    if !writeCompilerScratch(generated, unit) return false
     compileCompilerLibrarySource(&build, &target, generated, object)
 }
 
@@ -475,7 +481,7 @@ fn buildCompilerLibraryIn(
         }
         Some(found): found
     }
-    if writeCompilerOutput(path.Join(temporary, "foundation_abi.h"), header) != 0 return 1
+    if !writeCompilerScratch(path.Join(temporary, "foundation_abi.h"), header) return 1
     const requestedPic = shared || shape.positionIndependent
     const pic = requestedPic && (target.toolchain || !msvc)
     const compiler = match selectCompilerLinker(input, &target, sdkRoot, pic, temporary) {
@@ -506,8 +512,7 @@ fn buildCompilerLibraryIn(
     const importLibrary = path.Join(temporary, compilerStaticLibraryFilename(library, msvc))
     if shared {
         const control = path.Join(temporary, compilerLibraryControlName(target.platform))
-        if writeCompilerOutput(control, compilerLibraryControl(target.platform, &described)) !=
-            0 {
+        if !writeCompilerScratch(control, compilerLibraryControl(target.platform, &described)) {
             return 1
         }
         const linked = linkCompilerSharedLibrary(
@@ -650,9 +655,9 @@ fn buildCompilerFnLibraryIn(
     const artifactPath = path.Join(temporary, soname)
     const importLibrary = path.Join(temporary, packageName + ".lib")
     const control = path.Join(temporary, compilerLibraryControlName(target.platform))
-    if writeCompilerOutput(
+    if !writeCompilerScratch(
         control,
-        compilerFnLibraryControl(target.platform, &lowered.program, packageName)) != 0 {
+        compilerFnLibraryControl(target.platform, &lowered.program, packageName)) {
         return 1
     }
     const linked = linkCompilerFnSharedLibrary(

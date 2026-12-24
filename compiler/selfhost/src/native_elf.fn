@@ -101,11 +101,55 @@ fn nativeDefinition(&output nativeBuffer, name u64, offset u64, size u64) void {
     nativeWord(&output, size, 8)
 }
 
-fn nativeCallRelocation(&output nativeBuffer, site nativeReference, tls bool) void {
+/// A local symbol that stands for a section.
+fn nativeSectionSymbol(&output nativeBuffer, section u64) void {
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, 3, 1)
+    nativeWord(&output, 0, 1)
+    nativeWord(&output, section, 2)
+    nativeWord(&output, 0, 16)
+}
+
+/// How many entries one use of a symbol needs in the table of relocations.
+fn nativeRelocationCount(&machine nativeMachine) u64 {
+    const uses = machine.sites.calls.uses.len()
+    const tables = machine.sites.tables.len()
+    if !machine.arm return uses + tables
+    var count = uses + tables * 2
+    var i u64 = 0
+    while i < uses {
+        const site = machine.sites.calls.uses.take(i) else { panic("missing native reference") }
+        machine.sites.calls.uses.restore(i, site)
+        if site.got { count += 1 }
+        i += 1
+    }
+    count
+}
+
+/// The page of an entry in the global offset table and then its place, or a call.
+fn armRelocations(&output nativeBuffer, site nativeReference, first u64, tls bool) void {
+    var kind u64 = if tls { 541 } else { if site.got { 311 } else { 283 } }
+    var part u64 = 0
+    while part < (if site.got { 2 } else { 1 }) {
+        nativeWord(&output, site.offset + part * 4, 8)
+        nativeWord(&output, kind, 4)
+        nativeWord(&output, site.index + first, 4)
+        nativeWord(&output, 0, 8)
+        kind += 1
+        part += 1
+    }
+}
+
+fn nativeCallRelocation(
+    &output nativeBuffer,
+    site nativeReference,
+    first u64,
+    tls bool
+) void {
     nativeWord(&output, site.offset, 8)
     const kind u64 = if tls { 22 } else { if site.got { 9 } else { 4 } }
     nativeWord(&output, kind, 4)
-    nativeWord(&output, site.index + 2, 4)
+    nativeWord(&output, site.index + first, 4)
     // R_X86_64_GOTPCREL and R_X86_64_PLT32 use a four-byte displacement.
     nativeWord(&output, 0xfffffffc, 4)
     nativeWord(&output, 0xffffffff, 4)
@@ -115,13 +159,16 @@ fn nativeCallRelocation(&output nativeBuffer, site nativeReference, tls bool) vo
 fn nativeElfObject(
     code bytes.Bytes,
     mainSize u64,
-    &machine nativeMachine
+    &machine nativeMachine,
+    &debug nativeDebug
 ) Option<own bytes.Bytes> {
     const length = code.Len() else error { discard error return .None }
     if length > nativeCodeLimit() return .None
     const symbols u64 = (length + 64 + 7) / 8 * 8
-    const linked = machine.sites.calls.uses.len() != 0
-    const symSize = (machine.sites.calls.names.len() + machine.exports.len() + 2) * 24
+    const linked = machine.sites.calls.uses.len() != 0 || machine.sites.tables.len() != 0
+    const firstSymbol = nativeFirstSymbol(&machine)
+    const known = machine.sites.calls.names.len() + machine.exports.len()
+    const symSize = (known + firstSymbol) * 24
     const firstName u64 = if linked { 55 } else { 44 }
     var strSize = firstName
     var i u64 = 0
@@ -137,12 +184,16 @@ fn nativeElfObject(
         i += 1
     }
     const first u64 = if linked { 6 } else { 5 }
-    const count = nativeDataSections(&machine, first, &strSize)
+    const loaded = nativeDataSections(&machine, first, &strSize)
+    if loaded == 0 return .None
+    const count = nativeDebugSections(&debug, loaded, &strSize)
     if count == 0 || count >= 0xff00 return .None
-    const relocationSize = machine.sites.calls.uses.len() * 24
+    const relocationSize = nativeRelocationCount(&machine) * 24
     const strings = symbols + symSize
     const relocations = (strings + strSize + 7) / 8 * 8
-    const headers = nativeDataOffsets(&machine, relocations + relocationSize)
+    const described = nativeDataOffsets(&machine, relocations + relocationSize)
+    if described == 0 return .None
+    const headers = nativeDebugOffsets(&debug, described)
     if headers == 0 return .None
     const buffer = bytes.NewBuilder(headers + count * 64) else error {
         discard error
@@ -155,7 +206,7 @@ fn nativeElfObject(
     nativeWord(&output, 1, 1)
     nativeWord(&output, 0, 9)
     nativeWord(&output, 1, 2)
-    nativeWord(&output, 62, 2)
+    nativeWord(&output, if machine.arm { 183 } else { 62 }, 2)
     nativeWord(&output, 1, 4)
     nativeWord(&output, 0, 16)
     nativeWord(&output, headers, 8)
@@ -173,15 +224,19 @@ fn nativeElfObject(
     nativeWord(&output, 0, 24)
     var firstGlobal u64 = 1
     if machine.library {
-        nativeWord(&output, 0, 4)
-        nativeWord(&output, 3, 1)
-        nativeWord(&output, 0, 1)
-        nativeWord(&output, 1, 2)
-        nativeWord(&output, 0, 16)
-        firstGlobal = 2
-    } else {
-        nativeDefinition(&output, 39, 0, mainSize)
+        nativeSectionSymbol(&output, 1)
+        firstGlobal += 1
     }
+    if machine.tables.size != 0 {
+        const tables = machine.globals.take(machine.globals.len() - 1) else { return .None }
+        const section = tables.sectionIndex
+        machine.globals.restore(machine.globals.len() - 1, $tables)
+        nativeSectionSymbol(&output, section)
+        firstGlobal += 1
+    }
+    if !nativeDebugSectionSymbols(&output, &debug) return .None
+    firstGlobal += nativeDebugSymbols(&machine)
+    if !machine.library { nativeDefinition(&output, 39, 0, mainSize) }
     var offset = firstName
     i = 0
     while i < machine.sites.calls.names.len() {
@@ -216,25 +271,31 @@ fn nativeElfObject(
         machine.exports.restore(i, $symbol)
         i += 1
     }
-    if !nativeDataNames(&machine, &output) return .None
+    if !nativeDataNames(&machine, &output) || !nativeDebugTexts(&output, &debug) return .None
     nativeWord(&output, 0, relocations - strings - strSize)
     i = 0
     while i < machine.sites.calls.uses.len() {
         const call = machine.sites.calls.uses.take(i) else { return .None }
         const tls = nativeGlobalTLS(&machine, call.index)
-        nativeCallRelocation(&output, call, tls)
+        if machine.arm { armRelocations(&output, call, firstSymbol, tls) } else {
+            nativeCallRelocation(&output, call, firstSymbol, tls)
+        }
         i += 1
     }
-    if !nativeWriteData(&machine, &output) return .None
+    if !nativeTableRelocations(&output, &machine) ||
+        !nativeWriteData(&machine, &output) ||
+        !nativeWriteDebug(&output, &debug, &machine) return .None
     nativeWord(&output, 0, 64)
-    nativeSection(&output, 1, 1, 6, 64, length, 0, 0, 64, 0)
+    // Addresses in ARM64 code count in pages of the section.
+    const alignment u64 = if machine.arm { 4096 } else { 64 }
+    nativeSection(&output, 1, 1, 6, 64, length, 0, 0, alignment, 0)
     nativeSection(&output, 7, 2, 0, symbols, symSize, 3, firstGlobal, 8, 24)
     nativeSection(&output, 15, 3, 0, strings, strSize, 0, 0, 1, 0)
     nativeSection(&output, 23, 1, 0, headers, 0, 0, 0, 1, 0)
     if linked {
         nativeSection(&output, 44, 4, 64, relocations, relocationSize, 2, 1, 8, 24)
     }
-    if !nativeDataHeaders(&machine, &output) return .None
+    if !nativeDataHeaders(&machine, &output) || !nativeDebugHeaders(&output, &debug) return .None
     if output.failed return .None
     const result = output.data.Finish() else error { discard error return .None }
     .Some(result)

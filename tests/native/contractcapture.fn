@@ -1,0 +1,35 @@
+contract Widget {
+    fn Name(self) String
+}
+
+struct Area implements Widget {
+    Id i32
+    Label String
+
+    fn Name(self) String { self.Label + "!" }
+}
+
+fn run(visit fn(i32) void) void {
+    visit(3)
+}
+
+struct State {
+    Text String
+    Total i32
+}
+
+fn attach(area Widget, extra Area) String {
+    var state = State { Text = "" Total = 0 }
+    run(fn(value i32) void capture(area, extra, &state) {
+        state.Text = area.Name() + extra.Name()
+        state.Total += value + extra.Id
+    })
+    if state.Total != 7 return "bad"
+    state.Text + ""
+}
+
+fn main() i32 {
+    const area = Area { Id = 4 Label = "ar" + "ea" }
+    print(attach(area, area))
+    0
+}

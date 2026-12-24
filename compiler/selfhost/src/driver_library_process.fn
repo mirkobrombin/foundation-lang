@@ -43,7 +43,7 @@ fn compilerLibraryUsesMsvc() Option<bool> {
 @target(linux)
 fn compilerLibraryTlsDescriptors(temporary String) bool {
     const probe = path.Join(temporary, "tls-probe.c")
-    if writeCompilerOutput(probe, "typedef int foundation_tls_probe;\n") != 0 {
+    if !writeCompilerScratch(probe, "typedef int foundation_tls_probe;\n") {
         return false
     }
     var command = match openCompilerProcess(compilerProgram(.C)) {
@@ -212,7 +212,7 @@ fn compileCompilerLibraryObject(
     var ready = compilerAddArgument(&command, "-std=c11") &&
         compilerAddArgument(&command, "-O2") && compilerAddArgument(&command, "-Wall") &&
         compilerAddArgument(&command, "-Wextra") && compilerAddArgument(&command, "-Wpedantic") &&
-        compilerAddArgument(&command, "-Werror")
+        compilerAddArgument(&command, "-Wno-psabi") && compilerAddArgument(&command, "-Werror")
     if ready && positionIndependent {
         ready = compilerAddArgument(&command, "-fPIC")
     }

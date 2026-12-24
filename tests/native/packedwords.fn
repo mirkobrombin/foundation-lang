@@ -1,0 +1,47 @@
+@layout(c)
+@packed
+struct Tight {
+    A u8
+    B u32
+    C u16
+    D u64
+}
+
+@layout(c)
+struct Flags {
+    @bits(3) Mode u32
+    @bits(5) Level i32
+    @bits(40) Rest u64
+}
+
+enum Choice {
+    None
+    Packed(Tight)
+    Marked(Flags)
+}
+
+// The last field starts in one word of the record and ends in the next.
+fn change(depth i32, value Tight) Tight {
+    if depth == 0 { return value }
+    change(depth - 1, Tight { A = value.A + 1 B = value.B + 1 C = value.C + 1 D = value.D + 1 })
+}
+
+fn apply(run fn(i32, Tight) Tight, value Tight) Tight { run(3, value) }
+
+fn turn(value Choice) Choice {
+    match value {
+        None: .Packed(Tight { A = 1 B = 2 C = 3 D = 4 })
+        Packed(item): .Marked(Flags { Mode = 5 Level = -6 Rest = item.D })
+        Marked(item): { discard item Choice.None }
+    }
+}
+
+fn main() i32 {
+    const made = apply(change, Tight { A = 1 B = 2 C = 3 D = 4 })
+    if made.A != 4 || made.B != 5 || made.C != 6 || made.D != 7 { return 1 }
+    match turn(turn(.None)) {
+        Marked(item): { if item.Mode != 5 || item.Level != -6 || item.Rest != 4 { return 2 } }
+        _: { return 3 }
+    }
+    0
+}

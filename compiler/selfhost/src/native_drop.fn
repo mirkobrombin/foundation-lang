@@ -16,21 +16,6 @@ fn nativeNoPlace() sourceSpan {
     sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
 }
 
-/// Show the current statement in the trace when a destructor fails. Shared drop code has
-/// no place, because it runs in the frame of its caller.
-fn nativeDropPlace(&machine nativeMachine) void {
-    if machine.place.line == 0 return
-    const place = machine.place
-    x64Location(&machine, place)
-}
-
-/// Release a value from code that the runtime calls. It has no frame of its own to describe.
-fn nativeSharedDrop(&machine nativeMachine, field nativeStorage) void {
-    const place = replace machine.place with nativeNoPlace()
-    nativeDropAt(&machine, field)
-    machine.place = place
-}
-
 /// Whether releasing a value can run a destructor written in the program.
 fn nativeDropsCode(&machine nativeMachine, cleanup nativeCleanup) bool {
     match cleanup {
@@ -61,71 +46,6 @@ fn nativeRecordDropsCode(&machine nativeMachine, id u64) bool {
     plan.custom
 }
 
-fn nativeDropAt(&machine nativeMachine, field nativeStorage) void {
-    if match field.cleanup { Trivial: true _: false } return
-    if nativeDropsCode(&machine, field.cleanup) { nativeDropPlace(&machine) }
-    const count = field.count * field.leaves
-    const stride = field.stride / field.leaves
-    if count == 1 {
-        nativeDropOne(&machine, field.cleanup)
-        return
-    }
-    // R12 holds the base, R13 walks backwards from the end. Both survive
-    // calls to the element destructor and leave the stack aligned.
-    x64(&machine, 0x55415441, 4)
-    x64(&machine, 0xfc8949, 3)
-    x64(&machine, 0xaf8d4c, 3)
-    x64(&machine, count * stride, 4)
-    const loop = machine.stream.len()
-    if stride <= 127 {
-        x64(&machine, 0xed8349, 3)
-        x64(&machine, stride, 1)
-    } else {
-        x64(&machine, 0xed8149, 3)
-        x64(&machine, stride, 4)
-    }
-    x64(&machine, 0xef894c, 3)
-    nativeDropOne(&machine, field.cleanup)
-    x64(&machine, 0xe5394d, 3)
-    const repeat = x64Branch(&machine, 0x85)
-    x64Relative(&machine, repeat, loop)
-    x64(&machine, 0x5c415d41, 4)
-}
-
-fn nativeDropOne(&machine nativeMachine, cleanup nativeCleanup) void {
-    match cleanup {
-        Trivial: {}
-        Contract(id): nativeDropContract(&machine, id)
-        Closure: nativeDropClosure(&machine)
-        Sender: x64Call(&machine, "fdn_channel_drop_sender")
-        Receiver: x64Call(&machine, "fdn_channel_drop_receiver")
-        Task: x64Call(&machine, "fdn_task_drop")
-        StringValue: x64Call(&machine, "fdn_string_drop")
-        Variant(id): nativeQueueDrop(&machine, id, .Variant)
-        Pointer(id): nativeQueueDrop(&machine, id, .Pointer)
-        Embedded(id): nativeQueueDrop(&machine, id, .Embedded)
-        Owned(id): nativeDropOwned(&machine, id)
-    }
-}
-
-/// Release what an owner points to, then its block. An empty owner has neither.
-fn nativeDropOwned(&machine nativeMachine, id u64) void {
-    const payload = machine.owned.take(id) else { panic("missing owned storage") }
-    machine.owned.restore(id, payload)
-    x64(&machine, 0x3f8b48, 3)
-    if match payload.cleanup { Trivial: false _: true } {
-        x64(&machine, 0xff8548, 3)
-        const empty = x64Branch(&machine, 0x84)
-        x64(&machine, 0x5757, 2)
-        nativeDropAt(&machine, payload)
-        x64(&machine, 0x5f5f, 2)
-        x64Call(&machine, "fdn_dealloc")
-        x64PatchHere(&machine, empty)
-        return
-    }
-    x64Call(&machine, "fdn_dealloc")
-}
-
 fn nativeQueueDrop(&machine nativeMachine, id u64, kind nativeDropKind) void {
     x64(&machine, 0xe8, 1)
     const at = machine.stream.len()
@@ -144,125 +64,6 @@ fn nativeRecordOwner(&type semanticType) Option<u64> {
     .Some(target.declaration)
 }
 
-enum nativeDropStep {
-    Hook(u64)
-    Member(nativeStorage)
-}
-
-fn nativeDropGuard(&machine nativeMachine, function u64) u64 {
-    x64(&machine, 0x003f80, 3)
-    const inactive = x64Branch(&machine, 0x84)
-    x64(&machine, 0x0007c6, 3)
-    x64(&machine, 0xe08948, 3)
-    x64(&machine, 0xf0e48348, 4)
-    x64(&machine, 0x5750, 2)
-    nativeQueueCall(&machine, function, 1, false, false)
-    x64(&machine, 0x5c5f, 2)
-    x64(&machine, 0x0007c6, 3)
-    inactive
-}
-
-fn nativeDropPayload(&machine nativeMachine, &payload semanticType) bool {
-    const storage = nativeStagingStorage(&machine, &payload) else { return false }
-    nativeDropAt(&machine, storage)
-    !machine.failed
-}
-
-fn nativeEmitRecordDrop(
-    &machine nativeMachine,
-    &program firProgram,
-    id u64,
-    pointer bool
-) bool {
-    const layout = nativeRecordLayout(&machine, &program, id, 0) else { return false }
-    const start = layout.start
-    var record = cStructAt(&program, id)
-    var plan = firRecordDropPlan(&program, &record)
-    var empty u64 = 0
-    if pointer {
-        x64(&machine, 0x1f8b4853, 4)
-        x64(&machine, 0xdb8548, 3)
-        empty = x64Branch(&machine, 0x84)
-    } else {
-        x64(&machine, 0xfb894853, 4)
-    }
-    var inactive u64 = 0
-    match plan.hook {
-        None: {}
-        Some(function): {
-            x64(&machine, 0xdf8948, 3)
-            inactive = nativeDropGuard(&machine, function)
-        }
-    }
-    var cursor u64 = 0
-    while cursor < plan.fields.len() {
-        const field = cU64At(&plan.fields, cursor)
-        cursor += 1
-        const storage = nativeFieldAt(&machine, start + field)
-        x64(&machine, 0xbb8d48, 3)
-        x64(&machine, storage.offset, 4)
-        nativeDropAt(&machine, storage)
-    }
-    if inactive != 0 { x64PatchHere(&machine, inactive) }
-    if pointer {
-        x64(&machine, 0xdf8948, 3)
-        x64Call(&machine, "fdn_dealloc")
-        x64PatchHere(&machine, empty)
-    }
-    x64(&machine, 0xc35b, 2)
-    !machine.failed
-}
-
-/// Preserve the subject in RBX across nested drops. The push also aligns
-/// the stack for calls to the runtime and other generated drop functions.
-fn nativeEmitEnumDrop(&machine nativeMachine, &program firProgram, id u64) bool {
-    var plan = firEnumDropPlan(&program, id)
-    var exits = newArena<u64>()
-    x64(&machine, 0xfb894853, 4)
-    var invalid u64 = 0
-    if plan.dispatch.guarded {
-        x64(&machine, 0x3b81, 2)
-        x64(&machine, plan.dispatch.limit, 4)
-        invalid = x64Branch(&machine, 0x83)
-    }
-    const count = firDispatchCount(&plan.dispatch)
-    var cursor u64 = 0
-    while cursor < count {
-        const edge = firDispatchAt(&plan.dispatch, cursor)
-        x64(&machine, 0x3b81, 2)
-        x64(&machine, edge.value, 4)
-        const selected = firDropBlock(&plan, edge.block)
-        match selected {
-            None: { discard exits.add(x64Branch(&machine, 0x84)) }
-            Some(found): {
-                const miss = x64Branch(&machine, 0x85)
-                var payload = found
-                const offset = cU64At(&machine.variantOffsets, id)
-                x64(&machine, 0x7b8d48, 3)
-                x64(&machine, offset, 1)
-                if !nativeDropPayload(&machine, &payload) return false
-                discard exits.add(x64Branch(&machine, 0xe9))
-                x64PatchHere(&machine, miss)
-            }
-        }
-        cursor += 1
-    }
-    if plan.dispatch.guarded {
-        discard exits.add(x64Branch(&machine, 0xe9))
-        x64PatchHere(&machine, invalid)
-    }
-    x64Call(&machine, "fdn_invalid_enum_tag")
-    var index u64 = 0
-    while index < exits.len() {
-        const jump = cU64At(&exits, index)
-        x64PatchHere(&machine, jump)
-        index += 1
-    }
-    x64(&machine, 0xc35b, 2)
-    !machine.failed
-}
-
-/// Publish each entry before emitting its body so recursive edges reuse it.
 fn nativeResolveDrops(
     &machine nativeMachine,
     &program firProgram,
@@ -292,16 +93,11 @@ fn nativeResolveDrops(
         }
         var target = cU64At(&targets, key)
         if target == 0 {
-            target = machine.stream.len()
+            const start = irWriteRelease(&machine, &program, id, site.kind) else { return false }
+            target = start + 1
             setArenaValue<u64>(&targets, key, target)
-            const emitted = match site.kind {
-                Variant: nativeEmitEnumDrop(&machine, &program, id)
-                Pointer: nativeEmitRecordDrop(&machine, &program, id, true)
-                Embedded: nativeEmitRecordDrop(&machine, &program, id, false)
-            }
-            if !emitted return false
         }
-        x64Relative(&machine, site.offset, target)
+        nativePointCall(&machine, site.offset, target - 1)
         index += 1
     }
     !machine.failed

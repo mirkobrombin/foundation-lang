@@ -41,7 +41,7 @@ struct nativeUnitWriter {
             refs.uses.restore(i, site)
             if literal && site.got return false
             const kind = if site.got { nativeUnitOperand.Global } else { ordinary }
-            if site.index > names || !self.layout.rel32(code, site.offset, kind) return false
+            if site.index > names || !self.layout.operand(code, site.offset, kind) return false
             const tag u64 = if site.got { 0x80000000 } else { 0 }
             if !self.word(site.offset) || !self.word(site.index | tag) return false
             if site.index == names {
@@ -63,16 +63,17 @@ struct nativeUnitWriter {
         if site.taskFactory { flags += 2 }
         if site.worker { flags += 4 }
         if site.addressOnly { flags += 8 }
+        if site.callable { flags += 16 }
         if !nativeUnitCall(site.count, flags) return false
         const kind nativeUnitOperand = if site.addressOnly {.Address } else {.Call }
-        if !self.layout.rel32(code, site.offset, kind) return false
+        if !self.layout.operand(code, site.offset, kind) return false
         const name = keys.functions.name(site.function) else { return false }
         if !name return false
         self.word(site.offset) && self.word(site.count) && self.word(flags) && self.string(name)
     }
 
     fn dropCall(&self, code bytes.Bytes, site nativeDropSite, &keys firCacheIndex) bool {
-        if !self.layout.rel32(code, site.offset, .Call) return false
+        if !self.layout.operand(code, site.offset, .Call) return false
         const tag u64 = match site.kind { Variant: 0 Pointer: 1 Embedded: 2 }
         const selected = if tag == 0 {
             keys.variants.name(site.declaration)
@@ -84,13 +85,36 @@ struct nativeUnitWriter {
         self.word(site.offset) && self.word(tag) && self.string(name)
     }
 
-    fn trap(&self, code bytes.Bytes, trap nativeTrap) bool {
-        if !self.layout.rel32(code, trap.branch, .Guard) || !trap.message return false
-        const span = trap.position
-        if span.offset > 0xffffffff || span.length > 0xffffffff - span.offset return false
-        self.word(trap.branch) && self.word(span.offset) && self.word(span.length) &&
-            self.word(span.line) && self.word(span.column) && self.word(span.source) &&
-            self.string(trap.message)
+    /// Functions name a table through the contract itself, never another origin.
+    fn table(&self, code bytes.Bytes, site nativeTableSite, &keys firCacheIndex) bool {
+        if site.origin != site.surface ||
+            !self.layout.operand(code, site.offset, .Address) return false
+        const surface = keys.contracts.name(site.surface) else { return false }
+        const record = keys.records.name(site.record) else { return false }
+        if !surface || !record return false
+        self.word(site.offset) && self.string(surface) && self.string(record)
+    }
+
+    fn numbers(&self, &values wordTable) bool {
+        if !self.word(values.len()) return false
+        var i u64 = 0
+        while i < values.len() {
+            var rest = values.at(i)
+            i += 1
+            while rest >= 128 {
+                self.data.WriteByte((rest & 127) | 128) else error { discard error return false }
+                rest = rest >> 7
+            }
+            self.data.WriteByte(rest) else error { discard error return false }
+        }
+        true
+    }
+
+    fn notes(&self, &notes nativeNotes) bool {
+        nativeUnitNotes(&notes, self.layout.size) && self.numbers(&notes.rows) &&
+            self.numbers(&notes.parts) && self.numbers(&notes.moves) &&
+            self.numbers(&notes.values) && self.numbers(&notes.places) &&
+            self.numbers(&notes.passed)
     }
 
     fn sites(&self, code bytes.Bytes, &sites nativeSites, &keys firCacheIndex) bool {
@@ -101,7 +125,7 @@ struct nativeUnitWriter {
         while i < sites.reals.len() {
             const site = sites.reals.take(i) else { return false }
             sites.reals.restore(i, site)
-            if !self.layout.rel32(code, site.offset, .Real) || !self.word(site.offset) ||
+            if !self.layout.operand(code, site.offset, .Real) || !self.word(site.offset) ||
                 !self.word(site.bits & 0xffffffff) || !self.word(site.bits >> 32) return false
             i += 1
         }
@@ -123,13 +147,21 @@ struct nativeUnitWriter {
             if !ok return false
             i += 1
         }
-        if !self.count(sites.traps.len()) return false
+        if !self.count(sites.tables.len()) return false
         i = 0
-        while i < sites.traps.len() {
-            const trap = sites.traps.take(i) else { return false }
-            const ok = self.trap(code, trap)
-            sites.traps.restore(i, $trap)
-            if !ok return false
+        while i < sites.tables.len() {
+            const site = sites.tables.take(i) else { return false }
+            sites.tables.restore(i, site)
+            if !self.table(code, site, &keys) return false
+            i += 1
+        }
+        if !self.count(sites.parts.len()) return false
+        i = 0
+        while i < sites.parts.len() {
+            const site = sites.parts.take(i) else { return false }
+            sites.parts.restore(i, site)
+            if !self.layout.part(code, site) return false
+            if !self.word(site.offset) || !self.word(site.target) return false
             i += 1
         }
         if !self.word(sites.lineOrigin) return false
@@ -138,21 +170,25 @@ struct nativeUnitWriter {
         while i < sites.lines.len() {
             const item = sites.lines.take(i) else { return false }
             sites.lines.restore(i, item)
-            if !self.layout.rel32(code, item.offset, .SourceLine) return false
+            if !self.layout.operand(code, item.offset, .SourceLine) return false
             if !self.word(item.offset) || !self.word(item.line) return false
             i += 1
         }
-        true
+        self.notes(&sites.notes)
     }
 }
 
-fn nativeEncodeUnit(&unit nativeUnit, &keys firCacheIndex) Option<own bytes.Bytes> {
+fn nativeEncodeUnit(
+    &unit nativeUnit,
+    &keys firCacheIndex,
+    arm bool
+) Option<own bytes.Bytes> {
     const size = unit.code.Len() else error { discard error return .None }
     if unit.entry >= size || size > nativeUnitLimit() return .None
     const data = bytes.NewBuilder(nativeUnitLimit()) else error { discard error return .None }
     var writer = nativeUnitWriter {
         data = data
-        layout = nativeUnitLayout { size = size entry = unit.entry }
+        layout = nativeUnitLayout { size = size entry = unit.entry arm = arm }
     }
     const factory u64 = if unit.factory { 1 } else { 0 }
     const lined u64 = if unit.lined { 1 } else { 0 }

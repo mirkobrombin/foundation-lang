@@ -444,8 +444,16 @@ fn compilerAddTargetPlatformLinks(
 // and the libraries into one executable for the target.
 /// Whether this compiler may link by itself: the build adds no library, and
 /// the C compiler is a plain one for the C library of the system.
-fn linkerDirect(compiler String, &options compilerNativeOptions) bool {
-    if !match options.backend { Native: true _: false } return false
+fn linkerDirect(
+    compiler String,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) bool {
+    if !match options.backend { Native: true _: false } || target.toolchain ||
+        !match nativeBuildArchitecture(&target) {
+        Some(name): name == "x86_64"
+        None: false
+    } return false
     if options.links.len() != 0 || options.libraryPaths.len() != 0 || options.sharedPackages.len() != 0 ||
         !text.IsEmpty(compilerSanitizer()) ||
         text.IsEmpty(compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")) return false
@@ -534,8 +542,8 @@ fn compileGeneratedProgram(
             ltoClang, generated, outputPath, sdkRoot, &options, verifyAllocations, &target)
     }
     const directory = path.Parent(generated)
-    const direct = !verifyAllocations && linkerDirect(compiler, &options)
-    const separate = direct || options.record.valid
+    const direct = !verifyAllocations && linkerDirect(compiler, &target, &options)
+    const separate = direct || options.record.valid && !target.toolchain
     if separate {
         const status = companionFinish(compiler, sdkRoot, directory, &options)
         if status != 0 return status
@@ -554,6 +562,7 @@ fn compileGeneratedProgram(
         !compilerAddArgument(&command, "-Wall") ||
         !compilerAddArgument(&command, "-Wextra") ||
         !compilerAddArgument(&command, "-Wpedantic") ||
+        !compilerAddArgument(&command, "-Wno-psabi") ||
         !compilerAddArgument(&command, "-Werror") {
         return 1
     }

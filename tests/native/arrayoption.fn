@@ -1,0 +1,62 @@
+import std.text
+
+fn pick(file Option< [2]String>) String {
+    match file {
+        None: "none"
+        Some(names): text.Copy(names[0]) + "/" + names[1]
+    }
+}
+
+fn numbers(values Option< [3]i32>) i32 {
+    match values {
+        Some(found): found[0] * 100 + found[1] * 10 + found[2]
+        None: 0
+    }
+}
+
+struct Holder {
+    Names Option< [2]String>
+    Grid Option< [2] [2]u8>
+}
+
+fn names(source Option< [2]String>, index usize) String {
+    match source {
+        Some(found): "" + found[index]
+        None: ""
+    }
+}
+
+fn grid(source Option< [2] [2]u8>, index usize) bool {
+    match source {
+        Some(found): found[index][0] == 3
+        None: false
+    }
+}
+
+fn held(holder Holder, index usize) String {
+    var result = names(holder.Names, index)
+    if grid(holder.Grid, index) { result = result + " three" }
+    result
+}
+
+fn moved($file Option< [2]String>) String {
+    match file {
+        Some(names): {
+            var kept = names
+            kept[0] = kept[0] + "+"
+            kept[0] + kept[1]
+        }
+        None: "gone"
+    }
+}
+
+fn main() i32 {
+    print(pick(.Some(["a" + "b", "c" + "d"])))
+    print(pick(.None))
+    if numbers(.Some([1, 2, 3])) != 123 return 1
+    const holder = Holder { Names = .Some(["x" + "1", "y" + "2"]) Grid = .Some([[1, 2], [3, 4]]) }
+    print(held(holder, 0))
+    print(held(holder, 1))
+    print(moved(.Some(["m" + "1", "n" + "2"])))
+    0
+}

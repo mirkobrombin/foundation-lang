@@ -1,0 +1,34 @@
+package producer
+
+contract Named {
+    fn Title(self, value i32) i32
+    fn Label(self, text String, flag bool) String
+
+    fn Twice(self, value i32) i32 { self.Title(value) * 2 }
+}
+
+struct Card implements Named {
+    Value i32
+
+    fn Title(self, value i32) i32 { value / self.Value }
+    fn Label(self, text String, flag bool) String {
+        if flag { panic("card " + text) }
+        text + "."
+    }
+}
+
+fn Read(named Named, value i32) i32 { named.Title(value) }
+fn Twice(named Named, value i32) i32 { named.Twice(value) }
+fn Label(named Named, flag bool) String { named.Label("text", flag) }
+fn Call(run fn(String, i32) String, value i32) String { run("given", value) }
+fn Count(run fn(i32) i32, value i32) i32 { run(value) + 1 }
+fn Name(text String, value i32) String {
+    if value == 2 { panic("library function") }
+    text + "!"
+}
+fn Make(limit i32) fn(i32) i32 {
+    fn(value i32) i32 capture(limit) {
+        if value > limit { panic("library closure") }
+        value
+    }
+}

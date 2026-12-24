@@ -1,0 +1,57 @@
+@layout(c)
+struct Face {
+    Name *const u8
+    Version i32
+}
+
+export c var numbers [4]i32 as probe_numbers = [1, 2, 3, 4]
+
+export c var words [4]u64 as probe_words = [1, 2, 3, 4]
+
+export c var one Face as probe_one = Face { Version = 1 }
+
+export c var faces [2]Face as probe_faces = [Face { Version = 5 }, Face { Version = 6 }]
+
+export c var pointers [3] *const Face as probe_pointers = [null<*const Face>(), null<*const Face>(), null<*const Face>()]
+
+export c var single *const Face as probe_single = null<*const Face>()
+
+export c var counter u32 as probe_counter = 3
+
+fn check(name String, value bool) void {
+    if value { print(name + " ok") } else { print(name + " LOST") }
+}
+
+fn at(n usize) usize { n }
+
+fn main() i32 {
+    // SAFETY: one thread touches process data.
+    unsafe {
+        counter = 8
+        check("scalar", counter == 8)
+        numbers[1] = 20
+        check("i32 element", numbers[1] == 20)
+        numbers[at(2)] = 30
+        check("i32 computed", numbers[at(2)] == 30)
+        words[3] = 40
+        check("u64 element", words[3] == 40)
+        words[at(0)] += 5
+        check("u64 compound", words[at(0)] == 6)
+        one.Version = 9
+        check("field", one.Version == 9)
+        faces[1].Version = 11
+        check("element field", faces[1].Version == 11)
+        faces[0] = Face { Name = null<*const u8>() Version = 12 }
+        check("element record", faces[0].Version == 12)
+        single = addressOf(one)
+        check("pointer", !isNull(single))
+        pointers[1] = addressOf(one)
+        check("pointer element", !isNull(pointers[1]))
+        pointers[at(2)] = addressOf(faces[1])
+        check("pointer computed", !isNull(pointers[at(2)]))
+        const kept = pointers[at(2)]
+        check("pointer target", !isNull(kept))
+        check("pointer first", isNull(pointers[0]))
+    }
+    0
+}

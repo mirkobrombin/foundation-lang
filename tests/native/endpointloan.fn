@@ -1,0 +1,96 @@
+struct Session {
+    Name String
+    Requests Receiver<i32>
+    Answers Sender<String>
+    Worker Task<i32>
+    Maybe Option<Task<void>>
+}
+
+task number(value i32) i32 { value }
+
+task quiet() void {}
+
+fn copyOf(output Sender<String>) Sender<String> { output.clone() }
+
+fn copyEdit(&output Sender<String>) Sender<String> { copyOf(output) }
+
+fn through(&output Sender<String>) Sender<String> {
+    const first = copyEdit(&output)
+    discard first
+    copyOf(output)
+}
+
+task push($output Sender<String>, $text String) void {
+    const sent = output.send("<" + text + ">")
+    discard sent
+}
+
+task adopt($taken Session, $requests Receiver<i32>, $answers Sender<String>) Session {
+    var session = taken
+    const oldRequests = replace session.Requests with requests
+    discard oldRequests
+    const oldAnswers = replace session.Answers with answers
+    discard oldAnswers
+    const oldWorker = replace session.Worker with spawn number(9)
+    const old = $oldWorker.wait()
+    const oldMaybe = replace session.Maybe with .None
+    match oldMaybe {
+        Some(waiting): { discard waiting }
+        None: {}
+    }
+    const first = copyOf(session.Answers)
+    const pushing = spawn push($first, format(old))
+    $pushing.wait()
+    const second = copyEdit(&session.Answers)
+    const again = spawn push($second, "ed" + "it")
+    $again.wait()
+    session
+}
+
+fn format(value i32) String {
+    if value == 5 { "five" } else { "other" }
+}
+
+task run() i32 {
+    const Channel { sender as first receiver as firstOut } = channel<i32>(1)
+    const Channel { sender as second receiver as secondOut } = channel<String>(4)
+    discard first
+    discard secondOut
+    const session = Session {
+        Name = "s" + "1"
+        Requests = firstOut
+        Answers = second
+        Worker = spawn number(5)
+        Maybe = .Some(spawn quiet())
+    }
+    const Channel { sender as third receiver as thirdOut } = channel<i32>(1)
+    const Channel { sender as fourth receiver as fourthOut } = channel<String>(4)
+    const seeded = third.send(77)
+    discard seeded
+    const adopting = spawn adopt($session, $thirdOut, $fourth)
+    var adopted = $adopting.wait()
+    const Session { Name Requests Answers Worker Maybe } = adopted
+    discard Maybe
+    const worker = $Worker.wait()
+    if worker != 9 return 2
+    const got = Requests.receive() else { -1 }
+    if got != 77 return 1
+    var i = 0
+    while i < 2 {
+        const line = fourthOut.receive() else { "closed" }
+        print(line)
+        i += 1
+    }
+    var kept = Answers
+    const other = through(&kept)
+    const pushing = spawn push($other, $Name)
+    $pushing.wait()
+    const last = fourthOut.receive() else { "closed" }
+    print(last)
+    0
+}
+
+fn main() i32 {
+    const running = spawn run()
+    $running.wait()
+}

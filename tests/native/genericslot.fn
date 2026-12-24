@@ -1,0 +1,46 @@
+contract Shape {
+    fn Area(self) i32
+}
+
+struct Square implements Shape {
+    Side i32
+
+    fn Area(self) i32 { self.Side * self.Side }
+}
+
+struct Named {
+    Name String
+    N i32
+}
+
+struct Holder<T> {
+    cells [2]Option<T>
+}
+
+fn readSlot<T, R>(value Option<T>, visitor fn(T) R) R {
+    match value {
+        Some(found): visitor(found)
+        None: panic("empty")
+    }
+}
+
+fn read<T, R>(held Holder<T>, at usize, visitor fn(T) R) R {
+    readSlot<T, R>(held.cells[at], visitor)
+}
+
+fn main() i32 {
+    const shapes = Holder<own Shape> { cells = [.Some(own Square { Side = 3 }), .None] }
+    const names = Holder<own Named> { cells = [.Some(own Named { Name = "a" + "b" N = 4 }), .None] }
+    const codes = Holder<fn(i32) i32> { cells = [.Some(fn(value i32) i32 { value + 1 }), .None] }
+    const lists = Holder< [2]i32> { cells = [.Some([5, 6]), .None] }
+    const words = Holder<String> { cells = [.Some("w" + "x"), .None] }
+    const area = read<own Shape, i32>(shapes, 0, fn(value) { value.Area() })
+    const name = read<own Named, String>(names, 0, fn(value) { value.Name + "!" })
+    const code = read<fn(i32) i32, i32>(codes, 0, fn(value) { value(6) })
+    const list = read< [2]i32, i32>(lists, 0, fn(value) { value[0] * 10 + value[1] })
+    const word = read<String, String>(words, 0, fn(value) { value + "?" })
+    if area != 9 || code != 7 || list != 56 return 1
+    print(name)
+    print(word)
+    0
+}

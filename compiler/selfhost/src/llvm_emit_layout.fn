@@ -276,6 +276,9 @@ fn llvmStorageBound(&program firProgram, &type semanticType) llvmDebugLayout {
         return llvmDebugLayoutOf(&program, &type)
     }
     var layout = firComputeStructLayout(&program, type.declaration)
+    if layout.byteAddressed {
+        return llvmDebugLayout { size = layout.size alignment = layout.alignment }
+    }
     var declaration = cStructAt(&program, type.declaration)
     var size u64 = if monomorphU64Present(declaration.dropFunction) { 1 } else { 0 }
     var alignment = layout.alignment

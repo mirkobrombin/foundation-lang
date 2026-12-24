@@ -173,7 +173,8 @@ fn linkResolve(&link nativeLink, object u64, index u64) linkTarget {
     }
     const place = link.objects.at(ownerAt + 1) + section
     // Indirect functions and symbols of sections left out need a full linker.
-    if (linkByte(symbol + 4) & 15) == 10 || link.sections.at(place * linkSectionFields() + 2) == 0 {
+    const kind = link.sections.at(place * linkSectionFields() + 2)
+    if (linkByte(symbol + 4) & 15) == 10 || kind == 0 || kind == linkKindNumber(.Debug) {
         linkFail(&link)
     }
     linkTarget { section = place + 1 symbol = symbol }

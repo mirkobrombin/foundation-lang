@@ -1,0 +1,956 @@
+package foundation.compiler
+
+/// A value of an enum under inspection: in registers, behind a loan, or in a
+/// temporary that the selected arm takes over.
+struct irSubject {
+    place irPlace
+    tag irValue
+    payload irPlace
+    owned bool
+}
+
+/// Two registers for a tag with its payload, or a place and its tag.
+fn irSubjectAt(
+    &b irBuilder,
+    &machine nativeMachine,
+    place irPlace,
+    declaration u64,
+    owned bool
+) irSubject {
+    match place {
+        Register(first): irSubject {
+            place = place
+            tag = irValue { register = first }
+            payload = .Register(first + 1)
+            owned = owned
+        }
+        Memory(address): irSubject {
+            place = place
+            tag = irLoad(&b, address, .U32)
+            payload = .Memory(irShifted(address, cU64At(&machine.variantOffsets, declaration)))
+            owned = owned
+        }
+    }
+}
+
+fn irSubjectOf(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &type semanticType
+) Option<irSubject> {
+    const declaration = type.declaration
+    var source = cExpressionTypeAt(&function, id)
+    const loaned = irLoaned(&source) || irReadsLoan(&function, id)
+    const peeled = irPeel(&function, id)
+    const named = irNamesPlace(&function, id)
+    if firBoolAt(&machine.variantLayouts, declaration) {
+        if named && loaned {
+            const place = irLocateAs(&b, &machine, &program, &function, id, &type) else {
+                return .None
+            }
+            return .Some(irSubjectAt(&b, &machine, place, declaration, false))
+        }
+        const first = irAllocatePair(&b)
+        if !irRecord(&b, &machine, &program, &function, peeled, first) return .None
+        return .Some(irSubjectAt(&b, &machine, .Register(first), declaration, true))
+    }
+    if named && loaned {
+        const place = irLocateAs(&b, &machine, &program, &function, id, &type) else { return .None }
+        return .Some(irSubjectAt(&b, &machine, place, declaration, false))
+    }
+    match nativeOperand(&function, id) {
+        Move(item): {
+            if !irReleased(&b, item.local) {
+                const place = irBoundPlace(&b, item.local) else { return .None }
+                return .Some(irSubjectAt(&b, &machine, place, declaration, true))
+            }
+        }
+        _: {}
+    }
+    const slot = irClaimVariant(&b, &machine, declaration)
+    if loaned {
+        // A temporary behind a loan ends with the statement that inspects it.
+        const lent = irOwedValue(&b, &machine, &program, &function, peeled) else {
+            return .None
+        }
+        return .Some(irSubjectAt(&b, &machine, .Memory(lent), declaration, false))
+    }
+    if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
+    .Some(irSubjectAt(&b, &machine, .Memory(slot), declaration, true))
+}
+
+fn irLoaned(&type semanticType) bool { type.kind == .View || type.kind == .Edit }
+
+/// Whether an expression reads the value behind a loan without a copy of its own.
+fn irReadsLoan(&function firFunction, id u64) bool {
+    match nativeOperand(&function, id) {
+        Read(item): {
+            var type = cLocalTypeAt(&function, item.local)
+            irLoaned(&type)
+        }
+        _: false
+    }
+}
+
+/// Keep a word that a local owns.
+fn irBindWord(
+    &b irBuilder,
+    &function firFunction,
+    local u64,
+    kind semanticTypeKind,
+    value irValue
+) void {
+    if irPinned(&b, local) {
+        const slot = b.claim(8)
+        b.retain()
+        irStore(&b, slot, irWidth(kind), value)
+        b.bind(local, .Place(slot))
+        return
+    }
+    const declaration = cLocalAt(&function, local)
+    if !declaration.mutableBinding && (value.register == 0 || value.temporary) {
+        b.bind(local, .Word(irValue { register = value.register literal = value.literal }))
+        return
+    }
+    const register = b.registerFor(kind)
+    b.move(register, value)
+    b.bind(local, .Word(irValue { register = register }))
+}
+
+/// Keep the registers of a shape that a local owns.
+fn irBindFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    local u64,
+    shape u64,
+    first u64
+) bool {
+    if !irPinned(&b, local) {
+        b.bind(local, .Record(first))
+        return true
+    }
+    const plan = irShapePlan(&machine, &program, shape) else { return false }
+    const slot = b.claimAligned(plan.size, plan.alignment)
+    b.retain()
+    b.bind(local, .Place(slot))
+    irCopyFields(&b, &machine, &program, shape, .Register(first), .Memory(slot))
+}
+
+/// A payload travels beside its tag as a whole word. Give it the form of its type.
+fn irPayloadWord(&b irBuilder, place irPlace, kind semanticTypeKind) irValue {
+    match place {
+        Memory(address): irLoad(&b, address, kind)
+        Register(register): {
+            const copy = irInstruction { operation = .Copy left = register }
+            if firFloatingKind(kind) { return b.defineReal(copy) }
+            if irNarrowKind(kind) { return irNormalize(&b, kind, irValue { register = register }) }
+            b.define(copy)
+        }
+    }
+}
+
+/// Bind the payload of the selected variant.
+fn irBindPayload(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    local u64,
+    &payload semanticType,
+    &subject irSubject
+) bool {
+    var type = cLocalTypeAt(&function, local)
+    if type.kind == .Void return true
+    const place = subject.payload
+    if irTagPayload(&machine, &payload) {
+        const first = irAllocatePair(&b)
+        b.move(first, irPayloadWord(&b, place, .U32))
+        const shape = irVariantShape(&program, payload.declaration)
+        return irBindFields(&b, &machine, &program, local, shape, first)
+    }
+    if nativeBorrowedContract(&type) && payload.kind == .Own {
+        const first = irAllocatePair(&b)
+        const block = irPayloadWord(&b, place, .U64)
+        irReadContract(&b, block, first)
+        const shape = irPairShape(&program)
+        return irBindFields(&b, &machine, &program, local, shape, first)
+    }
+    if irHandleType(&type) {
+        const word = irPayloadWord(&b, place, .U64)
+        irBindWord(&b, &function, local, .U64, word)
+        return true
+    }
+    if matchPayloadNeedsAddress(&type, &payload) {
+        return irBindLoan(&b, &machine, &program, local, &payload, place)
+    }
+    if payload.kind == .Own && !sameSemanticType(&type, &payload) {
+        if !irLoaned(&type) return false
+        b.bind(local, .Place(irBehind(irPayloadWord(&b, place, .U64))))
+        return true
+    }
+    if !sameSemanticType(&type, &payload) return false
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            const word = irPayloadWord(&b, place, kind)
+            irBindWord(&b, &function, local, kind, word)
+            true
+        }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return false }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            if !irCopyFields(&b, &machine, &program, shape, place, .Register(first)) return false
+            irBindFields(&b, &machine, &program, local, shape, first)
+        }
+        Memory(storage): {
+            const address = match place {
+                Memory(found): found
+                Register(first): { discard first return false }
+            }
+            if subject.owned {
+                b.bind(local, .Place(address))
+                return true
+            }
+            const string = type.kind == .StringValue
+            if !string && nativeManaged(&machine, storage.cleanup) return false
+            const slot = b.claimFor(storage)
+            irCopyBytes(&b, address, slot, storage.stride)
+            if string { irStore(&b, irShifted(slot, 16), 8, irValue {}) }
+            b.bind(local, .Place(slot))
+            true
+        }
+        _: false
+    }
+}
+
+/// Let a local stand for a value that stays where it is.
+fn irBindLoan(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    local u64,
+    &payload semanticType,
+    place irPlace
+) bool {
+    match place {
+        Memory(address): {
+            b.bind(local, .Place(address))
+            true
+        }
+        Register(register): match irCarrierOf(&machine, &program, &payload) {
+            Word(kind): {
+                const word = irPayloadWord(&b, .Register(register), kind)
+                b.bind(local, .Word(irValue { register = word.register }))
+                true
+            }
+            _: false
+        }
+    }
+}
+
+/// Compare the payload with the literal of a pattern.
+fn irMatchPattern(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &subject irSubject,
+    matched u64,
+    missed u64
+) bool {
+    const kind = firExpressionTypeKind(&function, id)
+    match nativeOperand(&function, id) {
+        StringValue(item): {
+            match subject.payload {
+                Memory(address): { irMatchText(&b, address, item.value, matched, missed) true }
+                Register(first): { discard first false }
+            }
+        }
+        _: {
+            if !irWordKind(kind) || firFloatingKind(kind) return false
+            const literal = irWord(&b, &machine, &program, &function, id) else { return false }
+            if literal.register != 0 return false
+            const word = irPayloadWord(&b, subject.payload, kind)
+            irBranch(&b, irComparison {
+                condition = 0x84
+                wide = irWide(kind)
+                left = word
+                right = literal
+            }, matched, missed)
+            true
+        }
+    }
+}
+
+fn irMatch(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &selection firMatchExpression,
+    span sourceSpan,
+    sink irSink
+) bool {
+    if selection.type.kind != .EnumValue ||
+        selection.type.declaration >= machine.variantLayouts.len() return false
+    const mark = b.pending.len()
+    const found = irSubjectOf(
+        &b, &machine, &program, &function, selection.value, &selection.type) else { return false }
+    if !b.open return true
+    var subject = found
+    const weight = b.weight
+    const count = selection.arms.len()
+    const share = if count < 2 { weight } else { weight / count + 1 }
+    const done = b.reserve(weight, false)
+    var cursor u64 = 0
+    while cursor < count && b.open {
+        const routed = firMatchRoute(&function, &selection.arms, &cursor) else { break }
+        var arm = routed
+        const open = arm.wildcard && !monomorphU64Present(arm.pattern) &&
+            !monomorphU64Present(arm.guard)
+        const cold = irDeparting(irDepartureOf(&function, arm.block), true)
+        const chosen = if cold { weight / 64 } else { share }
+        var next u64 = 0
+        if !open {
+            next = b.reserve(weight, false)
+            if !arm.wildcard {
+                const body = b.reserve(chosen, cold)
+                irBranch(&b, irComparison {
+                    condition = 0x84
+                    wide = false
+                    left = subject.tag
+                    right = irValue { literal = arm.variant }
+                }, body, next)
+                b.begin(body)
+            }
+        }
+        var payload = if arm.wildcard { invalidSemanticType() } else {
+            firEnumPayloadType(&program, selection.type.declaration, arm.variant)
+        }
+        match arm.pattern {
+            Some(id): {
+                const body = b.reserve(chosen, cold)
+                if !irMatchPattern(&b, &machine, &program, &function, id, &subject, body, next) {
+                    return false
+                }
+                b.begin(body)
+            }
+            None: {}
+        }
+        match arm.guard {
+            Some(id): {
+                match arm.guardBinding {
+                    Some(local): {
+                        if !irBindPayload(
+                            &b, &machine, &program, &function, local, &payload, &subject) {
+                            return false
+                        }
+                    }
+                    None: {}
+                }
+                const body = b.reserve(chosen, cold)
+                // An exit from the guard releases what is being inspected.
+                const kept = b.pending.len()
+                if subject.owned {
+                    const whole = nativeStorageFor(&machine, &program, &selection.type, 0) else {
+                        return false
+                    }
+                    match subject.place {
+                        Memory(address): irOwe(&b, &machine, address, whole)
+                        Register(first): { discard first }
+                    }
+                }
+                const inner = b.pending.len()
+                if !irTest(&b, &machine, &program, &function, id, body, next) return false
+                if b.pending.len() != inner return false
+                b.pending.truncate(kept)
+                b.begin(body)
+            }
+            None: {}
+        }
+        if b.open {
+            if !irMatchArm(
+                &b, &machine, &program, &function, &arm, &payload, &subject, sink) return false
+        }
+        b.jump(done)
+        if next != 0 { b.begin(next) }
+    }
+    if b.open {
+        const site = b.site(span, "invalid enum tag")
+        b.emit(irInstruction { operation = .Panic site = site })
+        b.finish()
+    }
+    b.begin(done)
+    irSettleOwed(&b, &machine, mark)
+}
+
+fn irMatchArm(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &arm firMatchArm,
+    &payload semanticType,
+    &subject irSubject,
+    sink irSink
+) bool {
+    const top = b.top
+    match arm.valueStorage {
+        Some(local): {
+            match subject.place {
+                Register(first): { b.bind(local, .Record(first)) }
+                Memory(address): { b.bind(local, .Place(address)) }
+            }
+        }
+        None: {}
+    }
+    match arm.binding {
+        Some(local): {
+            if !irBindPayload(&b, &machine, &program, &function, local, &payload, &subject) {
+                return false
+            }
+        }
+        None: {}
+    }
+    const block = arm.block
+    const value = arm.expression
+    const ok = irBody(&b, &machine, &program, &function, block, &arm.drops, value, sink)
+    b.top = top
+    ok
+}
+
+/// Lower a conditional value to where it is wanted.
+fn irSelect(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    choice firConditionalExpression,
+    sink irSink
+) bool {
+    const weight = b.weight
+    const yesCold = irDeparting(irDepartureOf(&function, choice.thenBlock), true) ||
+        firExpressionTypeKind(&function, choice.thenValue) == .Never
+    const noCold = irDeparting(irDepartureOf(&function, choice.elseBlock), true) ||
+        firExpressionTypeKind(&function, choice.elseValue) == .Never
+    const yes = b.reserve(if yesCold { weight / 64 } else { weight / 2 }, yesCold)
+    const no = b.reserve(if noCold { weight / 64 } else { weight / 2 }, noCold)
+    const done = b.reserve(weight, false)
+    if !irTest(&b, &machine, &program, &function, choice.condition, yes, no) return false
+    b.begin(yes)
+    if b.open {
+        if !irBlockBody(&b, &machine, &program, &function, choice.thenBlock,
+            .Some(choice.thenValue), sink) return false
+        b.jump(done)
+    }
+    b.begin(no)
+    if b.open {
+        if !irBlockBody(&b, &machine, &program, &function, choice.elseBlock,
+            .Some(choice.elseValue), sink) return false
+        b.jump(done)
+    }
+    b.begin(done)
+    true
+}
+
+/// Storage for a local that more than one path sets.
+fn irStorageOf(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    local u64
+) Option<irSink> {
+    var type = cLocalTypeAt(&function, local)
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            if irPinned(&b, local) {
+                const slot = b.claim(8)
+                b.retain()
+                b.bind(local, .Place(slot))
+                return .Some(.Memory(slot))
+            }
+            const register = b.registerFor(kind)
+            b.bind(local, .Word(irValue { register = register }))
+            .Some(.Word(register))
+        }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            if irPinned(&b, local) {
+                const slot = b.claimAligned(plan.size, plan.alignment)
+                b.retain()
+                b.bind(local, .Place(slot))
+                return .Some(.Memory(slot))
+            }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            b.bind(local, .Record(first))
+            .Some(.Fields(first))
+        }
+        Memory(storage): {
+            const slot = b.claimFor(storage)
+            b.retain()
+            b.bind(local, .Place(slot))
+            .Some(.Memory(slot))
+        }
+        _: .None
+    }
+}
+
+/// Take the value out of a result or leave through the else block.
+fn irUnwrap(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firUnwrapSite,
+    span sourceSpan
+) bool {
+    var type = cExpressionTypeAt(&function, item.expression)
+    if type.kind != .EnumValue return false
+    const selected = machine.unwraps.take(type.declaration) else { return false }
+    machine.unwraps.restore(type.declaration, selected)
+    const plan = selected else { return false }
+    const pair = firBoolAt(&machine.variantLayouts, type.declaration)
+    const mark = b.pending.len()
+    var place irPlace = .Register(0)
+    if pair {
+        const first = irAllocatePair(&b)
+        if !irRecord(&b, &machine, &program, &function, item.expression, first) return false
+        place = .Register(first)
+    } else {
+        const slot = irClaimVariant(&b, &machine, type.declaration)
+        b.retain()
+        if !irConstruct(&b, &machine, &program, &function, item.expression, slot) return false
+        place = .Memory(slot)
+    }
+    if !irSettleOwed(&b, &machine, mark) return false
+    if !b.open return true
+    const fallback = match firFallbackEdge(item.elseBlock, item.fallback, item.successLocal) {
+        Some(edge): { discard edge true }
+        None: false
+    }
+    var subject = irSubjectAt(&b, &machine, place, type.declaration, true)
+    var output irSink = .Nothing
+    if fallback {
+        const local = item.successLocal else { return false }
+        const storage = irStorageOf(&b, &machine, &program, &function, local) else { return false }
+        output = storage
+    }
+    const site = b.site(span, "invalid enum tag")
+    b.emit(irInstruction {
+        operation = .Check
+        wide = false
+        left = subject.tag.register
+        literal = 1
+        trap = 0x87
+        site = site
+    })
+    const weight = b.weight
+    const cold = irDeparting(irDepartureOf(&function, item.elseBlock), true)
+    const good = b.reserve(weight, false)
+    const bad = b.reserve(if cold { weight / 64 } else { weight / 8 }, cold)
+    const done = b.reserve(weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = false
+        left = subject.tag
+        right = irValue { literal = plan.success }
+    }, good, bad)
+    b.begin(bad)
+    if b.open {
+        if plan.bindsError {
+            var payload = firEnumPayloadType(&program, type.declaration, plan.failure)
+            if !irBindPayload(
+                &b, &machine, &program, &function, item.errorLocal, &payload, &subject) {
+                return false
+            }
+        }
+        if !irBlockBody(
+            &b, &machine, &program, &function, item.elseBlock, item.fallback, output) {
+            return false
+        }
+        b.jump(done)
+    }
+    b.begin(good)
+    if b.open {
+        match item.successLocal {
+            Some(local): {
+                var payload = firEnumPayloadType(&program, type.declaration, plan.success)
+                if fallback {
+                    if !irTakePayload(&b, &machine, &program, &payload, &subject, output) {
+                        return false
+                    }
+                } else {
+                    if !irBindPayload(
+                        &b, &machine, &program, &function, local, &payload, &subject) {
+                        return false
+                    }
+                }
+            }
+            None: {}
+        }
+        b.jump(done)
+    }
+    b.begin(done)
+    true
+}
+
+/// Move a payload into storage that another path fills as well.
+fn irTakePayload(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &payload semanticType,
+    &subject irSubject,
+    sink irSink
+) bool {
+    if irTagPayload(&machine, &payload) {
+        const tag = irPayloadWord(&b, subject.payload, .U32)
+        return match sink {
+            Fields(first): {
+                b.move(first, tag)
+                true
+            }
+            Memory(address): {
+                irStore(&b, address, 4, tag)
+                true
+            }
+            _: false
+        }
+    }
+    const carrier = irCarrierOf(&machine, &program, &payload)
+    match carrier {
+        Word(kind): {
+            const word = irPayloadWord(&b, subject.payload, kind)
+            match sink {
+                Word(register): { b.move(register, word) true }
+                Memory(address): { irStore(&b, address, irWidth(kind), word) true }
+                _: false
+            }
+        }
+        _: irCopyPlace(&b, &machine, &program, carrier, subject.payload, sink)
+    }
+}
+
+/// Bind every member of a value that ends here.
+fn irSplit(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &item firStructDestructureStatement
+) bool {
+    if item.type.kind == .Channel return irSplitChannel(&b, &machine, &program, &function, &item)
+    if item.type.kind != .StructValue return false
+    const plan = nativeRecordLayout(&machine, &program, item.type.declaration, 0) else {
+        return false
+    }
+    if plan.guarded || plan.loanOnly || item.bindings.len() != plan.count return false
+    var record = declaredSemanticType(.StructValue, item.type.declaration)
+    match irShapeOf(&machine, &program, &record) {
+        Some(shape): {
+            if !item.owned {
+                const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+                if !irRecord(&b, &machine, &program, &function, item.initializer, first) return false
+                var i u64 = 0
+                while i < plan.count {
+                    const binding = firStructBindingAt(&item.bindings, i)
+                    const kind = irFieldKind(&machine, &program, shape, binding.field)
+                    const value = irValue { register = first + binding.field }
+                    irBindWord(&b, &function, binding.local, kind, value)
+                    i += 1
+                }
+                return true
+            }
+        }
+        None: {}
+    }
+    const slot = b.claimAligned(plan.size, plan.alignment)
+    b.retain()
+    if item.owned {
+        const holder = b.claim(8)
+        if !irConstruct(&b, &machine, &program, &function, item.initializer, holder) return false
+        if !b.open return true
+        const pointer = irLoad(&b, holder, .U64)
+        irCopyBytes(&b, irBehind(pointer), slot, plan.size)
+        irReleaseBlock(&b, pointer)
+    } else {
+        if !irConstruct(&b, &machine, &program, &function, item.initializer, slot) return false
+    }
+    var i u64 = 0
+    while i < plan.count {
+        const binding = firStructBindingAt(&item.bindings, i)
+        i += 1
+        match irBitMember(&machine, &program, item.type.declaration, binding.field) {
+            Some(packed): {
+                const kind = cLocalTypeAt(&function, binding.local).kind
+                const word = irReadBits(&b, irShifted(slot, packed.offset), packed)
+                irBindWord(&b, &function, binding.local, kind, word)
+                continue
+            }
+            None: {}
+        }
+        const member = irMember(&machine, &program, item.type.declaration, binding.field) else {
+            return false
+        }
+        const place = irShifted(slot, member.offset)
+        var type = cLocalTypeAt(&function, binding.local)
+        if irPinned(&b, binding.local) {
+            b.bind(binding.local, .Place(place))
+            continue
+        }
+        match irCarrierOf(&machine, &program, &type) {
+            Word(kind): {
+                const word = irLoad(&b, place, kind)
+                irBindWord(&b, &function, binding.local, kind, word)
+            }
+            Fields(shape): {
+                const inner = irShapePlan(&machine, &program, shape) else { return false }
+                const first = irAllocateRecord(&b, &machine, &program, shape, inner.count)
+                if !irCopyFields(&b, &machine, &program, shape, .Memory(place),
+                    .Register(first)) return false
+                b.bind(binding.local, .Record(first))
+            }
+            Memory(storage): { discard storage b.bind(binding.local, .Place(place)) }
+            _: { return false }
+        }
+    }
+    true
+}
+
+/// Walk over a sequence or over the values of an iterator.
+fn irFor(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    loop firForStatement,
+    span sourceSpan
+) bool {
+    if irPinned(&b, loop.index) return false
+    const mark = b.pending.len()
+    const test = firIteration(&function, loop)
+    var sequence = irSequence { first = irMemory {} count = irValue {} }
+    match test {
+        Next(id): {
+            discard id
+            if loop.ownsSequence {
+                const storage = irStorageOf(
+                    &b, &machine, &program, &function, loop.sequenceStorage) else { return false }
+                if !irDeliver(&b, &machine, &program, &function, loop.sequence, storage) {
+                    return false
+                }
+            } else {
+                const place = irLocate(&b, &machine, &program, &function, loop.sequence) else {
+                    return false
+                }
+                match place {
+                    Register(first): b.bind(loop.sequenceStorage, .Record(first))
+                    Memory(address): b.bind(loop.sequenceStorage, .Place(address))
+                }
+            }
+        }
+        Indexed(address): {
+            discard address
+            const found = irSequenceAt(&b, &machine, &program, &function, loop.sequence) else {
+                return false
+            }
+            sequence.first = irBehind(b.hold(irAddress(&b, found.first)))
+            sequence.count = b.hold(found.count)
+        }
+    }
+    if !b.open return true
+    // A temporary sequence stays in the frame for the whole loop.
+    const floor = b.floor
+    b.retain()
+    const index = b.register()
+    b.move(index, irValue {})
+    b.bind(loop.index, .Word(irValue { register = index }))
+    const weight = b.weight
+    const inner = if weight >= 16777216 { weight } else { weight * 8 }
+    const before = b.reserve(weight, false)
+    const after = b.reserve(weight, false)
+    const exit = b.reserve(weight, false)
+    irKeepBlock(&b, before)
+    irKeepBlock(&b, after)
+    const outer = b.loop
+    b.loop = b.unit.loops.add(irLoopEdges { parent = outer before = before after = after }) + 1
+    const head = b.reserve(inner, false)
+    discard b.unit.heads.add(head)
+    const latch = b.reserve(inner, false)
+    const outerNext = replace b.next with latch
+    const outerStop = replace b.stop with after
+    const outerFence = replace b.fence with b.pending.len()
+    b.guarded = false
+    const position = irValue { register = index }
+    const enter = irComparison { condition = 0x82 wide = true left = position right = sequence.count }
+    match test {
+        Next(id): {
+            discard id
+            b.jump(before)
+            b.begin(before)
+            b.jump(head)
+        }
+        Indexed(address): {
+            discard address
+            irBranch(&b, enter, before, exit)
+            b.begin(before)
+            b.jump(head)
+        }
+    }
+    b.begin(head)
+    if b.open {
+        if !irForRound(&b, &machine, &program, &function, loop, test, sequence, position, after,
+            span) return false
+        b.jump(latch)
+    }
+    b.begin(latch)
+    if b.open {
+        if firCheckedLatch(test) {
+            const next = irBinary(
+                &b, .Add, .Usize, position, irValue { literal = 1 }, span) else { return false }
+            b.move(index, next)
+            b.jump(head)
+        } else {
+            b.move(index, b.define(irInstruction {
+                operation = .Add
+                left = index
+                literal = 1
+            }))
+            irBranch(&b, enter, head, after)
+        }
+    }
+    b.loop = outer
+    b.next = outerNext
+    b.stop = outerStop
+    b.fence = outerFence
+    b.begin(after)
+    b.jump(exit)
+    b.begin(exit)
+    if !irSettleOwed(&b, &machine, mark) return false
+    b.floor = floor
+    if !loop.ownsSequence return true
+    var drops = newArena<u64>()
+    discard drops.add(loop.sequenceStorage)
+    irDrops(&b, &machine, &program, &function, &drops)
+}
+
+/// One round of a loop: its element and its body.
+fn irForRound(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    loop firForStatement,
+    test firIterationTest,
+    sequence irSequence,
+    index irValue,
+    after u64,
+    span sourceSpan
+) bool {
+    const floor = b.floor
+    const top = b.top
+    match test {
+        Next(id): {
+            var type = cExpressionTypeAt(&function, id)
+            if type.kind != .EnumValue return false
+            var place irPlace = .Register(0)
+            if firBoolAt(&machine.variantLayouts, type.declaration) {
+                const first = irAllocatePair(&b)
+                if !irRecord(&b, &machine, &program, &function, id, first) return false
+                place = .Register(first)
+            } else {
+                const slot = irClaimVariant(&b, &machine, type.declaration)
+                if !irConstruct(&b, &machine, &program, &function, id, slot) return false
+                place = .Memory(slot)
+            }
+            var subject = irSubjectAt(&b, &machine, place, type.declaration, true)
+            const site = b.site(span, "invalid enum tag")
+            b.emit(irInstruction {
+                operation = .Check
+                wide = false
+                left = subject.tag.register
+                literal = 1
+                trap = 0x87
+                site = site
+            })
+            const round = b.reserve(b.weight, false)
+            irBranch(&b, irComparison {
+                condition = 0x84
+                wide = false
+                left = subject.tag
+                right = irValue { literal = 1 }
+            }, round, after)
+            b.begin(round)
+            var payload = firEnumPayloadType(&program, type.declaration, 1)
+            if !irBindPayload(&b, &machine, &program, &function, loop.value, &payload, &subject) {
+                return false
+            }
+        }
+        Indexed(lent): {
+            var holder = cLocalTypeAt(&function, loop.sequenceStorage)
+            var item = irElementType(&holder)
+            const storage = nativeStorageFor(&machine, &program, &item, 0) else { return false }
+            const element = irElement(
+                &b, sequence.first, index, storage.stride * storage.count)
+            var type = cLocalTypeAt(&function, loop.value)
+            if irHandleType(&type) {
+                const word = irLoad(&b, element, .U64)
+                irBindWord(&b, &function, loop.value, .U64, word)
+            } else {
+                if lent {
+                    b.bind(loop.value, .Place(irHeldElement(&b, element)))
+                } else {
+                    if !irBindElement(
+                        &b, &machine, &program, &function, loop.value, element) return false
+                }
+            }
+        }
+    }
+    if !irBlockBody(&b, &machine, &program, &function, loop.body, .None, .Nothing) return false
+    b.floor = floor
+    b.top = top
+    true
+}
+
+/// The body can change nothing that this address uses.
+fn irHeldElement(&b irBuilder, element irMemory) irMemory { irBehind(irAddress(&b, element)) }
+
+/// Copy an element into the local of one round.
+fn irBindElement(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    local u64,
+    element irMemory
+) bool {
+    var type = cLocalTypeAt(&function, local)
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            const word = irLoad(&b, element, kind)
+            irBindWord(&b, &function, local, kind, word)
+            true
+        }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return false }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            if !irCopyFields(&b, &machine, &program, shape, .Memory(element),
+                .Register(first)) return false
+            irBindFields(&b, &machine, &program, local, shape, first)
+        }
+        Memory(storage): {
+            if nativeManaged(&machine, storage.cleanup) return false
+            const slot = b.claimFor(storage)
+            b.retain()
+            irCopyBytes(&b, element, slot, storage.stride)
+            b.bind(local, .Place(slot))
+            true
+        }
+        _: false
+    }
+}

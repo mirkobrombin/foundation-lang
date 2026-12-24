@@ -94,14 +94,15 @@ in its own process. The cache stores compiled code, never test results.
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
-`--backend forge` for Forge, the experimental Linux x86-64 backend. Forge emits
-ELF objects directly from FIR. It uses the host C toolchain for the runtime,
-explicit foreign inputs and linking, not for translating Foundation functions.
-Unsupported constructs report an error. The original `--backend native` spelling
+`--backend forge` for Forge, the experimental backend for Linux on x86-64 and
+ARM64. Forge emits ELF objects directly from FIR. It uses the host C toolchain
+for the runtime, explicit foreign inputs and linking, not for translating
+Foundation functions. A function whose locals need a gigabyte of stack or more
+is rejected with the line that reaches the limit. The original `--backend native` spelling
 selects Forge and shares the same incremental cache.
 
-On Linux x86-64, use `build-library --backend forge --kind shared --abi c` to
-export a C interface. Use `--kind static` for an archive and add `--pic` to
+Use `build-library --backend forge --kind shared --abi c` to export a C
+interface. Use `--kind static` for an archive and add `--pic` to
 embed it in a shared library. For a Foundation package, use `--kind shared --abi fn` and
 declare the dependency with `link shared`.
 
@@ -204,12 +205,13 @@ traces are the same as with the C backend.
 writes that source without linking it. `tests/benchmarks/compare.sh` compares the two backends,
 with the C path compiled at `-O2 -flto`, on run time, stripped size, and build time.
 
-The LLVM backend always emits debug info: DWARF 5 on Linux and macOS and CodeView on Windows. It
-describes source files and lines, functions under their Foundation names such as `main.area`,
+The LLVM and Forge backends always emit debug info: DWARF 5 on Linux and macOS and CodeView on
+Windows. It describes source files and lines, functions under their Foundation names such as `main.area`,
 parameters and local variables with the line that declares them, and Foundation types: integers,
 floats, `bool`, `String`, arrays, slices, structs, enums with their variant payloads, contracts,
-and pointers. Calls the optimizer inlines keep their own frames in the debugger. The C backend
-emits no debug info of its own.
+and pointers. Calls the optimizer inlines keep their own frames in the debugger. Forge also
+describes what each call passes in registers, so a debugger can still show a parameter after its
+register has been reused. The C backend emits no debug info of its own.
 
 The [target options](language.md#target-selection) select an LLVM triple, CPU, features, sysroot,
 and Clang. Without them, both compilers keep the host toolchain and produce the same output as
@@ -260,23 +262,19 @@ for shared package dependencies. The compiler resolves `lib<name>.so.<digest>` f
 (or its `lib` subdirectory), where the digest is the locked package digest, links that exact file,
 and records its SONAME. Consumers emit declarations and calls for the shared package's functions
 instead of compiling its bodies or data definitions. Generic functions are instantiated in the
-consumer and call the shared package's exported symbols. On Linux x86-64, Forge and LLVM can exchange
-functions that accept and return scalars, strings, fixed-size arrays of scalars or strings,
-and Foundation records with natural layout. Records can contain scalars, strings,
-nested records and fixed-size arrays of scalars. A record method uses the same receiver
-and ownership rules across the library boundary. Transferring a record moves responsibility
-for its destructor to the new owner. Functions may also return void.
+consumer and call the shared package's exported symbols. Forge and LLVM share one binary interface on Linux, so a library built with either
+serves consumers built with the other. It covers every type that a Foundation function can accept
+or return: scalars, strings, arrays, slices, records with natural or C layout, unions, enums,
+function values and contracts. Closures and implementations of a contract can come from
+either side. A record method uses the same receiver and ownership rules across the library
+boundary. Transferring a record moves responsibility for its destructor to the new owner.
+Each library carries its own runtime, so the module that opens a channel must also release the
+last of its ends.
 
 A parameter such as `names [String]` borrows a slice. Use `$names [3]String` to transfer
 ownership of exactly three strings. Scalar slices also support edits through a parameter
 such as `&values [i32]`. Records can be passed by value or edited through a loan. Calls
 through function values follow the same ownership rules.
-
-Forge passes enums by value across this boundary. Variants can be empty or
-carry a string or an 8-, 16-, 32- or 64-bit scalar. For example, one enum can
-have both a `Text(String)` variant and a `Code(i32)` variant. The adapter has
-64 bytes for results that need a hidden buffer. Use LLVM for arrays of managed
-records and for enums that carry managed records.
 
 The SONAME is `lib<name>.so.<digest>`, so the runtime loader accepts only a library built from the
 same package manifest and sources as the consumer. The consumer and every module it loads resolve

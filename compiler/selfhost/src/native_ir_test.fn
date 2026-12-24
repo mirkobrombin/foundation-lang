@@ -6,6 +6,8 @@ struct irComparison {
     left irValue
     right irValue
     real bool = false
+    // The bytes of the floats.
+    width u64 = 8
     // Equality that only asks whether the left float has a fraction.
     whole bool = false
 }
@@ -67,6 +69,7 @@ fn irOrderOperands(&b irBuilder, comparison irComparison) irComparison {
 /// the other direction change places.
 fn irCompareFloats(
     &b irBuilder,
+    kind semanticTypeKind,
     op firBinaryOperator,
     first irValue,
     second irValue
@@ -90,6 +93,7 @@ fn irCompareFloats(
         left = if swapped { right } else { left }
         right = if swapped { left } else { right }
         real = true
+        width = irWidth(kind)
     })
 }
 
@@ -98,11 +102,72 @@ fn irSetComparison(&b irBuilder, test irComparison) irValue {
         operation = .Set
         wide = test.wide
         real = test.real
+        width = test.width
         condition = test.condition
         left = test.left.register
         right = test.right.register
         literal = test.right.literal
     })
+}
+
+/// Two values of an enum are equal when their tags are.
+fn irCompareVariants(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firBinaryExpression
+) Option<irComparison> {
+    const condition = irConditionCode(item.operation, false) else { return .None }
+    const first = irVariantTag(&b, &machine, &program, &function, item.left) else { return .None }
+    const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+    const right = irVariantTag(&b, &machine, &program, &function, item.right) else { return .None }
+    .Some(irComparison {
+        condition = condition
+        wide = false
+        left = left
+        right = right
+    })
+}
+
+fn irVariantTag(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irValue> {
+    match nativeOperand(&function, id) {
+        EnumValue(item): {
+            if !monomorphU64Present(item.payload) {
+                return .Some(irValue { literal = item.variant })
+            }
+        }
+        _: {}
+    }
+    if irNamesPlace(&function, id) {
+        const place = irLocate(&b, &machine, &program, &function, id) else { return .None }
+        return .Some(irReadWord(&b, place, .U32))
+    }
+    var type = cExpressionTypeAt(&function, id)
+    if !irTagPayload(&machine, &type) return .None
+    irTagOf(&b, &machine, &program, &function, id)
+}
+
+/// The address that an owner holds. A temporary owner ends after the comparison.
+fn irOwnerWord(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irValue> {
+    if irNamesPlace(&function, id) {
+        const place = irLocate(&b, &machine, &program, &function, id) else { return .None }
+        return .Some(irReadWord(&b, place, .U64))
+    }
+    const slot = irOwedValue(&b, &machine, &program, &function, id) else { return .None }
+    .Some(irLoad(&b, slot, .U64))
 }
 
 fn irCompare(
@@ -112,7 +177,22 @@ fn irCompare(
     &function firFunction,
     item firBinaryExpression
 ) Option<irComparison> {
-    const kind = firExpressionTypeKind(&function, item.left)
+    var side = cExpressionTypeAt(&function, item.left)
+    if irValueType(&side).kind == .EnumValue {
+        return irCompareVariants(&b, &machine, &program, &function, item)
+    }
+    if irValueType(&side).kind == .Own {
+        const condition = irConditionCode(item.operation, false) else { return .None }
+        const first = irOwnerWord(&b, &machine, &program, &function, item.left) else {
+            return .None
+        }
+        const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+        const right = irOwnerWord(&b, &machine, &program, &function, item.right) else {
+            return .None
+        }
+        return .Some(irComparison { condition = condition wide = true left = left right = right })
+    }
+    const kind = side.kind
     if !irWordKind(kind) return .None
     const condition = irConditionCode(item.operation, semanticSignedKind(kind)) else {
         return .None
@@ -120,7 +200,9 @@ fn irCompare(
     const first = irWord(&b, &machine, &program, &function, item.left) else { return .None }
     const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
     const right = irWord(&b, &machine, &program, &function, item.right) else { return .None }
-    if kind == .F64 return irCompareFloats(&b, item.operation, left, right)
+    if firFloatingKind(kind) {
+        return irCompareFloats(&b, kind, item.operation, left, right)
+    }
     .Some(irComparison {
         condition = condition
         wide = irWide(kind)
@@ -141,7 +223,9 @@ fn irTruth(
         Binary(found): found
         _: { return .None }
     }
-    if !firLogical(item.operation) {
+    var side = cExpressionTypeAt(&function, item.left)
+    if !firLogical(item.operation) && irValueType(&side).kind != .StringValue {
+        const mark = b.pending.len()
         const found = irCompare(&b, &machine, &program, &function, item) else { return .None }
         if irLiterals(found.left, found.right) {
             match irLiteralTruth(found.condition, found.left.literal, found.right.literal) {
@@ -150,7 +234,9 @@ fn irTruth(
             }
         }
         const test = irOrderOperands(&b, found)
-        return .Some(irSetComparison(&b, test))
+        const truth = irSetComparison(&b, test)
+        if !irSettleOwed(&b, &machine, mark) return .None
+        return .Some(truth)
     }
     const result = b.register()
     const weight = b.weight
@@ -187,6 +273,7 @@ fn irBranch(&b irBuilder, found irComparison, yes u64, no u64) void {
         b.emit(irInstruction {
             operation = .Branch
             real = true
+            width = found.width
             signed = found.whole
             condition = 0x84
             left = found.left.register
@@ -205,6 +292,7 @@ fn irBranch(&b irBuilder, found irComparison, yes u64, no u64) void {
         operation = .Branch
         wide = test.wide
         real = test.real
+        width = test.width
         condition = test.condition
         left = test.left.register
         right = test.right.register
@@ -225,6 +313,7 @@ fn irTest(
     yes u64,
     no u64
 ) bool {
+    const mark = b.pending.len()
     match nativeOperand(&function, id) {
         Unary(item): {
             if match item.operation { Not: true _: false } {
@@ -244,9 +333,14 @@ fn irTest(
                 if !b.open return true
                 return irTest(&b, &machine, &program, &function, item.right, yes, no)
             }
+            var side = cExpressionTypeAt(&function, item.left)
+            if irValueType(&side).kind == .StringValue {
+                return irTextTest(&b, &machine, &program, &function, item, yes, no)
+            }
             const found = irCompare(&b, &machine, &program, &function, item) else {
                 return false
             }
+            if !irSettleOwed(&b, &machine, mark) return false
             irBranch(&b, found, yes, no)
             return true
         }
@@ -257,6 +351,7 @@ fn irTest(
                 const pointer = irWord(&b, &machine, &program, &function, argument) else {
                     return false
                 }
+                if !irSettleOwed(&b, &machine, mark) return false
                 irBranch(&b, irComparison {
                     condition = 0x84
                     wide = true
@@ -269,6 +364,7 @@ fn irTest(
         _: {}
     }
     const value = irWord(&b, &machine, &program, &function, id) else { return false }
+    if !irSettleOwed(&b, &machine, mark) return false
     irBranch(&b, irComparison {
         condition = 0x85
         wide = false

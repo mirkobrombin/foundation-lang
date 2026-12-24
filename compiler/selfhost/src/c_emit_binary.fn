@@ -142,6 +142,17 @@ fn cArithmeticValue(
     }
 }
 
+/// The result of comparing a value with itself. C compilers reject the direct form.
+fn cSelfComparison(operation firBinaryOperator, value String) String {
+    const holds = match operation {
+        Equal: true
+        LessEqual: true
+        GreaterEqual: true
+        _: false
+    }
+    "((void) (" + value + "), " + if holds { "true)" } else { "false)" }
+}
+
 fn cComparisonValue(
     operation firBinaryOperator,
     stringOperands bool,
@@ -311,11 +322,20 @@ fn cEmitBinaryStep(
     } else {
         var leftType = cExpressionTypeAt(&function, binary.left)
         const comparison = if leftType.kind == .EnumValue {
-            cComparisonValue(binary.operation, false, "(" + left.value + ").fdn_tag",
-                "(" + right.value + ").fdn_tag")
+            if left.value == right.value {
+                cSelfComparison(binary.operation, left.value)
+            } else {
+                cComparisonValue(binary.operation, false, "(" + left.value + ").fdn_tag",
+                    "(" + right.value + ").fdn_tag")
+            }
         } else {
-            cComparisonValue(binary.operation,
-                leftType.kind == .StringValue, left.value, right.value)
+            const named = left.value == right.value && leftType.kind != .StringValue
+            if named && !isSemanticFloating(&leftType) {
+                cSelfComparison(binary.operation, left.value)
+            } else {
+                cComparisonValue(binary.operation,
+                    leftType.kind == .StringValue, left.value, right.value)
+            }
         }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
             temporary + " = " + comparison + ";\n")

@@ -1,0 +1,1821 @@
+package foundation.compiler
+
+import std.text
+
+/// The register form as ARM64 code. X29 or SP leads to the frame, X15 to X17
+/// and V30 and V31 are free inside of one instruction, and X8 names a result
+/// in memory for C and an operation for the kernel.
+struct armWriter {
+    allocation irAllocation
+    offsets wordTable
+    jumps own arena<armJump> = newArena<armJump>()
+    stubs own arena<armJump> = newArena<armJump>()
+    origin u64 = 0
+    // End of the code that opens the frame.
+    opening u64 = 0
+    framed bool = false
+    resident bool = false
+    storage u64 = 0
+    // Bytes of the frame, and of the arguments below it that calls pass there.
+    size u64 = 0
+    outgoing u64 = 0
+    next u64 = 0
+    heads wordTable = newWordTable()
+    // The frame of the trace that a panic extends lies at the stack pointer.
+    unwound bool = false
+    // Conditions cannot reach every place of the code.
+    far bool = false
+}
+
+/// An address that one instruction can take: a base with a displacement, or
+/// with an index that is scaled by the width or not at all.
+struct armPlace {
+    base u64
+    displacement u64 = 0
+    index u64 = 32
+    scaled bool = false
+}
+
+/// A branch without its distance. It leads to a block, or to the panic of a site.
+struct armJump {
+    at u64
+    word u64
+    goal u64
+}
+
+struct armTransfer {
+    target u64
+    source u64
+}
+
+/// The same distance the other way.
+fn irOpposite(value u64) u64 { if value == 0 { 0 } else { ~value + 1 } }
+
+fn arm(&machine nativeMachine, word u64) void { x64(&machine, word, 4) }
+
+fn armHome(&w armWriter, register u64) u64 {
+    const home = w.allocation.homes.at(register)
+    if home == 0 { 32 } else { home - 1 }
+}
+
+fn armVector(home u64) u64 { home - irVectorRow(true) }
+
+/// Load a literal with as few moves of sixteen bits as possible.
+fn armLoadLiteral(&machine nativeMachine, target u64, value u64) void {
+    if value == 0 {
+        arm(&machine, armMove(target, 31))
+        return
+    }
+    var zeros u64 = 0
+    var ones u64 = 0
+    var i u64 = 0
+    while i < 64 {
+        const half = (value >> i) & 0xffff
+        if half == 0 { zeros += 1 }
+        if half == 0xffff { ones += 1 }
+        i += 16
+    }
+    if zeros < 3 && ones < 3 {
+        const pattern = armPattern(value, true)
+        if pattern != 0 {
+            arm(&machine, 0xb2000000 | pattern | (31 << 5) | target)
+            return
+        }
+    }
+    const inverse = ones > zeros
+    const plain u64 = if inverse { 0xffff } else { 0 }
+    var begun = false
+    i = 0
+    while i < 4 {
+        const half = (value >> (i * 16)) & 0xffff
+        if half != plain || i == 3 && !begun {
+            if begun {
+                arm(&machine, armMoveWord(3, true, target, half, i))
+            } else {
+                arm(&machine, armMoveWord(if inverse { 0 } else { 2 }, true, target,
+                        if inverse { half ^ 0xffff } else { half }, i))
+            }
+            begun = true
+        }
+        i += 1
+    }
+}
+
+/// The fields of a logical literal: a run of ones, rotated and repeated. Zero
+/// stands for a value without such a form.
+fn armPattern(value u64, wide bool) u64 {
+    var bits = value
+    if !wide {
+        bits = bits & 0xffffffff
+        bits = bits | (bits << 32)
+    }
+    if bits == 0 || bits == 0xffffffffffffffff return 0
+    var size u64 = 64
+    while size > 2 {
+        const half = size / 2
+        const mask = (irBit() << half) - 1
+        if (bits & mask) != ((bits >> half) & mask) break
+        size = half
+    }
+    const mask u64 = if size == 64 { 0xffffffffffffffff } else { (irBit() << size) - 1 }
+    const element = bits & mask
+    var turn u64 = 0
+    while turn < size {
+        const back = if turn == 0 { element } else {
+            ((element & ((irBit() << (size - turn)) - 1)) << turn) | (element >> (size - turn))
+        }
+        if (back & (back + 1)) == 0 {
+            var ones u64 = 0
+            while ones < size && ((back >> ones) & 1) != 0 { ones += 1 }
+            const large u64 = if size == 64 { 0x400000 } else { 0 }
+            const length u64 = if size == 64 { 0 } else { 64 - size * 2 }
+            const field = length | (ones - 1)
+            return large | (turn << 16) | (field << 10)
+        }
+        turn += 1
+    }
+    0
+}
+
+/// TARGET = LEFT + VALUE for any distance. Neither flags nor other registers change.
+fn armAddDistance(&machine nativeMachine, target u64, left u64, value u64) void {
+    if value == 0 && target == left return
+    if armFitsTwelve(value) {
+        arm(&machine, armAddLiteral(true, false, false, target, left, value))
+        return
+    }
+    const opposite = irOpposite(value)
+    if armFitsTwelve(opposite) {
+        arm(&machine, armAddLiteral(true, true, false, target, left, opposite))
+        return
+    }
+    if target == left { panic("a long distance needs a register of its own") }
+    armLoadLiteral(&machine, target, value)
+    arm(&machine, armAddExtended(target, left, target, 0))
+}
+
+/// TARGET = LEFT + (INDEX << SHIFT). LEFT can be the stack pointer.
+fn armAddExtended(target u64, left u64, index u64, shift u64) u64 {
+    armTriple(0x8b206000, target, left, index) | (shift << 10)
+}
+
+/// A place of the frame. Arguments of the caller follow the saved X29 and X30.
+fn armFrame(&w armWriter, displacement u64) armPlace {
+    if displacement < (irBit() << 63) {
+        return armPlace { base = 29 displacement = displacement }
+    }
+    const inside = irDisplace(w.size, displacement)
+    if w.resident return armPlace { base = 29 displacement = inside }
+    armPlace { base = 31 displacement = w.outgoing + inside }
+}
+
+fn armSlot(&w armWriter, register u64) armPlace {
+    const slot = w.allocation.slots.at(register)
+    if slot == 0 { panic("register has no frame slot") }
+    const offset = irFrameOffset(w.storage + slot * 8)
+    armFrame(&w, offset)
+}
+
+/// Load or store at a place, with X17 for a long displacement.
+fn armTouch(
+    &machine nativeMachine,
+    access u64,
+    width u64,
+    register u64,
+    place armPlace
+) void {
+    if place.index != 32 {
+        arm(&machine, armMemoryIndex(access, register, place.base, place.index, place.scaled))
+        return
+    }
+    if armReaches(width, place.displacement) {
+        arm(&machine, armMemory(access, width, register, place.base, place.displacement))
+        return
+    }
+    if place.base == 17 { panic("a long displacement needs a second register") }
+    armLoadLiteral(&machine, 17, place.displacement)
+    arm(&machine, armMemoryIndex(access, register, place.base, 17, false))
+}
+
+fn armWordAccess(load bool) u64 { armAccess(8, load, false, false) }
+
+fn armFetch(&w armWriter, &machine nativeMachine, register u64, target u64) void {
+    const home = armHome(&w, register)
+    if home > 32 {
+        arm(&machine, armRealWord(false, target, armVector(home)))
+        return
+    }
+    if home < 32 {
+        if home != target { arm(&machine, armMove(target, home)) }
+        return
+    }
+    armTouch(&machine, armWordAccess(true), 8, target, armSlot(&w, register))
+}
+
+/// Return the register that holds an operand, loading a slot into scratch.
+fn armSource(&w armWriter, &machine nativeMachine, register u64, scratch u64) u64 {
+    const home = armHome(&w, register)
+    if home < 32 return home
+    armFetch(&w, &machine, register, scratch)
+    scratch
+}
+
+/// Return the register that holds the right operand or its literal.
+fn armOperand(&w armWriter, &machine nativeMachine, item irInstruction, scratch u64) u64 {
+    if item.right != 0 return armSource(&w, &machine, item.right, scratch)
+    const value = if item.wide { item.literal } else { item.literal & 0xffffffff }
+    if value == 0 return 31
+    armLoadLiteral(&machine, scratch, value)
+    scratch
+}
+
+fn armKeep(&w armWriter, &machine nativeMachine, register u64, source u64) void {
+    const home = armHome(&w, register)
+    if home < 32 {
+        if home != source { arm(&machine, armMove(home, source)) }
+        return
+    }
+    if home > 32 {
+        arm(&machine, armRealWord(true, armVector(home), source))
+        return
+    }
+    if w.allocation.slots.at(register) == 0 return
+    armTouch(&machine, armWordAccess(false), 8, source, armSlot(&w, register))
+}
+
+fn armTarget(&w armWriter, register u64) u64 {
+    const home = armHome(&w, register)
+    if home < 32 { home } else { 16 }
+}
+
+/// Leave for the panic of an instruction when a condition holds.
+fn armTrap(&w armWriter, &machine nativeMachine, item irInstruction, condition u64) void {
+    if item.trap == 0 return
+    if w.far { arm(&machine, armBranchIf(condition ^ 1, 8)) }
+    const word = if w.far { armBranch(0) } else { armBranchIf(condition, 0) }
+    discard w.stubs.add(armJump { at = machine.stream.len() word = word goal = item.site })
+    arm(&machine, word)
+}
+
+/// Additions carry where x86 does, and subtractions borrow where ARM64 does not.
+fn armOverflow(item irInstruction) u64 {
+    if match item.operation { Add: true _: false } {
+        if item.trap == 0x82 return 2
+        if item.trap == 0x83 return 3
+    }
+    armCondition(item.trap, false)
+}
+
+fn armWriteSum(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const subtract = match item.operation { Subtract: true _: false }
+    const flags = item.trap != 0
+    const target = armTarget(&w, item.target)
+    const left = armSource(&w, &machine, item.left, 16)
+    if item.right == 0 {
+        const limit u64 = if item.wide { 0xffffffffffffffff } else { 0xffffffff }
+        const value = item.literal & limit
+        const opposite = irOpposite(value) & limit
+        if armFitsTwelve(value) {
+            if value == 0 && !flags && item.wide {
+                armKeep(&w, &machine, item.target, left)
+                return
+            }
+            arm(&machine, armAddLiteral(item.wide, subtract, flags, target, left, value))
+        } else {
+            if armFitsTwelve(opposite) {
+                arm(&machine, armAddLiteral(item.wide, !subtract, flags, target, left, opposite))
+            } else {
+                armLoadLiteral(&machine, 17, value)
+                arm(&machine, armAlu(item.operation, item.wide, flags, target, left, 17))
+            }
+        }
+    } else {
+        const right = armSource(&w, &machine, item.right, 17)
+        arm(&machine, armAlu(item.operation, item.wide, flags, target, left, right))
+    }
+    if flags { armTrap(&w, &machine, item, armOverflow(item)) }
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteLogic(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const target = armTarget(&w, item.target)
+    const left = armSource(&w, &machine, item.left, 16)
+    const pattern = if item.right == 0 { armPattern(item.literal, item.wide) } else { 0 }
+    if pattern != 0 {
+        const base u64 = match item.operation {
+            And: 0x12000000
+            Or: 0x32000000
+            _: 0x52000000
+        }
+        arm(&machine, base | armWide(item.wide) | pattern | (left << 5) | target)
+    } else {
+        const right = armOperand(&w, &machine, item, 17)
+        arm(&machine, armAlu(item.operation, item.wide, false, target, left, right))
+    }
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteMultiply(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const target = armTarget(&w, item.target)
+    const left = armSource(&w, &machine, item.left, 16)
+    const right = armOperand(&w, &machine, item, 17)
+    if item.trap == 0 {
+        arm(&machine, armMultiplyAdd(item.wide, false, target, left, right, 31))
+        armKeep(&w, &machine, item.target, target)
+        return
+    }
+    if item.wide {
+        // The upper half must repeat the sign of the lower one, or be zero.
+        arm(&machine, armMultiplyHigh(item.signed, 15, left, right))
+        arm(&machine, armMultiplyAdd(true, false, target, left, right, 31))
+        if item.signed {
+            arm(&machine, armTriple(0xeb80fc00, 31, 15, target))
+        } else {
+            arm(&machine, armAddLiteral(true, true, true, 31, 15, 0))
+        }
+    } else {
+        // cmp x15, w15 extended
+        arm(&machine, armMultiplyLong(item.signed, 15, left, right))
+        arm(&machine, armTriple(if item.signed { 0xeb20c000 } else { 0xeb204000 }, 31, 15, 15))
+        arm(&machine, armTriple(0x2a000000, target, 31, 15))
+    }
+    armTrap(&w, &machine, item, 1)
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteShift(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const up = match item.operation { ShiftLeft: true _: false }
+    const target = armTarget(&w, item.target)
+    const left = armSource(&w, &machine, item.left, 16)
+    if item.right == 0 {
+        const count = item.literal % (if item.wide { 64 } else { 32 })
+        arm(&machine, armShiftLiteral(item.wide, up, item.signed, target, left, count))
+    } else {
+        const right = armSource(&w, &machine, item.right, 17)
+        arm(&machine, armShift(item.wide, up, item.signed, target, left, right))
+    }
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteDivide(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const target = armTarget(&w, item.target)
+    const left = armSource(&w, &machine, item.left, 16)
+    const right = armOperand(&w, &machine, item, 17)
+    if item.remainder {
+        arm(&machine, armDivide(item.wide, item.signed, 15, left, right))
+        arm(&machine, armMultiplyAdd(item.wide, true, target, 15, right, left))
+    } else {
+        arm(&machine, armDivide(item.wide, item.signed, target, left, right))
+    }
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armShiftOf(scale u64) u64 {
+    if scale == 8 return 3
+    if scale == 4 return 2
+    if scale == 2 return 1
+    0
+}
+
+/// Bring an address into a form that an access of this width can take. Only
+/// X16 and X17 change.
+fn armAddressOf(
+    &w armWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    width u64
+) armPlace {
+    var place = armPlace { base = 16 displacement = item.displacement }
+    if item.frame {
+        place = armFrame(&w, item.displacement)
+    } else {
+        if item.left == 0 {
+            armLoadLiteral(&machine, 16, item.literal)
+        } else {
+            place.base = armSource(&w, &machine, item.left, 16)
+        }
+    }
+    if item.index != 0 {
+        const index = armSource(&w, &machine, item.index, 17)
+        if place.displacement == 0 && (item.scale == 1 || item.scale == width) {
+            place.index = index
+            place.scaled = item.scale != 1
+            return place
+        }
+        arm(&machine, armAddExtended(16, place.base, index, armShiftOf(item.scale)))
+        place.base = 16
+    }
+    if armReaches(width, place.displacement) return place
+    armLoadLiteral(&machine, 17, place.displacement)
+    armPlace { base = place.base index = 17 }
+}
+
+fn armWriteLoad(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const place = armAddressOf(&w, &machine, item, item.width)
+    const target = armTarget(&w, item.target)
+    armTouch(&machine, armAccess(item.width, true, item.signed, false), item.width, target, place)
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteStore(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    // The address can take X16 and X17, so the value comes first.
+    var source u64 = 31
+    if item.right != 0 {
+        source = armSource(&w, &machine, item.right, 15)
+    } else {
+        if item.literal != 0 {
+            source = 15
+            armLoadLiteral(&machine, 15, item.literal)
+        }
+    }
+    const place = armAddressOf(&w, &machine, item, item.width)
+    armTouch(&machine, armAccess(item.width, false, false, false), item.width, source, place)
+}
+
+fn armWriteCompare(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    if item.real {
+        const left = armSourceReal(&w, &machine, item.left, 30)
+        const single u64 = if item.width == 4 { 0x400000 } else { 0 }
+        if item.right == 0 && item.literal == 0 {
+            arm(&machine, (0x1e602008 | (left << 5)) ^ single)
+            return
+        }
+        const right = armRealOperand(&w, &machine, item, 31)
+        arm(&machine, armRealCompare(left, right) ^ single)
+        return
+    }
+    const left = armSource(&w, &machine, item.left, 16)
+    if item.right == 0 {
+        const limit u64 = if item.wide { 0xffffffffffffffff } else { 0xffffffff }
+        const value = item.literal & limit
+        const opposite = irOpposite(value) & limit
+        if armFitsTwelve(value) || armFitsTwelve(opposite) {
+            const negative = !armFitsTwelve(value)
+            arm(&machine, armAddLiteral(item.wide, !negative, true, 31, left,
+                    if negative { opposite } else { value }))
+            return
+        }
+    }
+    const right = armOperand(&w, &machine, item, 17)
+    arm(&machine, armAlu(.Subtract, item.wide, true, 31, left, right))
+}
+
+fn armWriteExtend(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const source = armSource(&w, &machine, item.left, 16)
+    const target = armTarget(&w, item.target)
+    if item.width == 4 && !item.signed {
+        arm(&machine, armTriple(0x2a000000, target, 31, source))
+    } else {
+        arm(&machine, armBits(item.width == 4, item.signed, target, source, 0,
+                item.width * 8 - 1))
+    }
+    armKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteCopy(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const home = armHome(&w, item.target)
+    const origin u64 = if item.left == 0 { 32 } else { armHome(&w, item.left) }
+    if home > 32 && (item.left == 0 || origin >= 32) {
+        const target = armVector(home)
+        if item.left == 0 {
+            armRealLiteral(&machine, 8, target, item.literal)
+        } else {
+            armFetchReal(&w, &machine, item.left, target)
+        }
+        return
+    }
+    if home == 32 && origin > 32 {
+        armKeepReal(&w, &machine, item.target, armVector(origin))
+        return
+    }
+    if item.left != 0 {
+        if home < 32 {
+            armFetch(&w, &machine, item.left, home)
+        } else {
+            const source = armSource(&w, &machine, item.left, 16)
+            armKeep(&w, &machine, item.target, source)
+        }
+        return
+    }
+    if home < 32 {
+        armLoadLiteral(&machine, home, item.literal)
+        return
+    }
+    if w.allocation.slots.at(item.target) == 0 return
+    if item.literal != 0 { armLoadLiteral(&machine, 16, item.literal) }
+    armKeep(&w, &machine, item.target, if item.literal == 0 { 31 } else { 16 })
+}
+
+/// Make all moves of one class as if they happened at once. X16 or V31 keeps a
+/// value while a cycle opens.
+fn armMoveAll(&machine nativeMachine, &moves arena<armTransfer>, real bool) void {
+    const spare u64 = if real { 31 } else { 16 }
+    var left = moves.len()
+    var done = zeroWords(moves.len() + 1)
+    while left > 0 {
+        var progress = false
+        var i u64 = 0
+        while i < moves.len() {
+            const at = i
+            i += 1
+            if done.at(at) != 0 continue
+            const move = armTransferAt(&moves, at)
+            var read = false
+            var k u64 = 0
+            while k < moves.len() {
+                if k != at && done.at(k) == 0 && armTransferAt(&moves, k).source == move.target {
+                    read = true
+                }
+                k += 1
+            }
+            if read && move.source != move.target continue
+            armMoveOne(&machine, move.target, move.source, real)
+            done.set(at, 1)
+            left -= 1
+            progress = true
+        }
+        if progress || left == 0 continue
+        i = 0
+        while done.at(i) != 0 { i += 1 }
+        const blocked = armTransferAt(&moves, i).target
+        armMoveOne(&machine, spare, blocked, real)
+        i = 0
+        while i < moves.len() {
+            const move = armTransferAt(&moves, i)
+            if done.at(i) == 0 && move.source == blocked {
+                setArenaValue<armTransfer>(&moves, i,
+                    armTransfer { target = move.target source = spare })
+            }
+            i += 1
+        }
+    }
+}
+
+fn armTransferAt(&moves arena<armTransfer>, index u64) armTransfer {
+    const found = moves.take(index) else { panic("register transfer is missing") }
+    moves.restore(index, found)
+    found
+}
+
+fn armMoveOne(&machine nativeMachine, target u64, source u64, real bool) void {
+    if target == source return
+    arm(&machine, if real { armRealUnary(.Copy, target, source) } else {
+        armMove(target, source)
+    })
+}
+
+/// Save or restore the registers that a call destroys while they are live.
+fn armAcross(
+    &w armWriter,
+    &machine nativeMachine,
+    position u64,
+    save bool
+) void {
+    var id = irFirstSave(&w.allocation, position)
+    while id != 0 {
+        const found = irReadSave(&w.allocation, id - 1)
+        const home = armHome(&w, found.register)
+        const real = home > 32
+        armTouch(&machine, armAccess(8, !save, false, real), 8,
+            if real { armVector(home) } else { home }, armSlot(&w, found.register))
+        id = irNextSave(&w.allocation, found.next, position)
+    }
+}
+
+/// The frame of a trace that the code extends: the one of the function, or one
+/// that a panic made at the stack pointer.
+fn armTraceFrame(&w armWriter, offset u64) armPlace {
+    if w.unwound return armPlace { base = 31 displacement = offset }
+    armFrame(&w, irDisplace(0xffffffffffffffd0, offset))
+}
+
+fn armFrameField(&w armWriter, &unit irUnit, count u64, offset u64) armPlace {
+    if count == 0 return armFrame(&w, irDisplace(0xffffffffffffffd0, offset))
+    const place = (count - 1) * irFrameSize() + offset
+    const displacement = irDisplace(irFrameOffset(unit.frames), place)
+    armFrame(&w, displacement)
+}
+
+fn armPlaceAddress(&machine nativeMachine, target u64, place armPlace) void {
+    armAddDistance(&machine, target, place.base, place.displacement)
+}
+
+/// Leave room for the page of an address in this section, which X16 takes, and
+/// for the rest of it.
+fn armReserveAddress(&machine nativeMachine, target u64) u64 {
+    const at = machine.stream.len()
+    arm(&machine, 0x90000010)
+    arm(&machine, 0x91000200 | target)
+    at
+}
+
+fn armText(&machine nativeMachine, target u64, value String) void {
+    const at = armReserveAddress(&machine, target)
+    machine.sites.literals.add(value, at)
+}
+
+fn armCallSymbol(&machine nativeMachine, name String) void {
+    const at = machine.stream.len()
+    x64RelocateCall(&machine, name, at)
+    arm(&machine, armCall(0))
+}
+
+/// Load the entry of a symbol in the global offset table.
+fn armReachSymbol(&machine nativeMachine, target u64, name String) void {
+    const at = machine.stream.len()
+    arm(&machine, 0x90000010)
+    arm(&machine, 0xf9400200 | target)
+    const symbol = internSemanticName(&machine.sites.calls.names, name)
+    discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
+}
+
+/// Put the address of the innermost frame of this thread into X16.
+fn armThreadFrame(&machine nativeMachine) void {
+    armReachSymbol(&machine, 16, nativeFrameSlot())
+    // mrs x17, tpidr_el0
+    arm(&machine, 0xd53bd051)
+    arm(&machine, armAlu(.Add, true, false, 16, 16, 17))
+}
+
+/// Load a line of the source into X16. The cache moves it with its function.
+fn armSourceLine(&machine nativeMachine, line u64) void {
+    const origin = machine.sites.lineOrigin
+    if origin != 0 {
+        discard machine.sites.lines.add(nativeSourceLine {
+            offset = machine.stream.len()
+            line = line
+        })
+    }
+    const known = if origin == 0 { line } else { 0 }
+    arm(&machine, armMoveWord(2, false, 16, known & 0xffff, 0))
+    if line > 0xffff {
+        arm(&machine, armMoveWord(3, false, 16, (known >> 16) & 0xffff, 1))
+    }
+}
+
+/// Write the line and the column of a frame as one word.
+fn armLocation(&machine nativeMachine, span sourceSpan, place armPlace) void {
+    armSourceLine(&machine, span.line)
+    arm(&machine, armMoveWord(3, true, 16, span.column & 0xffff, 2))
+    if span.column > 0xffff {
+        arm(&machine, armMoveWord(3, true, 16, (span.column >> 16) & 0xffff, 3))
+    }
+    armTouch(&machine, armWordAccess(false), 8, 16, place)
+}
+
+fn armFrameText(&machine nativeMachine, value String, place armPlace) void {
+    armText(&machine, 16, value)
+    armTouch(&machine, armWordAccess(false), 8, 16, place)
+}
+
+/// Fill one frame for every inlined body around a call, the outermost first.
+fn armOpenFrames(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    site irSite
+) u64 {
+    if site.scope == 0 {
+        armLocation(&machine, site.span, armFrameField(&w, &unit, 0, 32))
+        return 0
+    }
+    const found = unit.scopes.take(site.scope - 1) else { panic("register scope is missing") }
+    const caller = irSiteAt(&unit, found.caller)
+    const outer = armOpenFrames(&w, &machine, &unit, caller)
+    const count = outer + 1
+    armPlaceAddress(&machine, 16, armFrameField(&w, &unit, outer, 0))
+    armTouch(&machine, armWordAccess(false), 8, 16, armFrameField(&w, &unit, count, 0))
+    const module = if found.module == "" { "main" } else { text.Copy(found.module) }
+    armFrameText(&machine, module, armFrameField(&w, &unit, count, 8))
+    armFrameText(&machine, text.Copy(found.name), armFrameField(&w, &unit, count, 16))
+    armFrameText(&machine, text.Copy(found.file), armFrameField(&w, &unit, count, 24))
+    const native = found.native
+    unit.scopes.restore(site.scope - 1, $found)
+    armLocation(&machine, site.span, armFrameField(&w, &unit, count, 32))
+    if native { armLoadLiteral(&machine, 16, 1) }
+    armTouch(&machine, armAccess(1, false, false, false), 1, if native { 16 } else { 31 },
+        armFrameField(&w, &unit, count, 40))
+    count
+}
+
+/// Make an open frame the innermost one of the thread.
+fn armEnterFrame(&w armWriter, &machine nativeMachine, &unit irUnit, count u64) void {
+    armThreadFrame(&machine)
+    armPlaceAddress(&machine, 17, armFrameField(&w, &unit, count, 0))
+    arm(&machine, armMemory(armWordAccess(false), 8, 17, 16, 0))
+}
+
+/// Skip the report of the runtime when the chain is as the code left it: X15
+/// holds the innermost frame and X17 the expected one.
+fn armCheckChain(&machine nativeMachine) void {
+    arm(&machine, armAlu(.Subtract, true, true, 31, 15, 17))
+    arm(&machine, armBranchIf(0, 12))
+    arm(&machine, armMove(0, 17))
+    armCallSymbol(&machine, "fdn_frame_leave")
+}
+
+fn armCloseFrames(&w armWriter, &machine nativeMachine, &unit irUnit, count u64) void {
+    armThreadFrame(&machine)
+    arm(&machine, armMemory(armWordAccess(true), 8, 15, 16, 0))
+    armPlaceAddress(&machine, 17, armFrameField(&w, &unit, count, 0))
+    armCheckChain(&machine)
+    armPlaceAddress(&machine, 17, armFrameField(&w, &unit, 0, 0))
+    arm(&machine, armMemory(armWordAccess(false), 8, 17, 16, 0))
+}
+
+/// Where the words of a call go: registers, X8 for a result in memory that C
+/// writes and for the operation of the kernel, and the stack.
+fn armPlaces(&unit irUnit, call irCall, &places wordTable) irPassing {
+    var passing = irPassing { arm = true }
+    const kernel = match call.entry { Kernel: call.symbol == 0 _: false }
+    var i u64 = 0
+    while i < call.count {
+        const source = irReadArgument(&unit, call.first + i)
+        i += 1
+        if kernel && source.stacked || i == 1 && call.indirect && call.foreign {
+            discard places.add(8)
+            continue
+        }
+        discard places.add(passing.place(&unit, source))
+    }
+    passing
+}
+
+/// The most that any call passes on the stack.
+fn armOutgoing(&unit irUnit) u64 {
+    var most u64 = 0
+    var i u64 = 0
+    while i < unit.calls.len() {
+        var places = newWordTable()
+        const call = irReadCall(&unit, i)
+        const passing = armPlaces(&unit, call, &places)
+        if passing.stack > most { most = passing.stack }
+        i += 1
+    }
+    firAlignUp(most * 8, 16)
+}
+
+fn armWriteCall(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    item irInstruction,
+    position u64
+) void {
+    armAcross(&w, &machine, position, true)
+    machine.trail.safe = machine.stream.len()
+    const call = irReadCall(&unit, item.call)
+    var opened u64 = 0
+    if !call.leaf {
+        const site = irSiteAt(&unit, item.site)
+        opened = armOpenFrames(&w, &machine, &unit, site)
+        if opened != 0 { armEnterFrame(&w, &machine, &unit, opened) }
+    }
+    var places = newWordTable()
+    discard armPlaces(&unit, call, &places)
+    var words = newArena<armTransfer>()
+    var reals = newArena<armTransfer>()
+    var i u64 = 0
+    while i < call.count {
+        const source = irReadArgument(&unit, call.first + i)
+        const place = places.at(i)
+        i += 1
+        if place < irStackPlace() {
+            armPlanMove(&w, &words, &reals, place, source)
+            continue
+        }
+        const outgoing = armPlace { base = 31 displacement = (place - irStackPlace()) * 8 }
+        var word u64 = 31
+        if source.stored {
+            const origin = armFrame(&w, source.literal)
+            armTouch(&machine, armWordAccess(true), 8, 16, origin)
+            word = 16
+        } else {
+            if source.register != 0 {
+                const home = armHome(&w, source.register)
+                if home > 32 {
+                    armTouch(&machine, armAccess(8, false, false, true), 8, armVector(home),
+                        outgoing)
+                    continue
+                }
+                word = armSource(&w, &machine, source.register, 16)
+            } else {
+                if source.literal != 0 {
+                    armLoadLiteral(&machine, 16, source.literal)
+                    word = 16
+                }
+            }
+        }
+        armTouch(&machine, armWordAccess(false), 8, word, outgoing)
+    }
+    while i < irCallWords(call) {
+        const source = irReadArgument(&unit, call.first + i)
+        const place = irCodePlace(i - call.count)
+        discard places.add(place)
+        i += 1
+        armPlanMove(&w, &words, &reals, place, source)
+    }
+    armMoveAll(&machine, &reals, true)
+    armMoveAll(&machine, &words, false)
+    // What comes from the frame or the code disturbs no other register.
+    i = 0
+    while i < irCallWords(call) {
+        const source = irReadArgument(&unit, call.first + i)
+        const place = places.at(i)
+        i += 1
+        if place >= irStackPlace() continue
+        if source.wide {
+            const origin = armFrame(&w, source.literal)
+            armTouch(&machine, armAccess(16, true, false, true), 16, armVector(place), origin)
+            continue
+        }
+        if source.register == 0 {
+            armLoadLiteral(&machine, place, source.literal)
+            continue
+        }
+        const home = armHome(&w, source.register)
+        if place > 32 {
+            if home == 32 { armFetchReal(&w, &machine, source.register, armVector(place)) }
+        } else {
+            if home >= 32 { armFetch(&w, &machine, source.register, place) }
+        }
+    }
+    armEnterCall(&machine, &unit, call)
+    const storage = w.storage
+    nativeNoteCall(&machine, &unit, &w.allocation, call, &places, storage)
+    armTakeResult(&w, &machine, &unit, item)
+    if opened != 0 { armCloseFrames(&w, &machine, &unit, opened) }
+    armAcross(&w, &machine, position, false)
+}
+
+fn armPlanMove(
+    &w armWriter,
+    &words arena<armTransfer>,
+    &reals arena<armTransfer>,
+    place u64,
+    source irValue
+) void {
+    if source.register == 0 return
+    const home = armHome(&w, source.register)
+    if place > 32 && home > 32 {
+        discard reals.add(armTransfer { target = armVector(place) source = armVector(home) })
+    }
+    if place < 32 && home < 32 {
+        discard words.add(armTransfer { target = place source = home })
+    }
+}
+
+/// Keep the first word of a result, and the second one in its slot.
+fn armTakeResult(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    item irInstruction
+) void {
+    const real = item.target != 0 && unit.isReal(item.target)
+    if item.size != 0 {
+        armExchangeResult(&w, &machine, item, false)
+        return
+    }
+    if item.frame {
+        const slot = armFrame(&w, item.displacement)
+        const same = item.signed == real
+        armTouch(&machine, armAccess(8, false, false, item.signed), 8, if same { 1 } else { 0 },
+            slot)
+    }
+    if item.target == 0 return
+    if real { armKeepReal(&w, &machine, item.target, 0) } else {
+        armKeep(&w, &machine, item.target, 0)
+    }
+}
+
+fn armEnterCall(&machine nativeMachine, &unit irUnit, call irCall) void {
+    if call.symbol != 0 {
+        armCallSymbol(&machine, cStringAt(&unit.symbols, call.symbol - 1))
+        return
+    }
+    const at = machine.stream.len()
+    var worker = false
+    var factory = false
+    match call.entry {
+        Function: {}
+        Factory: { factory = true }
+        Worker: { worker = true }
+        Part: {
+            discard machine.partUses.add(at)
+            discard machine.partUses.add(call.function)
+            arm(&machine, armCall(0))
+            return
+        }
+        Variant: {
+            armQueueDrop(&machine, call.function, .Variant)
+            return
+        }
+        Owner: {
+            armQueueDrop(&machine, call.function, .Pointer)
+            return
+        }
+        Record: {
+            armQueueDrop(&machine, call.function, .Embedded)
+            return
+        }
+        Code: {
+            arm(&machine, armCallRegister(11))
+            return
+        }
+        // svc 0
+        Kernel: {
+            arm(&machine, 0xd4000001)
+            return
+        }
+    }
+    discard machine.sites.direct.add(nativeDirectSite {
+        offset = at
+        function = call.function
+        count = call.declared
+        indirect = call.indirect
+        worker = worker
+        taskFactory = factory
+    })
+    arm(&machine, armCall(0))
+}
+
+fn armQueueDrop(&machine nativeMachine, id u64, kind nativeDropKind) void {
+    discard machine.sites.dropCalls.add(nativeDropSite {
+        offset = machine.stream.len()
+        declaration = id
+        kind = kind
+    })
+    arm(&machine, armCall(0))
+}
+
+/// Load the address of a text, a function, a part of this unit or a symbol.
+fn armWriteName(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    item irInstruction
+) void {
+    const target = armTarget(&w, item.target)
+    if item.condition == 0 { armText(&machine, target, cStringAt(&unit.symbols, item.literal)) }
+    if item.condition == 3 {
+        const at = armReserveAddress(&machine, target)
+        discard machine.partNames.add(at)
+        discard machine.partNames.add(item.literal)
+    }
+    if item.condition == 4 {
+        // Linkers rewrite the load of a thread offset only within one register.
+        const loaded u64 = if item.signed { 16 } else { target }
+        armReachSymbol(&machine, loaded, cStringAt(&unit.symbols, item.literal))
+        if item.signed {
+            arm(&machine, 0xd53bd051)
+            arm(&machine, armAlu(.Add, true, false, target, 16, 17))
+        }
+    }
+    if item.condition == 6 {
+        const at = armReserveAddress(&machine, target)
+        discard machine.sites.tables.add(nativeTableSite {
+            offset = at
+            surface = item.literal
+            record = item.width
+            origin = item.other
+        })
+    }
+    if item.condition == 1 || item.condition == 5 {
+        const at = armReserveAddress(&machine, target)
+        discard machine.sites.direct.add(nativeDirectSite {
+            offset = at
+            function = item.literal
+            count = item.width
+            indirect = item.signed
+            addressOnly = true
+            callable = item.condition == 5
+        })
+    }
+    armKeep(&w, &machine, item.target, target)
+}
+
+/// An access to sixteen bytes in a vector register.
+fn armWideAccess(load bool) u64 { if load { 0x3cc00000 } else { 0x3c800000 } }
+
+/// Whether every part of a range is in reach of its base.
+fn armSpans(place armPlace, size u64) bool {
+    if place.displacement >= 32760 || place.displacement % 8 != 0 return false
+    const end = place.displacement + size
+    end < 256 || place.displacement % 16 == 0 && end < 32760
+}
+
+/// Return a base for a range. A base in scratch moves by itself, with X15 for a
+/// long distance, and any other one stays as it is.
+fn armSpan(&machine nativeMachine, place armPlace, size u64, scratch u64) armPlace {
+    if armSpans(place, size) return place
+    const opposite = irOpposite(place.displacement)
+    if place.base != scratch || armFitsTwelve(place.displacement) || armFitsTwelve(opposite) {
+        armPlaceAddress(&machine, scratch, place)
+    } else {
+        armLoadLiteral(&machine, 15, place.displacement)
+        arm(&machine, armAlu(.Add, true, false, scratch, scratch, 15))
+    }
+    armPlace { base = scratch }
+}
+
+/// Move the widest parts first. The last eight bytes can overlap the ones before.
+fn armWriteTransfer(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    var origin = armFrame(&w, item.displacement)
+    if !item.frame {
+        const base = armSource(&w, &machine, item.left, 16)
+        origin = armPlace { base = base displacement = item.displacement }
+    }
+    origin = armSpan(&machine, origin, item.size, 16)
+    var target = armFrame(&w, item.literal)
+    if item.right != 0 {
+        const base = armSource(&w, &machine, item.right, 17)
+        target = armPlace { base = base displacement = item.literal }
+    }
+    target = armSpan(&machine, target, item.size, 17)
+    var at u64 = 0
+    while at + 16 <= item.size {
+        const pair = at + 32 <= item.size
+        armChunk(&machine, true, pair, origin, at)
+        armChunk(&machine, false, pair, target, at)
+        at += if pair { 32 } else { 16 }
+    }
+    if at == item.size return
+    if item.size - at > 8 {
+        armPart(&machine, true, origin, at)
+        armPart(&machine, false, target, at)
+    }
+    armPart(&machine, true, origin, item.size - 8)
+    armPart(&machine, false, target, item.size - 8)
+}
+
+/// Sixteen or thirty-two bytes through V30 and V31.
+fn armChunk(
+    &machine nativeMachine,
+    load bool,
+    pair bool,
+    place armPlace,
+    offset u64
+) void {
+    const at = place.displacement + offset
+    if pair && at % 16 == 0 && at < 1024 {
+        const base u64 = if load { 0xad400000 } else { 0xad000000 }
+        arm(&machine, base | ((at / 16) << 15) | (31 << 10) | (place.base << 5) | 30)
+        return
+    }
+    arm(&machine, armMemory(armWideAccess(load), 16, 30, place.base, at))
+    if pair { arm(&machine, armMemory(armWideAccess(load), 16, 31, place.base, at + 16)) }
+}
+
+fn armPart(&machine nativeMachine, load bool, place armPlace, offset u64) void {
+    const at = place.displacement + offset
+    const access = armAccess(8, load, false, true)
+    if armReaches(8, at) {
+        arm(&machine, armMemory(access, 8, 30, place.base, at))
+        return
+    }
+    armLoadLiteral(&machine, 15, at)
+    arm(&machine, armMemoryIndex(access, 30, place.base, 15, false))
+}
+
+fn armWriteClear(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const found = armAddressOf(&w, &machine, item, 8)
+    var place = found
+    if found.index != 32 {
+        const shift u64 = if found.scaled { 3 } else { 0 }
+        arm(&machine, armAddExtended(16, found.base, found.index, shift))
+        place = armPlace { base = 16 }
+    }
+    place = armSpan(&machine, place, item.size, 16)
+    var at u64 = 0
+    if item.size >= 16 {
+        // movi v30.2d, 0; mov v31, v30
+        arm(&machine, 0x6f00e41e)
+        if item.size >= 32 { arm(&machine, 0x6f00e41f) }
+        while at + 16 <= item.size {
+            const pair = at + 32 <= item.size
+            armChunk(&machine, false, pair, place, at)
+            at += if pair { 32 } else { 16 }
+        }
+    }
+    if at == item.size return
+    if item.size < 16 { arm(&machine, 0x6f00e41e) }
+    if item.size - at > 8 { armPart(&machine, false, place, at) }
+    armPart(&machine, false, place, item.size - 8)
+}
+
+/// Fill at least eight bytes with only the scratch registers. The last 32
+/// bytes go first, so that whole steps can stop anywhere inside of them.
+fn armWriteFill(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    // movi v30.16b, literal
+    const byte = item.literal & 0xff
+    arm(&machine, 0x4f00e400 | ((byte >> 5) << 16) | ((byte & 31) << 5) | 30)
+    armFetch(&w, &machine, item.left, 16)
+    armFetch(&w, &machine, item.right, 17)
+    arm(&machine, armAddLiteral(true, true, true, 31, 17, 32))
+    arm(&machine, armBranchIf(3, 32))
+    arm(&machine, armAlu(.Add, true, false, 17, 16, 17))
+    arm(&machine, armAddLiteral(true, true, false, 17, 17, 32))
+    // stp q30, q30, [x17]; stp q30, q30, [x16], 32
+    arm(&machine, 0xad007a3e)
+    arm(&machine, 0xac817a1e)
+    arm(&machine, armAlu(.Subtract, true, true, 31, 16, 17))
+    arm(&machine, armBranchIf(3, 0xfffffffffffffff8))
+    arm(&machine, armBranch(16))
+    // str d30, [x16], 8
+    arm(&machine, 0xfc00861e)
+    arm(&machine, armAddLiteral(true, true, true, 17, 17, 8))
+    arm(&machine, armBranchIf(1, 0xfffffffffffffff8))
+}
+
+/// Call an entry of the runtime that takes a frame and what it names.
+fn armTraceEnter(
+    &w armWriter,
+    &machine nativeMachine,
+    module String,
+    name String,
+    file String,
+    position sourceSpan,
+    entry String
+) void {
+    armSourceLine(&machine, position.line)
+    arm(&machine, armMove(4, 16))
+    armLoadLiteral(&machine, 5, position.column)
+    armText(&machine, 1, if module == "" { "main" } else { text.Copy(module) })
+    armText(&machine, 2, name)
+    armText(&machine, 3, file)
+    armPlaceAddress(&machine, 0, armTraceFrame(&w, 0))
+    armCallSymbol(&machine, entry)
+}
+
+fn armOwnFrame(
+    &w armWriter,
+    &machine nativeMachine,
+    &function firFunction,
+    input String,
+    entry String
+) void {
+    const file = if function.sourcePath == "" { text.Copy(input) } else {
+        text.Copy(function.sourcePath)
+    }
+    const name = cTraceFunctionName(&function)
+    armTraceEnter(&w, &machine, function.packageName, name, file, function.sourceSpan, entry)
+}
+
+/// Link the frame of the function. Only X15 to X17 change.
+fn armPushFrame(
+    &w armWriter,
+    &machine nativeMachine,
+    &function firFunction,
+    input String
+) void {
+    const module = if function.packageName == "" { "main" } else {
+        text.Copy(function.packageName)
+    }
+    const file = if function.sourcePath == "" { text.Copy(input) } else {
+        text.Copy(function.sourcePath)
+    }
+    armFrameText(&machine, module, armTraceFrame(&w, 8))
+    armFrameText(&machine, cTraceFunctionName(&function), armTraceFrame(&w, 16))
+    armFrameText(&machine, file, armTraceFrame(&w, 24))
+    armLocation(&machine, function.sourceSpan, armTraceFrame(&w, 32))
+    armTouch(&machine, armAccess(1, false, false, false), 1, 31, armTraceFrame(&w, 40))
+    armThreadFrame(&machine)
+    arm(&machine, armMemory(armWordAccess(true), 8, 15, 16, 0))
+    armTouch(&machine, armWordAccess(false), 8, 15, armTraceFrame(&w, 0))
+    armPlaceAddress(&machine, 17, armTraceFrame(&w, 0))
+    arm(&machine, armMemory(armWordAccess(false), 8, 17, 16, 0))
+}
+
+/// Unlink the frame that X16 leads to. The runtime reports a broken chain.
+fn armUnlink(&w armWriter, &machine nativeMachine) void {
+    arm(&machine, armMemory(armWordAccess(true), 8, 15, 16, 0))
+    armPlaceAddress(&machine, 17, armTraceFrame(&w, 0))
+    armCheckChain(&machine)
+    armTouch(&machine, armWordAccess(true), 8, 15, armTraceFrame(&w, 0))
+    arm(&machine, armMemory(armWordAccess(false), 8, 15, 16, 0))
+}
+
+fn armLinkedSlot(&w armWriter, &unit irUnit) armPlace {
+    armFrame(&w, irFrameOffset(unit.linked))
+}
+
+/// Let a branch on X16 lead to the end of the code.
+fn armSkipHere(&machine nativeMachine, at u64, zero bool) void {
+    const distance = machine.stream.len() - at
+    x64PatchWord(&machine, at, armBranchZero(true, zero, 16, distance))
+}
+
+/// Link the frame of a library function before a call unless it is linked.
+fn armLinkFrame(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String,
+    position u64
+) void {
+    armTouch(&machine, armWordAccess(true), 8, 16, armLinkedSlot(&w, &unit))
+    const at = machine.stream.len()
+    arm(&machine, 0)
+    armAcross(&w, &machine, position, true)
+    machine.trail.safe = machine.stream.len()
+    armOwnFrame(&w, &machine, &function, input, "fdn_frame_open")
+    armTouch(&machine, armWordAccess(false), 8, 0, armLinkedSlot(&w, &unit))
+    armAcross(&w, &machine, position, false)
+    armSkipHere(&machine, at, false)
+}
+
+/// Unlink the frame of a library function if a call linked it.
+fn armUnlinkFrame(&w armWriter, &machine nativeMachine, &unit irUnit) void {
+    armTouch(&machine, armWordAccess(true), 8, 16, armLinkedSlot(&w, &unit))
+    const at = machine.stream.len()
+    arm(&machine, 0)
+    armUnlink(&w, &machine)
+    armSkipHere(&machine, at, true)
+}
+
+/// Make room for the frame of a trace at the stack pointer.
+fn armNewFrame(&w armWriter, &machine nativeMachine) void {
+    if !w.framed && machine.trail.nested == 0 {
+        // stp x29, x30, [sp, -16]!; mov x29, sp
+        arm(&machine, 0xa9bf7bfd)
+        arm(&machine, 0x910003fd)
+    }
+    arm(&machine, armAddLiteral(true, true, false, 31, 31, 48))
+    nativeNoteNested(&machine)
+    w.unwound = true
+}
+
+/// Rebuild the frames that inlining and lazy entry left out, outermost first.
+fn armUnwind(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String,
+    site irSite
+) void {
+    if site.scope == 0 {
+        w.unwound = false
+        if unit.traced {
+            if unit.library {
+                armTouch(&machine, armWordAccess(true), 8, 16, armLinkedSlot(&w, &unit))
+                const at = machine.stream.len()
+                arm(&machine, 0)
+                armOwnFrame(&w, &machine, &function, input, "fdn_frame_enter")
+                armSkipHere(&machine, at, false)
+            }
+        } else {
+            armNewFrame(&w, &machine)
+            armOwnFrame(&w, &machine, &function, input, "fdn_frame_enter")
+        }
+        armLocation(&machine, site.span, armTraceFrame(&w, 32))
+        return
+    }
+    const found = unit.scopes.take(site.scope - 1) else { panic("register scope is missing") }
+    const caller = irSiteAt(&unit, found.caller)
+    armUnwind(&w, &machine, &unit, &function, input, caller)
+    armNewFrame(&w, &machine)
+    armTraceEnter(&w, &machine, found.module, found.name, found.file, found.position,
+        "fdn_frame_enter")
+    unit.scopes.restore(site.scope - 1, $found)
+    armLocation(&machine, site.span, armTraceFrame(&w, 32))
+}
+
+fn armWritePanic(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String,
+    index u64
+) void {
+    // udf 0
+    if index == 0 {
+        arm(&machine, 0)
+        return
+    }
+    const site = irSiteAt(&unit, index)
+    const message = text.Copy(site.message)
+    nativeNoteAside(&machine)
+    armUnwind(&w, &machine, &unit, &function, input, site)
+    w.unwound = false
+    arm(&machine, armAddLiteral(true, true, false, 31, 31, 32))
+    armText(&machine, 15, message)
+    armLoadLiteral(&machine, 17, text.ByteLen(message))
+    arm(&machine, armPair(false, false, 15, 17, 31, 0))
+    arm(&machine, armMemory(armWordAccess(false), 8, 31, 31, 16))
+    arm(&machine, armAddLiteral(true, false, false, 0, 31, 0))
+    armCallSymbol(&machine, "fdn_abi_panic")
+    arm(&machine, 0)
+    nativeNoteMove(&machine, nativeReopened())
+}
+
+fn armWriteStubs(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String
+) void {
+    var i u64 = 0
+    while i < w.stubs.len() {
+        const stub = w.stubs.take(i) else { panic("register stub is missing") }
+        const here = machine.stream.len()
+        armPatchJump(&machine, stub, here)
+        const site = irSiteAt(&unit, stub.goal)
+        nativeNoteSpot(&machine, &unit, 0, stub.goal)
+        nativeNoteAside(&machine)
+        discard machine.trail.stubs.add(here)
+        const message = text.Copy(site.message)
+        armUnwind(&w, &machine, &unit, &function, input, site)
+        w.unwound = false
+        armText(&machine, 0, message)
+        armCallSymbol(&machine, "fdn_panic_cstr")
+        arm(&machine, 0)
+        nativeNoteMove(&machine, nativeReopened())
+        i += 1
+    }
+    discard machine.trail.stubs.add(machine.stream.len())
+}
+
+/// Give a branch its distance: 26 bits of words, or 19 with a condition.
+fn armPatchJump(&machine nativeMachine, jump armJump, target u64) void {
+    const distance = irDisplace(target, irOpposite(jump.at))
+    const plain = (jump.word & 0x7c000000) == 0x14000000
+    const reach u64 = if plain { 1 << 27 } else { 1 << 20 }
+    if irDisplace(distance, reach) >= reach * 2 {
+        machine.failed = true
+        return
+    }
+    const words = (distance / 4) & 0x3ffffff
+    x64PatchWord(&machine, jump.at,
+        jump.word | (if plain { words } else { (words & 0x7ffff) << 5 }))
+}
+
+fn armJumpTo(&w armWriter, &machine nativeMachine, word u64, block u64) void {
+    discard w.jumps.add(armJump { at = machine.stream.len() word = word goal = block })
+    arm(&machine, word)
+}
+
+/// Jump to a block when a condition holds. BIT separates a condition from its
+/// opposite in the instruction.
+fn armJumpIf(&w armWriter, &machine nativeMachine, word u64, bit u64, block u64) void {
+    if w.far {
+        arm(&machine, (word ^ bit) | (2 << 5))
+        armJumpTo(&w, &machine, armBranch(0), block)
+        return
+    }
+    armJumpTo(&w, &machine, word, block)
+}
+
+fn armWriteBranch(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    if item.memory { panic("this processor compares registers only") }
+    const equality = item.condition == 0x84 || item.condition == 0x85
+    var word = armBranchIf(armCondition(item.condition, item.real), 0)
+    var bit u64 = 1
+    if !item.real && item.right == 0 && item.literal == 0 && equality {
+        const source = armSource(&w, &machine, item.left, 16)
+        word = armBranchZero(item.wide, item.condition == 0x84, source, 0)
+        bit = 0x01000000
+    } else {
+        armWriteCompare(&w, &machine, item)
+    }
+    if item.taken == w.next {
+        armJumpIf(&w, &machine, word ^ bit, bit, item.other)
+        return
+    }
+    armJumpIf(&w, &machine, word, bit, item.taken)
+    if item.other != w.next { armJumpTo(&w, &machine, armBranch(0), item.other) }
+}
+
+/// The preserved registers that the code uses, lowest first. Vector registers
+/// follow the general ones.
+fn armSaved(&w armWriter) wordTable {
+    var saved = newWordTable()
+    var physical u64 = 19
+    while physical < 49 {
+        if ((w.allocation.saved >> physical) & 1) != 0 { discard saved.add(physical) }
+        physical += 1
+    }
+    saved
+}
+
+fn armPreserveAll(&w armWriter, &machine nativeMachine, save bool) void {
+    var saved = armSaved(&w)
+    var i u64 = 0
+    while i < saved.len() {
+        const slot = w.allocation.slotCount + i + 1
+        const offset = irFrameOffset(w.storage + slot * 8)
+        const place = armFrame(&w, offset)
+        const physical = saved.at(i)
+        const real = physical > 32
+        const register = if real { armVector(physical) } else { physical }
+        i += 1
+        armTouch(&machine, armAccess(8, !save, false, real), 8, register, place)
+    }
+}
+
+fn armWriteReturn(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    if item.size != 0 { armExchangeResult(&w, &machine, item, true) }
+    // The words that live in registers move together: one may sit where the
+    // other goes.
+    var words = newArena<armTransfer>()
+    var reals = newArena<armTransfer>()
+    const first = irValue { register = item.left literal = item.literal }
+    const second = irValue { register = item.right }
+    const after u64 = if item.signed == item.real { 1 } else { 0 }
+    const place = if item.real { armVectorRow(0) } else { 0 }
+    const other = if item.signed { armVectorRow(after) } else { after }
+    armPlanMove(&w, &words, &reals, place, first)
+    armPlanMove(&w, &words, &reals, other, second)
+    armMoveAll(&machine, &reals, true)
+    armMoveAll(&machine, &words, false)
+    if item.left != 0 || item.other != 0 && !item.real {
+        armFetchResult(&w, &machine, place, first)
+    }
+    if item.right != 0 { armFetchResult(&w, &machine, other, second) }
+    armPreserveAll(&w, &machine, false)
+    if w.framed {
+        if w.resident {
+            armMoveStack(&machine, w.outgoing, false)
+        } else {
+            // mov sp, x29
+            arm(&machine, 0x910003bf)
+        }
+        // ldp x29, x30, [sp], 16
+        arm(&machine, 0xa8c17bfd)
+        nativeNoteMove(&machine, nativeClosed())
+    }
+    arm(&machine, 0xd65f03c0)
+    if w.framed { nativeNoteMove(&machine, nativeReopened()) }
+}
+
+/// The row of a vector register in the allocation.
+fn armVectorRow(number u64) u64 {
+    irVectorRow(true) + number
+}
+
+/// Bring a word of a result that no move between registers brought.
+fn armFetchResult(&w armWriter, &machine nativeMachine, place u64, value irValue) void {
+    if value.register == 0 {
+        armLoadLiteral(&machine, place, value.literal)
+        return
+    }
+    const home = armHome(&w, value.register)
+    if place > 32 {
+        if home <= 32 || home >= irStackPlace() {
+            armFetchReal(&w, &machine, value.register, armVector(place))
+        }
+        return
+    }
+    if home >= 32 { armFetch(&w, &machine, value.register, place) }
+}
+
+fn armMoveStack(&machine nativeMachine, distance u64, down bool) void {
+    if distance == 0 return
+    if armFitsTwelve(distance) {
+        arm(&machine, armAddLiteral(true, down, false, 31, 31, distance))
+        return
+    }
+    armLoadLiteral(&machine, 16, distance)
+    arm(&machine, armTriple(if down { 0xcb206000 } else { 0x8b206000 }, 31, 31, 16))
+}
+
+fn armWriteOpening(&w armWriter, &machine nativeMachine, &unit irUnit) void {
+    if !w.framed return
+    // stp x29, x30, [sp, -16]!
+    arm(&machine, 0xa9bf7bfd)
+    if unit.resident {
+        armAddDistance(&machine, 29, 0, unit.header)
+        armMoveStack(&machine, w.outgoing, true)
+    } else {
+        arm(&machine, 0x910003fd)
+        armMoveStack(&machine, w.size + w.outgoing, true)
+    }
+    armPreserveAll(&w, &machine, true)
+}
+
+/// Store incoming parameters first where they live in the frame.
+fn armWriteIncoming(&w armWriter, &machine nativeMachine, &unit irUnit) void {
+    var words = newArena<armTransfer>()
+    var reals = newArena<armTransfer>()
+    var stacked = newWordTable()
+    var passing = irPassing { arm = true }
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        const register = value.register
+        const source u64 = if i == 0 && unit.foreign { 8 } else {
+            passing.place(&unit, value)
+        }
+        i += 1
+        if value.wide {
+            const origin = armFrame(&w, value.literal)
+            armTouch(&machine, armAccess(16, false, false, true), 16, armVector(source), origin)
+            continue
+        }
+        if register == 0 || w.allocation.heads.at(register) == 0 continue
+        if source >= irStackPlace() {
+            discard stacked.add(register)
+            discard stacked.add(16 + (source - irStackPlace()) * 8)
+            continue
+        }
+        const home = armHome(&w, register)
+        if source > 32 {
+            if home > 32 {
+                discard reals.add(armTransfer {
+                    target = armVector(home)
+                    source = armVector(source)
+                })
+            } else {
+                armKeepReal(&w, &machine, register, armVector(source))
+            }
+            continue
+        }
+        if home < 32 {
+            discard words.add(armTransfer { target = home source = source })
+        } else {
+            armKeep(&w, &machine, register, source)
+        }
+    }
+    const environment = unit.environment
+    if environment != 0 && w.allocation.heads.at(environment) != 0 {
+        const home = armHome(&w, environment)
+        if home < 32 {
+            discard words.add(armTransfer { target = home source = 10 })
+        } else {
+            armKeep(&w, &machine, environment, 10)
+        }
+    }
+    armMoveAll(&machine, &reals, true)
+    armMoveAll(&machine, &words, false)
+    i = 0
+    while i < stacked.len() {
+        const register = stacked.at(i)
+        const offset = stacked.at(i + 1)
+        i += 2
+        const target = armTarget(&w, register)
+        const place = armPlace { base = 29 displacement = offset }
+        armTouch(&machine, armWordAccess(true), 8, target, place)
+        armKeep(&w, &machine, register, target)
+    }
+}
+
+fn armWriteInstruction(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String,
+    item irInstruction,
+    position u64
+) void {
+    if item.real && armWriteReal(&w, &machine, item) return
+    match item.operation {
+        Empty: {}
+        Copy: armWriteCopy(&w, &machine, item)
+        Extend: armWriteExtend(&w, &machine, item)
+        Add: armWriteSum(&w, &machine, item)
+        Subtract: armWriteSum(&w, &machine, item)
+        And: armWriteLogic(&w, &machine, item)
+        Or: armWriteLogic(&w, &machine, item)
+        Xor: armWriteLogic(&w, &machine, item)
+        Multiply: armWriteMultiply(&w, &machine, item)
+        ShiftLeft: armWriteShift(&w, &machine, item)
+        ShiftRight: armWriteShift(&w, &machine, item)
+        Divide: armWriteDivide(&w, &machine, item)
+        Negate: {
+            const target = armTarget(&w, item.target)
+            const source = armSource(&w, &machine, item.left, 16)
+            const flags = item.trap != 0
+            arm(&machine, armAlu(.Subtract, item.wide, flags, target, 31, source))
+            if flags { armTrap(&w, &machine, item, armCondition(item.trap, false)) }
+            armKeep(&w, &machine, item.target, target)
+        }
+        Not: {
+            const target = armTarget(&w, item.target)
+            const source = armSource(&w, &machine, item.left, 16)
+            arm(&machine, armTriple(0x2a200000 | armWide(item.wide), target, 31, source))
+            armKeep(&w, &machine, item.target, target)
+        }
+        Load: armWriteLoad(&w, &machine, item)
+        Store: armWriteStore(&w, &machine, item)
+        Fill: armWriteFill(&w, &machine, item)
+        Name: armWriteName(&w, &machine, &unit, item)
+        Transfer: armWriteTransfer(&w, &machine, item)
+        Clear: armWriteClear(&w, &machine, item)
+        Address: {
+            // No access follows, so any width will do for the displacement.
+            const place = armAddressOf(&w, &machine, item, item.scale)
+            const target = armTarget(&w, item.target)
+            if place.index == 32 {
+                if target == place.base && !armFitsTwelve(place.displacement) &&
+                    !armFitsTwelve(irOpposite(place.displacement)) {
+                    armLoadLiteral(&machine, 17, place.displacement)
+                    arm(&machine, armAddExtended(target, place.base, 17, 0))
+                } else {
+                    armPlaceAddress(&machine, target, place)
+                }
+            } else {
+                arm(&machine, armAddExtended(target, place.base, place.index,
+                        if place.scaled { armShiftOf(item.scale) } else { 0 }))
+            }
+            armKeep(&w, &machine, item.target, target)
+        }
+        Set: {
+            armWriteCompare(&w, &machine, item)
+            const target = armTarget(&w, item.target)
+            arm(&machine, armSet(target, armCondition(item.condition, item.real)))
+            armKeep(&w, &machine, item.target, target)
+        }
+        Check: {
+            armWriteCompare(&w, &machine, item)
+            armTrap(&w, &machine, item, armCondition(item.trap, item.real))
+        }
+        Call: armWriteCall(&w, &machine, &unit, item, position)
+        Enter: {
+            if !unit.library {
+                armPushFrame(&w, &machine, &function, input)
+            } else {
+                if item.signed {
+                    armLinkFrame(&w, &machine, &unit, &function, input, position)
+                } else {
+                    armTouch(&machine, armWordAccess(false), 8, 31, armLinkedSlot(&w, &unit))
+                }
+            }
+        }
+        Leave: {
+            if unit.library {
+                armUnlinkFrame(&w, &machine, &unit)
+            } else {
+                armThreadFrame(&machine)
+                armUnlink(&w, &machine)
+            }
+        }
+        Branch: armWriteBranch(&w, &machine, item)
+        Jump: { if item.taken != w.next { armJumpTo(&w, &machine, armBranch(0), item.taken) } }
+        Return: armWriteReturn(&w, &machine, item)
+        Panic: armWritePanic(&w, &machine, &unit, &function, input, item.site)
+        _: { if !armWriteReal(&w, &machine, item) { panic("this operation takes floats") } }
+    }
+}
+
+fn armWriteBody(
+    &w armWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String
+) void {
+    w.origin = machine.stream.len()
+    armWriteOpening(&w, &machine, &unit)
+    w.opening = machine.stream.len()
+    const named = unit.names.len() != 0
+    if named { irOpenTrail(&machine, &unit) }
+    armWriteIncoming(&w, &machine, &unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        w.next = if i < unit.order.len() { unit.order.at(i) } else { unit.blocks.len() }
+        if w.heads.at(id) != 0 {
+            const inside = machine.stream.len() % 16
+            if inside != 0 { irPad(&machine, 16 - inside) }
+        }
+        w.offsets.set(id, machine.stream.len())
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            const before = machine.stream.len()
+            nativeNoteSpot(&machine, &unit, item.spot, item.site)
+            armWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
+            if named { irNoteTrail(&machine, item, at, before, w.stubs.len()) }
+            at += 1
+        }
+    }
+    i = 0
+    while i < w.jumps.len() {
+        const jump = w.jumps.take(i) else { panic("register jump is missing") }
+        i += 1
+        armPatchJump(&machine, jump, w.offsets.at(jump.goal))
+    }
+    armWriteStubs(&w, &machine, &unit, &function, input)
+}
+
+/// Write a unit and return the size of its frame.
+fn armEmitPart(
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String
+) u64 {
+    unit.arm = true
+    machine.known = irNumberDefinitions(&unit)
+    const allocation = irSettle(&unit)
+    irKnowSplits(&unit, &machine.known)
+    var framed = unit.resident || unit.traced || unit.storage != 0 || allocation.slotCount != 0 ||
+        allocation.saved != 0
+    if unit.calls.len() != 0 || irPassesOnStack(&unit) { framed = true }
+    // Panics call the runtime, but never return to code that needs X30.
+    var w = armWriter {
+        allocation = allocation
+        offsets = zeroWords(unit.blocks.len())
+        framed = framed
+        resident = unit.resident
+        storage = unit.storage
+    }
+    w.outgoing = armOutgoing(&unit)
+    const saved = armSaved(&w).len()
+    w.size = firAlignUp(96 + w.storage + (w.allocation.slotCount + saved) * 8, 16)
+    w.far = unit.instructions.len() > 2000
+    w.heads = irLoopHeads(&unit)
+    machine.lined = irHasLoops(&unit)
+    armWriteBody(&w, &machine, &unit, &function, input)
+    var form u64 = 0
+    if framed { form = if unit.resident { 2 } else { 1 } }
+    const first = irFrameOffset(w.storage + (w.allocation.slotCount + 1) * 8)
+    nativeNotePart(&machine, w.origin, w.opening, form, w.allocation.saved,
+        irOpposite(first), w.outgoing)
+    const size = w.size
+    if unit.names.len() != 0 {
+        var placer = nativePlacer {
+            storage = w.storage
+            arm = true
+            start = w.origin
+            end = machine.stream.len()
+            steady = true
+        }
+        nativeNoteValues(&machine, &unit, &w.allocation, &placer)
+    }
+    size
+}
+
+/// Point a call, or the two instructions of an address, at a place of the section.
+fn armRelative(&machine nativeMachine, at u64, target u64, form armForm) void {
+    if machine.failed return
+    match form {
+        Call: {
+            armPatchJump(&machine, armJump { at = at word = armCall(0) goal = 0 }, target)
+            return
+        }
+        Address: armPatchPage(&machine, at, target % 4096, 0, target)
+        Constant: armPatchPage(&machine, at, target % 4096 / 8, 0x40, target)
+    }
+}
+
+/// How code names a place of its section.
+enum armForm {
+    Call
+    Address
+    // A load of eight bytes.
+    Constant
+}
+
+/// The first instruction gets the distance in pages. The second one keeps its
+/// registers, and the base X16 puts a two into the bits below the literal.
+fn armPatchPage(
+    &machine nativeMachine,
+    at u64,
+    inside u64,
+    above u64,
+    target u64
+) void {
+    const pages = irDisplace(target / 4096, irOpposite(at / 4096))
+    x64PatchWord(&machine, at,
+        0x90000010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5))
+    machine.stream.data.SetByte(at + 5, 2 | ((inside & 63) << 2)) else error {
+        discard error
+        machine.failed = true
+        return
+    }
+    machine.stream.data.SetByte(at + 6, above | (inside >> 6)) else error {
+        discard error
+        machine.failed = true
+        return
+    }
+}
+
+/// Turn the address of a function into a load from the global offset table.
+fn armUseTable(&machine nativeMachine, at u64) void {
+    machine.stream.data.SetByte(at + 6, 0x40) else error {
+        discard error
+        machine.failed = true
+        return
+    }
+    machine.stream.data.SetByte(at + 7, 0xf9) else error {
+        discard error
+        machine.failed = true
+        return
+    }
+}
+
+/// Write a line into the two instructions that load it.
+fn armPatchLine(&machine nativeMachine, at u64, line u64) void {
+    x64PatchWord(&machine, at, armMoveWord(2, false, 16, line & 0xffff, 0))
+    if line > 0xffff {
+        x64PatchWord(&machine, at + 4, armMoveWord(3, false, 16, line >> 16, 1))
+    }
+}

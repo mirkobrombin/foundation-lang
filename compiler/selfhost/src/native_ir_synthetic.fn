@@ -1,0 +1,617 @@
+package foundation.compiler
+
+/// Functions whose bodies the compiler writes: the steps of workflows, the
+/// events of state machines, and the closures that the runtime keeps for shared
+/// and local values.
+fn irSyntheticBody(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    match replace function.stateTransition with .None {
+        Some(found): {
+            var transition = found
+            const done = irTransition(&b, &machine, &program, &function, &transition)
+            function.stateTransition = .Some(transition)
+            return done
+        }
+        None: {}
+    }
+    match replace function.stateTimeout with .None {
+        Some(found): {
+            var timer = found
+            const done = irTimeout(&b, &machine, &program, &function, &timer)
+            function.stateTimeout = .Some(timer)
+            return done
+        }
+        None: {}
+    }
+    match replace function.workflow with .None {
+        Some(found): {
+            var workflow = found
+            const done = irWorkflow(&b, &machine, &program, &function, &workflow)
+            function.workflow = .Some(workflow)
+            return done
+        }
+        None: {}
+    }
+    match sharedRuntimeOperation(function) {
+        Some(open): {
+            if open return irKeepClosure(&b, &machine, &program, &function)
+            return irVisitClosure(&b, &machine, &program, &function,
+                "fdn_shared_invoke", "fdn_shared_environment")
+        }
+        None: {}
+    }
+    const operation = localRuntimeOperation(function)
+    if operation == 3 {
+        return irVisitClosure(&b, &machine, &program, &function,
+            "fdn_local_invoke", "fdn_local_environment")
+    }
+    irLocalValue(&b, &machine, &program, &function, operation == 2)
+}
+
+/// The word of a parameter.
+fn irParameterWord(&b irBuilder, &function firFunction, index u64) Option<irValue> {
+    if index >= function.parameters.len() return .None
+    const place = irBoundPlace(&b, cU64At(&function.parameters, index)) else { return .None }
+    .Some(irReadWord(&b, place, .U64))
+}
+
+/// The environment, the code and the routine of a function value.
+fn irClosureParts(&b irBuilder, place irMemory) irValues {
+    var parts = irValues {}
+    discard parts.add(irLoad(&b, place, .U64))
+    discard parts.add(irLoad(&b, irShifted(place, 8), .U64))
+    discard parts.add(irLoad(&b, irShifted(place, 16), .U64))
+    parts
+}
+
+/// The parts of a parameter that holds a function value.
+fn irParameterParts(&b irBuilder, &function firFunction, index u64) Option<irValues> {
+    if index >= function.parameters.len() return .None
+    const place = irBoundPlace(&b, cU64At(&function.parameters, index)) else { return .None }
+    match place {
+        Memory(address): .Some(irClosureParts(&b, address))
+        Register(first): { discard first return .None }
+    }
+}
+
+fn irKeepClosure(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    if function.parameters.len() != 1 || function.returnType.kind != .Usize return false
+    const parts = irParameterParts(&b, &function, 0) else { return false }
+    var words = parts
+    const handle = irRuntimeCall(&b, "fdn_shared_open", &words, true)
+    var drops = newArena<u64>()
+    irDepart(&b, &machine, &program, &function, handle, irValue {}, true, &drops)
+}
+
+/// Pass the visitor to the closure that a runtime handle keeps.
+fn irVisitClosure(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    invoke String,
+    environment String
+) bool {
+    if function.parameters.len() != 2 || function.returnType.kind != .Void return false
+    const found = irParameterWord(&b, &function, 0) else { return false }
+    const handle = b.hold(found)
+    const local = cU64At(&function.parameters, 1)
+    var type = cLocalTypeAt(&function, local)
+    const visitor = irPassOn(&b, &machine, &program, local, &type) else { return false }
+    var words = irValues {}
+    discard words.add(handle)
+    const code = irRuntimeCall(&b, invoke, &words, true)
+    const context = irRuntimeCall(&b, environment, &words, true)
+    var types = newArena<semanticType>()
+    discard types.add($type)
+    var values = newArena<irPassed>()
+    discard values.add(visitor)
+    var extra = irValues {}
+    discard extra.add(code)
+    discard extra.add(irValue {})
+    var nothing = copySemanticType(&function.returnType)
+    const entry = irCall { entry = .Code leaf = true }
+    const called = irPublicCall(&b, &machine, &program, entry, .Some(context), &types, &values,
+        &extra, &nothing, .Nothing, .None) else { return false }
+    discard called
+    var drops = newArena<u64>()
+    irDepart(&b, &machine, &program, &function, irValue {}, irValue {}, false, &drops)
+}
+
+/// The code of the initializer is the key of a thread-local or task-local value.
+fn irLocalValue(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    install bool
+) bool {
+    const count u64 = if install { 3 } else { 2 }
+    if function.parameters.len() != count || function.returnType.kind != .Usize return false
+    const initializer = irParameterParts(&b, &function, 0) else { return false }
+    var key = initializer
+    const scope = irParameterWord(&b, &function, 1) else { return false }
+    var words = irValues {}
+    discard words.add(key.at(1))
+    discard words.add(scope)
+    if install {
+        const parts = irParameterParts(&b, &function, 2) else { return false }
+        irJoinWords(&words, $parts)
+    }
+    const symbol = if install { "fdn_local_install" } else { "fdn_local_find" }
+    const handle = irRuntimeCall(&b, symbol, &words, true)
+    var drops = newArena<u64>()
+    irDepart(&b, &machine, &program, &function, handle, irValue {}, true, &drops)
+}
+
+fn irJoinWords(&words irValues, $more irValues) void {
+    var rest = more
+    var i u64 = 0
+    while i < rest.len() {
+        discard words.add(rest.at(i))
+        i += 1
+    }
+}
+
+/// Continue in one of two blocks, depending on whether a state is in a list.
+fn irStateTest(
+    &b irBuilder,
+    &machine nativeMachine,
+    local u64,
+    declaration u64,
+    &variants arena<u64>,
+    yes u64,
+    no u64
+) bool {
+    const place = irBoundPlace(&b, local) else { return false }
+    const subject = irSubjectAt(&b, &machine, place, declaration, false)
+    const tag = b.hold(subject.tag)
+    var i u64 = 0
+    while i < variants.len() {
+        const next = b.reserve(b.weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = false
+            left = tag
+            right = irValue { literal = cU64At(&variants, i) }
+        }, yes, next)
+        b.begin(next)
+        i += 1
+    }
+    b.jump(no)
+    true
+}
+
+fn irTransition(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &transition firStateTransitionFunction
+) bool {
+    var plan = firTransitionPlan(&program, &function, &transition)
+    const accepted = b.reserve(b.weight, false)
+    const rejected = b.reserve(b.weight / 64, true)
+    const id = plan.machine.declaration
+    var held = copySemanticType(&plan.machine)
+    const storage = nativeStorageFor(&machine, &program, &held, 0) else { return false }
+    if !irStateTest(&b, &machine, plan.receiver, id, &transition.sourceVariants,
+        accepted, rejected) return false
+    b.begin(accepted)
+    const place = irBoundPlace(&b, plan.receiver) else { return false }
+    const state = match place {
+        Memory(address): address
+        Register(first): { discard first return false }
+    }
+    if nativeManaged(&machine, storage.cleanup) && !irDropAt(&b, &machine, state, storage) return false
+    irStore(&b, state, 4, irValue { literal = transition.destinationVariant })
+    match transition.destinationParameter {
+        None: {}
+        Some(local): {
+            var payload = firEnumPayloadType(&program, id, transition.destinationVariant)
+            const target = irShifted(state, cU64At(&machine.variantOffsets, id))
+            if !irStorePayload(&b, &machine, &program, local, &payload, target) return false
+        }
+    }
+    const none = irZero(&b)
+    if !irDepart(&b, &machine, &program, &function, irValue {}, none, true, &plan.accepted) {
+        return false
+    }
+    b.begin(rejected)
+    const first = irZero(&b)
+    irDepart(&b, &machine, &program, &function, irValue { literal = 1 }, first, true,
+        &plan.rejected)
+}
+
+/// A register that holds zero, for the second word of a result.
+fn irZero(&b irBuilder) irValue { b.define(irInstruction { operation = .Copy }) }
+
+/// Move a parameter into the payload of a variant.
+fn irStorePayload(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    local u64,
+    &payload semanticType,
+    target irMemory
+) bool {
+    const place = irBoundPlace(&b, local) else { return false }
+    if irTagPayload(&machine, &payload) {
+        const tag = match place {
+            Register(first): irValue { register = first }
+            Memory(address): irLoad(&b, address, .U32)
+        }
+        irStore(&b, target, 4, tag)
+        return true
+    }
+    const carrier = irCarrierOf(&machine, &program, &payload)
+    irCopyPlace(&b, &machine, &program, carrier, place, .Memory(target))
+}
+
+fn irTimeout(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &timer firStateTimeoutFunction
+) bool {
+    const plan = firTimeoutPlan(&program, &function, &timer)
+    const yes = b.reserve(b.weight, false)
+    const no = b.reserve(b.weight, false)
+    const local = plan.local
+    const id = plan.machine.declaration
+    if !irStateTest(&b, &machine, local, id, &timer.sourceVariants, yes, no) return false
+    var drops = newArena<u64>()
+    b.begin(yes)
+    const duration = b.define(irInstruction { operation = .Copy literal = timer.nanoseconds })
+    if !irDepart(&b, &machine, &program, &function, irValue { literal = 1 }, duration, true, &drops) {
+        return false
+    }
+    b.begin(no)
+    const none = irZero(&b)
+    irDepart(&b, &machine, &program, &function, irValue {}, none, true, &drops)
+}
+
+/// Call a step with the value in a place and leave its result in another.
+fn irStepCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    input irMemory,
+    result irMemory
+) bool {
+    var target = cFunctionAt(&program, id)
+    if target.parameters.len() != 1 return false
+    const parameter = cU64At(&target.parameters, 0)
+    var type = cLocalTypeAt(&target, parameter)
+    var values = newArena<irPassed>()
+    if monomorphU64Present(irLentTarget(&type)) {
+        discard values.add(irPassed { argument = .Loan(.Memory(input)) })
+    } else {
+        match irCarrierOf(&machine, &program, &type) {
+            Word(kind): {
+                const word = irLoad(&b, input, kind)
+                discard values.add(irPassed { argument = .Word(word) kind = kind })
+            }
+            Fields(shape): {
+                const plan = irShapePlan(&machine, &program, shape) else { return false }
+                const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+                if !irCopyFields(&b, &machine, &program, shape, .Memory(input),
+                    .Register(first)) { return false }
+                discard values.add(irPassed {
+                    argument = .Fields(first)
+                    compound = true
+                    shape = shape
+                })
+            }
+            Memory(storage): {
+                const string = type.kind == .StringValue
+                discard values.add(irPassed {
+                    argument = .Memory(input)
+                    storage = storage
+                    string = string
+                })
+            }
+            _: { return false }
+        }
+    }
+    const entry = irCall { function = id }
+    var extra = irValues {}
+    const span = b.place
+    var returned = copySemanticType(&target.returnType)
+    match irCarrierOf(&machine, &program, &returned) {
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return false }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            if !irValuePresent(irDirectCall(&b, &machine, &program, entry, &values, &extra,
+                    &returned, .Fields(first), span)) return false
+            irCopyFields(&b, &machine, &program, shape, .Register(first), .Memory(result))
+        }
+        Memory(storage): {
+            discard storage
+            irValuePresent(irDirectCall(&b, &machine, &program, entry, &values, &extra,
+                    &returned, .Memory(result), span))
+        }
+        _: false
+    }
+}
+
+/// Run a step until it succeeds or no attempt is left.
+fn irStep(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &step firWorkflowStep,
+    input irMemory,
+    result irMemory
+) bool {
+    const id = step.function
+    if step.attempts <= 1 {
+        return irStepCall(&b, &machine, &program, id, input, result)
+    }
+    var target = cFunctionAt(&program, id)
+    var returned = copySemanticType(&target.returnType)
+    const attempt = b.register()
+    b.move(attempt, irValue {})
+    const weight = b.weight
+    const inner = if weight >= 16777216 { weight } else { weight * 8 }
+    const before = b.reserve(weight, false)
+    const after = b.reserve(weight, false)
+    const exit = b.reserve(weight, false)
+    irKeepBlock(&b, before)
+    irKeepBlock(&b, after)
+    const outer = b.loop
+    b.loop = b.unit.loops.add(irLoopEdges { parent = outer before = before after = after }) + 1
+    const body = b.reserve(inner, false)
+    discard b.unit.heads.add(body)
+    const failed = b.reserve(inner, true)
+    const again = b.reserve(inner, true)
+    const inside = replace b.loop with outer
+    b.jump(before)
+    b.begin(before)
+    b.jump(body)
+    b.loop = inside
+    b.begin(body)
+    if !irStepCall(&b, &machine, &program, id, input, result) return false
+    const tag = irLoad(&b, result, .U32)
+    irBranch(&b, irComparison {
+        condition = 0x84
+        wide = false
+        left = tag
+        right = irValue {}
+    }, after, failed)
+    b.begin(failed)
+    irBranch(&b, irComparison {
+        condition = 0x83
+        wide = false
+        left = irValue { register = attempt }
+        right = irValue { literal = step.attempts - 1 }
+    }, after, again)
+    b.begin(again)
+    const storage = nativeStorageFor(&machine, &program, &returned, 0) else { return false }
+    if nativeManaged(&machine, storage.cleanup) &&
+        !irDropAt(&b, &machine, result, storage) return false
+    var words = irValues {}
+    discard words.add(irValue { register = attempt })
+    discard irRuntimeCall(&b, "fdn_retry_wait", &words, false)
+    const more = b.define(irInstruction { operation = .Add left = attempt literal = 1 })
+    b.move(attempt, more)
+    b.jump(body)
+    b.loop = outer
+    b.begin(after)
+    b.jump(exit)
+    b.begin(exit)
+    true
+}
+
+fn irWorkflow(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &workflow firWorkflowFunction
+) bool {
+    if function.parameters.len() != 1 || workflow.steps.len() == 0 return false
+    const undoes = match workflow.kind { Saga: true Pipeline: false }
+    const id = function.returnType.declaration
+    var whole = copySemanticType(&function.returnType)
+    const form = nativeStorageFor(&machine, &program, &whole, 0) else { return false }
+    const origin = irWorkflowInput(&b, &machine, &program, &function) else { return false }
+    var input = origin
+    const size = cU64At(&machine.variantBytes, id)
+    if size < form.stride return false
+    const pointer = irResultPointer(&b)
+    const output = if pointer.register != 0 { irBehind(pointer) } else { b.claimAligned(size, form.alignment) }
+    irClearBytes(&b, output, size)
+    const data = irShifted(output, cU64At(&machine.variantOffsets, id))
+    var failure = data
+    if undoes {
+        if !irKnown(&machine, &program, &workflow.failureType) return false
+        failure = irShifted(data, cU64At(&machine.variantOffsets, workflow.failureType.declaration))
+    }
+    var errorType = copySemanticType(&workflow.errorType)
+    const error = irMessageStorage(&machine, &program, &errorType) else { return false }
+    const done = b.reserve(b.weight, false)
+    var failures = newArena<u64>()
+    var previous = nativeStorage { stride = 0 }
+    var index u64 = 0
+    while index < workflow.steps.len() {
+        var step = cWorkflowStepAt(&workflow, index)
+        var target = cFunctionAt(&program, step.function)
+        var returned = copySemanticType(&target.returnType)
+        const variant = returned.declaration
+        if !irKnown(&machine, &program, &returned) return false
+        const result = b.claim(cU64At(&machine.variantBytes, variant))
+        if !irStep(&b, &machine, &program, &step, input, result) return false
+        if previous.stride != 0 && nativeManaged(&machine, previous.cleanup) &&
+            !irDropAt(&b, &machine, input, previous) return false
+        const payload = irShifted(result, cU64At(&machine.variantOffsets, variant))
+        const failed = b.reserve(b.weight / 64, true)
+        const good = b.reserve(b.weight, false)
+        const undo = b.reserve(b.weight / 64, true)
+        discard failures.add(undo)
+        const tag = irLoad(&b, result, .U32)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = false
+            left = tag
+            right = irValue {}
+        }, good, failed)
+        b.begin(failed)
+        irStore(&b, output, 4, irValue { literal = 1 })
+        irCopyBytes(&b, payload, failure, error.stride)
+        b.jump(undo)
+        b.begin(good)
+        index += 1
+        var success = firEnumPayloadType(&program, variant, 0)
+        if success.kind == .Invalid || success.kind == .Void { continue }
+        const storage = irMessageStorage(&machine, &program, &success) else { return false }
+        if index == workflow.steps.len() {
+            irCopyBytes(&b, payload, data, storage.stride)
+            break
+        }
+        if undoes return false
+        input = payload
+        previous = storage
+    }
+    b.jump(done)
+    if undoes {
+        if !irCompensate(&b, &machine, &program, &workflow, &failures, origin, data, done) return false
+    } else {
+        while index != 0 {
+            index -= 1
+            b.begin(cU64At(&failures, index))
+            b.jump(done)
+        }
+    }
+    b.begin(done)
+    var drops = newArena<u64>()
+    if pointer.register != 0 {
+        return irDepart(&b, &machine, &program, &function, pointer, irValue {}, true, &drops)
+    }
+    if nativeVariantType(&machine, &function.returnType) {
+        const tag = irLoad(&b, output, .U32)
+        const word = irLoad(&b, data, irUnsignedKind(cU64At(&machine.variantWidths, id)))
+        return irDepart(&b, &machine, &program, &function, tag, word, true, &drops)
+    }
+    const first = irLoad(&b, output, .U64)
+    const second = if form.stride > 8 { irLoad(&b, irShifted(output, 8), .U64) } else { irValue {} }
+    irDepart(&b, &machine, &program, &function, first, second, true, &drops)
+}
+
+/// Make sure that the places of an enum are planned.
+fn irKnown(&machine nativeMachine, &program firProgram, &type semanticType) bool {
+    if type.kind != .EnumValue return false
+    match nativeStorageFor(&machine, &program, &type, 0) {
+        Some(found): { discard found true }
+        None: false
+    }
+}
+
+/// The input of a workflow, in memory.
+fn irWorkflowInput(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) Option<irMemory> {
+    const local = cU64At(&function.parameters, 0)
+    var type = cLocalTypeAt(&function, local)
+    const place = irBoundPlace(&b, local) else { return .None }
+    const first = match place {
+        Memory(address): { return .Some(address) }
+        Register(register): register
+    }
+    var held = irValueType(&type)
+    match irCarrierOf(&machine, &program, &held) {
+        Word(kind): {
+            const slot = b.claim(8)
+            irStore(&b, slot, irWidth(kind), irValue { register = first })
+            .Some(slot)
+        }
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            const slot = b.claim(plan.size)
+            if !irCopyFields(&b, &machine, &program, shape, .Register(first), .Memory(slot)) {
+                return .None
+            }
+            .Some(slot)
+        }
+        _: .None
+    }
+}
+
+/// Undo the steps that succeeded, the last one first, and collect the errors
+/// of those that cannot be undone.
+fn irCompensate(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &workflow firWorkflowFunction,
+    &failures arena<u64>,
+    input irMemory,
+    failure irMemory,
+    done u64
+) bool {
+    const record = workflow.failureDetailsType.declaration
+    const plan = nativeRecordLayout(&machine, &program, record, 0) else { return false }
+    if plan.count != 3 return false
+    const original = irFieldAt(&machine, plan, 0)
+    const count = irFieldAt(&machine, plan, 1)
+    const errors = irFieldAt(&machine, plan, 2)
+    if original.offset != 0 || count.stride != 8 || original.stride != errors.stride return false
+    const details = irShifted(
+        failure, cU64At(&machine.variantOffsets, workflow.failureType.declaration))
+    var errorType = copySemanticType(&workflow.errorType)
+    const error = irMessageStorage(&machine, &program, &errorType) else { return false }
+    var index = failures.len()
+    var maximum u64 = 0
+    while index != 0 {
+        index -= 1
+        const label = cU64At(&failures, index)
+        b.jump(label)
+        b.begin(label)
+        if index == 0 break
+        const step = cWorkflowStepAt(&workflow, index - 1)
+        const id = step.compensation else { continue }
+        maximum += 1
+        if maximum > errors.count return false
+        var target = cFunctionAt(&program, id)
+        var returned = copySemanticType(&target.returnType)
+        if !irKnown(&machine, &program, &returned) return false
+        const result = b.claim(cU64At(&machine.variantBytes, returned.declaration))
+        if !irStepCall(&b, &machine, &program, id, input, result) return false
+        const failed = b.reserve(b.weight / 2 + 1, true)
+        const next = b.reserve(b.weight, true)
+        const tag = irLoad(&b, result, .U32)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = false
+            left = tag
+            right = irValue {}
+        }, next, failed)
+        b.begin(failed)
+        irStore(&b, failure, 4, irValue { literal = 1 })
+        const place = irShifted(details, count.offset)
+        const known = b.hold(irLoad(&b, place, .U64))
+        const more = b.define(irInstruction { operation = .Add left = known.register literal = 1 })
+        irStore(&b, place, 8, more)
+        const source = irShifted(result, cU64At(&machine.variantOffsets, returned.declaration))
+        const slot = irElement(&b, irShifted(details, errors.offset), known, errors.stride)
+        irCopyBytes(&b, source, slot, error.stride)
+        b.jump(next)
+        b.begin(next)
+    }
+    b.jump(done)
+    true
+}

@@ -220,6 +220,8 @@ enum linkKind {
     Relocated
     Data
     Zero
+    // Not loaded, but part of the file.
+    Debug
 }
 
 fn linkKindNumber(kind linkKind) u64 {
@@ -239,6 +241,7 @@ fn linkKindNumber(kind linkKind) u64 {
         Relocated: 12
         Data: 13
         Zero: 14
+        Debug: 15
     }
 }
 
@@ -249,7 +252,11 @@ fn linkSectionKind(kind u64, flags u64, name u64, length u64) Option<linkKind> {
     // execute, merge, strings, information and threads.
     if (flags | 0x477) != 0x477 && (flags & 2) != 0 return .None
     if (flags & 2) == 0 {
-        // Debugging data and code for link time optimization need a full linker.
+        // Plain debugging data moves along, while compressed or grouped data and
+        // code for link time optimization need a full linker.
+        if linkStarts(name, length, ".debug_") && kind == 1 && (flags | 0x30) == 0x30 {
+            return .Some(.Debug)
+        }
         if linkStarts(name, length, ".debug") || linkStarts(name, length, ".zdebug") ||
             linkStarts(name, length, ".gnu.") || linkStarts(name, length, ".stab") || kind == 17 return .None
         if linkNamed(name, length, ".note.GNU-stack") && (flags & 4) != 0 return .None

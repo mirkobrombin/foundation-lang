@@ -1,0 +1,122 @@
+package foundation.compiler
+
+/// Questions about types that every part of this backend asks.
+
+fn nativeExtendOpcode(kind semanticTypeKind) u64 {
+    match kind {
+        I8: 0xbe0f
+        U8: 0xb60f
+        I16: 0xbf0f
+        U16: 0xb70f
+        _: 0
+    }
+}
+
+fn nativeScalar(kind semanticTypeKind) bool {
+    nativeExtendOpcode(kind) != 0 || kind == .I32 || kind == .U32 ||
+        kind == .Usize || kind == .U64 || kind == .I64 ||
+        kind == .Isize || kind == .Bool
+}
+
+fn nativeValueWord(kind semanticTypeKind) bool {
+    nativeScalar(kind) || firFloatingKind(kind) || kind == .Raw || kind == .RawConst
+}
+
+fn nativeSliceType(&type semanticType) bool {
+    const kind = firSliceElement(&type) else { return false }
+    kind != .Invalid && kind != .Void
+}
+
+fn nativeScalarLoan(&type semanticType) bool {
+    const kind = firLoanKind(&type) else { return false }
+    nativeValueWord(kind)
+}
+
+/// A loan of a channel end, a task, or a C function pointer.
+fn nativeHandleLoan(&type semanticType) bool {
+    if (type.kind != .View && type.kind != .Edit) || type.arguments.len() != 1 return false
+    var target = semanticTypeArgument(&type, 0)
+    nativeEndpoint(target.kind) || target.kind == .Task || isCSemanticFunction(&target)
+}
+
+fn nativeArrayLoan(&type semanticType) bool {
+    const kind = firLoanKind(&type) else { return false }
+    kind == .Array
+}
+
+/// The array or slice behind a value, without its loan or its owner.
+fn nativeSequenceType(&type semanticType) semanticType {
+    var sequence = if type.kind == .View || type.kind == .Edit {
+        semanticTypeArgument(&type, 0)
+    } else {
+        copySemanticType(&type)
+    }
+    if sequence.kind != .Own || sequence.arguments.len() != 1 return sequence
+    semanticTypeArgument(&sequence, 0)
+}
+
+fn nativeElementStride(&type semanticType) Option<u64> {
+    if type.arguments.len() != 1 return .None
+    const element = semanticTypeArgument(&type, 0)
+    if !nativeValueWord(element.kind) return .None
+    firScalarBytes(element.kind, 64)
+}
+
+fn x64IndexScale(stride u64) u64 {
+    if stride == 1 return 0
+    if stride == 2 return 0x40
+    if stride == 4 return 0x80
+    if stride == 8 return 0xc0
+    panic("invalid x86 index stride")
+}
+
+fn nativeCodeType(&type semanticType) bool {
+    type.kind == .Function && !isCSemanticFunction(&type)
+}
+
+/// The language checks the layout of each record that a C signature lends.
+fn nativeCallbackSignature(&plan firCallable) bool {
+    var result = semanticTypeArgument(&plan.signature, 0)
+    if !nativeValueWord(result.kind) && result.kind != .Void &&
+        result.kind != .StringValue && !isCSemanticFunction(&result) return false
+    var i u64 = 1
+    while i <= plan.fixed {
+        var parameter = semanticTypeArgument(&plan.signature, i)
+        if !nativeValueWord(parameter.kind) && !nativeWordEdit(&parameter) &&
+            !firStringView(&parameter) && !firRecordLoan(&parameter) &&
+            !isCSemanticFunction(&parameter) return false
+        i += 1
+    }
+    true
+}
+
+fn nativeStringLoanType(&type semanticType) bool {
+    const kind = firLoanKind(&type) else { return false }
+    kind == .StringValue
+}
+
+/// A loan of a function value holds the address of its three words.
+fn nativeCodeLoan(&type semanticType) bool {
+    if type.kind != .View && type.kind != .Edit || type.arguments.len() != 1 return false
+    var target = semanticTypeArgument(&type, 0)
+    nativeCodeType(&target)
+}
+
+fn nativeWordEdit(&type semanticType) bool {
+    if type.kind != .Edit return false
+    const kind = firLoanKind(&type) else { return false }
+    nativeValueWord(kind) || kind == .StringValue
+}
+
+fn nativeOwnerLoan(&type semanticType) bool {
+    const kind = firLoanKind(&type) else { return false }
+    kind == .Own
+}
+
+fn nativeOwnerView(&type semanticType) bool {
+    type.kind == .View && nativeOwnerLoan(&type)
+}
+
+fn nativeEndpoint(kind semanticTypeKind) bool {
+    kind == .Sender || kind == .Receiver
+}

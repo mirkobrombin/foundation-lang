@@ -17,7 +17,7 @@ endfunction()
 
 function(check_entry name expected)
     check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o main.o)
-    check_status(0 "${CC}" main.o -o program)
+    check_status(0 "${CC}" main.o "${RUNTIME}" -pthread -ldl -lm -o program)
     check_status("${expected}" "${WORK}/program")
 endfunction()
 
@@ -227,6 +227,97 @@ check_acceptance_cases()
 check_evaluation(forward "drop guard\ndrop guard\ndrop guard\ndrop guard\nresult\ndrop result\n")
 check_evaluation(sequenceborrow "abcd\nxyz\ndrop owned\nok\n")
 check_evaluation(recordstride "")
+check_evaluation(cdatawrite "scalar ok
+i32 element ok
+i32 computed ok
+u64 element ok
+u64 compound ok
+field ok
+element field ok
+element record ok
+pointer ok
+pointer element ok
+pointer computed ok
+pointer target ok
+pointer first ok
+")
+check_evaluation(cdatatable "null\nnull\ndisplay\nregistry\ndisplay\nregistry\n")
+check_evaluation(rawplace "nested element ok
+through next ok
+record in array ok
+flag ok
+sum ok
+edit slice ok
+borrow ok
+edit record ok
+loop ok
+copy ok
+whole row ok
+replace ok
+address of element ok
+address of record ok
+whole copy ok
+whole store ok
+")
+check_evaluation(genericpresent "")
+check_evaluation(arrayoption "ab/cd\nnone\nx1\ny2 three\nm1+n2\n")
+check_evaluation(endpointloan "<five>\n<edit>\n<s1>\n")
+check_evaluation(contractcapture "area!area!\n")
+check_evaluation(localedit "text value\ncdef\nab\ninner none\ngreen\n")
+check_evaluation(genericslot "ab!\nwx?\n")
+check_evaluation(ownerequal "different
+different
+itself
+drop
+drop
+different
+drop
+different
+different
+different
+drop
+drop
+")
+check_evaluation(selfcompare "n\norder\nx\nnan\nfield\nword\nshade\nflag\n")
+check_evaluation(loopexit "early\nstop\nskip\n")
+check_evaluation(loopleave "left\n")
+check_evaluation(realmoves "moved\n")
+check_evaluation(argumentexit "stop\ndrop a!\na!b!\ndrop b!\ndrop a!\n")
+check_evaluation(alignedvalues "")
+check_evaluation(alignedtasks "")
+check_evaluation(packedwords "")
+function(check_native_kinds name expected)
+    set(backends forge c)
+    if(WITH_LLVM)
+        list(APPEND backends llvm)
+    endif()
+    foreach(backend IN LISTS backends)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/${name}.fn"
+            --backend "${backend}"
+            --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/blocking_kinds.c" -o program)
+        execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+            OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+        if(NOT status STREQUAL "0" OR NOT output STREQUAL expected OR trace)
+            message(FATAL_ERROR "${name} (${backend}): ${status}, ${output}, ${trace}")
+        endif()
+    endforeach()
+endfunction()
+check_native_kinds(blockingkinds "1199
+-121 135 903 903 4294902663
+-121 135 903 903 4294902663
+-64633 18446744073709486983 -64633 18446744073709486983 true
+2.5 1.25
+-121 135 903 903
+3 false 6 10
+8.75 1.5 6 6
+scaled text
+scaled
+")
+check_native_kinds(callbackkinds "112.75\n42\n")
+check_native_kinds(pointerfactory "made here\nscaled\n")
+check_native_kinds(callbacktext "it is really big and scaled\nit is really small\n")
+check_native_kinds(rawoffset "")
 check_evaluation(loopscopes "")
 check_evaluation(terminalcount "")
 check_evaluation(editforward "read!!\n")

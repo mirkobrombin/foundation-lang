@@ -1,0 +1,44 @@
+package main
+
+import producer
+import std.text
+
+struct Mine implements producer.Named {
+    Value i32
+
+    fn Title(self, value i32) i32 {
+        if value == 3 { panic("mine title") }
+        value / self.Value
+    }
+    fn Label(self, word String, flag bool) String {
+        if flag { panic("mine " + word) }
+        word + "."
+    }
+}
+
+fn name(word String, value i32) String {
+    if value == 2 { panic("own function") }
+    word + "!"
+}
+fn half(value i32) i32 { 10 / value }
+
+fn main(args [String]) i32 {
+    const card = producer.Card { Value = 0 }
+    const mine = Mine { Value = 0 }
+    const limited = producer.Make(4)
+    const kind = text.Copy(args[0])
+    if kind == "read-shared" { discard producer.Read(card, 1) }
+    if kind == "twice-shared" { discard producer.Twice(card, 1) }
+    if kind == "label-shared" { print(producer.Label(card, true)) }
+    if kind == "read-own" { discard producer.Read(mine, 3) }
+    if kind == "twice-own" { discard producer.Twice(mine, 1) }
+    if kind == "twice-local" { discard mine.Twice(3) }
+    if kind == "twice-imported" { discard card.Twice(3) }
+    if kind == "label-own" { print(producer.Label(mine, true)) }
+    if kind == "function-own" { print(producer.Call(name, 2)) }
+    if kind == "function-shared" { print(producer.Call(producer.Name, 2)) }
+    if kind == "divide" { discard producer.Count(half, 0) }
+    if kind == "closure" { discard limited(5) }
+    if kind == "closure-inside" { discard producer.Count(producer.Make(4), 6) }
+    0
+}

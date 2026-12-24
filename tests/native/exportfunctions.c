@@ -22,6 +22,8 @@ static const char *expected_boundary;
 
 int32_t check_export_frame(void) {
     const fdn_frame *frame = fdn_frame_current();
+    if (!frame || !frame->native_boundary) return 1;
+    frame = frame->previous;
     if (!frame || frame->native_boundary) return 1;
     while (frame && !frame->native_boundary) frame = frame->previous;
     if (!frame || frame->previous || frame->package_name) return 2;

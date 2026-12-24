@@ -1,29 +1,42 @@
 package foundation.compiler
 
-struct nativeCaptureWord {
-    slot u64
-    offset u64
-}
-
 fn nativeCaptureAlias(kind semanticTypeKind) bool {
     nativeValueWord(kind) || kind == .EnumValue || kind == .StringValue ||
-        kind == .StructValue || kind == .Array
+        kind == .StructValue || kind == .Array || kind == .Function
 }
 
 fn nativePlainAggregate(kind semanticTypeKind) bool {
     kind == .StructValue || kind == .Array || kind == .EnumValue
 }
 
+fn nativeOneWordHandle(kind semanticTypeKind) bool {
+    kind == .Own || kind == .Task || nativeEndpoint(kind)
+}
+
 /// A handle that a closure can replace stays in the slot of its owner.
 fn nativeCaptureHandle(&type semanticType, mode firCaptureMode) bool {
-    cCaptureModeEdit(mode) && (type.kind == .Own || type.kind == .Function)
+    cCaptureModeEdit(mode) && nativeOneWordHandle(type.kind)
 }
 
 /// A loan in one word, or a slice in two, that a closure copies when it starts.
 fn nativeCaptureLoan(&type semanticType) bool {
     firRecordLoan(&type) || firEnumLoan(&type) || nativeScalarLoan(&type) ||
-        nativeStringLoanType(&type) || nativeArrayLoan(&type) || nativeCodeEdit(&type) ||
-        nativeOwnerView(&type) || nativeSliceType(&type)
+        nativeStringLoanType(&type) || nativeArrayLoan(&type) || nativeCodeLoan(&type) ||
+        nativeOwnerView(&type) || nativeSliceType(&type) || nativeBorrowedContract(&type) ||
+        nativeHandleLoan(&type)
+}
+
+/// Where a capture starts behind the ones before it. A block of memory promises
+/// sixteen bytes.
+fn nativeCapturePlace(
+    &machine nativeMachine,
+    &type semanticType,
+    mode firCaptureMode,
+    offset u64
+) u64 {
+    if cCaptureModeView(mode) || cCaptureModeEdit(mode) || nativeCopyWord(&type) return offset
+    const storage = nativeStagingStorage(&machine, &type) else { return offset }
+    if storage.alignment > 8 { firAlignUp(offset, 16) } else { offset }
 }
 
 fn nativeCaptureWidth(
@@ -36,283 +49,26 @@ fn nativeCaptureWidth(
     }
     match mode {
         View: {
-            if nativeCaptureLoan(&type) || nativeCodeType(&type) || type.kind == .Own {
-                return .Some(8)
-            }
+            if nativeCaptureLoan(&type) || nativeOneWordHandle(type.kind) return .Some(8)
         }
         Edit: {
             if nativeCaptureLoan(&type) || nativeCaptureHandle(&type, mode) return .Some(8)
         }
         Copy: {
             if nativeVariantType(&machine, &type) return .Some(16)
-            if nativeValueWord(type.kind) return .Some(8)
+            if nativeCopyWord(&type) return .Some(8)
             if nativePlainAggregate(type.kind) {
                 const storage = nativeStagingStorage(&machine, &type) else { return .None }
-                if storage.alignment > 8 || nativeManaged(&machine, storage.cleanup) return .None
+                if nativeManaged(&machine, storage.cleanup) return .None
                 return .Some(firAlignUp(storage.stride, 8))
             }
         }
         Own: {
-            if nativeValueWord(type.kind) return .Some(8)
-            if type.kind == .Function && !nativeCodeType(&type) return .None
+            if nativeCopyWord(&type) return .Some(8)
             const storage = nativeStagingStorage(&machine, &type) else { return .None }
-            if storage.alignment > 8 return .None
             return .Some(firAlignUp(storage.stride, 8))
         }
         _: {}
     }
     .None
-}
-
-fn nativeDropClosure(&machine nativeMachine) void {
-    x64(&machine, 0x3f8b48, 3)
-    x64(&machine, 0xff8548, 3)
-    const plain = x64Branch(&machine, 0x89)
-    x64(&machine, 0xdff748, 3)
-    x64(&machine, 0x0857ff, 3)
-    x64PatchHere(&machine, plain)
-}
-
-fn nativeInvokeClosure(&machine nativeMachine, slot u64, edited bool) void {
-    x64(&machine, 0x958b4c, 3)
-    x64(&machine, slot, 4)
-    if edited { x64(&machine, 0x128b4d, 3) }
-    x64(&machine, 0xd2854d, 3)
-    const plain = x64Branch(&machine, 0x89)
-    x64(&machine, 0xdaf749, 3)
-    x64(&machine, 0x12ff41, 3)
-    const done = x64Branch(&machine, 0xe9)
-    x64PatchHere(&machine, plain)
-    x64(&machine, 0xd2ff41, 3)
-    x64PatchHere(&machine, done)
-}
-
-/// Load one word of a copied capture into RAX.
-fn nativeCopyCapture(&machine nativeMachine, local u64, &type semanticType, word u64) void {
-    if nativeVariantType(&machine, &type) {
-        if word == 0 {
-            nativeVariantSlot(&machine, local, false)
-        } else {
-            x64(&machine, 0xd08948, 3)
-        }
-        return
-    }
-    if !nativePlainAggregate(type.kind) {
-        nativeTransfer(&machine, local, false, false)
-        return
-    }
-    const home = nativeSlot(&machine, local)
-    if nativeAlias(&machine, local) {
-        nativeLoadField(&machine, home, 8)
-        x64(&machine, 0x808b48, 3)
-        x64(&machine, word, 4)
-    } else {
-        nativeLoadField(&machine, home + word, 8)
-    }
-}
-
-fn nativeMakeClosure(
-    &machine nativeMachine,
-    &function firFunction,
-    &closure firClosureExpression,
-    count u64,
-    indirect bool
-) bool {
-    const after = x64Branch(&machine, 0xe9)
-    const destructor = machine.stream.len()
-    x64(&machine, 0x53, 1)
-    x64(&machine, 0xfb8948, 3)
-    var size u64 = 24
-    var i u64 = 0
-    while i < closure.captures.len() {
-        const item = closure.captures.take(i) else { return false }
-        closure.captures.restore(i, item)
-        var type = cLocalTypeAt(&function, item.local)
-        const width = nativeCaptureWidth(&machine, &type, item.mode) else { return false }
-        if cCaptureModeOwn(item.mode) && !nativeValueWord(type.kind) {
-            const storage = nativeStagingStorage(&machine, &type) else { return false }
-            x64(&machine, 0xbb8d48, 3)
-            x64(&machine, size, 4)
-            nativeSharedDrop(&machine, storage)
-        }
-        size += width
-        i += 1
-    }
-    x64(&machine, 0xdf8948, 3)
-    x64Call(&machine, "fdn_dealloc")
-    x64(&machine, 0xc35b, 2)
-    x64PatchHere(&machine, after)
-    nativePreserve(&machine, false, true)
-    x64(&machine, 0xe08948, 3)
-    x64(&machine, 0xf0e48348, 4)
-    x64(&machine, 0x5050, 2)
-    x64(&machine, 0xbf, 1)
-    x64(&machine, size, 4)
-    x64Call(&machine, "fdn_alloc")
-    x64(&machine, 0x24248b48, 4)
-    nativePreserve(&machine, false, false)
-    x64(&machine, 0xc18948, 3)
-    x64(&machine, 0x058d48, 3)
-    discard machine.sites.direct.add(nativeDirectSite {
-        offset = machine.stream.len()
-        function = closure.function
-        count = count
-        indirect = indirect
-        addressOnly = true
-    })
-    x64(&machine, 0, 4)
-    x64(&machine, 0x018948, 3)
-    x64(&machine, 0x058d48, 3)
-    const at = machine.stream.len()
-    x64(&machine, 0, 4)
-    x64Relative(&machine, at, destructor)
-    x64(&machine, 0x08418948, 4)
-    x64(&machine, 0x1041c6, 3)
-    x64(&machine, 0, 1)
-    i = 0
-    var offset u64 = 24
-    while i < closure.captures.len() {
-        const item = closure.captures.take(i) else { return false }
-        var type = cLocalTypeAt(&function, item.local)
-        const width = nativeCaptureWidth(&machine, &type, item.mode) else { return false }
-        var word u64 = 0
-        while word < width {
-            const slot = nativeSlot(&machine, item.local) + word
-            match item.mode {
-                Copy: {
-                    nativeCopyCapture(&machine, item.local, &type, word)
-                }
-                Own: {
-                    if nativeValueWord(type.kind) {
-                        nativeTransfer(&machine, item.local, false, false)
-                    } else {
-                        if nativeAlias(&machine, item.local) return false
-                        nativeLoadField(&machine, slot, 8)
-                        x64(&machine, 0x85c748, 3)
-                        x64(&machine, slot, 4)
-                        x64(&machine, 0, 4)
-                    }
-                }
-                _: {
-                    if nativeRegister(&machine, item.local) != 0 { return false }
-                    if nativeAlias(&machine, item.local) {
-                        nativeLoadField(&machine, slot, 8)
-                    } else {
-                        x64(&machine, 0x858d48, 3)
-                        x64(&machine, slot, 4)
-                    }
-                }
-            }
-            x64(&machine, 0x818948, 3)
-            x64(&machine, offset, 4)
-            offset += 8
-            word += 8
-        }
-        i += 1
-    }
-    x64(&machine, 0xc88948, 3)
-    x64(&machine, 0xd8f748, 3)
-    !machine.failed
-}
-
-/// Release a closure that runs only once as soon as it returns. The result registers stay.
-fn nativeSpendClosure(&machine nativeMachine, slot u64) void {
-    x64(&machine, 0x5250, 2)
-    x64(&machine, 0x10ec8348, 4)
-    x64(&machine, 0x2404110ff2, 5)
-    x64(&machine, 0x08244c110ff2, 6)
-    x64(&machine, 0xbd8d48, 3)
-    x64(&machine, slot, 4)
-    nativeDropClosure(&machine)
-    x64(&machine, 0x85c748, 3)
-    x64(&machine, slot, 4)
-    x64(&machine, 0, 4)
-    x64(&machine, 0x2404100ff2, 5)
-    x64(&machine, 0x08244c100ff2, 6)
-    x64(&machine, 0x10c48348, 4)
-    x64(&machine, 0x585a, 2)
-}
-
-/// A closure that gives a capture away must not release it again with its environment.
-fn nativeMovesLocal(&function firFunction, local u64) bool {
-    var i u64 = 0
-    while i < function.expressions.len() {
-        match nativeOperand(&function, i) {
-            Move(found): { if found.local == local return true }
-            _: {}
-        }
-        i += 1
-    }
-    false
-}
-
-fn nativeCaptureEntry(&machine nativeMachine, &function firFunction) bool {
-    if machine.environment == 0 return true
-    x64(&machine, 0x958b48, 3)
-    const environment = machine.environment
-    x64(&machine, environment, 4)
-    if firChangesCaptures(&function) {
-        x64(&machine, 0x00107a80, 4)
-        const free = x64Branch(&machine, 0x84)
-        x64Panic(&machine, function.sourceSpan, "closure called again while it changes its captures")
-        x64PatchHere(&machine, free)
-        x64(&machine, 0x011042c6, 4)
-        machine.captureGuard = true
-    }
-    var i u64 = 0
-    var offset u64 = 24
-    while i < function.locals.len() {
-        const local = i
-        i += 1
-        var item = cLocalAt(&function, local)
-        if !item.captured continue
-        if nativeRegister(&machine, local) != 0 return false
-        const mode = item.captureMode
-        const width = nativeCaptureWidth(&machine, &item.type, mode) else { return false }
-        var word u64 = 0
-        while word < width {
-            const slot = nativeSlot(&machine, local) + word
-            x64(&machine, 0x828b48, 3)
-            x64(&machine, offset, 4)
-            const borrowed = cCaptureModeView(mode) || cCaptureModeEdit(mode)
-            if borrowed &&
-                (nativeCaptureAlias(item.type.kind) || nativeCaptureHandle(&item.type, mode)) {
-                setArenaValue<u64>(&machine.registers, local, 127)
-            } else {
-                if borrowed {
-                    if nativeSliceType(&item.type) {
-                        x64(&machine, 0x08488b48, 4)
-                        x64(&machine, 0x8d8948, 3)
-                        x64(&machine, slot + 8, 4)
-                    }
-                    nativeReadPointer(&machine, 8)
-                }
-            }
-            x64(&machine, 0x858948, 3)
-            x64(&machine, slot, 4)
-            if !borrowed && (item.mutableBinding || nativeMovesLocal(&function, local)) {
-                discard machine.captureWrites.add(nativeCaptureWord { slot = slot offset = offset })
-            }
-            offset += 8
-            word += 8
-        }
-    }
-    !machine.failed
-}
-
-fn nativeCaptureExit(&machine nativeMachine) void {
-    if !machine.captureGuard && machine.captureWrites.len() == 0 return
-    x64(&machine, 0x958b48, 3)
-    const environment = machine.environment
-    x64(&machine, environment, 4)
-    var i u64 = 0
-    while i < machine.captureWrites.len() {
-        const entry = machine.captureWrites.take(i) else { machine.failed = true return }
-        machine.captureWrites.restore(i, entry)
-        nativeLoadField(&machine, entry.slot, 8)
-        x64(&machine, 0x828948, 3)
-        x64(&machine, entry.offset, 4)
-        i += 1
-    }
-    if machine.captureGuard { x64(&machine, 0x001042c6, 4) }
 }

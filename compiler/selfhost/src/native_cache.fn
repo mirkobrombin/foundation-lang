@@ -18,7 +18,12 @@ fn nativeUnitChecksum(key String, payload bytes.Bytes) Option<String> {
     .Some(packageDigestHex(digest))
 }
 
-fn nativeReadUnit(directory String, key String, &keys firCacheIndex) Option<nativeUnit> {
+fn nativeReadUnit(
+    directory String,
+    key String,
+    &keys firCacheIndex,
+    arm bool
+) Option<nativeUnit> {
     const file = path.Join(directory, key + ".fnu")
     const data = fs.ReadBytesSync(file, nativeUnitLimit() + 64) else { return .None }
     const length = data.Len() else { return .None }
@@ -28,7 +33,7 @@ fn nativeReadUnit(directory String, key String, &keys firCacheIndex) Option<nati
     const payload = data.Slice(64, length) else { return .None }
     const expected = nativeUnitChecksum(key, payload) else { return .None }
     if stored != expected return .None
-    nativeDecodeUnit(payload, &keys)
+    nativeDecodeUnit(payload, &keys, arm)
 }
 
 fn nativeWriteUnit(root fs.RootWriter, key String, payload bytes.Bytes) bool {
@@ -68,7 +73,7 @@ fn nativeOpenCache(&program firProgram, directory String) Option<own nativeCache
     const root = fs.OpenRoot(location) else { return .None }
     const compiler = process.Executable() else { return .None }
     var identity = firFingerprint {}
-    identity.string("native-v2/linux-x86_64-sysv-align16")
+    identity.string("native-v3/linux-align16")
     identity.string(program.targetArchitecture)
     identity.flag(program.targetWindows)
     identity.number(program.pointerBits)

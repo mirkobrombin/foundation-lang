@@ -1,0 +1,1094 @@
+package foundation.compiler
+
+import std.text
+
+/// Values that cross the border of a shared library. Its functions take the
+/// scalars of a value one by one, as LLVM passes a value of a compound type,
+/// so libraries of both backends serve programs of both.
+struct irCrossing {
+    passing irPassing
+    // A list of equal scalars that found no room closes its registers.
+    fullWords bool = false
+    fullReals bool = false
+
+    /// Whether the next scalar goes to the stack although registers are free.
+    fn next(&self, real bool) bool {
+        const stacked = if real { self.fullReals } else { self.fullWords }
+        discard self.passing.next(real, stacked)
+        stacked
+    }
+
+    /// Whether sixteen bytes go to the stack, where they start at a multiple of that.
+    fn spills(&self) bool { self.fullReals || self.passing.reals == 8 }
+
+    /// Close the registers of a kind when a list of scalars does not fit.
+    fn block(&self, real bool, count u64) bool {
+        const used = if real { self.passing.reals } else { self.passing.words }
+        const limit u64 = if real { 8 } else { irWordRegisters(self.passing.arm) }
+        if used + count <= limit && !(if real { self.fullReals } else { self.fullWords }) {
+            return false
+        }
+        if real { self.fullReals = true } else { self.fullWords = true }
+        true
+    }
+}
+
+enum irScalarClass {
+    Whole
+    Bit
+    Real
+    // Bytes that the payloads of an enum share, in a vector register.
+    Packed
+}
+
+/// One of the scalars of a value, and its place in the value. A scalar without
+/// a width stands for a variant that carries nothing.
+struct irScalar {
+    offset u64
+    width u64
+    class irScalarClass
+}
+
+fn irInVector(scalar irScalar) bool {
+    match scalar.class {
+        Real: true
+        Packed: true
+        _: false
+    }
+}
+
+fn irScalarAt(&scalars arena<irScalar>, index u64) irScalar {
+    const found = scalars.take(index) else { panic("scalar is missing") }
+    scalars.restore(index, found)
+    found
+}
+
+/// Take a value apart in the order of its parts.
+fn irAddScalars(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    offset u64,
+    &scalars arena<irScalar>
+) bool {
+    if scalars.len() > irWordLimit() return false
+    match type.kind {
+        Void: { return true }
+        StringValue: {
+            discard scalars.add(irScalar { offset = offset width = 8 class = .Whole })
+            discard scalars.add(irScalar { offset = offset + 8 width = 8 class = .Whole })
+            discard scalars.add(irScalar { offset = offset + 16 width = 1 class = .Bit })
+            return true
+        }
+        Array: {
+            var element = semanticTypeArgument(&type, 0)
+            const storage = nativeStorageFor(&machine, &program, &element, 0) else { return false }
+            const stride = storage.stride * storage.count
+            var i u64 = 0
+            while i < type.declaration {
+                if !irAddScalars(&machine, &program, &element, offset + i * stride, &scalars) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        StructValue: {
+            return irAddFields(&machine, &program, type.declaration, offset, &scalars)
+        }
+        EnumValue: {
+            return irAddVariants(&machine, &program, type.declaration, offset, &scalars)
+        }
+        _: {}
+    }
+    const pair = type.kind == .Channel || nativeSliceType(&type) || nativeBorrowedContract(&type)
+    if pair {
+        discard scalars.add(irScalar { offset = offset width = 8 class = .Whole })
+        discard scalars.add(irScalar { offset = offset + 8 width = 8 class = .Whole })
+        return true
+    }
+    if nativeCodeType(&type) {
+        var part u64 = 0
+        while part < 3 {
+            discard scalars.add(irScalar { offset = offset + part * 8 width = 8 class = .Whole })
+            part += 1
+        }
+        return true
+    }
+    const handle = type.kind == .Own || type.kind == .Task || nativeEndpoint(type.kind)
+    const width = if handle || type.kind == .View || type.kind == .Edit {
+        Option<u64>.Some(8)
+    } else { nativeMemberWidth(&type) }
+    const bytes = width else { return false }
+    const class irScalarClass = if type.kind == .Bool { irScalarClass.Bit } else {
+        if firFloatingKind(type.kind) { irScalarClass.Real } else { irScalarClass.Whole }
+    }
+    discard scalars.add(irScalar { offset = offset width = bytes class = class })
+    true
+}
+
+fn irAddFields(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    offset u64,
+    &scalars arena<irScalar>
+) bool {
+    const plan = nativeRecordLayout(&machine, &program, id, 0) else { return false }
+    if plan.loanOnly return false
+    if firStructIsCLayout(&program, id) {
+        var layout = firComputeStructLayout(&program, id)
+        if layout.byteAddressed {
+            irAddBytes(&scalars, offset, layout.size)
+            return true
+        }
+        if layout.explicit return irAddPadded(&machine, &program, id, offset, &layout, &scalars)
+    }
+    var record = cStructAt(&program, id)
+    if plan.count == 0 && !plan.guarded { irAddBytes(&scalars, offset, 1) }
+    if plan.guarded { discard scalars.add(irScalar { offset = offset width = 1 class = .Bit }) }
+    var i u64 = 0
+    while i < plan.count {
+        const selected = record.fields.take(i) else { return false }
+        var field = selected
+        const place = nativeFieldAt(&machine, plan.start + i)
+        i += 1
+        if !irAddScalars(&machine, &program, &field.type, offset + place.offset, &scalars) {
+            return false
+        }
+    }
+    true
+}
+
+fn irAddBytes(&scalars arena<irScalar>, offset u64, count u64) void {
+    var i u64 = 0
+    while i < count && scalars.len() <= irWordLimit() {
+        discard scalars.add(irScalar { offset = offset + i width = 1 class = .Whole })
+        i += 1
+    }
+}
+
+/// A record of C whose layout is spelled out: every byte between its fields and
+/// behind the last one is a scalar of its own.
+fn irAddPadded(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    offset u64,
+    &layout firStructLayout,
+    &scalars arena<irScalar>
+) bool {
+    var record = cStructAt(&program, id)
+    if monomorphU64Present(record.dropFunction) {
+        discard scalars.add(irScalar { offset = offset width = 1 class = .Bit })
+    } else { if record.fields.len() == 0 { irAddBytes(&scalars, offset, 1) } }
+    var i u64 = 0
+    while i < record.fields.len() {
+        const place = offset + cU64At(&layout.fieldOffsets, i)
+        const padding = cU64At(&layout.fieldPadding, i)
+        irAddBytes(&scalars, place - padding, padding)
+        const selected = record.fields.take(i) else { return false }
+        var field = selected
+        i += 1
+        if !irAddScalars(&machine, &program, &field.type, place, &scalars) return false
+    }
+    irAddBytes(&scalars, offset + layout.size - layout.tailPadding, layout.tailPadding)
+    true
+}
+
+fn irAddVariants(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    offset u64,
+    &scalars arena<irScalar>
+) bool {
+    const known = nativeVariantLayout(&machine, &program, id, 0) else { return false }
+    discard known
+    discard scalars.add(irScalar { offset = offset width = 4 class = .Whole })
+    match llvmEnumUnion(&program, id) {
+        Some(shared): {
+            // A vector register holds sixteen bytes, and a longer unit takes several.
+            const width u64 = if shared.alignment > 16 { 16 } else { shared.alignment }
+            const class = if width == 1 { irScalarClass.Whole } else { irScalarClass.Packed }
+            var at = offset + firAlignUp(4, shared.alignment)
+            const end = at + shared.size
+            while at < end {
+                if scalars.len() > irWordLimit() return false
+                discard scalars.add(irScalar { offset = at width = width class = class })
+                at += width
+            }
+            return true
+        }
+        None: {}
+    }
+    const place = offset + cU64At(&machine.variantOffsets, id)
+    const count = firEnumVariantCount(&program, id)
+    var tag u64 = 0
+    while tag < count {
+        var payload = firEnumPayloadType(&program, id, tag)
+        tag += 1
+        if payload.kind == .Invalid {
+            discard scalars.add(irScalar { offset = offset width = 0 class = .Whole })
+            continue
+        }
+        if !irAddScalars(&machine, &program, &payload, place, &scalars) return false
+    }
+    true
+}
+
+/// A value at the border.
+struct irBorder {
+    scalars own arena<irScalar>
+    size u64 = 0
+    alignment u64 = 8
+    // Equal scalars of a list stay together, in registers or on the stack.
+    list bool = false
+}
+
+fn irBorderOf(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) Option<irBorder> {
+    var scalars = newArena<irScalar>()
+    if !irAddScalars(&machine, &program, &type, 0, &scalars) return .None
+    var alignment u64 = 8
+    const size = match irCarrierOf(&machine, &program, &type) {
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            plan.size
+        }
+        Memory(storage): {
+            alignment = storage.alignment
+            storage.stride
+        }
+        _: { return .None }
+    }
+    const list = machine.arm && type.kind == .Array && irAllEqual(&scalars)
+    .Some(irBorder { scalars = scalars size = size alignment = alignment list = list })
+}
+
+/// Whether the scalars are floats of one width, or words.
+fn irAllEqual(&scalars arena<irScalar>) bool {
+    if scalars.len() == 0 return false
+    const first = irScalarAt(&scalars, 0)
+    var i u64 = 0
+    while i < scalars.len() {
+        const scalar = irScalarAt(&scalars, i)
+        const same = match scalar.class {
+            Real: match first.class { Real: scalar.width == first.width _: false }
+            Whole: match first.class { Whole: scalar.width == 8 _: false }
+            _: false
+        }
+        if !same return false
+        i += 1
+    }
+    true
+}
+
+fn irBorderKind(width u64, real bool) semanticTypeKind {
+    if real { return if width == 4 { semanticTypeKind.F32 } else { semanticTypeKind.F64 } }
+    if width == 1 return .U8
+    if width == 2 return .U16
+    if width == 4 return .U32
+    .U64
+}
+
+/// Move the bytes of a short union apart, or together again. A vector register
+/// holds two of them in halves and four in quarters.
+fn irSpread(&b irBuilder, value irValue, width u64, apart bool) irValue {
+    const step u64 = 64 / width
+    var whole = irValue {}
+    var i u64 = 0
+    while i < width {
+        const down u64 = i * (if apart { 8 } else { step })
+        const up = i * (if !apart { 8 } else { step })
+        const moved = if down == 0 { value } else {
+            b.define(irInstruction { operation = .ShiftRight left = value.register literal = down })
+        }
+        var part = b.define(irInstruction { operation = .And left = moved.register literal = 255 })
+        if up != 0 {
+            part = b.define(irInstruction {
+                operation = .ShiftLeft
+                left = part.register
+                literal = up
+            })
+        }
+        whole = if whole.register == 0 { part } else {
+            b.define(irInstruction {
+                operation = .Or
+                left = whole.register
+                right = part.register
+            })
+        }
+        i += 1
+    }
+    whole
+}
+
+/// Read a scalar of a value that lies in memory.
+fn irLoadScalar(&b irBuilder, scalar irScalar, slot irMemory, arm bool) irValue {
+    if scalar.width == 0 return irValue {}
+    const place = irShifted(slot, scalar.offset)
+    match scalar.class {
+        Packed: {
+            if scalar.width == 8 return irLoad(&b, place, .F64)
+            var bytes = irLoad(&b, place, irBorderKind(scalar.width, false))
+            if arm { bytes = irSpread(&b, bytes, scalar.width, true) }
+            b.defineReal(irInstruction { operation = .Copy left = bytes.register })
+        }
+        Real: irLoad(&b, place, irBorderKind(scalar.width, true))
+        _: irLoad(&b, place, irBorderKind(scalar.width, false))
+    }
+}
+
+/// Write a scalar into a value that lies in memory.
+fn irStoreScalar(
+    &b irBuilder,
+    scalar irScalar,
+    slot irMemory,
+    value irValue,
+    arm bool
+) void {
+    if scalar.width == 0 return
+    const word = match scalar.class {
+        Packed: {
+            if scalar.width == 8 { value } else {
+                const bytes = b.define(irInstruction { operation = .Copy left = value.register })
+                if arm { irSpread(&b, bytes, scalar.width, false) } else { bytes }
+            }
+        }
+        // Only the lowest bit of a boolean means something.
+        Bit: b.define(irInstruction { operation = .And left = value.register literal = 1 })
+        _: value
+    }
+    irStore(&b, irShifted(slot, scalar.offset), scalar.width, word)
+}
+
+/// Whether a scalar starts at a multiple of sixteen bytes on the stack, where
+/// x86-64 gives a vector that much room.
+fn irWidePlace(scalar irScalar, &crossing irCrossing) bool {
+    const packed = match scalar.class { Packed: true _: false }
+    packed && scalar.width != 16 && !crossing.passing.arm && crossing.passing.reals == 8
+}
+
+/// Pass sixteen bytes in a vector register or as two words on the stack.
+fn irSendWide(
+    &b irBuilder,
+    place irMemory,
+    &words irValues,
+    &crossing irCrossing
+) void {
+    if !crossing.spills() {
+        const cell = b.claim(16)
+        irCopyBytes(&b, place, cell, 16)
+        discard words.add(irValue { literal = cell.displacement wide = true })
+        discard crossing.next(true)
+        return
+    }
+    if irLeavesGap(16, &crossing.passing) { discard words.add(irValue { stacked = true }) }
+    var half u64 = 0
+    while half < 2 {
+        var word = irLoad(&b, irShifted(place, half * 8), .U64)
+        word.stacked = true
+        discard crossing.passing.next(false, true)
+        discard words.add(word)
+        half += 1
+    }
+}
+
+/// Take sixteen bytes as the function above passes them.
+fn irTakeWide(&b irBuilder, place irMemory, &crossing irCrossing) void {
+    if !crossing.spills() {
+        const cell = b.claim(16)
+        b.retain()
+        irReceiveWord(&b, irValue { literal = cell.displacement wide = true })
+        discard crossing.next(true)
+        irCopyBytes(&b, cell, place, 16)
+        return
+    }
+    if irLeavesGap(16, &crossing.passing) { irReceiveWord(&b, irValue { stacked = true }) }
+    var half u64 = 0
+    while half < 2 {
+        const register = b.register()
+        irReceiveWord(&b, irValue { register = register stacked = true })
+        discard crossing.passing.next(false, true)
+        irStore(&b, irShifted(place, half * 8), 8, irValue { register = register })
+        half += 1
+    }
+}
+
+/// Add the scalars of a value to the words of a call.
+fn irSendBorder(
+    &b irBuilder,
+    &border irBorder,
+    slot irMemory,
+    &words irValues,
+    &crossing irCrossing
+) void {
+    const count = border.scalars.len()
+    const first = irScalarAt(&border.scalars, 0)
+    if border.list && crossing.block(irInVector(first), count) {
+        // On the stack the list keeps the form that it has in memory.
+        var offset u64 = 0
+        while offset < border.size {
+            const kind semanticTypeKind = if border.size - offset < 8 { semanticTypeKind.U32 } else { semanticTypeKind.U64 }
+            var word = irLoad(&b, irShifted(slot, offset), kind)
+            word.stacked = true
+            discard crossing.passing.next(false, true)
+            discard words.add(word)
+            offset += 8
+        }
+        return
+    }
+    var i u64 = 0
+    while i < count {
+        const scalar = irScalarAt(&border.scalars, i)
+        if scalar.width == 16 {
+            irSendWide(&b, irShifted(slot, scalar.offset), &words, &crossing)
+            i += 1
+            continue
+        }
+        const wide = irWidePlace(scalar, &crossing)
+        if wide && irLeavesGap(16, &crossing.passing) {
+            discard words.add(irValue { stacked = true })
+        }
+        var word = irLoadScalar(&b, scalar, slot, crossing.passing.arm)
+        word.stacked = crossing.next(irInVector(scalar))
+        discard words.add(word)
+        if wide && irLeavesGap(16, &crossing.passing) {
+            discard words.add(irValue { stacked = true })
+        }
+        i += 1
+    }
+}
+
+/// Take the scalars of a parameter and put the value together in memory.
+fn irTakeBorder(&b irBuilder, &border irBorder, slot irMemory, &crossing irCrossing) void {
+    const count = border.scalars.len()
+    const first = irScalarAt(&border.scalars, 0)
+    if border.list && crossing.block(irInVector(first), count) {
+        var offset u64 = 0
+        while offset < border.size {
+            const word = irValue { register = b.register() stacked = true }
+            irReceiveWord(&b, word)
+            discard crossing.passing.next(false, true)
+            const width u64 = if border.size - offset < 8 { 4 } else { 8 }
+            irStore(&b, irShifted(slot, offset), width, irValue { register = word.register })
+            offset += 8
+        }
+        return
+    }
+    var i u64 = 0
+    while i < count {
+        const scalar = irScalarAt(&border.scalars, i)
+        if scalar.width == 16 {
+            irTakeWide(&b, irShifted(slot, scalar.offset), &crossing)
+            i += 1
+            continue
+        }
+        const wide = irWidePlace(scalar, &crossing)
+        if wide && irLeavesGap(16, &crossing.passing) {
+            irReceiveWord(&b, irValue { stacked = true })
+        }
+        const real = irInVector(scalar)
+        const register = b.registerFor(irBorderKind(8, real))
+        irReceiveWord(&b, irValue { register = register stacked = crossing.next(real) })
+        irStoreScalar(&b, scalar, slot, irValue { register = register }, crossing.passing.arm)
+        if wide && irLeavesGap(16, &crossing.passing) {
+            irReceiveWord(&b, irValue { stacked = true })
+        }
+        i += 1
+    }
+}
+
+/// The registers of a result: words, vector registers and, on x86-64, the
+/// stack of the older float unit, which takes the third and the fourth float.
+struct irExits {
+    words u64 = 0
+    vectors u64 = 0
+    floats u64 = 0
+    // Whether a vector register carries sixteen bytes.
+    wide bool = false
+}
+
+/// The register that returns the next scalar, counted within its class.
+enum irExit {
+    Word(u64)
+    Vector(u64)
+    Float(u64)
+    Nowhere
+}
+
+fn irNextExit(&exits irExits, scalar irScalar, arm bool) irExit {
+    if !irInVector(scalar) {
+        exits.words += 1
+        const limit u64 = if arm { 8 } else { 3 }
+        return if exits.words <= limit { irExit.Word(exits.words - 1) } else { irExit.Nowhere }
+    }
+    const packed = match scalar.class { Packed: true _: false }
+    if scalar.width == 16 { exits.wide = true }
+    const limit u64 = if arm { 8 } else { if packed { 4 } else { 2 } }
+    if exits.vectors < limit {
+        exits.vectors += 1
+        return .Vector(exits.vectors - 1)
+    }
+    if arm || packed || exits.floats == 2 return .Nowhere
+    exits.floats += 1
+    .Float(exits.floats - 1)
+}
+
+/// The registers of a whole result, or nothing when it goes to memory.
+fn irExitsOf(&border irBorder, arm bool) Option<irExits> {
+    var exits = irExits {}
+    var i u64 = 0
+    while i < border.scalars.len() {
+        match irNextExit(&exits, irScalarAt(&border.scalars, i), arm) {
+            Nowhere: { return .None }
+            _: {}
+        }
+        i += 1
+    }
+    .Some(exits)
+}
+
+/// Move the scalars of a result between a value in memory and the cells that
+/// a call or a return exchanges with the registers of each class in turn.
+fn irBorderCells(
+    &b irBuilder,
+    &border irBorder,
+    exits irExits,
+    slot irMemory,
+    cells irMemory,
+    arm bool,
+    fill bool
+) void {
+    var used = irExits {}
+    var i u64 = 0
+    while i < border.scalars.len() {
+        const scalar = irScalarAt(&border.scalars, i)
+        i += 1
+        var float = false
+        const index = match irNextExit(&used, scalar, arm) {
+            Word(place): place
+            Vector(place): exits.words + place
+            Float(place): {
+                float = scalar.width == 4
+                exits.words + exits.vectors + place
+            }
+            Nowhere: { return }
+        }
+        const inside = irCellPlace(index, exits.words, exits.vectors, irExitWidth(exits))
+        const cell = irShifted(cells, inside)
+        if scalar.width == 16 {
+            const held = irShifted(slot, scalar.offset)
+            if fill { irCopyBytes(&b, held, cell, 16) } else { irCopyBytes(&b, cell, held, 16) }
+            continue
+        }
+        if fill {
+            var value = irLoadScalar(&b, scalar, slot, arm)
+            if float { value = irResize(&b, value, 8) }
+            irStore(&b, cell, 8, value)
+        } else {
+            var value = irLoad(&b, cell, irBorderKind(8, irInVector(scalar)))
+            if float { value = irResize(&b, value, 4) }
+            irStoreScalar(&b, scalar, slot, value, arm)
+        }
+    }
+}
+
+fn irExitWidth(exits irExits) u64 { if exits.wide { 16 } else { 8 } }
+
+fn irExitForm(exits irExits) armResult {
+    const count = exits.words + exits.vectors + exits.floats
+    armResult {
+        count = count
+        width = irExitWidth(exits)
+        reals = exits.vectors + exits.floats * 256
+    }
+}
+
+/// Whether a value crosses the border scalar by scalar.
+fn irCrosses(&machine nativeMachine, &program firProgram, &type semanticType) bool {
+    if monomorphU64Present(irLentTarget(&type)) return false
+    match irCarrierOf(&machine, &program, &type) {
+        Fields(shape): { discard shape true }
+        Memory(storage): { discard storage true }
+        _: false
+    }
+}
+
+/// Whether a value has a form that both backends know.
+fn irBorderKnown(&machine nativeMachine, &program firProgram, &type semanticType) bool {
+    if type.kind == .Void || type.kind == .Never return true
+    if monomorphU64Present(irLentTarget(&type)) return true
+    if irCrosses(&machine, &program, &type) {
+        return match irBorderOf(&machine, &program, &type) {
+            Some(border): border.scalars.len() != 0
+            None: false
+        }
+    }
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): { discard kind true }
+        _: false
+    }
+}
+
+/// Put a value that this backend holds in registers or behind a pointer into
+/// memory.
+fn irSpillPassed(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    passed irPassed
+) Option<irMemory> {
+    match passed.argument {
+        Fields(first): {
+            const plan = irShapePlan(&machine, &program, passed.shape) else { return .None }
+            const slot = b.claim(plan.size)
+            if !irCopyFields(&b, &machine, &program, passed.shape, .Register(first),
+                .Memory(slot)) return .None
+            .Some(slot)
+        }
+        Memory(address): .Some(address)
+        _: .None
+    }
+}
+
+/// Turn a value in memory into an argument of this backend.
+fn irPassedFrom(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    slot irMemory
+) Option<irPassed> {
+    match irCarrierOf(&machine, &program, &type) {
+        Fields(shape): {
+            const plan = irShapePlan(&machine, &program, shape) else { return .None }
+            const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+            if !irCopyFields(&b, &machine, &program, shape, .Memory(slot), .Register(first)) {
+                return .None
+            }
+            .Some(irPassed { argument = .Fields(first) compound = true shape = shape })
+        }
+        Memory(storage): {
+            const string = type.kind == .StringValue
+            .Some(irPassed { argument = .Memory(slot) storage = storage string = string })
+        }
+        _: .None
+    }
+}
+
+/// The result of a function that others enter, and its environment.
+struct irGate {
+    border irBorder
+    exits irExits = irExits {}
+    whole bool = false
+    pointer irValue = irValue {}
+    environment irValue = irValue {}
+    crossing irCrossing
+}
+
+/// Take what comes before the parameters. Values of a callable have an
+/// environment, which a function without captures ignores.
+fn irOpenGate(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    callable bool
+) Option<irGate> {
+    var gate = irGate {
+        border = irBorder { scalars = newArena<irScalar>() }
+        crossing = irCrossing { passing = irPassing { arm = machine.arm } }
+    }
+    if irCrosses(&machine, &program, &type) {
+        const found = irBorderOf(&machine, &program, &type) else { return .None }
+        gate.border = found
+        gate.whole = true
+        match irExitsOf(&gate.border, machine.arm) {
+            Some(exits): { gate.exits = exits }
+            None: {
+                gate.pointer = irPartParameter(&b)
+                b.unit.foreign = true
+                if !machine.arm { discard gate.crossing.next(false) }
+            }
+        }
+    }
+    if callable {
+        gate.environment = irPartParameter(&b)
+        discard gate.crossing.next(false)
+    }
+    .Some(gate)
+}
+
+/// Return a result of this backend as others expect it.
+fn irCloseGate(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    &gate irGate,
+    sink irSink,
+    slot irMemory,
+    kept irValue
+) Option<irUnit> {
+    const carrier = irCarrierOf(&machine, &program, &type)
+    if !gate.whole {
+        return irGiveBack(&b, &machine, &program, &type, carrier, sink, slot, irValue {}, kept)
+    }
+    if gate.pointer.register != 0 {
+        match sink {
+            Fields(first): {
+                const shape = match carrier { Fields(found): found _: { return .None } }
+                if !irCopyFields(&b, &machine, &program, shape, .Register(first),
+                    .Memory(irBehind(gate.pointer))) return .None
+            }
+            _: {}
+        }
+        b.emit(irInstruction { operation = .Return left = gate.pointer.register other = 1 })
+        b.finish()
+        return .Some(replace b.unit with irUnit {})
+    }
+    const inner = irSunkPlace(&b, &machine, &program, sink, carrier) else { return .None }
+    const cells = b.claim(gate.border.scalars.len() * 16)
+    const exits = gate.exits
+    irBorderCells(&b, &gate.border, exits, inner, cells, machine.arm, true)
+    const layout = irExitForm(exits)
+    b.emit(armThroughSlot(irInstruction { operation = .Return }, layout, cells))
+    b.finish()
+    .Some(replace b.unit with irUnit {})
+}
+
+/// The entry of a function for its values, which no trace shows.
+fn irCallable(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irUnit> {
+    if function.taskFunction return .None
+    irPublicEntry(&machine, &program, &function, id, "", "", true)
+}
+
+/// A function of this library as others call it, with a frame that names it.
+fn irSharedExport(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    name String,
+    input String,
+    callable bool
+) Option<irUnit> {
+    const file = if function.sourcePath == "" { text.Copy(input) } else {
+        text.Copy(function.sourcePath)
+    }
+    irPublicEntry(&machine, &program, &function, id, name, file, callable)
+}
+
+fn irPublicEntry(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    name String,
+    file String,
+    callable bool
+) Option<irUnit> {
+    const place = nativeNoPlace()
+    var b = irOpenPart(place)
+    var type = copySemanticType(&function.returnType)
+    const opened = irOpenGate(&b, &machine, &program, &type, callable) else { return .None }
+    var gate = opened
+    var values = newArena<irPassed>()
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var parameter = cLocalTypeAt(&function, local)
+        i += 1
+        const passed = irTakePublic(
+            &b, &machine, &program, &parameter, &gate.crossing) else { return .None }
+        discard values.add(passed)
+    }
+    const framed = name != ""
+    const frame = if framed { irEnterExport(&b, &function, name, file) } else { irMemory {} }
+    const carrier = irCarrierOf(&machine, &program, &type)
+    var slot = irBehind(gate.pointer)
+    const sink = irResultSink(&b, &machine, &program, carrier, gate.pointer, &slot) else {
+        return .None
+    }
+    var entry = irCall { function = id leaf = true }
+    var extra = irValues {}
+    if irHasCaptures(&function) {
+        // The body takes the environment beside its arguments.
+        entry.entry = .Code
+        const indirect = nativeIndirectResult(&machine, &type)
+        discard extra.add(irNameCode(&b, id, function.parameters.len(), indirect))
+        discard extra.add(gate.environment)
+    }
+    const answer = irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink,
+        place) else { return .None }
+    if function.diverges && b.open {
+        b.emit(irInstruction { operation = .Panic })
+        b.finish()
+    }
+    if !b.open return .Some(replace b.unit with irUnit {})
+    const kept = b.hold(answer)
+    if framed { irLeaveExport(&b, frame) }
+    irCloseGate(&b, &machine, &program, &type, &gate, sink, slot, kept)
+}
+
+/// Take a parameter as others pass it and hand it on as this backend does.
+fn irTakePublic(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    &crossing irCrossing
+) Option<irPassed> {
+    if irCrosses(&machine, &program, &type) {
+        const found = irBorderOf(&machine, &program, &type) else { return .None }
+        var border = found
+        const slot = b.claimAligned(firAlignUp(border.size, 8), border.alignment)
+        b.retain()
+        irTakeBorder(&b, &border, slot, &crossing)
+        return irPassedFrom(&b, &machine, &program, &type, slot)
+    }
+    if monomorphU64Present(irLentTarget(&type)) {
+        const register = b.register()
+        irReceiveWord(&b, irValue { register = register stacked = crossing.next(false) })
+        const place = irBehind(irValue { register = register })
+        return .Some(irPassed { argument = .Loan(.Memory(place)) })
+    }
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            const register = b.registerFor(kind)
+            const stacked = crossing.next(firFloatingKind(kind))
+            irReceiveWord(&b, irValue { register = register stacked = stacked })
+            var word = irValue { register = register }
+            if kind == .Bool {
+                word = b.define(irInstruction { operation = .And left = register literal = 1 })
+            } else { word = irNormalize(&b, kind, word) }
+            .Some(irPassed { argument = .Word(word) kind = kind })
+        }
+        _: .None
+    }
+}
+
+/// The function that stands for one of another library inside this program.
+fn irSharedImport(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) Option<irUnit> {
+    const place = nativeNoPlace()
+    var b = irBuilder { place = place bare = true }
+    irOpenLocals(&b, &function)
+    irOpenUnit(&b)
+    var passing = irPassing { arm = machine.arm }
+    var pointer = irValue {}
+    if nativeIndirectResult(&machine, &function.returnType) {
+        pointer = irPartParameter(&b)
+        discard passing.next(false, false)
+    }
+    if !irReceive(&b, &machine, &program, &function, &passing) return .None
+    var types = newArena<semanticType>()
+    var values = newArena<irPassed>()
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var parameter = cLocalTypeAt(&function, local)
+        i += 1
+        const passed = irPassOn(&b, &machine, &program, local, &parameter) else { return .None }
+        discard values.add(passed)
+        discard types.add($parameter)
+    }
+    var type = copySemanticType(&function.returnType)
+    const carrier = irCarrierOf(&machine, &program, &type)
+    var slot = irBehind(pointer)
+    var sink = irSink.Memory(slot)
+    if pointer.register == 0 {
+        const found = irResultSink(&b, &machine, &program, carrier, pointer, &slot) else {
+            return .None
+        }
+        sink = found
+    }
+    const symbol = irNameSymbol(&b, function.stableSymbol)
+    const call = irCall { symbol = symbol leaf = true }
+    var extra = irValues {}
+    const answer = irPublicCall(&b, &machine, &program, call, .None, &types, &values, &extra,
+        &type, sink, .None) else { return .None }
+    if pointer.register != 0 {
+        b.emit(irInstruction { operation = .Return left = pointer.register other = 1 })
+        b.finish()
+        return .Some(replace b.unit with irUnit {})
+    }
+    irGiveBack(&b, &machine, &program, &type, carrier, sink, slot, pointer, answer)
+}
+
+/// Call by the convention that libraries share. A function value takes its
+/// environment in front of the arguments, and the extra words are its code.
+fn irPublicCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    entry irCall,
+    environment Option<irValue>,
+    &types arena<semanticType>,
+    &values arena<irPassed>,
+    &extra irValues,
+    &type semanticType,
+    sink irSink,
+    span Option<sourceSpan>
+) Option<irValue> {
+    const carrier = irCarrierOf(&machine, &program, &type)
+    const whole = irCrosses(&machine, &program, &type)
+    var border = irBorder { scalars = newArena<irScalar>() }
+    var exits = irExits {}
+    var hidden = false
+    var outer = irMemory {}
+    var crossing = irCrossing { passing = irPassing { arm = machine.arm } }
+    var words = irValues {}
+    if whole {
+        const found = irBorderOf(&machine, &program, &type) else { return .None }
+        border = found
+        match irExitsOf(&border, machine.arm) {
+            Some(layout): { exits = layout }
+            None: { hidden = true }
+        }
+        outer = match sink {
+            Memory(place): place
+            _: b.claimAligned(firAlignUp(border.size, 8), border.alignment)
+        }
+        if hidden {
+            discard words.add(irAddress(&b, outer))
+            if !machine.arm { discard crossing.next(false) }
+        }
+    }
+    match environment {
+        Some(value): {
+            var word = value
+            word.stacked = crossing.next(false)
+            discard words.add(word)
+        }
+        None: {}
+    }
+    var spilled = newArena<irMemory>()
+    var i u64 = 0
+    while i < values.len() {
+        var passed = irReadPassed(&values, i)
+        var parameter = semanticTypeArenaAt(&types, i)
+        i += 1
+        var slot = irMemory {}
+        match passed.argument {
+            Loan(place): match place {
+                Register(first): {
+                    const size = if passed.compound {
+                        const plan = irShapePlan(&machine, &program, passed.shape) else {
+                            return .None
+                        }
+                        plan.size
+                    } else { 8 }
+                    slot = b.claim(size)
+                    if !irLoanStorage(&b, &machine, &program, passed, first, slot, true) {
+                        return .None
+                    }
+                    passed.argument = .Loan(.Memory(slot))
+                }
+                Memory(address): { discard address }
+            }
+            _: {}
+        }
+        discard spilled.add(slot)
+        if !irGivePublic(&b, &machine, &program, &parameter, passed, &words, &crossing) {
+            return .None
+        }
+    }
+    if words.len() > irWordLimit() || (!entry.leaf && !irTraced(&b)) return .None
+    var call = entry
+    call.count = words.len()
+    call.declared = values.len()
+    call.foreign = true
+    call.indirect = hidden
+    i = 0
+    while i < extra.len() {
+        discard words.add(extra.at(i))
+        i += 1
+    }
+    const invoke = irQueue(&b, call, &words, span)
+    var result = irValue {}
+    if !whole {
+        match carrier {
+            Word(kind): {
+                const word = if firFloatingKind(kind) { b.defineReal(invoke) } else {
+                    b.define(invoke)
+                }
+                result = if kind == .Bool {
+                    b.define(irInstruction { operation = .And left = word.register literal = 1 })
+                } else { irNormalize(&b, kind, word) }
+            }
+            _: b.emit(invoke)
+        }
+        if type.kind == .Never {
+            b.emit(irInstruction { operation = .Panic })
+            b.finish()
+            return .Some(result)
+        }
+    } else {
+        if hidden { b.emit(invoke) } else {
+            const cells = b.claim(border.scalars.len() * 16)
+            b.emit(armThroughSlot(invoke, irExitForm(exits), cells))
+            irBorderCells(&b, &border, exits, outer, cells, machine.arm, false)
+        }
+        match sink {
+            Fields(first): {
+                const shape = match carrier { Fields(found): found _: { return .None } }
+                if !irCopyFields(&b, &machine, &program, shape, .Memory(outer),
+                    .Register(first)) return .None
+            }
+            _: {}
+        }
+    }
+    if !irTakeBack(&b, &machine, &program, &values, &spilled) return .None
+    .Some(result)
+}
+
+/// Pass an argument of this backend as others expect it.
+fn irGivePublic(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    passed irPassed,
+    &words irValues,
+    &crossing irCrossing
+) bool {
+    if irCrosses(&machine, &program, &type) {
+        const found = irBorderOf(&machine, &program, &type) else { return false }
+        var border = found
+        const slot = irSpillPassed(&b, &machine, &program, passed) else { return false }
+        irSendBorder(&b, &border, slot, &words, &crossing)
+        return true
+    }
+    match passed.argument {
+        Word(value): {
+            var word = value
+            word.stacked = crossing.next(b.unit.isReal(value.register))
+            discard words.add(word)
+            true
+        }
+        Loan(place): match place {
+            Memory(address): {
+                var word = irAddress(&b, address)
+                word.stacked = crossing.next(false)
+                discard words.add(word)
+                true
+            }
+            Register(first): { discard first false }
+        }
+        _: false
+    }
+}

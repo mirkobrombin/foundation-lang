@@ -1,0 +1,49 @@
+package main
+
+import producer
+import std.format
+
+task both($name String) i32 {
+    const inner = spawn producer.Work($name, 9)
+    const text = $inner.wait()
+    print(text)
+    const Channel { sender receiver } = channel<String>(0)
+    const pumping = spawn producer.Pump($sender, 3)
+    var seen = 0
+    while true {
+        const item = receiver.receive() else error {
+            discard error
+            break
+        }
+        print(item)
+        seen += 1
+    }
+    const sent = $pumping.wait()
+    sent * 10 + seen
+}
+
+fn owners() i32 {
+    const pending = producer.Start("one" + "!")
+    print(producer.Finish($pending))
+    const running = spawn both("two" + "!")
+    const code = $running.wait()
+    print(format.I32(code))
+    const chain = producer.Chain(3)
+    const more = producer.Push($chain, 77)
+    print(format.I64(producer.Length(more)))
+    print(more.Name)
+    var numbers = producer.Zeros()
+    producer.Fill(&numbers, 4, 5)
+    print(format.I64(numbers[3] * 10 + numbers[0]))
+    if producer.Longest(["a", "four", "xyz"]) != 4 { return 2 }
+    var left = producer.Guard { Lock = "le" + "ft" Count = 1 }
+    var right = producer.Guard { Lock = "ri" + "ght" Count = 2 }
+    producer.Swap(&left, &right)
+    print(left.Lock + right.Lock + format.I32(right.Count))
+    match producer.Maybe(false, $more) { None: print("none") Some(node): print(node.Name) }
+    match producer.Maybe(true, producer.Chain(1)) { None: print("none") Some(node): print(node.Name) }
+    match producer.Try(-4) { Ok(guard): print(guard.Lock) Err(reason): print(reason) }
+    match producer.Try(4) { Ok(guard): print(guard.Lock) Err(reason): print(reason) }
+    print(producer.First(["x"], "fall" + "back"))
+    0
+}

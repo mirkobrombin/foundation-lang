@@ -1,0 +1,79 @@
+package main
+
+import producer
+
+struct Inner implements producer.Named {
+    Name String
+
+    fn Title(self, prefix String) String { prefix + self.Name }
+    fn Describe(self, label producer.Badge) producer.Badge {
+        producer.Badge { Name = label.Name + self.Name Size = label.Size + 40 Rate = label.Rate * 2.0 }
+    }
+}
+
+struct Mine implements producer.Item {
+    First i64
+    Core Inner
+    Total i64
+
+    fn Title(self, prefix String) String { self.Core.Title(prefix) }
+    fn Describe(self, label producer.Badge) producer.Badge { self.Core.Describe(label) }
+
+    fn Flag(self, value bool, count u8) bool { value && count == 200 }
+    fn Scale(self, by f64) f64 { by * 1.5 }
+    fn Pair(self) producer.Couple { producer.Couple { Left = 3 Right = -4 } }
+    fn Maybe(self, value i64) Option<i64> {
+        if value == 0 { return .None }
+        .Some(value + self.Total)
+    }
+    fn Add(&self, amount i64) void { self.Total = self.Total + amount }
+    fn Finish($self) i64 { self.Total + self.First }
+    fn drop(&self) void { print("consumer drop " + self.Core.Name) }
+}
+
+struct Outer implements producer.Named {
+    First i64
+    Core Inner
+
+    delegate Core as producer.Named
+}
+
+struct Nested implements producer.Named {
+    First i32
+    Held Outer
+
+    delegate Held as producer.Named
+}
+
+fn mine() Mine { Mine { First = 7 Core = Inner { Name = "ou" + "rs" } Total = 40 } }
+
+fn check(code i64, value i64) void {
+    if value != 0 {
+        print("failed")
+        panic("contract check")
+    }
+    discard code
+}
+
+fn contracts() i32 {
+    var local = mine()
+    check(0, producer.Use(local, 0))
+    producer.Change(&local)
+    if local.Total != 50 { return 1 }
+    var made = producer.Make("ours", 40)
+    check(1, producer.Use(made, 20))
+    producer.Change(&made)
+    made.AddTwice(1)
+    if made.Title("t ") != "t ours" || made.Loud() != "loud ours!" { return 2 }
+    if made.Finish() != 52 { return 3 }
+    if producer.Consume(own mine()) != 47 { return 4 }
+    if producer.Consume(producer.Make("again", 9)) != 9 { return 5 }
+    producer.Forget(own mine())
+    const back = producer.Pass(own mine())
+    if back.Loud() != "loud ours!" { return 6 }
+    const other = producer.Pass(producer.Make("last", 1))
+    if other.Title("") != "last" { return 7 }
+    const nested = Nested { First = 1 Held = Outer { First = 2 Core = Inner { Name = "deep" } } }
+    if producer.Read(nested) != "[loud deep!]" || producer.Read(nested.Held.Core) != "[loud deep!]" { return 8 }
+    0
+}

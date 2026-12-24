@@ -1,0 +1,109 @@
+@layout(c)
+struct Message {
+    Name *const u8
+    Types *const *const Face
+}
+
+@layout(c)
+struct Face {
+    Name *const u8
+    Version i32
+    Methods *const Message
+}
+
+@layout(c)
+union Argument {
+    I i32
+    U u32
+    S *const u8
+    O *void
+}
+
+export c var types [3] *const Face as probe_types = [null<*const Face>(), null<*const Face>(), null<*const Face>()]
+
+export c var requests [2]Message as probe_requests = [
+    Message { Name = cString("sync") },
+    Message { Name = cString("get") }
+]
+
+export c var display Face as probe_display = Face { Name = cString("display") Version = 1 }
+
+export c var registry Face as probe_registry = Face { Name = cString("registry") Version = 7 }
+
+export c var table [4] *const Face as probe_table = [
+    null<*const Face>(), null<*const Face>(), null<*const Face>(), null<*const Face>()
+]
+
+fn install() void {
+    // SAFETY: the tables are process data and nothing reads them before this call ends.
+    unsafe {
+        table[1] = addressOf(display)
+        table[2] = addressOf(registry)
+        types[0] = addressOf(registry)
+        types[1] = addressOf(display)
+        display.Methods = addressOf(requests[0])
+        requests[0].Types = addressOf(types[0])
+        requests[1].Types = addressOf(types[1])
+    }
+}
+
+fn version(face *const Face) i32 {
+    // SAFETY: a face is process data.
+    unsafe {
+        if isNull(face) return -1
+        return (*face).Version
+    }
+}
+
+fn at(id u32) i32 {
+    // SAFETY: the table entry is process data.
+    unsafe { return version(table[usize.From(id)]) }
+}
+
+fn named(id u32) usize {
+    // SAFETY: the table entry is process data.
+    unsafe {
+        const entry = table[usize.From(id)]
+        if isNull(entry) return 0
+        return pointerAddress((*entry).Name)
+    }
+}
+
+fn arguments() [2]Argument { [Argument { U = 0 }, Argument { U = 0 }] }
+
+fn setObject(&list [Argument], index u64, raw u64) void {
+    // SAFETY: the address is only stored.
+    unsafe { list[usize.From(index)] = Argument { O = pointerFromAddress<*void>(usize.From(raw)) } }
+}
+
+fn first(&list [Argument]) usize {
+    // SAFETY: every member starts at offset zero.
+    unsafe { return pointerAddress((*addressOf(list[0])).O) }
+}
+
+fn show(value i32) void {
+    if value == -1 { print("null") return }
+    if value == 1 { print("display") return }
+    if value == 7 { print("registry") return }
+    print("other")
+}
+
+fn main() i32 {
+    show(at(1))
+    install()
+    show(at(0))
+    show(at(1))
+    show(at(2))
+    var list = arguments()
+    setObject(&list, 0, 4096)
+    if first(&list) != 4096 return 1
+    if named(2) == 0 || named(3) != 0 return 2
+    // SAFETY: the tables were filled above.
+    unsafe {
+        const calls = display.Methods
+        const second = *(calls + 1)
+        show(version(*second.Types))
+        show(version(*(*calls).Types))
+    }
+    0
+}

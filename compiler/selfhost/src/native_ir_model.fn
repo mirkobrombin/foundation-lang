@@ -21,6 +21,8 @@ enum irOperation {
     Divide
     // Turn an integer of up to 32 bits into a float.
     Convert
+    // Give a float the precision of its width.
+    Resize
     Root
     // Round to an integral float, down or toward zero.
     Floor
@@ -32,6 +34,12 @@ enum irOperation {
     // Write its literal to every byte of a range of eight byte elements.
     Fill
     Address
+    // The address of a text or of a function.
+    Name
+    // Copy as many bytes as its width from one place to another.
+    Transfer
+    // Write zeros to as many bytes as its width.
+    Clear
     Set
     Check
     Call
@@ -61,12 +69,15 @@ struct irInstruction {
     scale u64 = 1
     displacement u64 = 0
     width u64 = 8
+    size u64 = 0
     condition u64 = 0
     trap u64 = 0
     site u64 = 0
     taken u64 = 0
     other u64 = 0
     call u64 = 0
+    // The place in the source that a debugger shows, or zero for the one before.
+    spot u64 = 0
 }
 
 struct irValue {
@@ -75,6 +86,10 @@ struct irValue {
     temporary bool = false
     // An argument that the convention passes on the stack in any case.
     stacked bool = false
+    // A stacked word that the call copies from the frame.
+    stored bool = false
+    // Sixteen bytes that move between the frame and the next vector register.
+    wide bool = false
 }
 
 struct irBlock {
@@ -105,6 +120,10 @@ struct irScope {
     name String = ""
     file String = ""
     position sourceSpan
+    // A function of another language or library, which opens no frame itself.
+    native bool = false
+    // One more than the function whose body this is, or zero.
+    function u64 = 0
 }
 
 struct irSite {
@@ -113,8 +132,28 @@ struct irSite {
     message String = ""
 }
 
+/// What a call without a symbol enters.
+enum irEntry {
+    Function
+    // The factory that starts a function as a task.
+    Factory
+    // Another part of the task being written.
+    Part
+    // A foreign function that runs on a worker thread.
+    Worker
+    // The routine that releases an enum, an owned record or a record.
+    Variant
+    Owner
+    Record
+    // Code whose address and environment follow the arguments.
+    Code
+    // The kernel. The number of the operation is the last word, on the stack.
+    Kernel
+}
+
 struct irCall {
     function u64 = 0
+    entry irEntry = .Function
     // One more than its place in the symbols, or zero for no symbol.
     symbol u64 = 0
     first u64 = 0
@@ -122,13 +161,59 @@ struct irCall {
     declared u64 = 0
     indirect bool = false
     leaf bool = false
+    // The callee wants to know how many floats the registers hold.
+    variadic bool = false
+    // The callee is a function of C.
+    foreign bool = false
 }
 
+enum irPurpose {
+    Enter
+    // Start a task.
+    Spawn
+    // Wait for a worker thread.
+    Block
+    // Wait for the callback of an operation.
+    React
+}
+
+/// An address in registers: base + index * scale + displacement.
+struct irMemory {
+    base irValue = irValue {}
+    index irValue = irValue {}
+    scale u64 = 1
+    displacement u64 = 0
+    frame bool = false
+}
+
+/// Where the value of a local lives. For a loan this is the value it names.
 enum irBinding {
     Unset
     Word(irValue)
     Record(u64)
-    Pointer(u64)
+    Place(irMemory)
+}
+
+/// Where the value of an expression goes.
+enum irSink {
+    Nothing
+    Word(u64)
+    Fields(u64)
+    Memory(irMemory)
+}
+
+/// A temporary that something still names, and what releases it.
+struct irOwned {
+    place irMemory
+    storage nativeStorage
+    // An argument that the callee releases once the call is made.
+    transfer bool = false
+}
+
+/// A part of a heap block that ends with the block.
+struct irRelease {
+    offset u64 = 0
+    storage nativeStorage
 }
 
 /// Every weight is relative to one execution of the function.
@@ -150,15 +235,42 @@ struct irUnit {
     // Frames of inlined bodies around the calls that need them.
     frames u64 = 0
     traced bool = false
+    // Whether the code is for ARM64.
+    arm bool = false
+    // Whether C enters this code, by the rules of its convention.
+    foreign bool = false
     // A library reaches its thread-local frame pointer through the runtime.
     library bool = false
+    // Alignments beyond that of the frame, each with the register of its base.
+    anchors wordTable = newWordTable()
     // Where a library function keeps that pointer once its frame is linked.
     linked u64 = 0
+    // The register that receives the environment of a closure.
+    environment u64 = 0
+    // The other parts of a task, in the order of irPart.
+    parts own arena<irUnit> = newArena<irUnit>()
+    // Code that the runtime enters for this unit, written before it.
+    workers own arena<irUnit> = newArena<irUnit>()
+    // Where the block of a task keeps an operation in progress, or zero.
+    operation u64 = 0
+    // Whether the frame lives in the block of a task, which can suspend.
+    resident bool = false
+    // Bytes of that block before the frame: its header, result and arguments.
+    header u64 = 0
+    // The first word that the factory of a task puts into the block, and all of them.
+    first u64 = 0
+    arrivals irValues = irValues {}
+    // One more than the argument that is the size of the block.
+    extent u64 = 0
+    // Where a suspended task continues, by its state less one.
+    resumes wordTable = newWordTable()
     loops irLoopTable = irLoopTable {}
     // First block of the body of every loop.
     heads wordTable = newWordTable()
     // Pairs of a register split for a loop and the register it came from.
     splits wordTable = newWordTable()
+    // What names stand for, for a debugger.
+    names wordTable = newWordTable()
     // One bit for every register that holds a float.
     reals wordTable = newWordTable()
 
@@ -183,15 +295,49 @@ struct irBuilder {
     cold bool = false
     open bool = false
     guarded bool = false
-    result u64 = 0
-    recordType u64 = 0
-    resultPointer u64 = 0
+    result irSink = .Nothing
     exit u64 = 0
     next u64 = 0
     stop u64 = 0
     loop u64 = 0
     // Twice a callee, plus one when its body is inlined.
     judged own arena<u64> = newArena<u64>()
+    // The statement whose releases can fail in code of the program.
+    place sourceSpan
+    // What the next instructions and names belong to, for a debugger.
+    spot u64 = 0
+    named u64 = 0
+    // The first statement whose storage does not fit in a frame.
+    crowd Option<sourceSpan> = .None
+    // Bytes of the frame in use, and what stays in use after the statement.
+    top u64 = 0
+    floor u64 = 0
+    pending own arena<irOwned> = newArena<irOwned>()
+    // What a return and a jump out of a loop leave alone.
+    barrier u64 = 0
+    fence u64 = 0
+    // The next call is an operand of another one, which releases its temporaries.
+    passing bool = false
+    // What the next call does instead of entering its function.
+    purpose irPurpose = .Enter
+    // The register that holds the block of the task, or zero.
+    holder u64 = 0
+    // Locals that stand for what channels exchange. They get no storage, because
+    // the place of a result takes over what they would hold.
+    exchanged own arena<bool> = newArena<bool>()
+    // The runtime enters this code, which has no frame in a trace.
+    bare bool = false
+    // One word for every local: whether some path releases it, and whether
+    // something names its address.
+    traits wordTable = newWordTable()
+    // The slot that holds a captured loan, by the local.
+    homes wordTable = newWordTable()
+    // A closure that must not run again before it returns.
+    latched bool = false
+    // The register that holds the environment of the closure, or zero.
+    environment u64 = 0
+    // Whether a call needs the frames of inlined bodies.
+    frames bool = false
 
     fn register(&self) u64 {
         self.unit.registers += 1
@@ -201,16 +347,65 @@ struct irBuilder {
     /// A register for a value of this type.
     fn registerFor(&self, kind semanticTypeKind) u64 {
         const register = self.register()
-        if kind == .F64 { self.unit.markReal(register) }
+        if firFloatingKind(kind) { self.unit.markReal(register) }
         register
     }
+
+    /// Take aligned storage in the frame until the end of the statement.
+    fn claim(&self, size u64) irMemory {
+        self.top = firAlignUp(self.top + size, 16)
+        if self.top > self.unit.storage {
+            self.unit.storage = self.top
+            // A frame is addressed with thirty-one bits.
+            if self.top > 0x3fffffff {
+                const first = self.crowd else { self.place }
+                self.crowd = .Some(first)
+            }
+        }
+        const offset = irFrameOffset(self.top)
+        irMemory { frame = true displacement = offset }
+    }
+
+    /// Take storage for a value. The frame itself keeps sixteen bytes aligned.
+    fn claimAligned(&self, size u64, alignment u64) irMemory {
+        if alignment <= 16 return self.claim(size)
+        // The base lies less than one alignment below the storage.
+        const distance = firAlignUp(self.top + size, alignment)
+        const used = distance + alignment - self.top
+        discard self.claim(used)
+        const base = irValue { register = self.anchor(alignment) }
+        irMemory { base = base displacement = irOpposite(distance) }
+    }
+
+    fn claimFor(&self, storage nativeStorage) irMemory {
+        self.claimAligned(storage.stride, storage.alignment)
+    }
+
+    /// The register that holds the start of the storage rounded down to an alignment.
+    fn anchor(&self, alignment u64) u64 {
+        var i u64 = 0
+        while i < self.unit.anchors.len() {
+            if self.unit.anchors.at(i) == alignment return self.unit.anchors.at(i + 1)
+            i += 2
+        }
+        const register = self.register()
+        discard self.unit.anchors.add(alignment)
+        discard self.unit.anchors.add(register)
+        register
+    }
+
+    /// Keep the storage claimed so far until the end of the block.
+    fn retain(&self) void { self.floor = self.top }
 
     fn temporary(&self) irValue {
         irValue { register = self.register() temporary = true }
     }
 
     fn emit(&self, instruction irInstruction) void {
-        if self.open { discard self.unit.instructions.add(instruction) }
+        if !self.open return
+        var placed = instruction
+        placed.spot = self.spot
+        discard self.unit.instructions.add(placed)
     }
 
     /// Define a new temporary with the instruction.
@@ -319,6 +514,10 @@ struct irBuilder {
 
     fn bind(&self, local u64, binding irBinding) void {
         const at = self.base + local
+        if !self.bare && self.open {
+            const scope = self.named
+            irNameBinding(&self.unit, scope, local, binding)
+        }
         setArenaValue<irBinding>(&self.bindings, at, binding)
     }
 

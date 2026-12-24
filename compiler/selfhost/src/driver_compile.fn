@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.format
 import std.fs
 import std.io
@@ -287,6 +288,25 @@ fn writeCompilerOutput(outputPath String, value String) i32 {
             1
         }
     }
+}
+
+/// Write a file that only this build or a cache that checks it will read. Such
+/// a file need not survive a crash, so nothing waits for the disk.
+fn storeCompilerScratch(file String, value String) bool {
+    const opened = fs.OpenRoot(path.Parent(file)) else error { discard error return false }
+    var root = opened
+    const written = match root.WriteCacheFile(path.FileName(file), bytes.FromText(value)) {
+        Ok: true
+        Err(error): { discard error false }
+    }
+    const closed = root.Close() else error { discard error return false }
+    written && closed
+}
+
+fn writeCompilerScratch(file String, value String) bool {
+    const written = storeCompilerScratch(file, value)
+    if !written { compilerProcessFailure("cannot write " + file) }
+    written
 }
 
 fn runCompilerCheck(input String, target targetPlatform) i32 {
@@ -581,14 +601,14 @@ fn writeCompilerGeneratedProgram(
     const headerPath = path.Join(directory, "foundation_abi.h")
     program.emitNativeHeader = program.consumeBodies && options.inputs.len() != 0
     if options.inputs.len() != 0 && !program.emitNativeHeader &&
-        writeCompilerOutput(headerPath, emitSelfHostedCHeader(&program)) != 0 {
+        !writeCompilerScratch(headerPath, emitSelfHostedCHeader(&program)) {
         return .None
     }
     const generated = emitCompilerProgram(
         input, &program, &target, &options, directory, name, testEntry, bitcode) else {
         return .None
     }
-    if program.emitNativeHeader && writeCompilerOutput(headerPath, program.nativeHeader) != 0 {
+    if program.emitNativeHeader && !writeCompilerScratch(headerPath, program.nativeHeader) {
         return .None
     }
     .Some(generated)
@@ -606,11 +626,11 @@ fn emitCompilerProgram(
 ) Option<String> {
     const llvmBackend = match options.backend {
         Native: {
-            if target.cross || !sameTarget(target.platform, .Linux) ||
-                target.toolchain || bitcode {
-                compilerProcessFailure("native requires Linux x86-64 without target overrides")
+            const architecture = nativeBuildArchitecture(&target) else {
+                compilerProcessFailure("Forge requires Linux on x86-64 or ARM64")
                 return .None
             }
+            program.targetArchitecture = architecture
             const object = path.Join(directory, name + ".o")
             if !writeNativeObject(
                 &program, input, object, testEntry, options.incrementalCache, .LinkInput, .None
@@ -652,7 +672,7 @@ fn emitCompilerProgram(
         None: emitSelfHostedC(&program, input)
         Some(entry): emitSelfHostedTestC(&program, entry, input)
     }
-    if writeCompilerOutput(generated, unit) != 0 return .None
+    if !writeCompilerScratch(generated, unit) return .None
     .Some(generated)
 }
 
@@ -771,7 +791,7 @@ fn runCompilerBuildWithOverlays(
     if !compilerControlsAllowed(&options) return 2
     const place = buildResultPlace(input, &options, &overlays)
     if buildResultReuse(place, outputPath) return 0
-    if place.usable { options.record = newBuildRecord() }
+    if place.usable { options.record = newBuildRecord(outputPath, place.cache) }
     const prepared = prepareCompilerExecutable(input, .Production, target.platform, &options)
     if prepared != 0 return prepared
     companionPrepare(input, &target, &options)

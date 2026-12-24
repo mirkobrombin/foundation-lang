@@ -36,17 +36,22 @@ fn irOperationCode(operation irOperation) u64 {
         Floor: 29
         Truncate: 30
         Integer: 31
+        Name: 32
+        Transfer: 33
+        Clear: 34
+        Resize: 35
     }
 }
 
 /// The operations in the order of their codes.
-fn irOperationNames() [32]irOperation {
+fn irOperationNames() [36]irOperation {
     [
         .Empty, .Copy, .Extend, .Add, .Subtract, .Multiply, .And,
         .Or, .Xor, .ShiftLeft, .ShiftRight, .Negate, .Not, .Divide,
         .Load, .Store, .Fill, .Address, .Set, .Check, .Call,
         .Enter, .Leave, .Branch, .Jump, .Return, .Panic,
-        .Convert, .Root, .Floor, .Truncate, .Integer
+        .Convert, .Root, .Floor, .Truncate, .Integer, .Name, .Transfer,
+        .Clear, .Resize
     ]
 }
 
@@ -69,13 +74,13 @@ fn irSmall(value u64, bit u64) u64 {
 
 struct irInstructions {
     words wordTable = newWordTable()
-    names [32]irOperation = irOperationNames()
+    names [36]irOperation = irOperationNames()
 
-    fn len(self) u64 { self.words.length / 7 }
+    fn len(self) u64 { self.words.length / 8 }
 
     fn at(&self, id u64) irInstruction {
-        const row = self.words.row(id * 7, 7)
-        // SAFETY: The table holds seven words from here on.
+        const row = self.words.row(id * 8, 8)
+        // SAFETY: The table holds eight words from here on.
         unsafe {
             const shape = *row
             const first = *(row + 1)
@@ -96,6 +101,7 @@ struct irInstructions {
                 literal = *(row + 3)
                 index = second >> 32
                 scale = (shape >> 40) & 255
+                size = shape >> 48
                 displacement = *(row + 4)
                 width = (shape >> 16) & 255
                 condition = (shape >> 24) & 255
@@ -104,18 +110,19 @@ struct irInstructions {
                 taken = irLow(next)
                 other = next >> 32
                 call = place >> 32
+                spot = *(row + 7)
             }
         }
     }
 
     fn set(&self, id u64, item irInstruction) void {
-        const row = self.words.row(id * 7, 7)
+        const row = self.words.row(id * 8, 8)
         const shape = irOperationCode(item.operation) | irFlag(item.wide, 8) | irFlag(item.signed, 9) |
             irFlag(item.remainder, 10) | irFlag(item.frame, 11) | irFlag(item.memory, 12) |
             irFlag(item.real, 13) |
             irSmall(item.width, 16) | irSmall(item.condition, 24) | irSmall(item.trap, 32) |
-            irSmall(item.scale, 40)
-        // SAFETY: The table holds seven words from here on.
+            irSmall(item.scale, 40) | (item.size << 48)
+        // SAFETY: The table holds eight words from here on.
         unsafe {
             *row = shape
             *(row + 1) = irPair(item.target, item.left)
@@ -124,11 +131,12 @@ struct irInstructions {
             *(row + 4) = item.displacement
             *(row + 5) = irPair(item.site, item.call)
             *(row + 6) = irPair(item.taken, item.other)
+            *(row + 7) = item.spot
         }
     }
 
     fn add(&self, item irInstruction) u64 {
-        const id = self.words.extend(7) / 7
+        const id = self.words.extend(8) / 8
         self.set(id, item)
         id
     }
@@ -187,7 +195,15 @@ struct irValues {
         const row = self.words.row(id * 3, 3)
         // SAFETY: The table holds three words from here on.
         unsafe {
-            return irValue { register = *row literal = *(row + 1) temporary = (*(row + 2) & 1) != 0 stacked = *(row + 2) > 1 }
+            const flags = *(row + 2)
+            return irValue {
+                register = *row
+                literal = *(row + 1)
+                temporary = (flags & 1) != 0
+                stacked = (flags & 2) != 0
+                stored = (flags & 4) != 0
+                wide = (flags & 8) != 0
+            }
         }
     }
 
@@ -197,7 +213,8 @@ struct irValues {
         unsafe {
             *row = value.register
             *(row + 1) = value.literal
-            *(row + 2) = irFlag(value.temporary, 0) + irFlag(value.stacked, 1)
+            *(row + 2) = irFlag(value.temporary, 0) | irFlag(value.stacked, 1) |
+                irFlag(value.stored, 2) | irFlag(value.wide, 3)
         }
     }
 
@@ -206,6 +223,31 @@ struct irValues {
         self.set(id, value)
         id
     }
+}
+
+fn irEntryCode(entry irEntry) u64 {
+    match entry {
+        Function: 0
+        Variant: 1
+        Owner: 2
+        Record: 3
+        Code: 4
+        Factory: 5
+        Part: 6
+        Worker: 7
+        Kernel: 8
+    }
+}
+
+fn irEntryOf(code u64) irEntry {
+    if code == 1 { return .Variant }
+    if code == 2 { return .Owner }
+    if code == 3 { return .Record }
+    if code == 4 { return .Code }
+    if code == 5 { return .Factory }
+    if code == 6 { return .Part }
+    if code == 7 { return .Worker }
+    if code == 8 { irEntry.Kernel } else { irEntry.Function }
 }
 
 struct irCalls {
@@ -226,6 +268,9 @@ struct irCalls {
                 declared = *(row + 4)
                 indirect = (flags & 1) != 0
                 leaf = (flags & 2) != 0
+                variadic = (flags & 4) != 0
+                foreign = (flags & 8) != 0
+                entry = irEntryOf(flags >> 4)
             }
         }
     }
@@ -240,7 +285,9 @@ struct irCalls {
             *(row + 2) = call.first
             *(row + 3) = call.count
             *(row + 4) = call.declared
-            *(row + 5) = irFlag(call.indirect, 0) | irFlag(call.leaf, 1)
+            *(row + 5) = irFlag(call.indirect, 0) | irFlag(call.leaf, 1) |
+                irFlag(call.variadic, 2) | irFlag(call.foreign, 3) |
+                (irEntryCode(call.entry) << 4)
         }
         at / 6
     }

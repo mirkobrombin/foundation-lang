@@ -1,0 +1,52 @@
+@layout(c)
+struct Feature {
+    Tag u32
+    Value u32
+    Start u32
+    End u32
+}
+
+extern c fn allocate(count usize, size usize) *void as calloc
+
+extern c fn release(memory *void) void as free
+
+extern c fn parse(text *const u8, length i32, slot *Feature) i32 as kinds_feature
+
+struct Memory {
+    address u64
+
+    fn drop(&self) void { self.address = 0 }
+}
+
+fn hold(address u64) own Memory { own Memory { address = address } }
+
+fn count(address u64, memory *void, limit u32) u32 {
+    var found u32 = 0
+    var i u32 = 0
+    while i < limit {
+        const length = i32.From(i) else { 0 }
+        const text = hold(address)
+        // SAFETY: memory holds limit features and the text stays alive.
+        unsafe {
+            const slot = pointerCast<*Feature>(memory) + usize.From(found)
+            if parse(pointerFromAddress<*const u8>(usize.From(text.address)), length, slot) != 0 {
+                const seen = *slot
+                found += seen.Tag - seen.Tag + 1
+            }
+        }
+        i += 1
+    }
+    found
+}
+
+fn main() i32 {
+    var found u32 = 0
+    // SAFETY: the block holds eight features and is released once.
+    unsafe {
+        const memory = allocate(8, 16)
+        found = count(u64.From(pointerAddress(memory)), memory, 8)
+        release(memory)
+    }
+    if found != 4 return 1
+    0
+}

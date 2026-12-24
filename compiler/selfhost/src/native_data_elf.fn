@@ -93,17 +93,17 @@ fn nativeDataNames(&machine nativeMachine, &output nativeBuffer) bool {
 }
 
 fn nativeDataSymbolIndex(&machine nativeMachine, name String) Option<u64> {
-    if !machine.library && name == "main" return .Some(1)
+    if name == "" || (!machine.library && name == "main") return .Some(nativeCodeSymbol(&machine))
     var i u64 = 0
     while i < machine.exports.len() {
         const item = machine.exports.take(i) else { return .None }
         const same = name == item.name
         machine.exports.restore(i, $item)
-        if same return .Some(machine.sites.calls.names.len() + 2 + i)
+        if same return .Some(machine.sites.calls.names.len() + nativeFirstSymbol(&machine) + i)
         i += 1
     }
     const index = findSemanticTableSymbol(&machine.sites.calls.names, name) else { return .None }
-    .Some(index + 2)
+    .Some(index + nativeFirstSymbol(&machine))
 }
 
 fn nativeWriteData(&machine nativeMachine, &output nativeBuffer) bool {
@@ -126,7 +126,7 @@ fn nativeWriteData(&machine nativeMachine, &output nativeBuffer) bool {
                 const link = item.pointers.take(k) else { return false }
                 const index = nativeDataSymbolIndex(&machine, link.symbol) else { return false }
                 nativeWord(&output, link.offset, 8)
-                nativeWord(&output, 1, 4)
+                nativeWord(&output, if machine.arm { 257 } else { 1 }, 4)
                 nativeWord(&output, index, 4)
                 nativeWord(&output, link.addend, 8)
                 k += 1

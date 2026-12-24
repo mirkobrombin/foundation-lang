@@ -1,0 +1,214 @@
+package foundation.compiler
+
+/// How the register path carries a value.
+enum irCarrier {
+    Refused
+    Nothing
+    Word(semanticTypeKind)
+    // One register after the other for the fields of a shape.
+    Fields(u64)
+    // A place in the frame or behind a pointer.
+    Memory(nativeStorage)
+}
+
+/// An address with its length, which has no declaration. The number follows
+/// those of the records.
+fn irPairShape(&program firProgram) u64 { program.structs.len() }
+
+/// An enum in two registers: a tag, and a payload of up to one word.
+fn irVariantShape(&program firProgram, declaration u64) u64 {
+    program.structs.len() + 1 + declaration
+}
+
+fn irVariantPlan(&machine nativeMachine, declaration u64) nativeRecordPlan {
+    var plan = irPairPlan()
+    plan.start = irPairStart() + 1 + declaration
+    plan.size = cU64At(&machine.variantBytes, declaration)
+    plan.alignment = cU64At(&machine.variantAlignments, declaration)
+    if cU64At(&machine.variantWidths, declaration) == 0 { plan.count = 1 }
+    plan
+}
+
+fn irPairPlan() nativeRecordPlan {
+    nativeRecordPlan {
+        start = irPairStart()
+        count = 2
+        size = 16
+        vectors = 0
+        guarded = false
+        managed = false
+    }
+}
+
+fn irPairStart() u64 { 1 << 40 }
+
+fn irFieldKind(
+    &machine nativeMachine,
+    &program firProgram,
+    shape u64,
+    field u64
+) semanticTypeKind {
+    if shape == irPairShape(&program) return .U64
+    if shape > irPairShape(&program) {
+        if field == 0 return .U32
+        const width = cU64At(&machine.variantWidths, shape - irPairShape(&program) - 1)
+        return irUnsignedKind(width)
+    }
+    const selected = program.structs.take(shape) else { panic("struct slot is empty") }
+    var record = selected
+    const member = record.fields.take(field) else { panic("struct field slot is empty") }
+    const kind = member.type.kind
+    record.fields.restore(field, $member)
+    program.structs.restore(shape, $record)
+    kind
+}
+
+fn irUnsignedKind(width u64) semanticTypeKind {
+    if width == 1 return .U8
+    if width == 2 return .U16
+    if width == 4 return .U32
+    .U64
+}
+
+fn irFieldAt(&machine nativeMachine, plan nativeRecordPlan, field u64) nativeStorage {
+    if plan.start == irPairStart() return nativeStorage { offset = field * 8 stride = 8 }
+    if plan.start > irPairStart() {
+        if field == 0 return nativeStorage { stride = 4 }
+        const declaration = plan.start - irPairStart() - 1
+        return nativeStorage {
+            offset = cU64At(&machine.variantOffsets, declaration)
+            stride = cU64At(&machine.variantWidths, declaration)
+        }
+    }
+    const storage = machine.fields.take(plan.start + field) else {
+        panic("native record field is missing")
+    }
+    machine.fields.restore(plan.start + field, storage)
+    storage
+}
+
+/// A record can live in registers when every field is one plain word, and a
+/// word of a call holds each of them whole.
+fn irRecordPlan(
+    &machine nativeMachine,
+    &program firProgram,
+    declaration u64
+) Option<nativeRecordPlan> {
+    const plan = nativeRecordLayout(&machine, &program, declaration, 0) else { return .None }
+    if plan.guarded || plan.managed || plan.cUnion || plan.byteAddressed ||
+        plan.loanOnly || plan.alignment > 16 || plan.count == 0 || plan.count > 8 return .None
+    var i u64 = 0
+    while i < plan.count {
+        const storage = irFieldAt(&machine, plan, i)
+        const kind = irFieldKind(&machine, &program, declaration, i)
+        if storage.count != 1 || storage.bits != 0 || !irWordKind(kind) return .None
+        if storage.offset % 8 + irWidth(kind) > 8 return .None
+        i += 1
+    }
+    .Some(plan)
+}
+
+/// Storage for an enum that does not fit in registers.
+fn irClaimVariant(&b irBuilder, &machine nativeMachine, id u64) irMemory {
+    const alignment = cU64At(&machine.variantAlignments, id)
+    b.claimAligned(cU64At(&machine.variantBytes, id), alignment)
+}
+
+fn irShapePlan(
+    &machine nativeMachine,
+    &program firProgram,
+    shape u64
+) Option<nativeRecordPlan> {
+    if shape == irPairShape(&program) return .Some(irPairPlan())
+    if shape > irPairShape(&program) {
+        return .Some(irVariantPlan(&machine, shape - irPairShape(&program) - 1))
+    }
+    irRecordPlan(&machine, &program, shape)
+}
+
+/// The address of a C function, a word without a scalar kind of its own.
+fn irHandleType(&type semanticType) bool {
+    isCSemanticFunction(&type)
+}
+
+/// A slice behind a loan, or the slice that a loan already names.
+fn irSliceType(&type semanticType) bool { type.kind == .Slice || nativeSliceType(&type) }
+
+fn irCarrierOf(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) irCarrier {
+    if irWordKind(type.kind) return .Word(type.kind)
+    if type.kind == .Void || type.kind == .Never return .Nothing
+    if irHandleType(&type) return .Word(.U64)
+    if nativeSliceType(&type) || nativeBorrowedContract(&type) {
+        return .Fields(irPairShape(&program))
+    }
+    if firFloatingKind(type.kind) || type.kind == .View || type.kind == .Edit {
+        return .Refused
+    }
+    if type.kind == .EnumValue && firBoolAt(&machine.variantLayouts, type.declaration) {
+        return .Fields(irVariantShape(&program, type.declaration))
+    }
+    if type.kind == .StructValue && type.arguments.len() == 0 {
+        match irRecordPlan(&machine, &program, type.declaration) {
+            Some(plan): {
+                discard plan
+                return .Fields(type.declaration)
+            }
+            None: {}
+        }
+    }
+    // The two ends of a channel, which irDropEnds releases.
+    if type.kind == .Channel return .Memory(nativeStorage { stride = 16 })
+    if type.kind == .Array && type.declaration == 0 return .Memory(nativeStorage { stride = 0 })
+    const found = nativeStorageFor(&machine, &program, &type, 0) else { return .Refused }
+    .Memory(if found.count == 1 { found } else { nativeWholeArray(found) })
+}
+
+/// The registers that a value takes one after the other.
+fn irShapeOf(&machine nativeMachine, &program firProgram, &type semanticType) Option<u64> {
+    match irCarrierOf(&machine, &program, &type) {
+        Fields(shape): .Some(shape)
+        _: .None
+    }
+}
+
+/// The type behind a loan that holds the address of its value.
+fn irLentType(&type semanticType) Option<semanticType> {
+    if type.kind != .View && type.kind != .Edit || type.arguments.len() != 1 return .None
+    if irHandleType(&type) || nativeSliceType(&type) || nativeBorrowedContract(&type) {
+        return .None
+    }
+    .Some(semanticTypeArgument(&type, 0))
+}
+
+/// The type of a value, or of what a loan names.
+fn irValueType(&type semanticType) semanticType {
+    const lent = irLentType(&type) else { return copySemanticType(&type) }
+    lent
+}
+
+fn irCarried(carrier irCarrier) bool {
+    match carrier { Refused: false Nothing: false _: true }
+}
+
+fn irAcceptedType(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) bool {
+    if irWordKind(type.kind) return true
+    const lent = irLentType(&type) else {
+        return irCarried(irCarrierOf(&machine, &program, &type))
+    }
+    var target = lent
+    if target.kind == .StructValue && target.arguments.len() == 0 {
+        match nativeRecordLayout(&machine, &program, target.declaration, 0) {
+            Some(plan): { if plan.loanOnly return true }
+            None: {}
+        }
+    }
+    irCarried(irCarrierOf(&machine, &program, &target))
+}

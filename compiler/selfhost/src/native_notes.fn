@@ -1,0 +1,843 @@
+package foundation.compiler
+
+/// What a debugger needs to know about the code of a unit. Offsets count from
+/// the first byte of the unit until the unit joins the program.
+struct nativeNotes {
+    // Pairs of an offset and the place in the source of the code from there on.
+    rows wordTable = newWordTable()
+    last u64 = 0
+    // Every piece of code with a frame of its own, eight words each: start, end,
+    // end of the opening, form, saved registers, distance to the first saved
+    // register, bytes below the caller for the outgoing words, and zero.
+    parts wordTable = newWordTable()
+    // Where the frame changes after the opening: offset and what happens.
+    moves wordTable = newWordTable()
+    // The values of locals, four words each: scope, local, first place and count.
+    values wordTable = newWordTable()
+    // Where values live, six words each: first and last offset, the way to reach
+    // it, register or number, field, displacement. No range stands for everywhere.
+    places wordTable = newWordTable()
+    // The registers that calls pass, four words each: where the call returns to,
+    // the register, and the way to its value and the value itself there.
+    passed wordTable = newWordTable()
+    // Whether the frame of the function that is being described never moves.
+    steady bool = false
+    // Functions in the order of the code, nine words each: function plus one,
+    // start, end, then the first and the last of its rows, scopes and values.
+    units wordTable = newWordTable()
+    // Inlined bodies, four words each: parent, line and column of the call, and
+    // the function plus one.
+    scopes wordTable = newWordTable()
+}
+
+/// The way from a place to the value of a local.
+enum nativeWay {
+    Number
+    Register
+    // A slot of the frame.
+    Frame
+    // The address is in a register, or in a slot of the frame.
+    Behind
+    BehindFrame
+    // What the caller passed in some bits of a register, or an address that it
+    // passed.
+    Entry
+    BehindEntry
+    // The place of the frame itself.
+    FrameAddress
+}
+
+fn nativeWayNumber(way nativeWay) u64 {
+    match way { Number: 0 Register: 1 Frame: 2 Behind: 3 BehindFrame: 4 Entry: 5 BehindEntry: 6 FrameAddress: 7 }
+}
+
+/// The place holds all of the value, as an address or as one word.
+fn nativeWholeField() u64 { 0xffffffff }
+
+fn nativeWordField() u64 { 0xfffffffe }
+
+/// A place in the source as one word: the scope, the line and the column.
+fn irSpot(scope u64, span sourceSpan) u64 {
+    const column u64 = if span.column > 4095 { 0 } else { span.column }
+    if span.line == 0 || span.line >> 28 != 0 || scope >> 24 != 0 return 0
+    (scope << 40) | (span.line << 12) | column
+}
+
+fn irSpotScope(spot u64) u64 { spot >> 40 }
+
+fn irSpotLine(spot u64) u64 { (spot >> 12) & 0xfffffff }
+
+fn irSpotColumn(spot u64) u64 { spot & 4095 }
+
+fn nativeNoteRow(&machine nativeMachine, spot u64) void {
+    if spot == 0 || spot == machine.sites.notes.last return
+    machine.sites.notes.last = spot
+    discard machine.sites.notes.rows.add(machine.stream.len())
+    discard machine.sites.notes.rows.add(spot)
+}
+
+/// A call or a check knows its own place, the rest the one of its statement.
+fn nativeNoteSpot(&machine nativeMachine, &unit irUnit, spot u64, id u64) void {
+    if id == 0 {
+        nativeNoteRow(&machine, spot)
+        return
+    }
+    const site = unit.sites.take(id - 1) else { return }
+    const scope = site.scope
+    const exact = irSpot(scope, site.span)
+    unit.sites.restore(id - 1, $site)
+    nativeNoteRow(&machine, if exact == 0 || irNativeScope(&unit, scope) { spot } else { exact })
+}
+
+fn irNativeScope(&unit irUnit, scope u64) bool {
+    if scope == 0 return false
+    const found = unit.scopes.take(scope - 1) else { return false }
+    const native = found.native
+    unit.scopes.restore(scope - 1, $found)
+    native
+}
+
+/// Tell the program which function the code from here to the end belongs to.
+struct nativeOpenNote {
+    parts u64
+    rows u64
+    scopes u64
+    values u64
+}
+
+fn nativeBeginNote(&machine nativeMachine, &unit irUnit) nativeOpenNote {
+    const open = nativeOpenNote {
+        parts = machine.sites.notes.parts.len()
+        rows = machine.sites.notes.rows.len()
+        scopes = machine.sites.notes.scopes.len()
+        values = machine.sites.notes.values.len()
+    }
+    machine.sites.notes.last = 0
+    var i u64 = 0
+    while i < unit.scopes.len() {
+        const scope = unit.scopes.take(i) else { return open }
+        const caller = scope.caller
+        const function = scope.function
+        unit.scopes.restore(i, $scope)
+        i += 1
+        var spot u64 = 0
+        if caller != 0 {
+            const site = irSiteAt(&unit, caller)
+            spot = irSpot(site.scope, site.span)
+        }
+        discard machine.sites.notes.scopes.add(irSpotScope(spot))
+        discard machine.sites.notes.scopes.add(irSpotLine(spot))
+        discard machine.sites.notes.scopes.add(irSpotColumn(spot))
+        discard machine.sites.notes.scopes.add(function)
+    }
+    open
+}
+
+fn nativeEndNote(&machine nativeMachine, open nativeOpenNote, id u64) void {
+    if machine.sites.notes.parts.len() == open.parts return
+    // The first part is the function itself, after what aligns it.
+    const start = machine.sites.notes.parts.at(open.parts)
+    const rows = machine.sites.notes.rows.len()
+    const scopes = machine.sites.notes.scopes.len()
+    const values = machine.sites.notes.values.len()
+    discard machine.sites.notes.units.add(id + 1)
+    discard machine.sites.notes.units.add(start)
+    discard machine.sites.notes.units.add(machine.stream.len())
+    discard machine.sites.notes.units.add(open.rows)
+    discard machine.sites.notes.units.add(rows)
+    discard machine.sites.notes.units.add(open.scopes)
+    discard machine.sites.notes.units.add(scopes)
+    discard machine.sites.notes.units.add(open.values)
+    discard machine.sites.notes.units.add(values)
+}
+
+/// Join the notes of a unit from elsewhere. Its lines moved together, with those
+/// of the functions inlined into it.
+fn nativeAppendNotes(
+    &output nativeNotes,
+    &notes nativeNotes,
+    base u64,
+    old u64,
+    current u64
+) bool {
+    var i u64 = 0
+    while i < notes.rows.len() {
+        const spot = notes.rows.at(i + 1)
+        const line = nativeShiftLine(irSpotLine(spot), old, current) else { return false }
+        const scope = irSpotScope(spot) << 40
+        const moved = if line >> 28 != 0 { scope } else {
+            scope | (line << 12) | irSpotColumn(spot)
+        }
+        discard output.rows.add(base + notes.rows.at(i))
+        discard output.rows.add(moved)
+        i += 2
+    }
+    i = 0
+    while i < notes.parts.len() {
+        const shift u64 = if i % 8 < 3 { base } else { 0 }
+        discard output.parts.add(notes.parts.at(i) + shift)
+        i += 1
+    }
+    i = 0
+    while i < notes.moves.len() {
+        const shift u64 = if i % 2 == 0 { base } else { 0 }
+        discard output.moves.add(notes.moves.at(i) + shift)
+        i += 1
+    }
+    const first = output.places.len() / 6
+    i = 0
+    while i < notes.values.len() {
+        const shift u64 = if i % 4 == 2 { first } else { 0 }
+        discard output.values.add(notes.values.at(i) + shift)
+        i += 1
+    }
+    i = 0
+    while i < notes.places.len() {
+        const bounded = notes.places.at(i + 1) != 0
+        const shift u64 = if bounded { base } else { 0 }
+        discard output.places.add(notes.places.at(i) + shift)
+        discard output.places.add(notes.places.at(i + 1) + shift)
+        discard output.places.add(notes.places.at(i + 2))
+        discard output.places.add(notes.places.at(i + 3))
+        discard output.places.add(notes.places.at(i + 4))
+        discard output.places.add(notes.places.at(i + 5))
+        i += 6
+    }
+    i = 0
+    while i < notes.passed.len() {
+        const shift u64 = if i % 4 == 0 { base } else { 0 }
+        discard output.passed.add(notes.passed.at(i) + shift)
+        i += 1
+    }
+    true
+}
+
+/// Note what a call passes in registers and where the caller keeps it, so that
+/// a debugger can still show it once the callee reuses the register.
+fn nativeNoteCall(
+    &machine nativeMachine,
+    &unit irUnit,
+    &allocation irAllocation,
+    call irCall,
+    &places wordTable,
+    storage u64
+) void {
+    if call.symbol != 0 return
+    const direct = match call.entry { Function: true _: false }
+    if !direct return
+    const back = machine.stream.len()
+    var i u64 = 0
+    while i < call.count {
+        const source = irReadArgument(&unit, call.first + i)
+        const place = places.at(i)
+        i += 1
+        if source.wide || source.stored || place >= irNowhere(machine.arm) continue
+        var way = nativeWay.Number
+        var value = source.literal
+        if source.register != 0 {
+            const home = allocation.homes.at(source.register)
+            const slot = allocation.slots.at(source.register)
+            const known = machine.known.at((source.register - 1) * 5)
+            if known != 0 {
+                way = if known == 1 { nativeWay.Number } else { nativeWay.FrameAddress }
+                value = machine.known.at((source.register - 1) * 5 + 1)
+            }
+            if known == 0 && home != 0 && irPreserved(machine.arm, home - 1) && home <= irNowhere(machine.arm) {
+                way = .Register
+                value = home - 1
+            } else {
+                if known == 0 {
+                    if home != 0 || slot == 0 continue
+                    way = .Frame
+                    value = irFrameOffset(storage + slot * 8)
+                }
+            }
+        }
+        discard machine.sites.notes.passed.add(back)
+        discard machine.sites.notes.passed.add(place)
+        discard machine.sites.notes.passed.add(nativeWayNumber(way))
+        discard machine.sites.notes.passed.add(value)
+    }
+}
+
+/// What the lowering knows about the names of a unit, six words each: scope,
+/// local, form, then a number, a register and count, or an address.
+fn irNameBinding(&unit irUnit, scope u64, local u64, binding irBinding) void {
+    var form u64 = 0
+    var first u64 = 0
+    var second u64 = 0
+    var third u64 = 0
+    match binding {
+        Unset: { return }
+        Word(value): {
+            if value.register != 0 { form = 1 first = value.register second = 1 } else {
+                first = value.literal
+            }
+        }
+        Record(register): { form = 2 first = register }
+        Place(place): {
+            if place.index.register != 0 || (!place.frame && place.base.register == 0) return
+            form = 3
+            first = if place.frame { 0 } else { place.base.register }
+            second = place.displacement
+            third = place.index.literal
+            if third != 0 return
+        }
+    }
+    discard unit.names.add(scope)
+    discard unit.names.add(local)
+    discard unit.names.add(form)
+    discard unit.names.add(first)
+    discard unit.names.add(second)
+    discard unit.names.add(third)
+}
+
+/// Count the registers of every record that has a name.
+fn irCountNames(
+    &unit irUnit,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) void {
+    var i u64 = 0
+    while i < unit.names.len() {
+        const at = i
+        i += 6
+        if unit.names.at(at + 2) != 2 continue
+        const scope = unit.names.at(at)
+        const local = unit.names.at(at + 1)
+        if scope == 0 {
+            unit.names.set(at + 4, irNameWords(&machine, &program, &function, local))
+            continue
+        }
+        const holder = unit.scopes.take(scope - 1) else { return }
+        const id = holder.function
+        unit.scopes.restore(scope - 1, $holder)
+        if id == 0 continue
+        const selected = program.functions.take(id - 1) else { continue }
+        var body = selected
+        unit.names.set(at + 4, irNameWords(&machine, &program, &body, local))
+        program.functions.restore(id - 1, $body)
+    }
+}
+
+fn irNameWords(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    local u64
+) u64 {
+    if local >= function.locals.len() return 0
+    var declared = cLocalTypeAt(&function, local)
+    var type = irValueType(&declared)
+    match irCarrierOf(&machine, &program, &type) {
+        Fields(shape): match irShapePlan(&machine, &program, shape) {
+            Some(plan): plan.count
+            None: 0
+        }
+        _: 0
+    }
+}
+
+/// Registers that hold one value all their life, which later passes may drop.
+/// Five words each: one for a number and two for a place of the frame, its value,
+/// one more than the register of the caller that it comes from, its bits there,
+/// and the register that it copies.
+fn irNumberDefinitions(&unit irUnit) wordTable {
+    var definitions = zeroWords(unit.registers + 1)
+    var known = zeroWords(unit.registers * 5)
+    var passing = irPassing { arm = unit.arm }
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const target = irReadInstruction(&unit, i).target
+        if target != 0 { definitions.set(target, definitions.at(target) + 1) }
+        i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        const place u64 = if i == 0 && unit.arm && unit.foreign { 8 } else {
+            passing.place(&unit, value)
+        }
+        i += 1
+        if value.register == 0 continue
+        const before = definitions.at(value.register)
+        definitions.set(value.register, before + 1)
+        if before == 0 && !value.wide && place < irNowhere(unit.arm) {
+            known.set((value.register - 1) * 5 + 2, place + 1)
+        }
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        const copied = match item.operation { Copy: item.left != 0 && item.wide _: false }
+        if item.target == 0 || definitions.at(item.target) != 1 || item.real && !copied ||
+            item.left != 0 && unit.isReal(item.target) != unit.isReal(item.left) continue
+        if copied && definitions.at(item.left) == 1 {
+            const older = known.at((item.left - 1) * 5 + 4)
+            known.set((item.target - 1) * 5 + 4, if older == 0 { item.left } else { older })
+        }
+        if !unit.isReal(item.target) { irKnowValue(&known, item) }
+    }
+    known
+}
+
+/// The registers that the allocation adds for loops have the value of another one.
+fn irKnowSplits(&unit irUnit, &known wordTable) void {
+    while known.len() < unit.registers * 5 { discard known.add(0) }
+    var i u64 = 0
+    while i < unit.splits.len() {
+        const at = (unit.splits.at(i) - 1) * 5
+        const from = (unit.splits.at(i + 1) - 1) * 5
+        known.set(at, known.at(from))
+        known.set(at + 1, known.at(from + 1))
+        i += 2
+    }
+}
+
+/// The value of an instruction that no other one replaces, if its operands have
+/// known values too.
+fn irKnowValue(&known wordTable, item irInstruction) void {
+    const at = (item.target - 1) * 5
+    const from = if item.left == 0 { at } else { (item.left - 1) * 5 }
+    const form u64 = if item.left == 0 { 0 } else { known.at(from) }
+    const number = known.at(from + 1)
+    match item.operation {
+        Copy: {
+            if item.left == 0 {
+                known.set(at, 1)
+                known.set(at + 1, item.literal)
+                return
+            }
+            if !item.wide return
+            known.set(at, form)
+            known.set(at + 1, number)
+            known.set(at + 2, known.at(from + 2))
+            known.set(at + 3, known.at(from + 3))
+        }
+        Address: {
+            if !item.frame || item.index != 0 return
+            known.set(at, 2)
+            known.set(at + 1, item.displacement)
+        }
+        Extend: {
+            const bits = item.width * 8
+            if item.left == 0 || bits == 0 || bits > 64 || item.signed && !item.wide return
+            if form == 1 {
+                known.set(at, 1)
+                known.set(at + 1, irCutValue(number, irCut(0, bits, item.signed)))
+                return
+            }
+            const cut = known.at(from + 3)
+            if known.at(from + 2) == 0 || cut != 0 && irCutBits(cut) < bits return
+            known.set(at + 2, known.at(from + 2))
+            known.set(at + 3, irCut(irCutShift(cut), bits, item.signed))
+        }
+        ShiftRight: {
+            const count = item.literal
+            if item.left == 0 || item.right != 0 || !item.wide || count == 0 || count > 63 return
+            const cut = irCut(count, 64 - count, item.signed)
+            if form == 1 {
+                known.set(at, 1)
+                known.set(at + 1, irCutValue(number, cut))
+                return
+            }
+            if known.at(from + 2) == 0 || known.at(from + 3) != 0 return
+            known.set(at + 2, known.at(from + 2))
+            known.set(at + 3, cut)
+        }
+        ShiftLeft: {
+            const count = item.literal
+            if form != 1 || item.right != 0 || !item.wide || count == 0 || count > 63 return
+            known.set(at, 1)
+            known.set(at + 1, irCutValue(number, irCut(0, 64 - count, false)) << count)
+        }
+        Or: {
+            if form != 1 || !item.wide return
+            if item.right != 0 && known.at((item.right - 1) * 5) != 1 return
+            const other = if item.right == 0 { item.literal } else {
+                known.at((item.right - 1) * 5 + 1)
+            }
+            known.set(at, 1)
+            known.set(at + 1, number | other)
+        }
+        _: {}
+    }
+}
+
+/// Some bits of a word as a number: the first one, how many and whether the last
+/// one is a sign. Zero stands for the whole word.
+fn irCut(shift u64, bits u64, signed bool) u64 {
+    if bits == 64 return 0
+    const sign u64 = if signed { 65536 } else { 0 }
+    shift | (bits << 8) | sign
+}
+
+fn irCutShift(cut u64) u64 { cut & 255 }
+
+fn irCutBits(cut u64) u64 { if cut == 0 { 64 } else { (cut >> 8) & 255 } }
+
+fn irCutFits(cut u64) bool {
+    cut == 0 || cut >> 17 == 0 && irCutBits(cut) != 0 && irCutBits(cut) + irCutShift(cut) <= 64
+}
+
+fn irCutSigned(cut u64) bool { cut >> 16 != 0 }
+
+fn irCutValue(value u64, cut u64) u64 {
+    if cut == 0 return value
+    const bits = irCutBits(cut)
+    const one u64 = 1
+    const low = (value >> irCutShift(cut)) & ((one << bits) - 1)
+    if !irCutSigned(cut) || low >> (bits - 1) == 0 return low
+    low | ~((one << bits) - 1)
+}
+
+/// Offsets of the instructions of one part, while it is written.
+struct nativeTrail {
+    // Start and end of every instruction.
+    bounds wordTable = newWordTable()
+    // Calls by their number, and where the registers are safe in the frame.
+    calls wordTable = newWordTable()
+    // What the last call saved, until its end.
+    safe u64 = 0
+    // The instruction of every check that fails out of line, and where its code
+    // starts. The end of the last one follows.
+    sources wordTable = newWordTable()
+    stubs wordTable = newWordTable()
+    // Frames that the code of a panic has added so far.
+    nested u64 = 0
+    // The first word of the places of the current name.
+    places u64 = 0
+}
+
+fn irOpenTrail(&machine nativeMachine, &unit irUnit) void {
+    machine.trail = nativeTrail { bounds = zeroWords(unit.instructions.len() * 2 + 2) }
+}
+
+fn irNoteTrail(
+    &machine nativeMachine,
+    item irInstruction,
+    at u64,
+    before u64,
+    stubs u64
+) void {
+    while machine.trail.sources.len() < stubs { discard machine.trail.sources.add(at) }
+    machine.trail.bounds.set(at * 2, before)
+    machine.trail.bounds.set(at * 2 + 1, machine.stream.len())
+    if machine.trail.safe == 0 return
+    discard machine.trail.calls.add(at)
+    discard machine.trail.calls.add(machine.trail.safe)
+    machine.trail.safe = 0
+}
+
+/// After the last instruction of a function that returns the frame is as before.
+fn nativeClosed() u64 { 0xffffffff }
+
+fn nativeReopened() u64 { 0xfffffffe }
+
+/// The code of a panic starts, and the frame of the function returns behind it.
+fn nativeLeft() u64 { 0xfffffffd }
+
+/// A panic adds up to 255 frames of its own.
+fn nativeNested(count u64) u64 {
+    if count > 255 return 0xffff00ff
+    0xffff0000 | count
+}
+
+fn nativeNoteAside(&machine nativeMachine) void {
+    machine.trail.nested = 0
+    nativeNoteMove(&machine, nativeLeft())
+}
+
+fn nativeNoteNested(&machine nativeMachine) void {
+    machine.trail.nested += 1
+    const count = machine.trail.nested
+    nativeNoteMove(&machine, nativeNested(count))
+}
+
+/// The frame changes from here on: its bytes below the caller, or its end.
+fn nativeNoteMove(&machine nativeMachine, change u64) void {
+    discard machine.sites.notes.moves.add(machine.stream.len())
+    discard machine.sites.notes.moves.add(change)
+}
+
+fn nativeNotePart(
+    &machine nativeMachine,
+    start u64,
+    opening u64,
+    form u64,
+    saved u64,
+    distance u64,
+    outgoing u64
+) void {
+    discard machine.sites.notes.parts.add(start)
+    discard machine.sites.notes.parts.add(machine.stream.len())
+    discard machine.sites.notes.parts.add(opening)
+    discard machine.sites.notes.parts.add(form)
+    discard machine.sites.notes.parts.add(saved)
+    discard machine.sites.notes.parts.add(distance)
+    discard machine.sites.notes.parts.add(outgoing)
+    discard machine.sites.notes.parts.add(0)
+}
+
+struct nativePlacer {
+    storage u64
+    arm bool
+    // The code of the part.
+    start u64
+    end u64
+    // The frame pointer and the frame stay where they are during a panic.
+    steady bool
+}
+
+/// Add a place that holds for some code. It joins the one before if that ends here.
+fn nativePutPlace(
+    &machine nativeMachine,
+    from u64,
+    to u64,
+    way nativeWay,
+    where u64,
+    field u64,
+    displacement u64
+) void {
+    if from >= to return
+    const count = machine.sites.notes.places.len()
+    if count > machine.trail.places {
+        const last = count - 6
+        if machine.sites.notes.places.at(last + 1) == from &&
+            machine.sites.notes.places.at(last + 2) == nativeWayNumber(way) &&
+            machine.sites.notes.places.at(last + 3) == where &&
+            machine.sites.notes.places.at(last + 4) == field &&
+            machine.sites.notes.places.at(last + 5) == displacement {
+            machine.sites.notes.places.set(last + 1, to)
+            return
+        }
+    }
+    nativeAddPlace(&machine, from, to, way, where, field, displacement)
+}
+
+/// Add a place that holds in all of the function.
+fn nativePutAlways(&machine nativeMachine, way nativeWay, where u64, field u64) void {
+    nativeAddPlace(&machine, 0, 0, way, where, field, 0)
+}
+
+fn nativeAddPlace(
+    &machine nativeMachine,
+    from u64,
+    to u64,
+    way nativeWay,
+    where u64,
+    field u64,
+    displacement u64
+) void {
+    discard machine.sites.notes.places.add(from)
+    discard machine.sites.notes.places.add(to)
+    discard machine.sites.notes.places.add(nativeWayNumber(way))
+    discard machine.sites.notes.places.add(where)
+    discard machine.sites.notes.places.add(field)
+    discard machine.sites.notes.places.add(displacement)
+}
+
+/// The code between two places of the life of a register. A call may destroy a
+/// register that it reads last.
+fn nativeTrailStart(&trail nativeTrail, position u64) u64 {
+    const at = position / 2
+    if position % 2 == 0 { trail.bounds.at(at * 2) } else { trail.bounds.at(at * 2 + 1) }
+}
+
+fn nativeTrailEnd(&trail nativeTrail, position u64) u64 {
+    if position % 2 == 1 return trail.bounds.at(position / 2 * 2)
+    trail.bounds.at((position / 2 - 1) * 2 + 1)
+}
+
+fn nativeCallsFrom(&trail nativeTrail, instruction u64) u64 {
+    var low u64 = 0
+    var high = trail.calls.len() / 2
+    while low < high {
+        const middle = (low + high) / 2
+        if trail.calls.at(middle * 2) < instruction { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+fn nativeNoteRegister(
+    &machine nativeMachine,
+    &unit irUnit,
+    &allocation irAllocation,
+    &placer nativePlacer,
+    named u64,
+    field u64,
+    behind bool,
+    displacement u64
+) void {
+    // Without a copy of its own the name stands for the original.
+    var register = named
+    const original = machine.known.at((named - 1) * 5 + 4)
+    if allocation.heads.at(named) == 0 && original != 0 { register = original }
+    const known = machine.known.at((register - 1) * 5)
+    const value = machine.known.at((register - 1) * 5 + 1)
+    if !behind && known != 0 {
+        const way = if known == 1 { nativeWay.Number } else { nativeWay.FrameAddress }
+        nativePutAlways(&machine, way, value, field)
+        return
+    }
+    if behind && known == 2 {
+        nativePutAlways(&machine, .Frame, irDisplace(value, displacement), field)
+        return
+    }
+    const home = allocation.homes.at(register)
+    const slot = allocation.slots.at(register)
+    // The caller knows a parameter wherever its register holds something else.
+    const cut = machine.known.at((register - 1) * 5 + 3)
+    const passed u64 = if irHasSplit(&unit, register) || behind && cut != 0 { 0 } else {
+        machine.known.at((register - 1) * 5 + 2)
+    }
+    const distance = if behind { displacement } else { cut }
+    const entry = if behind { nativeWay.BehindEntry } else { nativeWay.Entry }
+    if home == 0 && slot == 0 {
+        if passed != 0 {
+            nativePutPlace(
+                &machine, placer.start, placer.end, entry, passed - 1, field, distance)
+        }
+        return
+    }
+    var reached = placer.start
+    const cell = irFrameOffset(placer.storage + slot * 8)
+    const inFrame = if behind { nativeWay.BehindFrame } else { nativeWay.Frame }
+    const direct = if behind { nativeWay.Behind } else { nativeWay.Register }
+    const lost = home != 0 && slot != 0 && !irPreserved(placer.arm, home - 1)
+    var next = allocation.heads.at(register)
+    while next != 0 {
+        const segment = irSegmentAt(&allocation.segments, next - 1)
+        next = segment.next
+        var from = nativeTrailStart(&machine.trail, segment.start)
+        const to = nativeTrailEnd(&machine.trail, segment.end)
+        if passed != 0 && from > reached {
+            nativePutPlace(&machine, reached, from, entry, passed - 1, field, distance)
+        }
+        if to > reached { reached = to }
+        if home == 0 {
+            nativePutPlace(&machine, from, to, inFrame, cell, field, displacement)
+            continue
+        }
+        var i = if lost { nativeCallsFrom(&machine.trail, (segment.start + 1) / 2) } else {
+            machine.trail.calls.len()
+        }
+        while i * 2 < machine.trail.calls.len() {
+            const call = machine.trail.calls.at(i * 2)
+            const safe = machine.trail.calls.at(i * 2 + 1)
+            i += 1
+            if call * 2 + 1 >= segment.end break
+            const back = machine.trail.bounds.at(call * 2 + 1)
+            nativePutPlace(&machine, from, safe, direct, home - 1, field, displacement)
+            nativePutPlace(&machine, safe, back, inFrame, cell, field, displacement)
+            from = back
+        }
+        nativePutPlace(&machine, from, to, direct, home - 1, field, displacement)
+    }
+    const count = machine.trail.sources.len()
+    const aside u64 = if count == 0 { placer.end } else { machine.trail.stubs.at(0) }
+    if passed != 0 {
+        nativePutPlace(&machine, reached, aside, entry, passed - 1, field, distance)
+    }
+    // A panic keeps the frame and what the caller may use after it.
+    const kept = if home == 0 { placer.steady } else { irPreserved(placer.arm, home - 1) }
+    if count == 0 return
+    var done u64 = 0
+    next = if kept { allocation.heads.at(register) } else { 0 }
+    while next != 0 {
+        const segment = irSegmentAt(&allocation.segments, next - 1)
+        next = segment.next
+        const first = nativeStubsFrom(&machine.trail, segment.start)
+        const last = nativeStubsFrom(&machine.trail, segment.end)
+        if first >= last continue
+        const from = machine.trail.stubs.at(first)
+        const to = machine.trail.stubs.at(last)
+        if passed != 0 {
+            const before = machine.trail.stubs.at(done)
+            nativePutPlace(&machine, before, from, entry, passed - 1, field, distance)
+        }
+        const way = if home == 0 { inFrame } else { direct }
+        const where = if home == 0 { cell } else { home - 1 }
+        nativePutPlace(&machine, from, to, way, where, field, displacement)
+        done = last
+    }
+    if passed != 0 {
+        const from = machine.trail.stubs.at(done)
+        const to = machine.trail.stubs.at(count)
+        nativePutPlace(&machine, from, to, entry, passed - 1, field, distance)
+    }
+}
+
+/// The first check that fails out of line at a position or after it.
+fn nativeStubsFrom(&trail nativeTrail, position u64) u64 {
+    var low u64 = 0
+    var high = trail.sources.len()
+    while low < high {
+        const middle = (low + high) / 2
+        if trail.sources.at(middle) * 2 < position { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Whether a loop keeps a register in one of its own.
+fn irHasSplit(&unit irUnit, register u64) bool {
+    var i u64 = 0
+    while i < unit.splits.len() {
+        if unit.splits.at(i + 1) == register return true
+        i += 2
+    }
+    false
+}
+
+/// Note where every named value of a part lives, once its code is written.
+fn nativeNoteValues(
+    &machine nativeMachine,
+    &unit irUnit,
+    &allocation irAllocation,
+    &placer nativePlacer
+) void {
+    var i u64 = 0
+    while i < unit.names.len() {
+        const scope = unit.names.at(i)
+        const local = unit.names.at(i + 1)
+        const form = unit.names.at(i + 2)
+        const first = unit.names.at(i + 3)
+        const second = unit.names.at(i + 4)
+        i += 6
+        machine.trail.places = machine.sites.notes.places.len()
+        const start = machine.trail.places / 6
+        if form == 0 { nativePutAlways(&machine, .Number, first, nativeWordField()) }
+        if form == 3 {
+            if first == 0 { nativePutAlways(&machine, .Frame, second, nativeWholeField()) } else {
+                nativeNoteRegister(
+                    &machine, &unit, &allocation, &placer, first, nativeWholeField(), true, second)
+            }
+        }
+        if form == 1 || form == 2 {
+            var field u64 = 0
+            while field < second {
+                const name = if form == 1 { nativeWordField() } else { field }
+                nativeNoteRegister(
+                    &machine, &unit, &allocation, &placer, first + field, name, false, 0)
+                // A loop may keep a register of its own for a while.
+                var k u64 = 0
+                while k < unit.splits.len() {
+                    const inner = unit.splits.at(k)
+                    if unit.splits.at(k + 1) == first + field {
+                        nativeNoteRegister(
+                            &machine, &unit, &allocation, &placer, inner, name, false, 0)
+                    }
+                    k += 2
+                }
+                field += 1
+            }
+        }
+        const count = machine.sites.notes.places.len() / 6 - start
+        discard machine.sites.notes.values.add(scope)
+        discard machine.sites.notes.values.add(local)
+        discard machine.sites.notes.values.add(start)
+        discard machine.sites.notes.values.add(count)
+    }
+}

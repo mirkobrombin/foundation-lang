@@ -3368,6 +3368,15 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/slow-calls-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-slow-calls.cmake
         )
+        add_test(
+            NAME compiler.run.bitfields
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/bitfields.fn
+                -DWITH_LLVM=ON
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/bitfields-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-bitfields.cmake
+        )
     endif()
     add_test(
         NAME compiler.run.checked-arithmetic
@@ -8725,6 +8734,21 @@ if(BUILD_TESTING)
                 -DREADELF=${CMAKE_READELF}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-info.cmake
         )
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+            add_test(
+                NAME compiler.debug.gdb-forge
+                COMMAND ${CMAKE_COMMAND}
+                    -DBACKEND=forge
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/debug.fn
+                    -DINLINE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/inline.fn
+                    -DPANIC=${CMAKE_CURRENT_SOURCE_DIR}/tests/native/badshift.fn
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-info-forge-test
+                    -DGDB=${FOUNDATION_GDB}
+                    -DREADELF=${CMAKE_READELF}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-info.cmake
+            )
+        endif()
     endif()
     add_test(
         NAME compiler.emit.frame-elision

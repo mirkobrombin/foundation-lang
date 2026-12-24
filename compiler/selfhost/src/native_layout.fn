@@ -124,12 +124,13 @@ fn nativeComputeRecord(
         i += 1
     }
     if (record.cLayout || byteAddressed) && !physical return .None
-    if !physical && cursor.alignment > 16 return .None
+    if record.alignment > cursor.alignment { cursor.alignment = record.alignment }
+    if cursor.end == 0 { cursor.end = 1 }
     var layout = nativeRecordPlan {
         start = machine.fields.len()
         count = fields.len()
-        size = firAlignUp(cursor.end, if cursor.alignment > 8 { 16 } else { 8 })
-        alignment = if cursor.alignment > 8 { 16 } else { 8 }
+        size = firAlignUp(cursor.end, cursor.alignment)
+        alignment = cursor.alignment
         vectors = 0
         guarded = guarded
         managed = managed
@@ -176,7 +177,7 @@ fn nativePhysicalRecord(
     }
     plan.physical = true
     plan.alignment = layout.alignment
-    plan.loanOnly = firStructHasFlexible(&record) || layout.alignment > 16
+    plan.loanOnly = firStructHasFlexible(&record)
     plan.size = layout.size
     plan.indirect = layout.size > 16
     if plan.indirect || plan.loanOnly return true

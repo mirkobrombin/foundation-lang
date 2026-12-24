@@ -1,0 +1,199 @@
+package foundation.compiler
+
+import std.bytes
+
+test "ARM64 arithmetic match the GNU assembler" {
+    // add x3,x4,x5
+    expect(armAlu(.Add, true, false, 3, 4, 5) == 0x8b050083)
+    // adds w3,w4,w28
+    expect(armAlu(.Add, false, true, 3, 4, 28) == 0x2b1c0083)
+    // cmp x9,x10
+    expect(armAlu(.Subtract, true, true, 31, 9, 10) == 0xeb0a013f)
+    // sub w1,w2,w3
+    expect(armAlu(.Subtract, false, false, 1, 2, 3) == 0x4b030041)
+    // and x1,x2,x3
+    expect(armAlu(.And, true, false, 1, 2, 3) == 0x8a030041)
+    // tst w2,w3
+    expect(armAlu(.And, false, true, 31, 2, 3) == 0x6a03005f)
+    // orr x1,x2,x3
+    expect(armAlu(.Or, true, false, 1, 2, 3) == 0xaa030041)
+    // eor w1,w2,w3
+    expect(armAlu(.Xor, false, false, 1, 2, 3) == 0x4a030041)
+    // mov x29,sp
+    expect(armAddLiteral(true, false, false, 29, 31, 0) == 0x910003fd)
+    // sub sp,sp,#4095
+    expect(armAddLiteral(true, true, false, 31, 31, 4095) == 0xd13fffff)
+    // adds w1,w2,#7
+    expect(armAddLiteral(false, false, true, 1, 2, 7) == 0x31001c41)
+    // cmp x2,#8192
+    expect(armAddLiteral(true, true, true, 31, 2, 8192) == 0xf140085f)
+    // movz x5,#65535,lsl #48
+    expect(armMoveWord(2, true, 5, 65535, 3) == 0xd2ffffe5)
+    // movk x5,#4660,lsl #16
+    expect(armMoveWord(3, true, 5, 4660, 1) == 0xf2a24685)
+    // movn w5,#6
+    expect(armMoveWord(0, false, 5, 6, 0) == 0x128000c5)
+    // mov x7,x28
+    expect(armMove(7, 28) == 0xaa1c03e7)
+    // mul x1,x2,x3
+    expect(armMultiplyAdd(true, false, 1, 2, 3, 31) == 0x9b037c41)
+    // msub w1,w2,w3,w4
+    expect(armMultiplyAdd(false, true, 1, 2, 3, 4) == 0x1b039041)
+    // smull x1,w2,w3
+    expect(armMultiplyLong(true, 1, 2, 3) == 0x9b237c41)
+    // umull x1,w2,w3
+    expect(armMultiplyLong(false, 1, 2, 3) == 0x9ba37c41)
+    // smulh x1,x2,x3
+    expect(armMultiplyHigh(true, 1, 2, 3) == 0x9b437c41)
+    // umulh x1,x2,x3
+    expect(armMultiplyHigh(false, 1, 2, 3) == 0x9bc37c41)
+    // sdiv x1,x2,x3
+    expect(armDivide(true, true, 1, 2, 3) == 0x9ac30c41)
+    // udiv w1,w2,w3
+    expect(armDivide(false, false, 1, 2, 3) == 0x1ac30841)
+    // lsl x1,x2,x3
+    expect(armShift(true, true, false, 1, 2, 3) == 0x9ac32041)
+    // asr w1,w2,w3
+    expect(armShift(false, false, true, 1, 2, 3) == 0x1ac32841)
+    // lsr x1,x2,x3
+    expect(armShift(true, false, false, 1, 2, 3) == 0x9ac32441)
+    // sxtw x1,w2
+    expect(armBits(true, true, 1, 2, 0, 31) == 0x93407c41)
+    // uxtb w1,w2
+    expect(armBits(false, false, 1, 2, 0, 7) == 0x53001c41)
+    // sxth w1,w2
+    expect(armBits(false, true, 1, 2, 0, 15) == 0x13003c41)
+    // lsl x1,x2,#0
+    expect(armShiftLiteral(true, true, false, 1, 2, 0) == 0xd340fc41)
+    // lsl x1,x2,#5
+    expect(armShiftLiteral(true, true, false, 1, 2, 5) == 0xd37be841)
+    // lsl w1,w2,#31
+    expect(armShiftLiteral(false, true, false, 1, 2, 31) == 0x53010041)
+    // asr x1,x2,#63
+    expect(armShiftLiteral(true, false, true, 1, 2, 63) == 0x937ffc41)
+    // lsr w1,w2,#4
+    expect(armShiftLiteral(false, false, false, 1, 2, 4) == 0x53047c41)
+}
+
+test "ARM64 memory match the GNU assembler" {
+    // ldr x1,[x2,#32760]
+    expect(armMemory(armAccess(8, true, false, false), 8, 1, 2, 32760) == 0xf97ffc41)
+    // stur x1,[x29,#-256]
+    expect(armMemory(armAccess(8, false, false, false), 8, 1, 29, 0xffffffffffffff00) == 0xf81003a1)
+    // ldur w1,[x2,#3]
+    expect(armMemory(armAccess(4, true, true, false), 4, 1, 2, 3) == 0xb8403041)
+    // str w1,[sp,#16]
+    expect(armMemory(armAccess(4, false, false, false), 4, 1, 31, 16) == 0xb90013e1)
+    // ldrsb w1,[x2,#4095]
+    expect(armMemory(armAccess(1, true, true, false), 1, 1, 2, 4095) == 0x39fffc41)
+    // ldrh w1,[x2,#2]
+    expect(armMemory(armAccess(2, true, false, false), 2, 1, 2, 2) == 0x79400441)
+    // ldrsh w1,[x2,#2]
+    expect(armMemory(armAccess(2, true, true, false), 2, 1, 2, 2) == 0x79c00441)
+    // strb w1,[x2]
+    expect(armMemory(armAccess(1, false, true, false), 1, 1, 2, 0) == 0x39000041)
+    // ldr d1,[x2,#8]
+    expect(armMemory(armAccess(8, true, false, true), 8, 1, 2, 8) == 0xfd400441)
+    // stur d31,[x2,#-8]
+    expect(armMemory(armAccess(8, false, false, true), 8, 31, 2, 0xfffffffffffffff8) == 0xfc1f805f)
+    // ldr x1,[x2,x3,lsl #3]
+    expect(armMemoryIndex(armAccess(8, true, false, false), 1, 2, 3, true) == 0xf8637841)
+    // str w1,[x2,x3]
+    expect(armMemoryIndex(armAccess(4, false, false, false), 1, 2, 3, false) == 0xb8236841)
+    // ldr d1,[x2,x3,lsl #3]
+    expect(armMemoryIndex(armAccess(8, true, false, true), 1, 2, 3, true) == 0xfc637841)
+    // stp x29,x30,[sp,#16]
+    expect(armPair(false, false, 29, 30, 31, 16) == 0xa9017bfd)
+    // ldp x19,x20,[x29,#-16]
+    expect(armPair(true, false, 19, 20, 29, 0xfffffffffffffff0) == 0xa97f53b3)
+    // stp d8,d9,[sp,#504]
+    expect(armPair(false, true, 8, 9, 31, 504) == 0x6d1fa7e8)
+    // ldp d8,d9,[sp]
+    expect(armPair(true, true, 8, 9, 31, 0) == 0x6d4027e8)
+}
+
+test "ARM64 branches match the GNU assembler" {
+    // b .-4
+    expect(armBranch(0xfffffffffffffffc) == 0x17ffffff)
+    // bl .+8
+    expect(armCall(8) == 0x94000002)
+    // b.lo .+8
+    expect(armBranchIf(armCondition(0x82, false), 8) == 0x54000043)
+    // b.le .-8
+    expect(armBranchIf(armCondition(0x86, true), 0xfffffffffffffff8) == 0x54ffffcd)
+    // cbz x5,.+16
+    expect(armBranchZero(true, true, 5, 16) == 0xb4000085)
+    // cbnz w5,.-16
+    expect(armBranchZero(false, false, 5, 0xfffffffffffffff0) == 0x35ffff85)
+    // blr x17
+    expect(armCallRegister(17) == 0xd63f0220)
+    // cset w1,hi
+    expect(armSet(1, armCondition(0x87, false)) == 0x1a9f97e1)
+    // cset w1,eq
+    expect(armSet(1, armCondition(0x84, true)) == 0x1a9f17e1)
+}
+
+test "ARM64 floats match the GNU assembler" {
+    // fadd d1,d2,d3
+    expect(armRealAlu(.Add, 1, 2, 3) == 0x1e632841)
+    // fsub d1,d2,d3
+    expect(armRealAlu(.Subtract, 1, 2, 3) == 0x1e633841)
+    // fmul d1,d2,d31
+    expect(armRealAlu(.Multiply, 1, 2, 31) == 0x1e7f0841)
+    // fdiv d1,d2,d3
+    expect(armRealAlu(.Divide, 1, 2, 3) == 0x1e631841)
+    // fmov d1,d2
+    expect(armRealUnary(.Copy, 1, 2) == 0x1e604041)
+    // fneg d1,d2
+    expect(armRealUnary(.Negate, 1, 2) == 0x1e614041)
+    // fsqrt d1,d2
+    expect(armRealUnary(.Root, 1, 2) == 0x1e61c041)
+    // frintm d1,d2
+    expect(armRealUnary(.Floor, 1, 2) == 0x1e654041)
+    // frintz d1,d2
+    expect(armRealUnary(.Truncate, 1, 2) == 0x1e65c041)
+    // fcmp d1,d2
+    expect(armRealCompare(1, 2) == 0x1e622020)
+    // fmov d1,x2
+    expect(armRealWord(true, 1, 2) == 0x9e670041)
+    // fmov x1,d2
+    expect(armRealWord(false, 1, 2) == 0x9e660041)
+    // scvtf d1,x2
+    expect(armRealFrom(true, 1, 2) == 0x9e620041)
+    // scvtf d1,w2
+    expect(armRealFrom(false, 1, 2) == 0x1e620041)
+    // fcvtzs x1,d2
+    expect(armRealInteger(1, 2) == 0x9e780041)
+}
+
+test "cached code names its own parts wherever it lands" {
+    const builder = bytes.NewBuilder(64) else error { discard error panic("the buffer failed") }
+    var buffer = nativeBuffer { data = builder }
+    var made = nativeMachine { stream = buffer arm = true }
+    // adrp x16,0; add x2,x16,0; ret; ret
+    arm(&made, 0x90000010)
+    arm(&made, 0x91000202)
+    arm(&made, 0xd65f03c0)
+    arm(&made, 0xd65f03c0)
+    const code = made.stream.data.Finish() else error { discard error panic("the buffer failed") }
+    var sites = nativeSites {}
+    discard sites.parts.add(nativePartSite { offset = 0 target = 12 })
+    var unit = nativeUnit { code = code sites = sites entry = 8 factory = false }
+    const output = bytes.NewBuilder(8192) else error { discard error panic("the buffer failed") }
+    var machine = nativeMachine { stream = nativeBuffer { data = output } arm = true }
+    var i u64 = 0
+    while i < 1022 {
+        arm(&machine, 0xd503201f)
+        i += 1
+    }
+    var target = nativeCallTarget {}
+    expect(nativeAppendUnit(&machine, &unit, &target, 0))
+    const site = machine.sites.parts.take(0) else { panic("the address is missing") }
+    expect(site.offset == 4088)
+    expect(site.target == 4100)
+    nativePointAt(&machine, site.offset, site.target)
+    const placed = machine.stream.data.Finish() else error { discard error panic("the buffer failed") }
+    // adrp x16,1; add x2,x16,4
+    expect(nativeUnitWord(placed, 4088) == 0xb0000010)
+    expect(nativeUnitWord(placed, 4092) == 0x91001202)
+}

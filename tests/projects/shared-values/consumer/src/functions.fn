@@ -1,0 +1,45 @@
+package main
+
+import producer
+import std.text
+
+fn plus(value i64) i64 { value + 1 }
+
+fn glue(left String, right String) String { left + "-" + right }
+
+fn functions() i32 {
+    if producer.Apply(plus, 4) != 6 { return 1 }
+    var seen i64 = 0
+    const counted = producer.Apply(fn(value i64) i64 capture(&seen) {
+        seen = seen + value
+        seen
+    }, 9)
+    if counted != 10 || seen != 9 { return 2 }
+    if producer.Join(glue, "a", "b") != "a-b" { return 3 }
+    const middle = text.Copy(" and ")
+    const joined = producer.Join(fn(left String, right String) String capture(middle) {
+        left + middle + right
+    }, "one", "two")
+    if joined != "one and two" { return 4 }
+    const moved = producer.Move(fn(point producer.Spot, step i8, up bool) producer.Spot {
+        if !up { return producer.Spot { X = 0.0 Y = 0 } }
+        producer.Spot { X = point.X * 2.0 Y = point.Y + i32.From(step) }
+    }, producer.Spot { X = 1.5 Y = 10 })
+    if moved.X != 3.0 || moved.Y != 7 { return 5 }
+    const adder = producer.Adder(40)
+    if adder(2) != 42 { return 6 }
+    const greeter = producer.Greeter($text.Copy("world"))
+    if greeter("hello") != "hello, world" { return 7 }
+    if greeter("bye") != "bye, world" { return 8 }
+    const shifter = producer.Shifter(0.25)
+    const shifted = shifter(producer.Spot { X = 1.0 Y = 1 }, -2, true)
+    if shifted.X != 1.25 || shifted.Y != 0 { return 9 }
+    const named = producer.Named()
+    if named(21) != 42 { return 10 }
+    if producer.Apply(producer.Double, 3) != 7 { return 11 }
+    const hook = producer.Hook { Before = 1 Run = plus After = 7 }
+    if producer.Fire(hook) != 71 { return 12 }
+    const second = producer.Hook { Before = 1 Run = producer.Adder(5) After = 7 }
+    if producer.Fire(second) != 71 { return 13 }
+    0
+}

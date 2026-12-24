@@ -1,0 +1,155 @@
+package producer
+
+enum Tiny {
+    None
+    One(u8)
+    Two(i16)
+}
+
+enum Short {
+    None
+    Half(u16)
+    Word(u32)
+    Real(f32)
+}
+
+enum Wide {
+    None
+    Byte(u8)
+    Whole(u64)
+    Double(f64)
+    Flag(bool)
+}
+
+struct Point {
+    X i32
+    Y i16
+    Z bool
+}
+
+enum Shape {
+    Dot(Point)
+    Line(u64)
+    Off
+}
+
+enum Label {
+    None
+    Text(String)
+    Other(String)
+}
+
+struct Five {
+    A u64
+    B f64
+    C u8
+    D bool
+    E i32
+}
+
+struct Nine {
+    A u64
+    B u64
+    C u64
+    D u64
+    E u64
+    F u64
+    G u64
+    H u64
+    I u64
+}
+
+struct Eight {
+    A u64
+    B u64
+    C u64
+    D u64
+    E u64
+    F u64
+    G u64
+    H f32
+    I u64
+}
+
+fn NextTiny(a Tiny, b u64) Tiny {
+    match a {
+        None: .One(7)
+        One(v): .Two(300 + i16.From(v) + 2)
+        Two(v): { if v == 309 {.None } else {.One(1) } }
+    }
+}
+
+fn NextShort(x f32, a Short, y f32) Short {
+    match a {
+        None: .Half(65000)
+        Half(v): .Word(u32.From(v) * 60000)
+        Word(v): { if v == 3900000000 {.Real(x + y) } else {.None } }
+        Real(v): { if v == 3.5 {.None } else {.Half(1) } }
+    }
+}
+
+fn NextWide(a Wide) Wide {
+    match a {
+        None: .Byte(200)
+        Byte(v): .Whole(u64.From(v) + 18446744073709551000)
+        Whole(v): { if v == 18446744073709551200 {.Double(2.25) } else {.None } }
+        Double(v): .Flag(v == 2.25)
+        Flag(v): { if v {.None } else {.Byte(1) } }
+    }
+}
+
+fn NextShape(a u64, b u64, c u64, d u64, e u64, f u64, g u64, s Shape, last u64) Shape {
+    match s {
+        Dot(p): { if p.Z && p.Y == -5 {.Line(a + b + c + d + e + f + g + last) } else {.Off } }
+        Line(v): { if v == 36 {.Off } else {.Line(v) } }
+        Off: .Dot(Point { X = -9 Y = -5 Z = true })
+    }
+}
+
+fn NextLabel(a Label) Label {
+    match a {
+        None: .Text("first" + "!")
+        Text(v): .Other(v + "?")
+        Other(v): { if v == "first!?" {.None } else {.Text("bad") } }
+    }
+}
+
+fn MakeFive(a [2]f32, b [4]f32, c [3]f32, z f32, w f64) Five {
+    Five {
+        A = 11
+        B = f64.From(a[1]) + f64.From(b[3]) + f64.From(c[2]) + f64.From(z) + w
+        C = 250
+        D = c[0] == 7.0
+        E = -4
+    }
+}
+
+fn FiveSum(f Five) f64 {
+    var total = f.B + (if f.A == 11 { 11.0 } else { 0.0 }) + f64.From(f.C) + f64.From(f.E)
+    if f.D { total = total + 1000.0 }
+    total
+}
+
+fn Reverse(n Nine) Nine {
+    Nine { A = n.I B = n.H C = n.G D = n.F E = n.E F = n.D G = n.C H = n.B I = n.A }
+}
+
+fn Rotate(n Eight) Eight {
+    Eight { A = n.I B = n.A C = n.B D = n.C E = n.D F = n.E G = n.F H = n.H + 1.0 I = n.G }
+}
+
+fn Lists(a u64, b [3]u64, c [3]u64, d [2]u64, e u64, f [2]u8) [5]u64 {
+    [a + e, b[2] * 10 + c[0], c[2] * 10 + d[0], d[1], u64.From(f[1])]
+}
+
+fn Eighths(a [9]i64) [9]i64 { [a[8], a[7], a[6], a[5], a[4], a[3], a[2], a[1], a[0]] }
+
+fn Reals(a [5]f64, b [4]f64, c f64) [8]f64 {
+    [a[0], a[4], b[0], b[3], c, 1.0, 2.0, 3.0]
+}
+
+fn Bits(a [3]bool, b bool, c [9]bool) [5]bool { [a[2], b, c[8], c[0], a[0]] }
+
+fn Words(prefix String, $other [4]String) [4]String {
+    [prefix + "", other[3] + other[0], "" + "", "en" + "d"]
+}

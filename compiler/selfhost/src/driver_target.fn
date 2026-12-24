@@ -135,6 +135,31 @@ fn compilerHostSelection($triple String) own compilerBuildTarget {
     }
 }
 
+/// The processor that the native backend writes code for: the one of a Linux
+/// triple, or the one of this machine.
+fn nativeTargetArchitecture(options compilerTargetOptions) Option<String> {
+    if optionStringPresent(options.cpu) || optionStringPresent(options.features) ||
+        options.sixNative return .None
+    match options.platform {
+        Some(platform): { if !sameTarget(platform, .Linux) return .None }
+        None: {}
+    }
+    const triple = copyFirStringOption(options.triple) else {
+        if !sameTarget(hostTargetPlatform(), .Linux) return .None
+        return nativeProcessor(hostTargetArchitecture())
+    }
+    const system = tripleTargetPlatform(triple) else { return .None }
+    if !sameTarget(system, .Linux) return .None
+    nativeProcessor(tripleArchitecture(triple))
+}
+
+/// The processor of a build whose target has been resolved.
+fn nativeBuildArchitecture(&target compilerBuildTarget) Option<String> {
+    if !sameTarget(target.platform, .Linux) return .None
+    if !target.toolchain return nativeProcessor(hostTargetArchitecture())
+    nativeProcessor(tripleArchitecture(target.selection.triple))
+}
+
 // The system C compiler selects its own host ABI. Only LLVM and explicit
 // toolchains require a normalized target triple.
 fn resolveBackendTarget(
@@ -153,11 +178,12 @@ fn resolveBackendTarget(
             if local return .Some(compilerHostSelection(""))
         }
         Native: {
-            if !local || !nativeHostSupported() {
-                compilerProcessFailure("native requires Linux x86-64 without target overrides")
+            if !optionStringPresent(nativeTargetArchitecture(options.target)) {
+                compilerProcessFailure(
+                    "Forge requires Linux on x86-64 or ARM64, without CPU options")
                 return .None
             }
-            return .Some(compilerHostSelection(""))
+            if local return .Some(compilerHostSelection(""))
         }
     }
     resolveCompilerBuildTarget(input, options.target)
@@ -316,6 +342,10 @@ fn compilerAddTargetObjectOptions(
         compilerAddPrefixMap(&command, path.Parent(source), "source")
     if positionIndependent {
         ready = ready && compilerAddArgument(&command, "-fPIC")
+        // A program and its libraries share the allocation counters of one runtime.
+        if !freestanding && !target.selection.coff && !sameTarget(target.platform, .MacOS) {
+            ready = ready && compilerAddArgument(&command, "-fsemantic-interposition")
+        }
     }
     ready && compilerAddArgument(&command, "-I") &&
         compilerAddArgument(&command, path.Join(path.Join(sdkRoot, "runtime"), "include")) &&
@@ -503,7 +533,7 @@ fn selectCompilerTargetClang(
     const probe = path.Join(directory, "probe.c")
     const freestanding = sameTarget(target.platform, .Freestanding)
     const kind = "freestanding" if freestanding else "target"
-    if writeCompilerOutput(probe, "typedef int foundation_target_probe;\n") != 0 ||
+    if !writeCompilerScratch(probe, "typedef int foundation_target_probe;\n") ||
         compileCompilerTargetObject(
         compiler, &target, sdkRoot, positionIndependent, probe,
         path.Join(directory, "probe.o"), directory) != 0 {

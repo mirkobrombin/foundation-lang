@@ -1,0 +1,95 @@
+@layout(c)
+@align(64)
+struct Wide {
+    first i64
+    second f64
+}
+
+@layout(c)
+@align(16)
+struct Vector {
+    x f32
+    y f32
+    z f64
+    w f64
+}
+
+struct Mixed {
+    name String
+    wide Wide
+    vector Vector
+}
+
+fn placed(&wide Wide) bool {
+    var address usize = 0
+    // SAFETY: Only the address is read.
+    unsafe { address = pointerAddress(addressOf(wide.first)) }
+    address % 64 == 0
+}
+
+fn even(&vector Vector) bool {
+    var address usize = 0
+    // SAFETY: Only the address is read.
+    unsafe { address = pointerAddress(addressOf(vector.x)) }
+    address % 16 == 0
+}
+
+task double(wide Wide, lead i32, vector Vector) Wide {
+    var held = wide
+    var kept = vector
+    if !placed(&held) || !even(&kept) { panic("task place") }
+    Wide { first = wide.first * 2 + i64.From(lead) second = wide.second + vector.z }
+}
+
+fn mixed(name String, wide Wide) Mixed {
+    Mixed { name = name + "!" wide = wide vector = Vector { x = 1.0 y = 2.0 z = 3.0 w = 4.0 } }
+}
+
+task relay($sender Sender<Wide>, wide Wide) i32 {
+    var kept = wide
+    sender.send(wide) else error { discard error return 1 }
+    if !placed(&kept) { return 2 }
+    kept.first = kept.first + 1
+    sender.send(kept) else error { discard error return 3 }
+    if !placed(&kept) { return 4 }
+    0
+}
+
+task collect($receiver Receiver<Wide>) i64 {
+    const first = receiver.receive() else error { discard error return 0 }
+    const second = receiver.receive() else error { discard error return 0 }
+    first.first * 100 + second.first
+}
+
+fn deep(depth i32, wide Wide) i64 {
+    var local = wide
+    if !placed(&local) { panic("place") }
+    if depth == 0 { return local.first }
+    local.first = local.first + 1
+    var small = Vector { x = 1.0 y = 1.0 z = 1.0 w = 1.0 }
+    if !even(&small) { panic("small") }
+    deep(depth - 1, local)
+}
+
+fn main() i32 {
+    const wide = Wide { first = 4 second = 1.5 }
+    const vector = Vector { x = 0.0 y = 0.0 z = 2.5 w = 0.0 }
+    const job = spawn double(wide, 3, vector)
+    const done = $job.wait()
+    if done.first != 11 || done.second != 4.0 { return 1 }
+    var held = mixed("name", done)
+    if held.name != "name!" || held.wide.first != 11 || held.vector.w != 4.0 { return 2 }
+    if !placed(&held.wide) || !even(&held.vector) { return 3 }
+    held.wide = Wide { first = 5 second = 0.5 }
+    const old = replace held.wide with wide
+    if old.first != 5 || held.wide.first != 4 { return 4 }
+    const list = [mixed("a", wide), mixed("b", done)]
+    if list[1].name != "b!" || list[1].wide.first != 11 { return 5 }
+    const Channel { sender receiver } = channel<Wide>(0)
+    const sending = spawn relay($sender, wide)
+    const collecting = spawn collect($receiver)
+    if $sending.wait() != 0 { return 6 }
+    if $collecting.wait() != 405 { return 7 }
+    if deep(9, wide) != 13 { return 8 }
+    0
+}
