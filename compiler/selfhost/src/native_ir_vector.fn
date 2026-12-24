@@ -76,6 +76,31 @@ fn irNamesLane(&machine nativeMachine, &function firFunction, id u64) bool {
     }
 }
 
+/// The offset of an element. Loops over vectors read many rows at one index, so they
+/// take the offset that their block has computed before.
+fn irStrideOffset(&b irBuilder, index irValue, stride u64) irValue {
+    const scale = irInstruction { operation = .Multiply left = index.register literal = stride }
+    if b.unit.vectors.len() == 0 || !b.open return b.define(scale)
+    const id = b.block
+    const start = irReadBlock(&b.unit, id).start
+    var at = b.unit.instructions.len()
+    var written = newWordTable()
+    while at > start && written.len() < 64 {
+        at -= 1
+        const item = irReadInstruction(&b.unit, at)
+        if item.target == index.register break
+        const scales = match item.operation { Multiply: true _: false }
+        if scales && item.left == scale.left && item.right == 0 && item.literal == stride &&
+            item.trap == 0 && item.wide == scale.wide {
+            var i u64 = 0
+            while i < written.len() && written.at(i) != item.target { i += 1 }
+            if i == written.len() return irValue { register = item.target }
+        }
+        discard written.add(item.target)
+    }
+    b.define(scale)
+}
+
 /// An instruction on vectors with the byte behind it plus 256, or zero for no byte.
 fn irVector(
     &b irBuilder,
