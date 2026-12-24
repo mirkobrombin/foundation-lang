@@ -395,7 +395,7 @@ fn compileCompilerLibraryUnit(
         // Windows library objects must link into images at the default 64-bit load address.
         const pic = build.positionIndependent || sameTarget(target.platform, .Windows)
         return writeCompilerObject(
-            input, &target, $module, object, pic, false, false, false, !build.fnPackageLibrary)
+            input, &target, $module, object, pic, false, false, false, true)
     }
     const generated = path.Join(build.temporary, "foundation.c")
     const unit = if freestanding {
@@ -496,6 +496,7 @@ fn prepareCompilerSharedRuntime(
     if !compilerAddArgument(&command, "-shared") ||
         !compilerAddArenaArguments(&command, &objects) ||
         !compilerAddArgument(&command, "-Wl,--no-undefined") ||
+        !compilerAddArgument(&command, "-Wl,-Bsymbolic-functions") ||
         !compilerAddArgument(&command, "-Wl,-soname," + soname) ||
         !compilerAddArgument(&command, "-pthread") || !compilerAddArgument(&command, "-ldl") ||
         !compilerAddArgument(&command, "-lm") || !compilerAddArgument(&command, "-o") ||
@@ -658,6 +659,10 @@ fn linkCompilerFnSharedLibrary(
         !compilerAddArenaArguments(&command, &objects) ||
         !addCompilerSharedLinkOptions(
         &command, target.platform, artifactName, control, importLibrary, msvc) {
+        return 1
+    }
+    if sameTarget(target.platform, .Linux) &&
+        !compilerAddArgument(&command, "-Wl,-Bsymbolic-functions") {
         return 1
     }
     var linked = newArena<String>()
