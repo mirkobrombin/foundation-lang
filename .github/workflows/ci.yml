@@ -142,13 +142,13 @@ jobs:
 
       - name: Test self-hosted LLVM compiler separately on macOS
         if: runner.os == 'macOS'
-        run: ctest --preset dev --output-on-failure -R '^compiler[.]selfhost[.]llvm$'
+        run: ctest --preset dev --output-on-failure --parallel 4 -R '^compiler[.]selfhost[.]llvm([.][0-9]+)?$'
 
       - name: Test
         run: |
           exclude=()
           if [ "$RUNNER_OS" = macOS ]; then
-            exclude=(-E '^compiler[.]selfhost[.]llvm$')
+            exclude=(-E '^compiler[.]selfhost[.]llvm([.][0-9]+)?$')
           fi
           for ((run = 0; run < FOUNDATION_CI_PASSES; run++)); do
             printf 'CTest pass %d of %d\n' "$((run + 1))" "$FOUNDATION_CI_PASSES"

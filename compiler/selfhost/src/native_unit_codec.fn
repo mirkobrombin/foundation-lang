@@ -3,10 +3,10 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-/// FNU v6 uses little-endian u32 words for lengths, counts and offsets.
+/// FNU v7 uses little-endian u32 words for lengths, counts and offsets.
 /// Each reference table introduces its names at the first use of each local index.
 fn nativeUnitMagic() u64 {
-    0x06554e46
+    0x07554e46
 }
 
 fn nativeUnitLimit() u64 {
@@ -171,15 +171,44 @@ fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
     if (second & 0xffffffe0) == base { 2 } else { 0 }
 }
 
+/// A set of offsets in the code of a unit.
+struct nativeUnitPlaces {
+    words own arena<u64> = newArena<u64>()
+
+    /// Add an offset. Return false if it is there already.
+    fn add(&self, at u64) bool {
+        const slot = at / 64
+        const one u64 = 1
+        const bit = one << (at % 64)
+        while self.words.len() <= slot { discard self.words.add(0) }
+        const used = self.words.take(slot) else { return false }
+        self.words.restore(slot, used | bit)
+        (used & bit) == 0
+    }
+
+    fn has(&self, at u64) bool {
+        const slot = at / 64
+        if slot >= self.words.len() return false
+        const one u64 = 1
+        const used = self.words.take(slot) else { return false }
+        self.words.restore(slot, used)
+        (used & (one << (at % 64))) != 0
+    }
+}
+
 /// The byte before each rel32 must be nonzero and the operand must still be zero.
 /// Thus two overlapping operands can only start at the same byte, even across tables.
+/// Only the texts and lines in the tables of call places have no byte before them.
 struct nativeUnitLayout {
     size u64 = 0
     entry u64 = 0
     remaining u64 = 65536
     arm bool = false
     next u64 = 0
-    occupied own arena<u64> = newArena<u64>()
+    described u64 = 0
+    occupied nativeUnitPlaces = nativeUnitPlaces {}
+    texts nativeUnitPlaces = nativeUnitPlaces {}
+    lines nativeUnitPlaces = nativeUnitPlaces {}
 
     fn begin(&self, count u64) bool {
         if count > self.remaining || count > self.size / 4 return false
@@ -197,7 +226,7 @@ struct nativeUnitLayout {
         self.next = at + words * 4
         var i u64 = 0
         while i < words {
-            if !self.occupy(at + i * 4) return false
+            if !self.occupied.add(at + i * 4) return false
             i += 1
         }
         true
@@ -209,26 +238,47 @@ struct nativeUnitLayout {
             self.operand(code, site.offset, .Address)
     }
 
-    fn occupy(&self, at u64) bool {
-        const slot = at / 64
-        const one u64 = 1
-        const bit = one << (at % 64)
-        while self.occupied.len() <= slot { discard self.occupied.add(0) }
-        const used = self.occupied.take(slot) else { return false }
-        self.occupied.restore(slot, used | bit)
-        (used & bit) == 0
+    /// Take a table of call places: records of a count and that many entries, each
+    /// with three texts, a line, a column and whether the call enters C.
+    fn table(&self, code bytes.Bytes, start u64, end u64) bool {
+        if self.arm || start < self.described || end > self.size || start >= end return false
+        if self.entry >= start && self.entry < end return false
+        self.described = end
+        var at = start
+        while at < end {
+            if end - at < 4 return false
+            var entries = nativeUnitWord(code, at)
+            at += 4
+            if entries == 0 || entries > (end - at) / irTraceEntrySize() return false
+            while entries > 0 {
+                if !self.texts.add(at) || !self.texts.add(at + 4) ||
+                    !self.texts.add(at + 8) || !self.lines.add(at + 12) return false
+                if nativeUnitWord(code, at + 20) > 1 return false
+                at += irTraceEntrySize()
+                entries -= 1
+            }
+        }
+        true
+    }
+
+    fn recorded(&self, at u64, kind nativeUnitOperand) bool {
+        match kind {
+            Literal: self.texts.has(at)
+            SourceLine: self.lines.has(at)
+            _: false
+        }
     }
 
     fn rel32(&self, code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
         if at < self.next || at >= self.size || self.size - at < 4 return false
         if self.entry >= at && self.entry < at + 4 return false
-        if !nativeUnitOpcode(code, at, kind) return false
+        if !self.recorded(at, kind) && !nativeUnitOpcode(code, at, kind) return false
         var i = at
         while i < at + 4 {
             if nativeUnitByte(code, i) != 0 return false
             i += 1
         }
         self.next = at + 4
-        self.occupy(at)
+        self.occupied.add(at)
     }
 }

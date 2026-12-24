@@ -47,12 +47,15 @@ fn cEmitPredicateBlocks(
             &builder, &program, &function, &state, block.expression, depth + 1)
         if !value.diverges {
             const layout = predicateConnect(&region, block)
-            const output = if firPassesValue(layout) {
+            // The test of a block without a result has a name of its own.
+            const passes = firPassesValue(layout)
+            const tested = if passes { "" + result } else { result + "_test" }
+            const output = if passes {
                 result + " = "
             } else {
                 match layout.alternate {
                     None: "(void)"
-                    Some(edge): { discard edge "bool " + result + " = " }
+                    Some(edge): { discard edge "bool " + tested + " = " }
                 }
             }
             cWrite(&builder, cIndent(depth + 1) + output + "(" + value.value + ");\n")
@@ -60,7 +63,7 @@ fn cEmitPredicateBlocks(
             match layout.alternate {
                 None: {}
                 Some(edge): {
-                    const test = if layout.onTrue { "" + result } else { "!" + result }
+                    const test = if layout.onTrue { "" + tested } else { "!" + tested }
                     cWrite(&builder, cIndent(depth + 1) + "if (" + test + ") goto " +
                         prefix + format.U64(edge.target) + ";\n")
                 }

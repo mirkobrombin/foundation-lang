@@ -98,8 +98,9 @@ in its own process. The cache stores compiled code, never test results.
 ARM64. Forge emits ELF objects directly from FIR. It uses the host C toolchain
 for the runtime and explicit foreign inputs, not for translating Foundation
 functions. On x86-64 a built-in linker joins ordinary programs with the runtime
-and the C library. Other inputs, and ARM64, use the linker of the C toolchain. A function whose locals need a gigabyte of stack or more
-is rejected with the line that reaches the limit. The original `--backend native` spelling
+and the C library. Other inputs, and ARM64, use the linker of the C toolchain.
+A function whose locals need a gigabyte of stack or more is rejected with the
+line that reaches the limit. The original `--backend native` spelling
 selects Forge and shares the same incremental cache.
 
 Use `build-library --backend forge --kind shared --abi c` to export a C

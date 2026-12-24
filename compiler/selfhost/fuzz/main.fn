@@ -6,7 +6,7 @@ extern c fn Fuzz(data *const u8, size usize) i32 as LLVMFuzzerTestOneInput {
     // SAFETY: libFuzzer keeps size input bytes alive until this call returns.
     unsafe {
         const input = bytes.CopyFromRaw(data, u64.From(size)) else { return 0 }
-        const scanResult { tokens diagnostics } = scanBytes($input, 0)
+        const scannedTokens { tokens diagnostics } = scanTokens($input, 0)
         var parsed = parse($tokens, $diagnostics, true, hostTargetPlatform())
         if parsed.diagnostics.hasErrors() return 0
         var analysis = analyzeProgram(&parsed.program, analyzeOptions {

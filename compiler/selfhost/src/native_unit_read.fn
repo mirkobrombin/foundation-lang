@@ -181,6 +181,14 @@ struct nativeUnitReader {
 
     fn sites(&self, data bytes.Bytes, code bytes.Bytes, &keys firCacheIndex) Option<nativeSites> {
         var sites = nativeSites {}
+        const records = self.count(data, 8) else { return .None }
+        while sites.records.len() < records * 2 {
+            const start = self.word(data) else { return .None }
+            const end = self.word(data) else { return .None }
+            if !self.layout.table(code, start, end) return .None
+            discard sites.records.add(start)
+            discard sites.records.add(end)
+        }
         if !self.references(data, code, &sites.calls, false) return .None
         if !self.references(data, code, &sites.literals, true) return .None
         const reals = self.count(data, 12) else { return .None }

@@ -118,6 +118,16 @@ struct nativeUnitWriter {
     }
 
     fn sites(&self, code bytes.Bytes, &sites nativeSites, &keys firCacheIndex) bool {
+        const tables = sites.records.len() / 2
+        if !self.count(tables) return false
+        var known u64 = 0
+        while known < tables {
+            const start = sites.records.at(known * 2)
+            const end = sites.records.at(known * 2 + 1)
+            if !self.layout.table(code, start, end) return false
+            if !self.word(start) || !self.word(end) return false
+            known += 1
+        }
         if !self.references(code, &sites.calls, false) return false
         if !self.references(code, &sites.literals, true) return false
         if !self.count(sites.reals.len()) return false

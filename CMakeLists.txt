@@ -3040,7 +3040,7 @@ if(BUILD_TESTING)
     add_test(NAME runtime.memory-released-twice COMMAND foundation_runtime_memory_test twice)
     set_tests_properties(runtime.memory-released-twice PROPERTIES
         PASS_REGULAR_EXPRESSION "memory released twice")
-    set(FOUNDATION_SELFHOST_LLVM_SHARDS "1" CACHE STRING "Number of CTest shards for the LLVM self-host tests")
+    set(FOUNDATION_SELFHOST_LLVM_SHARDS "4" CACHE STRING "Number of CTest shards for the LLVM self-host tests")
     if(NOT FOUNDATION_SELFHOST_LLVM_SHARDS MATCHES "^[1-9][0-9]*$" OR
        FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 16)
         message(FATAL_ERROR "FOUNDATION_SELFHOST_LLVM_SHARDS must be between 1 and 16")
