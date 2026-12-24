@@ -40,6 +40,69 @@ fn pick(flag bool) Option<Wide> {
     .None
 }
 
+contract Placed {
+    fn place(self) bool
+}
+
+struct Carrier implements Placed {
+    label String
+    wide Wide
+
+    fn place(self) bool {
+        var address usize = 0
+        // SAFETY: Only the address is read.
+        unsafe { address = pointerAddress(addressOf(self.wide.first)) }
+        address % 64 == 0 && self.label == "carried"
+    }
+}
+
+enum Parcel {
+    Empty
+    Full(Wide)
+}
+
+fn placed(&value Wide) bool {
+    var address usize = 0
+    // SAFETY: Only the address is read.
+    unsafe { address = pointerAddress(addressOf(value.first)) }
+    address % 64 == 0 && value.first == 12
+}
+
+fn full(&parcel Parcel) bool {
+    var address usize = 1
+    match parcel {
+        Empty: {}
+        Full(value): {
+            // SAFETY: Only the address is read.
+            unsafe { address = pointerAddress(addressOf(value.first)) }
+        }
+    }
+    address % 64 == 0
+}
+
+/// Every level keeps its blocks, so the blocks start at different places.
+fn blocks(depth i32) i32 {
+    var single = own make(12)
+    if !placed(&single) { return 1 }
+    var row = own [make(12), make(12)]
+    if !placed(&row[1]) { return 2 }
+    var parcel = own Parcel.Full(make(12))
+    if !full(&parcel) { return 3 }
+    const carried own Placed = own Carrier { label = "carried" wide = make(12) }
+    if !carried.place() { return 4 }
+    const kept = make(12)
+    const label = "kept" + "!"
+    const look = fn() bool capture(kept, label) {
+        var address usize = 0
+        // SAFETY: Only the address is read.
+        unsafe { address = pointerAddress(addressOf(kept.first)) }
+        address % 64 == 0 && label == "kept!"
+    }
+    if !look() { return 5 }
+    if depth > 0 { return blocks(depth - 1) }
+    0
+}
+
 fn main() i32 {
     var wide = make(3)
     change(&wide)
@@ -64,5 +127,7 @@ fn main() i32 {
     const block = own make(12)
     if block.first != 12 { return 8 }
     if holder.body != 7 { return 9 }
+    const status = blocks(7)
+    if status != 0 { return 10 + status }
     0
 }

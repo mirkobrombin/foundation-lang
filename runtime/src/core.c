@@ -812,6 +812,27 @@ void fdn_dealloc(void *value) {
 #endif
 }
 
+/* What malloc promises on every supported target. */
+#define FDN_BLOCK_ALIGNMENT (2 * sizeof(void *))
+
+/* A stricter block starts later and keeps the address of its allocation right before the value.
+   The gap is at least as wide as an address. */
+void *fdn_alloc_aligned(size_t size, size_t alignment) {
+    if (alignment <= FDN_BLOCK_ALIGNMENT) return fdn_alloc(size);
+    if (size > SIZE_MAX - alignment) fdn_panic_cstr("allocation size overflow");
+    char *block = fdn_alloc(size + alignment);
+    char *value = block + (alignment - (uintptr_t)block % alignment);
+    (void)memcpy(value - sizeof(block), &block, sizeof(block));
+    return value;
+}
+
+void fdn_dealloc_aligned(void *value, size_t alignment) {
+    if (value != NULL && alignment > FDN_BLOCK_ALIGNMENT) {
+        (void)memcpy(&value, (char *)value - sizeof(value), sizeof(value));
+    }
+    fdn_dealloc(value);
+}
+
 fdn_callback_box *fdn_callback_box_new(void *environment, void (*invoke)(void),
                                         void (*drop)(void *)) {
     fdn_callback_box *box = fdn_alloc(sizeof(*box));

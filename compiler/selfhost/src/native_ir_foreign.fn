@@ -211,7 +211,7 @@ fn irForeignCallback(
     if !b.open return true
     var words = irClosureParts(&b, slot)
     const boxed = irRuntimeCall(&b, "fdn_callback_box_new", &words, true)
-    const memory = irAllocateBytes(&b, owner.size, span) else { return false }
+    const memory = irAllocateBytes(&b, owner.size, owner.alignment, span) else { return false }
     const target = irBehind(memory)
     irClearBytes(&b, target, owner.size)
     const symbol = irNameSymbol(&b, "foundation_runtime_callback_box_destroy") - 1

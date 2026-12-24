@@ -181,16 +181,44 @@ fn irTracedCall(
     .Some(irValue {})
 }
 
-fn irAllocateBytes(&b irBuilder, size u64, span sourceSpan) Option<irValue> {
+fn irAllocateBytes(
+    &b irBuilder,
+    size u64,
+    alignment u64,
+    span sourceSpan
+) Option<irValue> {
     var words = irValues {}
     discard words.add(irValue { literal = size })
-    irTracedCall(&b, "fdn_alloc", &words, true, span)
+    if alignment <= 16 return irTracedCall(&b, "fdn_alloc", &words, true, span)
+    discard words.add(irValue { literal = alignment })
+    irTracedCall(&b, "fdn_alloc_aligned", &words, true, span)
 }
 
-fn irReleaseBlock(&b irBuilder, pointer irValue) void {
+fn irReleaseBlock(&b irBuilder, pointer irValue, alignment u64) void {
     var words = irValues {}
     discard words.add(pointer)
-    discard irRuntimeCall(&b, "fdn_dealloc", &words, false)
+    if alignment <= 16 {
+        discard irRuntimeCall(&b, "fdn_dealloc", &words, false)
+        return
+    }
+    discard words.add(irValue { literal = alignment })
+    discard irRuntimeCall(&b, "fdn_dealloc_aligned", &words, false)
+}
+
+/// The alignment of a record that a pointer owns.
+fn irRecordAlignment(&machine nativeMachine, id u64) u64 {
+    match nativeKnownRecord(&machine, id) {
+        Some(plan): plan.alignment
+        None: panic("unknown record behind a pointer")
+    }
+}
+
+/// An enum can own itself, so its owner does not note the alignment.
+fn irPayloadAlignment(&machine nativeMachine, payload nativeStorage) u64 {
+    match payload.cleanup {
+        Variant(id): cU64At(&machine.variantAlignments, id)
+        _: payload.alignment
+    }
 }
 
 /// Continue in a block that runs only when the word is not zero.
@@ -320,7 +348,7 @@ fn irDropOne(
             const owned = irLoad(&b, irShifted(address, 16), .U8)
             irWhenSet(&b, owned, false, done)
             const block = irLoad(&b, address, .U64)
-            irReleaseBlock(&b, block)
+            irReleaseBlock(&b, block, 0)
             b.jump(done)
             b.begin(done)
         }
@@ -332,7 +360,7 @@ fn irDropOne(
                 const custom = nativeDropsCode(&machine, cleanup)
                 if !irDropRoutine(&b, .Owner, id, address, custom) return false
             } else {
-                irReleaseBlock(&b, pointer)
+                irReleaseBlock(&b, pointer, irRecordAlignment(&machine, id))
             }
             b.jump(done)
             b.begin(done)
@@ -344,7 +372,7 @@ fn irDropOne(
             const pointer = irLoad(&b, address, .U64)
             irWhenSet(&b, pointer, true, done)
             if !irDropAt(&b, &machine, irBehind(pointer), payload) return false
-            irReleaseBlock(&b, pointer)
+            irReleaseBlock(&b, pointer, irPayloadAlignment(&machine, payload))
             b.jump(done)
             b.begin(done)
         }
@@ -367,7 +395,7 @@ fn irDropOne(
             const table = irLoad(&b, irShifted(object, 8), .U64)
             const code = irLoad(&b, irBehind(table), .U64)
             if !irDropThrough(&b, code, value) return false
-            irReleaseBlock(&b, pointer)
+            irReleaseBlock(&b, pointer, 0)
             b.jump(done)
             b.begin(done)
         }

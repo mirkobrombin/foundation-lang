@@ -411,10 +411,30 @@ fn llvmAllocate(
     &type semanticType
 ) String {
     const size = llvmSizeOf(&program, &builder, &state, &type)
-    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
+    const alignment = firBlockAlignment(&program, &type)
+    llvmAllocateBytes(&program, &builder, &module, &state, size, alignment)
+}
+
+fn llvmAllocateBytes(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    size String,
+    alignment u64
+) String {
+    const word = llvmSizeType(&program)
     const result = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, result + " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " +
-        size + ")")
+    if alignment == 0 {
+        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + word + ")")
+        llvmInstruction(&builder, &state, result + " = call ptr @fdn_alloc(" + word + " " +
+            size + ")")
+        return result
+    }
+    llvmRequireExternal(&module, "fdn_alloc_aligned",
+        "ptr @fdn_alloc_aligned(" + word + ", " + word + ")")
+    llvmInstruction(&builder, &state, result + " = call ptr @fdn_alloc_aligned(" + word + " " +
+        size + ", " + word + " " + format.U64(alignment) + ")")
     result
 }
 

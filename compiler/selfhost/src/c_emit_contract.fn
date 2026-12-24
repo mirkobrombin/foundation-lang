@@ -244,7 +244,8 @@ fn cEmitContractAdapters(
         cWrite(&builder, "    " + cDropName(&use.concreteType) + "((" +
             cTypeName(&use.concreteType) + " *)fdn_data);\n")
     }
-    cWrite(&builder, "    fdn_dealloc(fdn_data);\n}\n")
+    cWrite(&builder, "    " +
+        cDeallocate("fdn_data", firBlockAlignment(&program, &concreteType)) + ";\n}\n")
     var methodID u64 = 0
     while methodID < contractDeclaration.methodList.len() {
         var method = cContractMethodAt(&contractDeclaration, methodID)

@@ -36,7 +36,12 @@ fn nativeCapturePlace(
 ) u64 {
     if cCaptureModeView(mode) || cCaptureModeEdit(mode) || nativeCopyWord(&type) return offset
     const storage = nativeStagingStorage(&machine, &type) else { return offset }
-    if storage.alignment > 8 { firAlignUp(offset, 16) } else { offset }
+    firAlignUp(offset, nativeCaptureAlignment(storage))
+}
+
+fn nativeCaptureAlignment(storage nativeStorage) u64 {
+    if storage.alignment <= 8 { return 8 }
+    if storage.alignment <= 16 { 16 } else { storage.alignment }
 }
 
 fn nativeCaptureWidth(

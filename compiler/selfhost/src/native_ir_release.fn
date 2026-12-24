@@ -73,7 +73,7 @@ fn irRecordRelease(
     }
     b.jump(finish)
     b.begin(finish)
-    if pointer { irReleaseBlock(&b, value) }
+    if pointer { irReleaseBlock(&b, value, layout.alignment) }
     b.jump(done)
     b.begin(done)
     .Some(irClosePart(&b, irValue {}, false))
@@ -182,7 +182,7 @@ fn irEntryUnit(id u64, arguments bool, testing bool, teardown bool) irUnit {
         return irClosePart(&b, irValue {}, true)
     }
     const status = b.define(invoke)
-    if arguments { irReleaseBlock(&b, words.at(0)) }
+    if arguments { irReleaseBlock(&b, words.at(0), 0) }
     irFinalCheck(&b, teardown, "live allocations after main")
     irClosePart(&b, status, true)
 }

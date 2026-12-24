@@ -298,7 +298,8 @@ fn llvmEmitStructDestructure(
         binding += 1
     }
     if movedOwner {
-        llvmEmitDeallocate(&builder, &module, &state, source)
+        const alignment = firBlockAlignment(&program, &structureType)
+        llvmEmitDeallocate(&builder, &module, &program, &state, source, alignment)
         return false
     }
     if destructure.owned {

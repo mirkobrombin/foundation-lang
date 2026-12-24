@@ -61,6 +61,30 @@ task collect($receiver Receiver<Wide>) i64 {
     first.first * 100 + second.first
 }
 
+fn crossing(wide Wide) i32 {
+    const Channel { sender receiver } = channel<Wide>(0)
+    const sending = spawn relay($sender, wide)
+    const collecting = spawn collect($receiver)
+    if $sending.wait() != 0 { return 1 }
+    if $collecting.wait() != 405 { return 2 }
+    0
+}
+
+/// Every level keeps its frame, so the frames of the tasks start at different places.
+fn nested(depth i32, wide Wide) i32 {
+    const Channel { sender receiver } = channel<Wide>(0)
+    const sending = spawn relay($sender, wide)
+    if depth > 0 {
+        const status = nested(depth - 1, wide)
+        if status != 0 { return status }
+    }
+    const crossed = crossing(wide)
+    const collected = $(spawn collect($receiver)).wait()
+    const sent = $sending.wait()
+    if crossed != 0 || sent != 0 || collected != 405 { return 1 }
+    0
+}
+
 fn deep(depth i32, wide Wide) i64 {
     var local = wide
     if !placed(&local) { panic("place") }
@@ -91,5 +115,6 @@ fn main() i32 {
     if $sending.wait() != 0 { return 6 }
     if $collecting.wait() != 405 { return 7 }
     if deep(9, wide) != 13 { return 8 }
+    if nested(7, wide) != 0 { return 9 }
     0
 }

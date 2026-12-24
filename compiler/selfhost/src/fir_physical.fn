@@ -154,3 +154,109 @@ fn firComputeStructLayout(&program firProgram, id u64) firStructLayout {
     layout.explicit = declaration.cLayout && layout.explicit
     layout
 }
+
+/// Every heap block starts at a multiple of two pointers. This is the stricter
+/// alignment that a value on the heap needs, or zero.
+fn firBlockAlignment(&program firProgram, &type semanticType) u64 {
+    if !firHasStrictTypes(&program) { return 0 }
+    const alignment = firNestedAlignment(&program, &type)
+    if alignment > program.pointerBits / 4 { alignment } else { 0 }
+}
+
+/// The same for a block that holds the captures of a closure.
+fn firCaptureAlignment(&program firProgram, &closure firFunction) u64 {
+    var alignment u64 = 0
+    var i u64 = 0
+    while i < closure.locals.len() {
+        const local = cLocalAt(&closure, i)
+        var type = cLocalTypeAt(&closure, i)
+        i += 1
+        if local.captured && !cCaptureModeView(local.captureMode) &&
+            !cCaptureModeEdit(local.captureMode) {
+            const needed = firBlockAlignment(&program, &type)
+            if needed > alignment { alignment = needed }
+        }
+    }
+    alignment
+}
+
+fn firHasStrictTypes(&program firProgram) bool {
+    match program.strictTypes {
+        Some(known): { return known }
+        None: {}
+    }
+    var strict = false
+    var id u64 = 0
+    while id < program.structs.len() && !strict {
+        strict = firStructRequest(&program, id) > program.pointerBits / 4
+        id += 1
+    }
+    program.strictTypes = .Some(strict)
+    strict
+}
+
+/// The largest alignment that a struct asks for itself or one of its fields.
+fn firStructRequest(&program firProgram, id u64) u64 {
+    const found = program.structs.take(id) else { panic("FIR struct slot is empty") }
+    var declaration = found
+    var alignment = declaration.alignment
+    var i u64 = 0
+    while i < declaration.fields.len() {
+        const field = declaration.fields.take(i) else { panic("FIR struct field slot is empty") }
+        if field.alignment > alignment { alignment = field.alignment }
+        declaration.fields.restore(i, $field)
+        i += 1
+    }
+    program.structs.restore(id, $declaration)
+    alignment
+}
+
+fn firNestedAlignment(&program firProgram, &type semanticType) u64 {
+    if type.kind == .Array && type.arguments.len() == 1 {
+        var element = semanticTypeArgument(&type, 0)
+        return firNestedAlignment(&program, &element)
+    }
+    var parts = newArena<semanticType>()
+    var alignment u64 = 0
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
+        alignment = firStructRequest(&program, type.declaration)
+        var declaration = cStructAt(&program, type.declaration)
+        var i u64 = 0
+        while i < declaration.fields.len() {
+            discard parts.add(firStructFieldType(&program, &type, i))
+            i += 1
+        }
+    }
+    if type.kind == .EnumValue && type.declaration < program.enums.len() {
+        const found = program.enums.take(type.declaration) else {
+            panic("FIR enum slot is empty")
+        }
+        var declaration = found
+        var i u64 = 0
+        while i < declaration.variants.len() {
+            const held = declaration.variants.take(i) else {
+                panic("FIR enum variant slot is empty")
+            }
+            var variant = held
+            match replace variant.payload with .None {
+                None: {}
+                Some(payload): {
+                    var part = payload
+                    discard parts.add(copySemanticType(&part))
+                    variant.payload = .Some(part)
+                }
+            }
+            declaration.variants.restore(i, $variant)
+            i += 1
+        }
+        program.enums.restore(type.declaration, $declaration)
+    }
+    var i u64 = 0
+    while i < parts.len() {
+        var part = semanticTypeArenaAt(&parts, i)
+        const needed = firNestedAlignment(&program, &part)
+        if needed > alignment { alignment = needed }
+        i += 1
+    }
+    alignment
+}

@@ -388,7 +388,7 @@ fn irOwn(
     const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
     const size = storage.stride * storage.count
     if !firArgumentEdge(&function, operand, 0) {
-        const block = irAllocateBytes(&b, size, span) else { return false }
+        const block = irAllocateBytes(&b, size, storage.alignment, span) else { return false }
         if !irConstruct(&b, &machine, &program, &function, operand, irBehind(block)) return false
         irStore(&b, place, 8, block)
         return true
@@ -396,7 +396,7 @@ fn irOwn(
     const slot = b.claimAligned(size, storage.alignment)
     if !irConstruct(&b, &machine, &program, &function, operand, slot) return false
     if !b.open return true
-    const block = irAllocateBytes(&b, size, span) else { return false }
+    const block = irAllocateBytes(&b, size, storage.alignment, span) else { return false }
     irCopyBytes(&b, slot, irBehind(block), size)
     irStore(&b, place, 8, block)
     true

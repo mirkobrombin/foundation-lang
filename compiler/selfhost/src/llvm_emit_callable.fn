@@ -126,11 +126,9 @@ fn llvmEmitClosureExpression(
         llvmInstruction(&builder, &state, size + " = ptrtoint ptr getelementptr (" +
             llvmClosureEnvironmentName(&program, closure.function) +
             ", ptr null, i32 1) to " + llvmSizeType(&program))
-        llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
-        const allocated = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, allocated +
-            " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " + size + ")")
-        environment = allocated
+        var body = cFunctionSignatureAt(&program, closure.function)
+        const alignment = firCaptureAlignment(&program, &body)
+        environment = llvmAllocateBytes(&program, &builder, &module, &state, size, alignment)
         drop = "@" + llvmClosureDropName(&program, closure.function)
         var captureIndex u64 = 0
         while captureIndex < closure.captures.len() {
@@ -399,9 +397,8 @@ fn llvmEmitClosureDrop(
         }
         local += 1
     }
-    llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
-    llvmInstruction(&builder, &state,
-        "call void @fdn_dealloc(ptr %fdn_env)")
+    const alignment = firCaptureAlignment(&program, &function)
+    llvmEmitDeallocate(&builder, &module, &program, &state, "%fdn_env", alignment)
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))

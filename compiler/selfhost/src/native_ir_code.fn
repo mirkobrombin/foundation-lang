@@ -96,7 +96,8 @@ fn irNameCode(&b irBuilder, target u64, count u64, indirect bool) irValue {
 fn irNameRoutine(
     &b irBuilder,
     &machine nativeMachine,
-    &parts arena<irRelease>
+    &parts arena<irRelease>,
+    alignment u64
 ) Option<irValue> {
     const place = b.place
     var w = irOpenPart(place)
@@ -109,7 +110,7 @@ fn irNameRoutine(
         }
         i += 1
     }
-    irReleaseBlock(&w, block)
+    irReleaseBlock(&w, block, alignment)
     const code = irClosePart(&w, irValue {}, false)
     .Some(irAddWorker(&b, $code))
 }
@@ -134,6 +135,7 @@ fn irMakeClosure(
     const header u64 = if firChangesCaptures(&target) { 8 } else { 0 }
     var parts = newArena<irRelease>()
     var size = header
+    const alignment = firCaptureAlignment(&program, &target)
     var i u64 = 0
     while i < closure.captures.len() {
         const item = closure.captures.take(i) else { return false }
@@ -150,7 +152,8 @@ fn irMakeClosure(
         size += width
         i += 1
     }
-    const block = irAllocateBytes(&b, if size == 0 { 1 } else { size }, span) else { return false }
+    const room u64 = if size == 0 { 1 } else { size }
+    const block = irAllocateBytes(&b, room, alignment, span) else { return false }
     const environment = irBehind(block)
     if header != 0 { irStore(&b, environment, 1, irValue {}) }
     var offset = header
@@ -166,7 +169,7 @@ fn irMakeClosure(
         offset += width
         i += 1
     }
-    const routine = irNameRoutine(&b, &machine, &parts) else { return false }
+    const routine = irNameRoutine(&b, &machine, &parts, alignment) else { return false }
     irStoreCode(&b, place, block, code, routine)
     true
 }

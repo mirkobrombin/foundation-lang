@@ -56,7 +56,8 @@ fn cEmitClosureExpression(
         const environment = cNextTemporary(&state)
         cWrite(&builder, cIndent(depth) + "struct " +
             cClosureEnvironmentName(&program, closure.function) + " *" +
-            environment + " = fdn_alloc(sizeof(*" + environment + "));\n")
+            environment + " = " +
+            cAllocate(environment, firCaptureAlignment(&program, &target)) + ";\n")
         var captureLocal u64 = 0
         var captureIndex u64 = 0
         while captureIndex < closure.captures.len() {
@@ -269,7 +270,8 @@ fn cEmitSpawnExpression(
     const taskHandle = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + "struct " +
         cTaskFrameName(&program, call.function) + " *" + frame +
-        " = fdn_alloc(sizeof(*" + frame + "));\n")
+        " = fdn_alloc_aligned(sizeof(*" + frame + "), _Alignof(struct " +
+        cTaskFrameName(&program, call.function) + "));\n")
     index = 0
     while index < arguments.len() {
         cWrite(&builder, cIndent(depth) + frame + "->fdn_arg_" +

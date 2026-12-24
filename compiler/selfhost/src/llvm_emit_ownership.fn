@@ -222,11 +222,21 @@ fn llvmEmitOwnerToSlot(
 fn llvmEmitDeallocate(
     &builder text.Builder,
     &module llvmModuleEmission,
+    &program firProgram,
     &state llvmFunctionEmission,
-    address String
+    address String,
+    alignment u64
 ) void {
-    llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
-    llvmInstruction(&builder, &state, "call void @fdn_dealloc(ptr " + address + ")")
+    if alignment == 0 {
+        llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
+        llvmInstruction(&builder, &state, "call void @fdn_dealloc(ptr " + address + ")")
+        return
+    }
+    const word = llvmSizeType(&program)
+    llvmRequireExternal(&module, "fdn_dealloc_aligned",
+        "void @fdn_dealloc_aligned(ptr, " + word + ")")
+    llvmInstruction(&builder, &state, "call void @fdn_dealloc_aligned(ptr " + address + ", " +
+        word + " " + format.U64(alignment) + ")")
 }
 
 fn llvmEmitDropAddress(
@@ -281,7 +291,8 @@ fn llvmEmitDropAddress(
             llvmEmitDropAddress(
                 &builder, &module, &program, &state, &target, owned)
         }
-        llvmEmitDeallocate(&builder, &module, &state, owned)
+        const alignment = firBlockAlignment(&program, &target)
+        llvmEmitDeallocate(&builder, &module, &program, &state, owned, alignment)
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
         llvmStore(&program, &builder, &state, &valueType, "null", address)

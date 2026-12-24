@@ -33,7 +33,8 @@ fn cEmitDropValue(
                 }
             }
         }
-        cWrite(&builder, cIndent(depth + 1) + "fdn_dealloc(" + value + ");\n")
+        cWrite(&builder, cIndent(depth + 1) +
+            cDeallocate(value, firBlockAlignment(&program, &target)) + ";\n")
         cWrite(&builder, cIndent(depth + 1) + value + " = NULL;\n")
         cWrite(&builder, indent + "}\n")
         return
@@ -411,4 +412,16 @@ fn cEmitChannelPayloadDrops(
         collected.channelPayloads.restore(index, $payload)
         index += 1
     }
+}
+
+/// Take a block for the value that a pointer names.
+fn cAllocate(pointer String, alignment u64) String {
+    const size = "sizeof(*" + pointer + ")"
+    if alignment == 0 return "fdn_alloc(" + size + ")"
+    "fdn_alloc_aligned(" + size + ", " + format.U64(alignment) + ")"
+}
+
+fn cDeallocate(pointer String, alignment u64) String {
+    if alignment == 0 return "fdn_dealloc(" + pointer + ")"
+    "fdn_dealloc_aligned(" + pointer + ", " + format.U64(alignment) + ")"
 }

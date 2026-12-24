@@ -142,6 +142,21 @@ fn llvmTaskWorkField(
     panic("LLVM task work field is missing")
 }
 
+fn llvmTaskFrameAlignment(
+    &builder text.Builder,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    function u64
+) String {
+    const field = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, field + " = getelementptr { i8, " +
+        llvmTaskFrameName(&program, function) + " }, ptr null, i32 0, i32 1")
+    const alignment = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, alignment + " = ptrtoint ptr " + field +
+        " to " + llvmSizeType(&program))
+    alignment
+}
+
 fn llvmTaskFrameField(
     &builder text.Builder,
     &program firProgram,
@@ -942,10 +957,13 @@ fn llvmEmitSpawnExpression(
     const frameSize = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, frameSize +
         " = ptrtoint ptr " + frameEnd + " to " + llvmSizeType(&program))
-    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + llvmSizeType(&program) + ")")
+    const alignment = llvmTaskFrameAlignment(&builder, &program, &state, call.function)
+    llvmRequireExternal(&module, "fdn_alloc_aligned", "ptr @fdn_alloc_aligned(" +
+        llvmSizeType(&program) + ", " + llvmSizeType(&program) + ")")
     const frame = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, frame +
-        " = call ptr @fdn_alloc(" + llvmSizeType(&program) + " " + frameSize + ")")
+        " = call ptr @fdn_alloc_aligned(" + llvmSizeType(&program) + " " + frameSize +
+        ", " + llvmSizeType(&program) + " " + alignment + ")")
     llvmInstruction(&builder, &state,
         "store " + frameType + " zeroinitializer, ptr " + frame)
     index = 0
@@ -2001,9 +2019,12 @@ fn llvmEmitTaskDropFrame(
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
     }
-    llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
+    const alignment = llvmTaskFrameAlignment(&builder, &program, &state, id)
+    llvmRequireExternal(&module, "fdn_dealloc_aligned", "void @fdn_dealloc_aligned(ptr, " +
+        llvmSizeType(&program) + ")")
     llvmInstruction(&builder, &state,
-        "call void @fdn_dealloc(ptr %fdn_frame)")
+        "call void @fdn_dealloc_aligned(ptr %fdn_frame, " + llvmSizeType(&program) + " " +
+        alignment + ")")
     llvmInstruction(&builder, &state, "ret void")
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))

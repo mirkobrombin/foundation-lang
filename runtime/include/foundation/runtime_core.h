@@ -168,6 +168,10 @@ void fdn_abi_panic(const fdn_string *message);
 size_t fdn_bounds_check(size_t index, size_t length);
 void *fdn_alloc(size_t size);
 void fdn_dealloc(void *value);
+/* Storage for a value that may need more alignment than malloc promises. The caller passes back
+   the same alignment. */
+void *fdn_alloc_aligned(size_t size, size_t alignment);
+void fdn_dealloc_aligned(void *value, size_t alignment);
 
 /* Raw storage for unsafe code. The caller passes back the size it asked for. Allocation returns
    NULL on failure. */

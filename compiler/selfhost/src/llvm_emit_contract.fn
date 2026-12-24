@@ -58,9 +58,8 @@ fn llvmEmitContractDrop(
     var concreteType = copySemanticType(&use.concreteType)
     llvmEmitDropAddress(
         &builder, &module, &program, &state, &concreteType, "%fdn_data")
-    llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
-    llvmInstruction(&builder, &state,
-        "call void @fdn_dealloc(ptr %fdn_data)")
+    const alignment = firBlockAlignment(&program, &concreteType)
+    llvmEmitDeallocate(&builder, &module, &program, &state, "%fdn_data", alignment)
     llvmBranch(&builder, &state, endBlock)
     llvmBlock(&builder, &state, endBlock)
     llvmInstruction(&builder, &state, "ret void")
