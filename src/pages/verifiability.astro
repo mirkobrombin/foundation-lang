@@ -1,0 +1,262 @@
+---
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import MazeRace from '../components/MazeRace.astro';
+import Document from '../layouts/Document.astro';
+import { sdkPath, sdkVersion, verificationPost as post } from '../site.mjs';
+import { readFileSync } from 'node:fs';
+import { load, queueMaze } from '../measurements.mjs';
+
+const date = new Date(post.date).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
+const read = (name: string) => readFileSync('public/verifiability/' + name, 'utf8');
+const verdict = (name: string) => JSON.parse(read(name + '.json'));
+const body = (name: string) => read(name + '.fn').replace(/^package .*\n\n/, '').trim();
+const contract = body('get');
+const search = body('find').replace(/\n\nfn main[\s\S]*$/, '');
+const demos = [
+    {
+        name: 'get.fn', group: 'boundary', label: 'Index contract',
+        cases: [
+            { id: 'strict', label: 'index < len', code: contract, report: 'get' },
+            { id: 'loose', label: 'index <= len', code: contract.replace('index < len', 'index <= len'), report: 'loose' },
+            { id: 'caller', label: 'get(values, 3)', code: contract.replace('get(values, 1)', 'get(values, 3)'), report: 'caller' }
+        ]
+    },
+    {
+        name: 'find.fn', group: 'loop', label: 'Loop step',
+        cases: [
+            { id: 'step', label: 'index += 1', code: search, report: 'find' },
+            { id: 'stuck', label: 'no step', code: search.replace(/\n +index \+= 1/, ''), report: 'stuck' }
+        ]
+    }
+].map(demo => ({ ...demo, cases: demo.cases.map(item => {
+    const result = verdict(item.report);
+    const open = result.openObligations[0];
+    return { ...item, verified: result.verified, open,
+        proved: result.functions.reduce((sum: number, row: any) => sum + row.discharged, 0) };
+}) }));
+
+const results = queueMaze();
+const metrics = load('maze-series');
+function resource(lang: string, key: string, field: string, divisor = 1) {
+    const values = metrics.filter(row => row.compiler === lang && row.phase === key)
+        .map(row => Number(row[field]) / divisor).sort((a, b) => a - b);
+    if (values.length !== 12 || !values.every(Number.isFinite)) {
+        throw new Error('Missing measurements for ' + lang);
+    }
+    return ((values[5] + values[6]) / 2).toFixed(2);
+}
+const charts = [
+    { key: 'run', title: 'Run' },
+    { key: 'first', title: 'First build' },
+    { key: 'repeat', title: 'Repeat build' }
+] as const;
+const forge = results.find(row => row.lang === 'Foundation · Forge');
+const llvm = results.find(row => row.lang === 'Foundation · LLVM');
+---
+<Document title={post.title + ' | Foundation Lang'} path={post.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={post.date}>{date}</time><span>Mirko Brombin</span></div>
+            <h1>{post.title}</h1>
+            <p class="news-deck">{post.description}</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#promise">Contracts the compiler can prove</a></li>
+                    <li><a href="#loops">Proving that a loop ends</a></li>
+                    <li><a href="#checks">What changes in the binary</a></li>
+                    <li><a href="#forge">Forge</a></li>
+                    <li><a href="#maze">Build and run times</a></li>
+                    <li><a href="#try">Trying it</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <p>Foundation 1.6 lets a function state what it needs and what it guarantees. The compiler checks both before the program runs. If an index is provably within an array's bounds, the generated code does not need another bounds check.</p>
+                <p>Foundation 1.7 is out today with Forge, an experimental backend written in Foundation. It lowers Foundation's intermediate representation straight to machine code, without LLVM or a C compiler in between. It can build <code>foundationc</code> itself.</p>
+                <p>I will start with contracts, since they also change what Forge can remove from the binary.</p>
+
+                <h2 id="promise">Contracts the compiler can prove</h2>
+                <p>Take <code>get</code> below. <code>requires</code> puts one condition on <code>index</code>: it must be within <code>values</code>. <code>ensures</code> describes the result. <code>@proved</code> makes the compiler check the function for every input. If a condition is still open, compilation stops with <code>FDN2605</code> and points to it.</p>
+                <p>Try the other tabs. One admits <code>index == len(values)</code>, which is one past the end. The other calls <code>get(values, 3)</code> when <code>values</code> has three elements.</p>
+                {demos.slice(0, 1).map(demo => <CodeFrame class="proof">
+                    <div class="code-frame-bar">
+                        <CodeFileMark name={demo.name} /> {demo.name}
+                        <div class="conditions" role="radiogroup" aria-label={demo.label}>
+                            {demo.cases.map((item, i) => <Fragment>
+                                <input type="radio" name={demo.group} id={item.id} checked={i === 0} /><label for={item.id}>{item.label}</label>
+                            </Fragment>)}
+                        </div>
+                    </div>
+                    {demo.cases.map(item => <section class={'case-' + item.id}>
+                        <pre><code data-foundation>{item.code}</code></pre>
+                        <div class:list={['code-frame-output', { open: !item.verified }]}>
+                            <strong>{item.verified ? 'Verified' : 'FDN2605'}</strong>
+                            <span>{item.verified ? item.proved + ' obligations proved' : 'open: ' + item.open.kind}</span>
+                            <a href={'/verifiability/' + item.report + '.json'}>Report ↗</a>
+                        </div>
+                    </section>)}
+                </CodeFrame>)}
+                <p>The function itself still passes in the last tab. This time the bad call is in <code>main</code>, so that is where the diagnostic appears. The caller only needs the contract; it does not need to inspect the function body.</p>
+                <p>The proof kernel lives inside <code>foundationc</code> and uses logic and linear integer arithmetic. You do not need to install an external solver.</p>
+
+                <h2 id="loops">Proving that a loop ends</h2>
+                <p><code>@total</code> adds termination to <code>@proved</code>. A <code>while</code> loop needs two extra clauses. <code>invariant</code> must hold before and after each iteration. <code>decreases</code> must get smaller every time and stay nonnegative.</p>
+                {demos.slice(1).map(demo => <CodeFrame class="proof">
+                    <div class="code-frame-bar">
+                        <CodeFileMark name={demo.name} /> {demo.name}
+                        <div class="conditions" role="radiogroup" aria-label={demo.label}>
+                            {demo.cases.map((item, i) => <Fragment>
+                                <input type="radio" name={demo.group} id={item.id} checked={i === 0} /><label for={item.id}>{item.label}</label>
+                            </Fragment>)}
+                        </div>
+                    </div>
+                    {demo.cases.map(item => <section class={'case-' + item.id}>
+                        <pre><code data-foundation>{item.code}</code></pre>
+                        <div class:list={['code-frame-output', { open: !item.verified }]}>
+                            <strong>{item.verified ? 'Verified' : 'FDN2605'}</strong>
+                            <span>{item.verified ? item.proved + ' obligations proved' : 'open: ' + item.open.kind}</span>
+                            <a href={'/verifiability/' + item.report + '.json'}>Report ↗</a>
+                        </div>
+                    </section>)}
+                </CodeFrame>)}
+                <p>Without <code>index += 1</code>, that value never changes, so the termination check fails.</p>
+
+                <h2 id="checks">What changes in the binary</h2>
+                <p>Array accesses are bounds-checked by default. These two listings show what Forge does with <code>values[index]</code> in the same function, before and after adding the contract:</p>
+                <div class="listing">
+                    <figure><figcaption>Without a contract</figcaption><pre><code>{read('plain.asm').trim()}</code></pre></figure>
+                    <figure><figcaption>With <code>@proved</code></figcaption><pre><code>{read('proved.asm').trim()}</code></pre></figure>
+                </div>
+                <p>With the proof, the compare and jump disappear; the load remains. The kernel can also remove divide-by-zero and overflow checks for the integer types it covers. If a property is not proved, its check stays.</p>
+                <p><code>foundationc check . --report verdict.json</code> saves the obligations discharged and left open for each function, along with assumptions around <code>unsafe</code> code. The reports linked above are the source of the results on this page.</p>
+                <p>Contracts require Language 2. Set <code>language 2</code> in <code>foundation.package</code> to opt in; Language 1 packages keep their existing syntax and behavior.</p>
+
+                <h2 id="forge">Forge</h2>
+                <p><code>foundationc</code> has so far emitted LLVM IR or C, leaving code generation to LLVM, Clang or GCC. Forge continues from Foundation's IR itself. It does its own inlining and register allocation, moves work out of loops, and encodes instructions. It also writes ELF objects with DWARF debug info. On x86-64 it links regular programs too, so an external linker usually stays out of the build.</p>
+                <p>Pass <code>--backend forge</code>:</p>
+                <figure class="snippet"><pre><code>{`foundationc run examples/hello --backend forge
+foundationc build my-app --backend forge --incremental-cache .build/cache -o my-app`}</code></pre></figure>
+                <p>The compiler is the largest program I have tried so far. Forge builds <code>foundationc</code>; that binary then builds <code>foundationc</code> again, and the two outputs have to match byte for byte. The rest of the suite runs on both Forge and LLVM and compares output, exit statuses and panic traces.</p>
+                <p>Forge currently targets Linux on x86-64 and ARM64. It supports packages, static and shared libraries, and C sources. You can also mix Forge-built libraries with LLVM-built ones. LLVM is still the default; Forge is experimental.</p>
+
+                <h2 id="maze">Build and run times</h2>
+                <p id="dynamic-bfs">For a practical comparison, I used a small breadth-first search. Each implementation solves the same 99-cell maze 250,000 times and must visit cells in the same order.</p>
+                <MazeRace results={results} />
+                <p>A cold build of the solver takes {forge.first.toFixed(0)} ms with Forge and {llvm.first.toFixed(0)} ms with LLVM. Repeating the Forge build with no changes and the incremental cache takes {forge.repeat.toFixed(1)} ms.</p>
+                <h3 id="build">The full results</h3>
+                <div class="charts">
+                    {charts.map(({key, title}, index) => <Fragment>
+                        <input type="radio" name="metric" id={key} checked={index === 0}/>
+                        <label for={key}>{title}</label>
+                    </Fragment>)}
+                    <div class="meter">
+                        <input type="checkbox" id="show-usage" />
+                        <label for="show-usage">Show CPU time, peak memory and binary size</label>
+                    </div>
+                    {charts.map(({key, title}) => {
+                        const rows = [...results].sort((a, b) => a[key] - b[key]);
+                        return <table id={'chart-' + key} aria-label={title}>
+                            <tbody>{rows.map(row => (
+                                <tr class:list={{foundation: row.lang.startsWith('Foundation')}}>
+                                    <th scope="row">{row.lang}</th>
+                                    <td><div class="bar"><i style={{width: row[key] / rows[rows.length - 1][key] * 100 + '%'}}></i></div></td>
+                                    <td class="usage">
+                                        <span>CPU {resource(row.lang, key, 'cpu_ms')} ms</span>
+                                        <span>Peak RSS {resource(row.lang, key, 'max_rss_kib', 1024)} MiB</span>
+                                        <span>Binary {resource(row.lang, key, 'bytes', 1024)} KiB</span>
+                                    </td>
+                                    <td>{row[key].toFixed(2)} ms</td>
+                                </tr>
+                            ))}</tbody>
+                        </table>
+                    })}
+                </div>
+                <details>
+                    <summary>How I measured</summary>
+                    <p>Linux x86-64, one core, one program at a time. Each bar is the median of 12 rounds; the order changes between rounds.</p>
+                    <p>Every program reads the same <a href="https://github.com/bebuu-998/rust-vs-rattle-bfs/blob/main/race.sh">community maze</a>. Before timing, I check the visit order, path and total. Run is the solving loop after two warm-ups. Foundation allocates through <code>std.memory</code>; the other programs use their standard allocators.</p>
+                    <p>A first build starts with an empty project and an installed toolchain. A repeat build runs the same command with no changes. Forge checks its inputs and returns the finished program. LLVM reuses compiled functions and links, Go uses its cache, and the others compile again.</p>
+                    <p>Rust 1.100.1 and Rattle 3237c14 build the same source. Rattle has proofs disabled in dev, O3 and whole-program O3. Rust, GCC 15 and Clang 21 use O3. Go is 1.26, and Foundation is 1.7.0.</p>
+                    <p><a href="/verifiability/maze-resources.csv">All samples (CSV)</a> · <a href="/verifiability/maze.fn">Solver</a></p>
+                </details>
+
+                <h2 id="try">Trying it</h2>
+                <p>Both are in <a href={sdkPath('releases/tag')}>Foundation SDK {sdkVersion}</a>. To try Forge on an existing project, add <code>--backend forge</code> to your usual build command. For contracts, start with a function that accepts an index or a length and try <code>requires</code> with <code>@proved</code>.</p>
+                <p>If Forge and LLVM produce different behavior, please <a href="https://github.com/mirkobrombin/foundation-lang/issues">open an issue</a> with the source and both commands.</p>
+                <p class="article-links"><a href="https://github.com/mirkobrombin/foundation-lang/blob/main/docs/verification.md">Verification guide</a><a href="https://github.com/mirkobrombin/foundation-lang/blob/main/docs/compiler.md#build-and-output">Forge in the compiler reference</a></p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.charts { margin:1.25rem 0; font-size:.91rem; }
+.charts input { position:absolute; opacity:0; width:1px; }
+.charts label { display:inline-block; padding:.45rem .7rem; border-radius:.4rem; cursor:pointer; font-weight:600; }
+.charts input:checked + label { background:var(--accent); color:var(--page); }
+.charts input:focus-visible + label { outline:2px solid currentColor; }
+.charts table { display:none; width:100%; margin-top:1rem; border-collapse:collapse; }
+.charts:has(#run:checked) #chart-run, .charts:has(#first:checked) #chart-first, .charts:has(#repeat:checked) #chart-repeat { display:table; }
+.charts th { text-align:left; font-weight:400; width:1%; white-space:nowrap; }
+.charts td:last-child { white-space:nowrap; width:1%; font-variant-numeric:tabular-nums; text-align:right; }
+.charts th,.charts td { padding:.35rem 0; }
+.bar { margin:0 1rem; height:.55rem; background:var(--rule); border-radius:2px; }
+.bar i { display:block; height:100%; background:var(--muted); border-radius:2px; }
+.foundation .bar i { background:var(--accent); }
+.charts .foundation th { color:var(--heading); font-weight:650; }
+.charts .meter { margin-top:.5rem; }
+.charts .meter label { font-size:.84rem; font-weight:500; text-decoration:underline; text-underline-offset:.2rem; }
+.charts .usage { display:none; }
+.charts:has(#show-usage:checked) .usage { display:flex; flex-wrap:wrap; gap:.2rem .8rem; font-size:.78rem; font-variant-numeric:tabular-nums; color:var(--muted); }
+.charts:has(#show-usage:checked) td:nth-child(2) { display:none; }
+.charts .usage span { white-space:nowrap; }
+@media(min-width:601px) {
+    .charts .usage { margin:0 1rem; }
+}
+@media(max-width:600px) {
+    .charts .usage { grid-row:2; grid-column:1/-1; }
+    .charts:has(#show-usage:checked) .usage { font-size:.72rem; }
+}
+summary { color:var(--accent); cursor:pointer; }
+@media(max-width:600px) {
+    .charts { font-size:.79rem; }
+    .charts label { padding:.35rem .3rem; }
+    .charts tr { display:grid; grid-template-columns:1fr auto; margin-bottom:.55rem; }
+    .charts td:nth-child(2) { grid-row:2; grid-column:1/-1; }
+    .charts td:last-child,.charts th { width:auto; }
+    .charts th, .charts td { padding:.1rem 0; }
+    .bar { margin:0; height:.35rem; }
+}
+.proof { margin-block: 1.5rem; }
+.proof .code-frame-bar { flex-wrap: wrap; }
+.conditions { display: flex; margin-inline-start: auto; }
+.conditions input { position: absolute; opacity: 0; width: 1px; }
+.conditions label { padding: .5rem; cursor: pointer; border-bottom: 2px solid transparent; }
+.conditions input:checked + label { border-color: var(--accent); color: inherit; font-weight: 700; }
+.conditions input:focus-visible + label { outline: 2px solid currentColor; }
+.proof section { display: none; }
+.proof:has(#strict:checked) .case-strict, .proof:has(#loose:checked) .case-loose, .proof:has(#caller:checked) .case-caller, .proof:has(#step:checked) .case-step, .proof:has(#stuck:checked) .case-stuck { display: block; }
+.proof .code-frame-output { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; }
+.proof .code-frame-output a { margin-inline-start: auto; }
+.proof .open strong { color: var(--accent); }
+.listing { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:1rem; margin-block:1.25rem; }
+.listing figure { margin:0; min-width:0; }
+.listing figcaption { margin-block-end:.4rem; font-size:.88rem; font-weight:600; }
+.listing pre { margin:0; padding:1rem; overflow-x:auto; border:1px solid var(--rule); border-radius:.6rem; font:.85rem/1.7 var(--mono); }
+@media(max-width:600px) { .listing { grid-template-columns:minmax(0, 1fr); } }
+@media (max-width: 32rem) {
+    .conditions { margin-inline-start: 0; width: 100%; }
+    .proof pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+.article-copy { min-width:0; }
+.article-copy p > code { overflow-wrap: anywhere; }
+</style>

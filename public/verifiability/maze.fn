@@ -1,0 +1,223 @@
+import std.format
+import std.memory
+import std.time
+
+extern c fn readByte() i32 as getchar
+
+struct Numbers {
+    data *usize
+    count usize
+    capacity usize
+}
+
+struct Queue {
+    data *usize
+    count usize
+    mask usize
+    head usize
+    tail usize
+}
+
+fn newNumbers(n usize) Numbers {
+    // SAFETY: Only initialized slots below count are read.
+    unsafe {
+        var p = null<*usize>()
+        if n > 0 {
+            p = pointerCast<*usize>(memory.Allocate(n * sizeOf<usize>()))
+            if isNull(p) { panic("allocation") }
+        }
+        return Numbers { data = p count = 0 capacity = n }
+    }
+}
+
+fn newQueue(slots usize) Queue {
+    if slots == 0 || (slots & (slots - 1)) != 0 { panic("queue slots") }
+    // SAFETY: Only the slots between head and tail are read.
+    unsafe {
+        const data = pointerCast<*usize>(memory.Allocate(slots * sizeOf<usize>()))
+        if isNull(data) { panic("allocation") }
+        return Queue { data = data count = 0 mask = slots - 1 head = 0 tail = 0 }
+    }
+}
+
+fn push(&q Queue, x usize) void {
+    // SAFETY: Growth unfolds a full ring into two contiguous halves.
+    unsafe {
+        if q.count > q.mask {
+            const slots = q.mask + 1
+            const raw = memory.Resize(pointerCast<*void>(q.data), slots * 8, slots * 16)
+            if isNull(raw) { panic("allocation") }
+            q.data = pointerCast<*usize>(raw)
+            var k usize = 0
+            while k < q.head {
+                *(q.data + (slots + k)) = *(q.data + k)
+                k += 1
+            }
+            q.tail = q.head + slots
+            q.mask = slots * 2 - 1
+        }
+        *(q.data + q.tail) = x
+        q.tail = (q.tail + 1) & q.mask
+        q.count += 1
+    }
+}
+
+fn append(&v Numbers, x usize) void {
+    // SAFETY: Growth keeps every slot below count.
+    unsafe {
+        if v.count == v.capacity {
+            var n = v.capacity * 2
+            if n < 4 { n = 4 }
+            const raw = memory.Resize(pointerCast<*void>(v.data), v.capacity * 8, n * 8)
+            if isNull(raw) { panic("allocation") }
+            v.data = pointerCast<*usize>(raw)
+            v.capacity = n
+        }
+        *(v.data + v.count) = x
+        v.count += 1
+    }
+}
+
+fn bfs(edges **usize, sizes *usize, n usize, start usize, goal usize, record bool) Numbers {
+    var parent = newNumbers(n)
+    var q = newQueue(4)
+    var path = newNumbers(0)
+    if start >= n || goal >= n { panic("cell") }
+    // SAFETY: Validate every new cell before indexing parent or edges.
+    unsafe {
+        const unseen usize = 18446744073709551615
+        var k usize = 0
+        while k < n {
+            *(parent.data + k) = unseen
+            k += 1
+        }
+        push(&q, start)
+        *(parent.data + start) = start
+        while q.count > 0 {
+            const u = *(q.data + q.head)
+            q.head = (q.head + 1) & q.mask
+            q.count -= 1
+            if record { visitNode(u, *(parent.data + u)) }
+            if u == goal {
+                path = newNumbers(1)
+                append(&path, goal)
+                var at = goal
+                while at != start {
+                    if at >= n { panic("parent") }
+                    at = *(parent.data + at)
+                    append(&path, at)
+                }
+                var i usize = 0
+                while i < path.count / 2 {
+                    const j = path.count - 1 - i
+                    const x = *(path.data + i)
+                    *(path.data + i) = *(path.data + j)
+                    *(path.data + j) = x
+                    i += 1
+                }
+                break
+            }
+            const row = *(edges + u)
+            const degree = *(sizes + u)
+            var i usize = 0
+            while i < degree {
+                const v = *(row + i)
+                if v >= n { panic("edge") }
+                if *(parent.data + v) == unseen {
+                    *(parent.data + v) = u
+                    push(&q, v)
+                }
+                i += 1
+            }
+        }
+        memory.Release(pointerCast<*void>(q.data), (q.mask + 1) * 8)
+        memory.Release(pointerCast<*void>(parent.data), n * 8)
+    }
+    path
+}
+
+fn visitNode(u usize, from usize) void {
+    print(format.Usize(u) + " " + format.Usize(from))
+}
+
+fn readNum() usize {
+    // SAFETY: getchar has no arguments and reports the end of input as -1.
+    unsafe {
+        var c = readByte()
+        while c == 32 || c == 10 { c = readByte() }
+        if c < 48 || c > 57 { panic("number") }
+        var x usize = 0
+        while c >= 48 && c <= 57 {
+            const digit = usize.From(c - 48) else error {
+                discard error
+                panic("number")
+            }
+            x = x * 10 + digit
+            c = readByte()
+        }
+        return x
+    }
+}
+
+fn showPath(path Numbers) void {
+    var line = "path ["
+    var i usize = 0
+    while i < path.count {
+        if i > 0 { line += ", " }
+        // SAFETY: Only initialized slots below count are read.
+        unsafe { line += format.Usize(*(path.data + i)) }
+        i += 1
+    }
+    print(line + "]")
+}
+
+fn main() i32 {
+    // SAFETY: Each row is initialized once and freed after the last solve.
+    unsafe {
+        const n = readNum()
+        const a = readNum()
+        const b = readNum()
+        const r = readNum()
+        const edges = pointerCast<**usize>(memory.Allocate(n * 8))
+        const sizes = pointerCast<*usize>(memory.Allocate(n * 8))
+        const spans = pointerCast<*usize>(memory.Allocate(n * 8))
+        if isNull(edges) || isNull(sizes) || isNull(spans) return 1
+        var i usize = 0
+        while i < n {
+            var row = newNumbers(0)
+            var d = readNum()
+            while d > 0 {
+                append(&row, readNum())
+                d -= 1
+            }
+            *(edges + i) = row.data
+            *(sizes + i) = row.count
+            *(spans + i) = row.capacity * 8
+            i += 1
+        }
+        const path = bfs(edges, sizes, n, a, b, true)
+        showPath(path)
+        var total usize = 0
+        i = 0
+        const start = time.MonotonicNow().Nanoseconds()
+        while i < r {
+            const route = bfs(edges, sizes, n, a, b, false)
+            total += route.count
+            memory.Release(pointerCast<*void>(route.data), route.capacity * 8)
+            i += 1
+        }
+        const spent = time.MonotonicNow().Nanoseconds() - start
+        print(format.Usize(total) + " " + format.U64(spent / 1000000000) + " " + format.U64(spent % 1000000000))
+        memory.Release(pointerCast<*void>(path.data), path.capacity * 8)
+        i = 0
+        while i < n {
+            const row = *(edges + i)
+            memory.Release(pointerCast<*void>(row), *(spans + i))
+            i += 1
+        }
+        memory.Release(pointerCast<*void>(edges), n * 8)
+        memory.Release(pointerCast<*void>(sizes), n * 8)
+        memory.Release(pointerCast<*void>(spans), n * 8)
+    }
+    0
+}

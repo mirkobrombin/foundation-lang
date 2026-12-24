@@ -1,9 +1,15 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.5.3',
-  date: '2026-12-19',
-  description: 'Link Foundation package dependencies as shared libraries, link toolchain targets through ThinLTO for incremental builds, and pass --max-errors unlimited to check and build.',
+  version: '1.7.0',
+  date: '2026-12-24',
+  description: 'Build with Forge, an experimental native backend for Linux written in Foundation. The SDK also adds faster incremental builds and fixes for the LLVM and C backends.',
+};
+export const verificationPost = {
+  path: '/verifiability/',
+  title: 'Introducing verifiability and the Forge backend',
+  date: '2026-12-24',
+  description: 'Foundation 1.6 can prove function contracts at compile time. Foundation 1.7 adds Forge, an experimental backend that generates machine code directly.',
 };
 export const sdkVersion = latestSdkNews.version;
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
@@ -42,6 +48,7 @@ export const pages = {
   '/examples/': { description: 'Run Foundation examples for state machines, ownership, workflows, and play the Orbital Links 3D game.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [verificationPost.path]: { description: verificationPost.description, kind: 'BlogPosting', date: verificationPost.date },
   [javascriptLaunchPost.path]: { description: javascriptLaunchPost.description, kind: 'BlogPosting', date: javascriptLaunchPost.date },
   [sintyTimingPost.path]: { description: sintyTimingPost.description, kind: 'BlogPosting', date: sintyTimingPost.date },
   [sintyBuildPost.path]: { description: sintyBuildPost.description, kind: 'BlogPosting', date: sintyBuildPost.date },
@@ -79,7 +86,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -92,6 +99,8 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.6.0', url: repository + '/releases/tag/v1.6.0', date: '2026-12-20', description: 'Check function specifications at compile time in Language 2. Inspect the proof obligations and assumptions in a JSON report.' },
+  { title: 'Foundation SDK 1.5.3', url: repository + '/releases/tag/v1.5.3', date: '2026-12-19', description: 'Link Foundation package dependencies as shared libraries, link toolchain targets through ThinLTO for incremental builds, and pass --max-errors unlimited to check and build.' },
   { title: 'Foundation SDK 1.5.2', url: repository + '/releases/tag/v1.5.2', date: '2026-12-17', description: 'Contract read parameters receive a view once types are resolved.' },
   { title: 'Foundation SDK 1.5.1', url: repository + '/releases/tag/v1.5.1', date: '2026-12-16', description: 'Keep a cache per thread or track a request across waits with @threadlocal and @tasklocal. Use With to read a value and Edit to update it. The SDK also adds browser and UTF-8 text operations for JavaScript.' },
   { title: 'Foundation SDK 1.5.0', url: repository + '/releases/tag/v1.5.0', date: '2026-12-14', description: 'Build Vite apps in Foundation, use one module inside a JavaScript or TypeScript project, and debug .fn source in the browser. The SDK also adds shared ownership, one-shot closures, and improvements to native builds and package preparation.' },
@@ -119,6 +128,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...verificationPost, url: absolute(verificationPost.path) },
   { ...javascriptLaunchPost, url: absolute(javascriptLaunchPost.path) },
   { ...sintyTimingPost, url: absolute(sintyTimingPost.path) },
   { ...sintyBuildPost, url: absolute(sintyBuildPost.path) },

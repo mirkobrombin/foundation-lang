@@ -1,0 +1,190 @@
+---
+import {ways, parents, order, route} from '../news/queue-maze.json';
+const { results } = Astro.props;
+const matchups = results.slice(1).map(row => {
+    const pair = [results[0], row];
+    return {
+        names: pair.map(item => item.lang.replace('Foundation · ', '').replace('C via GCC', 'Fn via GCC')),
+        run: pair.map(item => item.run),
+        build: pair.map(item => item.first),
+        edit: pair.map(item => item.repeat)
+    };
+});
+const point = (n: number) => [n % 11 * 20 + 10, Math.floor(n / 11) * 20 + 10].join(' ');
+const walls = ways.map((mask, i) => {
+    const corner = 'M' + (i % 11 * 20) + ' ' + (Math.floor(i / 11) * 20);
+    return (!(mask & 1) && i !== 5 ? corner + 'h20' : '') + (!(mask & 4) ? corner + 'v20' : '');
+}).join('') + 'M220 0v180H120 M0 180h100';
+const branches = order.slice(1).map(i => 'M' + point(parents[i]) + 'L' + point(i));
+const solution = 'M110 -4L' + route.map(point).join('L') + 'L110 184';
+---
+<div class="race" data-matchups={JSON.stringify(matchups)}>
+    <label class="comparison">Compare
+        <select aria-label="Maze comparison">
+            {matchups.map(({names}, index) =>
+                <option value={index}>{names.join(' vs ')}</option>)}
+        </select>
+    </label>
+    <div class="phases" role="group" aria-label="Benchmark phase" hidden>
+        <button type="button" value="run">Run</button>
+        <button type="button" value="build">First build</button>
+        <button type="button" value="edit">Repeat</button>
+    </div>
+    <div class="toolbar">
+        <strong>250,000 solves</strong>
+        <div>
+            <button type="button" class="pause" hidden>Pause</button>
+            <button type="button" class="replay" hidden>Replay</button>
+        </div>
+    </div>
+    <div class="lanes">
+        {matchups[0].names.map((name,i) => (
+            <div class="lane">
+                <div class="team">
+                    {i === 0 && <img src="/assets/foundation.svg" alt="" width="24" height="24" />}
+                    <strong>{name}</strong>
+                </div>
+                <svg viewBox="-4 -9 228 198" aria-hidden="true" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d={walls} stroke="var(--heading)" opacity=".12" />
+                    <path class="walls" d={walls} stroke="var(--heading)" />
+                    <g stroke="currentColor">
+                        <path data-steps={JSON.stringify(branches)} class="trail" d="" />
+                        <path d={solution} class="route" />
+                        <circle cx="110" cy="-4" r="3" fill="currentColor" />
+                        <circle cx="110" cy="184" r="4" stroke-width="2" fill="var(--page)" />
+                    </g>
+                </svg>
+                <div class="result"><span>30 moves</span><b>{matchups[0].run[i].toFixed(2)} ms</b></div>
+            </div>
+        ))}
+    </div>
+    <div class="legend">Breadth-first search · Replay scaled to median runtime</div>
+</div>
+<script>
+for (const race of document.querySelectorAll<HTMLElement>('.race')) {
+    const matchups = JSON.parse(race.dataset.matchups!);
+    const opponent = race.querySelector('select')!;
+    const pause = race.querySelector<HTMLButtonElement>('.pause')!;
+    const replay = race.querySelector<HTMLButtonElement>('.replay')!;
+    const phases = race.querySelector<HTMLElement>('.phases')!;
+    const buttons = Array.from(phases.querySelectorAll('button'));
+    const title = race.querySelector<HTMLElement>('.toolbar strong')!;
+    const legend = race.querySelector<HTMLElement>('.legend')!;
+    let phase = 'run';
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const lanes = Array.from(race.querySelectorAll('.lane'), lane => ({
+        name: lane.querySelector('strong')!,
+        walls: lane.querySelector<SVGPathElement>('.walls')!,
+        trail: lane.querySelector<SVGPathElement>('.trail')!,
+        route: lane.querySelector<SVGPathElement>('.route')!,
+        count: lane.querySelector('span')!,
+        time: lane.querySelector('b')!
+    }));
+    const steps: string[] = JSON.parse(lanes[0].trail.dataset.steps!);
+    const paths = steps.reduce((list, step) => [...list, list[list.length - 1] + step], ['']);
+    let elapsed = 0, last = 0, frame = 0;
+    let visible = false, paused = false;
+    function draw() {
+        const durations = matchups[opponent.selectedIndex][phase];
+        const solving = phase === 'run';
+        const longest = Math.max(...durations);
+        lanes.forEach(({walls,trail,route,count,time}, i) => {
+            const progress = Math.min(1, elapsed / 5500 * longest / durations[i]);
+            const done = progress === 1;
+            walls.style.clipPath = solving || done ? "none" : "inset(0 0 " + (100 - progress * 100) + "% 0)";
+            const path = paths[!solving || done ? 0 : Math.floor(progress * steps.length)];
+            if (trail.getAttribute('d') !== path) trail.setAttribute('d', path);
+            route.style.visibility = solving && done ? 'visible' : 'hidden';
+            count.textContent = solving
+                ? (done ? '30 moves' : (1 + Math.floor(progress * steps.length)) + ' / 99 cells')
+                : (done ? 'Built' : Math.floor(progress * 100) + '%');
+            time.textContent = durations[i].toFixed(2) + ' ms';
+        });
+        pause.hidden = elapsed >= 5500;
+    }
+    function tick(now: number) {
+        if (last) elapsed += now - last;
+        last = now;
+        draw();
+        if (elapsed < 5500) frame = requestAnimationFrame(tick);
+    }
+    function sync() {
+        pause.textContent = paused ? 'Resume' : 'Pause';
+        cancelAnimationFrame(frame);
+        last = 0;
+        draw();
+        if (visible && !paused && elapsed < 5500) frame = requestAnimationFrame(tick);
+    }
+    function reset(animate: boolean) {
+        const {names} = matchups[opponent.selectedIndex];
+        for (const button of buttons) {
+            button.setAttribute('aria-pressed', String(button.value === phase));
+        }
+        title.textContent = phase === 'run' ? '250,000 solves' : phase === 'edit' ? 'Repeat build' : 'First build';
+        const [left, right] = matchups[opponent.selectedIndex][phase];
+        const unit = phase === 'run' ? 'runtime' : 'build time';
+        legend.textContent = `Median ${unit} · Forge takes ${(left / right).toFixed(2)}× the time of ${names[1]}`;
+        lanes.forEach((lane,i) => { lane.name.textContent = names[i]; });
+        elapsed = animate ? 0 : 5500;
+        paused = false;
+        sync();
+    }
+    for (const input of document.querySelectorAll<HTMLInputElement>('.charts input[name="metric"]')) {
+        input.onchange = () => {
+            phase = input.id === 'first' ? 'build' : input.id === 'repeat' ? 'edit' : input.id;
+            reset(!reduced.matches);
+        };
+    }
+    phases.hidden = false;
+    for (const button of buttons) {
+        button.onclick = () => {
+            const key = button.value === 'build' ? 'first' : button.value === 'edit' ? 'repeat' : button.value;
+            if (phase === button.value) reset(true);
+            else document.getElementById(key)?.click();
+        };
+    }
+    replay.hidden = false;
+    replay.onclick = () => reset(true);
+    pause.onclick = () => { paused = !paused; sync(); };
+    opponent.onchange = () => reset(!reduced.matches);
+    reduced.onchange = () => reset(!reduced.matches);
+    reset(!reduced.matches);
+    new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        sync();
+    }, {threshold: .25}).observe(race);
+}
+</script>
+<style>
+@media(max-width:540px) {
+    .race .team { font-size:.82rem; text-align:center; }
+    .race .phases { font-size:.8rem; }
+    .race .phases button { margin:0; }
+}
+
+.race { margin: 1.5rem 0 1rem; padding: clamp(.65rem, 3vw, 1.5rem); border: 1px solid var(--code-border); border-radius: .75rem; background:var(--page); }
+.comparison { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin-bottom:1rem; color:var(--heading); font-weight:600; }
+.comparison select { max-width:100%; min-width:0; font-weight:400; }
+.phases { margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:.4rem; }
+.phases[hidden] { display:none; }
+.phases button + button { margin:0; }
+.phases button[aria-pressed="true"] { background:var(--accent); color:var(--page); border-color:transparent; font-weight:700; }
+.phases button:disabled { opacity:.5; cursor:default; }
+.toolbar,.result,.team { display:flex; align-items:center; justify-content:space-between; }
+.toolbar { padding-bottom:.8rem; border-bottom:1px solid var(--rule); font-size:.94rem; color:var(--heading); }
+button,select { color:inherit; font:inherit; cursor:pointer; padding:.25rem .45rem; border-radius:.35rem; background:var(--code-block); border:1px solid var(--code-border); }
+button + button { margin-left:.4rem; }
+button:hover,select:hover { border-color:var(--accent); }
+.lanes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5%; }
+.lane { color:var(--accent); }
+.lane + .lane { color:light-dark(#b04000,#ff985e); }
+.team { height:3.8rem; justify-content:center; font-size:clamp(.94rem,2vw,1.3rem); color:var(--heading); font-weight:700; }
+svg { width:100%; display:block; }
+.result { font-size:.93rem; margin-top:.4rem; font-variant-numeric:tabular-nums; min-height:1.75rem; }
+.result span { color:var(--text); }
+.legend { font-size:.85rem; text-align:center; color:var(--muted); margin-top:1rem; }
+@media(max-width:540px) {
+    .result { flex-direction:column; font-size:.85rem; min-height:2.9rem; }
+    .toolbar,.legend { font-size:.78rem; }
+}
+</style>
