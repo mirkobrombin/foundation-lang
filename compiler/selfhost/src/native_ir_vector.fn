@@ -435,6 +435,48 @@ fn irTakeVector(&b irBuilder, &passing irPassing) u64 {
     irLoadVector(&b, place).register
 }
 
+/// Whether the last operand of an instruction can be the value of a load.
+fn irReadsRow(item irInstruction, load irInstruction) bool {
+    const vector = match item.operation { Vector: true _: false }
+    if !vector || item.memory || item.right != load.target || item.index != 0 ||
+        load.condition != 0 || load.left == 0 && !load.frame || item.condition == 0x50 return false
+    const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22
+    load.width == (if lane { 8 } else { 32 })
+}
+
+/// A value that is loaded only for the next instruction on vectors needs no register.
+fn irFoldRows(&unit irUnit) void {
+    if unit.vectors.len() == 0 return
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var load = irInstruction { operation = .Empty }
+        var from u64 = 0
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            if match item.operation { Empty: true _: false } continue
+            if match load.operation { Load: true _: false } && irReadsRow(item, load) &&
+                readers.at(load.target) == 1 {
+                item.memory = true
+                item.frame = load.frame
+                item.right = load.left
+                item.index = load.index
+                item.scale = load.scale
+                item.displacement = load.displacement
+                unit.instructions.set(at - 1, item)
+                unit.instructions.set(from, irInstruction { operation = .Empty })
+            }
+            load = item
+            from = at - 1
+        }
+    }
+}
+
 /// Whether an instruction reads or writes a vector.
 fn irOnVectors(&unit irUnit, item irInstruction) bool {
     unit.isVector(item.target) || unit.isVector(item.left) || unit.isVector(item.right)
@@ -523,30 +565,49 @@ fn irWriteLanes(
     const left = if item.left == 0 { item.left } else {
         irSourceVector(&w, &machine, &unit, item.left, 0)
     }
-    const mask = if item.index == 0 { item.index } else {
-        irSourceVector(&w, &machine, &unit, item.index, 1)
+    const chosen = item.index != 0 && !item.memory
+    var mask u64 = 0
+    if chosen { mask = irSourceVector(&w, &machine, &unit, item.index, 1) }
+    irWriteLane(&w, &machine, &unit, item, target, left)
+    if item.size != 0 { x64(&machine, item.size % 256, 1) }
+    if chosen { x64(&machine, mask * 16, 1) }
+    if answers { irKeep(&w, &machine, item.target, target) } else {
+        irKeepVector(&w, &machine, item.target, target)
     }
+}
+
+/// The opcode and the operands, of which the last one can be in memory.
+fn irWriteLane(
+    &w irWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    item irInstruction,
+    target u64,
+    left u64
+) void {
     var form = irLaneForm(item.condition)
     const home = irHome(&w, item.right)
+    // VMOVHPD reads the 64 bits of a float in memory.
+    if form.opcode == 0x14 && (home == 16 || item.memory) { form.opcode = 0x16 }
+    if item.memory {
+        var place = item
+        place.left = item.right
+        const address = irAddressOf(&w, &machine, place)
+        irVexMemory(&machine, form, target, left, address)
+        return
+    }
     if item.right == 0 {
         irVexOpcode(&machine, form, target, left, 16, 0)
         x64(&machine, 5 + target % 8 * 8, 1)
         irPlaceConstant(&machine, item.literal)
-    } else {
-        if home == 16 && !answers {
-            // VMOVHPD reads the 64 bits that the frame holds of a float.
-            if form.opcode == 0x14 { form.opcode = 0x16 }
-            irVexMemory(&machine, form, target, left, irSlot(&w, item.right))
-        } else {
-            const right = if home < 16 { home } else {
-                irSourceVector(&w, &machine, &unit, item.right, 0)
-            }
-            irVexRegisters(&machine, form, target, left, right)
-        }
+        return
     }
-    if item.size != 0 { x64(&machine, item.size % 256, 1) }
-    if item.index != 0 { x64(&machine, mask * 16, 1) }
-    if answers { irKeep(&w, &machine, item.target, target) } else {
-        irKeepVector(&w, &machine, item.target, target)
+    if home == 16 && item.condition != 0x50 {
+        irVexMemory(&machine, form, target, left, irSlot(&w, item.right))
+        return
     }
+    const right = if home < 16 { home } else {
+        irSourceVector(&w, &machine, &unit, item.right, 0)
+    }
+    irVexRegisters(&machine, form, target, left, right)
 }
