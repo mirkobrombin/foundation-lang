@@ -599,6 +599,8 @@ fn cEmitForStatement(
     var sequenceType = cLocalTypeAt(&function, sequenceStorage)
     const sequenceLocal = cLocalValue(
         &function, sequenceStorage, state.taskPoll)
+    const pending = state.construction.mark()
+    state.construction.argument(&emitted.cleanups, 1, state.taskPoll)
     cWrite(&builder, cIndent(depth))
     if !state.taskPoll {
         cWrite(&builder, cTypeName(&sequenceType) + " ")
@@ -675,6 +677,7 @@ fn cEmitForStatement(
             cWrite(&builder, cIndent(depth) + "}\n")
         }
     }
+    state.construction.complete(pending)
     if ownsSequence {
         cEmitLocalDrop(&builder, &program, &function,
             &state, sequenceStorage, depth)

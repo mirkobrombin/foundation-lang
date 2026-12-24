@@ -760,12 +760,15 @@ fn llvmEmitFor(
             }
         }
     }
+    const pending = state.construction.mark()
+    state.construction.argument(&sequence.cleanups, 1, state.taskPoll)
     const outer = state.construction.enterLoop()
     llvmPushLoop(&state, endBlock, nextBlock)
     const exits = llvmEmitBlock(&builder, &module, &program,
         &function, &state, loop.body)
     llvmPopLoop(&state)
     state.construction.leaveLoop(outer)
+    state.construction.complete(pending)
     if !exits {
         llvmBranch(&builder, &state, nextBlock)
     }
