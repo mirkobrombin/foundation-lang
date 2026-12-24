@@ -8844,6 +8844,7 @@ if(BUILD_TESTING)
         )
     endforeach()
     foreach(function_value_case IN ITEMS
+            "array-equality;FDN2012"
             "function-value-equality;FDN2012"
             "function-value-unresolved-generic;FDN2045")
         list(GET function_value_case 0 function_value_name)
