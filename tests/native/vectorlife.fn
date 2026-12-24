@@ -217,6 +217,34 @@ fn steps() bool {
     holds(rows[2], [10.0, 13.0, 18.0, 25.0]) && holds(rows[1], [1.0, 2.0, 3.0, 4.0])
 }
 
+// A pointer with an index, and one address for a load and a store.
+fn walked() bool {
+    var room [16]f64 = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ]
+    var i usize = 0
+    var start = number(1.0)
+    // SAFETY: Every access lies in room.
+    unsafe {
+        const first = addressOf(room[0])
+        while i < 16 {
+            row(start).Store(first + i)
+            start += 4.0
+            i += 4
+        }
+        if number(1.0) == 1.0 { i = 4 }
+        const there = first + i
+        const sum = simd.F64x4.Load(there).Add(simd.F64x4.Load(there + 8))
+        sum.Store(there)
+        i += 1
+        simd.F64x4.Load(first + i).Store(first + i + 4)
+        if !holds(simd.F64x4.Load(first), [1.0, 2.0, 3.0, 4.0]) return false
+        if !holds(simd.F64x4.Load(there), [18.0, 20.0, 22.0, 24.0]) return false
+        if !holds(simd.F64x4.Load(there + 4), [9.0, 20.0, 22.0, 24.0]) return false
+        return holds(simd.F64x4.Load(there + 8), [9.0, 14.0, 15.0, 16.0])
+    }
+}
+
 // Masks decide whether the bits of a word change.
 fn answers() bool {
     const a = row(1.0)
@@ -410,6 +438,7 @@ fn counted() i32 {
     if !steps() return 12
     if !answers() return 13
     if !cleared() return 14
+    if !walked() return 15
     0
 }
 

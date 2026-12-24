@@ -438,13 +438,40 @@ fn irTakeVector(&b irBuilder, &passing irPassing) u64 {
 /// Whether the last operand of an instruction can be the value of a load.
 fn irReadsRow(item irInstruction, load irInstruction) bool {
     const vector = match item.operation { Vector: true _: false }
-    if !vector || item.memory || item.right != load.target || item.index != 0 ||
+    const loaded = match load.operation { Load: true _: false }
+    if !vector || !loaded || item.memory || item.right != load.target || item.index != 0 ||
         load.condition != 0 || load.left == 0 && !load.frame || item.condition == 0x50 return false
     const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22
     load.width == (if lane { 8 } else { 32 })
 }
 
-/// A value that is loaded only for the next instruction on vectors needs no register.
+/// Whether an address serves only to move a vector from or to it.
+fn irUsesAddress(item irInstruction, address irInstruction) bool {
+    const names = match address.operation { Address: true _: false }
+    const moves = match item.operation { Load: true Store: true _: false }
+    const placed = address.left != 0 || address.frame
+    names && moves && placed && item.width == 32 && item.left == address.target &&
+        item.index == 0 && item.displacement == 0
+}
+
+/// An instruction that reads or writes itself where the one before it points or loads.
+fn irAtPlace(item irInstruction, last irInstruction) irInstruction {
+    var folded = item
+    if match item.operation { Vector: true _: false } {
+        folded.memory = true
+        folded.right = last.left
+    } else {
+        folded.left = last.left
+    }
+    folded.frame = last.frame
+    folded.index = last.index
+    folded.scale = last.scale
+    folded.displacement = last.displacement
+    folded
+}
+
+/// An address, or a value that is loaded, needs no register if only the next instruction
+/// on vectors reads it.
 fn irFoldRows(&unit irUnit) void {
     if unit.vectors.len() == 0 return
     var readers = irCountReaders(&unit)
@@ -453,25 +480,20 @@ fn irFoldRows(&unit irUnit) void {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        var load = irInstruction { operation = .Empty }
+        var last = irInstruction { operation = .Empty }
         var from u64 = 0
         var at = block.start
         while at < block.end {
             var item = irReadInstruction(&unit, at)
             at += 1
             if match item.operation { Empty: true _: false } continue
-            if match load.operation { Load: true _: false } && irReadsRow(item, load) &&
-                readers.at(load.target) == 1 {
-                item.memory = true
-                item.frame = load.frame
-                item.right = load.left
-                item.index = load.index
-                item.scale = load.scale
-                item.displacement = load.displacement
+            const folds = irReadsRow(item, last) || irUsesAddress(item, last)
+            if folds && readers.at(last.target) == 1 {
+                item = irAtPlace(item, last)
                 unit.instructions.set(at - 1, item)
                 unit.instructions.set(from, irInstruction { operation = .Empty })
             }
-            load = item
+            last = item
             from = at - 1
         }
     }
