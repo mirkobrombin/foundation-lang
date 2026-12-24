@@ -590,6 +590,8 @@ fn cEmitForStatement(
     var emitted = cEmitExpression(&builder, &program, &function,
         &state, sequence, depth)
     if emitted.diverges return true
+    const pending = state.construction.mark()
+    state.construction.argument(&emitted.cleanups, 1, false)
     var sequenceType = cLocalTypeAt(&function, sequenceStorage)
     const sequenceLocal = cLocalValue(
         &function, sequenceStorage, state.taskPoll)
@@ -611,6 +613,7 @@ fn cEmitForStatement(
             const nextValue = cEmitExpression(&builder, &program, &function,
                 &state, nextExpression, depth + 1)
             if nextValue.diverges {
+                state.construction.complete(pending)
                 cWrite(&builder, cIndent(depth) + "}\n")
                 return true
             }
@@ -669,6 +672,7 @@ fn cEmitForStatement(
             cWrite(&builder, cIndent(depth) + "}\n")
         }
     }
+    state.construction.complete(pending)
     if ownsSequence {
         cEmitLocalDrop(&builder, &program, &function,
             &state, sequenceStorage, depth)
