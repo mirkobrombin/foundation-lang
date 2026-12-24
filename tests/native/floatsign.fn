@@ -1,0 +1,105 @@
+extern c fn absolute(value i32) i32 as abs
+
+extern c fn truncNative(value f64) f64 as trunc
+
+extern c fn floorNative(value f64) f64 as floor
+
+/// Zero has a sign that only a division shows.
+fn below(value f64) bool { value < 0.0 || 1.0 / value < 0.0 }
+
+fn negated(value f64) f64 { -value }
+
+fn narrow(value f32) f32 { -value }
+
+fn negations(one f64, zero f64) i32 {
+    if negated(one) != -1.0 || negated(negated(one)) != one || !below(negated(one)) return 1
+    if below(zero) || !below(negated(zero)) || below(negated(negated(zero))) return 2
+    const endless = one / zero
+    if negated(endless) != -one / zero || negated(negated(endless)) != endless return 3
+    const nothing = zero / zero
+    if negated(nothing) == negated(nothing) return 4
+    if negated(one / 3.0) + one / 3.0 != 0.0 return 5
+    0
+}
+
+fn shorts(one f32, zero f32) i32 {
+    if narrow(one) != -1.0 || narrow(narrow(one)) != one return 6
+    if one / narrow(zero) >= zero || one / narrow(narrow(zero)) <= zero return 7
+    if narrow(one / 3.0) + one / 3.0 != 0.0 return 8
+    0
+}
+
+/// Rounding keeps the sign, also where nothing but the sign is left.
+fn rounded(one f64, zero f64) i32 {
+    const some = one * 0.3
+    if truncNative(some) != 0.0 || below(truncNative(some)) return 9
+    if truncNative(-some) != 0.0 || !below(truncNative(-some)) return 10
+    if floorNative(some) != 0.0 || below(floorNative(some)) return 11
+    if floorNative(-some) != -1.0 || floorNative(-one) != -1.0 return 12
+    if !below(floorNative(-zero)) || below(floorNative(zero)) ||
+        !below(truncNative(-zero)) return 13
+    const large = one * 9007199254740993.0 * 1024.0
+    if truncNative(-large) != -large || floorNative(large) != large return 14
+    if floorNative(-one / zero) != -one / zero || truncNative(one / zero) != one / zero return 15
+    const nothing = zero / zero
+    if floorNative(nothing) == floorNative(nothing) return 16
+    if truncNative(-one * 2.75) != -2.0 || floorNative(-one * 2.75) != -3.0 return 17
+    0
+}
+
+/// More floats than registers, so that signs change in the frame too.
+fn crowded(seed f64) f64 {
+    var a = seed
+    var b = seed + 1.0
+    var c = seed + 2.0
+    var d = seed + 3.0
+    var e = seed + 4.0
+    var f = seed + 5.0
+    var g = seed + 6.0
+    var h = seed + 7.0
+    var i = seed + 8.0
+    var j = seed + 9.0
+    var k = seed + 10.0
+    var l = seed + 11.0
+    var m = seed + 12.0
+    var n = seed + 13.0
+    var o = seed + 14.0
+    var p = seed + 15.0
+    var round = 0
+    while round < 5 {
+        a = -b
+        b = -c + 0.5
+        c = truncNative(-d)
+        d = -e
+        e = floorNative(-f * 0.5)
+        f = -g
+        g = -h + 0.25
+        h = floorNative(-i)
+        i = -j
+        j = -k
+        k = truncNative(l * 0.75)
+        l = -m
+        m = -n
+        n = -o
+        o = -p
+        p = -a
+        round += 1
+    }
+    a + b * 2.0 + c * 3.0 + d * 4.0 + e * 5.0 + f * 6.0 + g * 7.0 + h * 8.0 + i * 9.0 + j * 10.0 +
+        k * 11.0 + l * 12.0 + m * 13.0 + n * 14.0 + o * 15.0 + p * 16.0
+}
+
+/// The numbers come from C, or the signs would be known before the program runs.
+fn main() i32 {
+    const one = f64.From(absolute(-1))
+    const zero = one - 1.0
+    const first = negations(one, zero)
+    if first != 0 return first
+    const short = f32.From(one) else { return 18 }
+    const second = shorts(short, short - short)
+    if second != 0 return second
+    const third = rounded(one, zero)
+    if third != 0 return third
+    if crowded(one * 0.5) != 513.25 return 19
+    0
+}
