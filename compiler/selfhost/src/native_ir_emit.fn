@@ -1088,7 +1088,16 @@ fn irWriteMemoryCompare(&w irWriter, &machine nativeMachine, item irInstruction)
     }
 }
 
-fn irWriteBranch(&w irWriter, &machine nativeMachine, item irInstruction) void {
+fn irWriteBranch(&w irWriter, &machine nativeMachine, given irInstruction) void {
+    var item = given
+    // One can be taken away from every number but the lowest, and is a short literal.
+    const lowest u64 = if item.wide { irBit() << 63 } else { 0x80000000 }
+    const equality = item.condition == 0x84 || item.condition == 0x85
+    const literal = if item.wide { item.literal } else { item.literal % 4294967296 }
+    if equality && !item.real && item.right == 0 && literal == lowest {
+        item.literal = 1
+        item.condition -= 4
+    }
     if item.memory {
         irWriteMemoryCompare(&w, &machine, item)
     } else {

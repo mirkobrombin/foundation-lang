@@ -1,0 +1,69 @@
+extern c fn truncNative(value f64) f64 as trunc
+
+extern c fn floorNative(value f64) f64 as floor
+
+fn cut(value f64, missing i32) i32 {
+    const whole = i32.From(truncNative(value)) else { return missing }
+    whole
+}
+
+fn under(value f64, missing i32) i32 {
+    const whole = i32.From(floorNative(value)) else { return missing }
+    whole
+}
+
+/// The result has to be the whole number and not only its low half.
+fn doubled(value f64) i64 {
+    const whole = i32.From(truncNative(value)) else { return 1 }
+    i64.From(whole) * 2
+}
+
+fn single(value f32, missing i32) i32 {
+    const whole = i32.From(truncNative(f64.From(value))) else { return missing }
+    whole
+}
+
+fn limits(top f64, bottom f64) i32 {
+    if cut(top, 7) != 2147483647 || cut(top + 0.9, 7) != 2147483647 return 1
+    if cut(top + 1.0, 7) != 7 || cut(top + 1.0, -7) != -7 return 2
+    const least i32 = -2147483648
+    if cut(bottom, 7) != least || cut(bottom - 0.9, 7) != least return 3
+    if cut(bottom - 1.0, 7) != 7 return 4
+    if under(top + 0.9, 7) != 2147483647 || under(top + 1.0, 7) != 7 return 5
+    if under(bottom, 7) != least || under(bottom - 0.5, 7) != 7 return 6
+    if doubled(bottom) != -4294967296 || doubled(top) != 4294967294 return 7
+    if doubled(top + 1.0) != 1 || doubled(bottom - 1.0) != 1 || doubled(top - top) != 0 return 15
+    0
+}
+
+/// The low halves of these are ordinary numbers.
+fn beyond(large f64, zero f64) i32 {
+    if cut(large, 7) != 7 || cut(-large, 7) != 7 return 8
+    if cut(large * large, 7) != 7 || cut(-large * large, 7) != 7 return 9
+    if cut(1.0 / zero, 7) != 7 || cut(-1.0 / zero, 7) != 7 || cut(zero / zero, 7) != 7 return 10
+    if under(large, 7) != 7 || under(zero / zero, 7) != 7 return 11
+    0
+}
+
+fn small(half f64, narrow f32) i32 {
+    if cut(half, 7) != 0 || cut(-half, 7) != 0 || cut(-half - 1.0, 7) != -1 return 12
+    if under(half, 7) != 0 || under(-half, 7) != -1 || under(-half * 0.0, 7) != 0 return 13
+    if single(narrow, 7) != 3 || single(-narrow, 7) != -3 ||
+        single(narrow * 1.0e9, 7) != 7 return 14
+    0
+}
+
+/// The caller passes mutable locals, or these would be known before the program runs.
+fn main() i32 {
+    var top = 2147483647.0
+    var bottom = -2147483648.0
+    var large = 4294967301.0
+    var zero = 0.0
+    var half = 0.5
+    var narrow f32 = 3.75
+    const first = limits(top, bottom)
+    if first != 0 return first
+    const second = beyond(large, zero)
+    if second != 0 return second
+    small(half, narrow)
+}

@@ -109,7 +109,46 @@ fn irFitInteger(
     })
 }
 
+/// Whether the last instruction rounded this float.
+fn irRounded(&b irBuilder, value irValue) bool {
+    const count = b.unit.instructions.len()
+    if count == 0 return false
+    const last = irReadInstruction(&b.unit, count - 1)
+    last.target == value.register && match last.operation {
+        Floor: true
+        Truncate: true
+        _: false
+    }
+}
+
+/// Convert a float without a fraction to an i32. The short conversion gives the
+/// lowest integer for a value out of range, so only that one needs all 64 bits.
+fn irFitRounded(&b irBuilder, value irValue, bad u64) irValue {
+    const whole = b.define(irInstruction {
+        operation = .Integer
+        wide = false
+        real = true
+        left = value.register
+    })
+    const good = b.reserve(b.weight, false)
+    const lowest = b.reserve(b.weight / 64, true)
+    irBranch(&b, irComparison {
+        condition = 0x85
+        wide = false
+        left = whole
+        right = irValue { literal = 0x80000000 }
+    }, good, lowest)
+    b.begin(lowest)
+    const long = b.define(irInstruction { operation = .Integer real = true left = value.register })
+    discard irFitInteger(&b, long, .I64, .I32, bad)
+    b.jump(good)
+    b.begin(good)
+    whole
+}
+
 fn irFitReal(&b irBuilder, value irValue, target semanticTypeKind, bad u64) irValue {
+    // The conversion of ARM64 stops at the limits instead.
+    if target == .I32 && !b.unit.arm && irRounded(&b, value) return irFitRounded(&b, value, bad)
     const whole = b.define(irInstruction { operation = .Integer real = true left = value.register })
     const back = b.defineReal(irInstruction { operation = .Convert left = whole.register })
     const good = b.reserve(b.weight, false)
