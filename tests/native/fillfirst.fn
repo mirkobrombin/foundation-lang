@@ -1,0 +1,79 @@
+struct Steps { step usize }
+
+// The first round comes before the first test, also when the start is behind the end.
+fn plain(p *u8, start usize, n usize) usize {
+    var i = start
+    // SAFETY: The caller owns every byte up to the larger bound.
+    unsafe {
+        while true {
+            *(p + i) = 7
+            i += 1
+            if i < n continue
+            break
+        }
+    }
+    i
+}
+
+// Both ways of a test lead to the loop, which says nothing about its first round.
+fn asked(p *u8, start usize, n usize) usize {
+    var i = start
+    // SAFETY: The caller owns every byte up to the larger bound.
+    unsafe {
+        if i < n {}
+        while true {
+            *(p + i) = 5
+            i += 1
+            if i < n continue
+            break
+        }
+    }
+    i
+}
+
+fn known(p *u8, start usize, n usize) usize {
+    const steps = Steps { step = 1 }
+    var i = start
+    // SAFETY: The caller owns every byte up to the larger bound.
+    unsafe {
+        while true {
+            if steps.step != 1 break
+            *(p + i) = 9
+            i += steps.step
+            if i < n continue
+            break
+        }
+    }
+    i
+}
+
+// The loop is all that comes before the result.
+extern c fn blank(p *u8, n usize) i32 as fillfirst_blank {
+    var i usize = 0
+    // SAFETY: The caller owns every byte below the bound.
+    unsafe {
+        while i < n {
+            *(p + i) = 0
+            i += 1
+        }
+    }
+    7
+}
+
+fn main(args [String]) i32 {
+    var words = [0, 0, 0, 3]
+    const start usize = if len(args) > 100 { 1 } else { 5 }
+    // SAFETY: Four numbers hold sixteen bytes.
+    unsafe {
+        const bytes = pointerCast<*u8>(addressOf(words[0]))
+        if plain(bytes, start, 3) != 6 || words[1] != 7 * 256 return 1
+        if known(bytes, start, 3) != 6 || words[1] != 9 * 256 return 2
+        if asked(bytes, start, 3) != 6 || words[1] != 5 * 256 return 6
+        if plain(bytes, start, 8) != 8 || words[1] != 117901056 return 3
+        if known(bytes, start - 5, 4) != 4 || words[0] != 9 * 16843009 return 4
+        if words[2] != 0 || words[3] != 3 return 5
+        if blank(bytes, start + 3) != 7 return 7
+    }
+    if words[0] != 0 || words[1] != 0 || words[2] != 0 || words[3] != 3 return 8
+    0
+}
