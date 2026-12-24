@@ -40,6 +40,9 @@ struct irWriter {
     savings wordTable = newWordTable()
     final bool = false
     trace irTraceTable = irTraceTable {}
+    // The register whose sign the flags show, or zero, and how much of it.
+    shown u64 = 0
+    shownWide bool = false
 }
 
 struct irTransfer {
@@ -158,6 +161,7 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
         if right < 16 {
             irMemoryOperand(&machine, item.wide, false, code, 1, right, slot)
             irTrap(&w, &machine, item)
+            irShow(&w, item)
             return
         }
         if item.right == 0 && irFitsImmediate(item.literal, item.wide) {
@@ -167,6 +171,7 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
             x64(&machine, if short { item.literal % 256 } else { item.literal % 4294967296 },
                 if short { 1 } else { 4 })
             irTrap(&w, &machine, item)
+            irShow(&w, item)
             return
         }
     }
@@ -201,6 +206,33 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irAlu(&w, &machine, code, item.wide, target, right, item.literal)
     irTrap(&w, &machine, item)
     irKeep(&w, &machine, item.target, target)
+    irShow(&w, item)
+}
+
+/// Moves leave the flags alone, so they still show the result that was kept.
+fn irShow(&w irWriter, item irInstruction) void {
+    w.shown = item.target
+    w.shownWide = item.wide
+}
+
+/// Whether the flags survive an instruction and still speak of a register.
+fn irSpares(&w irWriter, item irInstruction) bool {
+    match item.operation {
+        Empty: true
+        Copy: item.left != 0 && item.target != w.shown
+        Branch: true
+        _: false
+    }
+}
+
+/// The condition that a branch on the sign of a register or on zero finds in the
+/// flags of the instruction which computed it.
+fn irShownCondition(&w irWriter, item irInstruction) Option<u64> {
+    if item.real || item.memory || item.left != w.shown || item.wide != w.shownWide ||
+        item.right != 0 || item.literal != 0 return .None
+    if item.condition == 0x84 || item.condition == 0x85 return .Some(item.condition)
+    if item.condition == 0x8c || item.condition == 0x8d return .Some(item.condition - 4)
+    .None
 }
 
 fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void {
@@ -1090,18 +1122,23 @@ fn irWriteMemoryCompare(&w irWriter, &machine nativeMachine, item irInstruction)
 
 fn irWriteBranch(&w irWriter, &machine nativeMachine, given irInstruction) void {
     var item = given
-    // One can be taken away from every number but the lowest, and is a short literal.
-    const lowest u64 = if item.wide { irBit() << 63 } else { 0x80000000 }
-    const equality = item.condition == 0x84 || item.condition == 0x85
-    const literal = if item.wide { item.literal } else { item.literal % 4294967296 }
-    if equality && !item.real && item.right == 0 && literal == lowest {
-        item.literal = 1
-        item.condition -= 4
-    }
-    if item.memory {
-        irWriteMemoryCompare(&w, &machine, item)
-    } else {
-        irWriteCompare(&w, &machine, item)
+    match irShownCondition(&w, given) {
+        Some(condition): { item.condition = condition }
+        None: {
+            // One can be taken away from every number but the lowest, and is a short literal.
+            const lowest u64 = if item.wide { irBit() << 63 } else { 0x80000000 }
+            const equality = item.condition == 0x84 || item.condition == 0x85
+            const literal = if item.wide { item.literal } else { item.literal % 4294967296 }
+            if equality && !item.real && item.right == 0 && literal == lowest {
+                item.literal = 1
+                item.condition -= 4
+            }
+            if item.memory {
+                irWriteMemoryCompare(&w, &machine, item)
+            } else {
+                irWriteCompare(&w, &machine, item)
+            }
+        }
     }
     // Unordered floats set the parity flag, and they are never equal.
     if item.real && item.condition == 0x84 { irWriteJump(&w, &machine, 0x8a, item.other) }
@@ -1503,9 +1540,11 @@ fn irWriteBody(
         }
         const offset = machine.stream.len() - w.origin
         w.offsets.set(id, offset)
+        w.shown = 0
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
+            if !irSpares(&w, item) { w.shown = 0 }
             const before = machine.stream.len()
             if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
