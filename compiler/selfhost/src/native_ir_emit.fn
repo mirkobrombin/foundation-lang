@@ -254,17 +254,18 @@ fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void
         irRegisters(&machine, item.wide, false, 0x69, 1, target, left)
         x64(&machine, item.literal % 4294967296, 4)
     } else {
-        // The product goes through RAX so that neither operand is lost.
-        if item.right == 0 {
-            irLoadLiteral(&machine, 1, item.literal, item.wide)
+        // The factor that lives in the target goes first, or it would be lost.
+        const swapped = item.right != 0 && irHome(&w, item.right) == target
+        const left = if swapped { item.right } else { item.left }
+        const right = if swapped { item.left } else { item.right }
+        if right == 0 { irLoadLiteral(&machine, 1, item.literal, item.wide) }
+        irFetch(&w, &machine, left, target)
+        const home u64 = if right == 0 { 1 } else { irHome(&w, right) }
+        if home < 16 {
+            irRegisters(&machine, item.wide, false, 0xaf0f, 2, target, home)
         } else {
-            irFetch(&w, &machine, item.right, 1)
+            irMemoryOperand(&machine, item.wide, false, 0xaf0f, 2, target, irSlot(&w, right))
         }
-        irFetch(&w, &machine, item.left, 0)
-        irRegisters(&machine, item.wide, false, 0xaf0f, 2, 0, 1)
-        irTrap(&w, &machine, item)
-        irKeep(&w, &machine, item.target, 0)
-        return
     }
     irTrap(&w, &machine, item)
     irKeep(&w, &machine, item.target, target)
