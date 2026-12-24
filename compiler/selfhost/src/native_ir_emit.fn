@@ -531,21 +531,27 @@ fn irWriteMove(
 fn irAcross(
     &w irWriter,
     &machine nativeMachine,
+    &unit irUnit,
     position u64,
     save bool
 ) void {
     var id = irFirstSave(&w.allocation, position, save)
     while id != 0 {
         const register = irSavedRegister(&w.allocation, id)
+        id = irNextSave(&w.allocation, id)
         const home = irHome(&w, register)
         const slot = irSlot(&w, register)
+        if unit.isVector(register) {
+            const move = irWholeMove(if save { 0x11 } else { 0x10 })
+            irVexMemory(&machine, move, irVectorOf(home), 0, slot)
+            continue
+        }
         if home > 16 {
             const opcode u64 = if save { 0x110f } else { 0x100f }
             irVectorMemory(&machine, opcode, irVectorOf(home), slot)
         } else {
             irMemoryOperand(&machine, true, false, if save { 0x89 } else { 0x8b }, 1, home, slot)
         }
-        id = irNextSave(&w.allocation, id)
     }
 }
 
@@ -567,7 +573,7 @@ fn irWriteCall(
     item irInstruction,
     position u64
 ) void {
-    irAcross(&w, &machine, position, true)
+    irAcross(&w, &machine, &unit, position, true)
     machine.trail.safe = machine.stream.len()
     const call = irReadCall(&unit, item.call)
     if !call.leaf { irLocateCall(&w, &machine, &unit, item.site) }
@@ -656,7 +662,7 @@ fn irWriteCall(
         }
     }
     if !call.leaf && irEntersC(&unit, item.site) { irCheckChain(&machine) }
-    irAcross(&w, &machine, position, false)
+    irAcross(&w, &machine, &unit, position, false)
 }
 
 /// Whether two words of the frame are neighbours, on their way to the stack.
@@ -920,11 +926,11 @@ fn irLinkFrame(
     irMemoryOperand(&machine, true, false, 0x83, 1, 7, irLinkedSlot(&unit))
     x64(&machine, 0, 1)
     const linked = x64Branch(&machine, 0x85)
-    irAcross(&w, &machine, position, true)
+    irAcross(&w, &machine, &unit, position, true)
     machine.trail.safe = machine.stream.len()
     irOwnFrame(&machine, &function, input, "fdn_frame_open")
     irMemoryOperand(&machine, true, false, 0x89, 1, 0, irLinkedSlot(&unit))
-    irAcross(&w, &machine, position, false)
+    irAcross(&w, &machine, &unit, position, false)
     x64PatchHere(&machine, linked)
 }
 

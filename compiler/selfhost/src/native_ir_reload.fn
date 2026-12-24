@@ -86,7 +86,8 @@ fn irKeepable(instruction irInstruction) bool {
     match instruction.operation {
         Load: instruction.condition == 0 && (instruction.left != 0 || instruction.frame)
         Store: {
-            instruction.condition == 0 && (instruction.width == 8 || !instruction.real) &&
+            instruction.condition == 0 &&
+                (instruction.width == 8 || instruction.width == 32 || !instruction.real) &&
                 (instruction.left != 0 || instruction.frame) &&
                 (instruction.right != 0 || !instruction.real)
         }
@@ -97,7 +98,7 @@ fn irKeepable(instruction irInstruction) bool {
 
 fn irSameValue(kept irInstruction, instruction irInstruction) bool {
     if kept.width != instruction.width || kept.real != instruction.real return false
-    instruction.width == 8 || irExtends(kept) == irExtends(instruction)
+    instruction.width >= 8 || irExtends(kept) == irExtends(instruction)
 }
 
 /// How an access extends a narrow word: with zeros, or with its sign to a half
