@@ -55,6 +55,8 @@ foreach(mode IN ITEMS after overflow callee capacity allocation increment check)
         if(status STREQUAL "0" OR NOT trace_${backend} MATCHES "at main.main")
             message(FATAL_ERROR "${backend} lost the ${mode} trace (${status}):\n${trace_${backend}}")
         endif()
+        # A sanitizer names the process in its own warning about the allocation.
+        string(REGEX REPLACE "==[0-9]+==WARNING: [^\n]*\n" "" trace_${backend} "${trace_${backend}}")
     endforeach()
     if(NOT trace_llvm STREQUAL trace_c)
         message(FATAL_ERROR

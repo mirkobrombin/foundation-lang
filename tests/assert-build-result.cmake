@@ -7,6 +7,11 @@ file(MAKE_DIRECTORY "${place}/native" "${place}/bin")
 file(COPY "${repository}/std" "${repository}/foundation" "${repository}/runtime" DESTINATION "${sdk}")
 file(COPY_FILE "${RUNTIME}" "${place}/runtime.a")
 set(settings)
+# An instrumented build never keeps its result, but its bytes must still agree.
+set(instrumented FALSE)
+if(NOT "$ENV{FOUNDATION_TEST_SANITIZER}" STREQUAL "")
+    set(instrumented TRUE)
+endif()
 
 function(build_program output)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_SDK_ROOT=${sdk}"
@@ -21,6 +26,9 @@ function(build_program output)
 endfunction()
 
 function(check_result label reused expected)
+    if(instrumented)
+        set(reused FALSE)
+    endif()
     build_program("${place}/bin/program" --incremental-cache "${place}/cache")
     if(trace MATCHES "build result reused")
         set(found TRUE)
@@ -134,6 +142,9 @@ check_changed("contents lost in a crash" 9)
 
 # A relative output leaves nothing else beside it.
 foreach(reused IN ITEMS FALSE TRUE TRUE)
+    if(instrumented)
+        set(reused FALSE)
+    endif()
     build_program(program --incremental-cache "${place}/relative")
     if(trace MATCHES "build result reused")
         set(found TRUE)
@@ -149,6 +160,9 @@ file(REMOVE "${place}/program")
 
 # What a build writes beside its sources is no change to them.
 function(check_beside label output reused)
+    if(instrumented)
+        set(reused FALSE)
+    endif()
     build_program("${place}/native/${output}" --incremental-cache "${place}/native/kept")
     if(trace MATCHES "build result reused")
         set(found TRUE)

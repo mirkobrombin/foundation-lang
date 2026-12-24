@@ -1162,7 +1162,6 @@ check_bounds(smaller "" "index out of bounds")
 check_bounds(backedge "" "index out of bounds")
 check_bounds(overwrite "" "usize overflow")
 function(check_native_exports)
-    find_program(gcc NAMES gcc REQUIRED)
     find_program(objcopy NAMES objcopy REQUIRED)
     find_program(readelf NAMES readelf REQUIRED)
     check_status(0 "${COMPILER}" emit-native "${cases}/exportfunctions.fn" -o exports.o)
@@ -1219,22 +1218,21 @@ function(check_native_exports)
         endif()
     endforeach()
     check_status(0 "${objcopy}" --redefine-sym main=foundation_entry exports.o caller.o)
-    check_status(0 "${gcc}" -std=c11 -O2 "-I${CMAKE_CURRENT_LIST_DIR}/../runtime/include"
+    check_status(0 ${link} -std=c11 -O2 "-I${CMAKE_CURRENT_LIST_DIR}/../runtime/include"
         "${cases}/exportfunctions.c" caller.o "${RUNTIME}" -lm -pthread -o caller)
     check_status(0 "${WORK}/caller")
     check_status(0 "${COMPILER}" emit-native "${cases}/exportresult.fn" -o result.o)
     check_status(0 "${objcopy}" --redefine-sym main=foundation_entry result.o result-entry.o)
-    check_status(0 "${gcc}" -std=c11 -O2 -DCHECK_EXPORTS "${cases}/exportresult.c"
+    check_status(0 ${link} -std=c11 -O2 -DCHECK_EXPORTS "${cases}/exportresult.c"
         result-entry.o "${RUNTIME}" -lm -pthread -o result-caller)
     check_status(0 "${WORK}/result-caller")
 endfunction()
 check_native_exports()
 
 function(check_native_data)
-    find_program(gcc NAMES gcc REQUIRED)
     set(samples "${CMAKE_CURRENT_LIST_DIR}/cases/accept")
     check_status(0 "${COMPILER}" emit-native "${samples}/c-data-header.fn" -o data-header.o)
-    check_status(0 "${gcc}" -std=c11 -O2 -Wall -Wextra -Werror -Wl,--wrap=main
+    check_status(0 ${link} -std=c11 -O2 -Wall -Wextra -Werror -Wl,--wrap=main
         -Wl,--fatal-warnings "${cases}/data.c" data-header.o "${RUNTIME}" -lm -pthread -o data-caller)
     check_status(0 "${WORK}/data-caller")
     check_native_program(exports 0 "")
@@ -1242,7 +1240,7 @@ function(check_native_data)
     file(READ "${samples}/c-data-symbols.out" expected)
     check_native_program(c-data-symbols 0 "${expected}")
     check_status(0 "${COMPILER}" emit-native "${samples}/c-union-bitfield.fn" -o bits.o)
-    check_status(0 "${gcc}" -std=c11 -O2 "${CMAKE_CURRENT_LIST_DIR}/fixtures/c_union_bitfield.c"
+    check_status(0 ${link} -std=c11 -O2 "${CMAKE_CURRENT_LIST_DIR}/fixtures/c_union_bitfield.c"
         bits.o "${RUNTIME}" -lm -pthread -o bits)
     file(READ "${samples}/c-union-bitfield.out" expected)
     execute_process(COMMAND "${WORK}/bits" RESULT_VARIABLE status
