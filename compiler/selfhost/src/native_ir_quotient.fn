@@ -1,0 +1,141 @@
+package foundation.compiler
+
+/// A division by a literal is a multiplication by its inverse, rounded up to a
+/// number of 64 bits: the high half of the product, shifted, is the quotient.
+struct irInverse {
+    factor u64
+    shift u64
+    // The factor has a 65th bit that the register does not hold.
+    carried bool = false
+}
+
+/// How often a divisor can be halved.
+fn irHalvings(divisor u64) u64 {
+    var count u64 = 0
+    while ((divisor >> count) & 1) == 0 { count += 1 }
+    count
+}
+
+/// Find the inverse of a divisor that is no power of two. The rounding is small
+/// enough when it does not reach the slack, which doubles with every shift.
+fn irInverseOf(divisor u64, slack u64) irInverse {
+    // 2^64 is one more than the largest word, and never a multiple of the divisor.
+    const largest u64 = 18446744073709551615
+    var factor = largest / divisor
+    var rest = largest % divisor + 1
+    var shift u64 = 0
+    while true {
+        if divisor - rest <= slack << shift {
+            return irInverse { factor = factor + 1 shift = shift }
+        }
+        const carries = rest * 2 >= divisor
+        const lost = factor >> 63 != 0
+        factor = (factor & (largest >> 1)) * 2 + if carries { 1 } else { 0 }
+        rest = if carries { rest * 2 - divisor } else { rest * 2 }
+        shift += 1
+        if lost { return irInverse { factor = factor + 1 shift = shift carried = true } }
+    }
+    irInverse { factor = 0 shift = 0 }
+}
+
+fn irShiftBy(&machine nativeMachine, wide bool, field u64, register u64, count u64) void {
+    if count == 0 return
+    irRegisters(&machine, wide, false, 0xc1, 1, field, register)
+    x64(&machine, count, 1)
+}
+
+/// Leave the quotient of RCX by a power of two in RAX. A negative number is
+/// rounded toward zero, so it takes what the shift would drop.
+fn irHalveSigned(&machine nativeMachine, wide bool, count u64) void {
+    const bits u64 = if wide { 64 } else { 32 }
+    // Also a division by one leaves the upper half of a short quotient zero.
+    irRegisters(&machine, wide, false, 0x8b, 1, 0, 1)
+    if count == 0 return
+    irShiftBy(&machine, wide, 7, 0, bits - 1)
+    irShiftBy(&machine, wide, 5, 0, bits - count)
+    irRegisters(&machine, wide, false, 0x01, 1, 1, 0)
+    irShiftBy(&machine, wide, 7, 0, count)
+}
+
+/// Leave the quotient of RCX in RDX. The floor of a negative product is one
+/// below the quotient.
+fn irDivideSigned(&machine nativeMachine, wide bool, divisor u64) void {
+    if !wide { irRegisters(&machine, true, false, 0x63, 1, 1, 1) }
+    const inverse = irInverseOf(divisor, 2)
+    irLoadLiteral(&machine, 0, inverse.factor, true)
+    irRegisters(&machine, true, false, 0xf7, 1, 5, 1)
+    // As a signed number the factor is short of 2^64.
+    if inverse.factor >> 63 != 0 { irRegisters(&machine, true, false, 0x01, 1, 1, 2) }
+    irShiftBy(&machine, true, 7, 2, inverse.shift)
+    irMoveRegister(&machine, 0, 1)
+    irShiftBy(&machine, true, 5, 0, 63)
+    irRegisters(&machine, wide, false, 0x01, 1, 0, 2)
+}
+
+/// Leave the quotient of RCX in RDX.
+fn irDivideNatural(&machine nativeMachine, wide bool, divisor u64) void {
+    if !wide {
+        // The product of 32 bits and the inverse is exact without a shift.
+        irRegisters(&machine, false, false, 0x8b, 1, 1, 1)
+        irLoadLiteral(&machine, 0, 18446744073709551615 / divisor + 1, true)
+        irRegisters(&machine, true, false, 0xf7, 1, 4, 1)
+        return
+    }
+    var inverse = irInverseOf(divisor, 1)
+    var halvings u64 = 0
+    if inverse.carried {
+        // Halving an even divisor and the number first leaves room for the factor.
+        halvings = irHalvings(divisor)
+        if halvings != 0 { inverse = irInverseOf(divisor >> halvings, irBit() << halvings) }
+    }
+    irMoveRegister(&machine, 0, 1)
+    irShiftBy(&machine, true, 5, 0, halvings)
+    irLoadLiteral(&machine, 2, inverse.factor, true)
+    irRegisters(&machine, true, false, 0xf7, 1, 4, 2)
+    if inverse.carried {
+        // The lost bit adds the number itself: half of the difference cannot overflow.
+        irMoveRegister(&machine, 0, 1)
+        irRegisters(&machine, true, false, 0x29, 1, 2, 0)
+        irShiftBy(&machine, true, 5, 0, 1)
+        irRegisters(&machine, true, false, 0x01, 1, 0, 2)
+        irShiftBy(&machine, true, 5, 2, inverse.shift - 1)
+        return
+    }
+    irShiftBy(&machine, true, 5, 2, inverse.shift)
+}
+
+/// Whether a division needs neither DIV nor IDIV. The front end turns the unsigned
+/// ones by a power of two into shifts and masks.
+fn irDividesByLiteral(item irInstruction) bool {
+    item.right == 0 && item.literal != 0 && item.literal <= 0x7fffffff &&
+        (item.signed || (item.literal & (item.literal - 1)) != 0)
+}
+
+/// Divide by a positive literal, in a fraction of the time that DIV takes.
+fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const divisor = item.literal
+    const halves = (divisor & (divisor - 1)) == 0
+    irFetch(&w, &machine, item.left, 1)
+    const quotient u64 = if halves { 0 } else { 2 }
+    if halves {
+        irHalveSigned(&machine, item.wide, irHalvings(divisor))
+    } else {
+        if item.signed {
+            irDivideSigned(&machine, item.wide, divisor)
+        } else {
+            irDivideNatural(&machine, item.wide, divisor)
+        }
+    }
+    if !item.remainder {
+        irKeep(&w, &machine, item.target, quotient)
+        return
+    }
+    if halves {
+        irShiftBy(&machine, item.wide, 4, 0, irHalvings(divisor))
+    } else {
+        irRegisters(&machine, item.wide, false, 0x69, 1, 0, quotient)
+        x64(&machine, divisor, 4)
+    }
+    irRegisters(&machine, item.wide, false, 0x29, 1, 0, 1)
+    irKeep(&w, &machine, item.target, 1)
+}

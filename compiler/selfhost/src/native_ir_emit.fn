@@ -287,6 +287,10 @@ fn irWriteShift(&w irWriter, &machine nativeMachine, item irInstruction) void {
 }
 
 fn irWriteDivide(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if irDividesByLiteral(item) {
+        irWriteQuotient(&w, &machine, item)
+        return
+    }
     if item.right == 0 {
         irLoadLiteral(&machine, 1, item.literal, item.wide)
     } else {
