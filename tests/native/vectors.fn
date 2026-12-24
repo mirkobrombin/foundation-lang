@@ -1,0 +1,459 @@
+import std.simd
+
+extern c fn squareRoot(value f64) f64 as sqrt
+extern c fn truncated(value f64) f64 as trunc
+
+struct Cell {
+    before i32
+    numbers simd.F64x4
+    lanes simd.I64x4
+    after i32
+}
+
+fn bits(number f64) u64 {
+    var result u64 = 0
+    // SAFETY: Source and destination are disjoint eight-byte scalars.
+    unsafe {
+        copyMemory(addressOf(result), addressOf(number), sizeOf<f64>())
+    }
+    result
+}
+
+fn next(&state i64) i64 {
+    state = state * 48271 % 2147483647
+    state + 0
+}
+
+// Zeroes of both signs, infinities, NaN, denormals, huge values and ordinary ones with ties.
+fn number(&state i64) f64 {
+    var zero = 0.0
+    const specials [10]f64 = [
+        0.0,
+        -zero,
+        1.0 / zero,
+        -1.0 / zero,
+        zero / zero,
+        4.9406564584124654e-324,
+        -2.2250738585072009e-308,
+        1.7976931348623157e308,
+        -2147483648.5,
+        2147483647.5
+    ]
+    const kind = next(&state) % 8
+    if kind == 0 {
+        const chosen = usize.From(next(&state) % 10) else { panic("special") }
+        return specials[chosen]
+    }
+    const raw = f64.From(next(&state) % 2000001) else { panic("number") }
+    if kind < 4 return (raw - 1000000.0) / 4096.0
+    if kind == 4 return raw * 1.0e300
+    if kind == 5 return (raw - 1000000.0) * 1.0e-320
+    if kind == 6 return (raw - 1000000.0) / 1000000.0
+    (raw - 1000000.0) * 0.5
+}
+
+fn quad(&state i64) [4]f64 {
+    const a = number(&state)
+    const b = number(&state)
+    const c = number(&state)
+    const d = number(&state)
+    [a, b, c, d]
+}
+
+// The bits of a NaN that arithmetic made may differ between backends.
+fn close(got f64, expected f64) bool {
+    bits(got) == bits(expected) || (got != got && expected != expected)
+}
+
+fn exact(got simd.F64x4, expected [4]f64) bool {
+    const lanes = got.ToArray()
+    var i usize = 0
+    while i < 4 {
+        if bits(lanes[i]) != bits(expected[i]) return false
+        i += 1
+    }
+    true
+}
+
+fn rounded(got simd.F64x4, expected [4]f64) bool {
+    const lanes = got.ToArray()
+    var i usize = 0
+    while i < 4 {
+        if !close(lanes[i], expected[i]) return false
+        i += 1
+    }
+    true
+}
+
+fn same(got simd.I64x4, expected [4]i64) bool {
+    const lanes = got.ToArray()
+    var i usize = 0
+    while i < 4 {
+        if lanes[i] != expected[i] return false
+        i += 1
+    }
+    true
+}
+
+fn smaller(a f64, b f64) f64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn larger(a f64, b f64) f64 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+fn truth(value bool) i64 {
+    -1 if value else 0
+}
+
+fn arithmetic(x [4]f64, y [4]f64) bool {
+    const a = simd.F64x4.FromArray(x)
+    const b = simd.F64x4.Of(y[0], y[1], y[2], y[3])
+    var sum [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var difference [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var product [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var quotient [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var root [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var whole [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var low [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var high [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var i usize = 0
+    while i < 4 {
+        sum[i] = x[i] + y[i]
+        difference[i] = x[i] - y[i]
+        product[i] = x[i] * y[i]
+        quotient[i] = x[i] / y[i]
+        root[i] = squareRoot(x[i])
+        whole[i] = truncated(x[i])
+        low[i] = smaller(x[i], y[i])
+        high[i] = larger(x[i], y[i])
+        i += 1
+    }
+    if !rounded(a.Add(b), sum) || !rounded(a.Subtract(b), difference) return false
+    if !rounded(a.Multiply(b), product) || !rounded(a.Divide(b), quotient) return false
+    if !rounded(a.Sqrt(), root) || !rounded(a.Truncate(), whole) return false
+    if !exact(a.Min(b), low) || !exact(a.Max(b), high) return false
+    // Nothing is fused: the product is rounded before the sum.
+    var fused [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    i = 0
+    while i < 4 {
+        const rounded = x[i] * y[i]
+        fused[i] = rounded + x[i]
+        i += 1
+    }
+    rounded(a.Multiply(b).Add(a), fused)
+}
+
+fn comparisons(x [4]f64, y [4]f64) bool {
+    const a = simd.F64x4.FromArray(x)
+    const b = simd.F64x4.FromArray(y)
+    var equal [4]i64 = [0, 0, 0, 0]
+    var other [4]i64 = [0, 0, 0, 0]
+    var less [4]i64 = [0, 0, 0, 0]
+    var atMost [4]i64 = [0, 0, 0, 0]
+    var greater [4]i64 = [0, 0, 0, 0]
+    var atLeast [4]i64 = [0, 0, 0, 0]
+    var picked [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var i usize = 0
+    while i < 4 {
+        equal[i] = truth(x[i] == y[i])
+        other[i] = truth(x[i] != y[i])
+        less[i] = truth(x[i] < y[i])
+        atMost[i] = truth(x[i] <= y[i])
+        greater[i] = truth(x[i] > y[i])
+        atLeast[i] = truth(x[i] >= y[i])
+        picked[i] = smaller(x[i], y[i])
+        i += 1
+    }
+    if !same(a.Equal(b), equal) || !same(a.NotEqual(b), other) return false
+    if !same(a.Less(b), less) || !same(a.LessEqual(b), atMost) return false
+    if !same(a.Greater(b), greater) || !same(a.GreaterEqual(b), atLeast) return false
+    exact(simd.F64x4.Select(a.Less(b), a, b), picked)
+}
+
+fn integers(&state i64) bool {
+    var x [4]i64 = [0, 0, 0, 0]
+    var y [4]i64 = [0, 0, 0, 0]
+    var both [4]i64 = [0, 0, 0, 0]
+    var either [4]i64 = [0, 0, 0, 0]
+    var one [4]i64 = [0, 0, 0, 0]
+    var i usize = 0
+    while i < 4 {
+        const low = next(&state)
+        const high = next(&state)
+        x[i] = (high - 1073741824) * 4294967296 + low
+        y[i] = next(&state) - 1073741824
+        both[i] = x[i] & y[i]
+        either[i] = x[i] | y[i]
+        one[i] = x[i] ^ y[i]
+        i += 1
+    }
+    const a = simd.I64x4.FromArray(x)
+    const b = simd.I64x4.Of(y[0], y[1], y[2], y[3])
+    same(a.And(b), both) && same(a.Or(b), either) && same(a.Xor(b), one) && same(a, x)
+}
+
+fn conversions(&state i64) bool {
+    var x [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var expected [4]i64 = [0, 0, 0, 0]
+    var i usize = 0
+    while i < 4 {
+        const raw = f64.From(next(&state)) else { return false }
+        x[i] = (raw - 1073741824.0) * 1.999
+        const whole = i64.From(truncated(x[i])) else { return false }
+        expected[i] = whole
+        i += 1
+    }
+    same(simd.F64x4.FromArray(x).ToI64(), expected)
+}
+
+fn limits() bool {
+    var top = 2147483647.9
+    var bottom = -2147483648.9
+    var half = -0.5
+    var zero = 0.0
+    const got = simd.F64x4.Of(top, bottom, half, -zero).ToI64()
+    same(got, [2147483647, -2147483648, 0, 0])
+}
+
+fn randomLanes() bool {
+    var state i64 = 12345
+    var round usize = 0
+    while round < 2000 {
+        const x = quad(&state)
+        var y = quad(&state)
+        // Equal lanes are too rare by chance.
+        if round % 3 == 0 {
+            y[round % 4] = x[round % 4]
+        }
+        if !arithmetic(x, y) || !comparisons(x, y) return false
+        if !integers(&state) || !conversions(&state) return false
+        round += 1
+    }
+    true
+}
+
+// The selected values of a pattern of four bits first, then the others.
+fn partitioned(pattern usize, values [4]i64) [4]i64 {
+    var order [4]i64 = [0, 0, 0, 0]
+    var used usize = 0
+    var wanted usize = 1
+    var pass usize = 0
+    while pass < 2 {
+        var rest = pattern
+        var i usize = 0
+        while i < 4 {
+            if rest % 2 == wanted {
+                order[used] = values[i]
+                used += 1
+            }
+            rest /= 2
+            i += 1
+        }
+        wanted = 0
+        pass += 1
+    }
+    order
+}
+
+fn mask(pattern usize) bool {
+    var least i64 = -9223372036854775807
+    least -= 1
+    const selected [4]i64 = [-1, least, -5, -1]
+    const clear [4]i64 = [0, 1, 9223372036854775807, 0]
+    const values [4]i64 = [10, 11, 12, 13]
+    var lanes [4]i64 = [0, 0, 0, 0]
+    var chosen [4]i64 = [0, 0, 0, 0]
+    var numbers [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var count usize = 0
+    var first usize = 4
+    var bit u32 = 1
+    var mapped u32 = 0
+    var rest = pattern
+    var i usize = 0
+    while i < 4 {
+        lanes[i] = clear[i]
+        chosen[i] = 100
+        numbers[i] = -1.0
+        if rest % 2 == 1 {
+            lanes[i] = selected[i]
+            chosen[i] = values[i]
+            numbers[i] = 1.0
+            count += 1
+            mapped += bit
+            if first == 4 {
+                first = i
+            }
+        }
+        rest /= 2
+        bit *= 2
+        i += 1
+    }
+    const given = simd.I64x4.FromArray(lanes)
+    if given.Bits() != mapped || given.Count() != count || given.First() != first return false
+    if given.Any() != (count != 0) || given.All() != (count == 4) return false
+    const held = simd.I64x4.FromArray(values)
+    if !same(held.SelectedFirst(given), partitioned(pattern, values)) return false
+    if !same(simd.I64x4.Select(given, held, simd.I64x4.Splat(100)), chosen) return false
+    const picked = simd.F64x4.Select(given, simd.F64x4.Splat(1.0), simd.F64x4.Splat(-1.0))
+    exact(picked, numbers)
+}
+
+fn masks() bool {
+    var pattern usize = 0
+    while pattern < 16 {
+        if !mask(pattern) return false
+        pattern += 1
+    }
+    true
+}
+
+fn shuffles() bool {
+    var zero = 0.0
+    const x [4]f64 = [-zero, 1.0, zero / zero, 1.0 / zero]
+    const y [4]f64 = [4.0, 5.0, 4.9406564584124654e-324, 7.0]
+    const m [4]i64 = [20, 21, 22, 23]
+    const n [4]i64 = [24, 25, 26, 27]
+    const numbers [8]f64 = [x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]]
+    const lanes [8]i64 = [20, 21, 22, 23, 24, 25, 26, 27]
+    const a = simd.F64x4.FromArray(x)
+    const b = simd.F64x4.FromArray(y)
+    const p = simd.I64x4.FromArray(m)
+    const q = simd.I64x4.FromArray(n)
+    var i usize = 0
+    while i < 8 {
+        var j usize = 0
+        while j < 8 {
+            const third = (i + 3) % 8
+            const last usize = 7
+            const fourth = last - j
+            const real = [numbers[i], numbers[j], numbers[third], numbers[fourth]]
+            if !exact(a.Shuffle(b, i, j, third, fourth), real) return false
+            const whole = [lanes[i], lanes[j], lanes[third], lanes[fourth]]
+            if !same(p.Shuffle(q, i, j, third, fourth), whole) return false
+            j += 1
+        }
+        i += 1
+    }
+    true
+}
+
+// Pointers one byte away from the alignment of a number.
+fn memory() bool {
+    var room [80]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    var zero = 0.0
+    const x [4]f64 = [-zero, zero / zero, 4.9406564584124654e-324, -1.0 / zero]
+    const y [4]i64 = [-1, 2, -3, 4]
+    var real simd.F64x4 = simd.F64x4.Splat(0.0)
+    var whole simd.I64x4 = simd.I64x4.Splat(0)
+    // SAFETY: both ranges of 32 bytes lie inside room, which outlives the calls.
+    unsafe {
+        const first = pointerCast<*f64>(addressOf(room[1]))
+        const second = pointerCast<*i64>(addressOf(room[43]))
+        simd.F64x4.FromArray(x).Store(first)
+        simd.I64x4.FromArray(y).Store(second)
+        real = simd.F64x4.Load(first)
+        whole = simd.I64x4.Load(second)
+    }
+    exact(real, x) && same(whole, y) && room[0] == 0 && room[33] == 0 && room[75] == 0
+}
+
+// The address of a local keeps a function from being inlined.
+fn apart(numbers simd.F64x4, lanes simd.I64x4, shift f64) simd.F64x4 {
+    var pinned = 0
+    // SAFETY: pinned is a live local and its address is only measured.
+    unsafe {
+        discard pointerAddress(addressOf(pinned))
+    }
+    simd.F64x4.Select(lanes, numbers.Add(simd.F64x4.Splat(shift)), numbers)
+}
+
+fn homes() bool {
+    var cells [3]Cell = [
+        Cell {
+        before = 1
+        numbers = simd.F64x4.Splat(1.0)
+        lanes = simd.I64x4.Splat(0)
+        after = 2
+    },
+        Cell {
+        before = 3
+        numbers = simd.F64x4.Of(1.0, 2.0, 3.0, 4.0)
+        lanes = simd.I64x4.Of(-1, 0, -1, 0)
+        after = 4
+    },
+        Cell {
+        before = 5
+        numbers = simd.F64x4.Splat(3.0)
+        lanes = simd.I64x4.Splat(-1)
+        after = 6
+    }
+    ]
+    var row [3]simd.F64x4 = [
+        simd.F64x4.Splat(1.0),
+        simd.F64x4.Splat(2.0),
+        simd.F64x4.Splat(3.0)
+    ]
+    var i usize = 0
+    while i < 3 {
+        row[i] = apart(cells[i].numbers, cells[i].lanes, 10.0).Add(row[i])
+        i += 1
+    }
+    if !exact(row[0], [2.0, 2.0, 2.0, 2.0]) return false
+    if !exact(row[1], [13.0, 4.0, 15.0, 6.0]) return false
+    if !exact(row[2], [16.0, 16.0, 16.0, 16.0]) return false
+    if cells[1].before != 3 || cells[1].after != 4 return false
+    const kept = row[1]
+    const flags = cells[1].lanes
+    const read = fn() bool capture(kept, flags) {
+        exact(kept, [13.0, 4.0, 15.0, 6.0]) && flags.Bits() == 5
+    }
+    if !read() || !read() return false
+    // Both values live across the calls.
+    const first = row[1].Multiply(simd.F64x4.Splat(2.0))
+    const second = row[2].Less(row[1])
+    const third = apart(first, second, 1.0)
+    exact(first, [26.0, 8.0, 30.0, 12.0]) && second.Bits() == 0 && exact(third, first.ToArray())
+}
+
+task seven() f64 {
+    7.0
+}
+
+task waits(numbers simd.F64x4, lanes simd.I64x4) simd.F64x4 {
+    const local = numbers.Multiply(simd.F64x4.Splat(3.0))
+    const job = spawn seven()
+    const added = $job.wait()
+    simd.F64x4.Select(lanes, local.Add(simd.F64x4.Splat(added)), local)
+}
+
+fn suspended() bool {
+    const job = spawn waits(simd.F64x4.Of(1.0, 2.0, 3.0, 4.0), simd.I64x4.Of(-1, 0, 0, -1))
+    const got = $job.wait()
+    exact(got, [10.0, 6.0, 9.0, 19.0])
+}
+
+fn main() i32 {
+    if !randomLanes() return 1
+    if !limits() return 2
+    if !masks() return 3
+    if !shuffles() return 4
+    if !memory() return 5
+    if !homes() return 6
+    if !suspended() return 7
+    print("ok")
+    0
+}

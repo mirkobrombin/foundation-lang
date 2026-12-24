@@ -449,6 +449,12 @@ function(check_graph_cases name native)
     endforeach()
 endfunction()
 
+check_evaluation(vectors "ok\n")
+file(COPY "${cases}/vectorpanic.fn" DESTINATION "${WORK}")
+check_graph_cases(vectorpanic TRUE "simd: shuffle index must be below 8"
+    "simd: shuffle index must be below 8" "simd: lane outside the i32 range"
+    "simd: lane outside the i32 range" "simd: lane outside the i32 range")
+
 function(check_division_graph)
     set(src "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src")
     file(READ "${src}/fir_division.fn" division)
