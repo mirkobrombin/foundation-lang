@@ -480,6 +480,13 @@ fn compileGeneratedProgram(
             compilerSanitizedRuntimeArchive()
         }
     }
+    if target.sharedRuntime {
+        runtimeArchive = compilerRequireSharedRuntime(sdkRoot, &target, &options)
+        if text.IsEmpty(runtimeArchive) ||
+            !compilerAddArgument(&command, "-DFOUNDATION_SHARED_RUNTIME=1") {
+            return 1
+        }
+    }
     if text.IsEmpty(runtimeArchive) {
         const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
         for source in compilerRuntimeSources() {
@@ -620,6 +627,38 @@ fn compilerThinLtoJobs(&options compilerNativeOptions) u64 {
     available
 }
 
+// Adds the runtime an image carries itself: the SDK's bitcode, or the runtime sources.
+fn compilerAddStaticRuntime(
+    &command process.Command,
+    sdkRoot String,
+    triple String,
+    cache String
+) bool {
+    match compilerRuntimeBitcode(sdkRoot, triple) {
+        Some(bitcode): {
+            const thin = path.Join(path.Parent(bitcode), "foundation-runtime.thin.bc")
+            const runtime = thin if !text.IsEmpty(cache) && isRegularFile(thin) else bitcode
+            if !compilerAddArgument(&command, "-Xlinker") ||
+                !compilerAddArgument(&command, runtime) {
+                return false
+            }
+        }
+        None: {
+            const archive = compilerSanitizedRuntimeArchive()
+            if !text.IsEmpty(archive) {
+                if !compilerAddArgument(&command, archive) return false
+            } else {
+                const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
+                for source in compilerRuntimeSources() {
+                    if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return false
+                }
+            }
+            discard archive
+        }
+    }
+    true
+}
+
 // Links the program with the runtime through LLVM link-time optimization, so
 // the runtime's checked operations, strings, and allocation inline into the
 // program. The SDK's Clang drives the link with lld and hands the runtime
@@ -755,27 +794,16 @@ fn compileGeneratedLlvm(
             partition = generated + "." + format.U64(index) + ".bc"
         }
     }
-    match compilerRuntimeBitcode(sdkRoot, triple) {
-        Some(bitcode): {
-            const thin = path.Join(path.Parent(bitcode), "foundation-runtime.thin.bc")
-            const runtime = thin if !text.IsEmpty(cache) && isRegularFile(thin) else bitcode
-            if !compilerAddArgument(&command, "-Xlinker") ||
-                !compilerAddArgument(&command, runtime) {
-                return 1
-            }
+    const shared = options.sharedPackages.len() != 0
+    if shared {
+        const library = compilerRequireSharedRuntime(sdkRoot, &target, &options)
+        if text.IsEmpty(library) ||
+            !compilerAddArgument(&command, "-DFOUNDATION_SHARED_RUNTIME=1") ||
+            !compilerAddArgument(&command, library) {
+            return 1
         }
-        None: {
-            const archive = compilerSanitizedRuntimeArchive()
-            if !text.IsEmpty(archive) {
-                if !compilerAddArgument(&command, archive) return 1
-            } else {
-                const runtimeRoot = path.Join(path.Join(sdkRoot, "runtime"), "src")
-                for source in compilerRuntimeSources() {
-                    if !compilerAddArgument(&command, path.Join(runtimeRoot, source)) return 1
-                }
-            }
-            discard archive
-        }
+    } else {
+        if !compilerAddStaticRuntime(&command, sdkRoot, triple, cache) return 1
     }
     if !compilerAddArgument(&command, "-I") ||
         !compilerAddArgument(

@@ -422,19 +422,73 @@ fn compileCompilerLibraryObjects(
             discard objects.add($object)
         }
     } else {
-        var runtimeIndex u64 = 0
-        for source in compilerRuntimeSources() {
-            const object = path.Join(
-                build.temporary, "runtime-" + format.U64(runtimeIndex) + extension)
-            if !compileCompilerLibrarySource(
-                &build, &target, path.Join(runtimeRoot, source), object) {
-                return false
-            }
-            discard objects.add($object)
-            runtimeIndex += 1
+        if target.sharedRuntime {
+            const runtime = prepareCompilerSharedRuntime(&build, &target, &options)
+            if text.IsEmpty(runtime) return false
+            discard objects.add($runtime)
+            return compileCompilerLibraryNativeInputs(&build, &target, &options.inputs, &objects)
         }
+        if !compileCompilerRuntimeObjects(&build, &target, &objects) return false
     }
     compileCompilerLibraryNativeInputs(&build, &target, &options.inputs, &objects)
+}
+
+// Compiles the hosted runtime into one object per source.
+fn compileCompilerRuntimeObjects(
+    &build compilerLibraryBuild,
+    &target compilerBuildTarget,
+    &objects arena<String>
+) bool {
+    const extension = compilerObjectExtensionFor(target.platform)
+    const runtimeRoot = path.Join(path.Join(build.sdkRoot, "runtime"), "src")
+    var index u64 = 0
+    for source in compilerRuntimeSources() {
+        const object = path.Join(build.temporary, "runtime-" + format.U64(index) + extension)
+        if !compileCompilerLibrarySource(
+            &build, &target, path.Join(runtimeRoot, source), object) {
+            return false
+        }
+        discard objects.add($object)
+        index += 1
+    }
+    true
+}
+
+// Finds the runtime library in the library paths. A package library build links it into the
+// temporary directory when no path holds it, and publishes it beside the package.
+fn prepareCompilerSharedRuntime(
+    &build compilerLibraryBuild,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) String {
+    const soname = compilerSharedRuntimeSoname(build.sdkRoot, &target) else {
+        compilerProcessFailure("cannot read the runtime sources of the SDK")
+        return ""
+    }
+    const known = compilerFindSharedRuntime(soname, &options)
+    if !text.IsEmpty(known) return known
+    if !build.fnPackageLibrary return compilerRequireSharedRuntime(build.sdkRoot, &target, &options)
+    var objects = newArena<String>()
+    if !compileCompilerRuntimeObjects(&build, &target, &objects) return ""
+    var command = match openCompilerProcess(build.compiler) {
+        None: {
+            return ""
+        }
+        Some(found): found
+    }
+    const output = path.Join(build.temporary, soname)
+    if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return ""
+    if !compilerAddArgument(&command, "-shared") ||
+        !compilerAddArenaArguments(&command, &objects) ||
+        !compilerAddArgument(&command, "-Wl,--no-undefined") ||
+        !compilerAddArgument(&command, "-Wl,-soname," + soname) ||
+        !compilerAddArgument(&command, "-pthread") || !compilerAddArgument(&command, "-ldl") ||
+        !compilerAddArgument(&command, "-lm") || !compilerAddArgument(&command, "-o") ||
+        !compilerAddArgument(&command, output) {
+        return ""
+    }
+    if compilerRunCommand($command, false) != 0 return ""
+    output
 }
 
 struct compilerLibraryShape {
@@ -555,6 +609,19 @@ fn publishCompilerFnLibrary(
     0
 }
 
+// Publishes a runtime library that this build linked. One found in a library path stays there.
+fn publishCompilerSharedRuntime(
+    &build compilerLibraryBuild,
+    &target compilerBuildTarget,
+    outputDirectory String
+) bool {
+    const soname = compilerSharedRuntimeSoname(build.sdkRoot, &target) else { return false }
+    const built = path.Join(build.temporary, soname)
+    if !isRegularFile(built) return true
+    publishCompilerFnLibrary(
+        outputDirectory, built, soname, compilerSharedLinkName("foundation-runtime")) == 0
+}
+
 fn linkCompilerFnSharedLibrary(
     compiler String,
     &target compilerBuildTarget,
@@ -643,12 +710,17 @@ fn buildCompilerFnLibraryIn(
     const control = path.Join(temporary, compilerLibraryControlName(target.platform))
     if writeCompilerOutput(
         control,
-        compilerFnLibraryControl(target.platform, &lowered.program, packageName)) != 0 {
+        compilerFnLibraryControl(
+            target.platform, &lowered.program, packageName, target.sharedRuntime)) != 0 {
         return 1
     }
     const linked = linkCompilerFnSharedLibrary(
         compiler, &target, artifactPath, &objects, control, importLibrary, msvc, &options)
     if linked != 0 return 1
+    if target.sharedRuntime &&
+        !publishCompilerSharedRuntime(&build, &target, outputDirectory) {
+        return 1
+    }
     publishCompilerFnLibrary(
         outputDirectory, artifactPath, soname, compilerSharedLinkName(packageName))
 }
@@ -677,7 +749,7 @@ fn runCompilerBuildFnLibrary(
             compilerProcessFailure("package shared libraries require the LLVM backend")
             return 2
         }
-        Llvm: {}
+        Llvm: { target.sharedRuntime = true }
     }
     var status i32 = 0
     var project = match readCompilerNativeProject(
@@ -779,7 +851,7 @@ fn runCompilerBuildLibrary(
                 compilerProcessFailure("shared package dependencies require the LLVM backend")
                 return 2
             }
-            Llvm: {}
+            Llvm: { target.sharedRuntime = shared }
         }
     }
     const selected = loadLoweredProgram(input, false, .Production, target.platform)

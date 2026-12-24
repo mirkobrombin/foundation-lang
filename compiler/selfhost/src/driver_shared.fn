@@ -1,6 +1,7 @@
 package foundation.compiler
 
 import std.format
+import std.fs
 import std.path
 import std.text
 
@@ -76,6 +77,51 @@ fn compilerFindSharedLibrary(&paths arena<String>, soname String) String {
         index += 1
     }
     ""
+}
+
+fn compilerRuntimeSourceDigest(file String) Option<String> {
+    const source = fs.ReadTextSync(file, 536870912) else error { discard error return .None }
+    .Some(packageSha256Text(source))
+}
+
+// Names the runtime library that shared packages and their consumers load. The name carries a digest
+// of the runtime sources and the target, so images only meet the runtime they were built for.
+fn compilerSharedRuntimeSoname(sdkRoot String, &target compilerBuildTarget) Option<String> {
+    const root = path.Join(sdkRoot, "runtime")
+    var identity = target.selection.triple + "\n" + target.selection.cpu + "\n"
+    for header in ["runtime_core.h", "runtime.h", "runtime_arithmetic.h", "process_internal.h"] {
+        const file = path.Join(path.Join(path.Join(root, "include"), "foundation"), header)
+        const digest = compilerRuntimeSourceDigest(file) else { return .None }
+        identity += digest + "\n"
+    }
+    for source in compilerRuntimeSources() {
+        const digest = compilerRuntimeSourceDigest(
+            path.Join(path.Join(root, "src"), source)) else { return .None }
+        identity += digest + "\n"
+    }
+    .Some(compilerSharedSoname("foundation-runtime", packageSha256Text(identity)))
+}
+
+fn compilerFindSharedRuntime(soname String, &options compilerNativeOptions) String {
+    compilerFindSharedLibrary(&options.libraryPaths, soname)
+}
+
+fn compilerRequireSharedRuntime(
+    sdkRoot String,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) String {
+    const soname = compilerSharedRuntimeSoname(sdkRoot, &target) else {
+        compilerProcessFailure("cannot read the runtime sources of the SDK")
+        return ""
+    }
+    const library = compilerFindSharedRuntime(soname, &options)
+    if text.IsEmpty(library) {
+        compilerProcessFailure(
+            "cannot find shared runtime library " + soname +
+            "; pass --library-path <directory>")
+    }
+    library
 }
 
 fn compilerAddSharedPackage(
@@ -274,7 +320,8 @@ fn compilerFnLibraryExportSymbols(
 fn compilerFnLibraryControl(
     platform targetPlatform,
     &program firProgram,
-    packageName String
+    packageName String,
+    sharedRuntime bool
 ) String {
     if sameTarget(platform, .Windows) {
         return "LIBRARY " + packageName + "\nEXPORTS\n" +
@@ -287,6 +334,6 @@ fn compilerFnLibraryControl(
     }
     "FOUNDATION_PACKAGE_1 {\n    global:\n" +
         compilerFnLibraryExportSymbols(&program, packageName, "        ", ";\n") +
-        compilerLibraryRuntimeSymbols("        ", ";\n") +
+        ("" if sharedRuntime else compilerLibraryRuntimeSymbols("        ", ";\n")) +
         "    local:\n        *;\n};\n"
 }
