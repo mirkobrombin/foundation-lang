@@ -1,0 +1,190 @@
+package foundation.compiler
+
+fn x64Blank(vex bool) nativeMachine {
+    nativeMachine { stream = nativeBuffer { data = newByteTable() limit = 65536 } vex = vex }
+}
+
+/// What a machine wrote, with two digits for every byte.
+fn x64Digits(&machine nativeMachine) String {
+    const digits = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"
+    ]
+    const code = machine.stream.data.bytes() else { panic("the buffer failed") }
+    var shown = ""
+    var i u64 = 0
+    while true {
+        const value = nativeUnitByte(code, i)
+        if value == 256 break
+        shown = shown + digits[usize.From(value / 16)] + digits[usize.From(value % 16)]
+        i += 1
+    }
+    shown
+}
+
+fn x64Vector(
+    vex bool,
+    prefix u64,
+    wide bool,
+    opcode u64,
+    register u64,
+    base u64
+) String {
+    var machine = x64Blank(vex)
+    irVectorRegisters(&machine, prefix, wide, opcode, register, base)
+    x64Digits(&machine)
+}
+
+fn x64VectorAt(
+    vex bool,
+    prefix u64,
+    opcode u64,
+    vector u64,
+    address irLocation
+) String {
+    var machine = x64Blank(vex)
+    irVectorOperand(&machine, prefix, opcode, vector, address)
+    x64Digits(&machine)
+}
+
+fn x64Shift(vex bool, digit u64, vector u64, count u64) String {
+    var machine = x64Blank(vex)
+    irVectorShift(&machine, digit, vector, count)
+    x64Digits(&machine)
+}
+
+fn x64Pool(vex bool, prefix u64, opcode u64, vector u64) String {
+    var machine = x64Blank(vex)
+    irVectorPool(&machine, prefix, opcode, vector)
+    x64(&machine, 0, 4)
+    x64Digits(&machine)
+}
+
+fn x64Vex(code irVex, register u64, other u64, base u64) String {
+    var machine = x64Blank(true)
+    irVexRegisters(&machine, code, register, other, base)
+    x64Digits(&machine)
+}
+
+fn x64VexAt(code irVex, register u64, other u64, address irLocation) String {
+    var machine = x64Blank(true)
+    irVexMemory(&machine, code, register, other, address)
+    x64Digits(&machine)
+}
+
+test "x86-64 floats match the GNU assembler" {
+    // addsd xmm1,xmm9
+    expect(x64Vector(false, 0xf2, false, 0x580f, 1, 9) == "f2410f58c9")
+    // subss xmm12,xmm3
+    expect(x64Vector(false, 0xf3, false, 0x5c0f, 12, 3) == "f3440f5ce3")
+    // movaps xmm2,xmm15
+    expect(x64Vector(false, 0, false, 0x280f, 2, 15) == "410f28d7")
+    // ucomisd xmm1,xmm0
+    expect(x64Vector(false, 0x66, false, 0x2e0f, 1, 0) == "660f2ec8")
+    // movq xmm9,rdx
+    expect(x64Vector(false, 0x66, true, 0x6e0f, 9, 2) == "664c0f6eca")
+    // movq r8,xmm3
+    expect(x64Vector(false, 0x66, true, 0x7e0f, 3, 8) == "66490f7ed8")
+    // cvtsi2sd xmm4,r9
+    expect(x64Vector(false, 0xf2, true, 0x2a0f, 4, 9) == "f2490f2ae1")
+    // cvttsd2si r10,xmm1
+    expect(x64Vector(false, 0xf2, true, 0x2c0f, 10, 1) == "f24c0f2cd1")
+    const element = irLocation { base = 5 index = 12 scale = 8 displacement = irOpposite(8) }
+    // movsd xmm11,QWORD PTR [rbp+r12*8-8]
+    expect(x64VectorAt(false, 0xf2, 0x100f, 11, element) == "f2460f105ce5f8")
+    const outgoing = irLocation { base = 4 displacement = 16 }
+    // movups XMMWORD PTR [rsp+16],xmm3
+    expect(x64VectorAt(false, 0, 0x110f, 3, outgoing) == "0f115c2410")
+    // psllq xmm1,63
+    expect(x64Shift(false, 6, 1, 63) == "660f73f13f")
+    // psrlq xmm9,1
+    expect(x64Shift(false, 2, 9, 1) == "66410f73d101")
+    // mulsd xmm10,QWORD PTR [rip+0]
+    expect(x64Pool(false, 0xf2, 0x590f, 10) == "f2440f591500000000")
+}
+
+test "x86-64 floats beside vectors match the GNU assembler" {
+    // {vex3} vaddsd xmm1,xmm1,xmm9
+    expect(x64Vector(true, 0xf2, false, 0x580f, 1, 9) == "c4c17358c9")
+    // vsubss xmm12,xmm12,xmm3
+    expect(x64Vector(true, 0xf3, false, 0x5c0f, 12, 3) == "c51a5ce3")
+    // {vex3} vmovaps xmm2,xmm15
+    expect(x64Vector(true, 0, false, 0x280f, 2, 15) == "c4c17828d7")
+    // vucomisd xmm1,xmm0
+    expect(x64Vector(true, 0x66, false, 0x2e0f, 1, 0) == "c5f92ec8")
+    // {vex3} vucomiss xmm8,xmm9
+    expect(x64Vector(true, 0, false, 0x2e0f, 8, 9) == "c441782ec1")
+    // vmovq xmm9,rdx
+    expect(x64Vector(true, 0x66, true, 0x6e0f, 9, 2) == "c461f96eca")
+    // vmovq r8,xmm3
+    expect(x64Vector(true, 0x66, true, 0x7e0f, 3, 8) == "c4c1f97ed8")
+    // vcvtsi2sd xmm4,xmm4,r9
+    expect(x64Vector(true, 0xf2, true, 0x2a0f, 4, 9) == "c4c1db2ae1")
+    // vcvtsi2ss xmm4,xmm4,eax
+    expect(x64Vector(true, 0xf3, false, 0x2a0f, 4, 0) == "c5da2ae0")
+    // vcvttsd2si r10,xmm1
+    expect(x64Vector(true, 0xf2, true, 0x2c0f, 10, 1) == "c461fb2cd1")
+    // vsqrtsd xmm3,xmm3,xmm4
+    expect(x64Vector(true, 0xf2, false, 0x510f, 3, 4) == "c5e351dc")
+    // vcvtsd2ss xmm3,xmm3,xmm4
+    expect(x64Vector(true, 0xf2, false, 0x5a0f, 3, 4) == "c5e35adc")
+    const element = irLocation { base = 5 index = 12 scale = 8 displacement = irOpposite(8) }
+    // vmovsd xmm11,QWORD PTR [rbp+r12*8-8]
+    expect(x64VectorAt(true, 0xf2, 0x100f, 11, element) == "c4217b105ce5f8")
+    const outgoing = irLocation { base = 4 displacement = 16 }
+    // vmovups XMMWORD PTR [rsp+16],xmm3
+    expect(x64VectorAt(true, 0, 0x110f, 3, outgoing) == "c5f8115c2410")
+    // vmovq QWORD PTR [rax],xmm0
+    expect(x64VectorAt(true, 0x66, 0xd60f, 0, irLocation { base = 0 }) == "c5f9d600")
+    // vpsllq xmm1,xmm1,63
+    expect(x64Shift(true, 6, 1, 63) == "c5f173f13f")
+    // vpsrlq xmm9,xmm9,1
+    expect(x64Shift(true, 2, 9, 1) == "c4c13173d101")
+    // vmulsd xmm10,xmm10,QWORD PTR [rip+0]
+    expect(x64Pool(true, 0xf2, 0x590f, 10) == "c52b591500000000")
+}
+
+test "x86-64 vectors match the GNU assembler" {
+    const load = irVex { opcode = 0x10 prefix = 0x66 full = true }
+    // vaddpd ymm1,ymm2,ymm3
+    expect(x64Vex(irVex { opcode = 0x58 prefix = 0x66 full = true }, 1, 2, 3) == "c5ed58cb")
+    // vsubpd ymm9,ymm10,ymm11
+    expect(x64Vex(irVex { opcode = 0x5c prefix = 0x66 full = true }, 9, 10, 11) == "c4412d5ccb")
+    // vsqrtpd ymm4,ymm13
+    expect(x64Vex(irVex { opcode = 0x51 prefix = 0x66 full = true }, 4, 0, 13) == "c4c17d51e5")
+    const spread = irVex { opcode = 0x19 map = 2 prefix = 0x66 full = true }
+    // vbroadcastsd ymm3,xmm9
+    expect(x64Vex(spread, 3, 0, 9) == "c4c27d19d9")
+    const factor = irVex { opcode = 0x59 prefix = 0x66 full = true }
+    const row = irLocation { base = 0 index = 9 scale = 8 displacement = 64 }
+    // vmulpd ymm8,ymm1,YMMWORD PTR [rax+r9*8+64]
+    expect(x64VexAt(factor, 8, 1, row) == "c421755944c840")
+    // vmovupd ymm9,YMMWORD PTR [r12]
+    expect(x64VexAt(load, 9, 0, irLocation { base = 12 }) == "c4417d100c24")
+    const far = irLocation { base = 4 index = 1 scale = 4 displacement = 256 }
+    // vmovupd ymm9,YMMWORD PTR [rsp+rcx*4+256]
+    expect(x64VexAt(load, 9, 0, far) == "c57d108c8c00010000")
+    // vzeroupper
+    var machine = x64Blank(true)
+    x64ClearUpper(&machine)
+    expect(x64Digits(&machine) == "c5f877")
+}
+
+test "cached code finds its constants behind every form of an instruction" {
+    var machine = x64Blank(false)
+    irVectorPool(&machine, 0xf2, 0x590f, 10)
+    const older = machine.stream.len()
+    machine.vex = true
+    irVectorPool(&machine, 0xf2, 0x590f, 10)
+    const short = machine.stream.len()
+    irVexOpcode(&machine, irVex { opcode = 0x19 map = 2 prefix = 0x66 full = true }, 10, 0, 16, 0)
+    x64(&machine, 0x15, 1)
+    const long = machine.stream.len()
+    x64(&machine, 0x05c3, 2)
+    const none = machine.stream.len()
+    const code = machine.stream.data.bytes() else { panic("the buffer failed") }
+    expect(nativeUnitOpcode(code, older, .Real))
+    expect(nativeUnitOpcode(code, short, .Real))
+    expect(nativeUnitOpcode(code, long, .Real))
+    expect(!nativeUnitOpcode(code, none, .Real))
+    expect(!nativeUnitOpcode(code, 2, .Real))
+}

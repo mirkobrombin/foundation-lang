@@ -286,6 +286,8 @@ struct irUnit {
     names wordTable = newWordTable()
     // One bit for every register that holds a float.
     reals wordTable = newWordTable()
+    // The same for the vectors among them, which have 256 bits.
+    vectors wordTable = newWordTable()
 
     fn markReal(&self, register u64) void {
         while self.reals.len() <= register / 64 { discard self.reals.add(0) }
@@ -294,6 +296,16 @@ struct irUnit {
 
     fn isReal(&self, register u64) bool {
         register / 64 < self.reals.len() && irHasBit(&self.reals, 0, register)
+    }
+
+    fn markVector(&self, register u64) void {
+        self.markReal(register)
+        while self.vectors.len() <= register / 64 { discard self.vectors.add(0) }
+        irSetBit(&self.vectors, 0, register)
+    }
+
+    fn isVector(&self, register u64) bool {
+        register / 64 < self.vectors.len() && irHasBit(&self.vectors, 0, register)
     }
 }
 

@@ -77,7 +77,11 @@ fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
                 nativeUnitByte(code, at - 2) == 0x0f
         }
         Real: {
-            return at >= 3 && (last & 0xc7) == 5 && nativeUnitByte(code, at - 3) == 0x0f
+            if at < 3 || (last & 0xc7) != 5 return false
+            // The opcode follows 0F, or a VEX prefix of two or three bytes.
+            return nativeUnitByte(code, at - 3) == 0x0f ||
+                at >= 4 && nativeUnitByte(code, at - 4) == 0xc5 ||
+                at >= 5 && nativeUnitByte(code, at - 5) == 0xc4
         }
         Address: {}
         Literal: {}
