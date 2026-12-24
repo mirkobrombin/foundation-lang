@@ -41,6 +41,13 @@ _Static_assert(sizeof(double) == 8 && FLT_RADIX == 2 && DBL_MANT_DIG == 53,
 #endif
 #endif
 
+/* MSVC 19.52 can return a cleared value from a move that it inlines. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define FDN_MOVE static inline __declspec(noinline)
+#else
+#define FDN_MOVE static inline
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
