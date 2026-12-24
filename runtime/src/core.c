@@ -854,6 +854,12 @@ typedef struct fdn_shared {
     void (*drop)(void *);
 } fdn_shared;
 
+#if UINTPTR_MAX == UINT64_MAX
+/* The LLVM backend reads these two fields in place. */
+_Static_assert(offsetof(fdn_shared, environment) == 8, "shared environment offset");
+_Static_assert(offsetof(fdn_shared, invoke) == 16, "shared function offset");
+#endif
+
 uintptr_t fdn_shared_open(void *environment, fdn_shared_call invoke, void (*drop)(void *)) {
     fdn_shared *shared = fdn_alloc(sizeof(*shared));
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
@@ -901,7 +907,7 @@ typedef struct fdn_byte_cache {
     bool registered;
 } fdn_byte_cache;
 
-static _Thread_local fdn_byte_cache fdn_cached_bytes;
+static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_byte_cache fdn_cached_bytes;
 static pthread_once_t fdn_byte_cache_once = PTHREAD_ONCE_INIT;
 static pthread_key_t fdn_byte_cache_key;
 static bool fdn_byte_cache_available;
@@ -914,22 +920,30 @@ static void fdn_byte_cache_destroy(void *context) {
     for (unsigned index = 0; index < FDN_BYTE_CACHE_COUNT; ++index) free(pending[index]);
 }
 
+/* Whether the loader keeps the object of this map until the process ends. */
+static bool fdn_runtime_stays_loaded(const struct link_map *map) {
+    for (const ElfW(Dyn) *entry = map->l_ld; entry->d_tag != DT_NULL; ++entry) {
+        if (entry->d_tag == DT_FLAGS_1) return (entry->d_un.d_val & DF_1_NODELETE) != 0;
+    }
+    return false;
+}
+
 /* A destructor registered by an unloadable shared object could outlive its code. */
-static bool fdn_runtime_in_executable(const void *symbol) {
+static bool fdn_runtime_is_permanent(const void *symbol) {
     void *process = dlopen(NULL, RTLD_LAZY);
     if (process == NULL) return false;
     struct link_map *process_map = NULL;
     void *runtime_map = NULL;
     Dl_info info;
-    const bool executable = dlinfo(process, RTLD_DI_LINKMAP, &process_map) == 0 &&
+    const bool permanent = dlinfo(process, RTLD_DI_LINKMAP, &process_map) == 0 &&
         dladdr1(symbol, &info, &runtime_map, RTLD_DL_LINKMAP) != 0 &&
-        process_map == runtime_map;
+        (process_map == runtime_map || fdn_runtime_stays_loaded(runtime_map));
     dlclose(process);
-    return executable;
+    return permanent;
 }
 
 static void fdn_byte_cache_init(void) {
-    fdn_byte_cache_available = fdn_runtime_in_executable(&fdn_byte_cache_key) &&
+    fdn_byte_cache_available = fdn_runtime_is_permanent(&fdn_byte_cache_key) &&
         pthread_key_create(&fdn_byte_cache_key, fdn_byte_cache_destroy) == 0;
 }
 
@@ -1061,7 +1075,7 @@ static void fdn_memory_cache_destroy(void *context) {
 }
 
 static void fdn_memory_cache_init(void) {
-    fdn_memory_cache_available = fdn_runtime_in_executable(&fdn_memory_cache_key) &&
+    fdn_memory_cache_available = fdn_runtime_is_permanent(&fdn_memory_cache_key) &&
         pthread_key_create(&fdn_memory_cache_key, fdn_memory_cache_destroy) == 0;
 }
 

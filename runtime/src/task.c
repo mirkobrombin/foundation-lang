@@ -20,7 +20,7 @@
 #if defined(_MSC_VER)
 #define FDN_THREAD_LOCAL __declspec(thread)
 #else
-#define FDN_THREAD_LOCAL _Thread_local
+#define FDN_THREAD_LOCAL _Thread_local FDN_RUNTIME_TLS_MODEL
 #endif
 
 typedef struct fdn_local_cell {

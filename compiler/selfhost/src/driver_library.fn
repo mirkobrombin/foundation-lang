@@ -471,6 +471,7 @@ fn compileCompilerRuntimeObjects(
 
 // Finds the runtime library in the library paths. A package library build links it into the
 // temporary directory when no path holds it, and publishes it beside the package.
+// The runtime stays loaded until the process ends, so it may keep per-thread memory.
 fn prepareCompilerSharedRuntime(
     &build compilerLibraryBuild,
     &target compilerBuildTarget,
@@ -498,6 +499,7 @@ fn prepareCompilerSharedRuntime(
         !compilerAddArgument(&command, "-Wl,--no-undefined") ||
         !compilerAddArgument(&command, "-Wl,-Bsymbolic-functions") ||
         !compilerAddArgument(&command, "-Wl,-soname," + soname) ||
+        !compilerAddArgument(&command, "-Wl,-z,nodelete") ||
         !compilerAddArgument(&command, "-pthread") || !compilerAddArgument(&command, "-ldl") ||
         !compilerAddArgument(&command, "-lm") || !compilerAddArgument(&command, "-o") ||
         !compilerAddArgument(&command, output) {

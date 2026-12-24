@@ -46,7 +46,7 @@ extern char **environ;
 #if defined(_MSC_VER)
 #define FDN_PROCESS_THREAD_LOCAL __declspec(thread)
 #else
-#define FDN_PROCESS_THREAD_LOCAL _Thread_local
+#define FDN_PROCESS_THREAD_LOCAL _Thread_local FDN_RUNTIME_TLS_MODEL
 #endif
 
 static FDN_PROCESS_THREAD_LOCAL int32_t fdn_shell_status;
