@@ -65,6 +65,39 @@ fn monomorphizeProgram(
     monomorphizeProgramEntry(&source, mainFunction)
 }
 
+// Monomorphizes one program that holds several tests. It has no main function, and entries receives
+// the function of each test in order.
+fn monomorphizeTestProgram(
+    &source firProgram,
+    &tests arena<u64>,
+    &entries arena<u64>
+) own firProgram {
+    var state = newMonomorphizerWithBuckets(symbolBucketCount(source.functions.len(), 4096))
+    instantiateMonomorphDataSymbols(&state, &source, false, "")
+    var index u64 = 0
+    while index < tests.len() {
+        const test = cU64At(&tests, index)
+        var arguments = newArena<semanticType>()
+        discard entries.add(instantiateMonomorphFunction(&state, &source, test, &arguments))
+        index += 1
+    }
+    index = 0
+    while index < source.functions.len() {
+        if firExportedFunction(&source, index) {
+            var arguments = newArena<semanticType>()
+            discard instantiateMonomorphFunction(&state, &source, index, &arguments)
+        }
+        index += 1
+    }
+    var result = finishMonomorphizer($state)
+    result.main = result.functions.len()
+    markFirDivergingFunctions(&result)
+    if source.emitNativeHeader {
+        source.nativeHeader = cProgramHeader(&result)
+    }
+    result
+}
+
 fn monomorphizeFunctionRootSelected(&roots arena<String>, name String) bool {
     var index u64 = 0
     while index < roots.len() {
