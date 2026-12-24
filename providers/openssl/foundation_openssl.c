@@ -840,11 +840,13 @@ static int32_t foundation_openssl_tls_connect_with_ca(const char *server_name,
     if (socket_fd == FOUNDATION_OPENSSL_INVALID_SOCKET) {
         if (foundation_openssl_cancelled(cancellation)) status = FOUNDATION_OPENSSL_CANCELLED;
         else if (!foundation_openssl_deadline_remaining(deadline, &remaining)) status = FOUNDATION_OPENSSL_TIMEOUT;
+        else status = FOUNDATION_OPENSSL_FAILED;
         goto cleanup;
     }
     connection = OPENSSL_zalloc(sizeof(*connection));
     if (connection == NULL) { status = FOUNDATION_OPENSSL_FAILED; goto cleanup; }
     connection->socket = socket_fd;
+    status = FOUNDATION_OPENSSL_FAILED;
     connection->lock = CRYPTO_THREAD_lock_new();
     connection->context = SSL_CTX_new(TLS_client_method());
     if (connection->lock == NULL || connection->context == NULL ||
@@ -1911,6 +1913,7 @@ int32_t foundation_openssl_tls_connect_pinned(
     if (socket_fd == FOUNDATION_OPENSSL_INVALID_SOCKET) {
         if (foundation_openssl_cancelled(cancellation)) status = FOUNDATION_OPENSSL_CANCELLED;
         else if (!foundation_openssl_deadline_remaining(deadline, &remaining)) status = FOUNDATION_OPENSSL_TIMEOUT;
+        else status = FOUNDATION_OPENSSL_FAILED;
         goto cleanup_network;
     }
     connection = OPENSSL_zalloc(sizeof(*connection));
