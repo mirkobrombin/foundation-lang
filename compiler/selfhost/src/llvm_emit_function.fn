@@ -1125,6 +1125,63 @@ fn llvmEmitTestMainWrapper(
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
+// Emits the main function of a program that holds several tests. Its argument is the position of the
+// test to run, so every test still has a process of its own.
+fn llvmEmitTestSuiteMain(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &entries wordTable
+) void {
+    var builder = text.NewBuilder()
+    llvmWrite(&builder, "define i32 @main(i32 %argc, ptr %argv) {\n")
+    var state = newLlvmFunctionEmission(cU64At(&entries, 0), 0)
+    llvmBlock(&builder, &state, "entry")
+    const selected = llvmNextBlock(&state, "test.selected")
+    const unknown = llvmNextBlock(&state, "test.unknown")
+    const done = llvmNextBlock(&state, "test.done")
+    const present = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, present + " = icmp sgt i32 %argc, 1")
+    llvmConditionalBranch(&builder, &state, present, selected, unknown)
+    llvmBlock(&builder, &state, selected)
+    const address = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, address + " = getelementptr ptr, ptr %argv, i32 1")
+    const argument = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, argument + " = load ptr, ptr " + address)
+    llvmRequireExternal(&module, "atoi", "i32 @atoi(ptr)")
+    const position = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, position + " = call i32 @atoi(ptr " + argument + ")")
+    var blocks = newArena<String>()
+    var choice = text.NewBuilder()
+    llvmWrite(&choice, "switch i32 " + position + ", label %" + unknown + " [")
+    var index u64 = 0
+    while index < entries.len() {
+        const block = llvmNextBlock(&state, "test.run")
+        llvmWrite(&choice, " i32 " + format.U64(index) + ", label %" + block)
+        discard blocks.add($block)
+        index += 1
+    }
+    llvmInstruction(&builder, &state, llvmFinish(&choice) + " ]")
+    state.terminated = true
+    index = 0
+    while index < entries.len() {
+        llvmBlock(&builder, &state, cStringAt(&blocks, index))
+        llvmInstruction(&builder, &state, "call void @" +
+            llvmFunctionName(&program, cU64At(&entries, index)) + "()")
+        llvmBranch(&builder, &state, done)
+        index += 1
+    }
+    llvmBlock(&builder, &state, unknown)
+    llvmInstruction(&builder, &state, "ret i32 2")
+    state.terminated = true
+    llvmBlock(&builder, &state, done)
+    llvmEmitLocalTeardown(&program, &builder, &module, &state)
+    llvmEmitAllocationCheck(&program,
+        &builder, &module, &state, "live allocations after test")
+    llvmInstruction(&builder, &state, "ret i32 0")
+    llvmWrite(&builder, "}\n\n")
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
 fn llvmEmitLocalTeardown(
     &program firProgram,
     &builder text.Builder,

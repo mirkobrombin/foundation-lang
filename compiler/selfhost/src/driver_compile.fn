@@ -596,6 +596,7 @@ fn writeCompilerGeneratedProgram(
     directory String,
     name String,
     testEntry Option<u64>,
+    &tests wordTable,
     bitcode bool
 ) Option<String> {
     const headerPath = path.Join(directory, "foundation_abi.h")
@@ -605,7 +606,7 @@ fn writeCompilerGeneratedProgram(
         return .None
     }
     const generated = emitCompilerProgram(
-        input, &program, &target, &options, directory, name, testEntry, bitcode) else {
+        input, &program, &target, &options, directory, name, testEntry, &tests, bitcode) else {
         return .None
     }
     if program.emitNativeHeader && !writeCompilerScratch(headerPath, program.nativeHeader) {
@@ -622,6 +623,7 @@ fn emitCompilerProgram(
     directory String,
     name String,
     testEntry Option<u64>,
+    &tests wordTable,
     bitcode bool
 ) Option<String> {
     const llvmBackend = match options.backend {
@@ -649,7 +651,11 @@ fn emitCompilerProgram(
         emission.incremental = incremental
         emission.batchCandidate = bitcode && program.consumeBodies &&
             sameTarget(target.platform, .Linux)
-        const module = emitSelfHostedTargetLlvm(&program, input, testEntry, .None, emission)
+        const module = if tests.len() != 0 {
+            emitSelfHostedTestSuiteLlvm(&program, input, &tests, emission)
+        } else {
+            emitSelfHostedTargetLlvm(&program, input, testEntry, .None, emission)
+        }
         const batched = bitcode && !incremental && program.consumeBodies &&
             sameTarget(target.platform, .Linux) && text.ByteLen(module) >= 134217728
         if batched {
@@ -893,8 +899,9 @@ fn linkCompilerProgram(
     }
     const timings = compilerTimingEnabled()
     const emitting = compilerTimingStamp(timings)
+    var noTests = newWordTable()
     const written = writeCompilerGeneratedProgram(
-        input, &emissionProgram, &target, &options, temporary, "program", .None,
+        input, &emissionProgram, &target, &options, temporary, "program", .None, &noTests,
         !text.IsEmpty(ltoClang))
     compilerReportTime(emitting, "emit")
     discard emissionProgram
@@ -970,6 +977,83 @@ fn compilerTestName(&program firProgram, function u64) Option<String> {
 fn compilerTargetExecutableName(platform targetPlatform, name String) String {
     if sameTarget(platform, .Windows) return name + ".exe"
     text.Copy(name)
+}
+
+// The tests of the selected shard, in order.
+fn compilerSelectedTests(
+    &program firProgram,
+    &options compilerNativeOptions
+) wordTable {
+    var tests = newWordTable()
+    var ordinal u64 = 0
+    var function u64 = 0
+    while function < program.functions.len() {
+        if optionStringPresent(compilerTestName(&program, function)) {
+            if options.testShards == 0 || ordinal % options.testShards == options.testShard {
+                discard tests.add(function)
+            }
+            ordinal += 1
+        }
+        function += 1
+    }
+    tests
+}
+
+fn runCompilerTest(name String, executable String, &arguments arena<String>) bool {
+    discard io.WriteStdoutText("test " + name + "\n")
+    const status = runCompiledProgram(executable, &arguments)
+    if status == 0 {
+        discard io.WriteStdoutText("ok " + name + "\n")
+        return true
+    }
+    discard io.WriteStdoutText("FAILED " + name + " (exit " + format.I32(status) + ")\n")
+    false
+}
+
+fn compilerTestSummary(passed u64, tests u64) i32 {
+    discard io.WriteStdoutText(
+        format.U64(passed) + " passed; " +
+        format.U64(tests - passed) + " failed\n"
+    )
+    0 if passed == tests else 1
+}
+
+// Builds every selected test into one program and runs each in a process of its own.
+fn runCompilerTestSuite(
+    input String,
+    &program firProgram,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions,
+    root String,
+    compiler String,
+    ltoClang String,
+    temporary String
+) i32 {
+    var tests = compilerSelectedTests(&program, &options)
+    if tests.len() == 0 return compilerTestSummary(0, 0)
+    const executable = path.Join(temporary, compilerTargetExecutableName(target.platform, "tests"))
+    const generated = writeCompilerGeneratedProgram(
+        input, &program, &target, &options, temporary, "tests", .None, &tests,
+        !text.IsEmpty(ltoClang)) else {
+        return 1
+    }
+    const compiled = compileGeneratedProgram(
+        compiler, ltoClang, &target, generated, executable, root, &options, true)
+    if compiled != 0 return compiled
+    var passed u64 = 0
+    var index u64 = 0
+    while index < tests.len() {
+        const name = compilerTestName(&program, cU64At(&tests, index)) else {
+            panic("selected test has no name")
+        }
+        var arguments = newArena<String>()
+        discard arguments.add(format.U64(index))
+        if runCompilerTest(name, executable, &arguments) {
+            passed += 1
+        }
+        index += 1
+    }
+    compilerTestSummary(passed, tests.len())
 }
 
 fn runCompilerTests(
@@ -1050,6 +1134,18 @@ fn runCompilerTests(
         removeCompilerTempDirectory(temporary)
         return 2
     }
+    const suite = match options.backend {
+        Llvm: !noRun
+        Native: false
+        C: false
+    }
+    if suite {
+        const result = runCompilerTestSuite(
+            input, &lowered.program, &target, &options, root, compiler, ltoClang, temporary)
+        removeCompilerTempDirectory(temporary)
+        return result
+    }
+    var noTests = newWordTable()
     var passed u64 = 0
     var ordinal u64 = 0
     var tests u64 = 0
@@ -1070,7 +1166,7 @@ fn runCompilerTests(
                     executableDirectory, compilerTargetExecutableName(target.platform, stem))
                 const generated = match writeCompilerGeneratedProgram(
                     input, &lowered.program, &target, &options, temporary, stem,
-                    .Some(function), !text.IsEmpty(ltoClang)) {
+                    .Some(function), &noTests, !text.IsEmpty(ltoClang)) {
                     None: {
                         removeCompilerTempDirectory(temporary)
                         return 1
@@ -1089,14 +1185,9 @@ fn runCompilerTests(
                     function += 1
                     continue
                 }
-                discard io.WriteStdoutText("test " + name + "\n")
                 var arguments = newArena<String>()
-                const status = runCompiledProgram(executable, &arguments)
-                if status == 0 {
+                if runCompilerTest(name, executable, &arguments) {
                     passed += 1
-                    discard io.WriteStdoutText("ok " + name + "\n")
-                } else {
-                    discard io.WriteStdoutText("FAILED " + name + " (exit " + format.I32(status) + ")\n")
                 }
                 tests += 1
             }
@@ -1108,9 +1199,5 @@ fn runCompilerTests(
         discard io.WriteStdoutText(format.U64(tests) + " built\n")
         return 0
     }
-    discard io.WriteStdoutText(
-        format.U64(passed) + " passed; " +
-        format.U64(tests - passed) + " failed\n"
-    )
-    0 if passed == tests else 1
+    compilerTestSummary(passed, tests)
 }
