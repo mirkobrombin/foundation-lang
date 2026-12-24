@@ -238,7 +238,8 @@ _Noreturn void fdn_invalid_enum_tag(void);
 #else
 #define FDN_FRAME_SLOT_STORAGE _Thread_local
 #endif
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && \
+    !defined(FOUNDATION_SHARED_RUNTIME)
 #define FDN_FRAME_SLOT_VISIBILITY __attribute__((visibility("hidden")))
 #else
 #define FDN_FRAME_SLOT_VISIBILITY

@@ -208,10 +208,16 @@ fn llvmEmitFunctionPrototypes(
 }
 
 // Declares the hidden thread-local slot that holds the innermost frame. An executable contains the
-// runtime that defines it, so its accesses use the local-exec model.
-fn llvmEmitFrameSlot(&builder text.Builder, &program firProgram, library bool) void {
-    const visibility = "" if program.targetWindows else "hidden "
-    const model = if library { "" } else { "(localexec)" }
+// runtime that defines it, so its accesses use the local-exec model. Images that share the runtime
+// library reach the slot it exports instead.
+fn llvmEmitFrameSlot(
+    &builder text.Builder,
+    &program firProgram,
+    library bool,
+    sharedRuntime bool
+) void {
+    const visibility = "" if program.targetWindows || sharedRuntime else "hidden "
+    const model = "" if library || sharedRuntime else "(localexec)"
     llvmWrite(&builder, "@fdn_frame_current_slot = external " + visibility + "thread_local" +
         model + " global ptr\n\n")
 }
@@ -230,6 +236,7 @@ struct llvmEmissionTarget {
     batchCandidate bool = false
     debugMetadata bool = true
     shortByteOperations bool
+    sharedRuntime bool = false
 }
 
 fn hostLlvmEmissionTarget() llvmEmissionTarget {
@@ -329,7 +336,7 @@ fn emitSelfHostedLlvmImpl(
     llvmEmitNamedTypes(&builder, &program, &collected)
     llvmEmitStringConstants(&builder, &module)
     if module.frameSlot {
-        llvmEmitFrameSlot(&builder, &program, libraryBuild)
+        llvmEmitFrameSlot(&builder, &program, libraryBuild, target.sharedRuntime)
     }
     llvmEmitWideTransfers(&module.functions, &program)
     const windows = program.targetWindows
@@ -342,6 +349,8 @@ fn emitSelfHostedLlvmImpl(
     llvmEmitExternalDeclarations(&builder, &module)
     if module.debugMetadata {
         llvmEmitDebugModule(&builder, &module, sourcePath, windows)
+    } else {
+        llvmWrite(&builder, llvmFinish(&module.debugNodes))
     }
     const ir = llvmFinish(&builder)
     compilerReportTime(phaseStart, "LLVM assembly")

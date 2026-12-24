@@ -220,6 +220,9 @@ fn compileCompilerLibraryObject(
             ready = ready && compilerAddArgument(&command, "-fsemantic-interposition")
         }
     }
+    if ready && target.sharedRuntime {
+        ready = compilerAddArgument(&command, "-DFOUNDATION_SHARED_RUNTIME=1")
+    }
     if ready && tlsDescriptors {
         ready = compilerAddArgument(&command, "-mtls-dialect=gnu2")
     }
@@ -362,6 +365,7 @@ fn addCompilerSharedLinkOptions(
     compilerAddArgument(&command, "-Wl,--no-undefined") &&
         compilerAddArgument(&command, "-Wl,-soname," + artifactName) &&
         compilerAddArgument(&command, "-Wl,--version-script," + control) &&
+        compilerAddArgument(&command, "-Wl,--undefined-version") &&
         compilerAddArgument(&command, "-pthread") && compilerAddArgument(&command, "-ldl")
 }
 

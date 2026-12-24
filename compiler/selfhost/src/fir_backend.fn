@@ -32,11 +32,12 @@ fn firBackendProgram(
     }
 }
 
+// A shared package may keep thread locals that this program cannot see.
 fn firProgramUsesLocals(&program firProgram) bool {
     var index u64 = 0
     while index < program.functions.len() {
         const function = program.functions.take(index) else { panic("missing FIR function") }
-        const found = function.packageName == "std.local"
+        const found = function.packageName == "std.local" || function.sharedImport
         program.functions.restore(index, $function)
         if found return true
         index += 1

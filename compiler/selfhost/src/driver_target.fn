@@ -115,6 +115,7 @@ struct compilerBuildTarget {
     toolchain bool
     sysroot Option<String>
     compiler Option<String>
+    sharedRuntime bool = false
 }
 
 fn compilerHostSelection($triple String) own compilerBuildTarget {
@@ -211,8 +212,13 @@ fn compilerLockTarget(input String) Option<targetPlatform> {
 
 // The architecture and object format conventions the LLVM emitter needs.
 fn compilerEmissionTarget(&target compilerBuildTarget) llvmEmissionTarget {
-    if !target.toolchain && !target.cross return hostLlvmEmissionTarget()
+    if !target.toolchain && !target.cross {
+        var host = hostLlvmEmissionTarget()
+        host.sharedRuntime = target.sharedRuntime
+        return host
+    }
     llvmEmissionTarget {
+        sharedRuntime = target.sharedRuntime
         architecture = tripleArchitecture(target.selection.triple)
         windows = sameTarget(target.platform, .Windows)
         pointerBits = target.selection.pointerBits
@@ -346,6 +352,9 @@ fn compilerAddTargetObjectOptions(
         if !freestanding && !target.selection.coff && !sameTarget(target.platform, .MacOS) {
             ready = ready && compilerAddArgument(&command, "-fsemantic-interposition")
         }
+    }
+    if target.sharedRuntime {
+        ready = ready && compilerAddArgument(&command, "-DFOUNDATION_SHARED_RUNTIME=1")
     }
     ready && compilerAddArgument(&command, "-I") &&
         compilerAddArgument(&command, path.Join(path.Join(sdkRoot, "runtime"), "include")) &&
