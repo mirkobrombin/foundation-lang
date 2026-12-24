@@ -899,15 +899,34 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
     demand
 }
 
+/// What a float saves at each position that it takes. The addend stands for 32
+/// instructions: values that are much shorter than that go by their weight.
+fn irDensity(&allocation irAllocation, register u64, weight u64) u64 {
+    var length u64 = 64
+    var at = allocation.heads.at(register)
+    while at != 0 {
+        const segment = irSegmentAt(&allocation.segments, at - 1)
+        length += segment.end - segment.start
+        at = segment.next
+    }
+    weight * 1024 / length
+}
+
 /// Sort registers by the weight they save. Long values come before the short
-/// ones around them, which fit into what is left.
+/// ones around them, which fit into what is left. Floats go by their density: a
+/// long one that is only read costs little in the frame, where instructions find
+/// it, and a short one has to be stored and waited for.
 fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTable {
     var keys = zeroWords(unit.registers + 1)
     var sorted = newWordTable()
     var register u64 = 1
     while register <= unit.registers {
         if allocation.heads.at(register) != 0 {
-            keys.set(register, demand.weights.at(register) + 1)
+            const weight = demand.weights.at(register)
+            const key = if unit.isReal(register) {
+                irDensity(&allocation, register, weight)
+            } else { weight }
+            keys.set(register, key + 1)
             discard sorted.add(register)
         }
         register += 1
