@@ -252,6 +252,18 @@ function(check_places name most)
         message(FATAL_ERROR "${name}: ${size} bytes of places, more than ${most}")
     endif()
 endfunction()
+function(check_place name variable)
+    find_program(readelf NAMES readelf REQUIRED)
+    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o place.o)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C
+        "${readelf}" --debug-dump=info place.o WORKING_DIRECTORY "${WORK}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE dwarf TIMEOUT 10)
+    set(line "[^\n]*\n[^\n]*")
+    if(NOT status STREQUAL "0" OR NOT dwarf MATCHES
+            "DW_AT_name +: ${variable}${line}_file${line}_line${line}_type${line}_location")
+        message(FATAL_ERROR "${name}: a debugger finds no ${variable}: ${dwarf}")
+    endif()
+endfunction()
 function(check_acceptance_cases)
     set(cases "${CMAKE_CURRENT_LIST_DIR}/cases/accept")
     foreach(sample IN ITEMS auth-web caching fsm-machine fsm-concurrent httpx-client shared-owner
@@ -930,6 +942,12 @@ check_evaluation(floatabi "ok\n")
 check_evaluation(floatpressure "ok\n")
 # movss and movsd into the frame
 check_count(floatpressure 40 "f[23](44)?0f11[4-9ab][5d]")
+check_evaluation(copyjoin "ok\n")
+# movaps between registers, and fmov
+check_count(copyjoin 58 "0f28[c-f]")
+check_count(copyjoin 24 "4[0-3]601e" --triple aarch64-unknown-linux-gnu)
+check_evaluation(namedloan "")
+check_place(namedloan from)
 function(check_native_inputs)
     set(native "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
         "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang" "${COMPILER}")

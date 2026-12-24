@@ -104,3 +104,42 @@ fn irForwardCopies(&unit irUnit) void {
         touched.clear()
     }
 }
+
+/// Drop every copy that holds the same as its source all its life: each of the
+/// two gets a value once, before anything reads it. The notes have to know the
+/// source too, because a debugger shows it in place of the copy.
+fn irJoinCopies(&unit irUnit, &known wordTable) void {
+    // How often each register gets a value. What the unit reads before it writes
+    // comes from the caller, or not at all.
+    var values = zeroWords(unit.registers + 1)
+    var live = irComputeLiveness(&unit)
+    var early = newWordTable()
+    irListLive(&live, unit.order.at(0), true, &early)
+    var i u64 = 0
+    while i < early.len() {
+        values.set(early.at(i), 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        const target = irReadInstruction(&unit, i).target
+        values.set(target, values.at(target) + 1)
+        i += 1
+    }
+    var joined = zeroWords(unit.registers + 1)
+    var found = false
+    i = 0
+    while i < unit.instructions.len() {
+        const instruction = irReadInstruction(&unit, i)
+        i += 1
+        if !match instruction.operation { Copy: true _: false } || !instruction.wide continue
+        const source = irJoined(&joined, instruction.left)
+        const target = instruction.target
+        if target * 5 > known.len() || known.at(target * 5 - 1) == 0 continue
+        if source == 0 || source == target || values.at(source) != 1 ||
+            values.at(target) != 1 || unit.isReal(source) != unit.isReal(target) continue
+        joined.set(target, source)
+        found = true
+    }
+    if found { irJoin(&unit, &joined) }
+}
