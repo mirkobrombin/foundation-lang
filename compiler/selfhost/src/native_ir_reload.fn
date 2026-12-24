@@ -1,0 +1,355 @@
+package foundation.compiler
+
+/// A place in memory that the unit reads again. Bits stand for places.
+struct irKept {
+    sample irInstruction
+    // Reads and writes of the whole place, and the reads among them.
+    count u64 = 0
+    reads u64 = 0
+    bit u64 = 0
+    // The next place with the same base, and with the same index.
+    next u64 = 0
+    beside u64 = 0
+    // The register that holds the value where it is known, once one is needed.
+    holder u64 = 0
+}
+
+struct irReloads {
+    places own arena<irKept> = newArena<irKept>()
+    // The first place plus one by base and by index. Row zero is the frame.
+    bases wordTable = newWordTable()
+    indexes wordTable = newWordTable()
+    // The place plus one that every instruction reads or writes as a whole.
+    uses wordTable = newWordTable()
+    // Whether a pointer can lead into the frame.
+    exposed bool = false
+    bits u64 = 0
+    words u64 = 0
+    entry wordTable = newWordTable()
+    state wordTable = newWordTable()
+}
+
+fn irKeptAt(&reloads irReloads, id u64) irKept {
+    const found = reloads.places.take(id) else { panic("memory place is missing") }
+    reloads.places.restore(id, found)
+    found
+}
+
+fn irSamePlace(a irInstruction, b irInstruction) bool {
+    a.frame == b.frame && a.left == b.left && a.index == b.index &&
+        a.displacement == b.displacement && (a.index == 0 || a.scale == b.scale) &&
+        (a.left != 0 || a.frame || a.literal == b.literal)
+}
+
+/// Whether an access can go through a register instead. A write counts when a
+/// read of the place gives back the same word.
+fn irKeepable(instruction irInstruction) bool {
+    match instruction.operation {
+        Load: instruction.condition == 0 && (instruction.left != 0 || instruction.frame)
+        Store: {
+            instruction.condition == 0 && instruction.width == 8 &&
+                (instruction.left != 0 || instruction.frame) &&
+                (instruction.right != 0 || !instruction.real)
+        }
+        _: false
+    }
+}
+
+fn irSameValue(kept irInstruction, instruction irInstruction) bool {
+    if kept.width != instruction.width || kept.real != instruction.real return false
+    if instruction.width == 8 return true
+    kept.signed == instruction.signed && kept.wide == instruction.wide
+}
+
+/// Give a number to every place that is read and used more than once.
+fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
+    reloads.bases = zeroWords(unit.registers + 1)
+    reloads.indexes = zeroWords(unit.registers + 1)
+    reloads.uses = zeroWords(unit.instructions.len())
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const instruction = irReadInstruction(&unit, i)
+        const at = i
+        i += 1
+        if instruction.frame && match instruction.operation { Address: true _: false } {
+            reloads.exposed = true
+        }
+        if !irKeepable(instruction) continue
+        const reads u64 = match instruction.operation { Load: 1 _: 0 }
+        var id = reloads.bases.at(instruction.left)
+        while id != 0 {
+            const known = irKeptAt(&reloads, id - 1)
+            if irSamePlace(known.sample, instruction) &&
+                irSameValue(known.sample, instruction) break
+            id = known.next
+        }
+        if id == 0 {
+            if reloads.places.len() >= 1024 continue
+            const next = reloads.bases.at(instruction.left)
+            const beside = reloads.indexes.at(instruction.index)
+            id = reloads.places.add(irKept {
+                sample = instruction
+                next = next
+                beside = beside
+            }) + 1
+            reloads.bases.set(instruction.left, id)
+            if instruction.index != 0 { reloads.indexes.set(instruction.index, id) }
+        }
+        var kept = irKeptAt(&reloads, id - 1)
+        kept.count += 1
+        kept.reads += reads
+        setArenaValue<irKept>(&reloads.places, id - 1, kept)
+        reloads.uses.set(at, id)
+    }
+    i = 0
+    while i < reloads.places.len() {
+        var kept = irKeptAt(&reloads, i)
+        if kept.count > 1 && kept.reads != 0 && reloads.bits < 256 {
+            reloads.bits += 1
+            kept.bit = reloads.bits
+            setArenaValue<irKept>(&reloads.places, i, kept)
+        }
+        i += 1
+    }
+    reloads.words = (reloads.bits + 63) / 64
+}
+
+fn irForgetBit(&state wordTable, bit u64) void {
+    const word = state.at(bit / 64)
+    state.set(bit / 64, word & ~(irBit() << (bit % 64)))
+}
+
+/// A register changes, and with it the places whose address needs it.
+fn irForgetPlaces(&reloads irReloads, register u64) void {
+    if register == 0 return
+    var id = reloads.bases.at(register)
+    while id != 0 {
+        const kept = irKeptAt(&reloads, id - 1)
+        if kept.bit != 0 { irForgetBit(&reloads.state, kept.bit - 1) }
+        id = kept.next
+    }
+    id = reloads.indexes.at(register)
+    while id != 0 {
+        const kept = irKeptAt(&reloads, id - 1)
+        if kept.bit != 0 { irForgetBit(&reloads.state, kept.bit - 1) }
+        id = kept.beside
+    }
+}
+
+/// Whether a write leaves a place alone.
+fn irApart(&reloads irReloads, kept irInstruction, write irInstruction) bool {
+    if kept.frame != write.frame return !reloads.exposed
+    if kept.left != write.left || kept.index != write.index ||
+        (kept.index != 0 && kept.scale != write.scale) return false
+    // Distances are signed, so move them to where their order is that of words.
+    const first = kept.displacement ^ 9223372036854775808
+    const second = write.displacement ^ 9223372036854775808
+    if first >= second { return first - second >= write.width }
+    second - first >= kept.width
+}
+
+fn irWritesPlaces(&reloads irReloads, write irInstruction) void {
+    if write.condition != 0 {
+        irForgetAll(&reloads)
+        return
+    }
+    var i u64 = 0
+    while i < reloads.places.len() {
+        const kept = irKeptAt(&reloads, i)
+        i += 1
+        if kept.bit == 0 || !irHasBit(&reloads.state, 0, kept.bit - 1) continue
+        if !irApart(&reloads, kept.sample, write) { irForgetBit(&reloads.state, kept.bit - 1) }
+    }
+}
+
+fn irForgetAll(&reloads irReloads) void {
+    var i u64 = 0
+    while i < reloads.words {
+        reloads.state.set(i, 0)
+        i += 1
+    }
+}
+
+/// Follow what an instruction does to the known places.
+fn irFollow(&reloads irReloads, instruction irInstruction, use u64) void {
+    match instruction.operation {
+        // What another processor or a device wrote can show after such a read.
+        Load: { if instruction.condition != 0 { irForgetAll(&reloads) } }
+        Store: irWritesPlaces(&reloads, instruction)
+        Fill: irForgetAll(&reloads)
+        Transfer: irForgetAll(&reloads)
+        Clear: irForgetAll(&reloads)
+        Call: irForgetAll(&reloads)
+        Enter: irForgetAll(&reloads)
+        Leave: irForgetAll(&reloads)
+        _: {}
+    }
+    irForgetPlaces(&reloads, instruction.target)
+    if use == 0 return
+    const kept = irKeptAt(&reloads, use - 1)
+    if kept.bit == 0 return
+    const target = instruction.target
+    if target != 0 && (target == instruction.left || target == instruction.index) return
+    irSetBit(&reloads.state, 0, kept.bit - 1)
+}
+
+fn irOpenReloads(&reloads irReloads, id u64) void {
+    var i u64 = 0
+    while i < reloads.words {
+        const word = reloads.entry.at(id * reloads.words + i)
+        reloads.state.set(i, word)
+        i += 1
+    }
+}
+
+fn irPassReloads(&reloads irReloads, target u64) bool {
+    var changed = false
+    var i u64 = 0
+    while i < reloads.words {
+        const known = reloads.entry.at(target * reloads.words + i)
+        const met = known & reloads.state.at(i)
+        if met != known {
+            reloads.entry.set(target * reloads.words + i, met)
+            changed = true
+        }
+        i += 1
+    }
+    changed
+}
+
+/// Find the places that every path to a block knows.
+fn irSolveReloads(&unit irUnit, &reloads irReloads) void {
+    reloads.state = zeroWords(reloads.words)
+    reloads.entry = zeroWords(reloads.words * unit.blocks.len())
+    const first = reloads.words * unit.order.at(0)
+    var i u64 = 0
+    while i < reloads.entry.len() {
+        if i < first || i >= first + reloads.words {
+            reloads.entry.set(i, 18446744073709551615)
+        }
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            irOpenReloads(&reloads, id)
+            var at = block.start
+            while at < block.end {
+                const use = reloads.uses.at(at)
+                irFollow(&reloads, irReadInstruction(&unit, at), use)
+                at += 1
+            }
+            var side u64 = 0
+            while side < 2 {
+                match irSuccessor(&unit, block, side) {
+                    Some(target): { if irPassReloads(&reloads, target) { changed = true } }
+                    None: {}
+                }
+                side += 1
+            }
+        }
+    }
+}
+
+/// Mark the reads of known places and give each of those places a register.
+fn irMarkReloads(&unit irUnit, &reloads irReloads, &known wordTable) bool {
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        irOpenReloads(&reloads, id)
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            const use = reloads.uses.at(at)
+            if use != 0 && match instruction.operation { Load: true _: false } {
+                var kept = irKeptAt(&reloads, use - 1)
+                if kept.bit != 0 && irHasBit(&reloads.state, 0, kept.bit - 1) {
+                    known.set(at, 1)
+                    found = true
+                    if kept.holder == 0 {
+                        unit.registers += 1
+                        kept.holder = unit.registers
+                        if instruction.real { unit.markReal(unit.registers) }
+                        setArenaValue<irKept>(&reloads.places, use - 1, kept)
+                    }
+                }
+            }
+            irFollow(&reloads, instruction, use)
+            at += 1
+        }
+    }
+    found
+}
+
+/// Read a place once where nothing can have changed it since. The value stays
+/// in a register that every read and write of the place sets. Return whether
+/// anything changed.
+fn irDropReloads(&unit irUnit) bool {
+    var reloads = irReloads {}
+    irGatherReloads(&unit, &reloads)
+    if reloads.bits == 0 return false
+    irSolveReloads(&unit, &reloads)
+    var known = zeroWords(unit.instructions.len())
+    if !irMarkReloads(&unit, &reloads, &known) return false
+    var output = irInstructions {}
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            const use = reloads.uses.at(at)
+            const again = known.at(at) != 0
+            at += 1
+            const none u64 = 0
+            const holder = if use == 0 { none } else { irKeptAt(&reloads, use - 1).holder }
+            if again {
+                discard output.add(irInstruction {
+                    operation = .Copy
+                    target = instruction.target
+                    left = holder
+                    spot = instruction.spot
+                })
+                continue
+            }
+            if holder == 0 {
+                discard output.add(instruction)
+                continue
+            }
+            if match instruction.operation { Load: true _: false } {
+                var load = instruction
+                load.target = holder
+                discard output.add(load)
+                discard output.add(irInstruction {
+                    operation = .Copy
+                    target = instruction.target
+                    left = holder
+                })
+                continue
+            }
+            discard output.add(instruction)
+            discard output.add(irInstruction {
+                operation = .Copy
+                target = holder
+                left = instruction.right
+                literal = instruction.literal
+            })
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+    true
+}

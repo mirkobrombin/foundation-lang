@@ -39,6 +39,7 @@ struct irWriter {
     targets wordTable = newWordTable()
     savings wordTable = newWordTable()
     final bool = false
+    trace irTraceTable = irTraceTable {}
 }
 
 struct irTransfer {
@@ -180,12 +181,18 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
             right = item.left
         }
     }
-    const plain = item.trap == 0 && match item.operation { Add: true _: false }
-    if plain && right == 0 && irFitsImmediate(item.literal, true) && item.wide {
+    // An address can add a distance, and take one away, without a copy.
+    const distance = match item.operation {
+        Add: item.literal
+        Subtract: irOpposite(item.literal)
+        _: 0
+    }
+    if distance != 0 && item.trap == 0 && right == 0 && irFitsImmediate(distance, true) &&
+        item.wide {
         const base = irSource(&w, &machine, left, 0)
         if base != target {
             irMemoryOperand(&machine, true, false, 0x8d, 1, target,
-                irLocation { base = base displacement = item.literal })
+                irLocation { base = base displacement = distance })
             irKeep(&w, &machine, item.target, target)
             return
         }
@@ -505,62 +512,14 @@ fn irAcross(
     }
 }
 
-fn irFrameField(&unit irUnit, count u64, offset u64) irLocation {
-    const place = (count - 1) * irFrameSize() + offset
-    irLocation { base = 5 displacement = irFrameOffset(unit.frames) + place }
-}
-
-/// Address of an open frame. The frame of the function itself is number zero.
-fn irFrameAddress(&machine nativeMachine, &unit irUnit, count u64, register u64) void {
-    const function = irLocation { base = 5 displacement = 0xffffffffffffffd0 }
-    const place = if count == 0 { function } else { irFrameField(&unit, count, 0) }
-    irMemoryOperand(&machine, true, false, 0x8d, 1, register, place)
-}
-
-fn irFrameText(&machine nativeMachine, value String, place irLocation) void {
-    x64String(&machine, 0x0d8d48, value)
-    irMemoryOperand(&machine, true, false, 0x89, 1, 1, place)
-}
-
-/// Fill one frame for every inlined body around a call, the outermost first.
-/// Every frame gets the place where the next one was called.
-fn irOpenFrames(&machine nativeMachine, &unit irUnit, site irSite) u64 {
-    if site.scope == 0 {
-        x64Location(&machine, site.span)
-        return 0
-    }
-    const found = unit.scopes.take(site.scope - 1) else { panic("register scope is missing") }
-    const caller = irSiteAt(&unit, found.caller)
-    const outer = irOpenFrames(&machine, &unit, caller)
-    const count = outer + 1
-    irFrameAddress(&machine, &unit, outer, 1)
-    irMemoryOperand(&machine, true, false, 0x89, 1, 1, irFrameField(&unit, count, 0))
-    const module = if found.module == "" { "main" } else { text.Copy(found.module) }
-    irFrameText(&machine, module, irFrameField(&unit, count, 8))
-    irFrameText(&machine, text.Copy(found.name), irFrameField(&unit, count, 16))
-    irFrameText(&machine, text.Copy(found.file), irFrameField(&unit, count, 24))
-    const native = found.native
-    unit.scopes.restore(site.scope - 1, $found)
-    irMemoryOperand(&machine, false, false, 0xc7, 1, 0, irFrameField(&unit, count, 32))
-    x64SourceLine(&machine, site.span.line)
-    irMemoryOperand(&machine, false, false, 0xc7, 1, 0, irFrameField(&unit, count, 36))
-    x64(&machine, site.span.column, 4)
-    irMemoryOperand(&machine, false, false, 0xc6, 1, 0, irFrameField(&unit, count, 40))
-    x64(&machine, if native { 1 } else { 0 }, 1)
-    count
-}
-
-/// Return to the frame of the function, after checking that the call left the
-/// chain as it found it.
-fn irCloseFrames(&machine nativeMachine, &unit irUnit, count u64) void {
+/// Check that a call into C left the chain of frames as it found it.
+fn irCheckChain(&machine nativeMachine) void {
     irFrameSlot(&machine)
-    irFrameAddress(&machine, &unit, count, 1)
+    x64(&machine, 0xd04d8d48, 4)
     x64(&machine, 0x08394864, 4)
-    x64(&machine, 0x0874, 2)
-    x64(&machine, 0xcf8948, 3)
+    x64(&machine, 0x0974, 2)
+    x64(&machine, 0xd07d8d48, 4)
     x64Call(&machine, "fdn_frame_leave")
-    irFrameAddress(&machine, &unit, 0, 1)
-    x64(&machine, 0x08894864, 4)
 }
 
 fn irWriteCall(
@@ -573,16 +532,7 @@ fn irWriteCall(
     irAcross(&w, &machine, position, true)
     machine.trail.safe = machine.stream.len()
     const call = irReadCall(&unit, item.call)
-    var opened u64 = 0
-    if !call.leaf {
-        const site = irSiteAt(&unit, item.site)
-        opened = irOpenFrames(&machine, &unit, site)
-        if opened != 0 {
-            irFrameSlot(&machine)
-            irFrameAddress(&machine, &unit, opened, 1)
-            x64(&machine, 0x08894864, 4)
-        }
-    }
+    if !call.leaf { irLocateCall(&w, &machine, &unit, item.site) }
     var moves = newArena<irTransfer>()
     var places = newWordTable()
     var passing = irPassing {}
@@ -667,7 +617,7 @@ fn irWriteCall(
             irKeep(&w, &machine, item.target, 0)
         }
     }
-    if opened != 0 { irCloseFrames(&machine, &unit, opened) }
+    if !call.leaf && irEntersC(&unit, item.site) { irCheckChain(&machine) }
     irAcross(&w, &machine, position, false)
 }
 
@@ -872,28 +822,19 @@ fn irReachSymbol(&machine nativeMachine, target u64, name String) void {
     discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
 }
 
-/// Link the frame at RBP-48. Only RAX and RCX change.
-fn irPushFrame(&machine nativeMachine, &function firFunction, input String) void {
-    const module = if function.packageName == "" { "main" } else {
-        text.Copy(function.packageName)
-    }
-    const file = if function.sourcePath == "" { text.Copy(input) } else {
-        text.Copy(function.sourcePath)
-    }
+/// Link the frame at RBP-48. Only RAX and RCX change. The frame names the table
+/// of the function instead of a place, so that a call writes one word.
+fn irPushFrame(&w irWriter, &machine nativeMachine) void {
     irFrameSlot(&machine)
     x64(&machine, 0x088b4864, 4)
     x64(&machine, 0xd04d8948, 4)
-    x64String(&machine, 0x0d8d48, module)
+    x64(&machine, 0x0d8d48, 3)
+    discard w.trace.uses.add(machine.stream.len())
+    x64(&machine, 0, 4)
     x64(&machine, 0xd84d8948, 4)
-    x64String(&machine, 0x0d8d48, cTraceFunctionName(&function))
-    x64(&machine, 0xe04d8948, 4)
-    x64String(&machine, 0x0d8d48, file)
-    x64(&machine, 0xe84d8948, 4)
     x64(&machine, 0xf045c7, 3)
-    x64SourceLine(&machine, function.sourceSpan.line)
-    x64(&machine, 0xf445c7, 3)
-    x64(&machine, function.sourceSpan.column, 4)
-    x64(&machine, 0x00f845c6, 4)
+    x64(&machine, 0, 4)
+    x64(&machine, 0x02f845c6, 4)
     x64(&machine, 0xd04d8d48, 4)
     x64(&machine, 0x08894864, 4)
 }
@@ -984,12 +925,14 @@ fn irNewFrame(&machine nativeMachine) void {
 
 /// Rebuild the frames that inlining and lazy entry left out, outermost first.
 fn irUnwind(
+    &w irWriter,
     &machine nativeMachine,
     &unit irUnit,
     &function firFunction,
     input String,
-    site irSite
+    index u64
 ) void {
+    const site = irSiteAt(&unit, index)
     if site.scope == 0 {
         if unit.traced {
             x64(&machine, 0xf0e48348, 4)
@@ -1002,12 +945,14 @@ fn irUnwind(
             irNewFrame(&machine)
             irOwnFrame(&machine, &function, input, "fdn_frame_enter")
         }
-        x64Location(&machine, site.span)
+        if unit.traced && !unit.library {
+            irLocateRecord(&w, &machine, &unit, index)
+        } else { x64Location(&machine, site.span) }
         return
     }
     const found = unit.scopes.take(site.scope - 1) else { panic("register scope is missing") }
-    const caller = irSiteAt(&unit, found.caller)
-    irUnwind(&machine, &unit, &function, input, caller)
+    const caller = found.caller
+    irUnwind(&w, &machine, &unit, &function, input, caller)
     irNewFrame(&machine)
     irTraceEnter(&machine, found.module, found.name, found.file, found.position,
         "fdn_frame_enter")
@@ -1016,6 +961,7 @@ fn irUnwind(
 }
 
 fn irWritePanic(
+    &w irWriter,
     &machine nativeMachine,
     &unit irUnit,
     &function firFunction,
@@ -1029,7 +975,7 @@ fn irWritePanic(
     const site = irSiteAt(&unit, index)
     const message = text.Copy(site.message)
     nativeNoteAside(&machine)
-    irUnwind(&machine, &unit, &function, input, site)
+    irUnwind(&w, &machine, &unit, &function, input, index)
     x64(&machine, 0x20ec8348, 4)
     x64String(&machine, 0x058d48, message)
     x64(&machine, 0x24048948, 4)
@@ -1059,7 +1005,7 @@ fn irWriteStubs(
         nativeNoteAside(&machine)
         discard machine.trail.stubs.add(machine.stream.len())
         const message = text.Copy(site.message)
-        irUnwind(&machine, &unit, &function, input, site)
+        irUnwind(&w, &machine, &unit, &function, input, stub.site)
         x64String(&machine, 0x3d8d48, message)
         x64Call(&machine, "fdn_panic_cstr")
         x64(&machine, 0x0b0f, 2)
@@ -1300,7 +1246,7 @@ fn irWriteInstruction(
         Call: irWriteCall(&w, &machine, &unit, item, position)
         Enter: {
             if !unit.library {
-                irPushFrame(&machine, &function, input)
+                irPushFrame(&w, &machine)
             } else {
                 if item.signed {
                     irLinkFrame(&w, &machine, &unit, &function, input, position)
@@ -1326,7 +1272,7 @@ fn irWriteInstruction(
         Floor: irWriteReal(&w, &machine, item)
         Truncate: irWriteReal(&w, &machine, item)
         Integer: irWriteReal(&w, &machine, item)
-        Panic: irWritePanic(&machine, &unit, &function, input, item.site)
+        Panic: irWritePanic(&w, &machine, &unit, &function, input, item.site)
     }
 }
 
@@ -1486,6 +1432,7 @@ fn irWriteBody(
     w.jumps.clear()
     w.fixups.clear()
     w.stubs.clear()
+    w.trace.start(unit.sites.len())
     if w.framed {
         if unit.resident {
             // push rbp; lea rbp, [rdi + end of the block]
@@ -1545,6 +1492,7 @@ fn irWriteBody(
         }
     }
     irWriteStubs(&w, &machine, &unit, &function, input)
+    irWriteRecords(&w, &machine, &unit, &function, input)
 }
 
 /// Write a unit: its body, the other parts of a task and the code of its workers.

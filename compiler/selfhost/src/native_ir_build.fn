@@ -167,7 +167,8 @@ fn irConstruct(
             if irNamesPlace(&function, item.base) {
                 return irCopyValue(&b, &machine, &program, &function, id, &type, storage, place)
             }
-            irTakeElement(&b, &machine, &program, &function, item, &type, .Memory(place), span)
+            irTakeElement(
+                &b, &machine, &program, &function, id, item, &type, .Memory(place), span)
         }
         Local(item): {
             discard item
@@ -553,13 +554,14 @@ fn irTakeElement(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
+    id u64,
     item firIndexExpression,
     &type semanticType,
     sink irSink,
     span sourceSpan
 ) bool {
     const mark = b.pending.len()
-    const place = irElementPlace(&b, &machine, &program, &function, item, span) else {
+    const place = irElementPlace(&b, &machine, &program, &function, id, item, span) else {
         return false
     }
     if !b.open return true

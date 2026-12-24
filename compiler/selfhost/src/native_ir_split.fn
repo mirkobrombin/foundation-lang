@@ -447,13 +447,24 @@ fn irSettle(&unit irUnit) irAllocation {
     irClean(&unit)
     if irFillLoops(&unit) { irArrange(&unit, true) }
     irDropChecks(&unit)
+    irForwardCopies(&unit)
+    irClean(&unit)
+    irHoist(&unit)
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
     if irSplits(&unit) {
+        const loops = unit.loops.len()
+        irFindDepartures(&unit)
         var trial = irAllocate(&unit)
         if irSplitLoops(&unit, &trial) { irClean(&unit) }
+        irReturnDepartures(&unit, loops)
     }
     irArrange(&unit, false)
+    if irCopyTails(&unit) { irArrange(&unit, false) }
+    if irDropReloads(&unit) {
+        irForwardCopies(&unit)
+        irClean(&unit)
+    }
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
     irListSaves(&unit, &allocation)

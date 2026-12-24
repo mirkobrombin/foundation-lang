@@ -96,8 +96,9 @@ in its own process. The cache stores compiled code, never test results.
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
 `--backend forge` for Forge, the experimental backend for Linux on x86-64 and
 ARM64. Forge emits ELF objects directly from FIR. It uses the host C toolchain
-for the runtime, explicit foreign inputs and linking, not for translating
-Foundation functions. A function whose locals need a gigabyte of stack or more
+for the runtime and explicit foreign inputs, not for translating Foundation
+functions. On x86-64 a built-in linker joins ordinary programs with the runtime
+and the C library. Other inputs, and ARM64, use the linker of the C toolchain. A function whose locals need a gigabyte of stack or more
 is rejected with the line that reaches the limit. The original `--backend native` spelling
 selects Forge and shares the same incremental cache.
 

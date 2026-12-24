@@ -259,6 +259,7 @@ fn irBinary(
     kind semanticTypeKind,
     first irValue,
     second irValue,
+    proved bool,
     span sourceSpan
 ) Option<irValue> {
     if firFloatingKind(kind) return irBinaryReal(&b, kind, op, first, second)
@@ -281,11 +282,12 @@ fn irBinary(
         BitwiseXor: .Xor
         ShiftLeft: { return irShift(&b, kind, true, first, second, span) }
         ShiftRight: { return irShift(&b, kind, false, first, second, span) }
-        Divide: { return irDivide(&b, kind, false, first, second, span) }
-        Remainder: { return irDivide(&b, kind, true, first, second, span) }
+        Divide: { return irDivide(&b, kind, false, first, second, proved, span) }
+        Remainder: { return irDivide(&b, kind, true, first, second, proved, span) }
         _: { return .None }
     }
-    const checked = match op { Add: true Subtract: true Multiply: true _: false }
+    // A result that the verifier proved fits its type.
+    const checked = !proved && match op { Add: true Subtract: true Multiply: true _: false }
     const ordered = match op { Subtract: true _: false }
     var left = first
     var right = second
@@ -297,8 +299,8 @@ fn irBinary(
             right = first
         }
     }
-    if right.register == 0 && right.literal == 0 && checked {
-        if match op { Multiply: false _: true } return .Some(left)
+    if right.register == 0 && right.literal == 0 {
+        if match op { Add: true Subtract: true _: false } return .Some(left)
     }
     const narrow = nativeExtendOpcode(kind) != 0
     const trap u64 = if !checked || narrow { 0 } else { if signed { 0x80 } else { 0x82 } }
@@ -414,6 +416,7 @@ fn irDivide(
     remainder bool,
     value irValue,
     divisor irValue,
+    proved bool,
     span sourceSpan
 ) Option<irValue> {
     const wide = irWide(kind)
@@ -443,14 +446,16 @@ fn irDivide(
         }))
     }
     const right = irMaterialize(&b, divisor)
-    const site = b.site(span, firZeroDivisor(remainder))
-    b.emit(irInstruction {
-        operation = .Check
-        wide = wide
-        left = right.register
-        trap = 0x84
-        site = site
-    })
+    if !proved {
+        const site = b.site(span, firZeroDivisor(remainder))
+        b.emit(irInstruction {
+            operation = .Check
+            wide = wide
+            left = right.register
+            trap = 0x84
+            site = site
+        })
+    }
     if !signed return .Some(irQuotient(&b, kind, remainder, left, right))
     // The minimum has no quotient by minus one, and the processor would stop there.
     const weight = b.weight
@@ -512,6 +517,7 @@ fn irUnary(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
+    id u64,
     item firUnaryExpression,
     kind semanticTypeKind,
     span sourceSpan
@@ -554,6 +560,13 @@ fn irUnary(
         }
         Negate: {
             if !semanticSignedKind(kind) return .None
+            if firExpressionProved(&function, id) {
+                return .Some(b.define(irInstruction {
+                    operation = .Negate
+                    wide = wide
+                    left = operand.register
+                }))
+            }
             const site = b.site(span, firIntegerOverflow(kind))
             const value = b.define(irInstruction {
                 operation = .Negate
@@ -863,10 +876,10 @@ fn irWord(
         Index(item): {
             const result = b.registerFor(kind)
             if !irTakeElement(
-                &b, &machine, &program, &function, item, &type, .Word(result), span) return .None
+                &b, &machine, &program, &function, id, item, &type, .Word(result), span) return .None
             .Some(irValue { register = result temporary = true })
         }
-        Unary(item): irUnary(&b, &machine, &program, &function, item, type.kind, span)
+        Unary(item): irUnary(&b, &machine, &program, &function, id, item, type.kind, span)
         Binary(item): {
             if type.kind == .Bool {
                 return irTruth(&b, &machine, &program, &function, id)
@@ -881,7 +894,8 @@ fn irWord(
             const right = irWord(&b, &machine, &program, &function, item.right) else {
                 return .None
             }
-            irBinary(&b, item.operation, type.kind, left, right, span)
+            const proved = firExpressionProved(&function, id)
+            irBinary(&b, item.operation, type.kind, left, right, proved, span)
         }
         Call(item): {
             var call = item

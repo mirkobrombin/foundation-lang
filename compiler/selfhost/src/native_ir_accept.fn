@@ -181,7 +181,8 @@ fn irAcceptedExpressions(
     &function firFunction,
     level u64
 ) bool {
-    const guarded = level != 0 && irGuardedEntry(&function)
+    // The table of a call place names the inlined bodies around it for nothing.
+    const guarded = level != 0 && (!machine.arm || irGuardedEntry(&function))
     var i u64 = 0
     while i < function.expressions.len() {
         // The stack path folds these in place too, so fold before any decision.
@@ -298,7 +299,8 @@ fn irAcceptedFunction(
 }
 
 /// An inlined body enters no frame. What it calls must be inlined as well,
-/// need no frame, or be an import on a slow path, where frames open for the call.
+/// need no frame, or be an import. Where frames open for such a call, it must be
+/// on a slow path.
 fn irInlinable(
     &machine nativeMachine,
     &program firProgram,

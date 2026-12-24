@@ -590,7 +590,7 @@ fn irLocate(
             irLocateAs(&b, &machine, &program, &function, item.operand, &target)
         }
         Field(item): irFieldPlace(&b, &machine, &program, &function, item)
-        Index(item): irIndexPlace(&b, &machine, &program, &function, item, span)
+        Index(item): irIndexPlace(&b, &machine, &program, &function, id, item, span)
         Unary(item): {
             if !match item.operation { Dereference: true _: false } return .None
             const address = irDereferenced(
@@ -725,11 +725,12 @@ fn irIndexPlace(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
+    id u64,
     item firIndexExpression,
     span sourceSpan
 ) Option<irPlace> {
     if !irNamesPlace(&function, item.base) return .None
-    irElementPlace(&b, &machine, &program, &function, item, span)
+    irElementPlace(&b, &machine, &program, &function, id, item, span)
 }
 
 /// The place of an element, also when the sequence is a temporary.
@@ -738,6 +739,7 @@ fn irElementPlace(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
+    id u64,
     item firIndexExpression,
     span sourceSpan
 ) Option<irPlace> {
@@ -753,7 +755,8 @@ fn irElementPlace(
         sequence.count = b.hold(sequence.count)
     }
     const found = irWord(&b, &machine, &program, &function, item.index) else { return .None }
-    if !irLiterals(found, sequence.count) || found.literal >= sequence.count.literal {
+    const within = irLiterals(found, sequence.count) && found.literal < sequence.count.literal
+    if !within && !firExpressionProved(&function, id) {
         const index = irMaterialize(&b, found)
         const site = b.site(span, "index out of bounds")
         b.emit(irInstruction {

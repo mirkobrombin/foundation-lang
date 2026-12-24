@@ -195,7 +195,8 @@ fn irStoreValue(
     }
     const current = irLoad(&b, place, kind)
     const op = firUpdateOperator(item.operation)
-    const updated = irBinary(&b, op, kind, current, value, span) else { return false }
+    const proved = firExpressionProved(&function, item.target)
+    const updated = irBinary(&b, op, kind, current, value, proved, span) else { return false }
     irStore(&b, place, irWidth(kind), updated)
     true
 }
@@ -259,7 +260,8 @@ fn irAssign(
             }
             const op = firUpdateOperator(item.operation)
             const current = irValue { register = register }
-            const updated = irBinary(&b, op, kind, current, value, span) else {
+            const proved = firExpressionProved(&function, item.target)
+            const updated = irBinary(&b, op, kind, current, value, proved, span) else {
                 return false
             }
             b.move(register, updated)
@@ -379,7 +381,8 @@ fn irRecord(
             irProject(&b, &machine, &program, &function, item, &type, .Fields(first))
         }
         Index(item): {
-            irTakeElement(&b, &machine, &program, &function, item, &type, .Fields(first), span)
+            irTakeElement(
+                &b, &machine, &program, &function, id, item, &type, .Fields(first), span)
         }
         Call(item): {
             var call = item

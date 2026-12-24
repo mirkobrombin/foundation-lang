@@ -1,0 +1,104 @@
+package foundation.compiler
+
+/// A value that only the next instruction reads can pass through RAX. The
+/// emitter computes values of the frame there anyway, and leaves it alone
+/// between two instructions.
+fn irLinkable(instruction irInstruction) bool {
+    if instruction.real || instruction.target == 0 return false
+    match instruction.operation {
+        Copy: true
+        Extend: true
+        Add: true
+        Subtract: true
+        Multiply: true
+        And: true
+        Or: true
+        Xor: true
+        ShiftLeft: true
+        ShiftRight: true
+        Negate: true
+        Not: true
+        Divide: true
+        Load: true
+        Address: true
+        _: false
+    }
+}
+
+fn irSwaps(operation irOperation) bool {
+    match operation {
+        Add: true
+        And: true
+        Or: true
+        Xor: true
+        _: false
+    }
+}
+
+/// Whether an instruction reads its left operand before it writes RAX, no
+/// matter where its other operands live.
+fn irTakesOver(instruction irInstruction) bool {
+    if instruction.real return false
+    match instruction.operation {
+        Store: true
+        Set: true
+        Check: true
+        Branch: true
+        _: irLinkable(instruction)
+    }
+}
+
+/// Find the values that can pass through RAX, and return the registers.
+fn irFindLinks(&unit irUnit) wordTable {
+    var links = newWordTable()
+    // Reads and writes of every register; more than one of either rules it out.
+    var reads = zeroWords(unit.registers + 1)
+    var writes = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        writes.set(unit.parameters.at(i).register, 2)
+        i += 1
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        const instruction = irReadInstruction(&unit, i)
+        i += 1
+        writes.set(instruction.target, writes.at(instruction.target) + 1)
+        irOperands(&unit, instruction, &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            const operand = operands.at(k)
+            reads.set(operand, reads.at(operand) + 1)
+            k += 1
+        }
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var last u64 = 0
+        var at = block.start
+        while at < block.end {
+            var instruction = irReadInstruction(&unit, at)
+            at += 1
+            if match instruction.operation { Empty: true _: false } continue
+            if last != 0 && instruction.right == last && irSwaps(instruction.operation) &&
+                !instruction.real {
+                instruction.right = instruction.left
+                instruction.left = last
+                unit.instructions.set(at - 1, instruction)
+            }
+            if last != 0 && instruction.left == last && irTakesOver(instruction) {
+                discard links.add(last)
+            }
+            const target = instruction.target
+            last = 0
+            if irLinkable(instruction) && reads.at(target) == 1 && writes.at(target) == 1 {
+                last = target
+            }
+        }
+    }
+    links
+}

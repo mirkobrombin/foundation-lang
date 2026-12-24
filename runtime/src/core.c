@@ -6,6 +6,12 @@
 #include "foundation/runtime_core.h"
 #include "core_internal.h"
 
+/* The native backend writes programs for Linux only. */
+#if defined(__linux__) && !defined(FOUNDATION_FREESTANDING)
+#define FDN_FRAME_RECORDS
+#include <pthread.h>
+#endif
+
 #include <limits.h>
 
 #if defined(FDN_BYTE_THREAD_CACHE)
@@ -412,10 +418,127 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
 #endif
 }
 
+#if defined(FDN_FRAME_RECORDS)
+/* Generated code can leave the place of a call to a table next to it. Such a frame has two as
+   its native boundary, the start of the table as its package name and the distance to a record as
+   its line. A record counts its entries and lists them from the innermost call to the function
+   of the frame. Texts are distances from the word that holds them. */
+#define FDN_FRAME_RECORDED 2
+
+typedef struct fdn_frame_entry {
+    int32_t package_name;
+    int32_t function_name;
+    int32_t source_file;
+    uint32_t line;
+    uint32_t column;
+    uint32_t native_boundary;
+} fdn_frame_entry;
+
+static const char *fdn_frame_text(const int32_t *distance) {
+    return (const char *)distance + sizeof(*distance) + *distance;
+}
+
+static uint32_t fdn_frame_count(const fdn_frame *frame) {
+    if (frame->native_boundary != FDN_FRAME_RECORDED) {
+        return 1;
+    }
+    return *(const uint32_t *)(const void *)(frame->package_name + frame->line);
+}
+
+/* What a trace shows for one of the calls behind a frame, the innermost first. */
+static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
+    fdn_frame shown = *frame;
+    if (frame->native_boundary == FDN_FRAME_RECORDED) {
+        const char *record = frame->package_name + frame->line;
+        const fdn_frame_entry *entry =
+            (const fdn_frame_entry *)(const void *)(record + sizeof(uint32_t)) + index;
+        shown.package_name =
+            entry->native_boundary != 0 ? NULL : fdn_frame_text(&entry->package_name);
+        shown.function_name = fdn_frame_text(&entry->function_name);
+        shown.source_file = fdn_frame_text(&entry->source_file);
+        shown.line = entry->line;
+        shown.column = entry->column;
+        shown.native_boundary = (uint8_t)entry->native_boundary;
+    }
+    return shown;
+}
+
+typedef struct fdn_frame_copies {
+    fdn_frame *frames;
+    size_t capacity;
+} fdn_frame_copies;
+
+static _Thread_local fdn_frame_copies fdn_copied_frames;
+static pthread_once_t fdn_copied_frames_once = PTHREAD_ONCE_INIT;
+static pthread_key_t fdn_copied_frames_key;
+
+static void fdn_copied_frames_destroy(void *value) {
+    fdn_frame_copies *copies = value;
+    free(copies->frames);
+    copies->frames = NULL;
+    copies->capacity = 0;
+}
+
+static void fdn_copied_frames_initialize(void) {
+    if (pthread_key_create(&fdn_copied_frames_key, fdn_copied_frames_destroy) != 0) {
+        fdn_panic_cstr("cannot create the key of the frame copies");
+    }
+}
+
+/* A chain with one frame for every call, for native code that follows it. It lasts until the
+   thread asks again. */
+static fdn_frame *fdn_frame_copy(void) {
+    fdn_frame_copies *copies = &fdn_copied_frames;
+    const fdn_frame *frame;
+    size_t count = 0;
+    size_t at = 0;
+    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
+        count += fdn_frame_count(frame);
+    }
+    if (count > copies->capacity) {
+        fdn_frame *frames = realloc(copies->frames, count * sizeof(*frames));
+        if (frames == NULL) {
+            fdn_panic_cstr("out of memory");
+        }
+        copies->frames = frames;
+        copies->capacity = count;
+        (void)pthread_once(&fdn_copied_frames_once, fdn_copied_frames_initialize);
+        (void)pthread_setspecific(fdn_copied_frames_key, copies);
+    }
+    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
+        uint32_t index;
+        for (index = 0; index < fdn_frame_count(frame); ++index) {
+            copies->frames[at] = fdn_frame_read(frame, index);
+            copies->frames[at].previous = at + 1 < count ? &copies->frames[at + 1] : NULL;
+            ++at;
+        }
+    }
+    return copies->frames;
+}
+#elif !defined(FOUNDATION_FREESTANDING)
+static uint32_t fdn_frame_count(const fdn_frame *frame) {
+    (void)frame;
+    return 1;
+}
+
+static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
+    (void)index;
+    return *frame;
+}
+#endif
+
 fdn_frame *fdn_frame_current(void) {
 #if defined(FOUNDATION_FREESTANDING)
     return (fdn_frame *)fdn_hook_context()->fdn_reserved[0];
 #else
+#if defined(FDN_FRAME_RECORDS)
+    const fdn_frame *frame;
+    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
+        if (frame->native_boundary == FDN_FRAME_RECORDED) {
+            return fdn_frame_copy();
+        }
+    }
+#endif
     return fdn_frame_current_slot;
 #endif
 }
@@ -487,16 +610,18 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     }
     fputc('\n', stderr);
     for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
-        if (frame->native_boundary != 0) {
-            fprintf(stderr, "  at [native] %s (%s:%u:%u)\n",
-                    fdn_trace_value(frame->function_name), fdn_trace_value(frame->source_file),
-                    (unsigned int)frame->line,
-                    (unsigned int)frame->column);
-        } else {
-            fprintf(stderr, "  at %s.%s (%s:%u:%u)\n",
-                    fdn_trace_value(frame->package_name), fdn_trace_value(frame->function_name),
-                    fdn_trace_value(frame->source_file), (unsigned int)frame->line,
-                    (unsigned int)frame->column);
+        uint32_t index;
+        for (index = 0; index < fdn_frame_count(frame); ++index) {
+            const fdn_frame shown = fdn_frame_read(frame, index);
+            if (shown.native_boundary != 0) {
+                fprintf(stderr, "  at [native] %s (%s:%u:%u)\n",
+                        fdn_trace_value(shown.function_name), fdn_trace_value(shown.source_file),
+                        (unsigned int)shown.line, (unsigned int)shown.column);
+            } else {
+                fprintf(stderr, "  at %s.%s (%s:%u:%u)\n", fdn_trace_value(shown.package_name),
+                        fdn_trace_value(shown.function_name), fdn_trace_value(shown.source_file),
+                        (unsigned int)shown.line, (unsigned int)shown.column);
+            }
         }
     }
     fflush(stderr);
@@ -1006,6 +1131,30 @@ void foundation_runtime_memory_release(void *value, size_t size) {
     fdn_memory_release(value, size);
 }
 
+#if defined(FDN_MEMORY_THREAD_CACHE)
+/* Trade a small block for a cached one. Like realloc, this neither adds nor
+ * removes an allocation, so the counters stay as they are. */
+static FDN_ALWAYS_INLINE void *fdn_memory_exchange(void *value, size_t previous, size_t size) {
+    fdn_memory_bin *source = &fdn_cached_memory.bins[fdn_memory_class(size)];
+    fdn_memory_bin *target = &fdn_cached_memory.bins[fdn_memory_class(previous)];
+    fdn_memory_block *replacement = source->head;
+    fdn_memory_block *block = value;
+    if (replacement == NULL || block->owner == &fdn_cached_memory ||
+        target->count >= FDN_MEMORY_DEPTH || !fdn_cached_memory.registered) {
+        return NULL;
+    }
+    source->head = replacement->next;
+    source->count -= 1;
+    replacement->owner = NULL;
+    size_t length = previous < size ? previous : size;
+    /* A known upper bound makes GCC copy with REP MOVS, which starts slowly. */
+    __asm__("" : "+r"(length));
+    memcpy(replacement, value, length);
+    fdn_memory_cache_block(target, block);
+    return replacement;
+}
+#endif
+
 void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size) {
     if (value == NULL) return foundation_runtime_memory_allocate(size);
     if (previous <= FDN_MEMORY_LARGEST && size <= FDN_MEMORY_LARGEST &&
@@ -1014,6 +1163,12 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
     }
 #if !defined(FOUNDATION_FREESTANDING)
     if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) return realloc(value, size);
+#endif
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    if (FDN_LIKELY(previous <= FDN_MEMORY_LARGEST && size <= FDN_MEMORY_LARGEST)) {
+        void *exchanged = fdn_memory_exchange(value, previous, size);
+        if (FDN_LIKELY(exchanged != NULL)) return exchanged;
+    }
 #endif
     void *replacement = fdn_memory_allocate(size);
     if (replacement == NULL) return NULL;

@@ -1,0 +1,281 @@
+package foundation.compiler
+
+/// The blocks that lead to every block, as one list for each.
+struct irOrigins {
+    heads wordTable
+    // Pairs of a block and the rest of its list.
+    entries wordTable = newWordTable()
+}
+
+fn irListOrigins(&unit irUnit) irOrigins {
+    var origins = irOrigins { heads = zeroWords(unit.blocks.len()) }
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(target): {
+                    const next = origins.heads.at(target)
+                    const entry = origins.entries.add(id)
+                    discard origins.entries.add(next)
+                    origins.heads.set(target, entry + 1)
+                }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    origins
+}
+
+/// Mark the blocks of a loop that can still reach its head.
+fn irMarkStaying(&unit irUnit, &origins irOrigins, &staying wordTable, loop u64) void {
+    const head = unit.heads.at(loop - 1)
+    var pending = newWordTable()
+    discard pending.add(head)
+    staying.set(head, loop)
+    var next u64 = 0
+    while next < pending.len() {
+        const id = pending.at(next)
+        next += 1
+        var entry = origins.heads.at(id)
+        while entry != 0 {
+            const from = origins.entries.at(entry - 1)
+            entry = origins.entries.at(entry)
+            const block = irReadBlock(&unit, from)
+            if staying.at(from) == loop || !irInsideLoop(&unit, block.loop, loop) continue
+            staying.set(from, loop)
+            discard pending.add(from)
+        }
+    }
+}
+
+/// A loop counts its blocks as eight rounds. The ones that leave it for good run
+/// once, however often the loop does.
+fn irLightenBlock(&unit irUnit, id u64) void {
+    var block = irReadBlock(&unit, id)
+    if block.weight >= 8 { block.weight = block.weight / 8 }
+    unit.blocks.set(id, block)
+}
+
+/// Mark every block that control only reaches through the first one, as far as
+/// it belongs to the loop.
+fn irMarkBehind(
+    &unit irUnit,
+    &origins irOrigins,
+    &behind wordTable,
+    first u64,
+    loop u64
+) void {
+    var pending = newWordTable()
+    discard pending.add(first)
+    behind.set(first, first + 1)
+    var next u64 = 0
+    while next < pending.len() {
+        const block = irReadBlock(&unit, pending.at(next))
+        next += 1
+        var side u64 = 0
+        while side < 2 {
+            const target = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            const inner = irReadBlock(&unit, target).loop
+            if behind.at(target) == first + 1 || !irInsideLoop(&unit, inner, loop) continue
+            behind.set(target, first + 1)
+            discard pending.add(target)
+        }
+    }
+    // Another way into a block takes it out, and then what follows it.
+    var changed = true
+    while changed {
+        changed = false
+        next = 1
+        while next < pending.len() {
+            const id = pending.at(next)
+            next += 1
+            if behind.at(id) != first + 1 continue
+            var entry = origins.heads.at(id)
+            while entry != 0 {
+                const from = origins.entries.at(entry - 1)
+                entry = origins.entries.at(entry)
+                if behind.at(from) == first + 1 continue
+                behind.set(id, 0)
+                changed = true
+                break
+            }
+        }
+    }
+}
+
+/// Whether every loop is either completely behind the block or not at all.
+fn irWholeLoops(&unit irUnit, &behind wordTable, first u64, loops u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        var at = irReadBlock(&unit, id).loop
+        while at != 0 && at <= loops {
+            const head = unit.heads.at(at - 1)
+            if behind.at(head) == first + 1 && behind.at(id) != first + 1 return false
+            at = irLoopAt(&unit, at).parent
+        }
+    }
+    i = 0
+    while i < loops {
+        const head = unit.heads.at(i)
+        const edges = irLoopAt(&unit, i + 1)
+        i += 1
+        if behind.at(head) != first + 1 continue
+        if behind.at(edges.before) != first + 1 return false
+        if behind.at(edges.after) != first + 1 return false
+    }
+    true
+}
+
+/// Make a loop of its own of what follows a way out, so that its values can
+/// live in other places than those of the loop which it leaves.
+fn irSeparate(
+    &unit irUnit,
+    &origins irOrigins,
+    &behind wordTable,
+    &fresh wordTable,
+    first u64,
+    loop u64,
+    loops u64
+) void {
+    const entry = origins.heads.at(first)
+    if entry == 0 || origins.entries.at(entry) != 0 return
+    const from = origins.entries.at(entry - 1)
+    irMarkBehind(&unit, &origins, &behind, first, loop)
+    if !irWholeLoops(&unit, &behind, first, loops) return
+    var model = irReadBlock(&unit, first)
+    model.kept = true
+    model.loop = loop
+    const start = unit.instructions.add(irInstruction { operation = .Jump taken = first })
+    const before = irAddBlock(&unit, start, model, model.aside)
+    const last = irReadBlock(&unit, from).end - 1
+    var way = irReadInstruction(&unit, last)
+    if way.taken == first { way.taken = before }
+    if match way.operation { Branch: way.other == first _: false } { way.other = before }
+    unit.instructions.set(last, way)
+    const region = unit.loops.add(irLoopEdges {
+        parent = loop
+        before = before
+        after = 18446744073709551615
+    }) + 1
+    discard unit.heads.add(first)
+    discard fresh.add(first)
+    discard fresh.add(before)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        var block = irReadBlock(&unit, id)
+        if behind.at(id) != first + 1 || block.loop != loop continue
+        block.loop = region
+        unit.blocks.set(id, block)
+    }
+    i = 0
+    while i < loops {
+        var edges = irLoopAt(&unit, i + 1)
+        const head = unit.heads.at(i)
+        if edges.parent == loop && behind.at(head) == first + 1 {
+            edges.parent = region
+            unit.loops.set(i, edges)
+        }
+        i += 1
+    }
+}
+
+/// Find the code inside of loops that leaves them for good.
+fn irFindDepartures(&unit irUnit) void {
+    const loops = unit.loops.len()
+    var origins = irListOrigins(&unit)
+    var placed = zeroWords(unit.blocks.len())
+    var staying = zeroWords(unit.blocks.len())
+    var behind = zeroWords(unit.blocks.len())
+    var fresh = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        placed.set(id, 1)
+        i += 1
+    }
+    const count = unit.order.len()
+    var loop u64 = 1
+    while loop <= loops {
+        const head = unit.heads.at(loop - 1)
+        if placed.at(head) == 0 {
+            loop += 1
+            continue
+        }
+        irMarkStaying(&unit, &origins, &staying, loop)
+        i = 0
+        while i < count {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            if staying.at(id) == loop || !irInsideLoop(&unit, block.loop, loop) continue
+            irLightenBlock(&unit, id)
+            if block.cold || block.loop != loop continue
+            const entry = origins.heads.at(id)
+            if entry == 0 continue
+            const from = origins.entries.at(entry - 1)
+            if staying.at(from) != loop continue
+            irSeparate(&unit, &origins, &behind, &fresh, id, loop, loops)
+        }
+        loop += 1
+    }
+    if fresh.len() == 0 return
+    var order = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        var k u64 = 0
+        while k < fresh.len() {
+            const before = fresh.at(k + 1)
+            if fresh.at(k) == id { discard order.add(before) }
+            k += 2
+        }
+        discard order.add(id)
+    }
+    unit.order = order
+}
+
+/// Forget the regions after the first loops. Their blocks belong to what is
+/// around the loop which they leave.
+fn irReturnDepartures(&unit irUnit, loops u64) void {
+    if unit.loops.len() == loops return
+    var i u64 = 0
+    while i < unit.blocks.len() {
+        var block = irReadBlock(&unit, i)
+        block.loop = irOutsideRegions(&unit, block.loop, loops)
+        unit.blocks.set(i, block)
+        i += 1
+    }
+    var table = irLoopTable {}
+    var heads = newWordTable()
+    i = 0
+    while i < loops {
+        var edges = irLoopAt(&unit, i + 1)
+        edges.parent = irOutsideRegions(&unit, edges.parent, loops)
+        discard table.add(edges)
+        const head = unit.heads.at(i)
+        discard heads.add(head)
+        i += 1
+    }
+    unit.loops = table
+    unit.heads = heads
+}
+
+fn irOutsideRegions(&unit irUnit, loop u64, loops u64) u64 {
+    var at = loop
+    while at > loops {
+        const left = irLoopAt(&unit, at).parent
+        at = irLoopAt(&unit, left).parent
+    }
+    at
+}

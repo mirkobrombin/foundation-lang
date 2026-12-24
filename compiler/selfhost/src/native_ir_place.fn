@@ -35,6 +35,162 @@ fn irHasLoops(&unit irUnit) bool {
     false
 }
 
+/// The loop that a block ends with a test and a jump back, or zero when
+/// another common loop runs inside it.
+fn irLatchOf(&unit irUnit, id u64, &nested wordTable) u64 {
+    const block = irReadBlock(&unit, id)
+    if block.loop == 0 || block.cold || block.aside || nested.at(block.loop) != 0 return 0
+    const head = unit.heads.at(block.loop - 1)
+    if head == id return 0
+    const taken = irSuccessor(&unit, block, 0) else { return 0 }
+    const other = irSuccessor(&unit, block, 1) else { return 0 }
+    if (taken == head) == (other == head) return 0
+    block.loop
+}
+
+/// Weight of the jumps into every block, without those to the next block.
+fn irBlockJumps(&unit irUnit) wordTable {
+    var jumps = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold continue
+        const next = if i < unit.order.len() { unit.order.at(i) } else { unit.blocks.len() }
+        var side u64 = 0
+        while side < 2 {
+            const target = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if target != next { jumps.set(target, jumps.at(target) + block.weight) }
+        }
+    }
+    jumps
+}
+
+/// Where the end of a round starts: the first place of the blocks that lead
+/// straight to the latch and that other blocks of the loop jump to. Return the
+/// place of the latch plus one when there is none.
+fn irTailStart(&unit irUnit, latch u64, &jumps wordTable) u64 {
+    const last = unit.order.at(latch)
+    const loop = irReadBlock(&unit, last).loop
+    var place = latch
+    var size u64 = 0
+    while true {
+        const id = unit.order.at(place)
+        const block = irReadBlock(&unit, id)
+        size += block.end - block.start
+        if block.loop != loop || size > irTailLimit() || unit.heads.at(loop - 1) == id {
+            return latch + 1
+        }
+        if jumps.at(id) != 0 return place
+        if place == 0 return latch + 1
+        const before = unit.order.at(place - 1)
+        const leading = irReadBlock(&unit, before)
+        const target = irSuccessor(&unit, leading, 0) else { return latch + 1 }
+        if target != id || optionU64Present(irSuccessor(&unit, leading, 1)) return latch + 1
+        place -= 1
+    }
+    latch + 1
+}
+
+/// The end of a round that is short enough to exist more than once.
+fn irTailLimit() u64 { 8 }
+
+/// Append a copy of the end of a round as one block.
+fn irCopyTail(&unit irUnit, start u64, latch u64) u64 {
+    const first = unit.instructions.len()
+    const last = unit.order.at(latch)
+    var place = start
+    while place <= latch {
+        const id = unit.order.at(place)
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            at += 1
+            if place != latch && at == block.end break
+            discard unit.instructions.add(instruction)
+        }
+        place += 1
+    }
+    var model = irReadBlock(&unit, last)
+    model.weight = model.weight / 2
+    irAddBlock(&unit, first, model, false)
+}
+
+/// Give every block that jumps to the end of a round a copy of it. A round then
+/// ends where it is, and the processor sees which way led to the test. Return
+/// whether anything changed.
+fn irCopyTails(&unit irUnit) bool {
+    if unit.loops.len() == 0 return false
+    var nested = zeroWords(unit.loops.len() + 1)
+    var i u64 = 1
+    while i <= unit.loops.len() {
+        const edges = irLoopAt(&unit, i)
+        const first = unit.heads.at(i - 1)
+        const head = irReadBlock(&unit, first)
+        if !head.cold && !head.aside { nested.set(edges.parent, 1) }
+        i += 1
+    }
+    var jumps = irBlockJumps(&unit)
+    // One more than the first place and the latch of every tail, by its first block.
+    var tails = zeroWords(unit.blocks.len())
+    var ends = zeroWords(unit.blocks.len())
+    var found = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        if irLatchOf(&unit, id, &nested) != 0 {
+            const start = irTailStart(&unit, i, &jumps)
+            if start <= i {
+                const first = unit.order.at(start)
+                tails.set(first, start + 1)
+                ends.set(first, i + 1)
+                found = true
+            }
+        }
+        i += 1
+    }
+    if !found return false
+    var order = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        discard order.add(id)
+        if block.cold || block.end == block.start continue
+        const next = if i < unit.order.len() { unit.order.at(i) } else { unit.blocks.len() }
+        var last = irReadInstruction(&unit, block.end - 1)
+        const taken = irTailAt(&unit, &tails, block, 0, next)
+        const other = irTailAt(&unit, &tails, block, 1, next)
+        if (taken == 0) == (other == 0) continue
+        const target = if taken != 0 { last.taken } else { last.other }
+        const copy = irCopyTail(&unit, taken + other - 1, ends.at(target) - 1)
+        if taken != 0 { last.taken = copy } else { last.other = copy }
+        unit.instructions.set(block.end - 1, last)
+        discard order.add(copy)
+    }
+    unit.order = order
+    true
+}
+
+/// The start of the tail that one side of a block jumps to, plus one, or zero.
+fn irTailAt(
+    &unit irUnit,
+    &tails wordTable,
+    block irBlock,
+    side u64,
+    next u64
+) u64 {
+    const target = irSuccessor(&unit, block, side) else { return 0 }
+    if target == next return 0
+    const found = irReadBlock(&unit, target)
+    if found.loop != block.loop return 0
+    tails.at(target)
+}
+
 /// Weight of the jumps into every block. Both sides of a branch count half
 /// unless one of them is rare.
 fn irLandings(&unit irUnit) wordTable {

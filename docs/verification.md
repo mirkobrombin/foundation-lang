@@ -178,7 +178,7 @@ The report is deterministic for identical inputs. A failure to write it is repor
 
 When an index bounds obligation or a supported arithmetic range obligation is discharged,
 the compiler marks the source expression and the corresponding FIR expression as proved.
-The LLVM and C11 backends then emit the unchecked operation. Unproved or unsupported
+The LLVM, C11 and Forge backends then emit the unchecked operation. Unproved or unsupported
 operations keep their runtime checks. The JavaScript backend keeps its runtime checks in
 kernel 1.
 

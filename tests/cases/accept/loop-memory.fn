@@ -1,0 +1,92 @@
+package main
+
+import std.memory
+
+struct Queue {
+    head u64
+    count u64
+}
+
+fn sumWhile(&queue Queue, words *u64) u64 {
+    var sum u64 = 0
+    // SAFETY: The caller passes sixteen words, and every place is below sixteen.
+    unsafe {
+        while queue.count > 0 {
+            const at = queue.head % 16
+            sum += *(words + usize.From(at))
+            *(words + usize.From((at + 1) % 16)) = sum % 7
+            queue.head += 1
+            queue.count -= 1
+        }
+    }
+    sum
+}
+
+fn shift(from *u64, to *u64, count usize) void {
+    var i usize = 0
+    // SAFETY: The caller keeps count words after both pointers.
+    unsafe {
+        while i < count {
+            *(to + i) = *(from + i) + 1
+            i += 1
+        }
+    }
+}
+
+fn scaled(values [u64], divisor u64, rounds u64) u64 {
+    var i u64 = 0
+    var sum u64 = 0
+    while i < rounds {
+        sum += values[0] + 100 / divisor
+        i += 1
+    }
+    sum
+}
+
+fn find(values [u64], wanted u64) u64 {
+    var a u64 = 1
+    var b u64 = 2
+    var c u64 = 3
+    for value in values {
+        if value == wanted {
+            a = a * 3 + b
+            b = b * 5 + c
+            c = c * 7 + a
+            return a ^ b ^ c
+        }
+        a = b
+        b = c
+        c = a + value
+    }
+    a + b + c
+}
+
+fn main() i32 {
+    // SAFETY: Every place stays inside the sixteen words, released once.
+    unsafe {
+        const words = pointerCast<*u64>(memory.Allocate(128))
+        var i usize = 0
+        while i < 16 {
+            *(words + i) = 3
+            i += 1
+        }
+        var queue = Queue { head = 14 count = 40 }
+        if sumWhile(&queue, words) != 185 return 1
+        i = 0
+        while i < 16 {
+            *(words + i) = 0
+            i += 1
+        }
+        shift(words, words + 1, 15)
+        if *(words + 15) != 15 return 2
+        memory.Release(pointerCast<*void>(words), 128)
+    }
+    const none [0]u64 = []
+    if scaled(none, 0, 0) != 0 return 3
+    const some [3]u64 = [4, 9, 2]
+    if scaled(some, 5, 3) != 72 return 4
+    if find(some, 2) != 70 return 5
+    if find(some, 8) != 26 return 6
+    print("loops ok")
+    0
+}

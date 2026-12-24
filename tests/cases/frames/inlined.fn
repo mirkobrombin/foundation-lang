@@ -1,0 +1,70 @@
+extern c fn readClock(p *i64) i64 as time
+extern c fn absolute(value i32) i32 as abs
+
+struct Pair {
+    a u64
+    b u64
+}
+
+fn leaf(value u64, limit u64) u64 {
+    if value > limit { panic("above the limit") }
+    value - 1
+}
+
+fn touch(value u64) u64 {
+    // SAFETY: A null place asks for the result only.
+    unsafe {
+        const now = readClock(null<*i64>())
+        if now == 0 return value
+    }
+    leaf(value, 90)
+}
+
+fn middle(pair Pair, step u64) u64 {
+    const first = touch(pair.a + step)
+    const second = touch(pair.b)
+    first + second
+}
+
+fn quotient(a i32, b i32) i32 {
+    // SAFETY: The function has no other effect.
+    unsafe {
+        const size = absolute(b)
+        return a / (size - 3)
+    }
+}
+
+fn walk(mode u64) u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    while i < 100 {
+        if i == 40 && mode == 1 { sum = sum + middle(Pair { a = 60 b = 7 }, i) }
+        if i == 41 && mode == 2 { sum = sum + middle(Pair { a = 0 b = 0 }, 0) }
+        if i == 42 && mode == 3 {
+            discard quotient(7, -3)
+        }
+        if i == 43 && mode == 4 {
+            var j u64 = 5
+            while j > 1 {
+                j = leaf(j, 4)
+            }
+            break
+        }
+        sum = sum + touch(i % 80 + 1)
+        i += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    var mode u64 = 0
+    for value in args {
+        if value == "sum" { mode = 1 }
+        if value == "wrap" { mode = 2 }
+        if value == "divide" { mode = 3 }
+        if value == "loop" { mode = 4 }
+    }
+    if walk(mode) == 3 return 1
+    print("inlined ok")
+    0
+}

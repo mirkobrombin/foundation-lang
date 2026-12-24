@@ -142,13 +142,134 @@ fn irLearn(&proof irProof, instruction irInstruction, condition u64) void {
     if condition == 0x85 && literal == 0 { irProve(&proof, left, wide, false, true) }
 }
 
+/// What a definition says about a fact of its target. The facts of the left and
+/// of the right operand can prove it, each of them alone.
+struct irReason {
+    holds bool = false
+    left bool = false
+    right bool = false
+}
+
+/// A literal that is not the value which the fact excludes.
+fn irLiteralProves(literal u64, fact irFact) bool {
+    const value = if fact.wide { literal } else { literal % 4294967296 }
+    value != irLimit(fact.wide, fact.signed, fact.above)
+}
+
+/// How an instruction can prove a fact of the register it writes.
+fn irReasonFor(instruction irInstruction, fact irFact) irReason {
+    if instruction.real || instruction.memory return irReason {}
+    const literal = instruction.right == 0
+    const checked = instruction.trap == 0x82 && !fact.signed && instruction.wide == fact.wide
+    match instruction.operation {
+        Copy: {
+            if fact.wide && !instruction.wide return irReason {}
+            if instruction.left != 0 return irReason { left = true }
+            return irReason { holds = irLiteralProves(instruction.literal, fact) }
+        }
+        // A sum without overflow is at least as large as both of its parts.
+        Add: {
+            if !checked || !fact.above return irReason {}
+            return irReason {
+                holds = literal && irLiteralProves(instruction.literal, fact)
+                left = true
+                right = !literal
+            }
+        }
+        // A difference without overflow is at most as large as its left side.
+        Subtract: {
+            if !checked || fact.above return irReason {}
+            return irReason {
+                holds = literal && irLiteralProves(instruction.literal, irFact {
+                    register = 0
+                    wide = fact.wide
+                    signed = false
+                    above = true
+                })
+                left = true
+            }
+        }
+        And: {
+            if fact.signed || fact.above || instruction.wide != fact.wide return irReason {}
+            return irReason {
+                holds = literal && irLiteralProves(instruction.literal, fact)
+                left = true
+                right = !literal
+            }
+        }
+        Or: {
+            if fact.signed || !fact.above || instruction.wide != fact.wide return irReason {}
+            return irReason {
+                holds = literal && irLiteralProves(instruction.literal, fact)
+                left = true
+                right = !literal
+            }
+        }
+        ShiftRight: {
+            if fact.signed || fact.above || instruction.signed || instruction.wide != fact.wide {
+                return irReason {}
+            }
+            return irReason { holds = literal && instruction.literal != 0 left = true }
+        }
+        Load: {
+            return irReason {
+                holds = !fact.signed && !fact.above && fact.wide && !instruction.signed &&
+                    instruction.width < 8
+            }
+        }
+        _: {}
+    }
+    irReason {}
+}
+
+fn irProven(&proof irProof, fact irFact, register u64) bool {
+    var asked = fact
+    asked.register = register
+    const at = irFindFact(&proof, asked)
+    at != 0 && irHasBit(&proof.state, 0, at - 1)
+}
+
+/// Replace what is known about the target of an instruction.
+fn irDefine(&proof irProof, instruction irInstruction) void {
+    if instruction.target == 0 return
+    // The operands can be the target itself, so every answer comes first.
+    var held u64 = 0
+    var place u64 = 0
+    var at = proof.heads.at(instruction.target)
+    while at != 0 {
+        const fact = irFactAt(&proof, at - 1)
+        const reason = irReasonFor(instruction, fact)
+        const proven = reason.holds ||
+            reason.left && irProven(&proof, fact, instruction.left) ||
+            reason.right && irProven(&proof, fact, instruction.right)
+        if proven { held = held | (irBit() << place) }
+        place += 1
+        at = proof.links.at(at - 1)
+    }
+    irForget(&proof, instruction.target)
+    if held == 0 return
+    place = 0
+    at = proof.heads.at(instruction.target)
+    while at != 0 {
+        if ((held >> place) & 1) != 0 { irSetBit(&proof.state, 0, at - 1) }
+        place += 1
+        at = proof.links.at(at - 1)
+    }
+}
+
 fn irAdvance(&proof irProof, instruction irInstruction) void {
     match instruction.operation {
         // The opposite condition holds after a check that did not fail.
         Check: irLearn(&proof, instruction, instruction.trap ^ 1)
-        _: {}
+        _: {
+            // So does the fact that a step by one needed.
+            match irNeededFact(instruction) {
+                Some(fact): irProve(&proof, fact.register, fact.wide, fact.signed, fact.above)
+                None: {}
+            }
+        }
     }
-    irForget(&proof, instruction.target)
+    irDefine(&proof, instruction)
 }
 
 /// Meet the state at the end of a block with what its successor knows.
@@ -193,27 +314,63 @@ fn irProveBlock(&unit irUnit, &proof irProof, id u64) bool {
     }
 }
 
-/// Number the facts that the steps of the unit need.
+fn irAddFact(&proof irProof, fact irFact) void {
+    if fact.register == 0 || irFindFact(&proof, fact) != 0 return
+    const index = proof.facts.add(fact)
+    discard proof.links.add(proof.heads.at(fact.register))
+    proof.heads.set(fact.register, index + 1)
+}
+
+/// Facts beyond this number cost more time than they save.
+fn irFactLimit() u64 { 512 }
+
+/// Number the facts that the steps of the unit need, and the ones that can
+/// prove those where a register takes its value from another one.
 fn irGatherFacts(&unit irUnit, &proof irProof) void {
     proof.heads = zeroWords(unit.registers + 1)
     var i u64 = 0
     while i < unit.instructions.len() {
         match irNeededFact(irReadInstruction(&unit, i)) {
-            Some(fact): {
-                if irFindFact(&proof, fact) == 0 {
-                    const index = proof.facts.add(fact)
-                    discard proof.links.add(proof.heads.at(fact.register))
-                    proof.heads.set(fact.register, index + 1)
-                }
-            }
+            Some(fact): irAddFact(&proof, fact)
             None: {}
         }
         i += 1
     }
+    if proof.facts.len() == 0 return
+    // The definitions of every register, as a list from its last one.
+    var last = zeroWords(unit.registers + 1)
+    var before = zeroWords(unit.instructions.len())
+    i = 0
+    while i < unit.instructions.len() {
+        const target = irReadInstruction(&unit, i).target
+        if target != 0 {
+            before.set(i, last.at(target))
+            last.set(target, i + 1)
+        }
+        i += 1
+    }
+    var next u64 = 0
+    while next < proof.facts.len() && proof.facts.len() < irFactLimit() {
+        const fact = irFactAt(&proof, next)
+        next += 1
+        var at = last.at(fact.register)
+        while at != 0 {
+            const instruction = irReadInstruction(&unit, at - 1)
+            const reason = irReasonFor(instruction, fact)
+            if !reason.holds {
+                var source = fact
+                source.register = instruction.left
+                if reason.left { irAddFact(&proof, source) }
+                source.register = instruction.right
+                if reason.right { irAddFact(&proof, source) }
+            }
+            at = before.at(at - 1)
+        }
+    }
 }
 
-/// Drop the overflow check of a step by one where every path to it has just
-/// compared the register, as a loop does with its counter.
+/// Drop the overflow check of a step by one where every path to it proves that
+/// the step stays in range, as the test of a loop does for its counter.
 fn irDropChecks(&unit irUnit) void {
     var proof = irProof {}
     irGatherFacts(&unit, &proof)
@@ -249,13 +406,14 @@ fn irDropChecks(&unit irUnit) void {
         proof.open(id)
         var at = block.start
         while at < block.end {
-            var instruction = irReadInstruction(&unit, at)
+            const instruction = irReadInstruction(&unit, at)
             match irNeededFact(instruction) {
                 Some(fact): {
                     const bit = irFindFact(&proof, fact) - 1
                     if irHasBit(&proof.state, 0, bit) {
-                        instruction.trap = 0
-                        unit.instructions.set(at, instruction)
+                        var plain = instruction
+                        plain.trap = 0
+                        unit.instructions.set(at, plain)
                     }
                 }
                 None: {}

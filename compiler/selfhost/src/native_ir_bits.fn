@@ -246,7 +246,8 @@ fn irAssignBits(
         const held = b.hold(word)
         const current = irReadBits(&b, place, found.storage)
         const op = firUpdateOperator(item.operation)
-        const updated = irBinary(&b, op, kind, current, held, span) else { return false }
+        const proved = firExpressionProved(&function, item.target)
+        const updated = irBinary(&b, op, kind, current, held, proved, span) else { return false }
         value = updated
     }
     if !b.open return true

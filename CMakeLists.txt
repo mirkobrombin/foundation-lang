@@ -10,7 +10,7 @@ endif()
 if(FOUNDATION_WITH_LLVM AND FOUNDATION_HOST_BOOTSTRAP_BACKEND STREQUAL "native")
     message(FATAL_ERROR "Native host bootstrap requires FOUNDATION_WITH_LLVM=OFF")
 endif()
-project(foundation_lang VERSION 1.6.1 LANGUAGES C)
+project(foundation_lang VERSION 1.7.0 LANGUAGES C)
 if(FOUNDATION_WITH_LLVM)
     enable_language(CXX)
 endif()
@@ -1509,12 +1509,17 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/retired-source-extension
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-retired-source-extension.cmake
     )
+    set(verification_forge OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        set(verification_forge ON)
+    endif()
     add_test(
         NAME compiler.verification
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/verification
+            -DFORGE=${verification_forge}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-verification.cmake
     )
     if(FOUNDATION_V2_SOURCE)
@@ -8773,7 +8778,7 @@ if(BUILD_TESTING)
     set(agreement_sources "")
     foreach(program IN ITEMS accept/value-places accept/temporary-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
-            accept/float-order
+            accept/float-order accept/loop-memory
             selfhost/once-closure selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable)
         list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
@@ -8796,6 +8801,16 @@ if(BUILD_TESTING)
             -DMODES=store,early,late,count,box
             -DBACKENDS=${agreement_backends}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frame-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.inlined-frame-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/inlined.fn
+            -DMODES=sum,wrap,divide,loop
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/inlined-frame-traces-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

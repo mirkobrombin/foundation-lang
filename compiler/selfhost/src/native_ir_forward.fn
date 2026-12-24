@@ -1,0 +1,106 @@
+package foundation.compiler
+
+/// Which register each one is a copy of, within a block.
+struct irCopies {
+    sources wordTable
+    // How often each register changed, and that number when a copy was made.
+    changes wordTable
+    made wordTable
+    // Registers that a debugger shows keep their copies, and values of loops
+    // can return to the register which they came from.
+    pinned wordTable
+    fixed wordTable
+}
+
+fn irPinNames(&unit irUnit, &copies irCopies) void {
+    var i u64 = 0
+    while i < unit.names.len() {
+        const form = unit.names.at(i + 2)
+        const first = unit.names.at(i + 3)
+        const count = unit.names.at(i + 4)
+        i += 6
+        if form != 1 && form != 2 continue
+        var k u64 = 0
+        while k < count && first + k < copies.pinned.len() {
+            copies.pinned.set(first + k, 1)
+            k += 1
+        }
+    }
+    i = 0
+    while i < unit.splits.len() {
+        const split = unit.splits.at(i)
+        copies.fixed.set(split, 1)
+        i += 2
+    }
+}
+
+fn irSourceOf(&copies irCopies, register u64) u64 {
+    if register == 0 return 0
+    const source = copies.sources.at(register)
+    if source == 0 || copies.changes.at(source) != copies.made.at(register) return register
+    source
+}
+
+fn irChanged(&copies irCopies, register u64) void {
+    if register == 0 return
+    copies.sources.set(register, 0)
+    const count = copies.changes.at(register) + 1
+    copies.changes.set(register, count)
+}
+
+/// Read the source of a copy in place of the copy while both hold the same.
+fn irForwardCopies(&unit irUnit) void {
+    const count = unit.registers + 1
+    var copies = irCopies {
+        sources = zeroWords(count)
+        changes = zeroWords(count)
+        made = zeroWords(count)
+        pinned = zeroWords(count)
+        fixed = zeroWords(count)
+    }
+    irPinNames(&unit, &copies)
+    var touched = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var instruction = irReadInstruction(&unit, at)
+            instruction.left = irSourceOf(&copies, instruction.left)
+            instruction.right = irSourceOf(&copies, instruction.right)
+            instruction.index = irSourceOf(&copies, instruction.index)
+            unit.instructions.set(at, instruction)
+            at += 1
+            if match instruction.operation { Call: true _: false } {
+                const call = irReadCall(&unit, instruction.call)
+                var k u64 = 0
+                while k < irCallWords(call) {
+                    var value = irReadArgument(&unit, call.first + k)
+                    value.register = irSourceOf(&copies, value.register)
+                    unit.arguments.set(call.first + k, value)
+                    k += 1
+                }
+            }
+            const target = instruction.target
+            irChanged(&copies, target)
+            const source = instruction.left
+            if !match instruction.operation { Copy: true _: false } || source == 0 ||
+                source == target || !instruction.wide || copies.pinned.at(target) != 0 ||
+                copies.fixed.at(source) != 0 ||
+                unit.isReal(source) != unit.isReal(target) continue
+            copies.sources.set(target, source)
+            const version = copies.changes.at(source)
+            copies.made.set(target, version)
+            discard touched.add(target)
+        }
+        var k u64 = 0
+        while k < touched.len() {
+            const register = touched.at(k)
+            copies.sources.set(register, 0)
+            k += 1
+        }
+        touched.clear()
+    }
+}

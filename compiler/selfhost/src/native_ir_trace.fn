@@ -1,0 +1,169 @@
+package foundation.compiler
+
+import std.text
+
+/// The places of the calls of a function, which a trace reads from a table
+/// behind its code. A record starts with the number of its entries and lists
+/// them from the innermost call to the function itself. A frame holds the start
+/// of the table and the distance to a record.
+struct irTraceTable {
+    // Where the code needs the start of the table.
+    uses wordTable = newWordTable()
+    // Sites with a record, and the distance to the record plus one by site.
+    sites wordTable = newWordTable()
+    places wordTable = newWordTable()
+    size u64 = 0
+
+    fn start(&self, sites u64) void {
+        self.uses.clear()
+        self.sites.clear()
+        self.places = zeroWords(sites + 1)
+        // The first record has no site: it is the declaration of the function.
+        self.size = 4 + irTraceEntrySize()
+    }
+}
+
+fn irTraceEntrySize() u64 { 24 }
+
+/// The distance to the record of a site.
+fn irRecordOf(&table irTraceTable, &unit irUnit, site u64) u64 {
+    const known = table.places.at(site)
+    if known != 0 return known - 1
+    var entries u64 = 1
+    var scope = irSiteAt(&unit, site).scope
+    while scope != 0 {
+        entries += 1
+        const caller = irScopeCaller(&unit, scope)
+        scope = irSiteAt(&unit, caller).scope
+    }
+    const place = table.size
+    table.size += 4 + entries * irTraceEntrySize()
+    table.places.set(site, place + 1)
+    discard table.sites.add(site)
+    place
+}
+
+fn irScopeCaller(&unit irUnit, scope u64) u64 {
+    const found = unit.scopes.take(scope - 1) else { panic("register scope is missing") }
+    const caller = found.caller
+    unit.scopes.restore(scope - 1, $found)
+    caller
+}
+
+/// Whether the innermost call of a site enters C.
+fn irEntersC(&unit irUnit, site u64) bool {
+    const scope = irSiteAt(&unit, site).scope
+    if scope == 0 return false
+    const found = unit.scopes.take(scope - 1) else { panic("register scope is missing") }
+    const native = found.native
+    unit.scopes.restore(scope - 1, $found)
+    native
+}
+
+/// Point the linked frame at the record of a site.
+fn irLocateRecord(&w irWriter, &machine nativeMachine, &unit irUnit, site u64) void {
+    const place = irRecordOf(&w.trace, &unit, site)
+    x64(&machine, 0xf045c7, 3)
+    x64(&machine, place, 4)
+}
+
+/// Leave the place of a call in the linked frame.
+fn irLocateCall(&w irWriter, &machine nativeMachine, &unit irUnit, site u64) void {
+    if !unit.library {
+        irLocateRecord(&w, &machine, &unit, site)
+        return
+    }
+    const span = irSiteAt(&unit, site).span
+    x64Location(&machine, span)
+}
+
+fn irRecordText(&machine nativeMachine, value String) void {
+    const at = machine.stream.len()
+    machine.sites.literals.add(value, at)
+    x64(&machine, 0, 4)
+}
+
+fn irRecordEntry(
+    &machine nativeMachine,
+    module String,
+    name String,
+    file String,
+    span sourceSpan,
+    native bool
+) void {
+    irRecordText(&machine, if module == "" { "main" } else { text.Copy(module) })
+    irRecordText(&machine, name)
+    irRecordText(&machine, file)
+    x64SourceLine(&machine, span.line)
+    x64(&machine, span.column, 4)
+    x64(&machine, if native { 1 } else { 0 }, 4)
+}
+
+fn irRecordFunction(
+    &machine nativeMachine,
+    &function firFunction,
+    input String,
+    span sourceSpan
+) void {
+    const file = if function.sourcePath == "" { text.Copy(input) } else {
+        text.Copy(function.sourcePath)
+    }
+    const name = cTraceFunctionName(&function)
+    irRecordEntry(&machine, function.packageName, name, file, span, false)
+}
+
+/// Write the entries of a site, the innermost call first.
+fn irRecordSite(
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String,
+    site u64
+) void {
+    var at = site
+    while true {
+        const place = irSiteAt(&unit, at)
+        if place.scope == 0 {
+            irRecordFunction(&machine, &function, input, place.span)
+            return
+        }
+        const found = unit.scopes.take(place.scope - 1) else { panic("register scope is missing") }
+        irRecordEntry(&machine, found.module, found.name, found.file, place.span, found.native)
+        at = found.caller
+        unit.scopes.restore(place.scope - 1, $found)
+    }
+}
+
+/// Write the table after the code that points at it.
+fn irWriteRecords(
+    &w irWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String
+) void {
+    if w.trace.uses.len() == 0 return
+    var i u64 = 0
+    while i < w.trace.uses.len() {
+        x64PatchHere(&machine, w.trace.uses.at(i))
+        i += 1
+    }
+    const start = machine.stream.len()
+    x64(&machine, 1, 4)
+    const declared = function.sourceSpan
+    irRecordFunction(&machine, &function, input, declared)
+    i = 0
+    while i < w.trace.sites.len() {
+        const site = w.trace.sites.at(i)
+        i += 1
+        const end = if i < w.trace.sites.len() {
+            w.trace.places.at(w.trace.sites.at(i)) - 1
+        } else { w.trace.size }
+        const at = w.trace.places.at(site) - 1
+        x64(&machine, (end - at - 4) / irTraceEntrySize(), 4)
+        irRecordSite(&machine, &unit, &function, input, site)
+    }
+    if machine.stream.len() - start != w.trace.size {
+        panic("trace table has the wrong size")
+    }
+}

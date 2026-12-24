@@ -1006,6 +1006,7 @@ fn irAllocate(&unit irUnit) irAllocation {
         rows = irNowhere(unit.arm) * (if unit.reals.len() == 0 { 1 } else { 2 }) + 1
         arm = unit.arm
     }
+    var links = if unit.arm || unit.resident { newWordTable() } else { irFindLinks(&unit) }
     irBuildSegments(&unit, &plan)
     var busy = newWordTable()
     var known = newWordTable()
@@ -1019,6 +1020,12 @@ fn irAllocate(&unit irUnit) irAllocation {
         plan.slots = zeroWords(unit.registers + 1)
         plan.slotCount = 0
         plan.saved = 0
+        var link u64 = 0
+        while link < links.len() {
+            const register = links.at(link)
+            plan.homes.set(register, 1)
+            link += 1
+        }
         var occupied = irOccupied { words = words bits = zeroWords(words * plan.rows) }
         irReserveClobbers(&occupied, &busy, &known)
         irAssignHomes(&unit, &plan, &demand, &sorted, &occupied,
@@ -1180,6 +1187,7 @@ fn irAssignHomes(
     while i < sorted.len() {
         const register = sorted.at(i)
         i += 1
+        if allocation.homes.at(register) != 0 continue
         const crossed = irCrossingCost(&allocation, &demand, register)
         irHintBonuses(&allocation, &demand, register, &bonuses)
         const weight = demand.weights.at(register)

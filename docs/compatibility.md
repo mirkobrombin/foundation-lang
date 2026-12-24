@@ -109,6 +109,13 @@ checked operations, so at every point where a trace or native code can read them
 values as before. Freestanding code keeps the chain in the hook context and still calls the
 out-of-line functions.
 
+Programs that Forge builds for x86-64 link one frame for each function on the stack and describe its
+calls in read-only data. Such a frame holds 2 in `native_boundary`. The runtime reads the calls from
+the data when it prints a trace, and `fdn_frame_current` returns an expanded copy of the chain that
+stays valid until the next call on the same thread, so native code sees ordinary frames. Read the
+chain through `fdn_frame_current` instead of the slot. Libraries and ARM64 programs keep one linked
+frame for each call.
+
 PII minor 5 records the targets that the package manifest declares as a sorted `targets` array after
 `target`. An interface for a package without `target` directives omits the field and keeps its
 minor level and bytes.

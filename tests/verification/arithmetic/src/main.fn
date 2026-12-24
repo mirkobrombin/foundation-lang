@@ -1,0 +1,72 @@
+package verification.arithmetic
+
+@proved
+fn sum(a i8, b i8) i8
+requires a >= -60 && a <= 60 && b >= -60 && b <= 60
+ensures result == a + b
+{
+    a + b
+}
+
+@proved
+fn distance(a u8, b u8) u8
+requires a >= b
+ensures result == a - b
+{
+    a - b
+}
+
+@proved
+fn triple(value i32) i32
+requires value > -1000 && value < 1000
+ensures result == value * 3
+{
+    value * 3
+}
+
+@proved
+fn opposite(value i32) i32
+requires value > -1000 && value < 1000
+ensures result == 0 - value
+{
+    -value
+}
+
+@proved
+fn quotient(value u32, divisor u32) u32
+requires divisor > 0
+{
+    value / divisor
+}
+
+@proved
+fn remainder(value u32, divisor u32) u32
+requires divisor > 0
+{
+    value % divisor
+}
+
+@proved
+fn advance(value u16) u16
+requires value < 1000
+ensures result == value + 7
+{
+    var next u16 = value
+    next += 7
+    next
+}
+
+@proved
+fn main() i32 {
+    if sum(-60, 19) != -41 return 1
+    if sum(60, 60) != 120 return 2
+    if distance(255, 1) != 254 return 3
+    if distance(9, 9) != 0 return 4
+    if triple(-999) != -2997 return 5
+    if opposite(77) != -77 return 6
+    if opposite(-5) != 5 return 7
+    if quotient(4000000000, 7) != 571428571 return 8
+    if remainder(4000000000, 7) != 3 return 9
+    if advance(999) != 1006 return 10
+    0
+}

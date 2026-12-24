@@ -146,6 +146,36 @@ if(plain_check EQUAL -1)
     message(FATAL_ERROR "plain Language 1 index lost its runtime bounds check")
 endif()
 
+# Forge names the failed check in the object only when it keeps the check.
+if(FORGE)
+    foreach(project IN ITEMS report elision_plain)
+        execute_process(
+            COMMAND "${COMPILER}" emit-native "${ROOT}/tests/verification/${project}"
+                -o "${WORK}/${project}.o"
+            RESULT_VARIABLE native_status
+            ERROR_VARIABLE native_error
+        )
+        if(NOT native_status EQUAL 0)
+            message(FATAL_ERROR "emit-native failed for ${project}\n${native_error}")
+        endif()
+        file(STRINGS "${WORK}/${project}.o" native_check REGEX "index out of bounds")
+        if(project STREQUAL "report" AND native_check)
+            message(FATAL_ERROR "proved index still has a bounds check in the Forge object")
+        endif()
+        if(project STREQUAL "elision_plain" AND NOT native_check)
+            message(FATAL_ERROR "plain index lost its bounds check in the Forge object")
+        endif()
+    endforeach()
+    execute_process(
+        COMMAND "${COMPILER}" run "${ROOT}/tests/verification/arithmetic" --backend forge
+        RESULT_VARIABLE native_status
+        ERROR_VARIABLE native_error
+    )
+    if(NOT native_status EQUAL 0)
+        message(FATAL_ERROR "verified program failed with Forge\n${native_error}")
+    endif()
+endif()
+
 # PII minor 7 records specifications and leaves Language 1 output unchanged.
 set(pii_language2 "${WORK}/pii-language2.json")
 execute_process(
