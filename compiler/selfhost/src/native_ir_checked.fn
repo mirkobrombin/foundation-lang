@@ -83,17 +83,6 @@ fn irErrorLocal(&function firFunction, local u64) bool {
     false
 }
 
-fn irFits(&b irBuilder, value irValue, kept irValue, wide bool, bad u64) void {
-    const good = b.reserve(b.weight, false)
-    irBranch(&b, irComparison {
-        condition = 0x84
-        wide = wide
-        left = value
-        right = kept
-    }, good, bad)
-    b.begin(good)
-}
-
 /// Leave for the failing block unless the target can hold the integer.
 fn irFitInteger(
     &b irBuilder,
@@ -102,41 +91,22 @@ fn irFitInteger(
     target semanticTypeKind,
     bad u64
 ) irValue {
-    const from = newSemanticType(source)
-    const to = newSemanticType(target)
-    var origin = from
-    var destination = to
-    const range = firConversionRange(&origin, &destination, 64)
-    var word = value
-    if !irWide(source) {
-        word = b.define(irInstruction {
-            operation = .Extend
-            signed = semanticSignedKind(source)
-            width = 4
-            left = value.register
-        })
-    }
-    if !range.lower && !range.upper return word
-    if irWide(target) {
+    var from = newSemanticType(source)
+    var to = newSemanticType(target)
+    const range = firConversionRange(&from, &to, 64)
+    if range.lower || range.upper {
         const good = b.reserve(b.weight, false)
-        irBranch(&b, irComparison {
-            condition = 0x8d
-            wide = true
-            left = word
-            right = irValue {}
-        }, good, bad)
+        const outside = irOutOfRange(&b, source, target, value)
+        irBranch(&b, outside, bad, good)
         b.begin(good)
-        return word
     }
-    const narrow = irNormalize(&b, target, word)
-    const kept = b.define(irInstruction {
+    if irWide(source) || !irWide(target) return value
+    b.define(irInstruction {
         operation = .Extend
-        signed = semanticSignedKind(target)
+        signed = semanticSignedKind(source)
         width = 4
-        left = narrow.register
+        left = value.register
     })
-    irFits(&b, word, kept, true, bad)
-    narrow
 }
 
 fn irFitReal(&b irBuilder, value irValue, target semanticTypeKind, bad u64) irValue {
