@@ -1,0 +1,45 @@
+import std.format
+
+contract Named { fn name(self) String }
+
+struct Item implements Named {
+    label String
+
+    fn name(self) String { self.label + "!" }
+
+    fn drop(&self) void { print("drop " + self.label) }
+}
+
+fn item(number i32) own Item { own Item { label = "item " + format.I32(number) } }
+
+/// What nobody receives ends with the channel.
+task contracts() i32 {
+    const Channel { sender receiver } = channel<own Named>(2)
+    discard sender.send(item(1))
+    discard sender.send(item(2))
+    const first = receiver.receive() else { return 1 }
+    print(first.name())
+    0
+}
+
+task closures() i32 {
+    const Channel { sender receiver } = channel<fn(i32) i32>(2)
+    const base = item(3)
+    discard sender.send(fn(value i32) i32 { value + 1 })
+    discard sender.send(fn(value i32) i32 capture($base) {
+        print(base.label)
+        value
+    })
+    const first = receiver.receive() else { return 1 }
+    if first(4) != 5 return 2
+    print("received")
+    0
+}
+
+fn main() i32 {
+    const one = spawn contracts()
+    const first = $one.wait()
+    const two = spawn closures()
+    const second = $two.wait()
+    first * 10 + second
+}

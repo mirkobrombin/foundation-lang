@@ -695,6 +695,7 @@ check_evaluation(capturedrecord "alpha\nalpha\ndrop alpha\ndone\n")
 check_evaluation(discardblocking "A\n")
 check_evaluation(fieldbeforemove "")
 check_evaluation(ownedchannel "queued\nclosed\nreceived\n")
+check_evaluation(heldpayload "item 1!\ndrop item 1\ndrop item 2\nreceived\ndrop item 3\n")
 check_evaluation(nestedwait "")
 check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
     "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/blockingstack.fn"
