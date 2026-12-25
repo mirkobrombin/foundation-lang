@@ -485,6 +485,21 @@ fn lowerStructFieldType(
     result
 }
 
+/// The stack of a poll does not outlive a guard that waits, so the subject gets a local.
+fn lowerKeptSubject(&function firFunction, subject u64) u64 {
+    const firExpression { value type span } = firExpressionAt(&function, subject)
+    discard value
+    discard span
+    function.locals.add($firLocal {
+        name = "$subject"
+        type = type
+        mutableBinding = false
+        captured = false
+        captureMode = .Copy
+        borrowedClosure = false
+    })
+}
+
 fn lowerSemanticMatchExpression(
     &source program,
     &model semanticModel,
@@ -507,6 +522,7 @@ fn lowerSemanticMatchExpression(
     }
     var arms = newArena<firMatchArm>()
     var pending = collections.NewList<matchArm>()
+    var waits = false
     var index u64 = 0
     while !matchValue.arms.IsEmpty() {
         const arm = match matchValue.arms.PopFront() {
@@ -542,9 +558,12 @@ fn lowerSemanticMatchExpression(
         match arm.guard {
             None: {}
             Some(value): {
+                const firstExpression = function.expressions.len()
+                const firstStatement = function.statements.len()
                 guard = .Some(lowerSemanticExpression(
                         &source, &model, &function, &expressionMap,
                         &statementMap, &blockMap, value))
+                waits = waits || firSuspendsSince(&function, firstExpression, firstStatement)
             }
         }
         var tail Option<u64> = .None
@@ -592,13 +611,15 @@ fn lowerSemanticMatchExpression(
     const value = lowerSemanticExpression(
         &source, &model, &function, &expressionMap,
         &statementMap, &blockMap, matchValue.value)
+    var storage Option<u64> = .None
+    if waits { storage = .Some(lowerKeptSubject(&function, value)) }
     const lowered = addFirExpression(
         &function,
         $firExpressionValue.MatchValue(firMatchExpression {
         value = value
         type = copySemanticType(&target.type)
         arms = arms
-        valueStorage = .None
+        valueStorage = storage
     }),
         lowerExpressionType(&model, expression),
         span

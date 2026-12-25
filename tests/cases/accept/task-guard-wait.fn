@@ -1,0 +1,183 @@
+import std.format
+
+struct Guest {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+enum Seat { Taken(Guest) Kept(own Guest) Label(String) Number(i32) Free }
+
+enum Table { Set(Seat) Bare }
+
+fn guest(name String) Guest { Guest { name = name + " with a name too long to be stored in place" } }
+
+fn seat(kind i32) Seat {
+    if kind == 0 return .Taken(guest("taken"))
+    if kind == 1 return .Kept(own guest("kept"))
+    if kind == 2 return .Label("label")
+    if kind == 3 return .Number(7)
+    .Free
+}
+
+/// Writes over the stack that a suspended poll has left.
+fn deep(n i32) i32 {
+    var cells = [n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7]
+    if n > 0 { cells[3] = deep(n - 1) }
+    var sum = 0
+    for cell in cells { sum += cell }
+    sum % 100
+}
+
+task leaf(value i32) i32 { if deep(20) < 0 { 0 } else { value } }
+
+/// Every guard waits, and the arm after it still finds what the match inspects.
+task finds(kind i32, wanted i32) i32 {
+    const found = match seat(kind) {
+        Taken(item) if (if kind == 0 {
+            const pending = spawn leaf(1)
+            const value = $pending.wait()
+            value == wanted && item.name != ""
+        } else { false }): { print("first " + item.name) 1 }
+        Taken(item) if (if kind == 0 {
+            const pending = spawn leaf(2)
+            const value = $pending.wait()
+            value == wanted
+        } else { false }): { print("second " + item.name) 2 }
+        Label("label") if (if kind == 2 {
+            const pending = spawn leaf(1)
+            const value = $pending.wait()
+            value == wanted
+        } else { false }): 3
+        _ if (if wanted == 2 {
+            const pending = spawn leaf(kind)
+            const value = $pending.wait()
+            value == 1
+        } else { false }): 4
+        Kept(item): { print("last " + item.name) 5 }
+        Number(item) if (if kind == 3 {
+            const pending = spawn leaf(item)
+            const value = $pending.wait()
+            value == item && wanted == 1
+        } else { false }): item * 10
+        Number(item): item * 100
+        _: {
+            const pending = spawn leaf(6)
+            const value = $pending.wait()
+            value
+        }
+    }
+    found
+}
+
+/// A guard leaves before its wait, after it, or not at all.
+task leaves(kind i32, way i32) i32 {
+    var round = 0
+    while round < 2 {
+        round += 1
+        match seat(kind) {
+            Taken(item) if (if way < 6 {
+                if way == 0 return 10
+                if way == 1 break
+                if way == 2 continue
+                const pending = spawn leaf(way)
+                const value = $pending.wait()
+                if value == 3 return 20
+                if value == 4 break
+                if value == 5 continue
+                item.name == ""
+            } else { false }): { print("never") }
+            Kept(item) if (if way < 6 {
+                const pending = spawn leaf(way)
+                const value = $pending.wait()
+                if value < 2 return value
+                item.name == ""
+            } else { false }): { print("never") }
+            _: { print("rest") }
+        }
+        print("next")
+    }
+    round
+}
+
+/// Nothing waits in this guard, but the task does before it.
+task still(kind i32) i32 {
+    const held = seat(kind)
+    const pending = spawn leaf(1)
+    const value = $pending.wait()
+    match held {
+        Taken(item) if (if value == 1 {
+            if item.name != "" return 30
+            true
+        } else { false }): 0
+        _: 1
+    }
+}
+
+/// The inner match only borrows, and its loan is read again after the wait.
+task borrows(kind i32, wanted i32) i32 {
+    match Table.Set(seat(kind)) {
+        Set(place) if match place {
+            Taken(item) if (if kind == 0 {
+                const pending = spawn leaf(1)
+                const value = $pending.wait()
+                if wanted == 3 return 40
+                value == wanted
+            } else { false }): item.name != ""
+            Number(item) if (if kind == 3 {
+                const pending = spawn leaf(1)
+                const value = $pending.wait()
+                value == wanted
+            } else { false }): item == 7
+            _: false
+        }: 1
+        Set(place): { discard place 2 }
+        Bare: 3
+    }
+}
+
+fn find(kind i32, wanted i32) void {
+    const pending = spawn finds(kind, wanted)
+    const found = $pending.wait()
+    print("found " + format.I32(found))
+}
+
+fn leave(kind i32, way i32) void {
+    const pending = spawn leaves(kind, way)
+    const left = $pending.wait()
+    print("left " + format.I32(left))
+}
+
+fn borrow(kind i32, wanted i32) void {
+    const pending = spawn borrows(kind, wanted)
+    const borrowed = $pending.wait()
+    print("borrowed " + format.I32(borrowed))
+}
+
+fn main() i32 {
+    var kind = 0
+    while kind < 5 {
+        find(kind, 0)
+        find(kind, 1)
+        find(kind, 2)
+        kind += 1
+    }
+    var way = 0
+    while way < 7 {
+        leave(0, way)
+        way += 1
+    }
+    leave(1, 1)
+    leave(1, 2)
+    borrow(0, 1)
+    borrow(0, 2)
+    borrow(0, 3)
+    borrow(3, 1)
+    borrow(3, 2)
+    const first = spawn still(0)
+    const taken = $first.wait()
+    const second = spawn still(1)
+    const other = $second.wait()
+    print("still " + format.I32(taken + other))
+    0
+}

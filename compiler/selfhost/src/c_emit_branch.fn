@@ -129,6 +129,17 @@ fn cEmitMatchExpression(
         cEmitCleanups(&builder, &program, &state, &emittedValue, depth)
         emittedValue.value = source
     }
+    var active = ""
+    match matchValue.valueStorage {
+        None: {}
+        Some(local): {
+            const kept = cLocalValue(&function, local, state.taskPoll)
+            cWrite(&builder, cIndent(depth) + kept + " = " + emittedValue.value + ";\n")
+            cActivateLocal(&builder, &program, &function, &state, local, depth)
+            emittedValue.value = kept
+            if cTypeRequiresDrop(&program, &sourceType) { active = cLocalActive(local) }
+        }
+    }
     const paths = firMatchPaths(&program, &function, state.function, &matchValue)
     const diverges = !paths.reachesJoin || valueType.kind == .Never
     var temporary = ""
@@ -220,9 +231,8 @@ fn cEmitMatchExpression(
         match guard {
             None: {}
             Some(guardExpression): {
-                const skip = borrowed || state.taskPoll
                 const mark = state.construction.guardSubject(
-                    matchValue.value, emittedValue.value, 0, skip)
+                    matchValue.value, emittedValue.value, active, borrowed)
                 var guardValue = cEmitExpression(&builder, &program, &function,
                     &state, guardExpression, armDepth)
                 state.construction.complete(mark)
@@ -231,12 +241,16 @@ fn cEmitMatchExpression(
                     continue
                 }
                 const test = cFinishCondition(&builder, &program, &state, &guardValue, armDepth)
+                if monomorphU64Present(matchValue.valueStorage) {
+                    cWrite(&builder, cIndent(armDepth) + matched + " = false;\n")
+                }
                 cWrite(&builder, cIndent(armDepth) + "if (" + test + ") {\n")
                 armDepth += 1
                 hasGuard = true
             }
         }
         cWrite(&builder, cIndent(armDepth) + matched + " = true;\n")
+        if active != "" { cWrite(&builder, cIndent(armDepth) + active + " = false;\n") }
         var movedPayload = false
         var bindingLocal = binding
         if cMatchBindingIsVoid(&function, binding) {
