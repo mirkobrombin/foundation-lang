@@ -163,6 +163,13 @@ test "x86-64 vectors match the GNU assembler" {
     // vpmovsxdq ymm2,xmm12
     const widen = irVex { opcode = 0x25 map = 2 prefix = 0x66 full = true }
     expect(x64Vex(widen, 2, 0, 12) == "c4c27d25d4")
+    const order = irVex { opcode = 0x36 map = 2 prefix = 0x66 full = true }
+    // vpermd ymm9,ymm2,ymm12
+    expect(x64Vex(order, 9, 2, 12) == "c4426d36cc")
+    const digits = irVex { opcode = 0x31 map = 2 prefix = 0x66 full = true }
+    const table = irLocation { base = 11 index = 3 scale = 8 }
+    // vpmovzxbd ymm10,QWORD PTR [r11+rbx*8]
+    expect(x64VexAt(digits, 10, 0, table) == "c4427d3114db")
     const factor = irVex { opcode = 0x59 prefix = 0x66 full = true }
     const row = irLocation { base = 0 index = 9 scale = 8 displacement = 64 }
     // vmulpd ymm8,ymm1,YMMWORD PTR [rax+r9*8+64]

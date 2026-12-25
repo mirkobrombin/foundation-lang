@@ -288,6 +288,8 @@ fn irMaskNamed(name String) irVectorWork {
     // POPCNT and TZCNT on the bits of VMOVMSKPD.
     if name == "Count" return irVectorWork { opcode = 0xb8 }
     if name == "First" return irVectorWork { opcode = 0xbc }
+    // VPERMD with a row of a table.
+    if name == "SelectedFirst" return irVectorWork { opcode = 0x36 }
     irVectorWork {}
 }
 
@@ -414,6 +416,7 @@ fn irVectorResult(
     if values.len() == 1 return .Some(irVector(&b, work.opcode, irValue {}, left, work.constant))
     const right = irPassedVector(&b, &values, 1)
     if work.opcode == 0xc6 return irShuffle(&b, left, right, &values)
+    if work.opcode == 0x36 return .Some(irSelectedFirst(&b, left, right))
     if work.opcode != 0x4b return .Some(irVector(&b, work.opcode, left, right, work.constant))
     // VBLENDVPD takes the right number where the mask is negative.
     const other = irPassedVector(&b, &values, 2)
@@ -456,6 +459,49 @@ fn irShuffle(
         return .Some(irVector(&b, 0x06, left, right, 256 + first / 2 + third * 8))
     }
     .None
+}
+
+/// For each mask eight digits, which name the halves of the lanes in their new order.
+/// VPERMD reads only the last three bits of each.
+fn irSelectedRows() String {
+    var rows = newByteBuilder(128)
+    var mask u64 = 0
+    while mask < 16 {
+        var place u64 = 0
+        while place < 8 {
+            const lane = place % 4
+            // The selected lanes come first, then the others.
+            if (mask >> lane) % 2 == (if place < 4 { 1 } else { 0 }) {
+                writeByte(&rows, 48 + lane * 2)
+                writeByte(&rows, 49 + lane * 2)
+            }
+            place += 1
+        }
+        mask += 1
+    }
+    match finishString(&rows) {
+        Err(error): {
+            discard error
+            panic("a table of digits is no text")
+        }
+        Ok(found): found
+    }
+}
+
+fn irSelectedFirst(&b irBuilder, lanes irValue, mask irValue) irValue {
+    const bits = irMaskAnswer(&b, mask, 0)
+    const rows = b.unit.symbols.add(irSelectedRows())
+    const table = b.define(irInstruction { operation = .Name literal = rows })
+    const row = b.defineReal(irInstruction {
+        operation = .Load
+        width = 8
+        left = table.register
+        index = bits.register
+        scale = 8
+    })
+    // VPMOVZXBD
+    const order = irVector(&b, 0x31, irValue {}, row, 0)
+    irVector(&b, 0x36, order, lanes, 0)
 }
 
 /// The signs of a mask as bits, or whether some or all of them are set.
@@ -526,7 +572,8 @@ fn irReadsRow(item irInstruction, load irInstruction) bool {
     const loaded = match load.operation { Load: true _: false }
     if !vector || !loaded || item.memory || item.right != load.target || item.index != 0 ||
         load.condition != 0 || load.left == 0 && !load.frame || item.condition == 0x50 return false
-    const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22
+    const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22 ||
+        item.condition == 0x31
     load.width == (if lane { 8 } else { 32 })
 }
 
@@ -673,8 +720,9 @@ fn irLaneForm(opcode u64, width u64) irVex {
     // VROUNDPD, VBLENDVPD, VPERM2F128, VINSERTF128 and VPINSRQ.
     const third = opcode == 0x09 || opcode == 0x4b || opcode == 0x06 || opcode == 0x18 ||
         opcode == 0x22
-    // VBROADCASTSD, VPABSD and VPMOVSXDQ.
-    const second = opcode == 0x19 || opcode == 0x1e || opcode == 0x25
+    // VBROADCASTSD, VPABSD, VPMOVSXDQ, VPMOVZXBD and VPERMD.
+    const second = opcode == 0x19 || opcode == 0x1e || opcode == 0x25 || opcode == 0x31 ||
+        opcode == 0x36
     const map u64 = if third { 3 } else { if second { 2 } else { 1 } }
     const prefix u64 = if width == 4 { 0 } else { 0x66 }
     irVex { opcode = opcode map = map prefix = prefix wide = opcode == 0x22 full = !half }

@@ -589,6 +589,38 @@ fn masked() bool {
     true
 }
 
+// The numbers from 3 to 10, each row written where the selected ones of the last end.
+fn packed() bool {
+    var list [16]i64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    const expected [16]i64 = [5, 10, 4, 9, 3, 8, 7, 6, 12, 1, 11, 0, 0, 0, 0, 0]
+    const middle = Vector<f64, 4>.Splat(number(6.5))
+    var used usize = 0
+    var at = 0
+    while at < 80 {
+        const numbers = Vector<f64, 4>.Of(
+            number(f64.From(at % 16)),
+            number(f64.From((at + 5) % 16)),
+            number(f64.From((at + 10) % 16)),
+            number(f64.From((at + 15) % 16))
+        )
+        const off = numbers.Subtract(middle)
+        const near = off.Multiply(off).Less(Vector<f64, 4>.Splat(16.0))
+        const row = numbers.ToI64().SelectedFirst(near)
+        // SAFETY: Eight numbers are selected, so the last row still has room for four.
+        unsafe {
+            row.Store(addressOf(list[used]))
+        }
+        used += near.Count()
+        at += 20
+    }
+    var i usize = 0
+    while i < 16 {
+        if list[i] != expected[i] return false
+        i += 1
+    }
+    used == 8
+}
+
 // The number of the first case that fails, or 0.
 fn lived() i32 {
     if !across() return 1
@@ -622,6 +654,7 @@ fn looser() i32 {
     if !grown() return 20
     if !tied() return 21
     if !masked() return 22
+    if !packed() return 23
     0
 }
 
