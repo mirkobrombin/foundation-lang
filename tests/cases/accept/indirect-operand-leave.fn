@@ -1,0 +1,98 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn text(self) String { self.name + "!" }
+}
+
+contract Taker {
+    fn take(self, $given Guard, read String, n i32) i32
+}
+
+struct Hand implements Taker {
+    mark Guard
+
+    fn take(self, $given Guard, read String, n i32) i32 {
+        print(self.mark.name + " takes " + given.name + read)
+        n
+    }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn hand(name String) own Taker { own Hand { mark = guard(name) } }
+
+fn taken($given Guard, read String, n i32) i32 {
+    print("taken " + given.name + read)
+    n
+}
+
+fn pick(found bool) Option<i32> { if found {.Some(1) } else {.None } }
+
+fn leave(found bool, way i32) i32 {
+    const kept = hand("kept")
+    const work fn($Guard, String, i32) i32 = taken
+    if way == 0 {
+        return kept.take(guard("given"), guard("read").text(), match pick(found) {
+            Some(n): n
+            None: { return 40 }
+        })
+    }
+    if way == 1 {
+        return hand("made").take(guard("given"), guard("read").text(), match pick(found) {
+            Some(n): n
+            None: { return 41 }
+        })
+    }
+    if way == 2 {
+        return work(guard("given"), guard("read").text(), match pick(found) {
+            Some(n): n
+            None: { return 42 }
+        })
+    }
+    var turn = 0
+    while turn < 2 {
+        turn += 1
+        const count = kept.take(guard("outer"), "", work(guard("inner"), "", match pick(found) {
+            Some(n): n
+            None: { continue }
+        }))
+        print(format.I32(count))
+    }
+    turn
+}
+
+task leaf(n i32) i32 { n }
+
+task inside(found bool) i32 {
+    const kept = hand("task")
+    const work fn($Guard, String, i32) i32 = taken
+    const job = spawn leaf(3)
+    const three = $job.wait()
+    const count = kept.take(guard("outer"), "", work(guard("inner"), "", match pick(found) {
+        Some(n): n
+        None: { return 40 + three }
+    }))
+    count + three
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 4 {
+        const left = leave(false, way)
+        print(format.I32(left))
+        const stayed = leave(true, way)
+        print(format.I32(stayed))
+        way += 1
+    }
+    const first = spawn inside(false)
+    const left = $first.wait()
+    print(format.I32(left))
+    const second = spawn inside(true)
+    const stayed = $second.wait()
+    print(format.I32(stayed))
+    0
+}
