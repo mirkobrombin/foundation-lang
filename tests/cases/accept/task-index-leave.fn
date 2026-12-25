@@ -1,0 +1,47 @@
+import std.format
+
+struct Table { rows own [2]i32 }
+
+task leaf(n i32) i32 { n }
+
+fn turn(&table Table) i32 {
+    table.rows = own [3, 4]
+    7
+}
+
+// The index leaves on every way, so the value behind it is never computed.
+task call(stop Option<i32>) i32 {
+    var table = Table { rows = own [1, 2] }
+    const job = spawn leaf(1)
+    const one = $job.wait()
+    table.rows[match stop { Some(n): { return n + one } None: { return 20 } }] = turn(&table)
+    0
+}
+
+task wait(stop Option<i32>) i32 {
+    var table = Table { rows = own [1, 2] }
+    const job = spawn leaf(2)
+    const two = $job.wait()
+    table.rows[match stop { Some(n): { return n + two } None: { return 30 } }] = if two == 2 {
+        const more = spawn leaf(5)
+        const found = $more.wait()
+        found
+    } else { 3 }
+    0
+}
+
+fn main() i32 {
+    const first = spawn call(.Some(10))
+    const found = $first.wait()
+    print(format.I32(found))
+    const second = spawn call(.None)
+    const missed = $second.wait()
+    print(format.I32(missed))
+    const third = spawn wait(.Some(10))
+    const waited = $third.wait()
+    print(format.I32(waited))
+    const fourth = spawn wait(.None)
+    const nothing = $fourth.wait()
+    print(format.I32(nothing))
+    0
+}

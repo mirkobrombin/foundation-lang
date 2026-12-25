@@ -55,6 +55,7 @@ fn firPlanLatePlace(
     statement u64
 ) firLatePlace {
     if firExpressionTypeKind(&function, assignment.value) == .Never return firLatePlace {}
+    if firPlaceLeaves(&function, assignment.target) return firLatePlace {}
     if firSuspendsSince(&function, assignment.target, firstStatement) {
         return firLatePlace { late = true suspends = true }
     }
@@ -88,6 +89,19 @@ fn firPlaceBase(&function firFunction, id u64) Option<u64> {
         Field(item): .Some(item.base)
         Index(item): .Some(item.base)
         _: .None
+    }
+}
+
+/// Whether an index of a place leaves the function on every way, so that the place never opens.
+fn firPlaceLeaves(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Field(item): firPlaceLeaves(&function, item.base)
+        Index(item): firExpressionTypeKind(&function, item.index) == .Never ||
+            firPlaceLeaves(&function, item.base)
+        _: false
     }
 }
 
