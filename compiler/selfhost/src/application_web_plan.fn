@@ -683,7 +683,7 @@ fn applicationPlanWebParameter(
     &function firFunction,
     parameterIndex u64,
     routePath String,
-    &required arena<u64>,
+    &required wordTable,
     &sourceNames arena<String>,
     &bodyBindings u64,
     &formBindings u64,
@@ -990,7 +990,7 @@ fn applicationPlanWebRoute(
     functionID u64,
     &function firFunction,
     &routeUse firAttributeUse,
-    &required arena<u64>,
+    &required wordTable,
     &patterns arena<applicationWebRoutePattern>,
     &diagnostics diagnostics
 ) void {
@@ -1221,7 +1221,7 @@ fn applicationPlanWebRoute(
 fn applicationPlanWebDeclarations(
     &program firProgram,
     &model applicationModel,
-    &required arena<u64>,
+    &required wordTable,
     &diagnostics diagnostics
 ) void {
     var patterns = newArena<applicationWebRoutePattern>()
@@ -1517,8 +1517,8 @@ fn applicationValidateWebBodyInitializer(
     &program firProgram,
     &model applicationModel,
     typeID u64,
-    &checked arena<u64>,
-    &active arena<u64>,
+    &checked wordTable,
+    &active wordTable,
     &diagnostics diagnostics
 ) bool {
     if applicationRequiredServiceContains(&checked, typeID) return true
@@ -1594,7 +1594,7 @@ fn applicationValidateWebBodyInitializer(
 }
 
 struct applicationWebActivationState {
-    visited own arena<u64>
+    visited wordTable
     selected Option<semanticType>
 }
 
@@ -1799,7 +1799,7 @@ fn applicationFinalizeWebRoutes(
             }
         }
         var activation = applicationWebActivationState {
-            visited = newArena<u64>()
+            visited = newWordTable()
             selected = .None
         }
         var parameterIndex u64 = 0
@@ -1859,8 +1859,8 @@ fn applicationFinalizeWebRoutes(
     applicationAddImport(&model, "foundation.web")
     applicationAddImport(&model, "std.text")
     var usesParse = false
-    var checkedBodies = newArena<u64>()
-    var activeBodies = newArena<u64>()
+    var checkedBodies = newWordTable()
+    var activeBodies = newWordTable()
     routeIndex = 0
     while routeIndex < model.webRoutes.len() {
         var route = match model.webRoutes.take(routeIndex) {

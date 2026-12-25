@@ -63,19 +63,15 @@ fn nativeProgramEntry(
 
 fn nativeObject(
     &program firProgram,
-    &exports arena<u64>,
+    &exports wordTable,
     input String,
     testing bool,
     teardown bool,
     library bool,
     $cache Option<own nativeCache>
 ) Option<own bytes.Bytes> {
-    const buffer = bytes.NewBuilder(nativeCodeLimit()) else error {
-        discard error
-        return .None
-    }
     var machine = nativeMachine {
-        stream = nativeBuffer { data = buffer }
+        stream = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
         library = library
         cache = cache
         arm = text.StartsWith(program.targetArchitecture, "aarch64")

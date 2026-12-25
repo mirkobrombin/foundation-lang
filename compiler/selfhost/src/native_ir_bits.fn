@@ -27,6 +27,7 @@ fn irBitField(
     &function firFunction,
     id u64
 ) Option<nativeStorage> {
+    if !firGlanceAt(&function, id).field return .None
     const field = match nativeOperand(&function, id) {
         Field(item): item
         _: { return .None }
@@ -70,7 +71,7 @@ fn irBitPlace(
     var held = irValueType(&type)
     match irOpened(&b, base, &held) {
         Memory(address): .Some(irPacked {
-            place = irShifted(address, member.offset)
+            place = irInside(&b, address, member.offset)
             storage = member
         })
         Register(first): { discard first return .None }

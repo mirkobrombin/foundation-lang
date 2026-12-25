@@ -393,8 +393,8 @@ fn lsSourceIsStandard(&sources arena<projectSource>, span sourceSpan) bool {
 // A hashed map from symbol ids to integers.
 struct lsIdMap {
     keys own arena<lsSymbolId>
-    values own arena<u64>
-    buckets own arena<own arena<u64>>
+    values wordTable
+    buckets own arena<wordTable>
 
     fn Find(&self, key lsSymbolId) Option<u64> {
         const bucket = lsIdBucket(key)
@@ -446,11 +446,11 @@ fn lsIdBucket(key lsSymbolId) u64 {
 }
 
 fn newLsIdMap() own lsIdMap {
-    var buckets = newArena<own arena<u64>>()
+    var buckets = newArena<wordTable>()
     while buckets.len() < 4096 {
-        discard buckets.add($newArena<u64>())
+        discard buckets.add($newWordTable())
     }
-    own lsIdMap { keys = newArena<lsSymbolId>() values = newArena<u64>() buckets = buckets }
+    own lsIdMap { keys = newArena<lsSymbolId>() values = newWordTable() buckets = buckets }
 }
 
 fn lsEncodeId(id lsSymbolId) u64 {
@@ -474,8 +474,8 @@ struct lsIndexBuilder {
     occurrences own arena<lsOccurrence>
     calls own arena<lsCall>
     typeLinks own arena<lsTypeLink>
-    expressionOwners own arena<Option<u64>>
-    statementOwners own arena<Option<u64>>
+    expressionOwners optionalTable
+    statementOwners optionalTable
     localSymbols own arena<own arena<Option<lsSymbolId>>>
     localAliases own arena<own arena<Option<lsLocalRef>>>
     typeSymbols own lsNameMap
@@ -487,11 +487,11 @@ struct lsIndexBuilder {
 }
 
 fn newLsIndexBuilder(&syntax program) own lsIndexBuilder {
-    var expressionOwners = newArena<Option<u64>>()
+    var expressionOwners = newOptionalTable()
     while expressionOwners.len() < syntax.expressions.len() {
         discard expressionOwners.add(.None)
     }
-    var statementOwners = newArena<Option<u64>>()
+    var statementOwners = newOptionalTable()
     while statementOwners.len() < syntax.statements.len() {
         discard statementOwners.add(.None)
     }
@@ -565,7 +565,7 @@ fn lsSetFunctionSymbol(&values arena<Option<lsSymbolId>>, index u64, id lsSymbol
     values.restore(index, .Some(id))
 }
 
-fn lsSetOwner(&values arena<Option<u64>>, index u64, owner u64) void {
+fn lsSetOwner(&values optionalTable, index u64, owner u64) void {
     if index >= values.len() return
     discard values.take(index)
     values.restore(index, .Some(owner))

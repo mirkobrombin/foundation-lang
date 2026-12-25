@@ -795,6 +795,7 @@ fn parseProjectInputs(
     &overlays arena<projectOverlay>,
     &loaded loadedProject,
     &files arena<own parsedProjectFile>,
+    &postponed postponedFiles,
     &diagnostics diagnostics
 ) void {
     // Every input before this one has its source.
@@ -849,6 +850,11 @@ fn parseProjectInputs(
             continue
         }
         const sourceText = text.Copy(contents)
+        const late = postponed.enabled && projectTrims(sdkRoot, identity, contents)
+        if late {
+            var whole = byteTableOf(bytes.FromText(contents))
+            contents = packageSlice(sourceText, 0, librarySourceHeader(&whole))
+        }
         const scannedTokens { tokens diagnostics as scanDiagnostics } = scanTokens(
             $bytes.FromText(contents), index)
         var parsed = parse(
@@ -899,9 +905,13 @@ fn parseProjectInputs(
             identity = text.Copy(identity)
             packageName = text.Copy(source.packageName)
         })
-        discard files.add(own parsedProjectFile {
+        const place = files.add(own parsedProjectFile {
             program = source sourcePath = text.Copy(displayPath)
         })
+        if late {
+            discard postponed.places.add(place)
+            discard postponed.places.add(index)
+        }
         index += 1
     }
 }
@@ -965,7 +975,7 @@ fn loadProjectInternal(
     &overlays arena<projectOverlay>
 ) Option<own loadedProject> {
     loadProjectInternalLinked(input, &diagnostics, mode, target, generated,
-        completeSdk, &overlays, false, true)
+        completeSdk, &overlays, false, .Whole)
 }
 
 fn loadProjectInternalLinked(
@@ -977,7 +987,7 @@ fn loadProjectInternalLinked(
     completeSdk bool,
     &overlays arena<projectOverlay>,
     retainSymbols bool,
-    wholePrelude bool
+    extent projectExtent
 ) Option<own loadedProject> {
     var loaded = own loadedProject {
         program = newProgram()
@@ -1035,19 +1045,23 @@ fn loadProjectInternalLinked(
             }
         }
     }
-    if !wholePrelude && !completeSdk && !retainSymbols && overlays.len() == 0 &&
+    if projectExtentNamed(extent) && !completeSdk && !retainSymbols && overlays.len() == 0 &&
         !optionStringPresent(generated) {
         deferred = deferPrelude(&inputs, preludeStart)
     }
     const sdkRoot = sdkRootOf(input)
     const packaged = projectInputIsDirectoryOrPackage(input)
+    var postponed = postponedFiles { enabled = projectExtentReached(extent) }
     var checked u64 = 0
     var reading = true
     while reading {
-        parseProjectInputs(
-            &inputs, &seen, sdkRoot, packaged, target, &overlays, &loaded, &files, &diagnostics)
+        parseProjectInputs(&inputs, &seen, sdkRoot, packaged, target, &overlays, &loaded, &files,
+            &postponed, &diagnostics)
         reading = !diagnostics.hasErrors() &&
             requirePrelude(&deferred, &loaded.sources, &checked, &inputs)
+    }
+    if !diagnostics.hasErrors() {
+        parsePostponedFiles(&postponed, &loaded, &files, target, &diagnostics)
     }
     keepPreludeSources(&deferred, &loaded.sources)
     if diagnostics.hasErrors() return .Some(loaded)

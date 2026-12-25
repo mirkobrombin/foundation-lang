@@ -3,11 +3,11 @@ package foundation.compiler
 import std.text
 
 fn substituteMonomorphTypes(
-    $values own arena<semanticType>,
+    $values arena<semanticType>,
     &arguments arena<semanticType>
-) own arena<semanticType> {
+) arena<semanticType> {
     var pending = values
-    var result = newArena<semanticType>()
+    var result = emptyArena<semanticType>()
     var index u64 = 0
     while index < pending.len() {
         var value = match pending.take(index) {
@@ -23,11 +23,11 @@ fn substituteMonomorphTypes(
 fn instantiateMonomorphTypes(
     &state monomorphizer,
     &source firProgram,
-    $values own arena<semanticType>,
+    $values arena<semanticType>,
     &arguments arena<semanticType>
-) own arena<semanticType> {
+) arena<semanticType> {
     var substituted = substituteMonomorphTypes($values, &arguments)
-    var result = newArena<semanticType>()
+    var result = emptyArena<semanticType>()
     var index u64 = 0
     while index < substituted.len() {
         var value = match substituted.take(index) {
@@ -60,7 +60,7 @@ fn monomorphExpressionValue(
     $value firExpressionValue,
     span sourceSpan,
     &arguments arena<semanticType>,
-    &unwrappedReads arena<bool>,
+    &unwrappedReads flagTable,
     &concreteType semanticType,
     defaultReceiverPresent bool,
     &defaultReceiver monomorphDefaultReceiver,
@@ -95,13 +95,13 @@ fn monomorphExpressionValue(
             .FunctionValue(firFunctionValueExpression {
                 function = instantiateMonomorphFunction(
                     &state, &source, function, &callArguments)
-                typeArguments = newArena<semanticType>()
+                typeArguments = emptyArena<semanticType>()
             })
         }
         Closure(payload): {
             const firClosureExpression { function captures } = payload
             var inputs = captures
-            var reads = newArena<bool>()
+            var reads = newFlagTable()
             var index u64 = 0
             while index < inputs.len() {
                 const item = match inputs.take(index) {
@@ -173,7 +173,7 @@ fn monomorphExpressionValue(
                 resultStorage
                 argumentParameters
             } = payload
-            var noArguments = newArena<semanticType>()
+            var noArguments = emptyArena<semanticType>()
             .BlockingCall(firBlockingCallExpression {
                 function = instantiateMonomorphFunction(
                     &state, &source, function, &noArguments)
@@ -191,7 +191,7 @@ fn monomorphExpressionValue(
                 resultStorage
                 argumentParameters
             } = payload
-            var noArguments = newArena<semanticType>()
+            var noArguments = emptyArena<semanticType>()
             .CallbackCall(firCallbackCallExpression {
                 function = instantiateMonomorphFunction(
                     &state, &source, function, &noArguments)
@@ -287,7 +287,7 @@ fn monomorphCallExpression(
         return .Call(firCallExpression {
             kind = .Function
             function = target
-            typeArguments = newArena<semanticType>()
+            typeArguments = emptyArena<semanticType>()
             arguments = operands
             argumentDrops = argumentDrops
             contractID = contractID
@@ -321,7 +321,7 @@ fn monomorphCallExpression(
                 firCallExpression {
             kind = kind
             function = function
-            typeArguments = newArena<semanticType>()
+            typeArguments = emptyArena<semanticType>()
             arguments = operands
             argumentDrops = argumentDrops
             contractID = contractID
@@ -373,7 +373,7 @@ fn monomorphCallExpression(
                     firCallExpression {
                 kind = kind
                 function = function
-                typeArguments = newArena<semanticType>()
+                typeArguments = emptyArena<semanticType>()
                 arguments = operands
                 argumentDrops = argumentDrops
                 contractID = contractID
@@ -392,7 +392,7 @@ fn monomorphCallExpression(
         return .Call(firCallExpression {
             kind = .ContractValue
             function = function
-            typeArguments = newArena<semanticType>()
+            typeArguments = emptyArena<semanticType>()
             arguments = operands
             argumentDrops = argumentDrops
             contractID = concreteContract.declaration
@@ -610,7 +610,7 @@ fn rewriteMonomorphStaticContractCall(
     firCallExpression {
         kind = .Function
         function = concreteFunction
-        typeArguments = newArena<semanticType>()
+        typeArguments = emptyArena<semanticType>()
         arguments = callArguments
         argumentDrops = argumentDrops
         contractID = contractID
@@ -660,7 +660,7 @@ fn monomorphContractExpression(
         discard targets.add(firContractMethodTarget {
             function = instantiateMonomorphFunction(
                 &state, &source, function, &methodArguments)
-            typeArguments = newArena<semanticType>()
+            typeArguments = emptyArena<semanticType>()
             contractDefault = contractDefault
             defaultContract = if contractDefault {
                 instantiateMonomorphType(
@@ -687,13 +687,13 @@ fn monomorphFunctionExpressions(
     &source firProgram,
     &function firFunction,
     &arguments arena<semanticType>,
-    &unwrappedReads arena<bool>,
+    &unwrappedReads flagTable,
     defaultReceiverPresent bool,
     &defaultReceiver monomorphDefaultReceiver,
     defaultReceiverLocal Option<u64>
 ) void {
     const count = function.expressions.len()
-    var contractOperands = newArena<bool>()
+    var contractOperands = newFlagTable()
     var textSum = false
     var index u64 = 0
     while index < count {
@@ -706,7 +706,7 @@ fn monomorphFunctionExpressions(
             None: {}
             Some(operand): {
                 if operand < count {
-                    setArenaValue(&contractOperands, operand, true)
+                    contractOperands.set(operand, true)
                 }
             }
         }
@@ -890,10 +890,10 @@ fn monomorphFunctionWorkflow(
                     name = name
                     function = instantiateMonomorphFunction(
                         &state, &source, target, &stepArguments)
-                    typeArguments = newArena<semanticType>()
+                    typeArguments = emptyArena<semanticType>()
                     attempts = attempts
                     compensation = concreteCompensation
-                    compensationTypeArguments = newArena<semanticType>()
+                    compensationTypeArguments = emptyArena<semanticType>()
                 })
                 index += 1
             }
@@ -924,7 +924,7 @@ fn instantiateMonomorphFunction(
     function u64,
     &arguments arena<semanticType>
 ) u64 {
-    var reads = newArena<bool>()
+    var reads = newFlagTable()
     instantiateMonomorphFunctionSpecialized(
         &state, &source, function, &arguments, .None, &reads)
 }
@@ -937,7 +937,7 @@ fn instantiateMonomorphDefaultFunction(
     $concrete semanticType,
     $contractTypeValue semanticType
 ) u64 {
-    var reads = newArena<bool>()
+    var reads = newFlagTable()
     instantiateMonomorphFunctionSpecialized(
         &state,
         &source,
@@ -956,7 +956,7 @@ fn takeMonomorphBody($function own firFunction) firFunctionCopy {
     instance.expressions = replace declaration.expressions with newArena<own firExpression>()
     instance.statements = replace declaration.statements with newArena<own firStatement>()
     instance.blocks = replace declaration.blocks with newArena<firBlock>()
-    instance.provedChecks = replace declaration.provedChecks with newArena<bool>()
+    instance.provedChecks = replace declaration.provedChecks with newFlagTable()
     firFunctionCopy { original = declaration value = instance }
 }
 
@@ -966,7 +966,7 @@ fn instantiateMonomorphFunctionSpecialized(
     function u64,
     &arguments arena<semanticType>,
     $defaultReceiver Option<monomorphDefaultReceiver>,
-    &captureReads arena<bool>
+    &captureReads flagTable
 ) u64 {
     var receiver = monomorphDefaultReceiver {
         concrete = invalidSemanticType()
@@ -1039,7 +1039,7 @@ fn instantiateMonomorphFunctionSpecialized(
         receiverLocal = .Some(local)
     }
     var captureIndex u64 = 0
-    var unwrappedReads = newArena<bool>()
+    var unwrappedReads = newFlagTable()
     var localIndex u64 = 0
     while localIndex < instance.locals.len() {
         var local = match instance.locals.take(localIndex) {
@@ -1088,7 +1088,7 @@ fn instantiateMonomorphFunctionSpecialized(
                 }
                 if monomorphParameterTypeCopy(&state, &source, &target) {
                     local.type = target
-                    setArenaValue(&unwrappedReads, localID, true)
+                    unwrappedReads.set(localID, true)
                 } else {
                     local.type.arguments.restore(0, $target)
                 }

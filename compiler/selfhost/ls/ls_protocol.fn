@@ -47,12 +47,12 @@ fn lsReadByte(&input lsInput) Option<u64> {
 // One header line: its bytes without the newline, and whether any byte or
 // newline was read at all.
 struct lsHeaderLine {
-    content own arena<u64>
+    content wordTable
     read bool
 }
 
 fn lsReadHeaderLine(&input lsInput) lsHeaderLine {
-    var content = newArena<u64>()
+    var content = newWordTable()
     var read = false
     while true {
         const value = match lsReadByte(&input) {
@@ -73,7 +73,7 @@ fn lsLowerByte(value u64) u64 {
     value
 }
 
-fn lsHeaderIsContentLength(&content arena<u64>, separator u64) bool {
+fn lsHeaderIsContentLength(&content wordTable, separator u64) bool {
     const expected = "content-length"
     if separator != text.ByteLen(expected) return false
     var index u64 = 0
@@ -86,7 +86,7 @@ fn lsHeaderIsContentLength(&content arena<u64>, separator u64) bool {
 
 // Parses a decimal length as std::from_chars does: digits only, no sign,
 // and no overflow.
-fn lsParseLength(&content arena<u64>, start u64) Option<u64> {
+fn lsParseLength(&content wordTable, start u64) Option<u64> {
     if start >= content.len() return .None
     var result u64 = 0
     var index = start
@@ -585,8 +585,12 @@ fn lsFunctionTypeParameterText(&function functionDeclaration) String {
             result += ", "
         }
         result += lsStringAt(&names, index)
-        if index < transferable.len() && lsBoolAt(&transferable, index) {
-            result += " transferable"
+        match transferable.take(index) {
+            None: {}
+            Some(marked): {
+                transferable.restore(index, marked)
+                if marked { result += " transferable" }
+            }
         }
         if index < constraints.len() {
             var constraint = match constraints.take(index) {

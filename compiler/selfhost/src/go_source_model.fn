@@ -34,10 +34,10 @@ enum goSourceSink {
 // on it.
 struct goSourceEmitter {
     packageName String
-    states own arena<u64>
+    states wordTable
     names own arena<String>
     usedNames own arena<String>
-    order own arena<u64>
+    order wordTable
     helperNames own arena<goSourceEntry>
     helpers own arena<goSourceEntry>
     structStates own arena<goSourceCount>
@@ -70,7 +70,7 @@ struct goSourceEmitter {
 }
 
 fn newGoSourceEmitter(packageName String, functionCount u64) own goSourceEmitter {
-    var states = newArena<u64>()
+    var states = newWordTable()
     var names = newArena<String>()
     const unscanned u64 = 0
     var index u64 = 0
@@ -84,7 +84,7 @@ fn newGoSourceEmitter(packageName String, functionCount u64) own goSourceEmitter
         states = states
         names = names
         usedNames = newArena<String>()
-        order = newArena<u64>()
+        order = newWordTable()
         helperNames = newArena<goSourceEntry>()
         helpers = newArena<goSourceEntry>()
         structStates = newArena<goSourceCount>()

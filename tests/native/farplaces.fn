@@ -1,0 +1,55 @@
+extern c fn reserve(count usize, size usize) *void as calloc
+
+extern c fn release(block *void) void as free
+
+@layout(c)
+struct Page {
+    Items [262144]u32
+}
+
+struct Three {
+    A u64
+    B u64
+    C u64
+}
+
+// The distance to a place can need more bits than an instruction has.
+fn pages() i32 {
+    // SAFETY: The block holds 3001 pages, and the last of them is written first.
+    unsafe {
+        const block = reserve(3001, 1048576)
+        if isNull(block) { return 0 }
+        const first = pointerCast<*Page>(block)
+        var i usize = 3000
+        (*(first + i)).Items[7] = 5
+        const near = (*(first + 3000)).Items[7]
+        (*(first + 2999)).Items[262143] = 6
+        i -= 1
+        const last = (*(first + i)).Items[262143]
+        release(block)
+        if near != 5 { return 1 }
+        if last != 6 { return 2 }
+    }
+    0
+}
+
+fn records() i32 {
+    // SAFETY: The block holds 70001 records.
+    unsafe {
+        const block = reserve(70001, 24)
+        if isNull(block) { return 0 }
+        const first = pointerCast<*Three>(block)
+        (*(first + 70000)).B = 5
+        var i usize = 70000
+        const kept = (*(first + i)).B
+        release(block)
+        if kept != 5 { return 3 }
+    }
+    0
+}
+
+fn main() i32 {
+    const large = pages()
+    if large != 0 { return large }
+    records()
+}

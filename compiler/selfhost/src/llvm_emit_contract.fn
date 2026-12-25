@@ -97,7 +97,7 @@ fn llvmDefaultContractTable(
     &program firProgram,
     &use cContractUse,
     &target firContractMethodTarget,
-    &origins arena<u64>,
+    &origins wordTable,
     table String
 ) String {
     if target.defaultContract.kind != .ContractValue ||
@@ -131,7 +131,7 @@ fn llvmEmitContractMethodAdapter(
     &use cContractUse,
     &declaration firContractMethod,
     &target firContractMethodTarget,
-    &origins arena<u64>,
+    &origins wordTable,
     table String,
     method u64
 ) void {
@@ -218,7 +218,7 @@ fn llvmEmitContractSupport(
     var concreteType = copySemanticType(&use.concreteType)
     const table = cVtableName(&contractType, &concreteType)
     llvmEmitContractDrop(&module, &program, &use, table)
-    var origins = newArena<u64>()
+    var origins = newWordTable()
     var method u64 = 0
     while method < declaration.methodList.len() {
         var contractMethod = cContractMethodAt(&declaration, method)

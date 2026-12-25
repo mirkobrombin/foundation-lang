@@ -1,0 +1,82 @@
+package foundation.compiler
+
+/// Whether a copy moves nothing because both registers got the same home.
+fn irStays(&allocation irAllocation, instruction irInstruction) bool {
+    match instruction.operation {
+        Empty: true
+        Copy: {
+            if instruction.left == 0 || instruction.target == 0 return false
+            const home = allocation.homes.at(instruction.target)
+            home != 0 && home == allocation.homes.at(instruction.left)
+        }
+        _: false
+    }
+}
+
+/// Where a block leads that has nothing left to do, or the block itself.
+fn irPassage(&unit irUnit, &allocation irAllocation, id u64) u64 {
+    const block = irReadBlock(&unit, id)
+    if block.end == block.start return id
+    const last = irReadInstruction(&unit, block.end - 1)
+    if !match last.operation { Jump: true _: false } return id
+    var at = block.start
+    while at + 1 < block.end {
+        const instruction = irReadInstruction(&unit, at)
+        if !irStays(&allocation, instruction) return id
+        at += 1
+    }
+    last.taken
+}
+
+fn irPassageEnd(&passages wordTable, id u64) u64 {
+    var target = id
+    var steps u64 = 0
+    while steps < 32 && passages.at(target) != target {
+        target = passages.at(target)
+        steps += 1
+    }
+    target
+}
+
+/// Lead every jump past the blocks that shared homes left empty.
+fn irSkipBlocks(&unit irUnit, &allocation irAllocation) void {
+    if unit.resident || unit.resumes.len() != 0 return
+    var passages = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < unit.blocks.len() {
+        passages.set(i, i)
+        i += 1
+    }
+    var found = false
+    // The entry stays where the function starts.
+    i = 1
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const target = irPassage(&unit, &allocation, id)
+        passages.set(id, target)
+        found = found || target != id
+        i += 1
+    }
+    if !found return
+    var order = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if passages.at(id) != id && irPassageEnd(&passages, id) != id continue
+        discard order.add(id)
+        if block.end == block.start continue
+        var last = irInstructionAt(&unit, block.end - 1)
+        match last.operation {
+            Jump: { last.taken = irPassageEnd(&passages, last.taken) }
+            Branch: {
+                last.taken = irPassageEnd(&passages, last.taken)
+                last.other = irPassageEnd(&passages, last.other)
+            }
+            _: { continue }
+        }
+        unit.instructions.set(block.end - 1, last)
+    }
+    unit.order = order
+}

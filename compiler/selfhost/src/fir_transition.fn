@@ -7,11 +7,11 @@ struct firTransitionRoute {
     parameter semanticType
     machine semanticType
     failure semanticType
-    accepted own arena<u64>
-    rejected own arena<u64>
+    accepted wordTable
+    rejected wordTable
 }
 
-fn firValidateSources(&sources arena<u64>, count u64) void {
+fn firValidateSources(&sources wordTable, count u64) void {
     var index u64 = 0
     while index < sources.len() {
         if cU64At(&sources, index) >= count { panic("invalid state source") }
@@ -46,8 +46,8 @@ fn firTransitionPlan(
         parameter = parameter
         machine = machine
         failure = failure
-        accepted = newArena<u64>()
-        rejected = newArena<u64>()
+        accepted = newWordTable()
+        rejected = newWordTable()
     }
     firTransitionDrops(&function, transition.destinationParameter, &route)
     route

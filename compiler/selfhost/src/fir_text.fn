@@ -52,8 +52,8 @@ fn firTextSum(value firExpressionValue) bool {
 /// their roots. Neither recursion nor copies of all intermediate prefixes
 /// are needed for a long left-associated expression.
 fn firFoldText(&function firFunction) void {
-    var known = newArena<bool>()
-    var roots = newArena<bool>()
+    var known = newFlagTable()
+    var roots = newFlagTable()
     var id u64 = 0
     while id < function.expressions.len() {
         var literal = false
@@ -70,8 +70,8 @@ fn firFoldText(&function firFunction) void {
                 Binary(binary): {
                     if match binary.operation { Add: true _: false } &&
                         firBoolAt(&known, binary.left) && firBoolAt(&known, binary.right) {
-                        setArenaValue(&roots, binary.left, false)
-                        setArenaValue(&roots, binary.right, false)
+                        roots.set(binary.left, false)
+                        roots.set(binary.right, false)
                         literal = true
                         root = true
                     }
@@ -96,7 +96,7 @@ fn firFoldText(&function firFunction) void {
 
 fn firJoinText(&function firFunction, root u64) String {
     var builder = text.NewBuilder()
-    var pending = newArena<u64>()
+    var pending = newWordTable()
     discard pending.add(root)
     while pending.len() != 0 {
         const last = pending.len() - 1

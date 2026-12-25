@@ -1,0 +1,242 @@
+package foundation.compiler
+
+/// Which parts of the frame something can use by address. The storage of a
+/// frame is claimed in steps of sixteen bytes, and so are the parts here.
+struct irReach {
+    // Nothing is known, so a pointer can lead anywhere.
+    whole bool = false
+    // How many claims that are used by address cover each step.
+    steps wordTable = newWordTable()
+
+    /// Whether a pointer can lead to these bytes of the frame.
+    fn covers(&self, displacement u64, width u64) bool {
+        if self.whole return true
+        const depth = irFrameDepth(displacement)
+        if depth < width || depth > self.steps.len() * 16 || width == 0 return true
+        var at = (depth - width) / 16
+        while at <= (depth - 1) / 16 {
+            if self.steps.at(at) != 0 return true
+            at += 1
+        }
+        false
+    }
+
+    fn coversPlace(&self, item irInstruction) bool {
+        item.index != 0 || self.covers(item.displacement, item.width)
+    }
+}
+
+/// Frames with more storage than this are not worth a table.
+fn irReachLimit() u64 { 1048576 }
+
+/// How far below the start of the storage a place in the frame is. Places
+/// outside the storage are deeper than any frame.
+fn irFrameDepth(displacement u64) u64 { irOpposite(irDisplace(displacement, 96)) }
+
+/// The places of the frame that an instruction names for more than one plain
+/// read or write.
+fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
+    match item.operation {
+        Load: { if item.frame && item.index != 0 { discard named.add(item.displacement) } }
+        Store: { if item.frame && item.index != 0 { discard named.add(item.displacement) } }
+        Branch: {
+            if item.memory && item.frame && item.index != 0 { discard named.add(item.displacement) }
+        }
+        Transfer: {}
+        Clear: {}
+        Fill: { if item.frame { discard named.add(item.displacement) } }
+        _: { if item.frame || item.size != 0 { discard named.add(item.displacement) } }
+    }
+    if !match item.operation { Call: true _: false } return
+    const call = irReadCall(&unit, item.call)
+    var i u64 = 0
+    while i < irCallWords(call) {
+        const value = irReadArgument(&unit, call.first + i)
+        if value.stored || value.wide { discard named.add(value.literal) }
+        i += 1
+    }
+}
+
+/// Find what a pointer can reach: every claim that holds a place whose address
+/// the unit takes. Every address starts inside the value that it leads through.
+fn irFindReach(&unit irUnit) irReach {
+    var reach = irReach {}
+    if unit.resident || unit.anchors.len() != 0 || unit.storage > irReachLimit() {
+        reach.whole = true
+        return reach
+    }
+    var named = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        irListNamed(&unit, item, &named)
+        i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        if value.stored || value.wide { discard named.add(value.literal) }
+        i += 1
+    }
+    irSpreadReach(&unit, &named, &reach)
+    reach
+}
+
+fn irSpreadReach(&unit irUnit, &named wordTable, &reach irReach) void {
+    const count = unit.storage / 16 + 1
+    reach.steps = zeroWords(count)
+    if named.len() == 0 return
+    // How many named places there are up to every step.
+    var marks = zeroWords(count + 1)
+    var i u64 = 0
+    while i < named.len() {
+        const depth = irFrameDepth(named.at(i))
+        if depth > unit.storage {
+            reach.whole = true
+            return
+        }
+        const step = (depth + 15) / 16
+        marks.set(step, marks.at(step) + 1)
+        i += 1
+    }
+    i = 1
+    while i <= count {
+        marks.set(i, marks.at(i) + marks.at(i - 1))
+        i += 1
+    }
+    // Where claims that hold a named place start and end.
+    var opened = zeroWords(count + 1)
+    var closed = zeroWords(count + 1)
+    var held u64 = 0
+    i = 0
+    while i < unit.claims.len() {
+        const claim = unit.claims.at(i)
+        const from = irLow(claim)
+        const to = claim >> 32
+        i += 1
+        if marks.at(to) == marks.at(from) continue
+        opened.set(from, opened.at(from) + 1)
+        closed.set(to, closed.at(to) + 1)
+        held += 1
+    }
+    if held == 0 || marks.at(0) != 0 {
+        reach.whole = true
+        return
+    }
+    var open u64 = 0
+    i = 0
+    while i + 1 < count {
+        open = open + opened.at(i) - closed.at(i)
+        // A place that no claim holds belongs to something unknown.
+        if open == 0 && marks.at(i + 1) != marks.at(i) {
+            reach.whole = true
+            return
+        }
+        reach.steps.set(i, open)
+        i += 1
+    }
+}
+
+/// Mark the words of the frame that plain instructions read.
+fn irMarkRead(&read wordTable, displacement u64, width u64) void {
+    const depth = irFrameDepth(displacement)
+    if depth > read.len() * 8 || depth < width || width == 0 return
+    var at = (depth - width) / 8
+    while at <= (depth - 1) / 8 {
+        read.set(at, 1)
+        at += 1
+    }
+}
+
+fn irReadsWords(&read wordTable, displacement u64, width u64) bool {
+    const depth = irFrameDepth(displacement)
+    if depth > read.len() * 8 || depth < width || width == 0 return true
+    var at = (depth - width) / 8
+    while at <= (depth - 1) / 8 {
+        if read.at(at) != 0 return true
+        at += 1
+    }
+    false
+}
+
+/// Keep every part of a named value as long as the unit reads one of them. A
+/// debugger shows values of one word where they are.
+fn irMarkNames(&unit irUnit, &read wordTable) void {
+    var i u64 = 0
+    while i < unit.names.len() {
+        const at = i
+        i += 6
+        if unit.names.at(at + 2) != 3 || unit.names.at(at + 3) != 0 continue
+        const place = unit.names.at(at + 4)
+        const size = irLow(unit.names.at(at + 5))
+        if size == 0 || (size > 8 && irReadsWords(&read, place, size)) {
+            irMarkRead(&read, place, if size == 0 { 1 } else { size })
+        }
+    }
+}
+
+/// Point the names of what was dropped to the register that has it now, or nowhere.
+fn irMoveNames(&unit irUnit, &lost wordTable, kept bool) void {
+    var i u64 = 0
+    while i < unit.names.len() {
+        const at = i
+        i += 6
+        if unit.names.at(at + 2) != 3 || unit.names.at(at + 3) != 0 continue
+        const place = unit.names.at(at + 4)
+        const extra = unit.names.at(at + 5)
+        const size = irLow(extra)
+        const depth = irFrameDepth(place)
+        if size == 0 || depth > lost.len() * 8 || !irReadsWords(&lost, place, size) continue
+        const holder = if kept { extra >> 32 } else { 0 }
+        unit.names.set(at + 2, if holder == 0 { 4 } else { 1 })
+        unit.names.set(at + 3, holder)
+        unit.names.set(at + 4, 1)
+    }
+}
+
+/// Drop what is written to the frame and never read. Return whether anything
+/// was. Names know their registers when the pass before this one kept places.
+fn irDropStores(&unit irUnit, kept bool) bool {
+    if unit.claims.len() == 0 return false
+    var reach = irFindReach(&unit)
+    if reach.whole return false
+    var read = zeroWords(unit.storage / 8)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if !item.frame continue
+        match item.operation {
+            Load: irMarkRead(&read, item.displacement, item.width)
+            Branch: { if item.memory { irMarkRead(&read, item.displacement, item.width) } }
+            Transfer: irMarkRead(&read, item.displacement, item.size)
+            _: {}
+        }
+    }
+    irMarkNames(&unit, &read)
+    var lost = zeroWords(unit.storage / 8)
+    var dropped = false
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        const at = i
+        i += 1
+        if item.condition != 0 || item.index != 0 continue
+        const writes = match item.operation {
+            Store: item.frame
+            Clear: item.frame
+            Transfer: item.right == 0
+            _: false
+        }
+        if !writes continue
+        const moves = match item.operation { Transfer: true _: false }
+        const width = match item.operation { Store: item.width _: item.size }
+        const place = if moves { item.literal } else { item.displacement }
+        if reach.covers(place, width) || irReadsWords(&read, place, width) continue
+        unit.instructions.set(at, irInstruction { operation = .Empty })
+        irMarkRead(&lost, place, width)
+        dropped = true
+    }
+    if dropped { irMoveNames(&unit, &lost, kept) }
+    dropped
+}

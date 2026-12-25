@@ -16,6 +16,8 @@ struct nativeRecordPlan {
     guarded bool
     managed bool
     custom bool = false
+    // One more than the only field to release, when the record adds nothing to it.
+    sole u64 = 0
 }
 
 enum nativeLayoutState {
@@ -85,6 +87,21 @@ fn nativeRecordLayout(
     }
 }
 
+/// One more than the index of the only field that has something to release, or zero.
+fn nativeSoleField(&machine nativeMachine, &fields arena<nativeStorage>) u64 {
+    var sole u64 = 0
+    var i u64 = 0
+    while i < fields.len() {
+        const field = fields.take(i) else { return 0 }
+        fields.restore(i, field)
+        i += 1
+        if !nativeManaged(&machine, field.cleanup) continue
+        if sole != 0 return 0
+        sole = i
+    }
+    sole
+}
+
 /// Compute members before publishing their contiguous range. A pointer
 /// ends layout recursion; an embedded record needs its complete size.
 fn nativeComputeRecord(
@@ -141,6 +158,7 @@ fn nativeComputeRecord(
     } else {
         layout.vectors = nativeRecordVectors(&fields, cursor.end, guarded)
     }
+    if managed && !guarded && !record.cUnion { layout.sole = nativeSoleField(&machine, &fields) }
     i = 0
     while i < fields.len() {
         const field = fields.take(i) else { return .None }

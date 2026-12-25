@@ -340,7 +340,7 @@ fn isCopySemanticParameterTypeActive(
 fn semanticDirectType(
     kind semanticTypeKind,
     declaration u64,
-    $arguments own arena<semanticType>
+    $arguments arena<semanticType>
 ) semanticType {
     semanticType {
         kind = kind
@@ -569,7 +569,7 @@ fn resolveSemanticType(
         }
     }
 
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     var pending = collections.NewList<typeSyntax>()
     while !syntax.arguments.IsEmpty() {
         var argument = match syntax.arguments.PopFront() {
@@ -909,8 +909,8 @@ fn lowerSemanticAttributeTarget(target attributeTarget) firAttributeTarget {
     }
 }
 
-fn copySemanticTypeArena(&values arena<semanticType>) own arena<semanticType> {
-    var result = newArena<semanticType>()
+fn copySemanticTypeArena(&values arena<semanticType>) arena<semanticType> {
+    var result = emptyArena<semanticType>()
     var index u64 = 0
     while index < values.len() {
         var value = match values.take(index) {
@@ -1301,7 +1301,7 @@ fn settleSemanticReadView(
     &source program,
     &value semanticType
 ) semanticType {
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     var index u64 = 0
     while index < value.arguments.len() {
         var argument = match value.arguments.take(index) {
@@ -1519,13 +1519,13 @@ fn resolveSemanticContracts(
                     &source,
                     &method.returnType
                 )
-                parameterTypes = newArena<semanticType>()
+                parameterTypes = emptyArena<semanticType>()
                 parameterNames = newArena<String>()
                 parameterModes = newArena<parameterMode>()
                 exported = method.exported
                 span = method.span
                 originContract = index
-                originArguments = newArena<semanticType>()
+                originArguments = emptyArena<semanticType>()
                 defaultFunction = defaultFunction
                 attributes = newArena<firAttributeUse>()
                 parameterAttributes = newArena<own arena<firAttributeUse>>()
@@ -1612,7 +1612,7 @@ fn resolveSemanticContracts(
         index += 1
     }
 
-    var states = newArena<u64>()
+    var states = newWordTable()
     index = 0
     while index < source.contracts.len() {
         discard states.add(0)
@@ -1629,14 +1629,10 @@ fn flattenSemanticContract(
     &analyzer semanticAnalyzer,
     &source program,
     index u64,
-    &states arena<u64>
+    &states wordTable
 ) void {
     if index >= states.len() return
-    const state = match states.take(index) {
-        None: panic("contract state slot is empty")
-        Some(state): state
-    }
-    states.restore(index, state)
+    const state = states.at(index)
     if state == 2 return
     if state == 1 {
         var declaration = match source.contracts.take(index) {
@@ -1852,7 +1848,7 @@ fn resolveSemanticStructs(
             declaration.fields.PushFront($field)
         }
 
-        var implementations = newArena<u64>()
+        var implementations = newWordTable()
         var implementationPending = collections.NewList<structImplementation>()
         while !declaration.implementations.IsEmpty() {
             var implementation = match declaration.implementations.PopFront() {
@@ -1881,7 +1877,7 @@ fn resolveSemanticStructs(
                     implementation.delegatedField = .Some(name)
                 }
             }
-            semantic.implementationDelegates.add($delegatedField)
+            semantic.implementationDelegates.add(delegatedField)
             const invalidImplementation = type.kind != .ContractValue
             const duplicateImplementation = !invalidImplementation &&
                 semanticIDContains(&implementations, type.declaration)
@@ -2240,14 +2236,14 @@ fn rejectSemanticTypeCycles(
         const parameterCount = listLength(&declaration.typeParameters)
         const span = declaration.span
         source.structs.restore(id, $declaration)
-        var arguments = newArena<semanticType>()
+        var arguments = emptyArena<semanticType>()
         var parameter u64 = 0
         while parameter < parameterCount {
             discard arguments.add(declaredSemanticType(.Parameter, parameter))
             parameter += 1
         }
         var root = semanticDirectType(.StructValue, id, $arguments)
-        var active = newArena<semanticType>()
+        var active = emptyArena<semanticType>()
         const rejected = rejectSemanticTypeCycleFrom(
             &analyzer,
             &source,
@@ -2268,14 +2264,14 @@ fn rejectSemanticTypeCycles(
         const parameterCount = listLength(&declaration.typeParameters)
         const span = declaration.span
         source.enums.restore(id, $declaration)
-        var arguments = newArena<semanticType>()
+        var arguments = emptyArena<semanticType>()
         var parameter u64 = 0
         while parameter < parameterCount {
             discard arguments.add(declaredSemanticType(.Parameter, parameter))
             parameter += 1
         }
         var root = semanticDirectType(.EnumValue, id, $arguments)
-        var active = newArena<semanticType>()
+        var active = emptyArena<semanticType>()
         const rejected = rejectSemanticTypeCycleFrom(
             &analyzer,
             &source,
@@ -2786,7 +2782,7 @@ fn validateSemanticCLayout(
             None: panic("struct field list invariant failed")
             Some(field): field
         }
-        var noArguments = newArena<semanticType>()
+        var noArguments = emptyArena<semanticType>()
         var fieldType = semanticStructFieldType(&analyzer, id, index, &noArguments)
         source.structs.restore(id, $declaration)
         const unionDrop = semanticStructCUnion(&analyzer, id) &&
@@ -3715,7 +3711,7 @@ fn declareSemanticFunctionsFrom(
                             None: {}
                             Some(id): { ownerID = id }
                         }
-                        var arguments = newArena<semanticType>()
+                        var arguments = emptyArena<semanticType>()
                         var parameter u64 = 0
                         while parameter < semantic.typeParameterCount {
                             discard arguments.add(

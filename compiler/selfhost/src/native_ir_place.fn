@@ -97,6 +97,21 @@ fn irTailStart(&unit irUnit, latch u64, &jumps wordTable) u64 {
 /// The end of a round that is short enough to exist more than once.
 fn irTailLimit() u64 { 8 }
 
+/// A later pass can change the arguments of one copy and not of the other.
+fn irCopyCall(&unit irUnit, id u64) u64 {
+    var call = irReadCall(&unit, id)
+    const from = call.first
+    const first = unit.arguments.len()
+    var i u64 = 0
+    while i < irCallWords(call) {
+        const value = irReadArgument(&unit, from + i)
+        discard unit.arguments.add(value)
+        i += 1
+    }
+    call.first = first
+    unit.calls.add(call)
+}
+
 /// Append a copy of the end of a round as one block.
 fn irCopyTail(&unit irUnit, start u64, latch u64) u64 {
     const first = unit.instructions.len()
@@ -107,9 +122,12 @@ fn irCopyTail(&unit irUnit, start u64, latch u64) u64 {
         const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
-            const instruction = irReadInstruction(&unit, at)
+            var instruction = irReadInstruction(&unit, at)
             at += 1
             if place != latch && at == block.end break
+            if match instruction.operation { Call: true _: false } {
+                instruction.call = irCopyCall(&unit, instruction.call)
+            }
             discard unit.instructions.add(instruction)
         }
         place += 1

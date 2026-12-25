@@ -173,7 +173,7 @@ fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
 
 /// A set of offsets in the code of a unit.
 struct nativeUnitPlaces {
-    words own arena<u64> = newArena<u64>()
+    words wordTable = newWordTable()
 
     /// Add an offset. Return false if it is there already.
     fn add(&self, at u64) bool {
@@ -238,27 +238,41 @@ struct nativeUnitLayout {
             self.operand(code, site.offset, .Address)
     }
 
-    /// Take a table of call places: records of a count and that many entries, each
-    /// with three texts, a line, a column and whether the call enters C.
+    /// Take a table of call places. An entry either comes next or is known already,
+    /// and one that is known began before this chain of calls, so no trace turns
+    /// in a circle.
     fn table(&self, code bytes.Bytes, start u64, end u64) bool {
         if self.arm || start < self.described || end > self.size || start >= end return false
         if self.entry >= start && self.entry < end return false
         self.described = end
         var at = start
+        var chain = start
         while at < end {
-            if end - at < 4 return false
-            var entries = nativeUnitWord(code, at)
-            at += 4
-            if entries == 0 || entries > (end - at) / irTraceEntrySize() return false
-            while entries > 0 {
-                if !self.texts.add(at) || !self.texts.add(at + 4) ||
-                    !self.texts.add(at + 8) || !self.lines.add(at + 12) return false
-                if nativeUnitWord(code, at + 20) > 1 return false
-                at += irTraceEntrySize()
-                entries -= 1
+            if end - at < irTracePlaceSize() || !self.lines.add(at + 4) return false
+            const function = nativeUnitWord(code, at)
+            at += irTracePlaceSize()
+            if function != at - start {
+                if function >= chain - start || !self.describes(start + function) return false
+                chain = at
+                continue
             }
+            if end - at < irTraceFunctionSize() || !self.texts.add(at) ||
+                !self.texts.add(at + 4) || !self.texts.add(at + 8) ||
+                nativeUnitWord(code, at + 16) > 1 return false
+            const caller = nativeUnitWord(code, at + 12)
+            at += irTraceFunctionSize()
+            if caller == at - start && at < end continue
+            if caller != 0 && (caller >= chain - start || !self.lines.has(start + caller + 4)) {
+                return false
+            }
+            chain = at
         }
         true
+    }
+
+    /// Whether a function of a table starts here.
+    fn describes(&self, at u64) bool {
+        self.texts.has(at) && self.texts.has(at + 4) && self.texts.has(at + 8)
     }
 
     fn recorded(&self, at u64, kind nativeUnitOperand) bool {

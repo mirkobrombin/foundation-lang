@@ -642,7 +642,7 @@ fn vUnsignedMax(bits u64) Option<i64> {
 
 fn vAddSymbolRangeFacts(
     &ctx vCtx,
-    &facts arena<u64>,
+    &facts wordTable,
     symbol u64,
     type vTypeInfo
 ) void {
@@ -825,17 +825,12 @@ fn vRatLinearAccumulate(
     .Some(true)
 }
 
-fn vContextAt(&context arena<u64>, index u64) u64 {
-    const selected = context.take(index)
-    const value = match selected {
-        None: panic("proof context slot is empty")
-        Some(found): found
-    }
-    context.restore(index, value)
+fn vContextAt(&context wordTable, index u64) u64 {
+    const value = context.at(index)
     value
 }
 
-fn vContextHas(&context arena<u64>, formula u64) bool {
+fn vContextHas(&context wordTable, formula u64) bool {
     var index u64 = 0
     while index < context.len() {
         if vContextAt(&context, index) == formula return true
@@ -845,12 +840,12 @@ fn vContextHas(&context arena<u64>, formula u64) bool {
 }
 
 fn vContextCopyPlus(
-    &source arena<u64>,
+    &source wordTable,
     first u64,
     second u64,
     addSecond bool
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     var index u64 = 0
     while index < source.len() {
         discard result.add(vContextAt(&source, index))
@@ -865,7 +860,7 @@ fn vContextCopyPlus(
 
 fn vCheckLinearCertificate(
     &ctx vCtx,
-    &context arena<u64>,
+    &context wordTable,
     goal u64,
     certID u64,
     contradiction bool
@@ -964,7 +959,7 @@ fn vCheckLinearCertificate(
 fn vCheckProof(
     &ctx vCtx,
     proofID u64,
-    &context arena<u64>,
+    &context wordTable,
     goal u64
 ) bool {
     if proofID >= ctx.proofs.len() return false
@@ -1105,7 +1100,7 @@ fn vFmFindAtom(&constraints arena<vFmConstraint>) Option<u64> {
 
 fn vFmAddCertificate(
     &ctx vCtx,
-    &sources arena<u64>,
+    &sources wordTable,
     &weights arena<vRat>
 ) u64 {
     var entries = newArena<vCertWeight>()
@@ -1132,12 +1127,12 @@ fn vFmAddCertificate(
 
 fn vFmBuildCertificate(
     &ctx vCtx,
-    &context arena<u64>,
+    &context wordTable,
     goal u64,
     contradiction bool
 ) Option<u64> {
     var constraints = newArena<vFmConstraint>()
-    var sources = newArena<u64>()
+    var sources = newWordTable()
     var linearList = newArena<vLinear>()
     var index u64 = 0
     while index < context.len() {
@@ -1284,7 +1279,7 @@ fn vFmBuildCertificate(
 
 fn vProveLinear(
     &ctx vCtx,
-    &context arena<u64>,
+    &context wordTable,
     goal u64,
     contradiction bool
 ) Option<u64> {
@@ -1303,7 +1298,7 @@ fn vProveLinear(
 
 fn vProveSplitOr(
     &ctx vCtx,
-    &context arena<u64>,
+    &context wordTable,
     goal u64,
     depth u64
 ) Option<u64> {
@@ -1344,7 +1339,7 @@ fn vProveSplitOr(
 
 fn vProve(
     &ctx vCtx,
-    &context arena<u64>,
+    &context wordTable,
     goal u64,
     depth u64
 ) Option<u64> {
@@ -1468,7 +1463,7 @@ fn vProve(
 
 fn vProveChecked(
     &ctx vCtx,
-    &context arena<u64>,
+    &context wordTable,
     goal u64
 ) Option<u64> {
     const proof = match vProve(&ctx, &context, goal, 32) {

@@ -1,0 +1,75 @@
+package foundation.compiler
+
+/// The blocks that something other than a jump names, so they stay on their own:
+/// the entry, the edges of loops and the places where a task resumes.
+fn irNamedBlocks(&unit irUnit) wordTable {
+    var named = zeroWords(unit.blocks.len())
+    if unit.order.len() != 0 { named.set(unit.order.at(0), 1) }
+    var i u64 = 0
+    while i < unit.resumes.len() {
+        named.set(unit.resumes.at(i), 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.heads.len() {
+        named.set(unit.heads.at(i), 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.loops.len() {
+        const edges = unit.loops.at(i)
+        i += 1
+        if edges.before < named.len() { named.set(edges.before, 1) }
+        if edges.after < named.len() { named.set(edges.after, 1) }
+    }
+    named
+}
+
+/// The blocks that continue the only block that leads to them. A block leads to
+/// such a block with a jump, and both belong in the same place.
+fn irContinuations(&unit irUnit, &reached wordTable) wordTable {
+    // One for every way in, and more for a block that stays on its own.
+    var ways = irNamedBlocks(&unit)
+    var joined = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < ways.len() {
+        ways.set(i, ways.at(i) * 2)
+        i += 1
+    }
+    var pass u64 = 0
+    while pass < 2 {
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            i += 1
+            if reached.at(id) == 0 continue
+            const block = irReadBlock(&unit, id)
+            if pass == 0 {
+                irCountWay(&unit, &ways, block, 0)
+                irCountWay(&unit, &ways, block, 1)
+                continue
+            }
+            const next = irJumpsTo(&unit, block) else { continue }
+            const behind = irReadBlock(&unit, next)
+            if ways.at(next) == 1 && !behind.kept && behind.loop == block.loop &&
+                behind.cold == block.cold && behind.aside == block.aside { joined.set(next, 1) }
+        }
+        pass += 1
+    }
+    joined
+}
+
+fn irCountWay(&unit irUnit, &ways wordTable, block irBlock, side u64) void {
+    match irSuccessor(&unit, block, side) {
+        Some(id): ways.set(id, ways.at(id) + 1)
+        None: {}
+    }
+}
+
+/// Where a block goes when it ends with a jump.
+fn irJumpsTo(&unit irUnit, block irBlock) Option<u64> {
+    if block.start == block.end return .None
+    const last = block.end - 1
+    if !match unit.instructions.operation(last) { Jump: true _: false } return .None
+    .Some(unit.instructions.taken(last))
+}

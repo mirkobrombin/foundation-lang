@@ -1,0 +1,100 @@
+import std.text
+
+// Values that the compiler cannot see through.
+fn held(value u64, away String) u64 { value - text.ByteLen(away) }
+
+fn top() u64 { 18446744073709551615 }
+
+fn climb(from u64, limit u64) u64 {
+    var x = from
+    var n u64 = 0
+    while n < 3 {
+        if x > limit { return 0 }
+        x += 1
+        n += 1
+    }
+    x
+}
+
+fn ring(start u64, slots u64, widest u64) u64 {
+    var mask = slots - 1
+    var tail = start
+    var n u64 = 0
+    while n < 5 {
+        tail = (tail + 1) & mask
+        n += 1
+        if n == 3 && widest != 0 {
+            mask = widest
+            tail = widest
+        }
+    }
+    tail
+}
+
+fn sum(a u64, b u64, count u64) u64 {
+    var t = a + b
+    var n u64 = 0
+    while n < count {
+        t += 1
+        n += 1
+    }
+    t
+}
+
+fn grow(count u64) u64 {
+    var mask u64 = 3
+    var head u64 = 0
+    var tail u64 = 0
+    var n u64 = 0
+    while n < count {
+        const slots = mask + 1
+        if slots * 16 == 0 return 0
+        tail = head + slots
+        mask = slots * 2 - 1
+        tail += 1
+        head = (head + 1) & mask
+        n += 1
+    }
+    tail
+}
+
+fn double(x u64) u64 {
+    var t = x >> 1
+    var n u64 = 0
+    while n < 4 {
+        t = t + t + 1
+        n += 1
+    }
+    t
+}
+
+fn narrow(x u32, y u32) u32 {
+    var t = x
+    var n u64 = 0
+    while n < 4 {
+        if t > y { t = y }
+        t += 1
+        n += 1
+    }
+    t
+}
+
+fn main(args [String]) i32 {
+    const none = text.ByteLen("")
+    if len(args) == 0 {
+        if climb(2, 6) != 5 || climb(held(top(), "abc"), top()) != top() return 1
+        if ring(3, 8, none) != 0 || ring(7, 8, none) != 4 return 2
+        if sum(held(top() / 2, ""), held(top() / 2, ""), 1) != top() return 3
+        if grow(3) != 19 || grow(50) != 2251799813685298 return 4
+        if double(8) != 79 return 5
+        if narrow(3, 5) != 6 return 6
+        return 0
+    }
+    if args[0] == "climb" { discard climb(held(top(), "a"), top()) }
+    if args[0] == "ring" { discard ring(3, 8, held(top(), "")) }
+    if args[0] == "sum" { discard sum(held(top() / 2, ""), held(top() / 2, ""), 2) }
+    if args[0] == "grow" { discard grow(70) }
+    if args[0] == "double" { discard double(held(top(), "")) }
+    if args[0] == "narrow" { discard narrow(4294967292, 4294967295) }
+    0
+}

@@ -13,7 +13,7 @@ struct predicateBlock {
 struct predicateRegion {
     first u64 = 1
     blocks own arena<predicateBlock> = newArena<predicateBlock>()
-    reachable own arena<bool> = newArena<bool>()
+    reachable flagTable = newFlagTable()
 }
 
 fn firLogical(operation firBinaryOperator) bool {
@@ -112,7 +112,7 @@ fn lowerPredicate(&function firFunction, binary firBinaryExpression) predicateRe
     discard region.reachable.add(false)
     const entry = predicateSplit(&region, &function, binary, 0, 0, 0)
     if entry != region.blocks.len() { panic("invalid predicate entry") }
-    setArenaValue<bool>(&region.reachable, entry, true)
+    region.reachable.set(entry, true)
     region
 }
 
@@ -150,10 +150,10 @@ fn predicateTake(&region predicateRegion, id u64) Option<predicateBlock> {
 
 fn predicateConnect(&region predicateRegion, block predicateBlock) firEdgeLayout {
     const layout = firLayoutTerminator(block.ending, block.definition - 1)
-    setArenaValue<bool>(&region.reachable, layout.next.target, true)
+    region.reachable.set(layout.next.target, true)
     match layout.alternate {
         None: {}
-        Some(edge): setArenaValue<bool>(&region.reachable, edge.target, true)
+        Some(edge): region.reachable.set(edge.target, true)
     }
     layout
 }

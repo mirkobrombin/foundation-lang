@@ -457,7 +457,7 @@ fn applicationVisitValidation(
     &program firProgram,
     &model applicationModel,
     index u64,
-    &states arena<u64>,
+    &states wordTable,
     &diagnostics diagnostics
 ) void {
     const previousState = match states.take(index) {
@@ -507,11 +507,7 @@ fn applicationVisitValidation(
             match applicationValidationPlanIndex(&model, nested.declaration) {
                 None: {}
                 Some(target): {
-                    const state = match states.take(target) {
-                        None: panic("validation state slot is empty")
-                        Some(state): state
-                    }
-                    states.restore(target, state)
+                    const state = states.at(target)
                     if state == 1 {
                         diagnostics.reportError(
                             "FDN2390", "nested validation cycle through " + typeName,
@@ -578,7 +574,7 @@ fn applicationPlanValidations(
                         var plan = applicationValidationPlan {
                             type = typeIndex
                             rules = newArena<applicationValidationRule>()
-                            customRules = newArena<u64>()
+                            customRules = newWordTable()
                         }
                         var fieldIndex u64 = 0
                         while fieldIndex < type.fields.len() {
@@ -633,7 +629,7 @@ fn applicationPlanValidations(
     }
     if model.validations.len() == 0 return
     applicationAddImport(&model, "foundation.validation")
-    var states = newArena<u64>()
+    var states = newWordTable()
     var index u64 = 0
     while index < model.validations.len() {
         discard states.add(0)
@@ -641,11 +637,7 @@ fn applicationPlanValidations(
     }
     index = 0
     while index < model.validations.len() {
-        const state = match states.take(index) {
-            None: panic("validation state slot is empty")
-            Some(state): state
-        }
-        states.restore(index, state)
+        const state = states.at(index)
         if state == 0 {
             applicationVisitValidation(
                 &program, &model, index, &states, &diagnostics)
@@ -756,11 +748,7 @@ fn applicationEmitValidations(
         }
         var customIndex u64 = 0
         while customIndex < plan.customRules.len() {
-            const functionIndex = match plan.customRules.take(customIndex) {
-                None: panic("validation custom rule slot is empty")
-                Some(functionIndex): functionIndex
-            }
-            plan.customRules.restore(customIndex, functionIndex)
+            const functionIndex = plan.customRules.at(customIndex)
             var function = match program.functions.take(functionIndex) {
                 None: panic("function slot is empty")
                 Some(function): function

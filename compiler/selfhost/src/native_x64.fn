@@ -5,6 +5,8 @@ import std.text
 
 struct nativeMachine {
     planned Option<irUnit> = .None
+    // Whether each function can be inlined at each depth: unknown, no or yes.
+    judged wordTable = newWordTable()
     // Offsets of the instructions being written, for the names of the unit.
     trail nativeTrail = nativeTrail {}
     // Registers of the current part whose value never changes.
@@ -24,7 +26,7 @@ struct nativeMachine {
     arm bool = false
     // The object describes its code for debuggers.
     described bool = false
-    globalIds own arena<u64> = newArena<u64>()
+    globalIds wordTable = newWordTable()
     globals own arena<nativeGlobal> = newArena<nativeGlobal>()
     cache Option<own nativeCache> = .None
     entry u64 = 0
@@ -36,17 +38,17 @@ struct nativeMachine {
     stream nativeBuffer
     exports own arena<nativeExport> = newArena<nativeExport>()
     variants own arena<nativeVariantState> = newArena<nativeVariantState>()
-    tagOnly own arena<bool> = newArena<bool>()
-    variantLayouts own arena<bool> = newArena<bool>()
+    tagOnly flagTable = newFlagTable()
+    variantLayouts flagTable = newFlagTable()
     unwraps own arena<Option<firUnwrap>> = newArena<Option<firUnwrap>>()
-    contractStarts own arena<u64> = newArena<u64>()
+    contractStarts wordTable = newWordTable()
     contractNames own arena<String> = newArena<String>()
     contractMethods own arena<nativeContractMethod> = newArena<nativeContractMethod>()
     tables nativeTables = nativeTables {}
-    variantAlignments own arena<u64> = newArena<u64>()
-    variantWidths own arena<u64> = newArena<u64>()
-    variantOffsets own arena<u64> = newArena<u64>()
-    variantBytes own arena<u64> = newArena<u64>()
+    variantAlignments wordTable = newWordTable()
+    variantWidths wordTable = newWordTable()
+    variantOffsets wordTable = newWordTable()
+    variantBytes wordTable = newWordTable()
     owned own arena<nativeStorage> = newArena<nativeStorage>()
     records own arena<nativeLayoutState> = newArena<nativeLayoutState>()
     fields own arena<nativeStorage> = newArena<nativeStorage>()
@@ -91,11 +93,7 @@ fn x64PatchWord(&machine nativeMachine, at u64, value u64) void {
     var word = value
     var i u64 = 0
     while i < 4 {
-        machine.stream.data.SetByte(at + i, word % 256) else error {
-            discard error
-            machine.failed = true
-            return
-        }
+        machine.stream.data.setLow(at + i, word % 256)
         word = word / 256
         i += 1
     }
@@ -204,7 +202,7 @@ fn x64Finish(
     mainSize u64,
     &debug nativeDebug
 ) Option<own bytes.Bytes> {
-    var offsets = newArena<u64>()
+    var offsets = newWordTable()
     var i u64 = 0
     while i < machine.sites.parts.len() {
         const site = machine.sites.parts.take(i) else { return .None }
@@ -230,6 +228,6 @@ fn x64Finish(
     }
     x64RealPool(&machine)
     if machine.failed return .None
-    const code = machine.stream.data.Finish() else error { discard error return .None }
+    const code = machine.stream.data.bytes() else { return .None }
     nativeElfObject(code, mainSize, &machine, &debug)
 }

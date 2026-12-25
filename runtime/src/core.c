@@ -420,20 +420,26 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
 
 #if defined(FDN_FRAME_RECORDS)
 /* Generated code can leave the place of a call to a table next to it. Such a frame has two as
-   its native boundary, the start of the table as its package name and the distance to a record as
-   its line. A record counts its entries and lists them from the innermost call to the function
-   of the frame. Texts are distances from the word that holds them. The table follows the code
-   without padding, so nothing in it is aligned. */
+   its native boundary, the start of the table as its package name and the distance to a place as
+   its line. A place names its function and a function names the place that called it, both by
+   their distance from the start of the table. The function of the frame has no caller. Texts are
+   distances from the word that holds them. The table follows the code without padding, so
+   nothing in it is aligned. */
 #define FDN_FRAME_RECORDED 2
 
-typedef struct fdn_frame_entry {
+typedef struct fdn_frame_place {
+    uint32_t function;
+    uint32_t line;
+    uint32_t column;
+} fdn_frame_place;
+
+typedef struct fdn_frame_function {
     int32_t package_name;
     int32_t function_name;
     int32_t source_file;
-    uint32_t line;
-    uint32_t column;
+    uint32_t caller;
     uint32_t native_boundary;
-} fdn_frame_entry;
+} fdn_frame_function;
 
 static const char *fdn_frame_text(const char *place) {
     int32_t distance;
@@ -441,12 +447,28 @@ static const char *fdn_frame_text(const char *place) {
     return place + sizeof(distance) + distance;
 }
 
+/* Read a place and its function, and return the function. */
+static const char *fdn_frame_entry(const fdn_frame *frame, uint32_t distance,
+                                   fdn_frame_place *place, fdn_frame_function *function) {
+    const char *start = frame->package_name;
+    (void)memcpy(place, start + distance, sizeof(*place));
+    (void)memcpy(function, start + place->function, sizeof(*function));
+    return start + place->function;
+}
+
 static uint32_t fdn_frame_count(const fdn_frame *frame) {
+    fdn_frame_place place;
+    fdn_frame_function function;
+    uint32_t distance = frame->line;
+    uint32_t count = 1;
     if (frame->native_boundary != FDN_FRAME_RECORDED) {
         return 1;
     }
-    uint32_t count;
-    (void)memcpy(&count, frame->package_name + frame->line, sizeof(count));
+    (void)fdn_frame_entry(frame, distance, &place, &function);
+    while (function.caller != 0) {
+        ++count;
+        (void)fdn_frame_entry(frame, function.caller, &place, &function);
+    }
     return count;
 }
 
@@ -454,18 +476,22 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
 static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
     fdn_frame shown = *frame;
     if (frame->native_boundary == FDN_FRAME_RECORDED) {
-        const char *place = frame->package_name + frame->line + sizeof(uint32_t) +
-                            index * sizeof(fdn_frame_entry);
-        fdn_frame_entry entry;
-        (void)memcpy(&entry, place, sizeof(entry));
-        shown.package_name = entry.native_boundary != 0
-                                 ? NULL
-                                 : fdn_frame_text(place + offsetof(fdn_frame_entry, package_name));
-        shown.function_name = fdn_frame_text(place + offsetof(fdn_frame_entry, function_name));
-        shown.source_file = fdn_frame_text(place + offsetof(fdn_frame_entry, source_file));
-        shown.line = entry.line;
-        shown.column = entry.column;
-        shown.native_boundary = (uint8_t)entry.native_boundary;
+        fdn_frame_place place;
+        fdn_frame_function function;
+        const char *at = fdn_frame_entry(frame, frame->line, &place, &function);
+        while (index > 0) {
+            at = fdn_frame_entry(frame, function.caller, &place, &function);
+            --index;
+        }
+        shown.package_name =
+            function.native_boundary != 0
+                ? NULL
+                : fdn_frame_text(at + offsetof(fdn_frame_function, package_name));
+        shown.function_name = fdn_frame_text(at + offsetof(fdn_frame_function, function_name));
+        shown.source_file = fdn_frame_text(at + offsetof(fdn_frame_function, source_file));
+        shown.line = place.line;
+        shown.column = place.column;
+        shown.native_boundary = (uint8_t)function.native_boundary;
     }
     return shown;
 }
@@ -1280,7 +1306,20 @@ uint64_t foundation_runtime_string_byte_length(const fdn_string *value) {
     return (uint64_t)value->length;
 }
 
+/* A freestanding target has to provide only the functions that compilers call on their own. */
+static const char *fdn_find_byte(const char *data, char byte, size_t length) {
+#if defined(FOUNDATION_FREESTANDING)
+    for (size_t index = 0; index < length; ++index) {
+        if (data[index] == byte) return data + index;
+    }
+    return NULL;
+#else
+    return memchr(data, byte, length);
+#endif
+}
+
 bool foundation_runtime_string_contains(const fdn_string *value, const fdn_string *part) {
+    size_t limit;
     size_t offset;
     if (value == NULL || part == NULL) {
         fdn_panic_cstr("invalid String value");
@@ -1291,10 +1330,17 @@ bool foundation_runtime_string_contains(const fdn_string *value, const fdn_strin
     if (part->length > value->length) {
         return false;
     }
-    for (offset = 0; offset <= value->length - part->length; ++offset) {
-        if (memcmp(value->data + offset, part->data, part->length) == 0) {
+    limit = value->length - part->length + 1;
+    offset = 0;
+    while (offset < limit) {
+        const char *found = fdn_find_byte(value->data + offset, part->data[0], limit - offset);
+        if (found == NULL) {
+            return false;
+        }
+        if (memcmp(found, part->data, part->length) == 0) {
             return true;
         }
+        offset = (size_t)(found - value->data) + 1;
     }
     return false;
 }

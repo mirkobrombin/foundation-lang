@@ -95,7 +95,7 @@ fn buildResultPlace(
     discard single.add($tool)
     discard single.add(match linkLibraryDirectory() { Some(found): found None: "" })
     var hash = bytes.NewSha256()
-    if !fnshcache.WriteText(&hash, "foundation-build/v2\n") ||
+    if !fnshcache.WriteText(&hash, "foundation-build/v3\n") ||
         !fnshcache.DigestCompiler(&hash, compiler) ||
         !buildResultSettings(&hash) ||
         !buildResultValues(&hash, "build", &single) ||
@@ -160,8 +160,9 @@ fn buildResultKeep(place buildResult, &record buildRecord, outputPath String) vo
     var identity = ""
     var changed u64 = 0
     if !fnshcache.PathIdentity(place.executable, &identity, &changed) || changed == 0 return
-    const contents = buildFileDigest(place.executable) else { return }
-    record.add("kept", contents + "/" + buildStart() + "/" + identity, place.executable)
+    const start = buildStart()
+    if text.IsEmpty(start) return
+    record.add("kept", start + "/" + identity, place.executable)
     if !record.valid return
     const digest = buildDigest(bytes.FromText(record.lines)) else { return }
     discard storeCompilerScratch(place.record, digest + "\n" + record.lines)

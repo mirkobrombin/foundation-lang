@@ -159,7 +159,7 @@ fn lsAddPackageMemberCompletions(
     true
 }
 
-fn lsPathContains(&path arena<u64>, id u64) bool {
+fn lsPathContains(&path wordTable, id u64) bool {
     lsU64Contains(&path, id)
 }
 
@@ -212,7 +212,7 @@ fn lsAddVisibleLocalCompletions(
     }
     lsListRestore<closureCapture>(&function.captures, $captures)
     current.syntax.functions.restore(functionId, $function)
-    var path = newArena<u64>()
+    var path = newWordTable()
     if !lsCompletionBlockPath(&current.syntax, body, sourceId, offset, &delimiters, &path) return
     var block u64 = 0
     while block < path.len() {
@@ -233,7 +233,7 @@ fn lsAddStatementCompletions(
     &items lsCompletionItems,
     &current lsCompletionView,
     &info lsStmtInfo,
-    &path arena<u64>,
+    &path wordTable,
     &delimiters arena<lsDelimiter>,
     offset u64
 ) void {

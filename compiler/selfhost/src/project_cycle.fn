@@ -173,17 +173,13 @@ fn projectPackageName(
 
 fn projectCycleDescription(
     &graph arena<projectPackageNode>,
-    &stack arena<u64>,
+    &stack wordTable,
     target u64
 ) String {
     var start u64 = 0
     var found = false
     while start < stack.len() && !found {
-        const node = match stack.take(start) {
-            None: panic("package cycle stack slot is empty")
-            Some(value): value
-        }
-        stack.restore(start, node)
+        const node = stack.at(start)
         if node == target {
             found = true
         } else {
@@ -193,11 +189,7 @@ fn projectCycleDescription(
     var cycle = ""
     var index = start
     while index < stack.len() {
-        const node = match stack.take(index) {
-            None: panic("package cycle stack slot is empty")
-            Some(value): value
-        }
-        stack.restore(index, node)
+        const node = stack.at(index)
         if !text.IsEmpty(cycle) {
             cycle = cycle + " -> "
         }
@@ -226,7 +218,7 @@ fn rejectProjectCycles(
             continue
         }
         var pending = newArena<projectCycleFrame>()
-        var stack = newArena<u64>()
+        var stack = newWordTable()
         discard pending.add(projectCycleFrame { node = node edge = 0 })
         discard stack.add(node)
         setProjectCycleState(&states, node, 1)

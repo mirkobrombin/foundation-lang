@@ -1,0 +1,173 @@
+struct numbers {
+    first u64 = 0
+    second u64 = 0
+
+    fn add(&self, value u64) void {
+        var round u64 = 0
+        while round < 3 {
+            self.second = (self.second * 7 + self.first + round) % 100003
+            round += 1
+        }
+        self.first = value + self.second % 5
+        if self.first > 1000000 { self.first = self.first % 1000 }
+    }
+}
+
+fn gather(&into numbers, &from numbers, count u64, shift bool) void {
+    var i u64 = 0
+    while i < count {
+        const place = from.first % 11 + i
+        into.add(place + 1 if shift else place)
+        from.add(place)
+        i += 1
+    }
+}
+
+struct queue {
+    values [16]Option<u64>
+    count u64 = 0
+
+    fn add(&self, value u64) void {
+        // A function that calls itself is never written into its caller.
+        if value > 1000 {
+            self.add(value - 1000)
+            return
+        }
+        self.values[usize.From(self.count % 16)] = .Some(value)
+        self.count += 1
+    }
+
+    fn take(&self, at u64) Option<u64> {
+        if at >= self.count return .None
+        if at > 1000 return self.take(at - 1000)
+        replace self.values[usize.From(at % 16)] with .None
+    }
+
+    fn put(&self, at u64, value u64) void {
+        if at > 1000 {
+            self.put(at - 1000, value)
+            return
+        }
+        const old = replace self.values[usize.From(at % 16)] with .Some(value)
+        match old { Some(found): panic("occupied") None: {} }
+    }
+}
+
+fn newQueue() queue {
+    queue {
+        values = [
+            .None, .None, .None, .None, .None, .None, .None, .None,
+            .None, .None, .None, .None, .None, .None, .None, .None
+        ]
+    }
+}
+
+/// The count is read twice in a row, and one read goes away after the end of the round was copied.
+fn move(&from queue, &into queue, shift bool) u64 {
+    if shift { into.add(0) }
+    if from.count > 16 return move(&into, &from, shift)
+    var seen u64 = 0
+    var i u64 = 0
+    while i < from.count {
+        const value = match from.take(i) { None: panic("empty") Some(found): found }
+        seen += from.count % 7 + from.count % 5
+        into.add(value + 1 if shift else value)
+        from.put(i, value)
+        i += 1
+    }
+    seen
+}
+
+fn total(&values queue) u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    while i < values.count {
+        const value = values.take(i) else { 100 }
+        values.put(i, value)
+        sum = sum * 3 + value
+        i += 1
+    }
+    sum
+}
+
+fn code(kind u64) u64 {
+    const near = kind == 3 || kind == 7
+    const far = kind > 20 && kind < 30
+    if near && !far { 1 } else { if far { 2 } else { 3 } }
+}
+
+enum shade { Black White Red Green Blue Teal Pink Grey Mixed(u64) }
+
+fn pick(at u64) shade {
+    if at == 0 return .Black
+    if at == 1 return .White
+    if at == 2 return .Red
+    if at == 3 return .Green
+    if at == 4 return .Blue
+    if at == 5 return .Teal
+    if at == 6 return .Pink
+    if at == 7 return .Grey
+    .Mixed(at)
+}
+
+fn weigh(value shade) u64 {
+    match value {
+        Teal: 50
+        Black: 1
+        Grey: 7
+        White: 20
+        Blue: 4
+        Red: 300
+        Pink: 6
+        Green: 33
+        Mixed(part): part * 2
+    }
+}
+
+fn order(value shade) u64 {
+    match value { Blue: 1 Teal: 2 Mixed(part): part + 9 _: 0 }
+}
+
+fn main() i32 {
+    var into = numbers {}
+    var from = numbers {}
+    gather(&into, &from, 40, true)
+    gather(&into, &from, 40, false)
+    if into.first == 0 || from.first == 0 return 1
+    var plain = numbers {}
+    var other = numbers {}
+    var i u64 = 0
+    while i < 80 {
+        const step = if i < 40 { i } else { i - 40 }
+        const place = other.first % 11 + step
+        if i < 40 { plain.add(place + 1) } else { plain.add(place) }
+        other.add(place)
+        i += 1
+    }
+    if plain.first != into.first || plain.second != into.second return 2
+    var source = newQueue()
+    source.add(2)
+    source.add(0)
+    source.add(1)
+    var near = newQueue()
+    var far = newQueue()
+    if move(&source, &near, true) != 18 || move(&source, &far, false) != 18 return 5
+    if total(&near) != 0 * 27 + 3 * 9 + 1 * 3 + 2 || total(&far) != 2 * 9 + 0 * 3 + 1 return 4
+    var sum u64 = 0
+    i = 0
+    while i < 32 {
+        sum = sum * 3 % 1000003 + code(i)
+        i += 1
+    }
+    if sum != 0 { sum = 0 }
+    i = 0
+    while i < 11 {
+        sum += weigh(pick(i)) * (i + 1)
+        sum += order(pick(i)) * 1000
+        i += 1
+    }
+    if sum != 1 + 40 + 900 + 132 + 20 + 300 + 42 + 56 + 144 + 180 + 220 + 1000 + 2000 + 17000 + 18000 + 19000 {
+        return 3
+    }
+    0
+}

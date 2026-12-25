@@ -3,9 +3,9 @@ package foundation.compiler
 /// A binding lives at most until its declaring block exits. Sibling
 /// subtrees cannot overlap, even when a loop visits them repeatedly.
 struct firScopeTree {
-    parents own arena<u64> = newArena<u64>()
-    depths own arena<u64> = newArena<u64>()
-    scopes own arena<u64> = newArena<u64>()
+    parents wordTable = newWordTable()
+    depths wordTable = newWordTable()
+    scopes wordTable = newWordTable()
     deepest u64 = 0
 }
 
@@ -52,7 +52,7 @@ fn firVisitScope(
                     splits += 1
                     afterLoop = false
                 }
-                setArenaValue<u64>(&tree.scopes, binding.local, scope)
+                tree.scopes.set(binding.local, scope)
             }
             WhileValue(loop): {
                 firVisitScope(&tree, &function, loop.body, scope, depth + 1, level + 1)

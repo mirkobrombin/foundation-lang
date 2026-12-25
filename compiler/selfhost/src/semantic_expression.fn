@@ -57,7 +57,7 @@ fn setSemanticExpressionRead(
     expression u64,
     value bool
 ) void {
-    setArenaValue<bool>(&analyzer.model.expressionReads, expression, value)
+    analyzer.model.expressionReads.set(expression, value)
 }
 
 fn setSemanticExpressionMove(
@@ -65,7 +65,7 @@ fn setSemanticExpressionMove(
     expression u64,
     value bool
 ) void {
-    setArenaValue<bool>(&analyzer.model.expressionMoves, expression, value)
+    analyzer.model.expressionMoves.set(expression, value)
 }
 
 fn setSemanticExpressionLocal(
@@ -74,11 +74,7 @@ fn setSemanticExpressionLocal(
     local u64
 ) void {
     var value Option<u64> = .Some(local)
-    setArenaValue<Option<u64>>(
-        &analyzer.model.expressionLocals,
-        expression,
-        $value
-    )
+    analyzer.model.expressionLocals.set(expression, value)
 }
 
 fn setSemanticCallTarget(
@@ -179,12 +175,12 @@ fn semanticExpressionLocal(
     match value {
         None: {
             var restored Option<u64> = .None
-            analyzer.model.expressionLocals.restore(expression, $restored)
+            analyzer.model.expressionLocals.restore(expression, restored)
             .None
         }
         Some(local): {
             var restored Option<u64> = .Some(local)
-            analyzer.model.expressionLocals.restore(expression, $restored)
+            analyzer.model.expressionLocals.restore(expression, restored)
             .Some(local)
         }
     }
@@ -730,7 +726,7 @@ fn semanticFunctionValueType(
         &analyzer, &source, function, &typeArguments, span)
     verifySemanticContractTypeArguments(
         &analyzer, &source, function, &typeArguments, span)
-    var parts = newArena<semanticType>()
+    var parts = emptyArena<semanticType>()
     discard parts.add(substituteCheckedSemanticType(&analyzer, &source, &signature.returnType, &typeArguments))
     index = 0
     while index < signature.parameters.len() {
@@ -1490,7 +1486,7 @@ fn analyzeSemanticBinary(
     var right = analyzeSemanticExpression(
         &analyzer, &source, binary.right, $rightExpected, .Inspect)
     if binary.operation == .And || binary.operation == .Or {
-        var merged = newArena<moveState>()
+        var merged = newMoveTable()
         var local u64 = 0
         while local < movesBeforeRight.len() {
             const before = semanticMoveAt(&movesBeforeRight, local)

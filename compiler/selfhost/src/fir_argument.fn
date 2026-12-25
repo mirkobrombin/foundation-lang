@@ -35,13 +35,13 @@ fn firCallablePlan($storage semanticType) firCallable {
 fn firPrepareArguments(&call firCallExpression) void {
     if call.argumentsChecked || call.argumentParameters.len() == 0 return
     const count = call.arguments.len()
-    var sources = arena<u64> { root = .None length = 0 }
+    var sources = newWordTable()
     firArgumentPermutation(count, &call.argumentParameters, &sources)
     call.argumentSources = sources
     call.argumentsChecked = true
 }
 
-fn firArgumentPermutation(count u64, &parameters arena<u64>, &sources arena<u64>) void {
+fn firArgumentPermutation(count u64, &parameters wordTable, &sources wordTable) void {
     if parameters.len() == 0 return
     if parameters.len() != count {
         panic("call argument mapping has the wrong size")
@@ -62,7 +62,7 @@ fn firArgumentPermutation(count u64, &parameters arena<u64>, &sources arena<u64>
         if parameter >= count || cU64At(&sources, parameter) != count {
             panic("call argument mapping is invalid")
         }
-        setArenaValue<u64>(&sources, parameter, source)
+        sources.set(parameter, source)
         source += 1
     }
 }

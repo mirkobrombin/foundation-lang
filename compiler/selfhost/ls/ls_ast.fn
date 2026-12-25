@@ -21,19 +21,19 @@ struct lsArmInfo {
 struct lsExprInfo {
     kind String
     span sourceSpan
-    children own arena<u64>
-    blocks own arena<u64>
+    children wordTable
+    blocks wordTable
     name String
     base Option<u64>
     invoked bool
     typeArguments own arena<typeSyntax>
-    arguments own arena<u64>
+    arguments wordTable
     argumentNames own arena<Option<String>>
     argumentNameSpans own arena<Option<sourceSpan>>
     literalType Option<typeSyntax>
     fieldNames own arena<String>
     fieldSpans own arena<sourceSpan>
-    fieldValues own arena<u64>
+    fieldValues wordTable
     arms own arena<lsArmInfo>
     function u64
     operand u64
@@ -45,19 +45,19 @@ fn newLsExprInfo(kind String, span sourceSpan) lsExprInfo {
     lsExprInfo {
         kind = text.Copy(kind)
         span = span
-        children = newArena<u64>()
-        blocks = newArena<u64>()
+        children = newWordTable()
+        blocks = newWordTable()
         name = ""
         base = .None
         invoked = false
         typeArguments = newArena<typeSyntax>()
-        arguments = newArena<u64>()
+        arguments = newWordTable()
         argumentNames = newArena<Option<String>>()
         argumentNameSpans = newArena<Option<sourceSpan>>()
         literalType = .None
         fieldNames = newArena<String>()
         fieldSpans = newArena<sourceSpan>()
-        fieldValues = newArena<u64>()
+        fieldValues = newWordTable()
         arms = newArena<lsArmInfo>()
         function = 0
         operand = 0
@@ -81,11 +81,13 @@ fn lsCopyTypeList(&values collections.List<typeSyntax>, &target arena<typeSyntax
     lsListRestore<typeSyntax>(&values, $items)
 }
 
-fn lsCopyIdList(&values collections.List<u64>, &target arena<u64>) void {
+fn lsCopyIdList(&values collections.List<u64>, &target wordTable) void {
     var items = lsListTake<u64>(&values)
     var index u64 = 0
     while index < items.len() {
-        discard target.add(lsU64At(&items, index))
+        const id = items.take(index) else { panic("id slot is empty") }
+        items.restore(index, id)
+        discard target.add(id)
         index += 1
     }
     lsListRestore<u64>(&values, $items)
@@ -114,7 +116,7 @@ fn lsCopySpanList(
     lsListRestore<Option<sourceSpan>>(&values, $items)
 }
 
-fn lsAddOptional(&target arena<u64>, value Option<u64>) void {
+fn lsAddOptional(&target wordTable, value Option<u64>) void {
     match value {
         None: {}
         Some(found): {
@@ -326,8 +328,8 @@ struct lsPatternInfo {
 struct lsStmtInfo {
     kind String
     span sourceSpan
-    children own arena<u64>
-    blocks own arena<u64>
+    children wordTable
+    blocks wordTable
     name String
     declaredType Option<typeSyntax>
     elseBinding Option<String>
@@ -344,8 +346,8 @@ fn newLsStmtInfo(span sourceSpan) lsStmtInfo {
     lsStmtInfo {
         kind = ""
         span = span
-        children = newArena<u64>()
-        blocks = newArena<u64>()
+        children = newWordTable()
+        blocks = newWordTable()
         name = ""
         declaredType = .None
         elseBinding = .None
@@ -525,12 +527,12 @@ fn lsStatement(&syntax program, id u64) lsStmtInfo {
 }
 
 // Returns the statement ids of one block and its span.
-fn lsBlockStatements(&syntax program, id u64) own arena<u64> {
+fn lsBlockStatements(&syntax program, id u64) wordTable {
     var node = match syntax.blocks.take(id) {
         None: panic("block slot is empty")
         Some(found): found
     }
-    var result = newArena<u64>()
+    var result = newWordTable()
     lsCopyIdList(&node.statements, &result)
     syntax.blocks.restore(id, $node)
     result

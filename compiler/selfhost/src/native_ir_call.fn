@@ -12,6 +12,8 @@ enum irArgument {
 }
 
 struct irPassed {
+    // The value stays where the caller keeps it, so nothing may write to it.
+    shared bool = false
     argument irArgument
     edits bool = false
     // The kind of a word, also behind a loan.
@@ -305,6 +307,19 @@ fn irLowerArgument(
         }
         Memory(storage): {
             const string = type.kind == .StringValue
+            if !nativeManaged(&machine, storage.cleanup) {
+                match irConstantPlace(&b, &function, id) {
+                    Some(place): {
+                        return .Some(irPassed {
+                            shared = true
+                            argument = .Memory(place)
+                            storage = storage
+                            string = string
+                        })
+                    }
+                    None: {}
+                }
+            }
             const place = irTakenPlace(&b, &function, id) else {
                 const slot = b.claimFor(storage)
                 b.passing = string && irPassesOn(&function, id)
@@ -316,6 +331,26 @@ fn irLowerArgument(
             irOweTransfer(&b, &machine, place, storage)
             .Some(irPassed { argument = .Memory(place) storage = storage string = string })
         }
+    }
+}
+
+/// The slot of a local that keeps its value for as long as it exists.
+fn irConstantPlace(&b irBuilder, &function firFunction, id u64) Option<irMemory> {
+    const local = match nativeOperand(&function, id) {
+        Local(item): item.local
+        Read(item): item.local
+        _: { return .None }
+    }
+    const declaration = cLocalAt(&function, local)
+    if declaration.mutableBinding || declaration.captured return .None
+    var type = cLocalTypeAt(&function, local)
+    if monomorphU64Present(irLentTarget(&type)) return .None
+    match b.binding(local) {
+        Place(address): {
+            if !address.frame || address.index.register != 0 return .None
+            .Some(address)
+        }
+        _: .None
     }
 }
 
@@ -363,6 +398,16 @@ fn irHandOver(&b irBuilder, mark u64) void {
     b.pending.truncate(kept)
 }
 
+/// A short body takes hardly more room than its call. A longer one must not grow
+/// a path that hardly runs, and grows a long function only where it repeats.
+fn irWorthInlining(&b irBuilder, &callee firFunction) bool {
+    if b.depth != 0 return true
+    const length = b.unit.instructions.len()
+    if length >= 6000 return false
+    if callee.expressions.len() <= 24 return true
+    !b.cold && (length < 1500 || b.loop != 0)
+}
+
 /// Accepting an inlined body accepted every call in it, and calls written in
 /// the function itself share one answer per callee.
 fn irInlines(
@@ -379,7 +424,7 @@ fn irInlines(
         if known / 2 == id return known % 2 == 1
         i += 1
     }
-    const accepted = irInlinable(&machine, &program, &callee, 1)
+    const accepted = irInlinable(&machine, &program, id, &callee, 1)
     discard b.judged.add(id * 2 + (if accepted { 1 } else { 0 }))
     accepted
 }
@@ -388,7 +433,7 @@ fn irInlines(
 fn irRefuseInline(&b irBuilder, id u64) void {
     var i u64 = 0
     while i < b.judged.len() {
-        if cU64At(&b.judged, i) / 2 == id { setArenaValue<u64>(&b.judged, i, id * 2) }
+        if cU64At(&b.judged, i) / 2 == id { b.judged.set(i, id * 2) }
         i += 1
     }
 }
@@ -500,7 +545,7 @@ fn irCallFunction(
     const fixed = callee.parameters.len()
     const body = callee.hasBody
     entry.foreign = !body && !callee.sharedImport
-    const inline = body && known && b.depth < 4 && b.unit.instructions.len() < 6000 &&
+    const inline = body && known && b.depth < 4 && irWorthInlining(&b, &callee) &&
         irInlines(&b, &machine, &program, id, &callee)
     var result Option<irValue> = .None
     var inlined = false
@@ -627,7 +672,13 @@ fn irBindArgument(
             }
         }
         Memory(address): {
-            b.bind(local, .Place(address))
+            var home = address
+            if passed.shared && cLocalAt(&callee, local).mutableBinding {
+                home = b.claimFor(passed.storage)
+                b.retain()
+                irCopyBytes(&b, address, home, passed.storage.stride * passed.storage.count)
+            }
+            b.bind(local, .Place(home))
             true
         }
         Fields(first): {

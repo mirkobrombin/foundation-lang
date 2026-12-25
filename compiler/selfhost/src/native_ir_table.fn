@@ -40,18 +40,20 @@ fn irOperationCode(operation irOperation) u64 {
         Transfer: 33
         Clear: 34
         Resize: 35
+        Least: 36
+        Most: 37
     }
 }
 
 /// The operations in the order of their codes.
-fn irOperationNames() [36]irOperation {
+fn irOperationNames() [38]irOperation {
     [
         .Empty, .Copy, .Extend, .Add, .Subtract, .Multiply, .And,
         .Or, .Xor, .ShiftLeft, .ShiftRight, .Negate, .Not, .Divide,
         .Load, .Store, .Fill, .Address, .Set, .Check, .Call,
         .Enter, .Leave, .Branch, .Jump, .Return, .Panic,
         .Convert, .Root, .Floor, .Truncate, .Integer, .Name, .Transfer,
-        .Clear, .Resize
+        .Clear, .Resize, .Least, .Most
     ]
 }
 
@@ -74,9 +76,28 @@ fn irSmall(value u64, bit u64) u64 {
 
 struct irInstructions {
     words wordTable = newWordTable()
-    names [36]irOperation = irOperationNames()
+    names [38]irOperation = irOperationNames()
 
     fn len(self) u64 { self.words.length / 8 }
+
+    // Passes over a whole unit often need one of these and not the rest.
+    fn operation(&self, id u64) irOperation {
+        self.names[usize.From(self.words.at(id * 8) & 255)]
+    }
+
+    fn target(&self, id u64) u64 { irLow(self.words.at(id * 8 + 1)) }
+
+    fn left(&self, id u64) u64 { self.words.at(id * 8 + 1) >> 32 }
+
+    fn right(&self, id u64) u64 { irLow(self.words.at(id * 8 + 2)) }
+
+    fn index(&self, id u64) u64 { self.words.at(id * 8 + 2) >> 32 }
+
+    fn call(&self, id u64) u64 { self.words.at(id * 8 + 5) >> 32 }
+
+    fn taken(&self, id u64) u64 { irLow(self.words.at(id * 8 + 6)) }
+
+    fn other(&self, id u64) u64 { self.words.at(id * 8 + 6) >> 32 }
 
     fn at(&self, id u64) irInstruction {
         const row = self.words.row(id * 8, 8)

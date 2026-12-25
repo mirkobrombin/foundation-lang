@@ -32,13 +32,13 @@ fn monomorphizeProgramEntry(
     var state = newMonomorphizer()
     state.result.instances.enabled = source.instances.enabled
     instantiateMonomorphDataSymbols(&state, &source, false, "")
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     state.result.main = instantiateMonomorphFunction(
         &state, &source, entry, &arguments)
     var index u64 = 0
     while index < source.functions.len() {
         if firExportedFunction(&source, index) {
-            var rootArguments = newArena<semanticType>()
+            var rootArguments = emptyArena<semanticType>()
             discard instantiateMonomorphFunction(
                 &state, &source, index, &rootArguments)
         }
@@ -137,7 +137,7 @@ fn monomorphizeSharedPackageProgram(
         }
         source.functions.restore(index, $function)
         if root {
-            var arguments = newArena<semanticType>()
+            var arguments = emptyArena<semanticType>()
             discard instantiateMonomorphFunction(
                 &state, &source, index, &arguments)
         }
@@ -178,7 +178,7 @@ fn monomorphizePackageInterface(
             function.packageName == packageName
         source.functions.restore(index, $function)
         if root {
-            var arguments = newArena<semanticType>()
+            var arguments = emptyArena<semanticType>()
             discard instantiateMonomorphFunction(
                 &state, &source, index, &arguments)
         }
@@ -224,7 +224,7 @@ fn instantiateMonomorphConstant(
 ) void {
     constant.type = instantiateMonomorphType(&state, &source, &constant.type)
     if constant.kind == .Function {
-        var arguments = newArena<semanticType>()
+        var arguments = emptyArena<semanticType>()
         constant.function = instantiateMonomorphFunction(
             &state, &source, constant.function, &arguments)
     }

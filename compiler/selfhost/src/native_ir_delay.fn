@@ -1,0 +1,95 @@
+package foundation.compiler
+
+/// Whether a call needs the frame of the function that makes it.
+fn irNeedsFrame(&unit irUnit, instruction irInstruction) bool {
+    match instruction.operation {
+        Call: !irReadCall(&unit, instruction.call).leaf
+        _: false
+    }
+}
+
+/// More calls than this would make the code longer for nothing.
+fn irDelayLimit() u64 { 8 }
+
+/// Whether a function can return without entering a busy block.
+fn irAvoids(&unit irUnit, &busy wordTable) bool {
+    var pending = newWordTable()
+    const entry = unit.order.at(0)
+    discard pending.add(entry)
+    var next u64 = 0
+    while next < pending.len() {
+        const id = pending.at(next)
+        next += 1
+        if busy.at(id) != 0 continue
+        busy.set(id, 1)
+        const block = irReadBlock(&unit, id)
+        if block.end == block.start continue
+        const last = irReadInstruction(&unit, block.end - 1)
+        if match last.operation { Return: true _: false } return true
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(target): { discard pending.add(target) }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    false
+}
+
+/// Whether linking the frame of a function around its calls costs less than linking it around
+/// the body. The weights count a way that returned early twice, so they may reach two calls.
+fn irDelays(&unit irUnit) bool {
+    if !unit.traced || unit.library || unit.resident || unit.foreign return false
+    var busy = zeroWords(unit.blocks.len())
+    var weight u64 = 0
+    var calls u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            at += 1
+            if !irNeedsFrame(&unit, instruction) continue
+            calls += 1
+            if calls > irDelayLimit() return false
+            if block.cold continue
+            weight += block.weight
+            if weight >= irWeightUnit() * 2 return false
+            busy.set(id, 1)
+        }
+    }
+    irAvoids(&unit, &busy)
+}
+
+/// Link the frame of a function around its calls instead of around its body.
+fn irDelayFrame(&unit irUnit) void {
+    if !irDelays(&unit) return
+    var instructions = irInstructions {}
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = instructions.len()
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            at += 1
+            if match instruction.operation { Enter: true Leave: true _: false } continue
+            const linked = irNeedsFrame(&unit, instruction)
+            if linked { discard instructions.add(irInstruction { operation = .Enter }) }
+            discard instructions.add(instruction)
+            if linked { discard instructions.add(irInstruction { operation = .Leave }) }
+        }
+        block.start = start
+        block.end = instructions.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = instructions
+    unit.delayed = true
+}

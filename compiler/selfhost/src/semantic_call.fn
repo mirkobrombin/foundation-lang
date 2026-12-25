@@ -49,8 +49,8 @@ fn semanticSuspendingArgumentStorages(
     prefix String,
     callbackCall bool,
     span sourceSpan
-) own arena<u64> {
-    var storages = newArena<u64>()
+) wordTable {
+    var storages = newWordTable()
     var index u64 = 0
     while index < count && index < signature.parameters.len() {
         var parameter = match signature.parameters.take(index) {
@@ -119,8 +119,8 @@ fn resolveSemanticTypeArgumentList(
     &analyzer semanticAnalyzer,
     &source program,
     &values collections.List<typeSyntax>
-) own arena<semanticType> {
-    var result = newArena<semanticType>()
+) arena<semanticType> {
+    var result = emptyArena<semanticType>()
     var pending = collections.NewList<typeSyntax>()
     while !values.IsEmpty() {
         var syntax = match values.PopFront() {
@@ -173,8 +173,8 @@ fn semanticCallFunction(
 
 fn semanticCallArgumentIDs(
     &values collections.List<u64>
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     var pending = collections.NewList<u64>()
     while !values.IsEmpty() {
         const value = match values.PopFront() {
@@ -194,12 +194,8 @@ fn semanticCallArgumentIDs(
     result
 }
 
-fn semanticArgumentID(&values arena<u64>, index u64) u64 {
-    const value = match values.take(index) {
-        None: panic("argument slot is empty")
-        Some(value): value
-    }
-    values.restore(index, value)
+fn semanticArgumentID(&values wordTable, index u64) u64 {
+    const value = values.at(index)
     value
 }
 
@@ -302,9 +298,9 @@ fn semanticMapArgumentParameters(
     argumentCount u64,
     &parameterNames arena<String>,
     span sourceSpan
-) own arena<u64> {
-    var result = newArena<u64>()
-    var assigned = newArena<bool>()
+) wordTable {
+    var result = newWordTable()
+    var assigned = newFlagTable()
     var index u64 = 0
     while index < argumentCount {
         discard result.add(index)
@@ -354,7 +350,7 @@ fn semanticMapArgumentParameters(
             positional += 1
         }
         if valid && parameter < assigned.len() {
-            setArenaValue<u64>(&result, sourceIndex, parameter)
+            result.set(sourceIndex, parameter)
             if semanticBoolAt(&assigned, parameter) {
                 analyzer.diagnostics.reportError(
                     "FDN2208",
@@ -712,7 +708,7 @@ fn analyzeSemanticCallInner(
         explicitTypes.restore(index, $type)
         index += 1
     }
-    var actualTypes = newArena<semanticType>()
+    var actualTypes = emptyArena<semanticType>()
     var parameterNames = semanticFunctionParameterNames(&source, function, 0)
     var parameterMap = semanticMapArgumentParameters(
         &analyzer,
@@ -983,7 +979,7 @@ fn analyzeSemanticFunctionValueCall(
     &source program,
     expression u64,
     local u64,
-    &arguments arena<u64>,
+    &arguments wordTable,
     &explicitTypes arena<semanticType>,
     callee String,
     span sourceSpan
@@ -1024,7 +1020,7 @@ fn analyzeSemanticFunctionValueCall(
     }
     var borrows = newArena<Option<semanticType>>()
     var conversions = newArena<Option<contractConversion>>()
-    var parameters = newArena<u64>()
+    var parameters = newWordTable()
     var index u64 = 0
     while index < arguments.len() {
         var expected = semanticExpected {
@@ -1133,11 +1129,11 @@ fn analyzeSemanticBuiltinCall(
     &source program,
     expression u64,
     callee String,
-    &arguments arena<u64>,
+    &arguments wordTable,
     &explicitTypes arena<semanticType>,
     span sourceSpan
 ) semanticType {
-    var types = newArena<semanticType>()
+    var types = emptyArena<semanticType>()
     var index u64 = 0
     while index < arguments.len() {
         const argument = semanticArgumentID(&arguments, index)
@@ -1177,7 +1173,7 @@ fn analyzeSemanticBuiltinCall(
         }
         var target = newCallTarget(.Print if callee == "print" else .Panic)
         if callee == "print" {
-            var drops = newArena<bool>()
+            var drops = newFlagTable()
             var argumentIndex u64 = 0
             while argumentIndex < arguments.len() {
                 var argumentType = semanticTypeArenaAt(&types, argumentIndex)
@@ -1385,7 +1381,7 @@ fn analyzeSemanticBuiltinCall(
             analyzer.diagnostics.reportError(
                 "FDN2530", "syscall expects a number and at most six arguments", span)
         }
-        var numbers = newArena<u64>()
+        var numbers = newWordTable()
         var firstValue u64 = 0
         if arguments.len() != 0 {
             match semanticStringLiteralAt(&source, semanticArgumentID(&arguments, 0)) {
@@ -1425,7 +1421,7 @@ fn analyzeSemanticBuiltinCall(
                 "FDN2531", "syscall is available only for the linux target", span)
         }
         var target = newCallTarget(.Syscall)
-        var valueTypes = newArena<semanticType>()
+        var valueTypes = emptyArena<semanticType>()
         var valueIndex u64 = firstValue
         while valueIndex < types.len() {
             discard valueTypes.add(semanticTypeArenaAt(&types, valueIndex))
@@ -1501,8 +1497,8 @@ fn semanticOffsetOfPath(
     &type semanticType,
     path String,
     span sourceSpan
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     if type.kind != .StructValue || !semanticStructCLayout(&analyzer, type.declaration) {
         analyzer.diagnostics.reportError(
             "FDN2505", "offsetOf requires a @layout(c) struct or union", span)
@@ -1535,7 +1531,7 @@ fn semanticOffsetOfPath(
                 "offsetOf path " + path + " continues past a field that is not a struct",
                 span
             )
-            return newArena<u64>()
+            return newWordTable()
         }
         const field = match findSemanticField(&source, current.declaration, name) {
             None: {
@@ -1545,17 +1541,17 @@ fn semanticOffsetOfPath(
                     semanticStructName(&source, current.declaration),
                     span
                 )
-                return newArena<u64>()
+                return newWordTable()
             }
             Some(field): field
         }
         if semanticFieldBits(&analyzer, current.declaration, field) != 0 {
             analyzer.diagnostics.reportError(
                 "FDN2505", "offsetOf cannot name bitfield " + name, span)
-            return newArena<u64>()
+            return newWordTable()
         }
         discard result.add(field)
-        var noArguments = newArena<semanticType>()
+        var noArguments = emptyArena<semanticType>()
         current = semanticStructFieldType(&analyzer, current.declaration, field, &noArguments)
         start += length + 1
     }

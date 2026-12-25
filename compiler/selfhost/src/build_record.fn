@@ -238,17 +238,14 @@ fn buildStart() String {
 }
 
 /// Whether a kept executable still has its contents. No write waited for the
-/// disk, so a stamp proves them only until the system starts again.
+/// disk, so a stamp proves them until the system starts again and nothing does
+/// after that.
 fn buildKeptCurrent(state String, file String) bool {
     var identity = ""
     var changed u64 = 0
-    if !fnshcache.PathIdentity(file, &identity, &changed) || text.ByteLen(state) < 65 return false
-    const contents = packageSlice(state, 0, 64)
+    if !fnshcache.PathIdentity(file, &identity, &changed) || changed == 0 return false
     const start = buildStart()
-    const place = contents + "/" + start + "/" + identity
-    if !text.IsEmpty(start) && state == place return true
-    const found = buildFileDigest(file) else { return false }
-    found == contents && text.EndsWith(state, "/" + identity)
+    !text.IsEmpty(start) && state == start + "/" + identity
 }
 
 /// Whether everything in a record still has the state it was built from.

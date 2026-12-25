@@ -48,7 +48,17 @@ fn irTakesOver(instruction irInstruction) bool {
     }
 }
 
-/// Find the values that can pass through RAX, and return the registers.
+/// Whether an instruction only gives a word a second name.
+fn irRenames(&unit irUnit, instruction irInstruction) bool {
+    match instruction.operation {
+        Copy: instruction.left != 0 && instruction.wide && !instruction.real &&
+            instruction.left != instruction.target && !unit.isReal(instruction.left)
+        _: false
+    }
+}
+
+/// Find the values that can pass through RAX, and return each register with the
+/// one its reader writes. A copy that would pass through it goes away.
 fn irFindLinks(&unit irUnit) wordTable {
     var links = newWordTable()
     // Reads and writes of every register; more than one of either rules it out.
@@ -62,10 +72,10 @@ fn irFindLinks(&unit irUnit) wordTable {
     }
     i = 0
     while i < unit.instructions.len() {
-        const instruction = irReadInstruction(&unit, i)
+        const target = unit.instructions.target(i)
+        writes.set(target, writes.at(target) + 1)
+        irOperandsAt(&unit, i, &operands)
         i += 1
-        writes.set(instruction.target, writes.at(instruction.target) + 1)
-        irOperands(&unit, instruction, &operands)
         var k u64 = 0
         while k < operands.len() {
             const operand = operands.at(k)
@@ -79,6 +89,7 @@ fn irFindLinks(&unit irUnit) wordTable {
         const block = irReadBlock(&unit, id)
         i += 1
         var last u64 = 0
+        var before u64 = 0
         var at = block.start
         while at < block.end {
             var instruction = irReadInstruction(&unit, at)
@@ -91,8 +102,17 @@ fn irFindLinks(&unit irUnit) wordTable {
                 unit.instructions.set(at - 1, instruction)
             }
             if last != 0 && instruction.left == last && irTakesOver(instruction) {
-                discard links.add(last)
+                const origin = irReadInstruction(&unit, before)
+                if irRenames(&unit, origin) {
+                    instruction.left = origin.left
+                    unit.instructions.set(at - 1, instruction)
+                    unit.instructions.set(before, irInstruction { operation = .Empty })
+                } else {
+                    discard links.add(last)
+                    discard links.add(if irLinkable(instruction) { instruction.target } else { 0 })
+                }
             }
+            before = at - 1
             const target = instruction.target
             last = 0
             if irLinkable(instruction) && reads.at(target) == 1 && writes.at(target) == 1 {
@@ -101,4 +121,19 @@ fn irFindLinks(&unit irUnit) wordTable {
         }
     }
     links
+}
+
+/// Let a value that passes through RAX use the register of the result it goes
+/// into while nothing else holds it, which saves the copies around RAX. RCX
+/// stays with the emitter, which needs it for operands of the frame.
+fn irForward(&allocation irAllocation, &occupied irOccupied, &links wordTable) void {
+    // A result can pass on itself, so the last reader comes first.
+    var i = links.len()
+    while i != 0 {
+        i -= 2
+        const register = links.at(i)
+        const home = allocation.homes.at(links.at(i + 1))
+        if home < 3 || home > 16 || irOverlaps(&allocation, &occupied, home - 1, register) continue
+        allocation.homes.set(register, home)
+    }
 }

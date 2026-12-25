@@ -9,27 +9,27 @@ struct formatWriter {
     done String
     line String
     braceDepth u64
-    braceClosureExtras own arena<bool>
-    parenBraceDepths own arena<u64>
-    parenOpeningLines own arena<u64>
-    bracketBraceDepths own arena<u64>
-    compensationLines own arena<u64>
+    braceClosureExtras flagTable
+    parenBraceDepths wordTable
+    parenOpeningLines wordTable
+    bracketBraceDepths wordTable
+    compensationLines wordTable
     lastToken tokenKind
     lastGeneric bool
     lineStart bool
     continuation bool
 }
 
-fn newFormatWriter(source String, $compensationLines own arena<u64>) own formatWriter {
+fn newFormatWriter(source String, $compensationLines wordTable) own formatWriter {
     own formatWriter {
         source = text.Copy(source)
         done = ""
         line = ""
         braceDepth = 0
-        braceClosureExtras = newArena<bool>()
-        parenBraceDepths = newArena<u64>()
-        parenOpeningLines = newArena<u64>()
-        bracketBraceDepths = newArena<u64>()
+        braceClosureExtras = newFlagTable()
+        parenBraceDepths = newWordTable()
+        parenOpeningLines = newWordTable()
+        bracketBraceDepths = newWordTable()
         compensationLines = compensationLines
         lastToken = .Eof
         lastGeneric = false
@@ -67,7 +67,7 @@ fn formatNewline(&writer formatWriter) void {
     writer.continuation = continuation
 }
 
-fn formatCountAtLeast(&values arena<u64>, count u64, threshold u64) u64 {
+fn formatCountAtLeast(&values wordTable, count u64, threshold u64) u64 {
     var result u64 = 0
     var index u64 = 0
     while index < count {
@@ -213,7 +213,7 @@ fn formatTrivia(&writer formatWriter, value String) void {
     }
 }
 
-fn formatPopU64(&values arena<u64>) void {
+fn formatPopU64(&values wordTable) void {
     values.truncate(values.len() - 1)
 }
 

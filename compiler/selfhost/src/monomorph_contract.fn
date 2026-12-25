@@ -16,10 +16,10 @@ struct monomorphPendingImplementation {
 
 struct monomorphStaticContractTarget {
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
     contractDefault bool
     defaultContract semanticType
-    delegatePath own arena<u64>
+    delegatePath wordTable
 }
 
 struct monomorphDefaultReceiver {
@@ -194,7 +194,7 @@ fn implementedMonomorphContract(
                 Some(found): found
             }
             delegateID = monomorphOptionalIDCopy(selected)
-            declaration.implementationDelegates.restore(index, $selected)
+            declaration.implementationDelegates.restore(index, selected)
         }
         if implementation.kind == .ContractValue {
             discard pending.add(monomorphPendingImplementation {
@@ -307,10 +307,10 @@ fn findMonomorphConcreteMethod(
 }
 
 fn monomorphPrependDelegate(
-    &path arena<u64>,
+    &path wordTable,
     field u64
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     discard result.add(field)
     var index u64 = 0
     while index < path.len() {
@@ -368,7 +368,7 @@ fn monomorphStaticContractTarget(
                 typeArguments = copySemanticTypeArena(&concrete.arguments)
                 contractDefault = false
                 defaultContract = invalidSemanticType()
-                delegatePath = newArena<u64>()
+                delegatePath = newWordTable()
             })
         }
     }
@@ -438,7 +438,7 @@ fn monomorphStaticContractTarget(
     match defaultFunction {
         None: .None
         Some(function): {
-            var typeArguments = newArena<semanticType>()
+            var typeArguments = emptyArena<semanticType>()
             var index u64 = 0
             while index < originArguments.len() {
                 var argument = match originArguments.take(index) {
@@ -456,7 +456,7 @@ fn monomorphStaticContractTarget(
                 contractDefault = true
                 defaultContract = semanticDirectType(
                     .ContractValue, originContract, $typeArguments)
-                delegatePath = newArena<u64>()
+                delegatePath = newWordTable()
             })
         }
     }

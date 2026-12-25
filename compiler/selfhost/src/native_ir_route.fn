@@ -1,0 +1,180 @@
+package foundation.compiler
+
+/// The number in a word when the instructions right before settle it.
+fn irKnownWord(&b irBuilder, value irValue) Option<u64> {
+    if value.register == 0 return .Some(value.literal)
+    const id = b.block
+    const block = irReadBlock(&b.unit, id)
+    var register = value.register
+    var at = b.unit.instructions.len()
+    var left u64 = 32
+    while at > block.start && left != 0 {
+        at -= 1
+        left -= 1
+        const item = irReadInstruction(&b.unit, at)
+        if item.target != register continue
+        if item.real return .None
+        match item.operation {
+            Copy: {
+                if item.left == 0 return .Some(item.literal)
+                register = item.left
+            }
+            _: { return .None }
+        }
+    }
+    .None
+}
+
+/// The arms that a match can reach, in the order of the source.
+fn irMatchRoutes(
+    &function firFunction,
+    &selection firMatchExpression
+) own arena<firMatchArm> {
+    var routes = newArena<firMatchArm>()
+    var cursor u64 = 0
+    while cursor < selection.arms.len() {
+        const arm = firMatchRoute(&function, &selection.arms, &cursor) else { break }
+        discard routes.add($arm)
+    }
+    routes
+}
+
+/// Whether the tag alone selects an arm. The order of the source does not matter
+/// then, because no two arms name the same variant.
+fn irSelectsByTag(&routes arena<firMatchArm>, &order wordTable) bool {
+    var i u64 = 0
+    while i < routes.len() {
+        const arm = routes.take(i) else { panic("match arm is missing") }
+        const plain = !monomorphU64Present(arm.pattern) && !monomorphU64Present(arm.guard)
+        const wildcard = arm.wildcard
+        const variant = arm.variant
+        routes.restore(i, $arm)
+        if !plain || (wildcard && i + 1 != routes.len()) return false
+        if !wildcard {
+            // Keep pairs of a variant and its arm in ascending order.
+            var at = order.len()
+            discard order.add(0)
+            discard order.add(0)
+            while at > 0 && order.at(at - 2) > variant {
+                order.set(at, order.at(at - 2))
+                order.set(at + 1, order.at(at - 1))
+                at -= 2
+            }
+            if at > 0 && order.at(at - 2) == variant return false
+            order.set(at, variant)
+            order.set(at + 1, i)
+        }
+        i += 1
+    }
+    true
+}
+
+/// The number that an arm gives when it does nothing else.
+fn irArmNumber(&function firFunction, &routes arena<firMatchArm>, index u64) Option<u64> {
+    var arm = firMatchArmAt(&routes, index)
+    if arm.drops.len() != 0 return .None
+    var block = firBlockAt(&function, arm.block)
+    if block.statements.len() != 0 || block.drops.len() != 0 return .None
+    const id = arm.expression else { return .None }
+    const kind = firExpressionTypeKind(&function, id)
+    match nativeOperand(&function, id) {
+        Integer(item): {
+            const value = irLiteral(kind, item) else { return .None }
+            .Some(value.literal)
+        }
+        _: .None
+    }
+}
+
+/// When every variant gives its own number plus the same distance, the tag is the
+/// result. Return whether the match is done.
+fn irNumberTag(
+    &b irBuilder,
+    &function firFunction,
+    &routes arena<firMatchArm>,
+    &order wordTable,
+    tag irValue,
+    sink irSink,
+    done u64,
+    missed u64
+) bool {
+    const count = order.len() / 2
+    if count < 3 || count != routes.len() return false
+    const result = match sink { Word(register): register _: { return false } }
+    const first = irArmNumber(&function, &routes, order.at(1)) else { return false }
+    if first > 0xffffff return false
+    var i u64 = 0
+    while i < count {
+        if order.at(i * 2) != i return false
+        const value = irArmNumber(&function, &routes, order.at(i * 2 + 1)) else { return false }
+        if value != first + i return false
+        i += 1
+    }
+    const weight = b.weight
+    const valid = b.reserve(weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x82
+        wide = false
+        left = tag
+        right = irValue { literal = count }
+    }, valid, missed)
+    b.begin(valid)
+    var number = b.define(irInstruction { operation = .Extend width = 4 left = tag.register })
+    if first != 0 {
+        number = b.define(irInstruction {
+            operation = .Add
+            left = number.register
+            literal = first
+        })
+    }
+    b.move(result, number)
+    b.jump(done)
+    true
+}
+
+/// Halve the variants from one place in the order to another until few are left.
+fn irSearchTag(
+    &b irBuilder,
+    &order wordTable,
+    &bodies wordTable,
+    tag irValue,
+    from u64,
+    until u64,
+    missed u64
+) void {
+    const weight = b.weight
+    if until - from > 3 {
+        const middle = (from + until) / 2
+        const lower = b.reserve(weight / 2, false)
+        const upper = b.reserve(weight / 2, false)
+        const limit = order.at(middle * 2)
+        irBranch(&b, irComparison {
+            condition = 0x82
+            wide = false
+            left = tag
+            right = irValue { literal = limit }
+        }, lower, upper)
+        b.begin(lower)
+        irSearchTag(&b, &order, &bodies, tag, from, middle, missed)
+        b.begin(upper)
+        irSearchTag(&b, &order, &bodies, tag, middle, until, missed)
+        return
+    }
+    var i = from
+    while i < until {
+        const variant = order.at(i * 2)
+        const body = bodies.at(order.at(i * 2 + 1))
+        i += 1
+        const next = if i == until { missed } else { b.reserve(weight, false) }
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = false
+            left = tag
+            right = irValue { literal = variant }
+        }, body, next)
+        if i != until { b.begin(next) }
+    }
+}
+
+/// Below this many variants the tests stay in the order of the source.
+fn irSearchFrom() u64 { 6 }

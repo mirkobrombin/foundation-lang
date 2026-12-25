@@ -72,42 +72,29 @@ fn lowerAssignmentOperator(operation assignmentOperator) firAssignmentOperator {
     }
 }
 
-struct lowerMapEntry {
-    generation u64
-    value u64
-}
-
+/// Two words for each index: the generation that set the value, and the value.
 struct lowerMap {
-    entries own arena<lowerMapEntry>
+    entries wordTable
     generation u64
 }
 
 fn newLowerMap() own lowerMap {
-    own lowerMap { entries = newArena<lowerMapEntry>() generation = 0 }
+    own lowerMap { entries = newWordTable() generation = 0 }
 }
 
 fn extendLowerMap(&values lowerMap, length u64) void {
-    while values.entries.len() < length {
-        discard values.entries.add(lowerMapEntry { generation = 0 value = 0 })
-    }
+    const present = values.entries.len()
+    if present < length * 2 { discard values.entries.extend(length * 2 - present) }
 }
 
 fn lowerMapValue(&values lowerMap, index u64) Option<u64> {
-    const entry = match values.entries.take(index) {
-        None: panic("lower map slot is empty")
-        Some(value): value
-    }
-    values.entries.restore(index, entry)
-    if entry.generation != values.generation return .None
-    .Some(entry.value)
+    if values.entries.at(index * 2) != values.generation return .None
+    .Some(values.entries.at(index * 2 + 1))
 }
 
 fn setLowerMap(&values lowerMap, index u64, value u64) void {
-    const generation = values.generation
-    setArenaValue(&values.entries, index, lowerMapEntry {
-        generation = generation
-        value = value
-    })
+    values.entries.set(index * 2, values.generation)
+    values.entries.set(index * 2 + 1, value)
 }
 
 fn lowerExpressionType(
@@ -123,35 +110,14 @@ fn lowerExpressionType(
     result
 }
 
-fn lowerBoolValue(&values arena<bool>, index u64) bool {
+fn lowerBoolValue(&values flagTable, index u64) bool {
     semanticBoolAt(&values, index)
 }
 
-fn lowerOptionalIDAt(
-    &values arena<Option<u64>>,
-    index u64
-) Option<u64> {
-    const selected = values.take(index)
-    const value = match selected {
-        None: panic("optional id slot is empty")
-        Some(value): value
-    }
-    match value {
-        None: {
-            var restored Option<u64> = .None
-            values.restore(index, $restored)
-            .None
-        }
-        Some(id): {
-            var restored Option<u64> = .Some(id)
-            values.restore(index, $restored)
-            .Some(id)
-        }
-    }
-}
+fn lowerOptionalIDAt(&values optionalTable, index u64) Option<u64> { values.at(index) }
 
-fn copyIDHeap(&values arena<u64>) own arena<u64> {
-    var result = newArena<u64>()
+fn copyIDHeap(&values wordTable) wordTable {
+    var result = newWordTable()
     var index u64 = 0
     while index < values.len() {
         const value = match values.take(index) {
@@ -178,8 +144,8 @@ fn lowerSemanticTypeAt(
     result
 }
 
-fn copyBoolArena(&values arena<bool>) own arena<bool> {
-    var result = newArena<bool>()
+fn copyBoolArena(&values flagTable) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < values.len() {
         discard result.add(semanticBoolAt(&values, index))
@@ -288,12 +254,7 @@ fn addFirExpression(
 
 fn firExpressionProved(&function firFunction, id u64) bool {
     if id >= function.provedChecks.len() return false
-    const selected = function.provedChecks.take(id)
-    const value = match selected {
-        None: panic("proved check slot is empty")
-        Some(found): found
-    }
-    function.provedChecks.restore(id, value)
+    const value = function.provedChecks.at(id)
     value
 }
 

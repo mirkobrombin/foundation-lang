@@ -229,7 +229,7 @@ fn monomorphUnaryType(
     declaration u64,
     $target semanticType
 ) semanticType {
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     discard arguments.add($target)
     semanticType { kind = kind declaration = declaration arguments = arguments }
 }
@@ -366,7 +366,7 @@ fn instantiateMonomorphContract(
             name = name
             returnType = instantiateMonomorphType(
                 &state, &source, &substitutedReturn)
-            parameters = newArena<semanticType>()
+            parameters = emptyArena<semanticType>()
             readParameters = readParameters
             parameterNames = parameterNames
             exported = exported
@@ -420,13 +420,9 @@ fn instantiateMonomorphContract(
     declaredSemanticType(.ContractValue, id)
 }
 
-fn firBoolAt(&values arena<bool>, index u64) bool {
+fn firBoolAt(&values flagTable, index u64) bool {
     if index >= values.len() return false
-    const value = match values.take(index) {
-        None: panic("boolean slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+    const value = values.at(index)
     value
 }
 

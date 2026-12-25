@@ -3,18 +3,18 @@ package foundation.compiler
 import std.collections
 import std.text
 
-fn lsStatementTargetBindings(&model semanticModel, statement u64) Option<own arena<u64>> {
+fn lsStatementTargetBindings(&model semanticModel, statement u64) Option<wordTable> {
     if statement >= model.statementStructTargets.len() return .None
     var value = match model.statementStructTargets.take(statement) {
         None: panic("struct target slot is empty")
         Some(found): found
     }
-    var result Option<own arena<u64>> = .None
+    var result Option<wordTable> = .None
     match replace value with .None {
         None: {}
         Some(found): {
             var target = found
-            var bindings = newArena<u64>()
+            var bindings = newWordTable()
             var index u64 = 0
             while index < target.bindings.len() {
                 discard bindings.add(lsU64At(&target.bindings, index))
@@ -31,7 +31,7 @@ fn lsStatementTargetBindings(&model semanticModel, statement u64) Option<own are
 // The struct type and fields a destructuring statement resolved to.
 struct lsStructFieldTarget {
     type semanticType
-    fields own arena<u64>
+    fields wordTable
 }
 
 fn lsStatementTargetFields(&model semanticModel, statement u64) Option<lsStructFieldTarget> {
@@ -45,7 +45,7 @@ fn lsStatementTargetFields(&model semanticModel, statement u64) Option<lsStructF
         None: {}
         Some(found): {
             var target = found
-            var fields = newArena<u64>()
+            var fields = newWordTable()
             var index u64 = 0
             while index < target.fields.len() {
                 discard fields.add(lsU64At(&target.fields, index))
@@ -72,7 +72,7 @@ fn lsLiteralTargetFields(&model semanticModel, expression u64) Option<lsStructFi
         None: {}
         Some(found): {
             var target = found
-            var fields = newArena<u64>()
+            var fields = newWordTable()
             var index u64 = 0
             while index < target.fields.len() {
                 discard fields.add(lsU64At(&target.fields, index))
@@ -115,7 +115,7 @@ fn lsForTarget(&model semanticModel, statement u64) Option<lsForInfo> {
 
 // The locals a select statement binds.
 struct lsSelectInfo {
-    bindings own arena<Option<u64>>
+    bindings optionalTable
     errorLocal u64
 }
 
@@ -130,7 +130,7 @@ fn lsSelectTarget(&model semanticModel, statement u64) Option<lsSelectInfo> {
         None: {}
         Some(found): {
             var target = found
-            var bindings = newArena<Option<u64>>()
+            var bindings = newOptionalTable()
             var index u64 = 0
             while index < target.bindings.len() {
                 discard bindings.add(lsOptionU64At(&target.bindings, index))
@@ -147,9 +147,9 @@ fn lsSelectTarget(&model semanticModel, statement u64) Option<lsSelectInfo> {
 // The enum type and locals a match expression resolved to.
 struct lsMatchInfo {
     type semanticType
-    variants own arena<u64>
-    bindings own arena<Option<u64>>
-    guardBindings own arena<Option<u64>>
+    variants wordTable
+    bindings optionalTable
+    guardBindings optionalTable
 }
 
 fn lsMatchTarget(&model semanticModel, expression u64) Option<lsMatchInfo> {
@@ -163,9 +163,9 @@ fn lsMatchTarget(&model semanticModel, expression u64) Option<lsMatchInfo> {
         None: {}
         Some(found): {
             var target = found
-            var variants = newArena<u64>()
-            var bindings = newArena<Option<u64>>()
-            var guards = newArena<Option<u64>>()
+            var variants = newWordTable()
+            var bindings = newOptionalTable()
+            var guards = newOptionalTable()
             var index u64 = 0
             while index < target.variants.len() {
                 discard variants.add(lsU64At(&target.variants, index))
@@ -194,18 +194,18 @@ fn lsMatchTarget(&model semanticModel, expression u64) Option<lsMatchInfo> {
     result
 }
 
-fn lsClosureCaptures(&model semanticModel, expression u64) Option<own arena<u64>> {
+fn lsClosureCaptures(&model semanticModel, expression u64) Option<wordTable> {
     if expression >= model.closureTargets.len() return .None
     var value = match model.closureTargets.take(expression) {
         None: panic("closure target slot is empty")
         Some(found): found
     }
-    var result Option<own arena<u64>> = .None
+    var result Option<wordTable> = .None
     match replace value with .None {
         None: {}
         Some(found): {
             var target = found
-            var captures = newArena<u64>()
+            var captures = newWordTable()
             var index u64 = 0
             while index < target.captures.len() {
                 discard captures.add(lsU64At(&target.captures, index))
@@ -226,9 +226,9 @@ struct lsCallInfo {
     contractID u64
     method u64
     local u64
-    argumentParameters own arena<u64>
+    argumentParameters wordTable
     receiverType semanticType
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
 }
 
 fn lsCallTarget(&model semanticModel, expression u64) Option<lsCallInfo> {
@@ -242,7 +242,7 @@ fn lsCallTarget(&model semanticModel, expression u64) Option<lsCallInfo> {
         None: {}
         Some(found): {
             var target = found
-            var parameters = newArena<u64>()
+            var parameters = newWordTable()
             var index u64 = 0
             while index < target.argumentParameters.len() {
                 discard parameters.add(lsU64At(&target.argumentParameters, index))
@@ -1212,8 +1212,8 @@ methods lsIndexBuilder {
     }
 }
 
-fn lsEnumPayloadNamed(&syntax program, declaration u64) own arena<bool> {
-    var result = newArena<bool>()
+fn lsEnumPayloadNamed(&syntax program, declaration u64) flagTable {
+    var result = newFlagTable()
     var value = match syntax.enums.take(declaration) {
         None: panic("enum slot is empty")
         Some(found): found

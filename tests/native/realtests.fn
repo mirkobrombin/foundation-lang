@@ -1,0 +1,94 @@
+fn below(a f64, b f64) bool { return a < b }
+fn within(a f64, b f64) bool { return a <= b }
+fn above(a f64, b f64) bool { return a > b }
+fn reaches(a f64, b f64) bool { return a >= b }
+fn equals(a f64, b f64) bool { return a == b }
+fn differs(a f64, b f64) bool { return a != b }
+fn belowSmall(a f32, b f32) bool { return a < b }
+fn withinSmall(a f32, b f32) bool { return a <= b }
+
+/// One bit for every comparison that holds.
+fn holding(a f64, b f64) u64 {
+    var bits u64 = 0
+    if below(a, b) { bits += 1 }
+    if within(a, b) { bits += 2 }
+    if above(a, b) { bits += 4 }
+    if reaches(a, b) { bits += 8 }
+    if equals(a, b) { bits += 16 }
+    if differs(a, b) { bits += 32 }
+    bits
+}
+
+/// One bit for every comparison that does not hold.
+fn failing(a f64, b f64) u64 {
+    var bits u64 = 0
+    if !equals(a, b) { bits += 16 }
+    if !differs(a, b) { bits += 32 }
+    if !below(a, b) { bits += 1 }
+    if !within(a, b) { bits += 2 }
+    if !above(a, b) { bits += 4 }
+    if !reaches(a, b) { bits += 8 }
+    bits
+}
+
+fn small(a f32, b f32) u64 {
+    var bits u64 = 0
+    if belowSmall(a, b) { bits += 1 }
+    if !withinSmall(a, b) { bits += 2 }
+    bits
+}
+
+fn cell(value f64, size f64, count i32) i32 {
+    const found = i32.From(value / size) else error {
+        discard error
+        return -1
+    }
+    if found < 0 return 0
+    if found >= count return count - 1
+    found
+}
+
+/// Both sides of most choices leave the value where it is.
+fn settled(start u64, steps u64) u64 {
+    var value = start
+    var step u64 = 0
+    while step < steps {
+        value = value if value % 2 == 0 else value + step
+        if value > 1000 { value = value } else { value = value + 3 }
+        step += 1
+    }
+    value
+}
+
+/// Zero, in a way that no compiler sees through.
+fn vanished(steps u64) f64 {
+    var value = 1.0
+    var step u64 = 0
+    while step < steps {
+        value = value / 65536.0
+        step += 1
+    }
+    value
+}
+
+fn main() i32 {
+    const zero = vanished(settled(1, 9) * 2)
+    const none = zero / zero
+    if holding(1.0, 2.0) != 35 || failing(1.0, 2.0) != 28 return 1
+    if holding(2.0, 1.0) != 44 || failing(2.0, 1.0) != 19 return 2
+    if holding(zero, -zero) != 26 || failing(zero, -zero) != 37 return 3
+    // Only the difference holds for what is no number.
+    if holding(none, 1.0) != 32 || failing(none, 1.0) != 31 return 4
+    if holding(1.0, none) != 32 || failing(1.0, none) != 31 return 5
+    if holding(none, none) != 32 || failing(none, none) != 31 return 6
+    const few f32 = 0.5
+    const more f32 = 1.5
+    const lost f32 = few * 0.0 / (few * 0.0)
+    if small(few, more) != 1 || small(more, few) != 2 || small(few, few) != 0 return 7
+    if small(lost, few) != 2 || small(few, lost) != 2 return 8
+    if cell(24.0, 8.0, 50) != 3 || cell(-24.0, 8.0, 50) != 0 || cell(800.0, 8.0, 50) != 49 return 9
+    if cell(25.0, 8.0, 50) != -1 || cell(none, 8.0, 50) != -1 || cell(1.0e12, 1.0, 50) != -1 return 10
+    if settled(1, 9) != 48 || settled(1001, 3) != 1002 return 11
+    if zero != 0.0 return 12
+    0
+}

@@ -215,17 +215,13 @@ fn piiLayoutFieldSafe(&type semanticType) bool {
         type.kind == .StructValue
 }
 
-fn piiLayoutState(&states arena<u64>, id u64) u64 {
-    const value = match states.take(id) {
-        None: panic("layout state slot is empty")
-        Some(found): found
-    }
-    states.restore(id, value)
+fn piiLayoutState(&states wordTable, id u64) u64 {
+    const value = states.at(id)
     value
 }
 
-fn newPiiLayoutStates(count u64) own arena<u64> {
-    var states = newArena<u64>()
+fn newPiiLayoutStates(count u64) wordTable {
+    var states = newWordTable()
     while states.len() < count {
         discard states.add(0)
     }
@@ -265,7 +261,7 @@ fn collectPiiStructLayout(
     &type semanticType,
     library String,
     &layouts arena<piiStructLayout>,
-    &states arena<u64>,
+    &states wordTable,
     &found diagnostics,
     span sourceSpan
 ) bool {
@@ -296,7 +292,7 @@ fn collectPiiStructLayout(
         return false
     }
     if piiLayoutState(&states, id) != 0 return true
-    setArenaValue<u64>(&states, id, 1)
+    states.set(id, 1)
     var declaration = piiStructCopy(&program, id)
     var valid = true
     if !declaration.exported || declaration.serviceType ||
@@ -359,7 +355,7 @@ fn collectPiiStructLayout(
             bits = bits
         })
     }
-    setArenaValue<u64>(&states, id, 2)
+    states.set(id, 2)
     if valid {
         discard layouts.add($layout)
     } else {
@@ -373,7 +369,7 @@ fn collectPiiBoundaryLayouts(
     &type semanticType,
     library String,
     &layouts arena<piiStructLayout>,
-    &states arena<u64>,
+    &states wordTable,
     &found diagnostics,
     span sourceSpan
 ) void {
@@ -410,7 +406,7 @@ fn collectPiiFunctionLayouts(
     &function firFunction,
     library String,
     &layouts arena<piiStructLayout>,
-    &states arena<u64>,
+    &states wordTable,
     &found diagnostics
 ) void {
     const span = piiCopySpan(function.sourceSpan)

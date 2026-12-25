@@ -120,7 +120,7 @@ fn loadCompilerProjectLinked(
     var found = newDiagnostics()
     var reported = false
     const selected = loadProjectInternalLinked(input, &found, mode, target,
-        .None, completeSdk, &overlays, retainSymbols, false)
+        .None, completeSdk, &overlays, retainSymbols, .Named)
     const loadFailed = found.hasErrors()
     var loaded = match selected {
         None: {
@@ -153,7 +153,7 @@ fn loadCompilerProjectLinked(
         None: {}
         Some(source): {
             const complete = loadProjectInternalLinked(input, &found, mode, target,
-                .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, true)
+                .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, .Whole)
             const reloadFailed = found.hasErrors()
             loaded = match complete {
                 None: {
@@ -247,6 +247,67 @@ fn loadLoweredProject(
 ) Option<own loweredProgram> {
     var overlays = newArena<projectOverlay>()
     loadLoweredProjectWithOverlays(input, requireMain, mode, target, completeSdk, &overlays)
+}
+
+/// Load the program of an executable without the library functions that nothing names. Return
+/// none for a program with an error or a derived application, which needs the whole load.
+fn loadReachedProgram(input String, target targetPlatform) Option<own loweredProgram> {
+    var phaseStart = compilerTimingStamp(compilerTimingEnabled())
+    var overlays = newArena<projectOverlay>()
+    var found = newDiagnostics()
+    const selected = loadProjectInternalLinked(input, &found, .Production, target,
+        .None, false, &overlays, false, .Reached)
+    var project = match selected {
+        None: { return .None }
+        Some(value): value
+    }
+    if found.hasErrors() return .None
+    if compilerDerivesApplication(&project.sources) {
+        var derived = newDiagnostics()
+        const application = deriveApplicationSource(&project.program, &derived, false)
+        if derived.len() != 0 || optionStringPresent(application) return .None
+    }
+    compilerReportTime(phaseStart, "load")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
+    const semanticAnalysis { model diagnostics as analyzed } = analyzeProgram(
+        &project.program,
+        analyzeOptions { requireMain = true retainInvalidModel = false target = target })
+    if analyzed.hasErrors() return .None
+    var semantic = match model {
+        None: { return .None }
+        Some(value): value
+    }
+    compilerReportTime(phaseStart, "analysis")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
+    var verification = newDiagnostics()
+    verifyLanguageTwo(&project, &semantic, &verification, target)
+    if verification.hasErrors() return .None
+    compilerReportTime(phaseStart, "verification")
+    project.reported = found.len() + analyzed.len() + verification.len() != 0
+    if found.len() != 0 { writeCompilerDiagnostics($found, &project.sources, input) }
+    if analyzed.len() != 0 { writeCompilerDiagnostics($analyzed, &project.sources, input) }
+    if verification.len() != 0 {
+        writeCompilerDiagnostics($verification, &project.sources, input)
+    }
+    phaseStart = compilerTimingStamp(phaseStart != 0)
+    const lowered = lowerProgram(&project.program, &semantic)
+    compilerReportTime(phaseStart, "lower")
+    .Some(own loweredProgram { loaded = project program = lowered })
+}
+
+/// Load the program of an executable.
+fn loadExecutableProgram(
+    input String,
+    target targetPlatform,
+    &overlays arena<projectOverlay>
+) Option<own loweredProgram> {
+    if overlays.len() == 0 {
+        match loadReachedProgram(input, target) {
+            Some(value): { return .Some(value) }
+            None: {}
+        }
+    }
+    loadLoweredProjectWithOverlays(input, true, .Production, target, false, &overlays)
 }
 
 fn loadLoweredProjectWithOverlays(
@@ -685,6 +746,11 @@ fn emitCompilerProgram(
 
 extern c fn compilerPeakRss() u64 as foundation_runtime_process_peak_rss
 
+extern c fn reserveCompilerHeap(size u64) void as foundation_process_reserve_heap
+
+/// What the build of a small program with its part of the library takes.
+fn compilerHeapSize() u64 { 2621440 }
+
 fn compilerTimingEnabled() bool {
     compilerConfiguredProgram("FOUNDATION_BUILD_TIMINGS", "") == "1"
 }
@@ -815,10 +881,9 @@ fn compileCompilerProgram(
     &options compilerNativeOptions,
     &overlays arena<projectOverlay>
 ) i32 {
+    reserveCompilerHeap(compilerHeapSize())
     const checking = compilerTimingStamp(compilerTimingEnabled())
-    const selected = loadLoweredProjectWithOverlays(
-        input, true, .Production, target.platform, false, &overlays
-    )
+    const selected = loadExecutableProgram(input, target.platform, &overlays)
     compilerReportTime(checking, "load/check/lower")
     var lowered = match selected {
         None: {

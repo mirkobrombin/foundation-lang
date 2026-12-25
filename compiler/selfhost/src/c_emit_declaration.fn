@@ -15,8 +15,8 @@ fn cChannelDropName(&value semanticType) String {
     "fdn_channel_drop_" + cTypeTag(&value)
 }
 
-fn cNewBoolArena(length u64) own arena<bool> {
-    var result = newArena<bool>()
+fn cNewBoolArena(length u64) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < length {
         discard result.add(false)
@@ -25,7 +25,7 @@ fn cNewBoolArena(length u64) own arena<bool> {
     result
 }
 
-fn cSetBool(&values arena<bool>, index u64, value bool) void {
+fn cSetBool(&values flagTable, index u64, value bool) void {
     const selected = match values.take(index) {
         None: panic("C emission state slot is empty")
         Some(found): found
@@ -215,9 +215,9 @@ fn cEmitSliceDefinitions(
 
 fn cInlineTypeReady(
     &value semanticType,
-    &structReady arena<bool>,
-    &enumReady arena<bool>,
-    &arrayReady arena<bool>,
+    &structReady flagTable,
+    &enumReady flagTable,
+    &arrayReady flagTable,
     &arrays arena<semanticType>
 ) bool {
     if value.kind == .StructValue {
@@ -247,9 +247,9 @@ fn cInlineTypeReady(
 
 fn cStructReady(
     &declaration firStruct,
-    &structReady arena<bool>,
-    &enumReady arena<bool>,
-    &arrayReady arena<bool>,
+    &structReady flagTable,
+    &enumReady flagTable,
+    &arrayReady flagTable,
     &arrays arena<semanticType>
 ) bool {
     var members = cLayoutMemberTypes(&declaration)
@@ -266,9 +266,9 @@ fn cStructReady(
 
 fn cEnumReady(
     &declaration firEnum,
-    &structReady arena<bool>,
-    &enumReady arena<bool>,
-    &arrayReady arena<bool>,
+    &structReady flagTable,
+    &enumReady flagTable,
+    &arrayReady flagTable,
     &arrays arena<semanticType>
 ) bool {
     var index u64 = 0
@@ -307,8 +307,8 @@ fn cFieldDeclarator(&type semanticType, name String, nativeArrays bool) String {
     cTypeName(&element) + " " + name + dimensions
 }
 
-fn cLayoutMemberTypes(&declaration firStruct) own arena<semanticType> {
-    var result = newArena<semanticType>()
+fn cLayoutMemberTypes(&declaration firStruct) arena<semanticType> {
+    var result = emptyArena<semanticType>()
     var index u64 = 0
     while index < declaration.fields.len() {
         var field = match declaration.fields.take(index) {

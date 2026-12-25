@@ -1,0 +1,89 @@
+struct Narrow {
+    small i8
+    half u16
+    ready bool
+    total u64
+}
+
+enum Shape {
+    Empty
+    Sized(u64)
+    Held(Narrow)
+}
+
+fn narrow(value u16) Narrow {
+    Narrow { small = -3 half = value ready = value > 9 total = 70000 }
+}
+
+fn change(&value Narrow, by u16) void {
+    value.half = by
+    value.ready = !value.ready
+}
+
+fn shape(by u64) Shape {
+    if by == 0 return .Empty
+    if by == 1 return .Sized(513)
+    .Held(narrow(300))
+}
+
+// Neighbours in the frame, one of them written through its address.
+fn neighbours(by u16) u64 {
+    var left = narrow(by)
+    var right = narrow(by)
+    var cells [4]u64 = [1, 2, 3, 4]
+    // SAFETY: Both pointers stay inside the values they lead to.
+    unsafe {
+        const half = addressOf(left.half)
+        *half = 65535
+        right.half = 7
+        const cell = addressOf(cells[1])
+        *(cell + 2) = 40
+        cells[1] = 20
+        if *half != 65535 || *cell != 20 return 1
+    }
+    if left.half != 65535 || right.half != 7 return 2
+    if cells[0] + cells[1] + cells[2] + cells[3] != 64 return 3
+    if left.small != -3 || right.total != 70000 return 4
+    0
+}
+
+// A value leaves its place and another one takes it.
+fn exchanged(by u16) u64 {
+    var held Option<Narrow> = .Some(narrow(by))
+    var kept = narrow(1)
+    match replace held with .None {
+        Some(found): { kept = found }
+        None: { return 5 }
+    }
+    change(&kept, 256)
+    match held {
+        Some(found): { return found.total }
+        None: {}
+    }
+    held = .Some(kept)
+    const last = held else { return 6 }
+    if last.half != 256 || last.ready || last.small != -3 return 7
+    0
+}
+
+fn matched() u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    while i < 3 {
+        match shape(i) {
+            Empty: { sum += 1 }
+            Sized(size): { sum += size }
+            Held(item): { sum += item.total + u64.From(item.half) }
+        }
+        i += 1
+    }
+    if sum == 70814 { 0 } else { 8 }
+}
+
+fn main() i32 {
+    if neighbours(12) != 0 return 1
+    if exchanged(12) != 0 return 2
+    if matched() != 0 return 3
+    print("kept")
+    0
+}

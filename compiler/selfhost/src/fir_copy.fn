@@ -16,23 +16,10 @@ fn copyFirStringOption(value Option<String>) Option<String> {
     }
 }
 
-fn copyFirU64Arena(&source arena<u64>) own arena<u64> {
-    var result = newArena<u64>()
-    var index u64 = 0
-    while index < source.len() {
-        const value = match source.take(index) {
-            None: panic("integer slot is empty")
-            Some(value): value
-        }
-        discard result.add(value)
-        source.restore(index, value)
-        index += 1
-    }
-    result
-}
+fn copyFirU64Arena(&source wordTable) wordTable { source.copy() }
 
-fn copyFirBoolArena(&source arena<bool>) own arena<bool> {
-    var result = newArena<bool>()
+fn copyFirBoolArena(&source flagTable) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < source.len() {
         const value = match source.take(index) {
@@ -62,9 +49,9 @@ fn copyFirStringArena(&source arena<String>) own arena<String> {
 }
 
 fn copyFirOptionalU64Arena(
-    &source arena<Option<u64>>
-) own arena<Option<u64>> {
-    var result = newArena<Option<u64>>()
+    &source optionalTable
+) optionalTable {
+    var result = newOptionalTable()
     var index u64 = 0
     while index < source.len() {
         const value = match source.take(index) {
@@ -975,7 +962,7 @@ fn copyFirFunctionParts($source own firFunction, includeBody bool) firFunctionCo
         constructor = original.constructor
         typeParameterConstraints = copyFirOptionalSemanticTypeArena(
             &original.typeParameterConstraints)
-        provedChecks = if withBody { copyFirBoolArena(&original.provedChecks) } else { newArena<bool>() }
+        provedChecks = if withBody { copyFirBoolArena(&original.provedChecks) } else { newFlagTable() }
     }
     firFunctionCopy { original = original value = copy }
 }

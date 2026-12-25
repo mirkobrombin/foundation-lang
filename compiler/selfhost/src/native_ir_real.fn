@@ -231,11 +231,7 @@ fn irWriteRound(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irVectorWord(&machine, 0x6e0f, 1, 0)
     // orps xmm1, xmm0
     x64(&machine, 0xc8560f, 3)
-    machine.stream.data.SetByte(at, machine.stream.len() - at - 1) else error {
-        discard error
-        machine.failed = true
-        return
-    }
+    machine.stream.data.setLow(at, machine.stream.len() - at - 1)
     irKeepReal(&w, &machine, item.target, 1)
 }
 
@@ -254,6 +250,8 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
         Subtract: irWriteRealAlu(&w, &machine, item, 0x5c0f)
         Multiply: irWriteRealAlu(&w, &machine, item, 0x590f)
         Divide: irWriteRealAlu(&w, &machine, item, 0x5e0f)
+        Least: irWriteRealAlu(&w, &machine, item, 0x5d0f)
+        Most: irWriteRealAlu(&w, &machine, item, 0x5f0f)
         Convert: irWriteConvert(&w, &machine, item)
         Resize: {
             // The prefix names the precision that the operand has.

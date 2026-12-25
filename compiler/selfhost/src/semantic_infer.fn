@@ -162,7 +162,7 @@ fn implementedSemanticContract(
                 None: .None
                 Some(value): .Some(value)
             }
-            semantic.implementationDelegates.restore(index, $restored)
+            semantic.implementationDelegates.restore(index, restored)
         }
         if implementation.kind == .ContractValue {
             discard pending.add(pendingImplementation {
@@ -260,7 +260,7 @@ fn semanticContractSatisfies(
     &required semanticType
 ) bool {
     if provided.kind != .ContractValue || required.kind != .ContractValue return false
-    var pending = newArena<semanticType>()
+    var pending = emptyArena<semanticType>()
     discard pending.add(copySemanticType(&provided))
     var visited = newArena<String>()
     while pending.len() != 0 {
@@ -658,8 +658,8 @@ fn inferSemanticFunctionValueType(
 
 fn semanticInferredArguments(
     &inferred arena<Option<semanticType>>
-) own arena<semanticType> {
-    var arguments = newArena<semanticType>()
+) arena<semanticType> {
+    var arguments = emptyArena<semanticType>()
     var index u64 = 0
     while index < inferred.len() {
         var selected = match inferred.take(index) {
@@ -688,8 +688,8 @@ fn completeSemanticInference(
     &parameters collections.List<String>,
     span sourceSpan,
     owner String
-) own arena<semanticType> {
-    var result = newArena<semanticType>()
+) arena<semanticType> {
+    var result = emptyArena<semanticType>()
     var names = collections.NewList<String>()
     var parameterIndex u64 = 0
     while !parameters.IsEmpty() {
@@ -738,7 +738,7 @@ fn semanticInferenceHoleBase() u64 {
 
 fn semanticInferenceHoles(
     &inferred arena<Option<semanticType>>
-) own arena<semanticType> {
+) arena<semanticType> {
     var arguments = semanticInferredArguments(&inferred)
     var index u64 = 0
     while index < arguments.len() {
@@ -794,7 +794,7 @@ fn fillSemanticInferenceHoles(&expected semanticType, &actual semanticType) sema
         expected.arguments.len() != actual.arguments.len() {
         return copySemanticType(&expected)
     }
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     var index u64 = 0
     while index < expected.arguments.len() {
         var left = semanticTypeArgument(&expected, index)

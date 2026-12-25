@@ -1,0 +1,39 @@
+package foundation.compiler
+
+/// A growable table of optional identifiers in one block. A word holds the
+/// identifier plus one, and zero stands for none.
+struct optionalTable {
+    words wordTable
+
+    fn len(self) u64 { self.words.length }
+
+    fn at(&self, index u64) Option<u64> {
+        const word = self.words.at(index)
+        if word == 0 return .None
+        .Some(word - 1)
+    }
+
+    fn set(&self, index u64, value Option<u64>) void {
+        self.words.set(index, optionalWord(value))
+    }
+
+    fn add(&self, value Option<u64>) u64 { self.words.add(optionalWord(value)) }
+
+    /// The entry at an index, or nothing past the last one.
+    fn take(&self, index u64) Option<Option<u64>> {
+        if index >= self.words.length return .None
+        .Some(self.at(index))
+    }
+
+    fn restore(&self, index u64, value Option<u64>) void { self.set(index, value) }
+
+    fn copy(&self) optionalTable { optionalTable { words = self.words.copy() } }
+
+    fn truncate(&self, length u64) void { self.words.shrink(length) }
+
+    fn clear(&self) void { self.words.clear() }
+}
+
+fn newOptionalTable() optionalTable { optionalTable { words = newWordTable() } }
+
+fn optionalWord(value Option<u64>) u64 { match value { Some(id): id + 1 None: 0 } }

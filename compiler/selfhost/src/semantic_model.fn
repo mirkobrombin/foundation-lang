@@ -32,10 +32,10 @@ enum callTargetKind {
 
 struct contractMethodTarget {
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
     contractDefault bool
     defaultContract semanticType
-    delegatePath own arena<u64>
+    delegatePath wordTable
 }
 
 struct contractConversion {
@@ -49,8 +49,8 @@ struct contractConversion {
 struct callTarget {
     kind callTargetKind
     function u64
-    typeArguments own arena<semanticType>
-    argumentDrops own arena<bool>
+    typeArguments arena<semanticType>
+    argumentDrops flagTable
     receiver Option<u64>
     receiverType semanticType
     constrainedType semanticType
@@ -60,19 +60,19 @@ struct callTarget {
     receiverConversion Option<contractConversion>
     argumentBorrows own arena<Option<semanticType>>
     argumentConversions own arena<Option<contractConversion>>
-    argumentParameters own arena<u64>
+    argumentParameters wordTable
     shellCommand String = ""
-    fieldPath own arena<u64> = newArena<u64>()
+    fieldPath wordTable = newWordTable()
 }
 
 struct functionValueTarget {
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
 }
 
 struct closureTarget {
     function u64
-    captures own arena<u64>
+    captures wordTable
     modes own arena<captureMode>
     borrowed bool
 }
@@ -92,10 +92,10 @@ struct semanticLocal {
 struct semanticWorkflowStep {
     name String
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
     attempts u64
     compensation Option<u64>
-    compensationTypeArguments own arena<semanticType>
+    compensationTypeArguments arena<semanticType>
 }
 
 struct semanticWorkflowFunction {
@@ -112,8 +112,8 @@ struct semanticFunction {
     typeParameterCount u64
     typeParameterConstraints own arena<Option<semanticType>>
     returnType semanticType
-    parameterTypes own arena<semanticType>
-    parameters own arena<u64>
+    parameterTypes arena<semanticType>
+    parameters wordTable
     locals own arena<own semanticLocal>
     attributes own arena<firAttributeUse>
     parameterAttributes own arena<own arena<firAttributeUse>>
@@ -123,18 +123,18 @@ struct semanticFunction {
 
 struct semanticStruct {
     typeParameterCount u64
-    fieldTypes own arena<semanticType>
-    implementations own arena<semanticType>
-    implementationDelegates own arena<Option<u64>>
+    fieldTypes arena<semanticType>
+    implementations arena<semanticType>
+    implementationDelegates optionalTable
     attributes own arena<firAttributeUse>
     fieldAttributes own arena<own arena<firAttributeUse>>
     cLayout bool
     packed bool
     alignment u64
-    fieldAlignments own arena<u64>
+    fieldAlignments wordTable
     flexibleField Option<u64>
     cUnion bool
-    fieldBits own arena<u64>
+    fieldBits wordTable
 }
 
 struct semanticEnum {
@@ -148,13 +148,13 @@ struct semanticContractMethod {
     name String
     receiver receiverKind
     returnType semanticType
-    parameterTypes own arena<semanticType>
+    parameterTypes arena<semanticType>
     parameterNames own arena<String>
     parameterModes own arena<parameterMode>
     exported bool
     span sourceSpan
     originContract u64
-    originArguments own arena<semanticType>
+    originArguments arena<semanticType>
     defaultFunction Option<u64>
     attributes own arena<firAttributeUse>
     parameterAttributes own arena<own arena<firAttributeUse>>
@@ -162,7 +162,7 @@ struct semanticContractMethod {
 
 struct semanticContract {
     typeParameterCount u64
-    parents own arena<semanticType>
+    parents arena<semanticType>
     methodList own arena<semanticContractMethod>
     attributes own arena<firAttributeUse>
 }
@@ -174,15 +174,15 @@ struct defaultFieldTarget {
 
 struct structLiteralTarget {
     type semanticType
-    fields own arena<u64>
+    fields wordTable
     defaults own arena<defaultFieldTarget>
 }
 
 struct structDestructureTarget {
     type semanticType
     owned bool
-    fields own arena<u64>
-    bindings own arena<u64>
+    fields wordTable
+    bindings wordTable
 }
 
 struct enumTarget {
@@ -192,11 +192,11 @@ struct enumTarget {
 
 struct matchTarget {
     type semanticType
-    variants own arena<u64>
-    bindings own arena<Option<u64>>
-    guardBindings own arena<Option<u64>>
-    valueStorage own arena<Option<u64>>
-    drops own arena<own arena<u64>>
+    variants wordTable
+    bindings optionalTable
+    guardBindings optionalTable
+    valueStorage optionalTable
+    drops own arena<wordTable>
 }
 
 struct semanticOwnershipTarget {
@@ -210,13 +210,13 @@ struct taskWaitTarget {
 
 struct blockingCallTarget {
     function u64
-    argumentStorages own arena<u64>
+    argumentStorages wordTable
     resultStorage Option<u64>
 }
 
 struct callbackCallTarget {
     function u64
-    argumentStorages own arena<u64>
+    argumentStorages wordTable
     resultStorage u64
 }
 
@@ -277,7 +277,7 @@ struct channelOperationTarget {
 }
 
 struct selectTarget {
-    bindings own arena<Option<u64>>
+    bindings optionalTable
     errorLocal u64
     deadlineStorage u64
 }
@@ -292,7 +292,7 @@ struct forTarget {
     editable bool
     iterator bool
     nextFunction u64
-    nextTypeArguments own arena<semanticType>
+    nextTypeArguments arena<semanticType>
     nextResultType semanticType
     ownsSequence bool
 }
@@ -301,15 +301,15 @@ struct semanticModel {
     methodSetIndex own semanticSymbolTable
     methodSets own arena<own arena<contractMethodTarget>>
     shellOutput Option<u64> = .None
-    proofSafe own arena<bool> = newArena<bool>()
-    expressionTypes own arena<semanticType>
-    expressionReads own arena<bool>
+    proofSafe flagTable = newFlagTable()
+    expressionTypes arena<semanticType>
+    expressionReads flagTable
     expressionContractConversions own semanticSlots<contractConversion>
-    expressionLocals own arena<Option<u64>>
+    expressionLocals optionalTable
     callTargets own semanticSlots<callTarget>
-    emptyTests own arena<bool>
+    emptyTests flagTable
     structTargets own semanticSlots<structLiteralTarget>
-    expressionFields own arena<Option<u64>>
+    expressionFields optionalTable
     enumTargets own semanticSlots<enumTarget>
     matchTargets own semanticSlots<matchTarget>
     ownershipTargets own semanticSlots<semanticOwnershipTarget>
@@ -319,23 +319,23 @@ struct semanticModel {
     blockingCallTargets own semanticSlots<blockingCallTarget>
     callbackCallTargets own semanticSlots<callbackCallTarget>
     channelOperationTargets own semanticSlots<channelOperationTarget>
-    channelSenderClones own arena<bool>
+    channelSenderClones flagTable
     selectTargets own semanticSlots<selectTarget>
     forTargets own semanticSlots<forTarget>
-    expressionBorrowedClosures own arena<bool>
-    expressionMoves own arena<bool>
-    statementLocals own arena<Option<u64>>
-    statementElseLocals own arena<Option<u64>>
+    expressionBorrowedClosures flagTable
+    expressionMoves flagTable
+    statementLocals optionalTable
+    statementElseLocals optionalTable
     statementStructTargets own semanticSlots<structDestructureTarget>
-    statementDrops own arena<own arena<u64>>
-    blockDrops own arena<own arena<u64>>
+    statementDrops own arena<wordTable>
+    blockDrops own arena<wordTable>
     structs own arena<own semanticStruct>
     enums own arena<own semanticEnum>
     contracts own arena<semanticContract>
     attributeDeclarations own arena<firAttributeDeclaration>
     functions own arena<own semanticFunction>
     dataSymbols own arena<firDataSymbol>
-    expressionDataSymbols own arena<Option<u64>>
+    expressionDataSymbols optionalTable
     main u64
 }
 
@@ -359,8 +359,8 @@ fn newCallTarget(kind callTargetKind) callTarget {
     callTarget {
         kind = kind
         function = 0
-        typeArguments = newArena<semanticType>()
-        argumentDrops = newArena<bool>()
+        typeArguments = emptyArena<semanticType>()
+        argumentDrops = newFlagTable()
         receiver = receiver
         receiverType = invalidSemanticType()
         constrainedType = invalidSemanticType()
@@ -370,7 +370,7 @@ fn newCallTarget(kind callTargetKind) callTarget {
         receiverConversion = receiverConversion
         argumentBorrows = newArena<Option<semanticType>>()
         argumentConversions = newArena<Option<contractConversion>>()
-        argumentParameters = newArena<u64>()
+        argumentParameters = newWordTable()
     }
 }
 
@@ -381,8 +381,8 @@ fn newSemanticFunction() semanticFunction {
         typeParameterCount = 0
         typeParameterConstraints = newArena<Option<semanticType>>()
         returnType = invalidSemanticType()
-        parameterTypes = newArena<semanticType>()
-        parameters = newArena<u64>()
+        parameterTypes = emptyArena<semanticType>()
+        parameters = newWordTable()
         locals = newArena<own semanticLocal>()
         attributes = newArena<firAttributeUse>()
         parameterAttributes = newArena<own arena<firAttributeUse>>()
@@ -394,18 +394,18 @@ fn newSemanticFunction() semanticFunction {
 fn newSemanticStruct() semanticStruct {
     semanticStruct {
         typeParameterCount = 0
-        fieldTypes = newArena<semanticType>()
-        implementations = newArena<semanticType>()
-        implementationDelegates = newArena<Option<u64>>()
+        fieldTypes = emptyArena<semanticType>()
+        implementations = emptyArena<semanticType>()
+        implementationDelegates = newOptionalTable()
         attributes = newArena<firAttributeUse>()
         fieldAttributes = newArena<own arena<firAttributeUse>>()
         cLayout = false
         packed = false
         alignment = 0
-        fieldAlignments = newArena<u64>()
+        fieldAlignments = newWordTable()
         flexibleField = .None
         cUnion = false
-        fieldBits = newArena<u64>()
+        fieldBits = newWordTable()
     }
 }
 
@@ -421,7 +421,7 @@ fn newSemanticEnum() semanticEnum {
 fn newSemanticContract() semanticContract {
     semanticContract {
         typeParameterCount = 0
-        parents = newArena<semanticType>()
+        parents = emptyArena<semanticType>()
         methodList = newArena<semanticContractMethod>()
         attributes = newArena<firAttributeUse>()
     }
@@ -557,8 +557,8 @@ fn addMissing<T>(&values arena<Option<T>>) void {
     discard values.add($value)
 }
 
-fn addEmptyIDs(&values arena<own arena<u64>>) void {
-    var value = newArena<u64>()
+fn addEmptyIDs(&values arena<wordTable>) void {
+    var value = newWordTable()
     discard values.add($value)
 }
 
@@ -566,14 +566,14 @@ fn emptySemanticModel() own semanticModel {
     own semanticModel {
         methodSetIndex = newSemanticSymbolTable()
         methodSets = newArena<own arena<contractMethodTarget>>()
-        expressionTypes = newArena<semanticType>()
-        expressionReads = newArena<bool>()
+        expressionTypes = emptyArena<semanticType>()
+        expressionReads = newFlagTable()
         expressionContractConversions = newSemanticSlots<contractConversion>()
-        expressionLocals = newArena<Option<u64>>()
+        expressionLocals = newOptionalTable()
         callTargets = newSemanticSlots<callTarget>()
-        emptyTests = newArena<bool>()
+        emptyTests = newFlagTable()
         structTargets = newSemanticSlots<structLiteralTarget>()
-        expressionFields = newArena<Option<u64>>()
+        expressionFields = newOptionalTable()
         enumTargets = newSemanticSlots<enumTarget>()
         matchTargets = newSemanticSlots<matchTarget>()
         ownershipTargets = newSemanticSlots<semanticOwnershipTarget>()
@@ -583,25 +583,25 @@ fn emptySemanticModel() own semanticModel {
         blockingCallTargets = newSemanticSlots<blockingCallTarget>()
         callbackCallTargets = newSemanticSlots<callbackCallTarget>()
         channelOperationTargets = newSemanticSlots<channelOperationTarget>()
-        channelSenderClones = newArena<bool>()
+        channelSenderClones = newFlagTable()
         selectTargets = newSemanticSlots<selectTarget>()
         forTargets = newSemanticSlots<forTarget>()
-        expressionBorrowedClosures = newArena<bool>()
-        expressionMoves = newArena<bool>()
-        statementLocals = newArena<Option<u64>>()
-        statementElseLocals = newArena<Option<u64>>()
+        expressionBorrowedClosures = newFlagTable()
+        expressionMoves = newFlagTable()
+        statementLocals = newOptionalTable()
+        statementElseLocals = newOptionalTable()
         statementStructTargets = newSemanticSlots<structDestructureTarget>()
-        statementDrops = newArena<own arena<u64>>()
-        blockDrops = newArena<own arena<u64>>()
+        statementDrops = newArena<wordTable>()
+        blockDrops = newArena<wordTable>()
         structs = newArena<own semanticStruct>()
         enums = newArena<own semanticEnum>()
         contracts = newArena<semanticContract>()
         attributeDeclarations = newArena<firAttributeDeclaration>()
         functions = newArena<own semanticFunction>()
         dataSymbols = newArena<firDataSymbol>()
-        expressionDataSymbols = newArena<Option<u64>>()
+        expressionDataSymbols = newOptionalTable()
         main = 0
-        proofSafe = newArena<bool>()
+        proofSafe = newFlagTable()
     }
 }
 
@@ -631,13 +631,13 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
     while index < source.expressions.len() {
         discard result.expressionTypes.add(invalidSemanticType())
         discard result.expressionReads.add(false)
-        addMissing<u64>(&result.expressionLocals)
+        discard result.expressionLocals.add(.None)
         discard result.emptyTests.add(false)
-        addMissing<u64>(&result.expressionFields)
+        discard result.expressionFields.add(.None)
         discard result.channelSenderClones.add(false)
         discard result.expressionBorrowedClosures.add(false)
         discard result.expressionMoves.add(false)
-        addMissing<u64>(&result.expressionDataSymbols)
+        discard result.expressionDataSymbols.add(.None)
         index += 1
     }
     index = result.proofSafe.len()
@@ -647,8 +647,8 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
     }
     index = result.statementLocals.len()
     while index < source.statements.len() {
-        addMissing<u64>(&result.statementLocals)
-        addMissing<u64>(&result.statementElseLocals)
+        discard result.statementLocals.add(.None)
+        discard result.statementElseLocals.add(.None)
         addEmptyIDs(&result.statementDrops)
         index += 1
     }
@@ -687,11 +687,6 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
 
 fn semanticProofSafeAt(&model semanticModel, expression u64) bool {
     if expression >= model.proofSafe.len() return false
-    const selected = model.proofSafe.take(expression)
-    const value = match selected {
-        None: panic("proof safe slot is empty")
-        Some(found): found
-    }
-    model.proofSafe.restore(expression, value)
+    const value = model.proofSafe.at(expression)
     value
 }

@@ -5,24 +5,28 @@ import std.text
 
 // Capped buffers keep partial objects private on any encoding failure.
 struct nativeBuffer {
-    data own bytes.Builder
+    data byteTable
+    limit u64
     failed bool = false
 
-    fn reject(&self, error bytes.Error) void {
+    fn reject(&self) void {
         if self.failed return
         self.failed = true
-        match error {
-            TooLarge: compilerProcessFailure("native output exceeds its encoding limit")
-            _: compilerProcessFailure("cannot write native output buffer")
-        }
+        compilerProcessFailure("native output exceeds its encoding limit")
     }
 
-    fn len(self) u64 {
-        const size = self.data.Len() else error {
-            discard error
-            panic("closed native buffer")
-        }
-        size
+    fn len(self) u64 { self.data.length }
+
+    fn accepts(&self, count u64) bool {
+        if self.failed return false
+        if count <= self.limit && self.data.length <= self.limit - count return true
+        self.reject()
+        false
+    }
+
+    fn append(&self, value bytes.Bytes) void {
+        const count = value.Len() else { panic("native bytes are closed") }
+        if self.accepts(count) { self.data.append(value) }
     }
 }
 
@@ -33,25 +37,15 @@ fn nativeCodeLimit() u64 {
 }
 
 fn nativeWord(&output nativeBuffer, value u64, width u64) void {
-    var rest = value
-    var i u64 = 0
-    while i < width && !output.failed {
-        output.data.WriteByte(rest % 256) else error {
-            output.reject(error)
-            return
-        }
-        rest = rest / 256
-        i += 1
-    }
-    if rest != 0 { output.failed = true }
+    if !output.accepts(width) return
+    output.data.word(value, width)
+    if width < 8 && value >> (width * 8) != 0 { output.failed = true }
 }
 
 fn nativeTerminatedText(&output nativeBuffer, name String) void {
     const encoded = bytes.FromText(name)
-    output.data.Write(encoded) else error {
-        output.reject(error)
-        return
-    }
+    output.append(encoded)
+    if output.failed return
     nativeWord(&output, 0, 1)
 }
 
@@ -195,11 +189,7 @@ fn nativeElfObject(
     if described == 0 return .None
     const headers = nativeDebugOffsets(&debug, described)
     if headers == 0 return .None
-    const buffer = bytes.NewBuilder(headers + count * 64) else error {
-        discard error
-        return .None
-    }
-    var output = nativeBuffer { data = buffer }
+    var output = nativeBuffer { data = newByteTable() limit = headers + count * 64 }
     nativeWord(&output, 1179403647, 4)
     nativeWord(&output, 2, 1)
     nativeWord(&output, 1, 1)
@@ -216,10 +206,8 @@ fn nativeElfObject(
     nativeWord(&output, 64, 2)
     nativeWord(&output, count, 2)
     nativeWord(&output, 3, 2)
-    output.data.Write(code) else error {
-        output.reject(error)
-        return .None
-    }
+    output.append(code)
+    if output.failed return .None
     nativeWord(&output, 0, symbols - 64 - length)
     nativeWord(&output, 0, 24)
     var firstGlobal u64 = 1
@@ -297,6 +285,6 @@ fn nativeElfObject(
     }
     if !nativeDataHeaders(&machine, &output) || !nativeDebugHeaders(&output, &debug) return .None
     if output.failed return .None
-    const result = output.data.Finish() else error { discard error return .None }
+    const result = output.data.bytes() else { return .None }
     .Some(result)
 }

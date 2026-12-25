@@ -21,7 +21,7 @@ struct lsJsonNode {
     number f64
     value String
     keys own arena<String>
-    items own arena<u64>
+    items wordTable
 }
 
 // A parsed JSON message. Every value lives in nodes and refers to its
@@ -60,7 +60,7 @@ fn newLsJsonNode(kind lsJsonKind) lsJsonNode {
         number = 0.0
         value = ""
         keys = newArena<String>()
-        items = newArena<u64>()
+        items = newWordTable()
     }
 }
 
@@ -423,12 +423,8 @@ fn lsJsonField(&document lsJsonDocument, value Option<u64>, name String) Option<
     result
 }
 
-fn arenaU64(&values arena<u64>, index u64) u64 {
-    const value = match values.take(index) {
-        None: panic("integer slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+fn arenaU64(&values wordTable, index u64) u64 {
+    const value = values.at(index)
     value
 }
 
@@ -490,7 +486,7 @@ fn lsJsonBooleanValue(&document lsJsonDocument, value Option<u64>) Option<bool> 
 }
 
 // Returns the element ids of an array value, or None for any other value.
-fn lsJsonArrayItems(&document lsJsonDocument, value Option<u64>) Option<own arena<u64>> {
+fn lsJsonArrayItems(&document lsJsonDocument, value Option<u64>) Option<wordTable> {
     const id = match value {
         None: {
             return .None
@@ -502,7 +498,7 @@ fn lsJsonArrayItems(&document lsJsonDocument, value Option<u64>) Option<own aren
         None: panic("JSON node slot is empty")
         Some(found): found
     }
-    var result = newArena<u64>()
+    var result = newWordTable()
     var index u64 = 0
     while index < node.items.len() {
         discard result.add(arenaU64(&node.items, index))

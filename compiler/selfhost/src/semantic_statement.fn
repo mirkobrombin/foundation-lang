@@ -10,8 +10,7 @@ fn setSemanticStatementLocal(
     local u64
 ) void {
     var value Option<u64> = .Some(local)
-    setArenaValue<Option<u64>>(
-        &analyzer.model.statementLocals, statement, $value)
+    analyzer.model.statementLocals.set(statement, value)
 }
 
 fn setSemanticStatementElseLocal(
@@ -20,16 +19,15 @@ fn setSemanticStatementElseLocal(
     local u64
 ) void {
     var value Option<u64> = .Some(local)
-    setArenaValue<Option<u64>>(
-        &analyzer.model.statementElseLocals, statement, $value)
+    analyzer.model.statementElseLocals.set(statement, value)
 }
 
 fn setSemanticStatementDrops(
     &analyzer semanticAnalyzer,
     statement u64,
-    $drops own arena<u64>
+    $drops wordTable
 ) void {
-    setArenaValue<own arena<u64>>(
+    setArenaValue<wordTable>(
         &analyzer.model.statementDrops, statement, $drops)
 }
 
@@ -532,11 +530,11 @@ fn analyzeSemanticChannelDestructure(
             "Channel pattern"
         )
     }
-    var bound = newArena<bool>()
+    var bound = newFlagTable()
     discard bound.add(false)
     discard bound.add(false)
-    var fields = newArena<u64>()
-    var bindings = newArena<u64>()
+    var fields = newWordTable()
+    var bindings = newWordTable()
     var pending = collections.NewList<structPatternField>()
     while !destructure.fields.IsEmpty() {
         var fieldPattern = match destructure.fields.PopFront() {
@@ -699,9 +697,9 @@ fn analyzeSemanticStructDestructure(
         declarationPresent = true
         declarationID = type.declaration
     }
-    var fields = newArena<u64>()
-    var bindings = newArena<u64>()
-    var bound = newArena<bool>()
+    var fields = newWordTable()
+    var bindings = newWordTable()
+    var bound = newFlagTable()
     const fieldCount = if declarationPresent {
         semanticStructFieldCount(&analyzer, declarationID)
     } else { 0 }

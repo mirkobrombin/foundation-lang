@@ -16,8 +16,8 @@ fn nativeStatementAt(&function firFunction, id u64) firStatementValue {
     value
 }
 
-fn nativeChannelTemporaries(&function firFunction) own arena<bool> {
-    var slots = newArena<bool>()
+fn nativeChannelTemporaries(&function firFunction) flagTable {
+    var slots = newFlagTable()
     if !function.taskFunction return $slots
     var i u64 = 0
     while i < function.expressions.len() {
@@ -37,9 +37,9 @@ fn nativeChannelTemporaries(&function firFunction) own arena<bool> {
             _: { continue }
         }
         while slots.len() < function.locals.len() { discard slots.add(false) }
-        setArenaValue<bool>(&slots, result, true)
+        slots.set(result, true)
         match outgoing {
-            Some(local): setArenaValue<bool>(&slots, local, true)
+            Some(local): slots.set(local, true)
             None: {}
         }
     }
@@ -56,9 +56,9 @@ fn nativeChannelTemporaries(&function firFunction) own arena<bool> {
         var index u64 = 0
         while index < choice.operations.len() {
             const arm = cSelectOperationAt(&choice, index)
-            setArenaValue<bool>(&slots, arm.resultStorage, true)
+            slots.set(arm.resultStorage, true)
             match arm.valueStorage {
-                Some(local): setArenaValue<bool>(&slots, local, true)
+                Some(local): slots.set(local, true)
                 None: {}
             }
             index += 1

@@ -55,7 +55,7 @@ struct nativeReferences {
 
     fn append(&self, &source nativeReferences, base u64) bool {
         if source.uses.len() == 0 return true
-        var indices = newArena<u64>()
+        var indices = newWordTable()
         var i u64 = 0
         while i < source.names.len() {
             const symbol = source.names.take(i) else { return false }
@@ -121,6 +121,27 @@ fn nativePlannedLoops(&machine nativeMachine) bool {
     }
 }
 
+/// The fingerprint of a function that others hold inlined. It stays the same for
+/// the whole build, however many functions hold it.
+fn irInlinedKey(
+    &cache nativeCache,
+    &callee firFunction,
+    id u64,
+    input String
+) String {
+    while cache.bodies.len() <= id { discard cache.bodies.add("") }
+    const known = cache.bodies.take(id) else { return "" }
+    if known != "" {
+        const key = text.Copy(known)
+        cache.bodies.restore(id, $known)
+        return key
+    }
+    const context = text.Copy(cache.context)
+    const key = firFunctionFingerprint(&cache.keys, &callee, id, input, context)
+    cache.bodies.restore(id, text.Copy(key))
+    key
+}
+
 /// A unit depends on the body of every function inlined into it.
 fn irCacheContext(
     &program firProgram,
@@ -132,14 +153,13 @@ fn irCacheContext(
     var h = firFingerprint { lineOrigin = function.sourceSpan.line }
     h.string(cache.context)
     h.string("registers")
-    const context = text.Copy(cache.context)
     var i u64 = 0
     while i < unit.inlined.len() {
         const id = unit.inlined.at(i)
         i += 1
         const selected = program.functions.take(id) else { return "" }
         var callee = selected
-        const key = firFunctionFingerprint(&cache.keys, &callee, id, input, context)
+        const key = irInlinedKey(&cache, &callee, id, input)
         h.string(key)
         h.position(callee.sourceSpan)
         program.functions.restore(id, $callee)
@@ -224,8 +244,7 @@ fn nativeBuildUnit(
     input String
 ) Option<nativeUnit> {
     const bytesLeft = nativeCodeLimit() - machine.stream.len()
-    const builder = bytes.NewBuilder(bytesLeft) else error { discard error return .None }
-    const parent = replace machine.stream with nativeBuffer { data = builder }
+    const parent = replace machine.stream with nativeBuffer { data = newByteTable() limit = bytesLeft }
     const previous = replace machine.sites with nativeSites {
         lineOrigin = function.sourceSpan.line
     }
@@ -244,7 +263,7 @@ fn nativeBuildUnit(
         }
         return .None
     }
-    const code = output.data.Finish() else error { discard error return .None }
+    const code = output.data.bytes() else { return .None }
     .Some(nativeUnit {
         code = code
         sites = sites
@@ -305,10 +324,8 @@ fn nativeAppendUnit(
     const base = machine.stream.len()
     const size = unit.code.Len() else error { discard error return false }
     if unit.entry >= size || size > nativeCodeLimit() - base return false
-    machine.stream.data.Write(unit.code) else error {
-        machine.stream.reject(error)
-        return false
-    }
+    machine.stream.append(unit.code)
+    if machine.stream.failed return false
     target.address = base + unit.entry + 1
     target.taskFactory = unit.factory
     if unit.factory { target.indirect = false }

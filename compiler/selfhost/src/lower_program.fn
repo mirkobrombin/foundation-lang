@@ -36,9 +36,9 @@ fn copyOptionalSemanticTypeArena(
 }
 
 fn copyOptionalIDArena(
-    &values arena<Option<u64>>
-) own arena<Option<u64>> {
-    var result = newArena<Option<u64>>()
+    &values optionalTable
+) optionalTable {
+    var result = newOptionalTable()
     var index u64 = 0
     while index < values.len() {
         const value = lowerOptionalIDAt(&values, index)
@@ -284,7 +284,7 @@ fn lowerFirEnum(
 fn lowerFirContractMethod(
     &source semanticContractMethod
 ) firContractMethod {
-    var readParameters = newArena<bool>()
+    var readParameters = newFlagTable()
     var index u64 = 0
     while index < source.parameterModes.len() {
         const mode = match source.parameterModes.take(index) {
@@ -390,8 +390,8 @@ fn lowerFunctionLocals(
 
 fn lowerReadParameters(
     &parameters collections.List<parameter>
-) own arena<bool> {
-    var result = newArena<bool>()
+) flagTable {
+    var result = newFlagTable()
     var pending = collections.NewList<parameter>()
     while !parameters.IsEmpty() {
         const parameter = match parameters.PopFront() {
@@ -431,7 +431,7 @@ struct loweredWorkflow {
 
 fn lowerTransition(
     $source Option<stateTransitionFunction>,
-    &parameters arena<u64>
+    &parameters wordTable
 ) loweredTransition {
     match source {
         None: {
@@ -443,7 +443,7 @@ fn lowerTransition(
         }
         Some(transition): {
             var original = transition
-            var variants = newArena<u64>()
+            var variants = newWordTable()
             var pending = collections.NewList<u64>()
             while !original.sourceVariants.IsEmpty() {
                 const variant = match original.sourceVariants.PopFront() {
@@ -465,11 +465,7 @@ fn lowerTransition(
                 None: {}
                 Some(parameter): {
                     if parameter < parameters.len() {
-                        const local = match parameters.take(parameter) {
-                            None: panic("transition parameter slot is empty")
-                            Some(local): local
-                        }
-                        parameters.restore(parameter, local)
+                        const local = parameters.at(parameter)
                         destination = .Some(local)
                     }
                 }
@@ -502,7 +498,7 @@ fn lowerStateTimeout(
         }
         Some(timeoutValue): {
             var original = timeoutValue
-            var variants = newArena<u64>()
+            var variants = newWordTable()
             var pending = collections.NewList<u64>()
             while !original.sourceVariants.IsEmpty() {
                 const variant = match original.sourceVariants.PopFront() {

@@ -116,10 +116,8 @@ fn nativeWriteData(&machine nativeMachine, &output nativeBuffer) bool {
             if current > item.offset return false
             nativeWord(&output, 0, item.offset - current)
             const image = replace item.image with .None else { return false }
-            output.data.Write(image) else error {
-                output.reject(error)
-                return false
-            }
+            output.append(image)
+            if output.failed return false
             nativeWord(&output, 0, item.relocations - item.offset - item.size)
             var k u64 = 0
             while k < item.pointers.len() {

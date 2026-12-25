@@ -117,8 +117,8 @@ fn nativeStagingStorage(
 /// The parser accepts 1024 nodes in one expression and 128 nested blocks.
 fn nativeDepthLimit() u64 { 1280 }
 
-/// Frame offsets are signed 32-bit displacements, so one value stays well below their range.
-fn nativeStorageLimit() u64 { 268435456 }
+/// No process has more memory than this. A frame holds much less, which its builder checks.
+fn nativeStorageLimit() u64 { 35184372088832 }
 
 fn nativeKnownArray(&machine nativeMachine, &type semanticType) Option<nativeStorage> {
     if type.kind != .Array || type.arguments.len() != 1 ||
@@ -146,6 +146,8 @@ struct nativeVariantInfo {
     offset u64 = 0
     width u64 = 0
     pair bool = true
+    // Of two variants, one more than the tag of the only one that owns nothing.
+    idle u64 = 0
 }
 
 /// A value in one word that owns nothing.
@@ -240,9 +242,10 @@ fn nativeComputeVariant(
     const count = firEnumVariantCount(&program, id)
     var tag u64 = 0
     var layout = nativeVariantInfo {}
+    var idle u64 = 0
     while tag < count {
         var type = firEnumPayloadType(&program, id, tag)
-        if firTypeRequiresDrop(&program, &type) {
+        if !firTypeRequiresDrop(&program, &type) { idle = tag + 1 } else {
             layout.managed = true
             if type.kind == .Own { layout.custom = true }
             if type.kind != .StringValue && type.kind != .Own {
@@ -264,6 +267,7 @@ fn nativeComputeVariant(
         }
         tag += 1
     }
+    if count == 2 && layout.managed { layout.idle = idle }
     if !nativePlaceVariant(&machine, &program, id, &layout, depth) return .None
     if layout.stride > nativeStorageLimit() return .None
     .Some(layout)
@@ -336,7 +340,19 @@ fn nativeOwnedPayload(
     nativeStorageFor(&machine, &program, &target, depth + 1)
 }
 
+/// The storage of a type, or nothing for a size that no memory has.
 fn nativeStorageFor(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType,
+    depth u64
+) Option<nativeStorage> {
+    const storage = nativeElementStorage(&machine, &program, &type, depth) else { return .None }
+    if storage.stride > nativeStorageLimit() / storage.count return .None
+    .Some(storage)
+}
+
+fn nativeElementStorage(
     &machine nativeMachine,
     &program firProgram,
     &type semanticType,
@@ -436,6 +452,13 @@ fn nativeManaged(&machine nativeMachine, cleanup nativeCleanup) bool {
         }
         _: true
     }
+}
+
+/// One more than the tag that says an enum of this kind has nothing to release, or zero.
+fn nativeIdleTag(&machine nativeMachine, id u64) u64 {
+    const state = machine.variants.take(id) else { return 0 }
+    machine.variants.restore(id, state)
+    match state { Ready(plan): plan.idle _: 0 }
 }
 
 /// Lay out a result before its size decides how a call returns it.

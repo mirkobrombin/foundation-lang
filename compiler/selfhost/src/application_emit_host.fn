@@ -24,7 +24,7 @@ fn applicationHasLifetime(
 fn applicationRequiresScopeFrom(
     &model applicationModel,
     serviceID u64,
-    &visited arena<u64>
+    &visited wordTable
 ) bool {
     if applicationRequiredServiceContains(&visited, serviceID) return false
     discard visited.add(serviceID)
@@ -76,7 +76,7 @@ fn applicationRequiresScope(
     &model applicationModel,
     serviceID u64
 ) bool {
-    var visited = newArena<u64>()
+    var visited = newWordTable()
     applicationRequiresScopeFrom(&model, serviceID, &visited)
 }
 
@@ -171,11 +171,7 @@ fn applicationEmitStoredStructs(
     }
     var index u64 = 0
     while index < model.order.len() {
-        const serviceID = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, serviceID)
+        const serviceID = model.order.at(index)
         if applicationServiceLifetimeAt(&model, serviceID) == .Singleton {
             var type = declaredSemanticType(.StructValue, serviceID)
             applicationAppend(
@@ -192,11 +188,7 @@ fn applicationEmitStoredStructs(
     applicationAppend(&output, "struct FoundationScope {\n")
     index = 0
     while index < model.order.len() {
-        const serviceID = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, serviceID)
+        const serviceID = model.order.at(index)
         if applicationServiceLifetimeAt(&model, serviceID) == .Scoped {
             var type = declaredSemanticType(.StructValue, serviceID)
             applicationAppend(
@@ -243,11 +235,7 @@ fn applicationEmitBuilder(
     }
     var index u64 = 0
     while index < model.order.len() {
-        const serviceID = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, serviceID)
+        const serviceID = model.order.at(index)
         if applicationServiceLifetimeAt(&model, serviceID) == .Singleton {
             const name = applicationStoredFieldName(
                 &program, &model, serviceID, .Singleton)
@@ -303,11 +291,7 @@ fn applicationEmitBuilder(
     }
     index = 0
     while index < model.order.len() {
-        const serviceID = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, serviceID)
+        const serviceID = model.order.at(index)
         if applicationServiceLifetimeAt(&model, serviceID) == .Singleton {
             const field = applicationStoredFieldName(
                 &program, &model, serviceID, .Singleton)
@@ -335,11 +319,7 @@ fn applicationEmitScopeBuilder(
     builder.applicationReceiver = true
     var index u64 = 0
     while index < model.order.len() {
-        const serviceID = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, serviceID)
+        const serviceID = model.order.at(index)
         if applicationServiceLifetimeAt(&model, serviceID) == .Scoped {
             const name = applicationStoredFieldName(
                 &program, &model, serviceID, .Scoped)
@@ -381,11 +361,7 @@ fn applicationEmitScopeBuilder(
     applicationAppend(&output, "FoundationScope {")
     index = 0
     while index < model.order.len() {
-        const serviceID = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, serviceID)
+        const serviceID = model.order.at(index)
         if applicationServiceLifetimeAt(&model, serviceID) == .Scoped {
             const field = applicationStoredFieldName(
                 &program, &model, serviceID, .Scoped)

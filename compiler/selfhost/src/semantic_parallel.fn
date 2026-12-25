@@ -480,14 +480,14 @@ fn semanticExpressionIsName(&source program, expression u64) bool {
 fn semanticDirectCallArguments(
     &source program,
     expression u64
-) own arena<u64> {
+) wordTable {
     const selected = source.expressions.take(expression)
     const node = match selected {
         None: panic("expression slot is empty")
         Some(node): node
     }
     const expressionNode { value span } = node
-    var result = newArena<u64>()
+    var result = newWordTable()
     const restored = match value {
         Call(payload): {
             var current = payload
@@ -538,7 +538,7 @@ fn verifySemanticParallelPoolTask(
     &base semanticType,
     function u64,
     member String,
-    &arguments arena<u64>,
+    &arguments wordTable,
     span sourceSpan
 ) void {
     if member != "Start" || base.kind != .StructValue ||
@@ -595,9 +595,9 @@ fn rejectSemanticPolymorphicRecursionFrom(
             None: panic("generic call slot is empty")
             Some(call): call
         }
-        var pending = newArena<u64>()
+        var pending = newWordTable()
         discard pending.add(call.to)
-        var seen = newArena<bool>()
+        var seen = newFlagTable()
         var function u64 = 0
         while function < source.functions.len() {
             discard seen.add(false)

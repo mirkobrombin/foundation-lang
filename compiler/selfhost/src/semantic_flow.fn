@@ -224,66 +224,31 @@ fn semanticLocalMutable(
     result
 }
 
-fn semanticBoolAt(&values arena<bool>, index u64) bool {
-    const value = match values.take(index) {
-        None: panic("boolean slot is empty")
-        Some(value): value
-    }
-    values.restore(index, value)
+fn semanticBoolAt(&values flagTable, index u64) bool {
+    const value = values.at(index)
     value
 }
 
-fn setSemanticBool(&values arena<bool>, index u64, value bool) void {
-    const previous = values.take(index)
-    match previous {
-        None: panic("boolean slot is empty")
-        Some(previous): { discard previous }
-    }
-    values.restore(index, value)
+fn setSemanticBool(&values flagTable, index u64, value bool) void { values.set(index, value) }
+
+fn semanticMoveAt(&values moveTable, index u64) moveState { values.at(index) }
+
+fn setSemanticMove(&values moveTable, index u64, value moveState) void {
+    values.set(index, value)
 }
 
-fn semanticMoveAt(&values arena<moveState>, index u64) moveState {
-    const value = match values.take(index) {
-        None: panic("move state slot is empty")
-        Some(value): value
-    }
-    values.restore(index, value)
-    value
-}
+fn semanticLoanAt(&values loanTable, index u64) loanState { values.at(index) }
 
-fn setSemanticMove(&values arena<moveState>, index u64, value moveState) void {
-    const previous = values.take(index)
-    match previous {
-        None: panic("move state slot is empty")
-        Some(previous): { discard previous }
-    }
-    values.restore(index, value)
-}
-
-fn semanticLoanAt(&values arena<loanState>, index u64) loanState {
-    const value = match values.take(index) {
-        None: panic("loan state slot is empty")
-        Some(value): value
-    }
-    values.restore(index, value)
-    value
-}
-
-fn setSemanticLoan(&values arena<loanState>, index u64, value loanState) void {
-    const previous = values.take(index)
-    match previous {
-        None: panic("loan state slot is empty")
-        Some(previous): { discard previous }
-    }
-    values.restore(index, value)
+fn setSemanticLoan(&values loanTable, index u64, value loanState) void {
+    values.set(index, value)
 }
 
 fn semanticScopeDrops(
     &analyzer semanticAnalyzer,
     &source program,
     &scope semanticScope
-) own arena<u64> {
-    var drops = newArena<u64>()
+) wordTable {
+    var drops = newWordTable()
     var index = scope.bindings.len()
     while index != 0 {
         index -= 1
@@ -315,7 +280,7 @@ fn semanticScopeDropsAt(
     &analyzer semanticAnalyzer,
     &source program,
     scopeIndex u64
-) own arena<u64> {
+) wordTable {
     var scope = match analyzer.state.scopes.take(scopeIndex) {
         None: panic("semantic scope slot is empty")
         Some(scope): scope
@@ -372,8 +337,8 @@ fn semanticActiveDropsFrom(
     &analyzer semanticAnalyzer,
     &source program,
     firstScope u64
-) own arena<u64> {
-    var drops = newArena<u64>()
+) wordTable {
+    var drops = newWordTable()
     var scopeIndex = analyzer.state.scopes.len()
     while scopeIndex > firstScope {
         scopeIndex -= 1
@@ -400,7 +365,7 @@ fn semanticActiveDropsFrom(
 fn semanticActiveDrops(
     &analyzer semanticAnalyzer,
     &source program
-) own arena<u64> {
+) wordTable {
     semanticActiveDropsFrom(&analyzer, &source, 0)
 }
 
@@ -434,10 +399,10 @@ fn reportSemanticOutstanding(
 }
 
 fn semanticMovePrefix(
-    &values arena<moveState>,
+    &values moveTable,
     count u64
-) own arena<moveState> {
-    var result = newArena<moveState>()
+) moveTable {
+    var result = newMoveTable()
     var index u64 = 0
     while index < count && index < values.len() {
         discard result.add(semanticMoveAt(&values, index))
@@ -447,10 +412,10 @@ fn semanticMovePrefix(
 }
 
 fn semanticLoanPrefix(
-    &values arena<loanState>,
+    &values loanTable,
     count u64
-) own arena<loanState> {
-    var result = newArena<loanState>()
+) loanTable {
+    var result = newLoanTable()
     var index u64 = 0
     while index < count && index < values.len() {
         discard result.add(semanticLoanAt(&values, index))
@@ -460,10 +425,10 @@ fn semanticLoanPrefix(
 }
 
 fn semanticBoolPrefix(
-    &values arena<bool>,
+    &values flagTable,
     count u64
-) own arena<bool> {
-    var result = newArena<bool>()
+) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < count && index < values.len() {
         discard result.add(semanticBoolAt(&values, index))
@@ -473,8 +438,8 @@ fn semanticBoolPrefix(
 }
 
 fn restoreSemanticMoves(
-    &target arena<moveState>,
-    &source arena<moveState>
+    &target moveTable,
+    &source moveTable
 ) void {
     while target.len() < source.len() {
         discard target.add(.Available)
@@ -492,8 +457,8 @@ fn restoreSemanticMoves(
 }
 
 fn restoreSemanticLoans(
-    &target arena<loanState>,
-    &source arena<loanState>
+    &target loanTable,
+    &source loanTable
 ) void {
     while target.len() < source.len() {
         discard target.add(.None)
@@ -510,7 +475,7 @@ fn restoreSemanticLoans(
     }
 }
 
-fn restoreSemanticBools(&target arena<bool>, &source arena<bool>) void {
+fn restoreSemanticBools(&target flagTable, &source flagTable) void {
     while target.len() < source.len() {
         discard target.add(false)
     }
@@ -539,12 +504,12 @@ fn mergeSemanticLoan(left loanState, right loanState) loanState {
 }
 
 fn mergeSemanticMoves(
-    &before arena<moveState>,
-    &left arena<moveState>,
+    &before moveTable,
+    &left moveTable,
     leftTerminates bool,
-    &right arena<moveState>,
+    &right moveTable,
     rightTerminates bool
-) own arena<moveState> {
+) moveTable {
     if leftTerminates {
         const length = right.len()
         return semanticMovePrefix(&right, length)
@@ -553,7 +518,7 @@ fn mergeSemanticMoves(
         const length = left.len()
         return semanticMovePrefix(&left, length)
     }
-    var result = newArena<moveState>()
+    var result = newMoveTable()
     var index u64 = 0
     while index < before.len() {
         const leftValue = if index < left.len() {
@@ -573,12 +538,12 @@ fn mergeSemanticMoves(
 }
 
 fn mergeSemanticLoans(
-    &before arena<loanState>,
-    &left arena<loanState>,
+    &before loanTable,
+    &left loanTable,
     leftTerminates bool,
-    &right arena<loanState>,
+    &right loanTable,
     rightTerminates bool
-) own arena<loanState> {
+) loanTable {
     if leftTerminates {
         const length = right.len()
         return semanticLoanPrefix(&right, length)
@@ -587,7 +552,7 @@ fn mergeSemanticLoans(
         const length = left.len()
         return semanticLoanPrefix(&left, length)
     }
-    var result = newArena<loanState>()
+    var result = newLoanTable()
     var index u64 = 0
     while index < before.len() {
         const leftValue = if index < left.len() {

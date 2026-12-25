@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 /// A value of an enum under inspection: in registers, behind a loan, or in a
 /// temporary that the selected arm takes over.
 struct irSubject {
@@ -217,7 +219,7 @@ fn irBindPayload(
             const string = type.kind == .StringValue
             if !string && nativeManaged(&machine, storage.cleanup) return false
             const slot = b.claimFor(storage)
-            irCopyBytes(&b, address, slot, storage.stride)
+            irCopyWhole(&b, address, slot, storage)
             if string { irStore(&b, irShifted(slot, 16), 8, irValue {}) }
             b.bind(local, .Place(slot))
             true
@@ -302,20 +304,46 @@ fn irMatch(
         &b, &machine, &program, &function, selection.value, &selection.type) else { return false }
     if !b.open return true
     var subject = found
+    const known = irKnownWord(&b, subject.tag)
+    const settled = match known {
+        Some(tag): { subject.tag = irValue { literal = tag & 0xffffffff } true }
+        None: false
+    }
     const weight = b.weight
     const count = selection.arms.len()
-    const share = if count < 2 { weight } else { weight / count + 1 }
+    const share = if count < 2 || settled { weight } else { weight / count + 1 }
     const done = b.reserve(weight, false)
+    var routes = irMatchRoutes(&function, &selection)
+    var order = newWordTable()
+    var bodies = newWordTable()
+    var missed u64 = 0
+    if !settled && routes.len() > 2 && irSelectsByTag(&routes, &order) {
+        missed = b.reserve(weight / 64, true)
+        if irNumberTag(&b, &function, &routes, &order, subject.tag, sink, done, missed) {
+            routes.clear()
+            b.begin(missed)
+        }
+        const variants = order.len() / 2
+        if variants >= irSearchFrom() && routes.len() != 0 {
+            irReserveArms(&b, &function, &routes, &bodies, weight, share)
+            const wild = routes.len() * 2 != order.len()
+            if wild { missed = bodies.at(bodies.len() - 1) }
+            irSearchTag(&b, &order, &bodies, subject.tag, 0, variants, missed)
+        }
+    }
+    const placed = bodies.len() != 0
     var cursor u64 = 0
-    while cursor < count && b.open {
-        const routed = firMatchRoute(&function, &selection.arms, &cursor) else { break }
-        var arm = routed
+    while cursor < routes.len() && (placed || b.open) {
+        var arm = firMatchArmAt(&routes, cursor)
+        if placed { b.begin(bodies.at(cursor)) }
+        cursor += 1
+        if settled && !arm.wildcard && arm.variant != subject.tag.literal continue
         const open = arm.wildcard && !monomorphU64Present(arm.pattern) &&
             !monomorphU64Present(arm.guard)
         const cold = irDeparting(irDepartureOf(&function, arm.block), true)
         const chosen = if cold { weight / 64 } else { share }
         var next u64 = 0
-        if !open {
+        if !open && !placed {
             next = b.reserve(weight, false)
             if !arm.wildcard {
                 const body = b.reserve(chosen, cold)
@@ -379,6 +407,7 @@ fn irMatch(
         b.jump(done)
         if next != 0 { b.begin(next) }
     }
+    if placed && routes.len() * 2 == order.len() { b.begin(missed) }
     if b.open {
         const site = b.site(span, "invalid enum tag")
         b.emit(irInstruction { operation = .Panic site = site })
@@ -386,6 +415,24 @@ fn irMatch(
     }
     b.begin(done)
     irSettleOwed(&b, &machine, mark)
+}
+
+/// Reserve the block of every arm before the search that leads to them.
+fn irReserveArms(
+    &b irBuilder,
+    &function firFunction,
+    &routes arena<firMatchArm>,
+    &bodies wordTable,
+    weight u64,
+    share u64
+) void {
+    var i u64 = 0
+    while i < routes.len() {
+        const arm = firMatchArmAt(&routes, i)
+        i += 1
+        const cold = irDeparting(irDepartureOf(&function, arm.block), true)
+        discard bodies.add(b.reserve(if cold { weight / 64 } else { share }, cold))
+    }
 }
 
 fn irMatchArm(
@@ -423,6 +470,173 @@ fn irMatchArm(
     ok
 }
 
+/// The number that an otherwise empty branch gives when it is zero or one.
+fn irDigit(&function firFunction, branch u64, id u64) Option<u64> {
+    var block = firBlockAt(&function, branch)
+    if block.statements.len() != 0 || block.drops.len() != 0 return .None
+    match nativeOperand(&function, id) {
+        Integer(item): {
+            if item.negative || item.magnitude > 1 return .None
+            .Some(item.magnitude)
+        }
+        _: .None
+    }
+}
+
+/// Whether a choice is between one and zero by a plain comparison.
+fn irCounts(&function firFunction, choice firConditionalExpression) bool {
+    const yes = irDigit(&function, choice.thenBlock, choice.thenValue) else { return false }
+    const no = irDigit(&function, choice.elseBlock, choice.elseValue) else { return false }
+    if yes == no return false
+    const item = match nativeOperand(&function, choice.condition) {
+        Binary(found): found
+        _: { return false }
+    }
+    var side = cExpressionTypeAt(&function, item.left)
+    !firLogical(item.operation) && irValueType(&side).kind != .StringValue
+}
+
+/// Such a choice is the outcome of its test, so nothing has to jump.
+fn irCountTruth(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    choice firConditionalExpression,
+    result u64
+) bool {
+    const yes = irDigit(&function, choice.thenBlock, choice.thenValue) else { return false }
+    const truth = irTruth(&b, &machine, &program, &function, choice.condition) else {
+        return false
+    }
+    if yes == 1 {
+        b.move(result, truth)
+        return true
+    }
+    if truth.register == 0 {
+        b.move(result, irValue { literal = 1 - truth.literal })
+        return true
+    }
+    const other = b.define(irInstruction {
+        operation = .Set
+        condition = 0x84
+        left = truth.register
+    })
+    b.move(result, other)
+    true
+}
+
+/// Whether two operands are the same local or the same number.
+fn irSameFloat(&function firFunction, a u64, b u64) bool {
+    const one = irPeel(&function, a)
+    const two = irPeel(&function, b)
+    const first = irLocalOf(&function, one)
+    const second = irLocalOf(&function, two)
+    const local = first else {
+        if monomorphU64Present(second) return false
+        const number = irRealText(&function, a) else { return false }
+        const other = irRealText(&function, b) else { return false }
+        return number == other
+    }
+    const same = second else { return false }
+    local == same
+}
+
+fn irRealText(&function firFunction, id u64) Option<String> {
+    match nativeOperand(&function, id) { Floating(item): .Some(text.Copy(item.text)) _: .None }
+}
+
+/// The local whose opposite this is.
+fn irOppositeOf(&function firFunction, id u64) Option<u64> {
+    const item = match nativeOperand(&function, id) {
+        Unary(found): found
+        _: { return .None }
+    }
+    if !match item.operation { Negate: true _: false } return .None
+    const operand = irPeel(&function, item.operand)
+    irLocalOf(&function, operand)
+}
+
+/// What a choice between two floats compares, in the order in which it keeps them.
+struct irExtreme {
+    operation irOperation
+    left u64
+    right u64
+    // The left one is the opposite of the right one, and the test is against zero.
+    opposite bool = false
+}
+
+/// Find the smaller or the larger of two floats, or a float without its sign. Neither has an
+/// outcome that a processor can guess, so they are computed instead of jumped to.
+fn irFindExtreme(&function firFunction, choice firConditionalExpression) Option<irExtreme> {
+    const item = match nativeOperand(&function, choice.condition) {
+        Binary(found): found
+        _: { return .None }
+    }
+    const less = match item.operation { Less: true Greater: false _: { return .None } }
+    if !firFloatingKind(firExpressionTypeKind(&function, item.left)) return .None
+    var yes = firBlockAt(&function, choice.thenBlock)
+    var no = firBlockAt(&function, choice.elseBlock)
+    if yes.statements.len() != 0 || yes.drops.len() != 0 ||
+        no.statements.len() != 0 || no.drops.len() != 0 return .None
+    const one = choice.thenValue
+    const two = choice.elseValue
+    if irSameFloat(&function, one, item.left) && irSameFloat(&function, two, item.right) {
+        const operation = if less { irOperation.Least } else { irOperation.Most }
+        return .Some(irExtreme { operation = operation left = one right = two })
+    }
+    if irSameFloat(&function, one, item.right) && irSameFloat(&function, two, item.left) {
+        const operation = if less { irOperation.Most } else { irOperation.Least }
+        return .Some(irExtreme { operation = operation left = one right = two })
+    }
+    // A zero of either sign has the same outcome, and so has what is no number.
+    const number = irRealText(&function, item.right) else { return .None }
+    const bits = firFloatingBits(.F64, number) else { return .None }
+    const local = irOppositeOf(&function, one) else { return .None }
+    const peeled = irPeel(&function, two)
+    const kept = irLocalOf(&function, peeled) else { return .None }
+    if !less || bits != 0 || local != kept ||
+        !irSameFloat(&function, two, item.left) return .None
+    .Some(irExtreme { operation = .Most left = two right = two opposite = true })
+}
+
+fn irKeepExtreme(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    found irExtreme,
+    result u64
+) bool {
+    const width = irWidth(firExpressionTypeKind(&function, found.right))
+    const first = irWord(&b, &machine, &program, &function, found.left) else { return false }
+    var left = irMaterializeReal(&b, first)
+    var right = left
+    if found.opposite {
+        const zero = irMaterializeReal(&b, irValue {})
+        left = b.defineReal(irInstruction {
+            operation = .Subtract
+            real = true
+            width = width
+            left = zero.register
+            right = right.register
+        })
+    } else {
+        const second = irWord(&b, &machine, &program, &function, found.right) else { return false }
+        right = second
+    }
+    const kept = b.defineReal(irInstruction {
+        operation = found.operation
+        real = true
+        width = width
+        left = left.register
+        right = right.register
+        literal = right.literal
+    })
+    b.move(result, kept)
+    true
+}
+
 /// Lower a conditional value to where it is wanted.
 fn irSelect(
     &b irBuilder,
@@ -432,6 +646,20 @@ fn irSelect(
     choice firConditionalExpression,
     sink irSink
 ) bool {
+    match sink {
+        Word(result): {
+            if irCounts(&function, choice) {
+                return irCountTruth(&b, &machine, &program, &function, choice, result)
+            }
+            match irFindExtreme(&function, choice) {
+                Some(found): {
+                    return irKeepExtreme(&b, &machine, &program, &function, found, result)
+                }
+                None: {}
+            }
+        }
+        _: {}
+    }
     const weight = b.weight
     const yesCold = irDeparting(irDepartureOf(&function, choice.thenBlock), true) ||
         firExpressionTypeKind(&function, choice.thenValue) == .Never
@@ -697,7 +925,7 @@ fn irSplit(
         const member = irMember(&machine, &program, item.type.declaration, binding.field) else {
             return false
         }
-        const place = irShifted(slot, member.offset)
+        const place = irInside(&b, slot, member.offset)
         var type = cLocalTypeAt(&function, binding.local)
         if irPinned(&b, binding.local) {
             b.bind(binding.local, .Place(place))
@@ -836,7 +1064,7 @@ fn irFor(
     if !irSettleOwed(&b, &machine, mark) return false
     b.floor = floor
     if !loop.ownsSequence return true
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     discard drops.add(loop.sequenceStorage)
     irDrops(&b, &machine, &program, &function, &drops)
 }
@@ -949,7 +1177,7 @@ fn irBindElement(
             if nativeManaged(&machine, storage.cleanup) return false
             const slot = b.claimFor(storage)
             b.retain()
-            irCopyBytes(&b, element, slot, storage.stride)
+            irCopyWhole(&b, element, slot, storage)
             b.bind(local, .Place(slot))
             true
         }

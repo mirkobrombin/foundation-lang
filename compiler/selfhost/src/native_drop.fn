@@ -67,7 +67,7 @@ fn nativeRecordOwner(&type semanticType) Option<u64> {
 fn nativeResolveDrops(
     &machine nativeMachine,
     &program firProgram,
-    &targets arena<u64>,
+    &targets wordTable,
     &index u64
 ) bool {
     const base = program.enums.len()
@@ -95,7 +95,7 @@ fn nativeResolveDrops(
         if target == 0 {
             const start = irWriteRelease(&machine, &program, id, site.kind) else { return false }
             target = start + 1
-            setArenaValue<u64>(&targets, key, target)
+            targets.set(key, target)
         }
         nativePointCall(&machine, site.offset, target - 1)
         index += 1

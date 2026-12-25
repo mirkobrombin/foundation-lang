@@ -797,35 +797,40 @@ fn linkWriteIdentity(&link nativeLink, &plan linkPlan, &image linkImage) void {
     image.put(at + 4, 20, 4)
     image.put(at + 8, 3, 4)
     image.put(at + 12, 0x554e47, 4)
-    // SAFETY: The image stays alive and unchanged while its bytes are copied.
-    unsafe {
-        const data = pointerFromAddress<*const u8>(usize.From(image.address))
-        const copied = bytes.CopyFromRaw(data, image.size) else error {
-            discard error
-            linkFail(&link)
-            return
-        }
-        var hash = bytes.NewSha256()
-        const written = fnshcache.WriteBytes(&hash, copied)
-        const digest = hash.Finish() else error {
-            discard error
-            linkFail(&link)
-            return
-        }
-        if !written {
-            linkFail(&link)
-            return
-        }
-        var i u64 = 0
-        while i < 20 {
-            const byte = digest.At(i) else error {
+    var hash = bytes.NewSha256()
+    var done u64 = 0
+    while done < image.size {
+        const rest = image.size - done
+        const size u64 = if rest < 32768 { rest } else { 32768 }
+        // SAFETY: The image stays alive and unchanged while its bytes are copied.
+        unsafe {
+            const data = pointerFromAddress<*const u8>(usize.From(image.address + done))
+            const copied = bytes.CopyFromRaw(data, size) else error {
                 discard error
                 linkFail(&link)
                 return
             }
-            image.put(at + 16 + i, byte, 1)
-            i += 1
+            if !fnshcache.WriteBytes(&hash, copied) {
+                linkFail(&link)
+                return
+            }
         }
+        done += size
+    }
+    const digest = hash.Finish() else error {
+        discard error
+        linkFail(&link)
+        return
+    }
+    var i u64 = 0
+    while i < 20 {
+        const byte = digest.At(i) else error {
+            discard error
+            linkFail(&link)
+            return
+        }
+        image.put(at + 16 + i, byte, 1)
+        i += 1
     }
 }
 

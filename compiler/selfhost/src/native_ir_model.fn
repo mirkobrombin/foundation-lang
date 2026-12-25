@@ -19,6 +19,9 @@ enum irOperation {
     Negate
     Not
     Divide
+    // The left float where it is less, or more, than the right one, and the right one otherwise.
+    Least
+    Most
     // Turn an integer of up to 32 bits into a float.
     Convert
     // Give a float the precision of its width.
@@ -232,9 +235,14 @@ struct irUnit {
     sites own arena<irSite> = newArena<irSite>()
     inlined wordTable = newWordTable()
     storage u64 = 0
+    // Where every claim starts and ends in the storage, in steps of sixteen bytes. The
+    // end is the upper half of the word.
+    claims wordTable = newWordTable()
     // Frames of inlined bodies around the calls that need them.
     frames u64 = 0
     traced bool = false
+    // Whether that frame is linked only around the calls.
+    delayed bool = false
     // Whether the code is for ARM64.
     arm bool = false
     // Whether C enters this code, by the rules of its convention.
@@ -301,7 +309,7 @@ struct irBuilder {
     stop u64 = 0
     loop u64 = 0
     // Twice a callee, plus one when its body is inlined.
-    judged own arena<u64> = newArena<u64>()
+    judged wordTable = newWordTable()
     // The statement whose releases can fail in code of the program.
     place sourceSpan
     // What the next instructions and names belong to, for a debugger.
@@ -324,7 +332,7 @@ struct irBuilder {
     holder u64 = 0
     // Locals that stand for what channels exchange. They get no storage, because
     // the place of a result takes over what they would hold.
-    exchanged own arena<bool> = newArena<bool>()
+    exchanged flagTable = newFlagTable()
     // The runtime enters this code, which has no frame in a trace.
     bare bool = false
     // One word for every local: whether some path releases it, and whether
@@ -353,15 +361,15 @@ struct irBuilder {
 
     /// Take aligned storage in the frame until the end of the statement.
     fn claim(&self, size u64) irMemory {
-        self.top = firAlignUp(self.top + size, 16)
-        if self.top > self.unit.storage {
-            self.unit.storage = self.top
-            // A frame is addressed with thirty-one bits.
-            if self.top > 0x3fffffff {
-                const first = self.crowd else { self.place }
-                self.crowd = .Some(first)
-            }
+        const from = self.top / 16
+        // A frame is addressed with thirty-one bits.
+        const fits = size <= 0x3fffffff && self.top + size <= 0x3fffffff
+        if fits { self.top = firAlignUp(self.top + size, 16) } else {
+            const first = self.crowd else { self.place }
+            self.crowd = .Some(first)
         }
+        discard self.unit.claims.add(from | (self.top / 16 << 32))
+        if self.top > self.unit.storage { self.unit.storage = self.top }
         const offset = irFrameOffset(self.top)
         irMemory { frame = true displacement = offset }
     }

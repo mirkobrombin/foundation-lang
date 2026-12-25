@@ -98,6 +98,26 @@ execute_process(COMMAND ${native_build} -o "${output}-direct" WORKING_DIRECTORY 
 execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${output}" "${output}-direct"
     COMMAND_ERROR_IS_FATAL ANY)
 
+# Debug ranges of code that is never written come out the same from the cache.
+set(adapters "${CMAKE_CURRENT_LIST_DIR}/cases/accept/adapters.fn")
+foreach(kind IN ITEMS clean cold warm)
+    set(cached --incremental-cache "${WORK}/ranges-${suffix}")
+    if(kind STREQUAL "clean")
+        set(cached "")
+    endif()
+    file(REMOVE_RECURSE "${WORK}/ranges-${suffix}/result-v1")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+        "${COMPILER}" build "${adapters}" --backend native ${cached} -o "${WORK}/ranges-${kind}"
+        COMMAND_ERROR_IS_FATAL ANY ERROR_QUIET TIMEOUT 60)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+        "${WORK}/ranges-clean" "${WORK}/ranges-${kind}" RESULT_VARIABLE differs)
+    if(differs)
+        message(FATAL_ERROR "the ${kind} build of adapters.fn differs from the clean one")
+    endif()
+endforeach()
+file(REMOVE_RECURSE "${WORK}/ranges-${suffix}")
+
 set(record [=[struct Pair {
     first i32
     other i32

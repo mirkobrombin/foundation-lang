@@ -31,16 +31,12 @@ fn applicationStringLiteral(value String) String {
 }
 
 fn applicationU64ArenaContains(
-    &values arena<u64>,
+    &values wordTable,
     expected u64
 ) bool {
     var index u64 = 0
     while index < values.len() {
-        const value = match values.take(index) {
-            None: panic("application id slot is empty")
-            Some(value): value
-        }
-        values.restore(index, value)
+        const value = values.at(index)
         if value == expected return true
         index += 1
     }
@@ -51,7 +47,7 @@ fn applicationCollectActivationError(
     &program firProgram,
     &model applicationModel,
     serviceID u64,
-    &visited arena<u64>,
+    &visited wordTable,
     &state applicationActivationState,
     &diagnostics diagnostics
 ) void {
@@ -134,7 +130,7 @@ fn applicationActivationError(
     serviceID u64,
     &diagnostics diagnostics
 ) Option<semanticType> {
-    var visited = newArena<u64>()
+    var visited = newWordTable()
     var state = applicationActivationState { selected = .None }
     applicationCollectActivationError(
         &program,
@@ -255,11 +251,7 @@ fn applicationStoredFieldName(
     var occurrence u64 = 0
     var index u64 = 0
     while index < model.order.len() {
-        const current = match model.order.take(index) {
-            None: panic("application order slot is empty")
-            Some(value): value
-        }
-        model.order.restore(index, current)
+        const current = model.order.at(index)
         if applicationServiceLifetimeAt(&model, current) == lifetime &&
             applicationServiceFieldName(&program, current) == base {
             occurrence += 1

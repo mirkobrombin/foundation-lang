@@ -1,0 +1,81 @@
+extern c fn reserve(count usize, size usize) *void as calloc
+
+extern c fn release(block *void) void as free
+
+@layout(c)
+struct Pair {
+    A u64
+    B u32
+}
+
+@layout(c)
+struct Marks {
+    @bits(3) Mode u32
+    @bits(29) Rest u32
+}
+
+@layout(c)
+struct Tail {
+    Small u8
+    Rows [4] [8]u16
+    Two Pair
+    Bits Marks
+}
+
+@layout(c)
+struct Large {
+    First u32
+    Items [700000000]u32
+    Last u32
+    Tail Tail
+    @bits(5) Low u32
+    @bits(27) High u32
+}
+
+// Only a pointer reaches a record of this size, and most of its fields lie farther away than an
+// instruction can say.
+fn fields(large *Large) i32 {
+    // SAFETY: The caller passes a whole zeroed record.
+    unsafe {
+        var i usize = 600000000
+        (*large).Items[i] = 7
+        (*large).Items[699999999] = 8
+        if (*large).Items[600000000] != 7 { return 1 }
+        i = 699999999
+        if (*large).Items[i] != 8 { return 2 }
+        (*large).First = 1
+        (*large).Last = 9
+        (*large).Tail.Small = 200
+        (*large).Tail.Two = Pair { A = 18446744073709551615 B = 11 }
+        (*large).Tail.Bits.Mode = 5
+        (*large).Tail.Bits.Rest = 12345
+        (*large).Low = 21
+        (*large).High = 99999
+        if (*large).Low != 21 || (*large).High != 99999 { return 9 }
+        i = 3
+        (*large).Tail.Rows[i][7] = 77
+        const words = pointerCast<*u32>(large)
+        if *words != 1 || *(words + 700000001) != 9 { return 3 }
+        const two = (*large).Tail.Two
+        if two.A != 18446744073709551615 || two.B != 11 { return 4 }
+        const bits = (*large).Tail.Bits
+        if bits.Mode != 5 || (*large).Tail.Bits.Rest != 12345 { return 5 }
+        if (*large).Tail.Rows[3][7] != 77 || (*large).Tail.Rows[i][6] != 0 { return 6 }
+        const small = addressOf((*large).Tail.Small)
+        if *small != 200 { return 7 }
+        *small += 1
+        if (*large).Tail.Small != 201 { return 8 }
+    }
+    0
+}
+
+fn main() i32 {
+    // SAFETY: The block is checked, holds one record and is released once.
+    unsafe {
+        const block = reserve(1, sizeOf<Large>())
+        if isNull(block) { return 0 }
+        const result = fields(pointerCast<*Large>(block))
+        release(block)
+        return result
+    }
+}

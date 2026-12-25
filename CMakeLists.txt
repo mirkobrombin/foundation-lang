@@ -10,6 +10,12 @@ endif()
 if(FOUNDATION_WITH_LLVM AND FOUNDATION_HOST_BOOTSTRAP_BACKEND STREQUAL "native")
     message(FATAL_ERROR "Native host bootstrap requires FOUNDATION_WITH_LLVM=OFF")
 endif()
+set(FOUNDATION_COMPILER_BACKEND "c" CACHE STRING
+    "Backend that translates the installed compiler: c, or forge on Linux")
+set_property(CACHE FOUNDATION_COMPILER_BACKEND PROPERTY STRINGS c forge)
+if(NOT FOUNDATION_COMPILER_BACKEND MATCHES "^(c|forge)$")
+    message(FATAL_ERROR "FOUNDATION_COMPILER_BACKEND must be c or forge")
+endif()
 project(foundation_lang VERSION 1.7.0 LANGUAGES C)
 if(FOUNDATION_WITH_LLVM)
     enable_language(CXX)
@@ -633,6 +639,7 @@ target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 add_library(foundation_shell_host OBJECT
     compiler/src/companion_process.c
     compiler/src/object_file.c
+    compiler/src/process_memory.c
     compiler/src/shell_batch.c
     compiler/src/shell_terminal.c
 )
@@ -684,7 +691,30 @@ add_custom_command(
         "${FOUNDATION_SELFHOST_PROJECT}/foundation.package"
     VERBATIM
 )
-add_executable(foundationc "${FOUNDATION_SELFHOST_STAGE2}")
+if(FOUNDATION_COMPILER_BACKEND STREQUAL "forge")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+       NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+        message(FATAL_ERROR "Forge translates the compiler on Linux for x86-64 and ARM64 only")
+    endif()
+    # The C of the second stage still comes from the first one, and has to match what this
+    # compiler emits.
+    set(FOUNDATION_SELFHOST_OBJECT "${FOUNDATION_SELFHOST_DIRECTORY}/foundationc.o")
+    add_custom_command(
+        OUTPUT "${FOUNDATION_SELFHOST_OBJECT}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc_selfhost_stage1> emit-native
+            "${FOUNDATION_SELFHOST_PROJECT}"
+            -o "${FOUNDATION_SELFHOST_OBJECT}"
+        DEPENDS foundationc_selfhost_stage1 "${FOUNDATION_SELFHOST_STAGE2}"
+        VERBATIM
+    )
+    set_source_files_properties("${FOUNDATION_SELFHOST_OBJECT}" PROPERTIES
+        EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    add_executable(foundationc "${FOUNDATION_SELFHOST_OBJECT}")
+else()
+    add_executable(foundationc "${FOUNDATION_SELFHOST_STAGE2}")
+endif()
 set_target_properties(foundationc PROPERTIES
     LINKER_LANGUAGE CXX
 )
@@ -1029,6 +1059,19 @@ else()
     target_compile_options(foundation-mcp PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc_selfhost_stage1 PRIVATE -O2 -Wall -Wextra -Wpedantic)
     target_compile_options(foundationc PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    # Generated functions pass whole records by value. Inlining the small ones avoids part of the copies.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(foundationc PRIVATE
+            "SHELL:--param max-inline-insns-auto=60"
+            "SHELL:--param early-inlining-insns=40"
+            "SHELL:--param inline-unit-growth=100")
+        # The string instructions that GCC picks for a record start slowly.
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+            target_compile_options(foundationc PRIVATE
+                -mmemcpy-strategy=vector_loop:512:noalign,libcall:-1:noalign
+                -mmemset-strategy=vector_loop:512:noalign,libcall:-1:noalign)
+        endif()
+    endif()
     if(FOUNDATION_WARNINGS_AS_ERRORS)
         target_compile_options(foundation_runtime PRIVATE -Werror)
         target_compile_options(foundation-ls PRIVATE -Werror)

@@ -112,7 +112,7 @@ fn lintSimpleExpression(&syntax program, id u64) bool {
 
 fn findLintPostfixComplexity(
     &syntax program,
-    &flags arena<bool>,
+    &flags flagTable,
     &findings arena<lintFinding>
 ) void {
     var id u64 = 0
@@ -144,7 +144,7 @@ fn lintUpperCaseBinding(name String) bool {
 
 fn findLintUpperCaseBindings(
     &syntax program,
-    &flags arena<bool>,
+    &flags flagTable,
     &findings arena<lintFinding>
 ) void {
     var id u64 = 0
@@ -185,7 +185,7 @@ fn findLintUpperCaseBindings(
 
 fn findLintArmBindings(
     &expression matchExpression,
-    &flags arena<bool>,
+    &flags flagTable,
     &findings arena<lintFinding>
 ) void {
     var kept = collections.NewList<matchArm>()
@@ -238,7 +238,7 @@ fn findLintArmBindings(
 // operation body and then its error block.
 struct lintStatementShape {
     kind u64
-    blocks own arena<u64>
+    blocks wordTable
     operations u64
     value u64
     span sourceSpan
@@ -251,7 +251,7 @@ fn lintStatementShapeAt(&syntax program, id u64) own lintStatementShape {
     }
     const statementNode { value span } = node
     var shape = own lintStatementShape {
-        kind = 0 blocks = newArena<u64>() operations = 0 value = 0 span = span
+        kind = 0 blocks = newWordTable() operations = 0 value = 0 span = span
     }
     const restored = match value {
         IfValue(payload): {
@@ -327,8 +327,8 @@ fn lintStatementShapeAt(&syntax program, id u64) own lintStatementShape {
     shape
 }
 
-fn lintBlockStatements(&syntax program, block u64) own arena<u64> {
-    var result = newArena<u64>()
+fn lintBlockStatements(&syntax program, block u64) wordTable {
+    var result = newWordTable()
     var node = match syntax.blocks.take(block) {
         None: panic("block slot is empty")
         Some(found): found
@@ -396,7 +396,7 @@ fn lintBlockComplexity(&syntax program, block u64, depth u64) lintComplexity {
 
 fn findLintComplexity(
     &syntax program,
-    &flags arena<bool>,
+    &flags flagTable,
     strict bool,
     &findings arena<lintFinding>
 ) void {
@@ -469,7 +469,7 @@ fn findLintDiscardReasons(
     &syntax program,
     &model semanticModel,
     &sources arena<projectSource>,
-    &flags arena<bool>,
+    &flags flagTable,
     &findings arena<lintFinding>
 ) void {
     var id u64 = 0
@@ -540,7 +540,7 @@ fn lintRawParameters(&parameters collections.List<parameter>) bool {
 fn findLintPublicUnsafeBoundaries(
     &syntax program,
     &sources arena<projectSource>,
-    &flags arena<bool>,
+    &flags flagTable,
     &findings arena<lintFinding>
 ) void {
     var index u64 = 0

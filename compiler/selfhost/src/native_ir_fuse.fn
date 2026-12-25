@@ -1,0 +1,274 @@
+package foundation.compiler
+
+/// The registers that hold one number wherever they are read.
+struct irNumbers {
+    // One for a register with a number.
+    known wordTable
+    values wordTable
+}
+
+fn irCountWords(&values irValues, &definitions wordTable) void {
+    var i u64 = 0
+    while i < values.len() {
+        const register = values.at(i).register
+        i += 1
+        definitions.set(register, definitions.at(register) + 2)
+    }
+}
+
+/// Find the registers whose only definition is a number.
+fn irFindNumbers(&unit irUnit) irNumbers {
+    var numbers = irNumbers {
+        known = zeroWords(unit.registers + 1)
+        values = zeroWords(unit.registers + 1)
+    }
+    var definitions = zeroWords(unit.registers + 1)
+    // What arrives from outside has a definition that no instruction shows.
+    irCountWords(&unit.parameters, &definitions)
+    irCountWords(&unit.arrivals, &definitions)
+    definitions.set(unit.environment, 2)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        const target = item.target
+        if target == 0 continue
+        const count = definitions.at(target) + 1
+        definitions.set(target, count)
+        const number = match item.operation { Copy: item.left == 0 && !item.real _: false }
+        numbers.known.set(target, if number && count == 1 { 1 } else { 0 })
+        numbers.values.set(target, item.literal)
+    }
+    // A copy of such a register, made once, holds the same number.
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        const copies = match item.operation { Copy: item.left != 0 && !item.real _: false }
+        if !copies || !item.wide || definitions.at(item.target) != 1 ||
+            numbers.known.at(item.left) == 0 continue
+        const value = numbers.values.at(item.left)
+        numbers.known.set(item.target, 1)
+        numbers.values.set(item.target, value)
+    }
+    numbers
+}
+
+/// How many instructions read each register.
+fn irCountReaders(&unit irUnit) wordTable {
+    var readers = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        irOperandsAt(&unit, i, &operands)
+        i += 1
+        var k u64 = 0
+        while k < operands.len() {
+            const operand = operands.at(k)
+            readers.set(operand, readers.at(operand) + 1)
+            k += 1
+        }
+    }
+    readers
+}
+
+/// Whether an instruction can take its second operand as a number.
+fn irTakesNumber(item irInstruction) bool {
+    if item.real || item.memory || item.right == 0 || item.literal != 0 return false
+    match item.operation {
+        Branch: true
+        Set: true
+        Check: true
+        Add: true
+        Subtract: true
+        And: true
+        Or: true
+        Xor: true
+        _: false
+    }
+}
+
+/// The jump that a branch between two numbers comes down to.
+fn irSettledJump(&numbers irNumbers, test irInstruction) Option<irInstruction> {
+    if !match test.operation { Branch: true _: false } || test.real || test.memory return .None
+    if numbers.known.at(test.left) == 0 return .None
+    if test.right != 0 && numbers.known.at(test.right) == 0 return .None
+    const mask u64 = if test.wide { 0xffffffffffffffff } else { 0xffffffff }
+    const left = numbers.values.at(test.left) & mask
+    const right = (if test.right != 0 { numbers.values.at(test.right) } else { test.literal }) &
+        mask
+    const truth = irLiteralTruth(test.condition, left, right) else { return .None }
+    .Some(irInstruction {
+        operation = .Jump
+        taken = if truth { test.taken } else { test.other }
+        spot = test.spot
+    })
+}
+
+fn irPlaceNumbers(&unit irUnit) bool {
+    var numbers = irFindNumbers(&unit)
+    var changed = false
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        var item = irReadInstruction(&unit, i)
+        i += 1
+        const settled = irSettledJump(&numbers, item)
+        match settled {
+            Some(jump): {
+                unit.instructions.set(i - 1, jump)
+                changed = true
+                continue
+            }
+            None: {}
+        }
+        if !irTakesNumber(item) continue
+        const swaps = match item.operation { Branch: true Set: true _: false }
+        if swaps && numbers.known.at(item.left) != 0 && numbers.known.at(item.right) == 0 {
+            const left = item.left
+            item.left = item.right
+            item.right = left
+            item.condition = irSwapCondition(item.condition)
+        }
+        const value = numbers.values.at(item.right)
+        if numbers.known.at(item.right) == 0 || !irFitsImmediate(value, item.wide) continue
+        item.right = 0
+        item.literal = value
+        unit.instructions.set(i - 1, item)
+        changed = true
+    }
+    changed
+}
+
+/// Where a test of a word against a number leads when the word is known.
+fn irLeadsTo(test irInstruction, value u64) u64 {
+    const mask u64 = if test.wide { 0xffffffffffffffff } else { 0xffffffff }
+    const same = (value & mask) == (test.literal & mask)
+    if same == (test.condition == 0x84) { test.taken } else { test.other }
+}
+
+fn irTestsWord(test irInstruction) bool {
+    match test.operation {
+        Branch: test.right == 0 && !test.memory && !test.real &&
+            (test.condition == 0x84 || test.condition == 0x85)
+        _: false
+    }
+}
+
+/// Whether an instruction holds the order of two floats, which is false when one of them is no
+/// number, as a word and as a branch alike.
+fn irOrders(item irInstruction) bool {
+    match item.operation { Set: item.condition == 0x83 || item.condition == 0x87 _: false }
+}
+
+/// What a test does at a place in a block when the instructions before it settle
+/// the word that it reads: jump, or make the comparison behind the word.
+fn irFuseTest(
+    &unit irUnit,
+    start u64,
+    end u64,
+    test irInstruction
+) Option<irInstruction> {
+    var register = test.left
+    var at = end
+    var left u64 = 16
+    while at > start && left != 0 {
+        at -= 1
+        left -= 1
+        const item = irReadInstruction(&unit, at)
+        if item.target != register continue
+        if item.real && !irOrders(item) return .None
+        match item.operation {
+            Copy: {
+                if item.left == 0 {
+                    return .Some(irInstruction {
+                        operation = .Jump
+                        taken = irLeadsTo(test, item.literal)
+                        spot = test.spot
+                    })
+                }
+                if !item.wide return .None
+                register = item.left
+            }
+            Set: {
+                var after = at
+                while after < end {
+                    const target = irReadInstruction(&unit, after).target
+                    if target != 0 && (target == item.left || target == item.right) return .None
+                    after += 1
+                }
+                return .Some(irInstruction {
+                    operation = .Branch
+                    real = item.real
+                    wide = item.wide
+                    width = item.width
+                    condition = item.condition
+                    left = item.left
+                    right = item.right
+                    literal = item.literal
+                    taken = irLeadsTo(test, 1)
+                    other = irLeadsTo(test, 0)
+                    spot = test.spot
+                })
+            }
+            _: { return .None }
+        }
+    }
+    .None
+}
+
+fn irOwnTest(item irInstruction) Option<irInstruction> {
+    if !irTestsWord(item) return .None
+    .Some(item)
+}
+
+/// The test that is all there is in a block, apart from copies that only it reads.
+fn irLoneTest(
+    &unit irUnit,
+    id u64,
+    &readers wordTable,
+    &named wordTable
+) Option<irInstruction> {
+    const block = irReadBlock(&unit, id)
+    if named.at(id) != 0 || block.kept || block.start == block.end return .None
+    var at = block.end - 1
+    var test = irReadInstruction(&unit, at)
+    if !irTestsWord(test) return .None
+    while at > block.start {
+        at -= 1
+        const item = irReadInstruction(&unit, at)
+        match item.operation {
+            Empty: { continue }
+            Copy: {}
+            _: { return .None }
+        }
+        if readers.at(item.target) == 0 continue
+        if item.target != test.left || item.left == 0 || !item.wide || item.real ||
+            readers.at(item.target) != 1 return .None
+        test.left = item.left
+    }
+    .Some(test)
+}
+
+/// Branch on comparisons instead of on the words that hold them, and pass by the
+/// tests whose outcome the block before settles. Return whether anything changed.
+fn irFuseTests(&unit irUnit) bool {
+    var changed = irPlaceNumbers(&unit)
+    var readers = irCountReaders(&unit)
+    var named = irNamedBlocks(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.start == block.end continue
+        const end = block.end - 1
+        const last = irReadInstruction(&unit, end)
+        const jumps = match last.operation { Jump: true _: false }
+        const found = if jumps { irLoneTest(&unit, last.taken, &readers, &named) } else { irOwnTest(last) }
+        const test = found else { continue }
+        const fused = irFuseTest(&unit, block.start, end, test) else { continue }
+        unit.instructions.set(end, fused)
+        changed = true
+    }
+    changed
+}

@@ -83,7 +83,7 @@ fn lowerSemanticExpression(
         }
         Array(payload): {
             var current = payload
-            var elements = newArena<u64>()
+            var elements = newWordTable()
             var pending = collections.NewList<u64>()
             while !current.elements.IsEmpty() {
                 const value = match current.elements.PopFront() {
@@ -442,9 +442,9 @@ fn lowerSemanticEmptyExpression(
             span
         )
     }
-    var arguments = newArena<u64>()
+    var arguments = newWordTable()
     discard arguments.add(receiver)
-    var argumentParameters = newArena<u64>()
+    var argumentParameters = newWordTable()
     discard argumentParameters.add(0)
     const kind = if target.kind == .ContractMethod {
         firCallKind.ContractValue
@@ -460,7 +460,7 @@ fn lowerSemanticEmptyExpression(
         function = target.function
         typeArguments = copySemanticTypeArena(&target.typeArguments)
         arguments = arguments
-        argumentDrops = newArena<bool>()
+        argumentDrops = newFlagTable()
         contractID = target.contractID
         method = target.method
         local = 0
@@ -487,13 +487,13 @@ fn lowerSemanticDataSymbolName(
         $firExpressionValue.Call(firCallExpression {
         kind = .DataAddress
         function = symbol
-        typeArguments = newArena<semanticType>()
-        arguments = newArena<u64>()
-        argumentDrops = newArena<bool>()
+        typeArguments = emptyArena<semanticType>()
+        arguments = newWordTable()
+        argumentDrops = newFlagTable()
         contractID = 0
         method = 0
         local = 0
-        argumentParameters = newArena<u64>()
+        argumentParameters = newWordTable()
         constrainedType = invalidSemanticType()
     }),
         $unarySemanticType(.Raw, copySemanticType(&selected.type)),
@@ -722,7 +722,7 @@ fn lowerSemanticCallExpression(
         None: panic("call expression has no target")
         Some(target): target
     }
-    var arguments = newArena<u64>()
+    var arguments = newWordTable()
     var pending = collections.NewList<u64>()
     var index u64 = 0
     if !text.IsEmpty(target.shellCommand) {

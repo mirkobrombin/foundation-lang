@@ -261,7 +261,8 @@ fn nativeNoteCall(
 }
 
 /// What the lowering knows about the names of a unit, six words each: scope,
-/// local, form, then a number, a register and count, or an address.
+/// local, form, then a number, a register and count, or an address and the size there.
+/// The form after these stands for values that are nowhere.
 fn irNameBinding(&unit irUnit, scope u64, local u64, binding irBinding) void {
     var form u64 = 0
     var first u64 = 0
@@ -292,7 +293,8 @@ fn irNameBinding(&unit irUnit, scope u64, local u64, binding irBinding) void {
     discard unit.names.add(third)
 }
 
-/// Count the registers of every record that has a name.
+/// Count the registers of every record that has a name, and the bytes of every value
+/// that lives in the frame.
 fn irCountNames(
     &unit irUnit,
     &machine nativeMachine,
@@ -303,11 +305,13 @@ fn irCountNames(
     while i < unit.names.len() {
         const at = i
         i += 6
-        if unit.names.at(at + 2) != 2 continue
+        const form = unit.names.at(at + 2)
+        if form != 2 && (form != 3 || unit.names.at(at + 3) != 0) continue
+        const place = at + form + 2
         const scope = unit.names.at(at)
         const local = unit.names.at(at + 1)
         if scope == 0 {
-            unit.names.set(at + 4, irNameWords(&machine, &program, &function, local))
+            unit.names.set(place, irNameSize(&machine, &program, &function, local, form))
             continue
         }
         const holder = unit.scopes.take(scope - 1) else { return }
@@ -316,25 +320,28 @@ fn irCountNames(
         if id == 0 continue
         const selected = program.functions.take(id - 1) else { continue }
         var body = selected
-        unit.names.set(at + 4, irNameWords(&machine, &program, &body, local))
+        unit.names.set(place, irNameSize(&machine, &program, &body, local, form))
         program.functions.restore(id - 1, $body)
     }
 }
 
-fn irNameWords(
+fn irNameSize(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    local u64
+    local u64,
+    form u64
 ) u64 {
     if local >= function.locals.len() return 0
     var declared = cLocalTypeAt(&function, local)
     var type = irValueType(&declared)
     match irCarrierOf(&machine, &program, &type) {
         Fields(shape): match irShapePlan(&machine, &program, shape) {
-            Some(plan): plan.count
+            Some(plan): if form == 2 { plan.count } else { plan.size }
             None: 0
         }
+        Word(kind): if form == 2 { 0 } else { irWidth(kind) }
+        Memory(storage): if form == 2 { 0 } else { storage.stride * storage.count }
         _: 0
     }
 }
@@ -531,6 +538,20 @@ fn irNoteTrail(
     machine.trail.safe = 0
 }
 
+/// An instruction in a block that was left out lies where the next one starts.
+fn irCloseTrail(&machine nativeMachine) void {
+    var next = machine.stream.len()
+    var i = machine.trail.bounds.len()
+    while i > 0 {
+        i -= 2
+        if machine.trail.bounds.at(i + 1) == 0 {
+            machine.trail.bounds.set(i, next)
+            machine.trail.bounds.set(i + 1, next)
+        }
+        next = machine.trail.bounds.at(i)
+    }
+}
+
 /// After the last instruction of a function that returns the frame is as before.
 fn nativeClosed() u64 { 0xffffffff }
 
@@ -661,6 +682,86 @@ fn nativeCallsFrom(&trail nativeTrail, instruction u64) u64 {
     low
 }
 
+/// A named value that has a register, and a place in the frame around calls.
+struct nativeHeld {
+    register u64
+    home u64
+    direct nativeWay
+    cell u64
+    inFrame nativeWay
+    field u64
+    displacement u64
+}
+
+fn nativePutHeld(
+    &machine nativeMachine,
+    value nativeHeld,
+    from u64,
+    to u64,
+    inside bool
+) void {
+    if inside {
+        nativePutPlace(
+            &machine, from, to, value.direct, value.home, value.field, value.displacement)
+    } else {
+        nativePutPlace(
+            &machine, from, to, value.inFrame, value.cell, value.field, value.displacement)
+    }
+}
+
+/// Note where one part of the life of a value finds it: in its register, or in
+/// the frame from a call until something loads it again.
+fn nativeNoteHeld(
+    &machine nativeMachine,
+    &unit irUnit,
+    &allocation irAllocation,
+    value nativeHeld,
+    segment irSegment,
+    end u64
+) void {
+    var low u64 = 0
+    var high = unit.order.len()
+    while low < high {
+        const middle = (low + high) / 2
+        const candidate = unit.order.at(middle)
+        const block = irReadBlock(&unit, candidate)
+        if block.end * 2 <= segment.start { low = middle + 1 } else { high = middle }
+    }
+    var from = nativeTrailStart(&machine.trail, segment.start)
+    var inside = true
+    var i = nativeCallsFrom(&machine.trail, segment.start / 2)
+    while low < unit.order.len() {
+        const id = unit.order.at(low)
+        const block = irReadBlock(&unit, id)
+        low += 1
+        if block.start * 2 >= segment.end break
+        if block.start == block.end continue
+        if block.start * 2 >= segment.start {
+            const holds = allocation.around.holds(id, value.register)
+            if holds != inside {
+                const at = nativeTrailStart(&machine.trail, block.start * 2)
+                nativePutHeld(&machine, value, from, at, inside)
+                from = at
+                inside = holds
+            }
+        }
+        while i * 2 < machine.trail.calls.len() {
+            const call = machine.trail.calls.at(i * 2)
+            if call >= block.end || call * 2 + 1 >= segment.end break
+            const safe = machine.trail.calls.at(i * 2 + 1)
+            i += 1
+            if call * 2 + 1 <= segment.start continue
+            const back = machine.trail.bounds.at(call * 2 + 1)
+            nativePutHeld(&machine, value, from, safe, inside)
+            nativePutHeld(&machine, value, safe, back, false)
+            from = back
+            inside = irReadInstruction(&unit, call).target == value.register ||
+                irLoadsAfter(&allocation, call * 2 + 1, value.register)
+        }
+    }
+    nativePutHeld(&machine, value, from, end, inside)
+}
+
 fn nativeNoteRegister(
     &machine nativeMachine,
     &unit irUnit,
@@ -711,7 +812,7 @@ fn nativeNoteRegister(
     while next != 0 {
         const segment = irSegmentAt(&allocation.segments, next - 1)
         next = segment.next
-        var from = nativeTrailStart(&machine.trail, segment.start)
+        const from = nativeTrailStart(&machine.trail, segment.start)
         const to = nativeTrailEnd(&machine.trail, segment.end)
         if passed != 0 && from > reached {
             nativePutPlace(&machine, reached, from, entry, passed - 1, field, distance)
@@ -721,18 +822,18 @@ fn nativeNoteRegister(
             nativePutPlace(&machine, from, to, inFrame, cell, field, displacement)
             continue
         }
-        var i = if lost { nativeCallsFrom(&machine.trail, (segment.start + 1) / 2) } else {
-            machine.trail.calls.len()
-        }
-        while i * 2 < machine.trail.calls.len() {
-            const call = machine.trail.calls.at(i * 2)
-            const safe = machine.trail.calls.at(i * 2 + 1)
-            i += 1
-            if call * 2 + 1 >= segment.end break
-            const back = machine.trail.bounds.at(call * 2 + 1)
-            nativePutPlace(&machine, from, safe, direct, home - 1, field, displacement)
-            nativePutPlace(&machine, safe, back, inFrame, cell, field, displacement)
-            from = back
+        if lost {
+            const held = nativeHeld {
+                register = register
+                home = home - 1
+                direct = direct
+                cell = cell
+                inFrame = inFrame
+                field = field
+                displacement = displacement
+            }
+            nativeNoteHeld(&machine, &unit, &allocation, held, segment, to)
+            continue
         }
         nativePutPlace(&machine, from, to, direct, home - 1, field, displacement)
     }

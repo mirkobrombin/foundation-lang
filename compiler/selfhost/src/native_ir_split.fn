@@ -64,15 +64,15 @@ fn irSplitLoops(&unit irUnit, &allocation irAllocation) bool {
         if block.loop == 0 || block.cold continue
         var at = block.start
         while at < block.end {
-            const instruction = irReadInstruction(&unit, at)
-            irOperands(&unit, instruction, &operands)
+            irOperandsAt(&unit, at, &operands)
             var k u64 = 0
             while k < operands.len() {
                 const register = operands.at(k)
                 irCollectSplit(&unit, &allocation, &renames, register, block.loop)
                 k += 1
             }
-            irCollectSplit(&unit, &allocation, &renames, instruction.target, block.loop)
+            const target = unit.instructions.target(at)
+            irCollectSplit(&unit, &allocation, &renames, target, block.loop)
             at += 1
         }
     }
@@ -347,21 +347,8 @@ fn irJoined(&joined wordTable, register u64) u64 {
 
 /// A word that is loaded only to be compared with a literal needs no register.
 fn irFoldCompares(&unit irUnit) void {
-    var readers = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
+    var readers = irCountReaders(&unit)
     var i u64 = 0
-    while i < unit.instructions.len() {
-        const instruction = irReadInstruction(&unit, i)
-        irOperands(&unit, instruction, &operands)
-        var k u64 = 0
-        while k < operands.len() {
-            const operand = operands.at(k)
-            readers.set(operand, readers.at(operand) + 1)
-            k += 1
-        }
-        i += 1
-    }
-    i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
@@ -376,9 +363,11 @@ fn irFoldCompares(&unit irUnit) void {
         const load = irReadInstruction(&unit, at)
         const width u64 = if branch.wide { 8 } else { 4 }
         if !match load.operation { Load: true _: false } || load.target != branch.left ||
-            load.width != width || (!load.frame && load.left == 0) continue
+            (load.width != width && !irComparesByte(load, branch)) ||
+            (!load.frame && load.left == 0) continue
         var fused = branch
         fused.memory = true
+        fused.width = load.width
         fused.frame = load.frame
         fused.left = load.left
         fused.index = load.index
@@ -387,6 +376,13 @@ fn irFoldCompares(&unit irUnit) void {
         unit.instructions.set(block.end - 1, fused)
         unit.instructions.set(at, irInstruction { operation = .Empty })
     }
+}
+
+/// Whether a loaded byte compares with a literal as its extension would. The
+/// signed conditions would read its highest bit as a sign.
+fn irComparesByte(load irInstruction, branch irInstruction) bool {
+    load.width == 1 && !load.signed && !load.real && branch.literal <= 255 &&
+        branch.condition >= 0x82 && branch.condition <= 0x87
 }
 
 fn irVacant(&unit irUnit, at u64) bool {
@@ -443,9 +439,16 @@ fn irDropAnchors(&unit irUnit) void {
 fn irSettle(&unit irUnit) irAllocation {
     irDropAnchors(&unit)
     irFoldWhole(&unit)
+    irMarkCold(&unit)
     irArrange(&unit, true)
     irClean(&unit)
     if irFillLoops(&unit) { irArrange(&unit, true) }
+    irForwardCopies(&unit)
+    if irFoldLiterals(&unit) { irArrange(&unit, true) }
+    if irFuseTests(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
     irDropChecks(&unit)
     irForwardCopies(&unit)
     irClean(&unit)
@@ -461,12 +464,16 @@ fn irSettle(&unit irUnit) irAllocation {
     }
     irArrange(&unit, false)
     if irCopyTails(&unit) { irArrange(&unit, false) }
-    if irDropReloads(&unit) {
+    const kept = irDropReloads(&unit)
+    if kept {
         irForwardCopies(&unit)
         irClean(&unit)
     }
+    if irDropStores(&unit, kept) { irClean(&unit) }
+    irDelayFrame(&unit)
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
-    irListSaves(&unit, &allocation)
+    irListSaves(&allocation)
+    irSkipBlocks(&unit, &allocation)
     allocation
 }

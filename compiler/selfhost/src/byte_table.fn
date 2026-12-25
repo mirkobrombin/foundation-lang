@@ -15,11 +15,57 @@ struct byteTable {
         unsafe { return u64.From(*(self.data + usize.From(index))) }
     }
 
+    fn set(&self, index u64, value u8) void {
+        if index >= self.length { panic("byte table index out of bounds") }
+        // SAFETY: The index lies below the length of the block.
+        unsafe { *(self.data + usize.From(index)) = value }
+    }
+
     fn add(&self, value u8) void {
         if self.length == self.capacity { self.grow(self.capacity * 2 + 64) }
         // SAFETY: The block holds more bytes than the length.
         unsafe { *(self.data + usize.From(self.length)) = value }
         self.length += 1
+    }
+
+    /// Replace a byte with the low byte of a word that has no other bits.
+    fn setLow(&self, index u64, value u64) void {
+        if index >= self.length || value > 255 { panic("byte table index out of bounds") }
+        var bits = value
+        // SAFETY: The index lies below the length of the block.
+        unsafe { copyMemory(self.data + usize.From(index), pointerCast<*u8>(addressOf(bits)), 1) }
+    }
+
+    /// Make room for some bytes and for one more word behind them.
+    fn reserve(&self, count u64) void {
+        const needed = self.length + count + 8
+        if needed > self.capacity { self.grow(needed * 2 + 64) }
+    }
+
+    /// Add the low bytes of a word, the lowest first. Those past the eighth are zero.
+    fn word(&self, value u64, width u64) void {
+        self.reserve(width)
+        var bits = value
+        // SAFETY: The block has room for the width and for one more word.
+        unsafe {
+            const end = self.data + usize.From(self.length)
+            copyMemory(end, pointerCast<*u8>(addressOf(bits)), 8)
+            if width > 8 { setMemory(end + 8, 0, usize.From(width - 8)) }
+        }
+        self.length += width
+    }
+
+    fn append(&self, value bytes.Bytes) void {
+        const count = value.Len() else { panic("source bytes invariant failed") }
+        if count == 0 return
+        self.reserve(count)
+        // SAFETY: The block has room for all the bytes.
+        unsafe {
+            value.CopyToRaw(self.data + usize.From(self.length), count) else {
+                panic("source bytes invariant failed")
+            }
+        }
+        self.length += count
     }
 
     fn grow(&self, capacity u64) void {
@@ -34,6 +80,19 @@ struct byteTable {
     }
 
     fn clear(&self) void { self.length = 0 }
+
+    /// A copy of the bytes as they lie in memory.
+    fn bytes(&self) Option<own bytes.Bytes> {
+        // SAFETY: Every byte below the length is initialized.
+        unsafe {
+            const copy = bytes.CopyFromRaw(pointerCast<*const u8>(self.data), self.length)
+            else error {
+                discard error
+                return .None
+            }
+            return .Some(copy)
+        }
+    }
 
     fn drop(&self) void {
         // SAFETY: The table owns its block and releases it once.

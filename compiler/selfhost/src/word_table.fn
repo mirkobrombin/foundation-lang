@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.memory
 
 /// A growable table of integers in one block. Every access checks its index.
@@ -66,6 +67,39 @@ struct wordTable {
 
     fn clear(&self) void { self.length = 0 }
 
+    /// A copy of the words as they lie in memory.
+    fn bytes(&self) Option<own bytes.Bytes> {
+        // SAFETY: Every word below the length is initialized.
+        unsafe {
+            const copy = bytes.CopyFromRaw(pointerCast<*const u8>(self.data), self.length * 8)
+            else error {
+                discard error
+                return .None
+            }
+            return .Some(copy)
+        }
+    }
+
+    fn copy(&self) wordTable {
+        var words = newWordTable()
+        if self.length == 0 return words
+        words.grow(self.length)
+        // SAFETY: Both blocks hold the length, and the new one overlaps nothing.
+        unsafe { copyMemory(words.data, self.data, usize.From(self.length * 8)) }
+        words.length = self.length
+        words
+    }
+
+    /// The word at an index, or nothing past the last one.
+    fn take(&self, index u64) Option<u64> {
+        if index >= self.length return .None
+        .Some(self.at(index))
+    }
+
+    fn restore(&self, index u64, value u64) void { self.set(index, value) }
+
+    fn truncate(&self, length u64) void { self.shrink(length) }
+
     fn shrink(&self, length u64) void { if length < self.length { self.length = length } }
 
     fn drop(&self) void {
@@ -90,4 +124,39 @@ fn zeroWords(count u64) wordTable {
     words.grow(count)
     discard words.extend(count)
     words
+}
+
+/// Put the words in rising order. Runs of sorted words merge into longer ones.
+fn sortWords(&words wordTable) void {
+    const count = words.len()
+    var other = zeroWords(count)
+    var run u64 = 1
+    while run < count {
+        var start u64 = 0
+        while start < count {
+            const middle = if count - start > run { start + run } else { count }
+            const end = if count - middle > run { middle + run } else { count }
+            var left = start
+            var right = middle
+            var at = start
+            while at < end {
+                const first = right == end || (left < middle && words.at(left) <= words.at(right))
+                if first {
+                    other.set(at, words.at(left))
+                    left += 1
+                } else {
+                    other.set(at, words.at(right))
+                    right += 1
+                }
+                at += 1
+            }
+            start = end
+        }
+        start = 0
+        while start < count {
+            words.set(start, other.at(start))
+            start += 1
+        }
+        run *= 2
+    }
 }

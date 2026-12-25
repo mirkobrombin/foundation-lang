@@ -293,7 +293,7 @@ fn irMethodReceiver(
     while i < target.delegatePath.len() {
         const field = cU64At(&target.delegatePath, i)
         const member = irMember(&machine, &program, owner, field) else { return .None }
-        receiver = irShifted(receiver, member.offset)
+        receiver = irInside(&b, receiver, member.offset)
         owner = match member.cleanup {
             Embedded(inner): inner
             Pointer(inner): {

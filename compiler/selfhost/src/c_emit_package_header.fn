@@ -99,7 +99,7 @@ fn cPackageExports(&program firProgram) own arena<cHeaderExport> {
 
 // Collects every struct that a header type names by value, through its
 // fields, or through type arguments.
-fn collectCPackageLayouts(&program firProgram, &type semanticType, &layouts arena<u64>) void {
+fn collectCPackageLayouts(&program firProgram, &type semanticType, &layouts wordTable) void {
     if type.kind == .StructValue && type.declaration < program.structs.len() {
         if formatOffsetKnown(&layouts, type.declaration) return
         discard layouts.add(type.declaration)
@@ -160,7 +160,7 @@ fn compareCPackageTypeEntry(left cPackageTypeEntry, right cPackageTypeEntry) i32
     compareCPackageIndex(left.index, right.index)
 }
 
-fn sortCPackageFunctionTypes(&found arena<semanticType>) own arena<semanticType> {
+fn sortCPackageFunctionTypes(&found arena<semanticType>) arena<semanticType> {
     var entries = newArena<cPackageTypeEntry>()
     var index u64 = 0
     while index < found.len() {
@@ -173,7 +173,7 @@ fn sortCPackageFunctionTypes(&found arena<semanticType>) own arena<semanticType>
         index += 1
     }
     sortArena<cPackageTypeEntry>(&entries, compareCPackageTypeEntry)
-    var result = newArena<semanticType>()
+    var result = emptyArena<semanticType>()
     index = 0
     while index < entries.len() {
         const entry = match entries.take(index) {
@@ -206,7 +206,7 @@ fn cPackageTypeIndex(&types arena<semanticType>, &type semanticType) Option<u64>
 fn collectCPackageTypeDependencies(
     &types arena<semanticType>,
     &type semanticType,
-    &dependencies arena<u64>
+    &dependencies wordTable
 ) void {
     var index u64 = 0
     while index < type.arguments.len() {
@@ -230,30 +230,30 @@ fn collectCPackageTypeDependencies(
 fn visitCPackageFunctionType(
     &types arena<semanticType>,
     index u64,
-    &states arena<u64>,
-    &ordered arena<u64>
+    &states wordTable,
+    &ordered wordTable
 ) void {
     const state = importArenaAt(&states, index)
     if state == 2 return
     if state == 1 {
         panic("recursive function type reached C emission")
     }
-    setArenaValue<u64>(&states, index, 1)
+    states.set(index, 1)
     var type = match types.take(index) {
         None: panic("function type slot is empty")
         Some(found): found
     }
-    var dependencies = newArena<u64>()
+    var dependencies = newWordTable()
     collectCPackageTypeDependencies(&types, &type, &dependencies)
     types.restore(index, $type)
-    sortArena<u64>(&dependencies, compareCPackageIndex)
+    sortWords(&dependencies)
     var dependency u64 = 0
     while dependency < dependencies.len() {
         visitCPackageFunctionType(
             &types, importArenaAt(&dependencies, dependency), &states, &ordered)
         dependency += 1
     }
-    setArenaValue<u64>(&states, index, 2)
+    states.set(index, 2)
     discard ordered.add(index)
 }
 
@@ -265,16 +265,16 @@ fn compareCPackageIndex(left u64, right u64) i32 {
 
 // Orders function types by key, placing every function type that another
 // one names ahead of it.
-fn orderCPackageFunctionTypes(&found arena<semanticType>) own arena<semanticType> {
+fn orderCPackageFunctionTypes(&found arena<semanticType>) arena<semanticType> {
     var sorted = sortCPackageFunctionTypes(&found)
     var states = newPiiLayoutStates(sorted.len())
-    var ordered = newArena<u64>()
+    var ordered = newWordTable()
     var index u64 = 0
     while index < sorted.len() {
         visitCPackageFunctionType(&sorted, index, &states, &ordered)
         index += 1
     }
-    var result = newArena<semanticType>()
+    var result = emptyArena<semanticType>()
     index = 0
     while index < ordered.len() {
         discard result.add(semanticTypeArenaAt(&sorted, importArenaAt(&ordered, index)))
@@ -315,7 +315,7 @@ fn cPackageExportAt(&exports arena<cHeaderExport>, index u64) cHeaderExport {
 
 fn collectCPackageFieldFunctionTypes(
     &program firProgram,
-    &layouts arena<u64>,
+    &layouts wordTable,
     &functionTypes arena<semanticType>
 ) void {
     var index u64 = 0
@@ -337,12 +337,12 @@ fn collectCPackageFieldFunctionTypes(
 fn cEmitPackageStructDefinitions(
     &builder text.Builder,
     &program firProgram,
-    &layouts arena<u64>
+    &layouts wordTable
 ) void {
     var counts = newPiiLayoutStates(program.structs.len())
-    var dependents = newArena<own arena<u64>>()
+    var dependents = newArena<wordTable>()
     while dependents.len() < program.structs.len() {
-        discard dependents.add($newArena<u64>())
+        discard dependents.add($newWordTable())
     }
     var index u64 = 0
     while index < layouts.len() {
@@ -359,7 +359,7 @@ fn cEmitPackageStructDefinitions(
             const held = stored.declaration
             if stored.kind == .StructValue && formatOffsetKnown(&layouts, held) {
                 const count = importArenaAt(&counts, id) + 1
-                setArenaValue<u64>(&counts, id, count)
+                counts.set(id, count)
                 var group = match dependents.take(held) {
                     None: panic("struct dependent slot is empty")
                     Some(found): found
@@ -371,7 +371,7 @@ fn cEmitPackageStructDefinitions(
         }
         index += 1
     }
-    var ready = newArena<u64>()
+    var ready = newWordTable()
     index = 0
     while index < layouts.len() {
         const id = importArenaAt(&layouts, index)
@@ -392,7 +392,7 @@ fn cEmitPackageStructDefinitions(
         while dependent < group.len() {
             const next = importArenaAt(&group, dependent)
             const remaining = importArenaAt(&counts, next) - 1
-            setArenaValue<u64>(&counts, next, remaining)
+            counts.set(next, remaining)
             if remaining == 0 {
                 discard ready.add(next)
             }
@@ -478,8 +478,8 @@ fn cEmitHeaderLayouts(
     &data arena<cHeaderExport>,
     library String
 ) void {
-    var layouts = newArena<u64>()
-    var functionTypes = newArena<semanticType>()
+    var layouts = newWordTable()
+    var functionTypes = emptyArena<semanticType>()
     var index u64 = 0
     while index < data.len() {
         const selected = cPackageExportAt(&data, index)
@@ -508,7 +508,7 @@ fn cEmitHeaderLayouts(
         }
         index += 1
     }
-    sortArena<u64>(&layouts, compareCPackageIndex)
+    sortWords(&layouts)
     index = 0
     while index < layouts.len() {
         const id = importArenaAt(&layouts, index)

@@ -302,12 +302,12 @@ fn analyzeSemanticClosureBody(
     const savedFunction = analyzer.state.currentFunction
     var savedScopes = replace analyzer.state.scopes with newArena<semanticScope>()
     var savedOutstanding = replace analyzer.state.resultOutstanding with
-    newArena<bool>()
+    newFlagTable()
     var savedExitReported = replace analyzer.state.resultExitReported with
-    newArena<bool>()
+    newFlagTable()
     var savedSpans = replace analyzer.state.localSpans with newArena<sourceSpan>()
-    var savedMoves = replace analyzer.state.moveStates with newArena<moveState>()
-    var savedLoans = replace analyzer.state.loanStates with newArena<loanState>()
+    var savedMoves = replace analyzer.state.moveStates with newMoveTable()
+    var savedLoans = replace analyzer.state.loanStates with newLoanTable()
     var savedTypeParameters = replace analyzer.state.typeParameters with
     newArena<semanticSymbol>()
     var savedTypeParameterNames = replace
@@ -523,7 +523,7 @@ fn analyzeSemanticClosure(
         }
         index += 1
     }
-    var parts = newArena<semanticType>()
+    var parts = emptyArena<semanticType>()
     discard parts.add(copySemanticType(&semantic.returnType))
     index = 0
     while index < semantic.parameterTypes.len() {
@@ -560,9 +560,9 @@ fn analyzeSemanticClosure(
 
     var captureNames = newArena<String>()
     var parameterNames = semanticClosureParameterNames(&info)
-    var captureSources = newArena<u64>()
+    var captureSources = newWordTable()
     var captureModes = newArena<captureMode>()
-    var captureTypes = newArena<semanticType>()
+    var captureTypes = emptyArena<semanticType>()
     var borrowed = false
     index = 0
     while index < info.captures.len() {

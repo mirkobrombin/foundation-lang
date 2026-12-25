@@ -92,7 +92,7 @@ fn compilerParseFeatures(list String) own compilerParsedFeatures {
 // command-line order.
 fn compilerSortFeatures(&entries arena<String>) own arena<String> {
     var result = newArena<String>()
-    var used = newArena<bool>()
+    var used = newFlagTable()
     var index u64 = 0
     while index < entries.len() {
         discard used.add(false)
@@ -104,11 +104,7 @@ fn compilerSortFeatures(&entries arena<String>) own arena<String> {
         var bestName = ""
         var candidate u64 = 0
         while candidate < entries.len() {
-            const taken = match used.take(candidate) {
-                None: panic("feature flag slot is empty")
-                Some(value): value
-            }
-            used.restore(candidate, taken)
+            const taken = used.at(candidate)
             if !taken {
                 const entry = match entries.take(candidate) {
                     None: panic("feature slot is empty")

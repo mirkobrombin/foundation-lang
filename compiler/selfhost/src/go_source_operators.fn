@@ -188,16 +188,12 @@ fn goFieldValueAt(&fields arena<firStructFieldValue>, index u64) firStructFieldV
     result
 }
 
-fn goBoolAt(&values arena<bool>, index u64) bool {
-    const value = match values.take(index) {
-        None: panic("go-source flag slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+fn goBoolAt(&values flagTable, index u64) bool {
+    const value = values.at(index)
     value
 }
 
-fn goBoolSet(&values arena<bool>, index u64, value bool) void {
+fn goBoolSet(&values flagTable, index u64, value bool) void {
     discard values.take(index)
     values.restore(index, value)
 }

@@ -186,8 +186,8 @@ fn vReportFunctionCount(&report vReport, index u64, discharged bool) void {
 
 fn vObligation(
     &ctx vCtx,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     goal u64,
     kind String,
     span sourceSpan,
@@ -197,7 +197,7 @@ fn vObligation(
     &report vReport,
     &diagnostics diagnostics
 ) bool {
-    var context = newArena<u64>()
+    var context = newWordTable()
     var index u64 = 0
     while index < facts.len() {
         discard context.add(vContextAt(&facts, index))
@@ -286,7 +286,7 @@ fn vSemanticSetProofSafe(
     value bool
 ) void {
     if expression >= model.proofSafe.len() return
-    setArenaValue<bool>(&model.proofSafe, expression, value)
+    model.proofSafe.set(expression, value)
 }
 
 fn vSemanticCallInfo(&model semanticModel, expression u64) vCallInfo {
@@ -340,7 +340,7 @@ fn vTypeDefaultInt() vTypeInfo {
 
 fn vFreshSymbolValue(
     &ctx vCtx,
-    &facts arena<u64>,
+    &facts wordTable,
     name String,
     type vTypeInfo
 ) u64 {
@@ -411,8 +411,8 @@ fn vIntLinearOf(&ctx vCtx, value u64) Option<vLinear> {
 fn vFunctionRequiresCopy(
     &source program,
     function u64
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     if function >= source.functions.len() return result
     var declaration = match source.functions.take(function) {
         None: panic("function slot is empty")
@@ -441,8 +441,8 @@ fn vFunctionRequiresCopy(
 fn vFunctionEnsuresCopy(
     &source program,
     function u64
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     if function >= source.functions.len() return result
     var declaration = match source.functions.take(function) {
         None: panic("function slot is empty")
@@ -697,8 +697,8 @@ fn vEvalSpecFormula(
     &env vEnv,
     &oldEnv vEnv,
     expression u64,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -737,8 +737,8 @@ fn vEvalExpression(
     &env vEnv,
     &oldEnv vEnv,
     expression u64,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -812,7 +812,7 @@ fn vEvalExpression(
         }
         Array(payload): {
             var current = payload
-            var values = newArena<u64>()
+            var values = newWordTable()
             var pendingElements = collections.NewList<u64>()
             var valid = true
             while !current.elements.IsEmpty() {
@@ -1153,8 +1153,8 @@ fn vEvalBinaryExpression(
     leftExpression u64,
     operation binaryOperator,
     rightExpression u64,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -1352,8 +1352,8 @@ fn vEvalArithmetic(
     leftValue u64,
     operation binaryOperator,
     rightValue u64,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -1566,15 +1566,15 @@ fn vEvalCallExpression(
     &oldEnv vEnv,
     expression u64,
     &payload callExpression,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
     span sourceSpan,
     depth u64
 ) Option<u64> {
-    var arguments = newArena<u64>()
+    var arguments = newWordTable()
     var pending = collections.NewList<u64>()
     var valid = true
     while !payload.arguments.IsEmpty() {
@@ -1668,13 +1668,8 @@ fn vEvalCallExpression(
         &facts, &path, &cfg, &report, &diagnostics, span, depth)
 }
 
-fn vArenaAt(&values arena<u64>, index u64) u64 {
-    const selected = values.take(index)
-    const value = match selected {
-        None: panic("argument slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+fn vArenaAt(&values wordTable, index u64) u64 {
+    const value = values.at(index)
     value
 }
 
@@ -1696,9 +1691,9 @@ fn vEvalSpecCall(
     &env vEnv,
     callee String,
     functionHint Option<u64>,
-    &arguments arena<u64>,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &arguments wordTable,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -1794,9 +1789,9 @@ fn vEvalUserCall(
     &model semanticModel,
     &env vEnv,
     function u64,
-    &arguments arena<u64>,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &arguments wordTable,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -1960,8 +1955,8 @@ fn vEvalMemberExpression(
     &oldEnv vEnv,
     expression u64,
     &payload memberExpression,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -1993,8 +1988,8 @@ fn vEvalMatchExpression(
     &oldEnv vEnv,
     expression u64,
     &payload matchExpression,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,

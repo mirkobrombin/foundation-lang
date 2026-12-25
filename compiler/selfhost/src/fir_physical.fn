@@ -6,12 +6,12 @@ struct firStructLayout {
     explicit bool
     size u64
     alignment u64
-    fieldOffsets own arena<u64>
-    fieldPadding own arena<u64> = newArena<u64>()
+    fieldOffsets wordTable
+    fieldPadding wordTable = newWordTable()
     tailPadding u64 = 0
     flexibleOffset u64 = 0
     byteAddressed bool = false
-    fieldBitOffsets own arena<u64> = newArena<u64>()
+    fieldBitOffsets wordTable = newWordTable()
 }
 
 struct firMemberLayout {
@@ -130,7 +130,7 @@ fn firComputeStructLayout(&program firProgram, id u64) firStructLayout {
         explicit = declaration.packed || declaration.alignment != 0
         size = 0
         alignment = 1
-        fieldOffsets = newArena<u64>()
+        fieldOffsets = newWordTable()
     }
     var index u64 = 0
     while index < declaration.fields.len() {
@@ -216,7 +216,7 @@ fn firNestedAlignment(&program firProgram, &type semanticType) u64 {
         var element = semanticTypeArgument(&type, 0)
         return firNestedAlignment(&program, &element)
     }
-    var parts = newArena<semanticType>()
+    var parts = emptyArena<semanticType>()
     var alignment u64 = 0
     if type.kind == .StructValue && type.declaration < program.structs.len() {
         alignment = firStructRequest(&program, type.declaration)

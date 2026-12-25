@@ -85,14 +85,14 @@ methods semanticTypeKind {
 struct semanticType {
     kind semanticTypeKind
     declaration u64
-    arguments own arena<semanticType>
+    arguments arena<semanticType>
 }
 
 fn newSemanticType(kind semanticTypeKind) semanticType {
     semanticType {
         kind = kind
         declaration = 0
-        arguments = newArena<semanticType>()
+        arguments = emptyArena<semanticType>()
     }
 }
 
@@ -100,12 +100,12 @@ fn declaredSemanticType(kind semanticTypeKind, declaration u64) semanticType {
     semanticType {
         kind = kind
         declaration = declaration
-        arguments = newArena<semanticType>()
+        arguments = emptyArena<semanticType>()
     }
 }
 
 fn unarySemanticType(kind semanticTypeKind, $argument semanticType) semanticType {
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     discard arguments.add($argument)
     semanticType { kind = kind declaration = 0 arguments = arguments }
 }
@@ -143,7 +143,7 @@ fn usizeSemanticType() semanticType {
 }
 
 fn copySemanticType(&value semanticType) semanticType {
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     var index u64 = 0
     while index < value.arguments.len() {
         var argument = match value.arguments.take(index) {

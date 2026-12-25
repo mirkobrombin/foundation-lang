@@ -490,25 +490,25 @@ fn irWriteMove(
     }
 }
 
-/// Save or restore the registers that a call destroys while they are live.
+/// Store what a call destroys and the frame lacks, or load what is read next.
 fn irAcross(
     &w irWriter,
     &machine nativeMachine,
     position u64,
     save bool
 ) void {
-    var id = irFirstSave(&w.allocation, position)
+    var id = irFirstSave(&w.allocation, position, save)
     while id != 0 {
-        const found = irReadSave(&w.allocation, id - 1)
-        const home = irHome(&w, found.register)
-        const slot = irSlot(&w, found.register)
+        const register = irSavedRegister(&w.allocation, id)
+        const home = irHome(&w, register)
+        const slot = irSlot(&w, register)
         if home > 16 {
             const opcode u64 = if save { 0x110f } else { 0x100f }
             irVectorMemory(&machine, opcode, irVectorOf(home), slot)
         } else {
             irMemoryOperand(&machine, true, false, if save { 0x89 } else { 0x8b }, 1, home, slot)
         }
-        id = irNextSave(&w.allocation, found.next, position)
+        id = irNextSave(&w.allocation, id)
     }
 }
 
@@ -872,11 +872,7 @@ fn irShortHere(&machine nativeMachine, at u64) void {
         machine.failed = true
         return
     }
-    machine.stream.data.SetByte(at, distance) else error {
-        discard error
-        machine.failed = true
-        return
-    }
+    machine.stream.data.setLow(at, distance)
 }
 
 /// Link the frame of a library function before a call unless it is linked.
@@ -923,7 +919,33 @@ fn irNewFrame(&machine nativeMachine) void {
     x64(&machine, 0x30ec8348, 4)
 }
 
-/// Rebuild the frames that inlining and lazy entry left out, outermost first.
+/// Leave the place of a panic in the frame of this function, which may still have
+/// to be linked, or to be made.
+fn irLocatePanic(&w irWriter, &machine nativeMachine, &unit irUnit, site u64) void {
+    if unit.traced { x64(&machine, 0xf0e48348, 4) } else { irNewFrame(&machine) }
+    if unit.delayed || !unit.traced {
+        x64(&machine, 0xe8, 1)
+        discard w.trace.links.add(machine.stream.len())
+        x64(&machine, 0, 4)
+    }
+    irLocateRecord(&w, &machine, &unit, site)
+}
+
+/// Write the code that every panic calls to link the frame.
+fn irWriteLink(&w irWriter, &machine nativeMachine) void {
+    if w.trace.links.len() == 0 return
+    nativeNoteAside(&machine)
+    var i u64 = 0
+    while i < w.trace.links.len() {
+        x64PatchHere(&machine, w.trace.links.at(i))
+        i += 1
+    }
+    irPushFrame(&w, &machine)
+    x64(&machine, 0xc3, 1)
+}
+
+/// Rebuild the frames that inlining and lazy entry left out, outermost first. Only a
+/// library needs it: other code names the place in its table.
 fn irUnwind(
     &w irWriter,
     &machine nativeMachine,
@@ -932,22 +954,22 @@ fn irUnwind(
     input String,
     index u64
 ) void {
+    if !unit.library {
+        irLocatePanic(&w, &machine, &unit, index)
+        return
+    }
     const site = irSiteAt(&unit, index)
     if site.scope == 0 {
         if unit.traced {
             x64(&machine, 0xf0e48348, 4)
-            if unit.library {
-                const unlinked = irUnlessLinked(&machine, &unit)
-                irOwnFrame(&machine, &function, input, "fdn_frame_enter")
-                irShortHere(&machine, unlinked)
-            }
+            const unlinked = irUnlessLinked(&machine, &unit)
+            irOwnFrame(&machine, &function, input, "fdn_frame_enter")
+            irShortHere(&machine, unlinked)
         } else {
             irNewFrame(&machine)
             irOwnFrame(&machine, &function, input, "fdn_frame_enter")
         }
-        if unit.traced && !unit.library {
-            irLocateRecord(&w, &machine, &unit, index)
-        } else { x64Location(&machine, site.span) }
+        x64Location(&machine, site.span)
         return
     }
     const found = unit.scopes.take(site.scope - 1) else { panic("register scope is missing") }
@@ -1012,6 +1034,7 @@ fn irWriteStubs(
         nativeNoteMove(&machine, nativeReopened())
         i += 1
     }
+    irWriteLink(&w, &machine)
     discard machine.trail.stubs.add(machine.stream.len())
 }
 
@@ -1051,6 +1074,11 @@ fn irWriteJump(&w irWriter, &machine nativeMachine, opcode u64, block u64) void 
 
 fn irWriteMemoryCompare(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const address = irAddressOf(&w, &machine, item)
+    if item.width == 1 {
+        irMemoryOperand(&machine, false, false, 0x80, 1, 7, address)
+        x64(&machine, item.literal, 1)
+        return
+    }
     const byte = irByteImmediate(item.literal, item.wide)
     irMemoryOperand(&machine, item.wide, false, if byte { 0x83 } else { 0x81 }, 1, 7, address)
     if byte {
@@ -1269,6 +1297,8 @@ fn irWriteInstruction(
         Convert: irWriteReal(&w, &machine, item)
         Resize: irWriteReal(&w, &machine, item)
         Root: irWriteReal(&w, &machine, item)
+        Least: irWriteReal(&w, &machine, item)
+        Most: irWriteReal(&w, &machine, item)
         Floor: irWriteReal(&w, &machine, item)
         Truncate: irWriteReal(&w, &machine, item)
         Integer: irWriteReal(&w, &machine, item)
@@ -1432,7 +1462,7 @@ fn irWriteBody(
     w.jumps.clear()
     w.fixups.clear()
     w.stubs.clear()
-    w.trace.start(unit.sites.len())
+    w.trace.start(unit.sites.len(), unit.scopes.len())
     if w.framed {
         if unit.resident {
             // push rbp; lea rbp, [rdi + end of the block]
@@ -1474,6 +1504,7 @@ fn irWriteBody(
             at += 1
         }
     }
+    if named { irCloseTrail(&machine) }
     w.finish = machine.stream.len() - w.origin
     i = 0
     while i < w.fixups.len() {
@@ -1485,11 +1516,7 @@ fn irWriteBody(
             continue
         }
         const value u64 = (256 + target - fixup.at - 1) % 256
-        machine.stream.data.SetByte(fixup.at, value) else error {
-            discard error
-            machine.failed = true
-            return
-        }
+        machine.stream.data.setLow(fixup.at, value)
     }
     irWriteStubs(&w, &machine, &unit, &function, input)
     irWriteRecords(&w, &machine, &unit, &function, input)
@@ -1580,12 +1607,7 @@ fn irEmitPart(
     }
     w.heads = irLoopHeads(&unit)
     machine.lined = irHasLoops(&unit)
-    const builder = bytes.NewBuilder(1 << 24) else error {
-        discard error
-        machine.failed = true
-        return 0
-    }
-    const stream = replace machine.stream with nativeBuffer { data = builder }
+    const stream = replace machine.stream with nativeBuffer { data = newByteTable() limit = 1 << 24 }
     const sites = replace machine.sites with nativeSites {
         lineOrigin = function.sourceSpan.line
     }

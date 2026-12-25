@@ -6,20 +6,15 @@ import std.text
 
 struct vExecState {
     env own vEnv
-    path own arena<u64>
+    path wordTable
     pendingAssume bool
 }
 
-fn vPathCopy(&path arena<u64>) own arena<u64> {
-    var result = newArena<u64>()
+fn vPathCopy(&path wordTable) wordTable {
+    var result = newWordTable()
     var index u64 = 0
     while index < path.len() {
-        const selected = path.take(index)
-        const formula = match selected {
-            None: panic("path condition slot is empty")
-            Some(found): found
-        }
-        path.restore(index, formula)
+        const formula = path.at(index)
         discard result.add(formula)
         index += 1
     }
@@ -67,8 +62,8 @@ fn vEvalBoolFormula(
     &env vEnv,
     &oldEnv vEnv,
     expression u64,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -107,8 +102,8 @@ fn vEvalIntLinear(
     &env vEnv,
     &oldEnv vEnv,
     expression u64,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -133,8 +128,8 @@ fn vEvalIntLinear(
     }
 }
 
-fn vCopyExpressionList(&values collections.List<u64>) own arena<u64> {
-    var result = newArena<u64>()
+fn vCopyExpressionList(&values collections.List<u64>) wordTable {
+    var result = newWordTable()
     var pending = collections.NewList<u64>()
     while !values.IsEmpty() {
         const found = match values.PopFront() {
@@ -158,15 +153,15 @@ fn vCheckEnsures(
     &ctx vCtx,
     &source program,
     &model semanticModel,
-    &facts arena<u64>,
-    &path arena<u64>,
+    &facts wordTable,
+    &path wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
     &oldEnv vEnv,
     &env vEnv,
     resultValue u64,
-    &ensures arena<u64>,
+    &ensures wordTable,
     span sourceSpan,
     depth u64
 ) void {
@@ -193,7 +188,7 @@ fn vCheckEnsures(
 
 fn vEnvHavoc(
     &ctx vCtx,
-    &facts arena<u64>,
+    &facts wordTable,
     &env vEnv
 ) void {
     var index u64 = 0
@@ -479,14 +474,14 @@ fn vExecWhile(
     &ctx vCtx,
     &source program,
     &model semanticModel,
-    &facts arena<u64>,
+    &facts wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
     &oldEnv vEnv,
     &loop whileStatement,
     &env vEnv,
-    &path arena<u64>,
+    &path wordTable,
     pending bool,
     &next collections.List<vExecState>,
     span sourceSpan,
@@ -683,7 +678,7 @@ fn vExecStatement(
     &ctx vCtx,
     &source program,
     &model semanticModel,
-    &facts arena<u64>,
+    &facts wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -701,7 +696,7 @@ fn vExecBlock(
     &ctx vCtx,
     &source program,
     &model semanticModel,
-    &facts arena<u64>,
+    &facts wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -710,7 +705,7 @@ fn vExecBlock(
     $initial vExecState,
     depth u64
 ) own collections.List<vExecState> {
-    var statementIDs = newArena<u64>()
+    var statementIDs = newWordTable()
     if block < source.blocks.len() {
         var node = match source.blocks.take(block) {
             None: panic("block slot is empty")
@@ -793,7 +788,7 @@ fn vExecStatementImpl(
     &ctx vCtx,
     &source program,
     &model semanticModel,
-    &facts arena<u64>,
+    &facts wordTable,
     &cfg vEvalConfig,
     &report vReport,
     &diagnostics diagnostics,
@@ -1343,7 +1338,7 @@ fn vVerifyFunction(
     var env = newVEnv()
     var names = vFunctionParameterNames(&source, function)
     var types = vFunctionParameterTypes(&model, function)
-    var facts = newArena<u64>()
+    var facts = newWordTable()
     const functionName = vFunctionNameAt(&source, function)
     const packageName = vFunctionPackageAt(&source, function)
     var index u64 = 0
@@ -1377,7 +1372,7 @@ fn vVerifyFunction(
         currentFunction = function
         currentDecreases = vFunctionDecreases(&source, function)
     }
-    var path = newArena<u64>()
+    var path = newWordTable()
     var specCfg = vSpecConfig(&cfg)
     var requires = vFunctionRequiresCopy(&source, function)
     var reqIndex u64 = 0
@@ -1462,7 +1457,7 @@ fn vVerifySpecFunction(
     &diagnostics diagnostics
 ) void {
     var env = newVEnv()
-    var facts = newArena<u64>()
+    var facts = newWordTable()
     var names = vFunctionParameterNames(&source, function)
     var types = vFunctionParameterTypes(&model, function)
     const functionName = vFunctionNameAt(&source, function)
@@ -1511,7 +1506,7 @@ fn vVerifySpecFunction(
         functionName = text.Copy(functionName)
         currentFunction = function
     }
-    var path = newArena<u64>()
+    var path = newWordTable()
     const evaluated = vEvalExpression(
         &ctx, &source, &model, &env, &oldEnv, bodyExpression,
         &facts, &path, &cfg, &report, &diagnostics, 16)
@@ -2251,7 +2246,7 @@ fn verifyLanguageTwo(
                 var env = newVEnv()
                 var names = vFunctionParameterNames(&project.program, index)
                 var types = vFunctionParameterTypes(&model, index)
-                var facts = newArena<u64>()
+                var facts = newWordTable()
                 var parameterIndex u64 = 0
                 while parameterIndex < names.len() &&
                     parameterIndex < types.len() {
@@ -2274,7 +2269,7 @@ fn verifyLanguageTwo(
                     parameterIndex += 1
                 }
                 var oldEnv = vEnvCopy(&env)
-                var path = newArena<u64>()
+                var path = newWordTable()
                 var cfg = vEvalConfig {
                     strict = false
                     bodyMode = false

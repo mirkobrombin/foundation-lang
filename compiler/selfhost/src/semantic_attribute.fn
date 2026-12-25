@@ -506,7 +506,7 @@ fn semanticAttributeParameterIndex(
 }
 
 fn semanticOrderedAttributeArgument(
-    &ordered arena<Option<u64>>,
+    &ordered optionalTable,
     index u64
 ) Option<u64> {
     const selected = ordered.take(index)
@@ -515,17 +515,17 @@ fn semanticOrderedAttributeArgument(
         Some(value): value
     }
     const result = semanticOptionalID(value)
-    ordered.restore(index, $value)
+    ordered.restore(index, value)
     result
 }
 
 fn semanticSetOrderedAttributeArgument(
-    &ordered arena<Option<u64>>,
+    &ordered optionalTable,
     index u64,
     value u64
 ) void {
     var selected Option<u64> = .Some(value)
-    setArenaValue<Option<u64>>(&ordered, index, $selected)
+    ordered.set(index, selected)
 }
 
 fn resolveSemanticAttributeApplication(
@@ -533,7 +533,7 @@ fn resolveSemanticAttributeApplication(
     &source program,
     &application attributeApplication,
     target firAttributeTarget,
-    &seen arena<u64>
+    &seen wordTable
 ) Option<firAttributeUse> {
     if application.name == "layout" || application.name == "packed" {
         if target != .StructValue {
@@ -635,11 +635,11 @@ fn resolveSemanticAttributeApplication(
     }
 
     var arguments = semanticAttributeArgumentSnapshots(&application.arguments)
-    var ordered = newArena<Option<u64>>()
+    var ordered = newOptionalTable()
     var parameter u64 = 0
     while parameter < declaration.parameters.len() {
         var missing Option<u64> = .None
-        discard ordered.add($missing)
+        discard ordered.add(missing)
         parameter += 1
     }
     var positional u64 = 0
@@ -764,7 +764,7 @@ fn resolveSemanticAttributes(
     packageName String
 ) own arena<firAttributeUse> {
     var result = newArena<firAttributeUse>()
-    var seen = newArena<u64>()
+    var seen = newWordTable()
     var pending = collections.NewList<attributeApplication>()
     analyzer.state.currentPackageOverride = text.Copy(packageName)
     analyzer.state.typeParameters.clear()

@@ -1,0 +1,52 @@
+struct wide {
+    a u64
+    b f64
+    c u64
+    d u64
+    e u32
+}
+
+fn total(value wide, &seen u64) u64 {
+    seen += value.a
+    value.a + value.c * 3 + value.d * 5 + u64.From(value.e)
+}
+
+/// The record of the caller changes while this one still reads its own.
+fn after(value wide, &origin wide) u64 {
+    origin.a += 100
+    origin.d = 0
+    value.a + value.d
+}
+
+fn deep(value wide, left u64) u64 {
+    var seen u64 = 0
+    if left == 0 { return total(value, &seen) }
+    const next = wide { a = value.a + 1 b = value.b c = value.c d = value.d e = value.e }
+    deep(next, left - 1) + total(value, &seen)
+}
+
+fn passed(value wide) wide {
+    const kept = value
+    var changed = kept
+    changed.a = changed.a * 2 + total(kept, &changed.c)
+    changed
+}
+
+fn main() i32 {
+    const fixed = wide { a = 1 b = 2.5 c = 2 d = 3 e = 4 }
+    var seen u64 = 0
+    var i u64 = 0
+    while i < 3 {
+        if total(fixed, &seen) != 26 return 1
+        i += 1
+    }
+    if seen != 3 return 2
+    var origin = fixed
+    if after(origin, &origin) != 4 || origin.a != 101 || origin.d != 0 return 3
+    const copy = origin
+    if after(copy, &origin) != 101 || origin.a != 201 || copy.a != 101 return 4
+    if deep(fixed, 3) != 26 + 27 + 28 + 29 return 5
+    const other = passed(fixed)
+    if other.a != 28 || other.c != 3 || other.b != 2.5 || fixed.a != 1 || fixed.c != 2 return 6
+    0
+}

@@ -10,10 +10,10 @@ struct jsEmitter {
     declarations own text.Builder
     found own diagnostics
     root String
-    reachable own arena<u64>
-    layouts own arena<semanticType>
+    reachable wordTable
+    layouts arena<semanticType>
     contracts own arena<String>
-    suspends own arena<bool>
+    suspends flagTable
     inAsync bool = false
     hasRetry bool = false
     concurrent bool = false
@@ -578,7 +578,7 @@ fn jsBlockStatements(
     &state jsEmitter,
     &program firProgram,
     &function firFunction,
-    &statements arena<u64>,
+    &statements wordTable,
     depth u64,
     returnLastDiscard bool
 ) void {
@@ -888,9 +888,9 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
         declarations = text.NewBuilder()
         found = newDiagnostics()
         root = packageName
-        reachable = newArena<u64>()
+        reachable = newWordTable()
         callCleanups = newArena<String>()
-        layouts = newArena<semanticType>()
+        layouts = emptyArena<semanticType>()
         contracts = newArena<String>()
         suspends = asyncFunctions
         contractTables = text.NewBuilder()
@@ -964,20 +964,20 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
 
 struct jsCompiledProgram {
     program own firProgram
-    roots own arena<u64>
+    roots wordTable
 }
 
 fn jsSpecializedProgram(&source firProgram, packageName String) own jsCompiledProgram {
     var state = newMonomorphizer()
     copyMonomorphSourceAttributes(&state, &source)
-    var roots = newArena<u64>()
+    var roots = newWordTable()
     var index u64 = 0
     while index < source.functions.len() {
         var function = cFunctionAt(&source, index)
         if function.packageName == packageName && !function.method && function.hasBody &&
             function.typeParameterCount == 0 &&
             jsPublicFunction(function) {
-            var arguments = newArena<semanticType>()
+            var arguments = emptyArena<semanticType>()
             discard roots.add(instantiateMonomorphFunction(&state, &source, index, &arguments))
         }
         index += 1

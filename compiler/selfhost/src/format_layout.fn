@@ -64,16 +64,12 @@ fn formatTokenText(&tokens arena<formatToken>, index u64) String {
     result
 }
 
-fn formatFlag(&flags arena<bool>, index u64) bool {
-    const value = match flags.take(index) {
-        None: panic("format flag slot is empty")
-        Some(found): found
-    }
-    flags.restore(index, value)
+fn formatFlag(&flags flagTable, index u64) bool {
+    const value = flags.at(index)
     value
 }
 
-fn formatOffsetKnown(&offsets arena<u64>, offset u64) bool {
+fn formatOffsetKnown(&offsets wordTable, offset u64) bool {
     var index u64 = 0
     while index < offsets.len() {
         if importArenaAt(&offsets, index) == offset return true
@@ -126,7 +122,7 @@ fn formatUnaryPrefix(
     &tokens arena<formatToken>,
     index u64,
     kind tokenKind,
-    &typeStarts arena<u64>
+    &typeStarts wordTable
 ) bool {
     if !formatTokenIs(&tokens, index, kind) return false
     if formatOffsetKnown(&typeStarts, formatTokenOffset(&tokens, index)) || index == 0 {
@@ -146,7 +142,7 @@ fn formatSpaceBeforeDot(previous tokenKind, genericPrevious bool) bool {
 fn formatAdjacentShift(
     &tokens arena<formatToken>,
     index u64,
-    &generic arena<bool>
+    &generic flagTable
 ) bool {
     const previous = formatTokenKind(&tokens, index - 1)
     const current = formatTokenKind(&tokens, index)
@@ -169,9 +165,9 @@ fn formatAdjacentShift(
 fn formatSpaceBetween(
     &tokens arena<formatToken>,
     index u64,
-    &generic arena<bool>,
-    &typeBrackets arena<bool>,
-    &typeStarts arena<u64>
+    &generic flagTable,
+    &typeBrackets flagTable,
+    &typeStarts wordTable
 ) bool {
     const previous = formatTokenKind(&tokens, index - 1)
     const current = formatTokenKind(&tokens, index)
@@ -265,8 +261,8 @@ fn formatGenericFollower(kind tokenKind) bool {
 fn formatGenericDelimiters(
     &tokens arena<formatToken>,
     &lookahead parser
-) own arena<bool> {
-    var result = newArena<bool>()
+) flagTable {
+    var result = newFlagTable()
     while result.len() < tokens.len() {
         discard result.add(false)
     }
@@ -298,7 +294,7 @@ fn formatGenericDelimiters(
                         var current = index
                         while current <= close {
                             if formatComparisonDelimiter(formatTokenKind(&tokens, current)) {
-                                setArenaValue<bool>(&result, current, true)
+                                result.set(current, true)
                             }
                             current += 1
                         }
@@ -313,9 +309,9 @@ fn formatGenericDelimiters(
 
 fn formatTypeOpeningBrackets(
     &tokens arena<formatToken>,
-    &typeStarts arena<u64>
-) own arena<bool> {
-    var result = newArena<bool>()
+    &typeStarts wordTable
+) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < tokens.len() {
         discard result.add(formatTokenIs(&tokens, index, .LeftBracket) &&

@@ -11,7 +11,7 @@ struct llvmDebugLayout {
 struct llvmDebugRecord {
     size u64
     alignment u64
-    offsets own arena<u64>
+    offsets wordTable
 }
 
 struct llvmDebugFile {
@@ -105,7 +105,7 @@ fn llvmDebugAlign(value u64, alignment u64) u64 {
 
 // Lays out members the way LLVM lays out a non-packed structure of the same element types.
 fn llvmDebugNatural(&members arena<llvmDebugLayout>) llvmDebugRecord {
-    var offsets = newArena<u64>()
+    var offsets = newWordTable()
     var offset u64 = 0
     var alignment u64 = 1
     var index u64 = 0
@@ -133,7 +133,7 @@ fn llvmDebugNatural(&members arena<llvmDebugLayout>) llvmDebugRecord {
 fn llvmDebugStructRecord(&program firProgram, id u64) llvmDebugRecord {
     var layout = firComputeStructLayout(&program, id)
     if layout.explicit {
-        var offsets = newArena<u64>()
+        var offsets = newWordTable()
         var index u64 = 0
         while index < layout.fieldOffsets.len() {
             discard offsets.add(cU64At(&layout.fieldOffsets, index))
@@ -166,7 +166,7 @@ fn llvmDebugStructRecord(&program firProgram, id u64) llvmDebugRecord {
     }
     var natural = llvmDebugNatural(&members)
     if !dropFlag return natural
-    var offsets = newArena<u64>()
+    var offsets = newWordTable()
     var index u64 = 1
     while index < natural.offsets.len() {
         discard offsets.add(cU64At(&natural.offsets, index))
@@ -184,7 +184,7 @@ fn llvmDebugEnumRecord(&program firProgram, id u64) llvmDebugRecord {
     match llvmEnumUnion(&program, id) {
         Some(shared): {
             const storage = llvmEnumStorage(&program, id)
-            var offsets = newArena<u64>()
+            var offsets = newWordTable()
             discard offsets.add(0)
             var index u64 = 0
             while index < declaration.variants.len() {

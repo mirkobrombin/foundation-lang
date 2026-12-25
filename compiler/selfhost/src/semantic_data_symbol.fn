@@ -203,7 +203,7 @@ fn analyzeSemanticDataSymbolName(
     span sourceSpan
 ) semanticType {
     var value Option<u64> = .Some(symbol)
-    setArenaValue<Option<u64>>(&analyzer.model.expressionDataSymbols, expression, $value)
+    analyzer.model.expressionDataSymbols.set(expression, value)
     if semanticDataSymbolKindAt(&analyzer, symbol) != .Constant &&
         analyzer.state.unsafeDepth == 0 {
         analyzer.diagnostics.reportError(
@@ -608,7 +608,7 @@ fn semanticConstantFunction(
     if semanticFunctionVariadic(&source, function) {
         qualifier = 3
     }
-    var arguments = newArena<semanticType>()
+    var arguments = emptyArena<semanticType>()
     discard arguments.add(copySemanticType(&signature.returnType))
     var index u64 = 0
     while index < signature.parameters.len() {
@@ -659,7 +659,7 @@ fn semanticConstantStruct(
         )
     }
     result.kind = .Struct
-    var noArguments = newArena<semanticType>()
+    var noArguments = emptyArena<semanticType>()
     const fieldCount = semanticStructFieldCount(&analyzer, type.declaration)
     var field u64 = 0
     while field < fieldCount {

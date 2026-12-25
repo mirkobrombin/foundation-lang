@@ -84,7 +84,7 @@ fn nativeWriteTables(
     var targets = copyFirContractMethodTargetArena(&taken)
     machine.tables.targets.restore(use, $taken)
     if !nativeReserveTable(&machine, surface, record, surface) return false
-    var origins = newArena<u64>()
+    var origins = newWordTable()
     discard origins.add(surface)
     var i u64 = 0
     while i < targets.len() {
@@ -208,14 +208,9 @@ fn nativeFillTable(
 fn nativeFinishTables(&machine nativeMachine) bool {
     if machine.tables.size == 0 return true
     const size = machine.tables.size
-    const target = bytes.NewBuilder(size) else error {
-        discard error
-        return false
-    }
-    var buffer = nativeBuffer { data = target }
+    var buffer = nativeBuffer { data = newByteTable() limit = size }
     nativeWord(&buffer, 0, size)
-    const image = buffer.data.Finish() else error {
-        discard error
+    const image = buffer.data.bytes() else {
         return false
     }
     discard machine.globals.add(nativeGlobal {

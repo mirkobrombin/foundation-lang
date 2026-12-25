@@ -2,7 +2,7 @@ package foundation.compiler
 
 import std.collections
 
-fn lowerDropsAt(&values arena<own arena<u64>>, index u64) own arena<u64> {
+fn lowerDropsAt(&values arena<wordTable>, index u64) wordTable {
     var source = match values.take(index) {
         None: panic("drop list slot is empty")
         Some(source): source
@@ -40,7 +40,7 @@ fn lowerSemanticBlock(
         None: panic("block slot is empty")
         Some(sourceBlock): sourceBlock
     }
-    var statements = newArena<u64>()
+    var statements = newWordTable()
     var pending = collections.NewList<u64>()
     while !sourceBlock.statements.IsEmpty() {
         const statement = match sourceBlock.statements.PopFront() {
@@ -97,7 +97,7 @@ fn lowerSemanticStatement(
     }
     const statementNode { value span } = node
     var loweredValue = firStatementValue.BreakValue(firBreakStatement {
-        drops = newArena<u64>()
+        drops = newWordTable()
     })
     const restored = match value {
         Variable(payload): {
@@ -425,7 +425,7 @@ fn lowerSemanticForStatement(
                 span
             )
         }
-        var arguments = newArena<u64>()
+        var arguments = newWordTable()
         discard arguments.add(receiver)
         next = .Some(addFirExpression(
                 &function,
@@ -435,11 +435,11 @@ fn lowerSemanticForStatement(
             typeArguments = copySemanticTypeArena(
                 &target.nextTypeArguments)
             arguments = arguments
-            argumentDrops = newArena<bool>()
+            argumentDrops = newFlagTable()
             contractID = 0
             method = 0
             local = 0
-            argumentParameters = newArena<u64>()
+            argumentParameters = newWordTable()
             constrainedType = invalidSemanticType()
         }),
                 copySemanticType(&target.nextResultType),
@@ -461,13 +461,13 @@ fn lowerSemanticForStatement(
     var restored Option<forTarget> = .Some(target)
     model.forTargets.restore(statement, $restored)
     const local = owner else { return result }
-    var statements = newArena<u64>()
+    var statements = newWordTable()
     discard statements.add(addFirStatement(
             &function, $firStatementValue.Variable(firVariableStatement {
         local = local initializer = initializer
     }), span))
     discard statements.add(addFirStatement(&function, $result, span))
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     if dropArray { discard drops.add(local) }
     const body = function.blocks.add($firBlock { statements = statements drops = drops })
     .ScopedBlock(body)

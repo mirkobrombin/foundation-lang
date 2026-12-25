@@ -129,7 +129,7 @@ fn lsUnaryNot(&syntax program, id u64) bool {
     info.kind == "Unary" && info.negation
 }
 
-fn lsContractExtends(&model semanticModel, contractId u64, target u64, &visited arena<u64>) bool {
+fn lsContractExtends(&model semanticModel, contractId u64, target u64, &visited wordTable) bool {
     if contractId == target return true
     if contractId >= model.contracts.len() return false
     var index u64 = 0
@@ -168,7 +168,7 @@ fn lsStructImplements(&model semanticModel, declaration u64, contractId u64) boo
     while index < implementations.len() {
         const implementation = lsTypeAt(&implementations, index)
         index += 1
-        var visited = newArena<u64>()
+        var visited = newWordTable()
         if implementation.kind.Matches("ContractValue") &&
             lsContractExtends(&model, implementation.declaration, contractId, &visited) {
             return true

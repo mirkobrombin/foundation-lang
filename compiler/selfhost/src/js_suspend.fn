@@ -1,6 +1,6 @@
 package foundation.compiler
 
-fn jsWorkflowSuspends(&workflow firWorkflowFunction, &flags arena<bool>) bool {
+fn jsWorkflowSuspends(&workflow firWorkflowFunction, &flags flagTable) bool {
     var index u64 = 0
     while index < workflow.steps.len() {
         var step = cWorkflowStepAt(&workflow, index)
@@ -14,7 +14,7 @@ fn jsWorkflowSuspends(&workflow firWorkflowFunction, &flags arena<bool>) bool {
     false
 }
 
-fn jsAsyncDropType(&program firProgram, &kind semanticType, &flags arena<bool>) bool {
+fn jsAsyncDropType(&program firProgram, &kind semanticType, &flags flagTable) bool {
     if jsBorrowed(&kind) return false
     var value = jsValueType(&kind)
     if value.kind == .Task return true
@@ -50,7 +50,7 @@ fn jsAsyncDropType(&program firProgram, &kind semanticType, &flags arena<bool>) 
     false
 }
 
-fn jsSuspendsFunction(&program firProgram, &function firFunction, &flags arena<bool>, indirect bool) bool {
+fn jsSuspendsFunction(&program firProgram, &function firFunction, &flags flagTable, indirect bool) bool {
     if function.taskFunction return true
     match copyFirStringOption(function.cSymbol) {
         None: {}
@@ -116,8 +116,8 @@ fn jsSuspendsFunction(&program firProgram, &function firFunction, &flags arena<b
     false
 }
 
-fn jsSuspendingFunctions(&program firProgram) own arena<bool> {
-    var flags = newArena<bool>()
+fn jsSuspendingFunctions(&program firProgram) flagTable {
+    var flags = newFlagTable()
     var index u64 = 0
     while index < program.functions.len() {
         discard flags.add(false)

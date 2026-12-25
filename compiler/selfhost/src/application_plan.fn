@@ -22,23 +22,19 @@ fn applicationServicePlanIndex(
 }
 
 fn applicationRequiredServiceContains(
-    &values arena<u64>,
+    &values wordTable,
     serviceID u64
 ) bool {
     var index u64 = 0
     while index < values.len() {
-        const value = match values.take(index) {
-            None: panic("required serviceID slot is empty")
-            Some(value): value
-        }
-        values.restore(index, value)
+        const value = values.at(index)
         if value == serviceID return true
         index += 1
     }
     false
 }
 
-fn applicationRequireService(&values arena<u64>, serviceID u64) void {
+fn applicationRequireService(&values wordTable, serviceID u64) void {
     if !applicationRequiredServiceContains(&values, serviceID) {
         discard values.add(serviceID)
     }
@@ -204,8 +200,8 @@ fn applicationProviderCandidates(
     &program firProgram,
     &requested semanticType,
     requestedName Option<String>
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     var base = applicationBaseType(&requested)
     var hasRequestedName = false
     var expectedName = ""
@@ -249,16 +245,12 @@ fn applicationProviderCandidates(
 
 fn applicationProviderNames(
     &program firProgram,
-    &providers arena<u64>
+    &providers wordTable
 ) String {
     var result = ""
     var index u64 = 0
     while index < providers.len() {
-        const serviceID = match providers.take(index) {
-            None: panic("provider slot is empty")
-            Some(value): value
-        }
-        providers.restore(index, serviceID)
+        const serviceID = providers.at(index)
         if !text.IsEmpty(result) {
             result = result + ", "
         }
@@ -271,8 +263,8 @@ fn applicationProviderNames(
 fn applicationConstructors(
     &program firProgram,
     serviceID u64
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     const owner = applicationServiceName(&program, serviceID)
     var index u64 = 0
     while index < program.functions.len() {
@@ -376,7 +368,7 @@ fn applicationPlanService(
     &program firProgram,
     &model applicationModel,
     serviceID u64,
-    &required arena<u64>,
+    &required wordTable,
     &diagnostics diagnostics
 ) void {
     if optionU64Present(applicationServicePlanIndex(&model, serviceID)) return
@@ -608,7 +600,7 @@ fn applicationServiceDependsOn(
     &model applicationModel,
     serviceID u64,
     target u64,
-    &visited arena<u64>
+    &visited wordTable
 ) bool {
     if applicationRequiredServiceContains(&visited, serviceID) return false
     discard visited.add(serviceID)
@@ -620,7 +612,7 @@ fn applicationServiceDependsOn(
         None: panic("application service plan slot is empty")
         Some(value): value
     }
-    var providers = newArena<u64>()
+    var providers = newWordTable()
     var dependencyIndex u64 = 0
     while dependencyIndex < plan.dependencies.len() {
         var dependency = match plan.dependencies.take(dependencyIndex) {
@@ -637,11 +629,7 @@ fn applicationServiceDependsOn(
     model.services.restore(planIndex, $plan)
     var providerIndex u64 = 0
     while providerIndex < providers.len() {
-        const provider = match providers.take(providerIndex) {
-            None: panic("provider slot is empty")
-            Some(value): value
-        }
-        providers.restore(providerIndex, provider)
+        const provider = providers.at(providerIndex)
         if provider == target || applicationServiceDependsOn(
             &model, provider, target, &visited) {
             return true
@@ -665,7 +653,7 @@ fn applicationRequiredBySingleton(
         const serviceID = plan.type
         model.services.restore(index, $plan)
         if singleton {
-            var visited = newArena<u64>()
+            var visited = newWordTable()
             if applicationServiceDependsOn(
                 &model, serviceID, target, &visited) {
                 return true
@@ -690,7 +678,7 @@ fn applicationValidateStoredServices(
         const serviceID = plan.type
         const constructor = plan.constructor
         const scoped = plan.lifetime == .Scoped
-        var transfers = newArena<u64>()
+        var transfers = newWordTable()
         var dependencyIndex u64 = 0
         while dependencyIndex < plan.dependencies.len() {
             var dependency = match plan.dependencies.take(dependencyIndex) {
@@ -716,11 +704,7 @@ fn applicationValidateStoredServices(
         }
         var transferIndex u64 = 0
         while transferIndex < transfers.len() {
-            const provider = match transfers.take(transferIndex) {
-                None: panic("transferred provider slot is empty")
-                Some(value): value
-            }
-            transfers.restore(transferIndex, provider)
+            const provider = transfers.at(transferIndex)
             if applicationServiceLifetimeAt(
                 &model, provider) != .Transient {
                 diagnostics.reportError(
@@ -850,18 +834,14 @@ fn applicationPlanDependencyValidation(
 
 fn applicationCycleText(
     &program firProgram,
-    &stack arena<u64>,
+    &stack wordTable,
     serviceID u64
 ) String {
     var result = ""
     var active = false
     var index u64 = 0
     while index < stack.len() {
-        const value = match stack.take(index) {
-            None: panic("application stack slot is empty")
-            Some(value): value
-        }
-        stack.restore(index, value)
+        const value = stack.at(index)
         if value == serviceID {
             active = true
         }
@@ -880,8 +860,8 @@ fn applicationVisitService(
     &program firProgram,
     &model applicationModel,
     planIndex u64,
-    &state arena<u64>,
-    &stack arena<u64>,
+    &state wordTable,
+    &stack wordTable,
     &diagnostics diagnostics
 ) void {
     const current = match state.take(planIndex) {
@@ -903,7 +883,7 @@ fn applicationVisitService(
     }
     const serviceID = plan.type
     const constructor = plan.constructor
-    var providers = newArena<u64>()
+    var providers = newWordTable()
     var dependencyIndex u64 = 0
     while dependencyIndex < plan.dependencies.len() {
         var dependency = match plan.dependencies.take(dependencyIndex) {
@@ -925,11 +905,7 @@ fn applicationVisitService(
     discard stack.add(serviceID)
     var providerIndex u64 = 0
     while providerIndex < providers.len() {
-        const provider = match providers.take(providerIndex) {
-            None: panic("provider slot is empty")
-            Some(value): value
-        }
-        providers.restore(providerIndex, provider)
+        const provider = providers.at(providerIndex)
         match applicationServicePlanIndex(&model, provider) {
             None: {}
             Some(dependencyPlan): {
@@ -975,13 +951,13 @@ fn applicationPlanOrder(
     &model applicationModel,
     &diagnostics diagnostics
 ) void {
-    var state = newArena<u64>()
+    var state = newWordTable()
     var index u64 = 0
     while index < model.services.len() {
         discard state.add(0)
         index += 1
     }
-    var stack = newArena<u64>()
+    var stack = newWordTable()
     index = 0
     while index < model.services.len() {
         applicationVisitService(
@@ -1288,7 +1264,7 @@ fn planApplication(
         model.guards.len() != 0 || model.serializers.len() != 0 {
         model.includeApplicationHost = true
     }
-    var required = newArena<u64>()
+    var required = newWordTable()
     applicationPlanWebDeclarations(
         &program, &model, &required, &diagnostics)
     var functionIndex u64 = 0
@@ -1325,11 +1301,7 @@ fn planApplication(
     }
     var index u64 = 0
     while index < required.len() {
-        const serviceID = match required.take(index) {
-            None: panic("required serviceID slot is empty")
-            Some(value): value
-        }
-        required.restore(index, serviceID)
+        const serviceID = required.at(index)
         applicationPlanService(
             &program, &model, serviceID, &required, &diagnostics)
         index += 1

@@ -61,7 +61,16 @@ struct arena<T> {
     fn add(&self, $value T) u64 {
         const id = self.length
         self.length += 1
-        self.restore(id, $value)
+        const key = id / 8
+        var page = if key == self.current {
+            match replace self.root with .None {
+                Some(found): found
+                None: newArenaPage<T>()
+            }
+        } else { self.changePage(key) }
+        // Nothing lives past the length, so the slot is empty.
+        page.values[usize.From(id % 8)] = .Some(value)
+        self.root = .Some(page)
         id
     }
 
@@ -138,10 +147,6 @@ struct arena<T> {
         self.current = 0
         self.length = 0
     }
-
-    fn drop(&self) void {
-        self.clear()
-    }
 }
 
 fn newArenaPage<T>() own arenaPage<T> {
@@ -152,6 +157,11 @@ fn newArenaPage<T>() own arenaPage<T> {
 
 fn newArena<T>() own arena<T> {
     own arena<T> { root = .None length = 0 }
+}
+
+/// An arena inside another value, which costs no block of its own.
+fn emptyArena<T>() arena<T> {
+    arena<T> { root = .None length = 0 }
 }
 
 fn setArenaValue<T>(&values arena<T>, id u64, $value T) void {

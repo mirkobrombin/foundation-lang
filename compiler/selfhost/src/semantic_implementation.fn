@@ -107,10 +107,10 @@ fn semanticFunctionReceiver(
 }
 
 fn semanticPrependDelegate(
-    &path arena<u64>,
+    &path wordTable,
     field u64
-) own arena<u64> {
-    var result = newArena<u64>()
+) wordTable {
+    var result = newWordTable()
     discard result.add(field)
     var index u64 = 0
     while index < path.len() {
@@ -169,7 +169,7 @@ fn semanticContractMethodTarget(
                 typeArguments = copySemanticTypeArena(&concrete.arguments)
                 contractDefault = false
                 defaultContract = invalidSemanticType()
-                delegatePath = newArena<u64>()
+                delegatePath = newWordTable()
             })
         }
     }
@@ -247,7 +247,7 @@ fn semanticContractMethodTarget(
     match defaultFunction {
         None: .None
         Some(function): {
-            var typeArguments = newArena<semanticType>()
+            var typeArguments = emptyArena<semanticType>()
             var index u64 = 0
             while index < originArguments.len() {
                 var argument = match originArguments.take(index) {
@@ -269,7 +269,7 @@ fn semanticContractMethodTarget(
                     originContract,
                     $defaultArguments
                 )
-                delegatePath = newArena<u64>()
+                delegatePath = newWordTable()
             })
         }
     }
@@ -569,7 +569,7 @@ fn analyzeSemanticDefaultMethod(
     }
     var borrows = newArena<Option<semanticType>>()
     var conversions = newArena<Option<contractConversion>>()
-    var parameters = newArena<u64>()
+    var parameters = newWordTable()
     var index u64 = 0
     while index < arguments.len() {
         const parameter = semanticArgumentID(&parameterMap, index)
@@ -687,7 +687,7 @@ fn semanticImplementationDelegate(
         None: Option<u64>.None
         Some(field): Option<u64>.Some(field)
     }
-    semantic.implementationDelegates.restore(index, $value)
+    semantic.implementationDelegates.restore(index, value)
     result
 }
 
@@ -773,7 +773,7 @@ fn verifySemanticImplementations(
             None: panic("struct slot is empty")
             Some(declaration): declaration
         }
-        var structArguments = newArena<semanticType>()
+        var structArguments = emptyArena<semanticType>()
         var parameter u64 = 0
         const typeParameterCount = listLength(&declaration.typeParameters)
         const structName = text.Copy(declaration.name)

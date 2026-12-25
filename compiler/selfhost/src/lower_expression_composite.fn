@@ -72,12 +72,12 @@ fn lowerSemanticStructExpression(
             kind = .Function
             function = field.function
             typeArguments = copySemanticTypeArena(&target.type.arguments)
-            arguments = newArena<u64>()
-            argumentDrops = newArena<bool>()
+            arguments = newWordTable()
+            argumentDrops = newFlagTable()
             contractID = 0
             method = 0
             local = 0
-            argumentParameters = newArena<u64>()
+            argumentParameters = newWordTable()
             constrainedType = invalidSemanticType()
         }),
             lowerStructFieldType(
@@ -248,7 +248,7 @@ fn lowerSemanticMemberExpression(
     match callValue {
         Some(target): {
             var current = target
-            var arguments = newArena<u64>()
+            var arguments = newWordTable()
             match current.receiver {
                 None: {}
                 Some(receiver): {
@@ -346,7 +346,7 @@ fn lowerSemanticMemberExpression(
                     ))
                 index += 1
             }
-            var parameters = newArena<u64>()
+            var parameters = newWordTable()
             const hasReceiver = semanticOptionIDPresent(current.receiver)
             if hasReceiver { discard parameters.add(0) }
             index = 0
@@ -550,7 +550,7 @@ fn lowerSemanticMatchExpression(
                         &statementMap, &blockMap, value))
             }
         }
-        var armDrops = newArena<u64>()
+        var armDrops = newWordTable()
         if index < target.drops.len() {
             var sourceDrops = match target.drops.take(index) {
                 None: panic("match drops slot is empty")

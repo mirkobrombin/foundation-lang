@@ -1,0 +1,267 @@
+package foundation.compiler
+
+/// Registers that hold one literal wherever they are read, because the only
+/// instruction that writes them copies it.
+struct irConstants {
+    known wordTable
+    values wordTable
+    // Registers with another writer, or with none that an instruction shows.
+    writers wordTable
+
+    fn has(&self, register u64) bool { register != 0 && self.known.at(register) != 0 }
+
+    fn learn(&self, register u64, value u64) void {
+        if self.writers.at(register) != 1 return
+        self.known.set(register, 1)
+        self.values.set(register, value)
+    }
+}
+
+fn irCountWriters(&unit irUnit) wordTable {
+    var writers = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        writers.set(unit.parameters.at(i).register, 2)
+        i += 1
+    }
+    if unit.environment != 0 { writers.set(unit.environment, 2) }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            const count = writers.at(target)
+            writers.set(target, count + 1)
+            at += 1
+        }
+    }
+    writers
+}
+
+/// Put literals in place of the registers that hold them, and work out what
+/// depends on nothing else. Return whether a branch lost one of its ways.
+fn irFoldLiterals(&unit irUnit) bool {
+    const count = unit.registers + 1
+    var constants = irConstants {
+        known = zeroWords(count)
+        values = zeroWords(count)
+        writers = irCountWriters(&unit)
+    }
+    var decided = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            const left = unit.instructions.left(place)
+            const right = unit.instructions.right(place)
+            const index = unit.instructions.index(place)
+            const copies = match unit.instructions.operation(place) {
+                Copy: left == 0
+                Call: {
+                    const call = unit.instructions.call(place)
+                    irFoldArguments(&unit, &constants, call)
+                    false
+                }
+                _: false
+            }
+            if !copies && !constants.has(left) && !constants.has(right) &&
+                !constants.has(index) continue
+            var item = irReadInstruction(&unit, place)
+            if item.real || (item.target != 0 && unit.isReal(item.target)) continue
+            if !copies {
+                if !irFoldLiteral(&constants, &item) continue
+                unit.instructions.set(place, item)
+            }
+            match item.operation {
+                Copy: { if item.left == 0 { constants.learn(item.target, item.literal) } }
+                Jump: { decided = true }
+                _: {}
+            }
+        }
+    }
+    decided
+}
+
+fn irFoldArguments(&unit irUnit, &constants irConstants, id u64) void {
+    const call = irReadCall(&unit, id)
+    var i u64 = 0
+    while i < call.count {
+        var value = irReadArgument(&unit, call.first + i)
+        if !value.wide && !value.stacked && constants.has(value.register) {
+            value.literal = constants.values.at(value.register)
+            value.register = 0
+            unit.arguments.set(call.first + i, value)
+        }
+        i += 1
+    }
+}
+
+/// Fold the operands of an instruction. Return whether it changed.
+fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
+    var changed = false
+    if constants.has(item.index) {
+        const steps = constants.values.at(item.index)
+        if steps < 65536 && item.scale < 65536 {
+            item.displacement = irDisplace(item.displacement, steps * item.scale)
+            item.index = 0
+            item.scale = 1
+            changed = true
+        }
+    }
+    match item.operation {
+        Extend: {
+            if constants.has(item.left) {
+                const limit u64 = if item.width == 4 { 4294967296 } else { irBit() << (item.width * 8) }
+                const value = constants.values.at(item.left) % limit
+                if !item.signed || value < limit / 2 {
+                    irHoldLiteral(&item, value)
+                    return true
+                }
+            }
+            return changed
+        }
+        Store: {
+            if constants.has(item.right) {
+                const value = constants.values.at(item.right)
+                if irFitsImmediate(value, item.width == 8) {
+                    item.literal = value
+                    item.right = 0
+                    return true
+                }
+            }
+            return changed
+        }
+        Add: {}
+        Subtract: {}
+        Multiply: {}
+        And: {}
+        Or: {}
+        Xor: {}
+        ShiftLeft: {}
+        ShiftRight: {}
+        Check: {}
+        Branch: { if item.memory return changed }
+        Set: {}
+        _: { return changed }
+    }
+    if item.right == 0 || constants.has(item.right) {
+        const value = if item.right == 0 { item.literal } else { constants.values.at(item.right) }
+        if constants.has(item.left) {
+            const left = constants.values.at(item.left)
+            if irWorkOut(&item, left, value) return true
+        }
+        if item.right != 0 && irTakesLiteral(&item, value) {
+            item.right = 0
+            item.literal = value
+            changed = true
+        }
+        return changed
+    }
+    if !constants.has(item.left) || !irCommutes(item.operation) return changed
+    const value = constants.values.at(item.left)
+    if !irTakesLiteral(&item, value) return changed
+    item.left = item.right
+    item.right = 0
+    item.literal = value
+    true
+}
+
+fn irHoldLiteral(&item irInstruction, value u64) void {
+    item = irInstruction {
+        operation = .Copy
+        target = item.target
+        literal = value
+        spot = item.spot
+        site = item.site
+    }
+}
+
+fn irCommutes(operation irOperation) bool {
+    match operation {
+        Add: true
+        Multiply: true
+        And: true
+        Or: true
+        Xor: true
+        _: false
+    }
+}
+
+/// Whether the literal form of an instruction costs no more than the register.
+fn irTakesLiteral(&item irInstruction, value u64) bool {
+    match item.operation {
+        Multiply: item.trap == 0 && value > 1 && value < 0x80000000
+        ShiftLeft: value < 64
+        ShiftRight: value < 64
+        _: irFitsImmediate(value, item.wide) && (item.wide || value < 0x80000000)
+    }
+}
+
+/// Work out an instruction on two literals. Only values that are far from every
+/// limit fold, so that a check still fails where it did.
+fn irWorkOut(&item irInstruction, left u64, right u64) bool {
+    if left > 0x7fffffff || right > 0x7fffffff return false
+    const value u64 = match item.operation {
+        Add: left + right
+        Subtract: {
+            if left < right return false
+            left - right
+        }
+        Multiply: left * right
+        And: left & right
+        Or: left | right
+        Xor: left ^ right
+        ShiftLeft: {
+            if right > 31 return false
+            left << right
+        }
+        ShiftRight: {
+            if right > 31 return false
+            left >> right
+        }
+        Check: {
+            const fails = irCompares(item.trap, left, right) else { return false }
+            if fails return false
+            item = irInstruction { operation = .Empty }
+            return true
+        }
+        Branch: {
+            const holds = irCompares(item.condition, left, right) else { return false }
+            item = irInstruction {
+                operation = .Jump
+                taken = if holds { item.taken } else { item.other }
+                spot = item.spot
+                site = item.site
+            }
+            return true
+        }
+        Set: {
+            const holds = irCompares(item.condition, left, right) else { return false }
+            if holds { 1 } else { 0 }
+        }
+        _: { return false }
+    }
+    if !item.wide && value > 0x7fffffff return false
+    irHoldLiteral(&item, value)
+    true
+}
+
+/// The outcome of a condition for two literals that no sign bit touches.
+fn irCompares(condition u64, left u64, right u64) Option<bool> {
+    const code = condition % 16
+    if code == 2 || code == 12 return .Some(left < right)
+    if code == 3 || code == 13 return .Some(left >= right)
+    if code == 4 return .Some(left == right)
+    if code == 5 return .Some(left != right)
+    if code == 6 || code == 14 return .Some(left <= right)
+    if code == 7 || code == 15 return .Some(left > right)
+    .None
+}

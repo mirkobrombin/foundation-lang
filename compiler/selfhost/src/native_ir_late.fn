@@ -1,0 +1,189 @@
+package foundation.compiler
+
+/// How a new value waits until the old one has left its place.
+enum irLate {
+    // The value needs storage of its own until then.
+    Kept
+    // Nothing that is still to come can change what the value reads.
+    Ready
+    // The payload of a variant waits in a register.
+    Held(irValue)
+}
+
+fn irWaitsWell(late irLate) bool {
+    match late { Kept: false _: true }
+}
+
+/// Whether reading a place changes no local and leaves the function only by a panic.
+fn irQuietPlace(&function firFunction, id u64, depth u64) bool {
+    if depth > 32 return false
+    match nativeOperand(&function, id) {
+        Field(item): irQuietPlace(&function, item.base, depth + 1)
+        Index(item): {
+            irNamesPlace(&function, item.base) && irQuietPlace(&function, item.base, depth + 1) &&
+                irQuiet(&function, item.index, depth + 1)
+        }
+        _: irQuiet(&function, id, depth)
+    }
+}
+
+/// Evaluate what a variant needs before it goes to its place.
+fn irPrepareLate(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irLate> {
+    const item = match nativeOperand(&function, id) {
+        EnumValue(found): found
+        _: { return .Some(.Kept) }
+    }
+    const payload = item.payload else { return .Some(.Ready) }
+    var type = cExpressionTypeAt(&function, payload)
+    if irTagPayload(&machine, &type) return .Some(.Kept)
+    match irCarrierOf(&machine, &program, &type) {
+        Word(kind): {
+            discard kind
+            const word = irWord(&b, &machine, &program, &function, payload) else { return .None }
+            .Some(.Held(b.hold(word)))
+        }
+        Memory(storage): {
+            discard storage
+            const local = match nativeOperand(&function, payload) {
+                Move(found): found.local
+                _: { return .Some(.Kept) }
+            }
+            .Some(match b.binding(local) { Place(origin): { discard origin irLate.Ready } _: irLate.Kept })
+        }
+        _: .Some(.Kept)
+    }
+}
+
+/// Write a prepared variant to its place.
+fn irFinishLate(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    declaration u64,
+    late irLate,
+    place irMemory
+) bool {
+    const item = match nativeOperand(&function, id) {
+        EnumValue(found): found
+        _: { return false }
+    }
+    const word = match late {
+        Held(found): found
+        _: { return irConstructVariant(&b, &machine, &program, &function, item, declaration, place) }
+    }
+    const payload = item.payload else { return false }
+    const width = irWidth(firExpressionTypeKind(&function, payload))
+    irStore(&b, irShifted(place, cU64At(&machine.variantOffsets, declaration)), width, word)
+    irStore(&b, place, 4, irValue { literal = item.variant })
+    true
+}
+
+fn irSameMemory(left irMemory, right irMemory) bool {
+    left.frame == right.frame && left.displacement == right.displacement &&
+        left.base.register == right.base.register &&
+        left.base.literal == right.base.literal && left.index.register == 0 &&
+        right.index.register == 0 && left.index.literal == right.index.literal
+}
+
+/// The returns in some statements, apart from those inside expressions.
+fn irCountReturns(&function firFunction, block u64, until u64, depth u64) u64 {
+    if depth > 32 return 0
+    var body = firBlockAt(&function, block)
+    var count u64 = 0
+    var i u64 = 0
+    while i < until && i < body.statements.len() {
+        const key = cU64At(&body.statements, i)
+        i += 1
+        const firStatement { value as statement span } = firStatementAt(&function, key)
+        discard span
+        const every u64 = 0xffffffff
+        match statement {
+            ReturnValue(item): { discard item count += 1 }
+            IfValue(item): {
+                count += irCountReturns(&function, item.thenBlock, every, depth + 1)
+                match item.elseBlock {
+                    Some(other): { count += irCountReturns(&function, other, every, depth + 1) }
+                    None: {}
+                }
+            }
+            WhileValue(item): { count += irCountReturns(&function, item.body, every, depth + 1) }
+            ScopedBlock(inner): { count += irCountReturns(&function, inner, every, depth + 1) }
+            UnsafeValue(item): { count += irCountReturns(&function, item.body, every, depth + 1) }
+            _: {}
+        }
+    }
+    count
+}
+
+fn irReturnsLocal(&function firFunction, key u64, local u64) bool {
+    const firStatement { value as statement span } = firStatementAt(&function, key)
+    discard span
+    const returned = match statement {
+        ReturnValue(item): item.value
+        _: { return false }
+    }
+    const id = returned else { return false }
+    match nativeOperand(&function, id) {
+        Move(item): item.local == local
+        Local(item): item.local == local
+        Read(item): item.local == local
+        _: false
+    }
+}
+
+/// Where a local can live when the function ends by returning it and leaves by no
+/// other way once it exists: in the place of the result.
+fn irResultHome(
+    &b irBuilder,
+    &machine nativeMachine,
+    &function firFunction,
+    local u64,
+    storage nativeStorage
+) Option<irMemory> {
+    if b.holder != 0 || function.taskFunction || irReleased(&b, local) return .None
+    const place = match b.result {
+        Memory(found): { if b.depth == 0 { return .None } found }
+        Word(register): {
+            if b.depth != 0 || !nativeIndirectResult(&machine, &function.returnType) return .None
+            irBehind(irValue { register = register })
+        }
+        _: { return .None }
+    }
+    // The caller promises no more than this for every result.
+    if storage.alignment > 8 return .None
+    const body = function.body
+    var block = firBlockAt(&function, body)
+    const count = block.statements.len()
+    if count < 2 || !irReturnsLocal(&function, cU64At(&block.statements, count - 1), local) {
+        return .None
+    }
+    var i u64 = 0
+    while i < count {
+        const firStatement { value as statement span } =
+            firStatementAt(&function, cU64At(&block.statements, i))
+        discard span
+        const found = match statement { Variable(item): item.local == local _: false }
+        if found break
+        i += 1
+    }
+    if i == count return .None
+    var returns u64 = 0
+    var k u64 = 0
+    while k < function.statements.len() {
+        const firStatement { value as statement span } = firStatementAt(&function, k)
+        discard span
+        if match statement { ReturnValue(item): { discard item true } _: false } { returns += 1 }
+        k += 1
+    }
+    // Every return but the last comes before the local.
+    if returns != irCountReturns(&function, body, i, 0) + 1 return .None
+    .Some(place)
+}

@@ -4,7 +4,7 @@ package foundation.compiler
 /// Block zero is the continuation. Values outside the domain always trap.
 struct firDispatch {
     limit u64 = 0
-    destinations own arena<u64> = newArena<u64>()
+    destinations wordTable = newWordTable()
     edges own arena<firDispatchEdge> = newArena<firDispatchEdge>()
     guarded bool = false
 }
@@ -45,7 +45,7 @@ struct firResumeDispatch {
     }
 }
 
-fn firDispatchPlan($input own arena<u64>, blocks u64) firDispatch {
+fn firDispatchPlan($input wordTable, blocks u64) firDispatch {
     var destinations = input
     const limit = destinations.len()
     var edges = newArena<firDispatchEdge>()

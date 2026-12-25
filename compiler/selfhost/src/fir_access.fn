@@ -45,6 +45,12 @@ struct firGlance {
     contractOperand Option<u64> = .None
     call bool = false
     layoutQuery bool = false
+    // The value that a field or an element belongs to.
+    base Option<u64> = .None
+    field bool = false
+    dereference bool = false
+    // The local that holds the function of a call.
+    called Option<u64> = .None
 }
 
 fn firGlanceValue(&value firExpressionValue) firGlance {
@@ -58,7 +64,16 @@ fn firGlanceValue(&value firExpressionValue) firGlance {
             implicitRead = item.implicitRead
         }
         ContractValue(item): firGlance { contractOperand = .Some(item.value) }
-        Call(item): firGlance { call = true layoutQuery = firLayoutKind(item.kind) }
+        Call(item): {
+            var called Option<u64> = .None
+            if cCallKindFunctionValue(item.kind) { called = .Some(item.local) }
+            firGlance { call = true layoutQuery = firLayoutKind(item.kind) called = called }
+        }
+        Field(item): firGlance { base = .Some(item.base) field = true }
+        Index(item): firGlance { base = .Some(item.base) }
+        Unary(item): firGlance {
+            dereference = match item.operation { Dereference: true _: false }
+        }
         _: firGlance {}
     }
 }

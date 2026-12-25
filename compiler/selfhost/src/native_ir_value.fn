@@ -178,23 +178,7 @@ fn irPointer(
                 const index = irWord(&b, &machine, &program, &function, sum.right) else {
                     return .None
                 }
-                if index.register != 0 && scale <= 8 && (scale & (scale - 1)) == 0 {
-                    return .Some(irMemory { base = base index = index scale = scale })
-                }
-                if index.register != 0 {
-                    const offset = b.define(irInstruction {
-                        operation = .Multiply
-                        left = index.register
-                        literal = scale
-                    })
-                    return .Some(irMemory { base = base index = offset })
-                }
-                if index.literal < 65536 {
-                    return .Some(irMemory { base = base displacement = index.literal * scale })
-                }
-                if scale > 8 || (scale & (scale - 1)) != 0 return .None
-                const held = irMaterialize(&b, index)
-                return .Some(irMemory { base = base index = held scale = scale })
+                return .Some(irElement(&b, irBehind(base), index, scale))
             }
         }
         _: {}
@@ -389,6 +373,8 @@ fn irShift(
         literal = count.literal
     })
     if !up return .Some(shifted)
+    // A single bit stays inside every unsigned word.
+    if !signed && value.register == 0 && value.literal <= 1 return .Some(shifted)
     // Shifting back must reproduce the original operand.
     const restored = b.define(irInstruction {
         operation = .ShiftRight
@@ -922,15 +908,12 @@ fn irPointerSum(
         const right = irWord(&b, &machine, &program, &function, sum.right) else { return .None }
         const amount = irMaterialize(&b, right)
         const index = b.define(irInstruction { operation = .Negate left = amount.register })
-        if scale > 8 || (scale & (scale - 1)) != 0 {
-            const offset = b.define(irInstruction {
-                operation = .Multiply
-                left = index.register
-                literal = scale
-            })
-            return .Some(irAddress(&b, irMemory { base = left index = offset }))
-        }
-        return .Some(irAddress(&b, irMemory { base = left index = index scale = scale }))
+        const scaled = irScaleIndex(&b, index, scale)
+        return .Some(irAddress(&b, irMemory {
+            base = left
+            index = scaled.index
+            scale = scaled.scale
+        }))
     }
     var pointer = cExpressionTypeAt(&function, sum.left)
     const known = irStride(&machine, &program, &pointer) != 0

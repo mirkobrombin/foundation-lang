@@ -68,17 +68,13 @@ fn importTokenText(&tokens arena<token>, index u64) String {
     result
 }
 
-fn importArenaAt(&values arena<u64>, index u64) u64 {
-    const value = match values.take(index) {
-        None: panic("offset slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+fn importArenaAt(&values wordTable, index u64) u64 {
+    const value = values.at(index)
     value
 }
 
-fn importLineStarts(source String) own arena<u64> {
-    var result = newArena<u64>()
+fn importLineStarts(source String) wordTable {
+    var result = newWordTable()
     discard result.add(0)
     var offset u64 = 0
     while offset < text.ByteLen(source) {
@@ -90,12 +86,12 @@ fn importLineStarts(source String) own arena<u64> {
     result
 }
 
-fn importLineStart(&starts arena<u64>, line u64) u64 {
+fn importLineStart(&starts wordTable, line u64) u64 {
     if line == 0 || line > starts.len() return 0
     importArenaAt(&starts, line - 1)
 }
 
-fn importLineEnd(&starts arena<u64>, line u64, size u64) u64 {
+fn importLineEnd(&starts wordTable, line u64, size u64) u64 {
     if line < starts.len() return importArenaAt(&starts, line)
     size
 }
@@ -169,7 +165,7 @@ fn importAliasFor(declaration importDeclaration) String {
 fn importRanges(
     &source program,
     &tokens arena<token>,
-    &starts arena<u64>,
+    &starts wordTable,
     size u64
 ) Option<own arena<importRange>> {
     var result = newArena<importRange>()
@@ -268,7 +264,7 @@ fn importUsedAliases(
 fn importPackageLineEnd(
     &source program,
     &tokens arena<token>,
-    &starts arena<u64>,
+    &starts wordTable,
     size u64
 ) u64 {
     if !source.hasPackageDeclaration return 0

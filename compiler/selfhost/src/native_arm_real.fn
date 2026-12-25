@@ -86,6 +86,8 @@ fn armWriteReal(&w armWriter, &machine nativeMachine, item irInstruction) bool {
         Subtract: armRealSum(&w, &machine, item)
         Multiply: armRealSum(&w, &machine, item)
         Divide: armRealSum(&w, &machine, item)
+        Least: armRealChoice(&w, &machine, item, 4)
+        Most: armRealChoice(&w, &machine, item, 12)
         Negate: armRealChange(&w, &machine, item)
         Root: armRealChange(&w, &machine, item)
         Floor: armRealChange(&w, &machine, item)
@@ -127,6 +129,23 @@ fn armRealSum(&w armWriter, &machine nativeMachine, item irInstruction) void {
     const right = armRealOperand(&w, &machine, item, 31)
     const target = armTargetReal(&w, item.target)
     arm(&machine, armRealAlu(item.operation, target, left, right) ^ armPrecision(item.width))
+    armKeepReal(&w, &machine, item.target, target)
+}
+
+/// Compare two floats and keep the left one if the condition holds.
+fn armRealChoice(
+    &w armWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    condition u64
+) void {
+    const left = armSourceReal(&w, &machine, item.left, 30)
+    const right = armRealOperand(&w, &machine, item, 31)
+    const target = armTargetReal(&w, item.target)
+    const single = armPrecision(item.width)
+    arm(&machine, armRealCompare(left, right) ^ single)
+    // fcsel target, left, right, condition
+    arm(&machine, (0x1e600c00 | (right << 16) | (condition << 12) | (left << 5) | target) ^ single)
     armKeepReal(&w, &machine, item.target, target)
 }
 

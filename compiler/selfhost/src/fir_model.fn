@@ -94,7 +94,7 @@ struct firStringExpression {
 }
 
 struct firArrayExpression {
-    elements own arena<u64>
+    elements wordTable
 }
 
 struct firLocalExpression {
@@ -111,7 +111,7 @@ struct firMoveExpression {
 
 struct firFunctionValueExpression {
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
 }
 
 struct firClosureCapture {
@@ -144,25 +144,25 @@ struct firBinaryExpression {
 struct firCallExpression {
     kind firCallKind
     function u64
-    typeArguments own arena<semanticType>
-    arguments own arena<u64>
-    argumentDrops own arena<bool>
+    typeArguments arena<semanticType>
+    arguments wordTable
+    argumentDrops flagTable
     contractID u64
     method u64
     local u64
-    argumentParameters own arena<u64>
+    argumentParameters wordTable
     argumentsChecked bool = false
-    argumentSources arena<u64> = arena<u64> { root = .None length = 0 }
+    argumentSources wordTable = newWordTable()
     constrainedType semanticType
-    fieldPath own arena<u64> = newArena<u64>()
+    fieldPath wordTable = newWordTable()
 }
 
 struct firContractMethodTarget {
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
     contractDefault bool
     defaultContract semanticType
-    delegatePath own arena<u64>
+    delegatePath wordTable
 }
 
 struct firContractExpression {
@@ -211,18 +211,18 @@ struct firTaskWaitExpression {
 
 struct firBlockingCallExpression {
     function u64
-    arguments own arena<u64>
-    argumentStorages own arena<u64>
+    arguments wordTable
+    argumentStorages wordTable
     resultStorage Option<u64>
-    argumentParameters own arena<u64>
+    argumentParameters wordTable
 }
 
 struct firCallbackCallExpression {
     function u64
-    arguments own arena<u64>
-    argumentStorages own arena<u64>
+    arguments wordTable
+    argumentStorages wordTable
     resultStorage u64
-    argumentParameters own arena<u64>
+    argumentParameters wordTable
 }
 
 struct firChannelExpression {
@@ -262,7 +262,7 @@ struct firMatchArm {
     guard Option<u64>
     block u64
     expression Option<u64>
-    drops own arena<u64>
+    drops wordTable
 }
 
 struct firMatchExpression {
@@ -379,7 +379,7 @@ struct firDiscardStatement {
 
 struct firReturnStatement {
     value Option<u64>
-    drops own arena<u64>
+    drops wordTable
 }
 
 struct firIfStatement {
@@ -404,11 +404,11 @@ struct firForStatement {
 }
 
 struct firBreakStatement {
-    drops own arena<u64>
+    drops wordTable
 }
 
 struct firContinueStatement {
-    drops own arena<u64>
+    drops wordTable
 }
 
 struct firUnsafeStatement {
@@ -465,8 +465,8 @@ struct firStatement {
 }
 
 struct firBlock {
-    statements own arena<u64>
-    drops own arena<u64>
+    statements wordTable
+    drops wordTable
 }
 
 struct firLocal {
@@ -481,14 +481,14 @@ struct firLocal {
 }
 
 struct firStateTransitionFunction {
-    sourceVariants own arena<u64>
+    sourceVariants wordTable
     destinationVariant u64
     destinationParameter Option<u64>
     timeoutNanoseconds Option<u64>
 }
 
 struct firStateTimeoutFunction {
-    sourceVariants own arena<u64>
+    sourceVariants wordTable
     nanoseconds u64
 }
 
@@ -500,10 +500,10 @@ enum firWorkflowKind {
 struct firWorkflowStep {
     name String
     function u64
-    typeArguments own arena<semanticType>
+    typeArguments arena<semanticType>
     attempts u64
     compensation Option<u64>
-    compensationTypeArguments own arena<semanticType>
+    compensationTypeArguments arena<semanticType>
 }
 
 struct firWorkflowFunction {
@@ -525,8 +525,8 @@ struct firFunction {
     generic bool
     typeParameterCount u64
     returnType semanticType
-    parameters own arena<u64>
-    readParameters own arena<bool>
+    parameters wordTable
+    readParameters flagTable
     locals own arena<firLocal>
     expressions own arena<own firExpression>
     statements own arena<own firStatement>
@@ -559,7 +559,7 @@ struct firFunction {
     sharedExport bool = false
     stableSymbol String = ""
     specializationHash u64 = 0
-    provedChecks own arena<bool> = newArena<bool>()
+    provedChecks flagTable = newFlagTable()
 }
 
 struct firStructField {
@@ -583,12 +583,12 @@ struct firStruct {
     sourceSpan sourceSpan
     typeParameterCount u64
     fields own arena<firStructField>
-    implementations own arena<semanticType>
+    implementations arena<semanticType>
     exported bool
     dropFunction Option<u64>
     attributes own arena<firAttributeUse>
     serviceType bool
-    implementationDelegates own arena<Option<u64>>
+    implementationDelegates optionalTable
     cLayout bool = false
     packed bool = false
     alignment u64 = 0
@@ -617,14 +617,14 @@ struct firContractMethod {
     receiver firReceiverKind
     name String
     returnType semanticType
-    parameters own arena<semanticType>
-    readParameters own arena<bool>
+    parameters arena<semanticType>
+    readParameters flagTable
     parameterNames own arena<String>
     exported bool
     attributes own arena<firAttributeUse>
     parameterAttributes own arena<own arena<firAttributeUse>>
     originContract u64
-    originArguments own arena<semanticType>
+    originArguments arena<semanticType>
     defaultFunction Option<u64>
 }
 
@@ -634,7 +634,7 @@ struct firContract {
     methodList own arena<firContractMethod>
     exported bool
     attributes own arena<firAttributeUse>
-    parents own arena<semanticType>
+    parents arena<semanticType>
 }
 
 struct firProgram {
@@ -678,8 +678,8 @@ fn newFirFunction() firFunction {
         generic = false
         typeParameterCount = 0
         returnType = invalidSemanticType()
-        parameters = newArena<u64>()
-        readParameters = newArena<bool>()
+        parameters = newWordTable()
+        readParameters = newFlagTable()
         locals = newArena<firLocal>()
         expressions = newArena<own firExpression>()
         statements = newArena<own firStatement>()
@@ -705,7 +705,7 @@ fn newFirFunction() firFunction {
         stateTimeout = stateTimeout
         constructor = false
         typeParameterConstraints = newArena<Option<semanticType>>()
-        provedChecks = newArena<bool>()
+        provedChecks = newFlagTable()
     }
 }
 

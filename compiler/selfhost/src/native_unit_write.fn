@@ -4,18 +4,12 @@ import std.bytes
 import std.text
 
 struct nativeUnitWriter {
-    data own bytes.Builder
+    data byteTable
     layout nativeUnitLayout
 
     fn word(&self, value u64) bool {
-        if value > 0xffffffff return false
-        var rest = value
-        var i u64 = 0
-        while i < 4 {
-            self.data.WriteByte(rest % 256) else error { discard error return false }
-            rest = rest / 256
-            i += 1
-        }
+        if value > 0xffffffff || self.data.length > nativeUnitLimit() - 4 return false
+        self.data.word(value, 4)
         true
     }
 
@@ -23,7 +17,7 @@ struct nativeUnitWriter {
         const length = text.ByteLen(value)
         if length > nativeUnitLimit() || !self.word(length) return false
         const encoded = bytes.FromText(value)
-        self.data.Write(encoded) else error { discard error return false }
+        self.data.append(encoded)
         true
     }
 
@@ -102,10 +96,10 @@ struct nativeUnitWriter {
             var rest = values.at(i)
             i += 1
             while rest >= 128 {
-                self.data.WriteByte((rest & 127) | 128) else error { discard error return false }
+                self.data.word((rest & 127) | 128, 1)
                 rest = rest >> 7
             }
-            self.data.WriteByte(rest) else error { discard error return false }
+            self.data.word(rest, 1)
         }
         true
     }
@@ -195,7 +189,7 @@ fn nativeEncodeUnit(
 ) Option<own bytes.Bytes> {
     const size = unit.code.Len() else error { discard error return .None }
     if unit.entry >= size || size > nativeUnitLimit() return .None
-    const data = bytes.NewBuilder(nativeUnitLimit()) else error { discard error return .None }
+    const data = newByteTable()
     var writer = nativeUnitWriter {
         data = data
         layout = nativeUnitLayout { size = size entry = unit.entry arm = arm }
@@ -204,11 +198,12 @@ fn nativeEncodeUnit(
     const lined u64 = if unit.lined { 1 } else { 0 }
     if !writer.word(nativeUnitMagic()) || !writer.word(unit.entry) return .None
     if !writer.word(factory) || !writer.word(lined) || !writer.word(size) return .None
-    writer.data.Write(unit.code) else error { discard error return .None }
+    writer.data.append(unit.code)
     var sites = replace unit.sites with nativeSites {}
     const encoded = writer.sites(unit.code, &sites, &keys)
     unit.sites = sites
     if !encoded return .None
-    const result = writer.data.Finish() else error { discard error return .None }
+    if writer.data.length > nativeUnitLimit() return .None
+    const result = writer.data.bytes() else { return .None }
     .Some(result)
 }

@@ -41,13 +41,10 @@ fn irBlindSite(&function firFunction, item firLetElseStatement) Option<irChecked
     var uses u64 = 0
     var i u64 = 0
     while i < function.expressions.len() {
-        const found = match nativeOperand(&function, i) {
-            Local(leaf): leaf.local == item.errorLocal
-            Read(leaf): leaf.local == item.errorLocal
-            Move(leaf): leaf.local == item.errorLocal
-            _: false
+        match firGlanceAt(&function, i).local {
+            Some(local): { if local == item.errorLocal { uses += 1 } }
+            None: {}
         }
-        if found { uses += 1 }
         i += 1
     }
     i = 0

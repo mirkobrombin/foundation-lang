@@ -88,7 +88,7 @@ fn irKeepClosure(
     const parts = irParameterParts(&b, &function, 0) else { return false }
     var words = parts
     const handle = irRuntimeCall(&b, "fdn_shared_open", &words, true)
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     irDepart(&b, &machine, &program, &function, handle, irValue {}, true, &drops)
 }
 
@@ -111,7 +111,7 @@ fn irVisitClosure(
     discard words.add(handle)
     const code = irRuntimeCall(&b, invoke, &words, true)
     const context = irRuntimeCall(&b, environment, &words, true)
-    var types = newArena<semanticType>()
+    var types = emptyArena<semanticType>()
     discard types.add($type)
     var values = newArena<irPassed>()
     discard values.add(visitor)
@@ -123,7 +123,7 @@ fn irVisitClosure(
     const called = irPublicCall(&b, &machine, &program, entry, .Some(context), &types, &values,
         &extra, &nothing, .Nothing, .None) else { return false }
     discard called
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     irDepart(&b, &machine, &program, &function, irValue {}, irValue {}, false, &drops)
 }
 
@@ -149,7 +149,7 @@ fn irLocalValue(
     }
     const symbol = if install { "fdn_local_install" } else { "fdn_local_find" }
     const handle = irRuntimeCall(&b, symbol, &words, true)
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     irDepart(&b, &machine, &program, &function, handle, irValue {}, true, &drops)
 }
 
@@ -168,7 +168,7 @@ fn irStateTest(
     &machine nativeMachine,
     local u64,
     declaration u64,
-    &variants arena<u64>,
+    &variants wordTable,
     yes u64,
     no u64
 ) bool {
@@ -270,7 +270,7 @@ fn irTimeout(
     const local = plan.local
     const id = plan.machine.declaration
     if !irStateTest(&b, &machine, local, id, &timer.sourceVariants, yes, no) return false
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     b.begin(yes)
     const duration = b.define(irInstruction { operation = .Copy literal = timer.nanoseconds })
     if !irDepart(&b, &machine, &program, &function, irValue { literal = 1 }, duration, true, &drops) {
@@ -442,7 +442,7 @@ fn irWorkflow(
     var errorType = copySemanticType(&workflow.errorType)
     const error = irMessageStorage(&machine, &program, &errorType) else { return false }
     const done = b.reserve(b.weight, false)
-    var failures = newArena<u64>()
+    var failures = newWordTable()
     var previous = nativeStorage { stride = 0 }
     var index u64 = 0
     while index < workflow.steps.len() {
@@ -495,7 +495,7 @@ fn irWorkflow(
         }
     }
     b.begin(done)
-    var drops = newArena<u64>()
+    var drops = newWordTable()
     if pointer.register != 0 {
         return irDepart(&b, &machine, &program, &function, pointer, irValue {}, true, &drops)
     }
@@ -558,7 +558,7 @@ fn irCompensate(
     &machine nativeMachine,
     &program firProgram,
     &workflow firWorkflowFunction,
-    &failures arena<u64>,
+    &failures wordTable,
     input irMemory,
     failure irMemory,
     done u64

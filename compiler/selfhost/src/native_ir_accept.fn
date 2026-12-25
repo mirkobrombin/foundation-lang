@@ -55,10 +55,7 @@ fn irNamed(found Option<u64>) bool {
 /// Call a mathematical function directly when a local names it. Such a
 /// function never enters a frame, so traces stay the same.
 fn irFoldNamedCall(&program firProgram, &function firFunction, id u64) void {
-    const local = match nativeOperand(&function, id) {
-        Call(call): { if !cCallKindFunctionValue(call.kind) { return } call.local }
-        _: { return }
-    }
+    const local = firGlanceAt(&function, id).called else { return }
     const target = irNamedOperation(&program, &function, local) else { return }
     const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
     const firExpression { value type span } = taken
@@ -140,7 +137,7 @@ fn irAcceptedCall(
     const selected = program.functions.take(call.function) else { return false }
     var callee = selected
     const accepted = if callee.hasBody {
-        irInlinable(&machine, &program, &callee, level + 1)
+        irInlinable(&machine, &program, call.function, &callee, level + 1)
     } else {
         guarded && !machine.library && irOrdinaryFunction(&callee) &&
             callee.returnType.kind != .StructValue
@@ -300,17 +297,28 @@ fn irAcceptedFunction(
 
 /// An inlined body enters no frame. What it calls must be inlined as well,
 /// need no frame, or be an import. Where frames open for such a call, it must be
-/// on a slow path.
+/// on a slow path. The answer is the same wherever the call is: a function that
+/// comes back to itself is refused from every side.
 fn irInlinable(
     &machine nativeMachine,
     &program firProgram,
+    id u64,
     &callee firFunction,
     level u64
 ) bool {
-    if level > 4 || callee.expressions.len() > 160 || callee.statements.len() > 40 ||
+    if level > irInlineDepth() || callee.expressions.len() > 160 || callee.statements.len() > 40 ||
         callee.returnType.kind == .Never || callee.closure return false
-    irAcceptedFunction(&machine, &program, &callee, level)
+    const at = id * irInlineDepth() + level - 1
+    while machine.judged.len() <= at { discard machine.judged.add(0) }
+    const known = machine.judged.at(at)
+    if known != 0 return known == 2
+    const accepted = irAcceptedFunction(&machine, &program, &callee, level)
+    machine.judged.set(at, if accepted { 2 } else { 1 })
+    accepted
 }
+
+/// How many bodies can lie inside each other.
+fn irInlineDepth() u64 { 4 }
 
 fn irCallsFunction(&function firFunction, block u64) bool {
     var body = firBlockAt(&function, block)

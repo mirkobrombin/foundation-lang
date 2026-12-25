@@ -60,7 +60,7 @@ fn firInstanceFunction(
 struct firCacheNames {
     values own arena<String> = newArena<String>()
     lookup own semanticSymbolTable = newSemanticSymbolTable()
-    unique own arena<bool> = newArena<bool>()
+    unique flagTable = newFlagTable()
 
     fn bind(&self, $names own arena<String>) void {
         self.values = names
@@ -71,7 +71,7 @@ struct firCacheNames {
             const usable = match insertSemanticSymbol(&self.lookup, item, i) {
                 None: true
                 Some(first): {
-                    setArenaValue<bool>(&self.unique, first, false)
+                    self.unique.set(first, false)
                     false
                 }
             }

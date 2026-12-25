@@ -205,8 +205,8 @@ fn instantiateMonomorphSourceMembers(
     }
 }
 
-fn copyMonomorphArguments(&values arena<semanticType>) own arena<semanticType> {
-    var result = newArena<semanticType>()
+fn copyMonomorphArguments(&values arena<semanticType>) arena<semanticType> {
+    var result = emptyArena<semanticType>()
     var index u64 = 0
     while index < values.len() {
         discard result.add(semanticTypeArgumentOf(&values, index))
@@ -274,7 +274,7 @@ fn monomorphizeSourcePackage(&source firProgram, packageName String) own firProg
     var index u64 = 0
     while index < source.functions.len() {
         if monomorphSourceRoot(&source, index, packageName) {
-            var arguments = newArena<semanticType>()
+            var arguments = emptyArena<semanticType>()
             discard instantiateMonomorphFunction(&state, &source, index, &arguments)
         }
         index += 1

@@ -15,7 +15,7 @@ fn irBody(
     &program firProgram,
     &function firFunction,
     id u64,
-    &drops arena<u64>,
+    &drops wordTable,
     value Option<u64>,
     sink irSink
 ) bool {
@@ -101,7 +101,8 @@ fn irBindValue(
         Refused: false
         Nothing: irEffect(&b, &machine, &program, &function, item.initializer)
         Memory(storage): {
-            const slot = b.claimFor(storage)
+            const home = irResultHome(&b, &machine, &function, item.local, storage)
+            const slot = match home { Some(place): place None: b.claimFor(storage) }
             b.retain()
             b.bind(item.local, .Place(slot))
             irConstruct(&b, &machine, &program, &function, item.initializer, slot)
@@ -754,7 +755,7 @@ fn irLeave(
     &program firProgram,
     &function firFunction,
     returned Option<u64>,
-    &drops arena<u64>
+    &drops wordTable
 ) bool {
     var value = irValue {}
     var second = irValue {}
@@ -839,7 +840,7 @@ fn irDepart(
     value irValue,
     second irValue,
     present bool,
-    &drops arena<u64>
+    &drops wordTable
 ) bool {
     if !b.open return true
     const barrier = b.barrier
@@ -891,7 +892,7 @@ fn irJump(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    &drops arena<u64>,
+    &drops wordTable,
     target u64
 ) bool {
     const fence = b.fence
@@ -1069,7 +1070,7 @@ fn irReceiveMemory(
         }
         const slot = b.claimFor(storage)
         b.retain()
-        irCopyBytes(&b, place, slot, storage.stride)
+        irCopyWhole(&b, place, slot, storage)
         b.bind(local, .Place(slot))
         return
     }
@@ -1158,7 +1159,7 @@ fn irLowerWhole(
     }
     if b.open {
         if function.returnType.kind != .Void return false
-        var drops = newArena<u64>()
+        var drops = newWordTable()
         if !irLeave(&b, &machine, &program, &function, .None, &drops) return false
     }
     b.finish()

@@ -60,15 +60,11 @@ fn firExpressionListDiverges(
     &program firProgram,
     &function firFunction,
     functionID u64,
-    &values arena<u64>
+    &values wordTable
 ) bool {
     var index u64 = 0
     while index < values.len() {
-        const expression = match values.take(index) {
-            None: panic("FIR expression list slot is empty")
-            Some(found): found
-        }
-        values.restore(index, expression)
+        const expression = values.at(index)
         if firExpressionDiverges(
             &program, &function, functionID, expression) {
             return true

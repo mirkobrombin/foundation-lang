@@ -49,10 +49,7 @@ fn nativeDataBits(
         const count = if width - i < 8 - bit % 8 { width - i } else { 8 - bit % 8 }
         const mask u64 = (1 << count) - 1
         writer.byte = writer.byte | (((value >> i) & mask) << (bit % 8))
-        writer.buffer.data.SetByte(at, writer.byte) else error {
-            discard error
-            return false
-        }
+        writer.buffer.data.setLow(at, writer.byte)
         i += count
     }
     true
@@ -207,14 +204,10 @@ fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
         while machine.globalIds.len() <= item.index {
             discard machine.globalIds.add(0)
         }
-        setArenaValue<u64>(&machine.globalIds, item.index, i + 1)
+        machine.globalIds.set(item.index, i + 1)
         if item.section != "" {
             var symbol = firDataSymbolAt(&program.dataSymbols, i)
-            const target = bytes.NewBuilder(item.size) else error {
-                discard error
-                return false
-            }
-            var writer = nativeDataWriter { buffer = nativeBuffer { data = target } }
+            var writer = nativeDataWriter { buffer = nativeBuffer { data = newByteTable() limit = item.size } }
             nativeWord(&writer.buffer, 0, item.size)
             if writer.buffer.failed return false
             match replace symbol.initializer with .None {
@@ -226,8 +219,7 @@ fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
                         &constant, 0, width) return false
                 }
             }
-            const image = writer.buffer.data.Finish() else error {
-                discard error
+            const image = writer.buffer.data.bytes() else {
                 return false
             }
             item.image = .Some(image)

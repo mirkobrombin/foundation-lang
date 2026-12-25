@@ -112,8 +112,8 @@ fn applicationDerivesHost(&program firProgram) bool {
 
 fn applicationDisableBodies(
     &source program
-) own arena<bool> {
-    var result = newArena<bool>()
+) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < source.functions.len() {
         var function = match source.functions.take(index) {
@@ -130,7 +130,7 @@ fn applicationDisableBodies(
 
 fn applicationRestoreBodies(
     &source program,
-    &bodies arena<bool>
+    &bodies flagTable
 ) void {
     var index u64 = 0
     while index < source.functions.len() {
@@ -138,11 +138,7 @@ fn applicationRestoreBodies(
             None: panic("function slot is empty")
             Some(value): value
         }
-        const hasBody = match bodies.take(index) {
-            None: panic("function body state slot is empty")
-            Some(value): value
-        }
-        bodies.restore(index, hasBody)
+        const hasBody = bodies.at(index)
         function.hasBody = hasBody
         source.functions.restore(index, $function)
         index += 1

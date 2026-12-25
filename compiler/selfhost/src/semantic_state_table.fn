@@ -1,0 +1,53 @@
+package foundation.compiler
+
+/// What a function knows about the moves of its locals, one word for each.
+struct moveTable {
+    words wordTable
+
+    fn len(self) u64 { self.words.length }
+
+    fn at(&self, index u64) moveState {
+        const word = self.words.at(index)
+        if word == 0 return .Available
+        if word == 1 return .Moved
+        .MaybeMoved
+    }
+
+    fn set(&self, index u64, value moveState) void { self.words.set(index, moveWord(value)) }
+
+    fn add(&self, value moveState) u64 { self.words.add(moveWord(value)) }
+
+    fn truncate(&self, length u64) void { self.words.shrink(length) }
+
+    fn clear(&self) void { self.words.clear() }
+}
+
+/// What a function knows about the loans of its locals, one word for each.
+struct loanTable {
+    words wordTable
+
+    fn len(self) u64 { self.words.length }
+
+    fn at(&self, index u64) loanState {
+        const word = self.words.at(index)
+        if word == 0 return .None
+        if word == 1 return .View
+        .Edit
+    }
+
+    fn set(&self, index u64, value loanState) void { self.words.set(index, loanWord(value)) }
+
+    fn add(&self, value loanState) u64 { self.words.add(loanWord(value)) }
+
+    fn truncate(&self, length u64) void { self.words.shrink(length) }
+
+    fn clear(&self) void { self.words.clear() }
+}
+
+fn newMoveTable() moveTable { moveTable { words = newWordTable() } }
+
+fn newLoanTable() loanTable { loanTable { words = newWordTable() } }
+
+fn moveWord(value moveState) u64 { match value { Available: 0 Moved: 1 MaybeMoved: 2 } }
+
+fn loanWord(value loanState) u64 { match value { None: 0 View: 1 Edit: 2 } }

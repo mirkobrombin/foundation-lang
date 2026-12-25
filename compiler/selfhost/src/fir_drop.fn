@@ -4,12 +4,12 @@ import std.text
 
 struct firEnumDrop {
     dispatch firDispatch
-    payloads own arena<semanticType>
+    payloads arena<semanticType>
 }
 
 fn firEnumDropPlan(&program firProgram, id u64) firEnumDrop {
-    var destinations = newArena<u64>()
-    var payloads = newArena<semanticType>()
+    var destinations = newWordTable()
+    var payloads = emptyArena<semanticType>()
     const count = firEnumVariantCount(&program, id)
     var tag u64 = 0
     while tag < count {
@@ -36,7 +36,7 @@ fn firDropBlock(&plan firEnumDrop, block u64) Option<semanticType> {
 /// Otherwise clear the active flag, call the hook, then visit the fields.
 struct firRecordDrop {
     hook Option<u64>
-    fields own arena<u64> = newArena<u64>()
+    fields wordTable = newWordTable()
 }
 
 fn firRecordDropPlan(&program firProgram, &record firStruct) firRecordDrop {

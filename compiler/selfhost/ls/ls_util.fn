@@ -32,16 +32,12 @@ fn lsListRestore<T>(&values collections.List<T>, $items own arena<T>) void {
     }
 }
 
-fn lsU64At(&values arena<u64>, index u64) u64 {
-    const value = match values.take(index) {
-        None: panic("integer slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+fn lsU64At(&values wordTable, index u64) u64 {
+    const value = values.at(index)
     value
 }
 
-fn lsOptionU64At(&values arena<Option<u64>>, index u64) Option<u64> {
+fn lsOptionU64At(&values optionalTable, index u64) Option<u64> {
     if index >= values.len() return .None
     const value = match values.take(index) {
         None: panic("optional integer slot is empty")
@@ -51,12 +47,8 @@ fn lsOptionU64At(&values arena<Option<u64>>, index u64) Option<u64> {
     value
 }
 
-fn lsBoolAt(&values arena<bool>, index u64) bool {
-    const value = match values.take(index) {
-        None: panic("boolean slot is empty")
-        Some(found): found
-    }
-    values.restore(index, value)
+fn lsBoolAt(&values flagTable, index u64) bool {
+    const value = values.at(index)
     value
 }
 
@@ -202,8 +194,8 @@ fn lsDecimal(value u64) String {
 // A map from names to integers with hashed buckets.
 struct lsNameMap {
     keys own arena<String>
-    values own arena<u64>
-    buckets own arena<own arena<u64>>
+    values wordTable
+    buckets own arena<wordTable>
 
     fn Find(&self, key String) Option<u64> {
         const bucket = lsNameBucket(key)
@@ -279,11 +271,11 @@ fn lsNameBucket(key String) u64 {
 }
 
 fn newLsNameMap() own lsNameMap {
-    var buckets = newArena<own arena<u64>>()
+    var buckets = newArena<wordTable>()
     while buckets.len() < 1024 {
-        discard buckets.add($newArena<u64>())
+        discard buckets.add($newWordTable())
     }
-    own lsNameMap { keys = newArena<String>() values = newArena<u64>() buckets = buckets }
+    own lsNameMap { keys = newArena<String>() values = newWordTable() buckets = buckets }
 }
 
 // Spells a semantic type kind the way the compiler names it in messages.

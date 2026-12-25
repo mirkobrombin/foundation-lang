@@ -167,20 +167,17 @@ test "ARM64 floats match the GNU assembler" {
 }
 
 test "cached code names its own parts wherever it lands" {
-    const builder = bytes.NewBuilder(64) else error { discard error panic("the buffer failed") }
-    var buffer = nativeBuffer { data = builder }
-    var made = nativeMachine { stream = buffer arm = true }
+    var made = nativeMachine { stream = nativeBuffer { data = newByteTable() limit = 65536 } arm = true }
     // adrp x16,0; add x2,x16,0; ret; ret
     arm(&made, 0x90000010)
     arm(&made, 0x91000202)
     arm(&made, 0xd65f03c0)
     arm(&made, 0xd65f03c0)
-    const code = made.stream.data.Finish() else error { discard error panic("the buffer failed") }
+    const code = made.stream.data.bytes() else { panic("the buffer failed") }
     var sites = nativeSites {}
     discard sites.parts.add(nativePartSite { offset = 0 target = 12 })
     var unit = nativeUnit { code = code sites = sites entry = 8 factory = false }
-    const output = bytes.NewBuilder(8192) else error { discard error panic("the buffer failed") }
-    var machine = nativeMachine { stream = nativeBuffer { data = output } arm = true }
+    var machine = nativeMachine { stream = nativeBuffer { data = newByteTable() limit = 65536 } arm = true }
     var i u64 = 0
     while i < 1022 {
         arm(&machine, 0xd503201f)
@@ -192,8 +189,54 @@ test "cached code names its own parts wherever it lands" {
     expect(site.offset == 4088)
     expect(site.target == 4100)
     nativePointAt(&machine, site.offset, site.target)
-    const placed = machine.stream.data.Finish() else error { discard error panic("the buffer failed") }
+    const placed = machine.stream.data.bytes() else { panic("the buffer failed") }
     // adrp x16,1; add x2,x16,4
     expect(nativeUnitWord(placed, 4088) == 0xb0000010)
     expect(nativeUnitWord(placed, 4092) == 0x91001202)
+}
+
+fn tableWord(&table byteTable, value u64) void { table.word(value, 4) }
+
+/// Three texts, the caller and whether the function enters C.
+fn tableFunction(&table byteTable, caller u64) void {
+    table.word(0, 12)
+    tableWord(&table, caller)
+    tableWord(&table, 0)
+}
+
+fn tablePlace(&table byteTable, function u64) void {
+    tableWord(&table, function)
+    table.word(0, 8)
+}
+
+fn tableHolds(&table byteTable) bool {
+    const code = table.bytes() else { panic("the buffer failed") }
+    var layout = nativeUnitLayout { size = table.length entry = table.length }
+    layout.table(code, 0, table.length)
+}
+
+test "a cached table of call places leads back to its own function" {
+    var table = newByteTable()
+    tablePlace(&table, 12)
+    tableFunction(&table, 0)
+    expect(tableHolds(&table))
+    // A place in an inlined function whose caller comes next.
+    tablePlace(&table, 44)
+    tableFunction(&table, 64)
+    expect(!tableHolds(&table))
+    tablePlace(&table, 12)
+    expect(tableHolds(&table))
+    // Another function that the same place calls.
+    tablePlace(&table, 88)
+    tableFunction(&table, 64)
+    expect(tableHolds(&table))
+}
+
+test "a cached table of call places has no circle" {
+    var table = newByteTable()
+    tablePlace(&table, 12)
+    tableFunction(&table, 0)
+    tablePlace(&table, 44)
+    tableFunction(&table, 32)
+    expect(!tableHolds(&table))
 }

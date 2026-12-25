@@ -605,7 +605,7 @@ fn cEmitStructExpression(
 ) cEmittedExpression {
     var result = cEmitted("", false)
     var values = newArena<String>()
-    var fields = newArena<u64>()
+    var fields = newWordTable()
     var spans = newArena<sourceSpan>()
     const mark = state.construction.mark()
     var index u64 = 0
@@ -659,11 +659,7 @@ fn cEmitStructExpression(
     }
     index = 0
     while index < values.len() {
-        const field = match fields.take(index) {
-            None: panic("C struct field slot is empty")
-            Some(found): found
-        }
-        fields.restore(index, field)
+        const field = fields.at(index)
         const selected = match values.take(index) {
             None: panic("C struct value slot is empty")
             Some(found): found

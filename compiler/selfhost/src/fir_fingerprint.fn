@@ -1,7 +1,6 @@
 package foundation.compiler
 
 import std.bytes
-import std.format
 import std.text
 
 enum firCacheEdge {
@@ -37,21 +36,17 @@ struct firCacheIndex {
     epoch u64 = 0
 }
 
-/// Numbers are delimited and strings are byte counted. Dense IDs are
+/// Strings are hashed as they come. The numbers, with the size of every string
+/// among them, follow as one block that ends with their count. Dense IDs are
 /// meaningful only inside a single body and never identify dependencies.
 struct firFingerprint {
     lineOrigin u64 = 0
     hash own bytes.Sha256 = bytes.NewSha256()
+    words wordTable = newWordTable()
     edges own arena<firCacheEdge> = newArena<firCacheEdge>()
     failed bool = false
 
-    fn number(&self, value u64) void {
-        if self.failed return
-        const part = if value == 0 { "0:" } else {
-            if value == 1 { "1:" } else { format.U64(value) + ":" }
-        }
-        if !writeDigestText(&self.hash, part) { self.failed = true }
-    }
+    fn number(&self, value u64) void { discard self.words.add(value) }
 
     fn flag(&self, value bool) void {
         self.number(if value { 1 } else { 0 })
@@ -83,7 +78,7 @@ struct firFingerprint {
         }
     }
 
-    fn numbers(&self, &values arena<u64>) void {
+    fn numbers(&self, &values wordTable) void {
         self.number(values.len())
         var i u64 = 0
         while i < values.len() {
@@ -92,7 +87,7 @@ struct firFingerprint {
         }
     }
 
-    fn flags(&self, &values arena<bool>) void {
+    fn flags(&self, &values flagTable) void {
         self.number(values.len())
         var i u64 = 0
         while i < values.len() {
@@ -109,6 +104,10 @@ struct firFingerprint {
 
     fn finish(&self) String {
         if self.failed return ""
+        const count = self.words.len()
+        self.number(count)
+        const numbers = self.words.bytes() else { return "" }
+        if !writeDigestBytes(&self.hash, numbers) return ""
         const digest = self.hash.Finish() else error { discard error return "" }
         packageDigestHex(digest)
     }

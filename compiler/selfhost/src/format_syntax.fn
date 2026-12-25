@@ -4,7 +4,7 @@ import std.collections
 
 // Collects the source offsets where type syntax begins. A star, ampersand,
 // or bracket at one of these offsets opens a type rather than an expression.
-fn collectFormatTypeStarts(&type typeSyntax, &starts arena<u64>) void {
+fn collectFormatTypeStarts(&type typeSyntax, &starts wordTable) void {
     discard starts.add(type.span.offset)
     var pending = collections.NewList<typeSyntax>()
     while !type.arguments.IsEmpty() {
@@ -24,7 +24,7 @@ fn collectFormatTypeStarts(&type typeSyntax, &starts arena<u64>) void {
     }
 }
 
-fn collectFormatTypeList(&types collections.List<typeSyntax>, &starts arena<u64>) void {
+fn collectFormatTypeList(&types collections.List<typeSyntax>, &starts wordTable) void {
     var pending = collections.NewList<typeSyntax>()
     while !types.IsEmpty() {
         var type = match types.PopFront() {
@@ -45,7 +45,7 @@ fn collectFormatTypeList(&types collections.List<typeSyntax>, &starts arena<u64>
 
 fn collectFormatParameterTypes(
     &parameters collections.List<parameter>,
-    &starts arena<u64>
+    &starts wordTable
 ) void {
     var pending = collections.NewList<parameter>()
     while !parameters.IsEmpty() {
@@ -65,7 +65,7 @@ fn collectFormatParameterTypes(
     }
 }
 
-fn collectFormatStructTypes(&source program, &starts arena<u64>) void {
+fn collectFormatStructTypes(&source program, &starts wordTable) void {
     var index u64 = 0
     while index < source.structs.len() {
         var declaration = match source.structs.take(index) {
@@ -109,7 +109,7 @@ fn collectFormatStructTypes(&source program, &starts arena<u64>) void {
     }
 }
 
-fn collectFormatEnumTypes(&source program, &starts arena<u64>) void {
+fn collectFormatEnumTypes(&source program, &starts wordTable) void {
     var index u64 = 0
     while index < source.enums.len() {
         var declaration = match source.enums.take(index) {
@@ -144,7 +144,7 @@ fn collectFormatEnumTypes(&source program, &starts arena<u64>) void {
     }
 }
 
-fn collectFormatContractTypes(&source program, &starts arena<u64>) void {
+fn collectFormatContractTypes(&source program, &starts wordTable) void {
     var index u64 = 0
     while index < source.contracts.len() {
         var declaration = match source.contracts.take(index) {
@@ -194,7 +194,7 @@ fn collectFormatContractTypes(&source program, &starts arena<u64>) void {
     }
 }
 
-fn collectFormatFunctionTypes(&source program, &starts arena<u64>) void {
+fn collectFormatFunctionTypes(&source program, &starts wordTable) void {
     var index u64 = 0
     while index < source.functions.len() {
         var declaration = match source.functions.take(index) {
@@ -217,7 +217,7 @@ fn collectFormatFunctionTypes(&source program, &starts arena<u64>) void {
     }
 }
 
-fn collectFormatStatementTypes(&source program, &starts arena<u64>) void {
+fn collectFormatStatementTypes(&source program, &starts wordTable) void {
     var index u64 = 0
     while index < source.statements.len() {
         const node = match source.statements.take(index) {
@@ -263,7 +263,7 @@ fn collectFormatStatementTypes(&source program, &starts arena<u64>) void {
     }
 }
 
-fn collectFormatExpressionTypes(&source program, &starts arena<u64>) void {
+fn collectFormatExpressionTypes(&source program, &starts wordTable) void {
     var index u64 = 0
     while index < source.expressions.len() {
         const node = match source.expressions.take(index) {
@@ -312,8 +312,8 @@ fn collectFormatExpressionTypes(&source program, &starts arena<u64>) void {
     }
 }
 
-fn formatTypeStarts(&source program) own arena<u64> {
-    var starts = newArena<u64>()
+fn formatTypeStarts(&source program) wordTable {
+    var starts = newWordTable()
     collectFormatStructTypes(&source, &starts)
     collectFormatEnumTypes(&source, &starts)
     collectFormatContractTypes(&source, &starts)
@@ -324,8 +324,8 @@ fn formatTypeStarts(&source program) own arena<u64> {
 }
 
 // Offsets of the blocks that form closure bodies.
-fn formatClosureBlockStarts(&source program) own arena<u64> {
-    var starts = newArena<u64>()
+fn formatClosureBlockStarts(&source program) wordTable {
+    var starts = newWordTable()
     var index u64 = 0
     while index < source.functions.len() {
         const declaration = match source.functions.take(index) {
@@ -350,8 +350,8 @@ fn formatClosureBlockStarts(&source program) own arena<u64> {
 
 // Lines that begin a saga compensation clause, which indents one level
 // beneath its step.
-fn formatCompensationLines(&source program) own arena<u64> {
-    var lines = newArena<u64>()
+fn formatCompensationLines(&source program) wordTable {
+    var lines = newWordTable()
     var index u64 = 0
     while index < source.functions.len() {
         var declaration = match source.functions.take(index) {

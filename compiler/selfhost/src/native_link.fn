@@ -465,28 +465,35 @@ fn linkReadArchive(&link nativeLink, address u64, size u64) void {
         linkFail(&link)
         return
     }
+    // Address, length and hash of every name in the index.
+    var names = newWordTable()
+    var name = index + 4 + count * 4
+    var i u64 = 0
+    while i < count {
+        const length = linkNameLength(name, address + size) else {
+            linkFail(&link)
+            return
+        }
+        discard names.add(name)
+        discard names.add(length)
+        discard names.add(linkHash(name, length))
+        name += length + 1
+        i += 1
+    }
+    // A member can ask for another one that the index lists before it.
     var loaded = true
     while loaded && !link.failed {
         loaded = false
-        var name = index + 4 + count * 4
-        var i u64 = 0
+        i = 0
         while i < count && !link.failed {
-            const length = linkNameLength(name, address + size) else {
-                linkFail(&link)
-                return
-            }
-            match linkFind(&link, name, length, linkHash(name, length)) {
-                None: {}
-                Some(id): {
-                    if linkGlobal(&link, id, 3) == 1 {
-                        linkReadMember(&link, address, size, linkBigWord(index + 4 + i * 4))
-                        if linkGlobal(&link, id, 3) == 1 { linkFail(&link) }
-                        loaded = true
-                    }
-                }
-            }
-            name += length + 1
+            const found = linkFind(&link, names.at(i * 3), names.at(i * 3 + 1), names.at(i * 3 + 2))
+            const at = i
             i += 1
+            const id = found else { continue }
+            if linkGlobal(&link, id, 3) != 1 continue
+            linkReadMember(&link, address, size, linkBigWord(index + 4 + at * 4))
+            if linkGlobal(&link, id, 3) == 1 { linkFail(&link) }
+            loaded = true
         }
     }
 }

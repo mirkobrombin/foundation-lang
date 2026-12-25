@@ -345,9 +345,9 @@ fn updateSemanticStructLayout(
     id u64,
     packed bool,
     alignment u64,
-    $fieldAlignments own arena<u64>,
+    $fieldAlignments wordTable,
     flexibleField Option<u64>,
-    $fieldBits own arena<u64>
+    $fieldBits wordTable
 ) void {
     var semantic = match analyzer.model.structs.take(id) {
         None: panic("semantic struct slot is empty")
@@ -461,8 +461,8 @@ fn resolveSemanticLayoutAttributes(
         }
         index += 1
     }
-    var fieldAlignments = newArena<u64>()
-    var fieldBits = newArena<u64>()
+    var fieldAlignments = newWordTable()
+    var fieldBits = newWordTable()
     var flexibleField Option<u64> = .None
     var fields = collections.NewList<structField>()
     var fieldIndex u64 = 0
@@ -643,7 +643,7 @@ fn semanticCStructAlignment(
     var result u64 = 1
     var field u64 = 0
     while field < count {
-        var noArguments = newArena<semanticType>()
+        var noArguments = emptyArena<semanticType>()
         var type = semanticStructFieldType(&analyzer, id, field, &noArguments)
         var alignment u64 = 1
         if !packed {
@@ -701,7 +701,7 @@ fn validateSemanticLayoutAlignments(
     while field < count && field < names.len() {
         const requested = semanticFieldAlignment(&analyzer, id, field)
         if requested != 0 {
-            var noArguments = newArena<semanticType>()
+            var noArguments = emptyArena<semanticType>()
             var type = semanticStructFieldType(&analyzer, id, field, &noArguments)
             const natural = semanticCNaturalAlignment(&analyzer, &type)
             if requested < natural {
@@ -778,7 +778,7 @@ fn semanticMisalignedPackedField(
                 if requested == 0 {
                     requested = 1
                 }
-                var noArguments = newArena<semanticType>()
+                var noArguments = emptyArena<semanticType>()
                 var type = semanticStructFieldType(
                     &analyzer, base.declaration, selected, &noArguments)
                 if requested < semanticCNaturalAlignment(&analyzer, &type) {
@@ -790,7 +790,7 @@ fn semanticMisalignedPackedField(
     semanticMisalignedPackedField(&analyzer, &source, baseExpression)
 }
 
-fn semanticU64ArenaContains(&values arena<u64>, value u64) bool {
+fn semanticU64ArenaContains(&values wordTable, value u64) bool {
     var index u64 = 0
     while index < values.len() {
         if cU64At(&values, index) == value return true

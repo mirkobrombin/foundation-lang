@@ -1,0 +1,30 @@
+package foundation.compiler
+
+/// A growable table of booleans in one block. Every access checks its index.
+struct flagTable {
+    words wordTable
+
+    fn len(self) u64 { self.words.length }
+
+    fn at(&self, index u64) bool { self.words.at(index) != 0 }
+
+    fn set(&self, index u64, value bool) void { self.words.set(index, if value { 1 } else { 0 }) }
+
+    fn add(&self, value bool) u64 { self.words.add(if value { 1 } else { 0 }) }
+
+    /// The boolean at an index, or nothing past the last one.
+    fn take(&self, index u64) Option<bool> {
+        if index >= self.words.length return .None
+        .Some(self.at(index))
+    }
+
+    fn restore(&self, index u64, value bool) void { self.set(index, value) }
+
+    fn copy(&self) flagTable { flagTable { words = self.words.copy() } }
+
+    fn truncate(&self, length u64) void { self.words.shrink(length) }
+
+    fn clear(&self) void { self.words.clear() }
+}
+
+fn newFlagTable() flagTable { flagTable { words = newWordTable() } }

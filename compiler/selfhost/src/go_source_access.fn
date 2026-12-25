@@ -8,7 +8,7 @@ struct goContractMethod {
     receiver firReceiverKind
     name String
     returnType semanticType
-    parameters own arena<semanticType>
+    parameters arena<semanticType>
     parameterNames own arena<String>
     exported bool
 }
@@ -102,7 +102,7 @@ fn goContractMethodAt(&program firProgram, id u64, index u64) goContractMethod {
         None: panic("go-source contract method slot is empty")
         Some(found): found
     }
-    var parameters = newArena<semanticType>()
+    var parameters = emptyArena<semanticType>()
     var parameter u64 = 0
     while parameter < method.parameters.len() {
         discard parameters.add(semanticTypeArgumentOf(&method.parameters, parameter))
@@ -271,8 +271,8 @@ fn goReceiverEdits(kind firReceiverKind) bool {
     }
 }
 
-fn goCapturedLocals(&function firFunction) own arena<u64> {
-    var result = newArena<u64>()
+fn goCapturedLocals(&function firFunction) wordTable {
+    var result = newWordTable()
     var local u64 = 0
     while local < function.locals.len() {
         const selected = cLocalAt(&function, local)

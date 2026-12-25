@@ -30,25 +30,67 @@ fn irFlat(&b irBuilder, address irMemory) irMemory {
     irBehind(irAddress(&b, address))
 }
 
+/// An index and the factor that an address applies to it.
+struct irScaled {
+    index irValue
+    scale u64 = 1
+}
+
+/// Scale an index to a stride. An address multiplies by up to eight, and another one by three,
+/// five or nine, which together takes less time than a multiplication.
+fn irScaleIndex(&b irBuilder, index irValue, stride u64) irScaled {
+    var scale u64 = 1
+    while scale < 8 && stride % (scale * 2) == 0 { scale *= 2 }
+    const rest = stride / scale
+    if rest == 1 return irScaled { index = index scale = scale }
+    if rest == 3 || rest == 5 || rest == 9 {
+        const several = b.define(irInstruction {
+            operation = .Address
+            left = index.register
+            index = index.register
+            scale = rest - 1
+        })
+        return irScaled { index = several scale = scale }
+    }
+    irScaled {
+        index = b.define(irInstruction {
+            operation = .Multiply
+            left = index.register
+            literal = stride
+        })
+    }
+}
+
+/// An instruction holds a distance of 31 bits. Up to this one, any field of a record can follow.
+fn irNearLimit() u64 { 536870912 }
+
+fn irNear(displacement u64) bool {
+    displacement <= irNearLimit() || irOpposite(displacement) <= irNearLimit() * 2
+}
+
 /// Use an address as the base of an element of any size.
 fn irElement(&b irBuilder, address irMemory, index irValue, stride u64) irMemory {
-    if index.register == 0 {
-        return irShifted(address, index.literal * stride)
+    const near = index.register == 0 && (stride == 0 || index.literal <= irNearLimit() / stride)
+    if near {
+        const offset = index.literal * stride
+        const place = irShifted(address, offset)
+        if irNear(place.displacement) return place
+        return irShifted(irBehind(irAddress(&b, address)), offset)
     }
     var place = address
-    if address.index.register != 0 { place = irBehind(irAddress(&b, address)) }
-    if stride == 1 || stride == 2 || stride == 4 || stride == 8 {
-        place.index = index
-        place.scale = stride
-        return place
+    if address.index.register != 0 || !irNear(address.displacement) {
+        place = irBehind(irAddress(&b, address))
     }
-    place.index = b.define(irInstruction {
-        operation = .Multiply
-        left = index.register
-        literal = stride
-    })
-    place.scale = 1
+    const steps = irMaterialize(&b, index)
+    const scaled = irScaleIndex(&b, steps, stride)
+    place.index = scaled.index
+    place.scale = scaled.scale
     place
+}
+
+/// The place of a member, however far from the start of its record.
+fn irInside(&b irBuilder, address irMemory, offset u64) irMemory {
+    irElement(&b, address, irValue { literal = offset }, 1)
 }
 
 fn irPartKind(size u64) semanticTypeKind {
@@ -61,6 +103,8 @@ fn irPartKind(size u64) semanticTypeKind {
 fn irInlineBytes() u64 { 256 }
 
 fn irCopyBytes(&b irBuilder, source irMemory, target irMemory, size u64) void {
+    // A local that lives in the place of the result is already there.
+    if irSameMemory(source, target) return
     if size > irInlineBytes() {
         var words = irValues {}
         discard words.add(irAddress(&b, target))
@@ -90,6 +134,25 @@ fn irCopyBytes(&b irBuilder, source irMemory, target irMemory, size u64) void {
         irStore(&b, irShifted(target, at), irWidth(kind), part)
         at += irWidth(kind)
     }
+}
+
+/// Copy a value as its parts were written. A read that spans two recent writes waits until both
+/// have left the store buffer, so the tag of a choice moves apart from what follows it.
+fn irCopyWhole(&b irBuilder, source irMemory, target irMemory, storage nativeStorage) void {
+    const tagged = match storage.cleanup {
+        Variant(id): { discard id true }
+        _: false
+    }
+    const lead = if storage.alignment > 4 { storage.alignment } else { 4 }
+    if !tagged || storage.count != 1 || storage.stride <= 8 || storage.stride <= lead ||
+        storage.stride > irInlineBytes() || irSameMemory(source, target) {
+        irCopyBytes(&b, source, target, storage.stride)
+        return
+    }
+    const from = irFlat(&b, source)
+    const into = irFlat(&b, target)
+    irCopyBytes(&b, from, into, 4)
+    irCopyBytes(&b, irShifted(from, lead), irShifted(into, lead), storage.stride - lead)
 }
 
 fn irClearBytes(&b irBuilder, target irMemory, size u64) void {
@@ -337,10 +400,34 @@ fn irDropOne(
         Receiver: { return irDropHandle(&b, "fdn_channel_drop_receiver", address) }
         Task: { return irDropHandle(&b, "fdn_task_drop", address) }
         Variant(id): {
-            return irDropRoutine(
-                &b, .Variant, id, address, nativeDropsCode(&machine, cleanup))
+            const custom = nativeDropsCode(&machine, cleanup)
+            const idle = nativeIdleTag(&machine, id)
+            if idle == 0 return irDropRoutine(&b, .Variant, id, address, custom)
+            // An Option is empty more often than not where a value was taken out of it.
+            const done = b.reserve(weight, false)
+            const held = b.reserve(weight / 2, false)
+            const tag = irLoad(&b, address, .U32)
+            irBranch(&b, irComparison {
+                condition = 0x84
+                wide = false
+                left = tag
+                right = irValue { literal = idle - 1 }
+            }, done, held)
+            b.begin(held)
+            if !irDropRoutine(&b, .Variant, id, address, custom) return false
+            b.jump(done)
+            b.begin(done)
         }
         Embedded(id): {
+            match nativeKnownRecord(&machine, id) {
+                None: {}
+                Some(plan): {
+                    if plan.sole != 0 {
+                        const field = nativeFieldAt(&machine, plan.start + plan.sole - 1)
+                        return irDropAt(&b, &machine, irShifted(address, field.offset), field)
+                    }
+                }
+            }
             return irDropRoutine(&b, .Record, id, address, nativeDropsCode(&machine, cleanup))
         }
         StringValue: {
@@ -415,7 +502,7 @@ fn irDrops(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    &drops arena<u64>
+    &drops wordTable
 ) bool {
     var i u64 = 0
     while i < drops.len() {
@@ -559,7 +646,7 @@ fn irCopyPlace(
             match sink {
                 Nothing: true
                 Memory(address): {
-                    irCopyBytes(&b, origin, address, storage.stride)
+                    irCopyWhole(&b, origin, address, storage)
                     true
                 }
                 _: false
@@ -581,14 +668,14 @@ fn irBoundPlace(&b irBuilder, local u64) Option<irPlace> {
 
 /// Whether an expression names storage that outlives it, seen through loans.
 fn irNamesPlace(&function firFunction, id u64) bool {
-    match nativeOperand(&function, id) {
-        Local(item): { discard item true }
-        Read(item): { discard item true }
-        Field(item): irNamesPlace(&function, item.base)
-        Index(item): irNamesPlace(&function, item.base)
-        Ownership(item): !firOwnershipOwn(item.operation) && irNamesPlace(&function, item.operand)
-        Unary(item): match item.operation { Dereference: true _: false }
-        _: false
+    const glance = firGlanceAt(&function, id)
+    match glance.base {
+        Some(base): { return irNamesPlace(&function, base) }
+        None: {}
+    }
+    match glance.operand {
+        Some(operand): !glance.owning && irNamesPlace(&function, operand)
+        None: glance.dereference || (glance.local.IsSome() && !glance.moved)
     }
 }
 
@@ -667,7 +754,7 @@ fn irFieldPlace(
             const member = irMember(&machine, &program, record.declaration, field.field) else {
                 return .None
             }
-            .Some(.Memory(irShifted(address, member.offset)))
+            .Some(.Memory(irInside(&b, address, member.offset)))
         }
     }
 }

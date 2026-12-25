@@ -1,0 +1,52 @@
+fn least(a f64, b f64) f64 { a if a < b else b }
+fn most(a f64, b f64) f64 { a if a > b else b }
+fn leastTurned(a f64, b f64) f64 { b if a > b else a }
+fn mostTurned(a f64, b f64) f64 { b if a < b else a }
+fn plain(value f64) f64 { -value if value < 0.0 else value }
+fn floored(value f64) f64 { value if value > 1.5 else 1.5 }
+fn leastSmall(a f32, b f32) f32 { a if a < b else b }
+fn plainSmall(value f32) f32 { -value if value < 0.0 else value }
+fn counted(a u64, b u64) u64 { 1 if a < b else 0 }
+fn countedTurned(a i32, b i32) i64 { 0 if a <= b else 1 }
+fn countedReal(a f64, b f64) u8 { 1 if a == b else 0 }
+fn countedOther(a f64, b f64) u8 { 0 if a < b else 1 }
+
+/// Zero for a number, one for zero, two for minus zero and three for what is no number.
+fn sort(value f64) u64 {
+    if value != value { return 3 }
+    if value != 0.0 { return 0 }
+    const above = 1.0 / value > 0.0
+    1 if above else 2
+}
+
+fn sorts(first f64, second f64, third f64, fourth f64) u64 {
+    sort(first) * 1000 + sort(second) * 100 + sort(third) * 10 + sort(fourth)
+}
+
+fn main() i32 {
+    const zero = 0.0
+    const minus = -zero
+    const none = zero / zero
+    // Zeros are equal, so the choice falls on the second one.
+    if sorts(least(zero, minus), least(minus, zero), most(zero, minus), most(minus, zero)) != 2121 return 1
+    if sorts(leastTurned(zero, minus), leastTurned(minus, zero),
+        mostTurned(zero, minus), mostTurned(minus, zero)) != 1212 return 2
+    // A comparison with what is no number is false.
+    if sorts(least(none, 1.0), least(1.0, none), most(none, 1.0), most(1.0, none)) != 303 return 3
+    if sorts(leastTurned(none, 1.0), leastTurned(1.0, none),
+        mostTurned(none, 1.0), mostTurned(1.0, none)) != 3030 return 4
+    if sorts(plain(zero), plain(minus), plain(none), plain(-1.5)) != 1230 return 5
+    if plain(-1.5) != 1.5 || plain(1.5) != 1.5 || plain(-1.0 / zero) != 1.0 / zero return 6
+    if least(1.25, 2.5) != 1.25 || least(2.5, 1.25) != 1.25 return 7
+    if most(1.25, 2.5) != 2.5 || mostTurned(1.25, 2.5) != 2.5 || leastTurned(1.25, 2.5) != 1.25 return 8
+    if floored(0.0) != 1.5 || floored(none) != 1.5 || floored(4.0) != 4.0 return 9
+    const small f32 = -2.5
+    const other f32 = 0.75
+    if leastSmall(small, other) != small || leastSmall(other, small) != small return 10
+    if plainSmall(small) != 2.5 || plainSmall(other) != other return 11
+    if counted(1, 2) != 1 || counted(2, 2) != 0 || counted(3, 2) != 0 return 12
+    if countedTurned(-1, 2) != 0 || countedTurned(2, 2) != 0 || countedTurned(3, 2) != 1 return 13
+    if countedReal(zero, minus) != 1 || countedReal(none, none) != 0 return 14
+    if countedOther(1.0, 2.0) != 0 || countedOther(none, 1.0) != 1 return 15
+    0
+}

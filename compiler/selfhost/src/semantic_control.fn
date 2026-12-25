@@ -108,7 +108,7 @@ fn analyzeSemanticWhile(
     var bodyOutstanding = semanticBoolPrefix(
         &analyzer.state.resultOutstanding, branchOutstandingCount)
     var bodyMoves = semanticMovePrefix(&analyzer.state.moveStates, count)
-    var mergedOutstanding = newArena<bool>()
+    var mergedOutstanding = newFlagTable()
     var index u64 = 0
     while index < beforeOutstanding.len() {
         discard mergedOutstanding.add(
@@ -141,11 +141,7 @@ fn analyzeSemanticWhile(
 fn semanticLastLoopScope(&analyzer semanticAnalyzer) Option<u64> {
     if analyzer.state.loopScopeBases.len() == 0 return .None
     const index = analyzer.state.loopScopeBases.len() - 1
-    const value = match analyzer.state.loopScopeBases.take(index) {
-        None: panic("loop scope slot is empty")
-        Some(value): value
-    }
-    analyzer.state.loopScopeBases.restore(index, value)
+    const value = analyzer.state.loopScopeBases.at(index)
     .Some(value)
 }
 
@@ -204,7 +200,7 @@ fn analyzeSemanticFor(
     }
     var iterator = false
     var nextFunction u64 = 0
-    var nextTypeArguments = newArena<semanticType>()
+    var nextTypeArguments = emptyArena<semanticType>()
     var nextResultType = invalidSemanticType()
     if !indexed && base.kind == .StructValue {
         const owner = semanticStructName(&source, base.declaration)
@@ -375,7 +371,7 @@ fn analyzeSemanticFor(
     const outerScope = analyzer.state.scopes.len() - 1
     reportSemanticScopeAt(&analyzer, outerScope)
     popSemanticScope(&analyzer.state)
-    var mergedOutstanding = newArena<bool>()
+    var mergedOutstanding = newFlagTable()
     var local u64 = 0
     while local < beforeOutstanding.len() {
         discard mergedOutstanding.add(
@@ -385,7 +381,7 @@ fn analyzeSemanticFor(
     }
     restoreSemanticBools(
         &analyzer.state.resultOutstanding, &mergedOutstanding)
-    var loopMoves = newArena<moveState>()
+    var loopMoves = newMoveTable()
     local = 0
     while local < outerLocals {
         const before = semanticMoveAt(&beforeMoves, local)
@@ -481,12 +477,12 @@ fn analyzeSemanticSelectArm(
     bindingPresent bool,
     bindingName String,
     $bindingType semanticType,
-    &baselineOutstanding arena<bool>,
-    &baselineMoves arena<moveState>,
-    &baselineLoans arena<loanState>,
-    &mergedOutstanding arena<bool>,
-    &mergedMoves arena<moveState>,
-    &mergedLoans arena<loanState>,
+    &baselineOutstanding flagTable,
+    &baselineMoves moveTable,
+    &baselineLoans loanTable,
+    &mergedOutstanding flagTable,
+    &mergedMoves moveTable,
+    &mergedLoans loanTable,
     hasContinuing bool
 ) semanticSelectArmAnalysis {
     restoreSemanticBools(
@@ -588,8 +584,8 @@ fn analyzeSemanticSelect(
             discard replace selection.timeoutArm with .Some(current)
         }
     }
-    var payloads = newArena<semanticType>()
-    var sends = newArena<bool>()
+    var payloads = emptyArena<semanticType>()
+    var sends = newFlagTable()
     var operations = collections.NewList<selectOperationArm>()
     while !selection.operations.IsEmpty() {
         var arm = match selection.operations.PopFront() {
@@ -648,7 +644,7 @@ fn analyzeSemanticSelect(
     var mergedMoves = semanticMovePrefix(&baselineMoves, moveCount)
     var mergedLoans = semanticLoanPrefix(&baselineLoans, loanCount)
     var hasContinuing = false
-    var bindings = newArena<Option<u64>>()
+    var bindings = newOptionalTable()
     var index u64 = 0
     while !selection.operations.IsEmpty() {
         var arm = match selection.operations.PopFront() {
@@ -705,7 +701,7 @@ fn analyzeSemanticSelect(
         )
         hasContinuing = analysis.hasContinuing
         var binding = replace analysis.local with .None
-        discard bindings.add($binding)
+        discard bindings.add(binding)
         operations.PushFront($arm)
         index += 1
     }

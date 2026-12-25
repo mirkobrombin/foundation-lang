@@ -1,0 +1,493 @@
+package foundation.compiler
+
+/// Where values go to the frame around calls and where they come back. A value
+/// whose copy in the frame still holds is not stored again, and one that no path
+/// reads before the next call stays in the frame until then.
+struct irAround {
+    // The instruction of every call, in the order of the code.
+    calls wordTable = newWordTable()
+    // Two words per store or load: the register, and the number of the call
+    // times two, plus one for a load.
+    events wordTable = newWordTable()
+    // What the calls cost each register, or zero when it crosses none.
+    costs wordTable = newWordTable()
+    // A row per block: the registers that hold their value where it starts.
+    held wordTable = newWordTable()
+    // The bit of every register that lives between blocks, plus one.
+    numbers wordTable = newWordTable()
+    words u64 = 0
+
+    fn note(&self, register u64, call u64, load bool, weight u64) void {
+        discard self.events.add(register)
+        discard self.events.add(call * 2 + (if load { 1 } else { 0 }))
+        const cost = weight + (if load { 0 } else { 1 })
+        self.costs.set(register, self.costs.at(register) + cost)
+    }
+
+    /// Whether a register that lives into a block holds its value there. The
+    /// frame does when it does not.
+    fn holds(&self, block u64, register u64) bool {
+        const number = self.numbers.at(register)
+        if number == 0 || self.held.len() == 0 return true
+        const base = block * self.words
+        irHasBit(&self.held, base, number - 1)
+    }
+
+    /// The number of the first call at an instruction or after it.
+    fn callFrom(&self, instruction u64) u64 {
+        var low u64 = 0
+        var high = self.calls.len()
+        while low < high {
+            const middle = (low + high) / 2
+            if self.calls.at(middle) < instruction { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+}
+
+/// A block with calls and what its two ends mean for the blocks around it.
+struct irCallBlock {
+    block u64
+    first u64
+    end u64
+    // Whether a call in it stores every value.
+    stores bool = false
+}
+
+/// The tables behind the search, with a row of bits per call or per block.
+struct irAroundWork {
+    blocks own arena<irCallBlock> = newArena<irCallBlock>()
+    // The number of the call block plus one, by block.
+    places wordTable
+    // By call: what was written since the last call or the start of the block.
+    // By call block: the same for its end.
+    written wordTable
+    tails wordTable
+    // By block: the copies in the frame that hold where it starts.
+    stored wordTable
+    // By call block: what lives across its last call and is read after it.
+    crossing wordTable
+    reads wordTable
+}
+
+/// A row word with every register in it.
+fn irEvery() u64 { 0xffffffffffffffff }
+
+fn irClearBit(&values wordTable, base u64, register u64) void {
+    const at = base + register / 64
+    values.set(at, values.at(at) & ~(irBit() << (register % 64)))
+}
+
+fn irCallBlockAt(&work irAroundWork, index u64) irCallBlock {
+    const found = work.blocks.take(index) else { panic("call block is missing") }
+    work.blocks.restore(index, found)
+    found
+}
+
+/// Whether the call is certain. The frame of a library function is linked only
+/// when it is not linked yet, so nothing is stored for sure.
+fn irAlwaysCalls(instruction irInstruction) bool {
+    match instruction.operation { Call: true _: false }
+}
+
+fn irFindCallBlocks(&unit irUnit, &around irAround) irAroundWork {
+    var work = irAroundWork {
+        places = zeroWords(unit.blocks.len())
+        written = newWordTable()
+        tails = newWordTable()
+        stored = newWordTable()
+        crossing = newWordTable()
+        reads = newWordTable()
+    }
+    var call u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() && call < around.calls.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const first = call
+        while call < around.calls.len() && around.calls.at(call) < block.end { call += 1 }
+        if call == first continue
+        const place = work.blocks.add(irCallBlock { block = id first = first end = call })
+        work.places.set(id, place + 1)
+    }
+    const words = around.words
+    work.written = zeroWords(around.calls.len() * words)
+    work.tails = zeroWords(work.blocks.len() * words)
+    work.crossing = zeroWords(work.blocks.len() * words)
+    work.reads = zeroWords(work.blocks.len() * words)
+    work
+}
+
+/// Store and load a value of a single block around the calls between two of its
+/// uses. Return whether its copy in the frame holds from now on.
+fn irCrossLocal(
+    &unit irUnit,
+    &around irAround,
+    register u64,
+    from u64,
+    until u64,
+    stored bool,
+    weight u64
+) bool {
+    var kept = stored
+    var pending = until
+    var call = from
+    while call < until {
+        if irAlwaysCalls(irReadInstruction(&unit, around.calls.at(call))) {
+            if !kept { around.note(register, call, false, weight) }
+            kept = true
+            pending = call
+        } else {
+            if pending != until { around.note(register, pending, true, weight) }
+            around.note(register, call, false, weight)
+            around.note(register, call, true, weight)
+            pending = until
+        }
+        call += 1
+    }
+    if pending != until { around.note(register, pending, true, weight) }
+    kept
+}
+
+/// Walk the blocks with calls forward: settle the values of a single block and
+/// note what is written between calls.
+fn irWalkWritten(&unit irUnit, &around irAround, &work irAroundWork) void {
+    const words = around.words
+    // The first call after the last use, times two, plus one for a kept copy.
+    var used = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var row = zeroWords(words)
+    var place u64 = 0
+    while place < work.blocks.len() {
+        var current = irCallBlockAt(&work, place)
+        const block = irReadBlock(&unit, current.block)
+        row.clear()
+        discard row.extend(words)
+        var call = current.first
+        var at = block.start
+        while at < block.end {
+            const instruction = irReadInstruction(&unit, at)
+            irOperands(&unit, instruction, &operands)
+            var k u64 = 0
+            while k < operands.len() {
+                const register = operands.at(k)
+                k += 1
+                if around.numbers.at(register) != 0 continue
+                const last = used.at(register)
+                if last / 2 >= call continue
+                const kept = irCrossLocal(&unit, &around, register,
+                    last / 2, call, last % 2 == 1, block.weight)
+                used.set(register, call * 2 + (if kept { 1 } else { 0 }))
+            }
+            if call < current.end && around.calls.at(call) == at {
+                var word u64 = 0
+                while word < words {
+                    work.written.set(call * words + word, row.at(word))
+                    word += 1
+                }
+                call += 1
+                if irAlwaysCalls(instruction) {
+                    current.stores = true
+                    row.clear()
+                    discard row.extend(words)
+                }
+            }
+            if instruction.target != 0 {
+                const number = around.numbers.at(instruction.target)
+                if number == 0 { used.set(instruction.target, call * 2) } else {
+                    irSetBit(&row, 0, number - 1)
+                }
+            }
+            at += 1
+        }
+        var word u64 = 0
+        while word < words {
+            work.tails.set(place * words + word, row.at(word))
+            word += 1
+        }
+        setArenaValue(&work.blocks, place, current)
+        place += 1
+    }
+}
+
+/// Find the copies in the frame that hold on every path to a block.
+fn irFollowStored(&unit irUnit, &live irLiveness, &work irAroundWork) void {
+    const words = live.words
+    work.stored = zeroWords(unit.blocks.len() * words)
+    var i u64 = 0
+    while i < work.stored.len() {
+        work.stored.set(i, irEvery())
+        i += 1
+    }
+    irForgetStored(&work, unit.order.at(0), words)
+    i = 0
+    while i < unit.resumes.len() {
+        irForgetStored(&work, unit.resumes.at(i), words)
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            const place = work.places.at(id)
+            const stores = place != 0 && irCallBlockAt(&work, place - 1).stores
+            var side u64 = 0
+            while side < 2 {
+                const next = irSuccessor(&unit, block, side)
+                side += 1
+                const target = match next { Some(found): found None: unit.blocks.len() }
+                if target == unit.blocks.len() continue
+                var word u64 = 0
+                while word < words {
+                    const lost = if place == 0 { live.writes.at(id * words + word) } else {
+                        work.tails.at((place - 1) * words + word)
+                    }
+                    const start = if stores { irEvery() } else { work.stored.at(id * words + word) }
+                    const before = work.stored.at(target * words + word)
+                    const after = before & start & ~lost
+                    if before != after {
+                        work.stored.set(target * words + word, after)
+                        changed = true
+                    }
+                    word += 1
+                }
+            }
+        }
+    }
+}
+
+fn irForgetStored(&work irAroundWork, block u64, words u64) void {
+    var word u64 = 0
+    while word < words {
+        work.stored.set(block * words + word, 0)
+        word += 1
+    }
+}
+
+fn irNoteWord(
+    &around irAround,
+    &live irLiveness,
+    word u64,
+    values u64,
+    call u64,
+    load bool,
+    weight u64
+) void {
+    var bits = values
+    while bits != 0 {
+        const register = live.names.at(word * 64 + irLowest(bits))
+        around.note(register, call, load, weight)
+        bits = bits & (bits - 1)
+    }
+}
+
+/// Walk one block with calls backward and settle every call but the loads of the
+/// last one, which depend on the blocks after it.
+fn irWalkCrossing(
+    &unit irUnit,
+    &live irLiveness,
+    &around irAround,
+    &work irAroundWork,
+    place u64
+) void {
+    const words = around.words
+    const current = irCallBlockAt(&work, place)
+    const block = irReadBlock(&unit, current.block)
+    var alive = zeroWords(words)
+    var wanted = zeroWords(words)
+    var word u64 = 0
+    while word < words {
+        alive.set(word, live.exit.at(current.block * words + word))
+        word += 1
+    }
+    var operands = newWordTable()
+    var call = current.end
+    var at = block.end
+    while at > block.start {
+        at -= 1
+        const instruction = irReadInstruction(&unit, at)
+        const target = around.numbers.at(instruction.target)
+        if target != 0 {
+            irClearBit(&alive, 0, target - 1)
+            irClearBit(&wanted, 0, target - 1)
+        }
+        if call > current.first && around.calls.at(call - 1) == at {
+            call -= 1
+            const always = irAlwaysCalls(instruction)
+            const last = call + 1 == current.end
+            var after = call
+            var known = false
+            while after > current.first && !known {
+                after -= 1
+                known = irAlwaysCalls(irReadInstruction(&unit, around.calls.at(after)))
+            }
+            word = 0
+            while word < words {
+                const across = alive.at(word)
+                const start = if known { irEvery() } else {
+                    work.stored.at(current.block * words + word)
+                }
+                const lost = work.written.at(call * words + word)
+                const missing = if always { across & ~(start & ~lost) } else { across }
+                if last && always {
+                    work.crossing.set(place * words + word, across)
+                    work.reads.set(place * words + word, wanted.at(word))
+                } else {
+                    const loads = if always { across & wanted.at(word) } else { across }
+                    irNoteWord(&around, &live, word, loads, call, true, block.weight)
+                }
+                irNoteWord(&around, &live, word, missing, call, false, block.weight)
+                wanted.set(word, missing)
+                word += 1
+            }
+        }
+        irOperands(&unit, instruction, &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            const number = around.numbers.at(operands.at(k))
+            k += 1
+            if number == 0 continue
+            irSetBit(&alive, 0, number - 1)
+            irSetBit(&wanted, 0, number - 1)
+        }
+    }
+    word = 0
+    while word < words {
+        around.held.set(current.block * words + word, wanted.at(word))
+        word += 1
+    }
+}
+
+/// What the blocks after one read from registers before any call.
+fn irWantedAfter(&unit irUnit, &around irAround, block irBlock, word u64) u64 {
+    var wanted u64 = 0
+    var side u64 = 0
+    while side < 2 {
+        match irSuccessor(&unit, block, side) {
+            Some(next): { wanted = wanted | around.held.at(next * around.words + word) }
+            None: {}
+        }
+        side += 1
+    }
+    wanted
+}
+
+/// Find the registers that must hold their value where a block starts.
+fn irFollowWanted(
+    &unit irUnit,
+    &live irLiveness,
+    &around irAround,
+    &work irAroundWork
+) void {
+    const words = around.words
+    var changed = true
+    while changed {
+        changed = false
+        var i = unit.order.len()
+        while i > 0 {
+            i -= 1
+            const id = unit.order.at(i)
+            if work.places.at(id) != 0 continue
+            const block = irReadBlock(&unit, id)
+            var word u64 = 0
+            while word < words {
+                const at = id * words + word
+                const passed = irWantedAfter(&unit, &around, block, word) & ~live.writes.at(at)
+                const wanted = passed | live.reads.at(at)
+                if around.held.at(at) != wanted {
+                    around.held.set(at, wanted)
+                    changed = true
+                }
+                word += 1
+            }
+        }
+    }
+}
+
+/// Decide for every value and every call that it lives across whether it is
+/// stored before the call and loaded after it.
+fn irPlanAround(&unit irUnit, &live irLiveness) irAround {
+    const calls = replace live.calls with newWordTable()
+    const numbers = replace live.numbers with newWordTable()
+    var around = irAround {
+        calls = calls
+        costs = zeroWords(unit.registers + 1)
+        numbers = numbers
+        words = live.words
+    }
+    if around.calls.len() == 0 return around
+    const words = around.words
+    around.held = zeroWords(unit.blocks.len() * words)
+    var work = irFindCallBlocks(&unit, &around)
+    irWalkWritten(&unit, &around, &work)
+    irFollowStored(&unit, &live, &work)
+    var place u64 = 0
+    while place < work.blocks.len() {
+        irWalkCrossing(&unit, &live, &around, &work, place)
+        place += 1
+    }
+    irFollowWanted(&unit, &live, &around, &work)
+    place = 0
+    while place < work.blocks.len() {
+        const current = irCallBlockAt(&work, place)
+        const block = irReadBlock(&unit, current.block)
+        var word u64 = 0
+        while word < words {
+            const at = place * words + word
+            const passed = irWantedAfter(&unit, &around, block, word) & ~work.tails.at(at)
+            const loads = work.crossing.at(at) & (work.reads.at(at) | passed)
+            irNoteWord(&around, &live, word, loads, current.end - 1, true, block.weight)
+            word += 1
+        }
+        place += 1
+    }
+    around
+}
+
+/// List the stores and loads that the homes of a function need by call.
+fn irListSaves(&allocation irAllocation) void {
+    allocation.saveHeads = zeroWords(allocation.around.calls.len() * 2)
+    var i = allocation.around.events.len()
+    while i > 0 {
+        i -= 2
+        const register = allocation.around.events.at(i)
+        const event = allocation.around.events.at(i + 1)
+        const home = allocation.homes.at(register)
+        if home == 0 || allocation.slots.at(register) == 0 ||
+            irPreserved(allocation.arm, home - 1) continue
+        const id = allocation.saves.add(register) / 2 + 1
+        discard allocation.saves.add(allocation.saveHeads.at(event))
+        allocation.saveHeads.set(event, id)
+    }
+}
+
+/// The first value that a call stores or loads. Return its number plus one, or
+/// zero.
+fn irFirstSave(&allocation irAllocation, position u64, save bool) u64 {
+    const call = allocation.around.callFrom(position / 2)
+    if call == allocation.around.calls.len() return 0
+    allocation.saveHeads.at(call * 2 + (if save { 0 } else { 1 }))
+}
+
+fn irSavedRegister(&allocation irAllocation, id u64) u64 {
+    allocation.saves.at((id - 1) * 2)
+}
+
+fn irNextSave(&allocation irAllocation, id u64) u64 {
+    allocation.saves.at((id - 1) * 2 + 1)
+}
+
+/// Whether a call loads a register again right after it.
+fn irLoadsAfter(&allocation irAllocation, position u64, register u64) bool {
+    var id = irFirstSave(&allocation, position, false)
+    while id != 0 {
+        if irSavedRegister(&allocation, id) == register return true
+        id = irNextSave(&allocation, id)
+    }
+    false
+}

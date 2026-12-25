@@ -163,10 +163,7 @@ fn nativeLinkExternal(
     if site.addressOnly {
         if site.offset < 3 || fixed != site.count return false
         if machine.arm { armUseTable(&machine, site.offset) } else {
-            machine.stream.data.SetByte(site.offset - 2, 0x8b) else error {
-                discard error
-                return false
-            }
+            machine.stream.data.setLow(site.offset - 2, 0x8b)
         }
         const index = internSemanticName(&machine.sites.calls.names, name)
         discard machine.sites.calls.uses.add(nativeReference {
@@ -313,7 +310,7 @@ fn nativeResolveSite(
 fn nativeResolveCalls(&machine nativeMachine, &program firProgram, input String) bool {
     if machine.sites.direct.len() == 0 && machine.sites.dropCalls.len() == 0 &&
         machine.sites.tables.len() == 0 return true
-    var helpers = newArena<u64>()
+    var helpers = newWordTable()
     var nextDrop u64 = 0
     var nextTable u64 = 0
     var targets = newArena<nativeCallTarget>()
@@ -327,12 +324,27 @@ fn nativeResolveCalls(&machine nativeMachine, &program firProgram, input String)
             count = machine.entryParameters
         })
     }
+    // The calls of a function come right after the call that reached it, so that
+    // code which runs together lies together. The rest of its caller waits.
+    var waiting = newWordTable()
     var i u64 = 0
-    while i < machine.sites.direct.len() || nextDrop < machine.sites.dropCalls.len() ||
+    var last = machine.sites.direct.len()
+    var known = last
+    while i < last || waiting.len() != 0 || nextDrop < machine.sites.dropCalls.len() ||
         nextTable < machine.sites.tables.len() {
-        if i == machine.sites.direct.len() {
+        if i == last && waiting.len() != 0 {
+            const depth = waiting.len() - 2
+            i = waiting.at(depth)
+            last = waiting.at(depth + 1)
+            waiting.truncate(depth)
+            continue
+        }
+        if i == last {
             if !nativeResolveTables(&machine, &program, &nextTable) return false
             if !nativeResolveDrops(&machine, &program, &helpers, &nextDrop) return false
+            i = known
+            last = machine.sites.direct.len()
+            known = last
             continue
         }
         const site = machine.sites.direct.take(i) else { return false }
@@ -346,6 +358,16 @@ fn nativeResolveCalls(&machine nativeMachine, &program firProgram, input String)
         targets.restore(index, $target)
         if !ok return false
         i += 1
+        const found = machine.sites.direct.len()
+        if found != known {
+            if i != last {
+                waiting.add(i)
+                waiting.add(last)
+            }
+            i = known
+            last = found
+            known = found
+        }
     }
     !machine.failed
 }

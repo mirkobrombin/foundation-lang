@@ -291,7 +291,7 @@ fn compareResolverChoice(
 }
 
 fn sortResolverChoices(
-    &choices arena<u64>,
+    &choices wordTable,
     &catalog arena<packageCandidate>,
     &preferred packageLock
 ) void {
@@ -310,7 +310,8 @@ fn sortResolverChoices(
             choices.restore(cursor - 1, left)
             choices.restore(cursor, right)
             if compareResolverChoice(&catalog, &preferred, left, right) <= 0 break
-            swapArenaValues(&choices, cursor - 1, cursor)
+            choices.set(cursor - 1, right)
+            choices.set(cursor, left)
             cursor -= 1
         }
         index += 1
@@ -475,7 +476,7 @@ fn solvePackageGraph(
         None: panic("package resolver entry slot is empty")
         Some(value): value
     }
-    var choices = newArena<u64>()
+    var choices = newWordTable()
     var unsupported Option<u64> = .None
     var catalogIndex u64 = 0
     while catalogIndex < catalog.len() {
@@ -519,11 +520,7 @@ fn solvePackageGraph(
     sortResolverChoices(&choices, &catalog, &preferred)
     var choiceIndex u64 = 0
     while choiceIndex < choices.len() {
-        const choice = match choices.take(choiceIndex) {
-            None: panic("package choice slot is empty")
-            Some(value): value
-        }
-        choices.restore(choiceIndex, choice)
+        const choice = choices.at(choiceIndex)
         var next = copyPackageResolverState(&state)
         selectResolverEntry(&next, unresolvedIndex, choice)
         var candidate = match catalog.take(choice) {

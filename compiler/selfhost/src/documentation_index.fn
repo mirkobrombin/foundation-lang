@@ -48,8 +48,8 @@ fn docGeneratedSource(contents String) bool {
 // Flags the sources whose declarations the reference documents: the root
 // sources when known, else every source outside the SDK and package cache.
 // Generated sources never qualify.
-fn docProjectFlags(&sources arena<projectSource>, &roots arena<u64>) own arena<bool> {
-    var result = newArena<bool>()
+fn docProjectFlags(&sources arena<projectSource>, &roots wordTable) flagTable {
+    var result = newFlagTable()
     var index u64 = 0
     while index < sources.len() {
         const source = match sources.take(index) {
@@ -75,7 +75,7 @@ fn docProjectFlags(&sources arena<projectSource>, &roots arena<u64>) own arena<b
     result
 }
 
-fn docInProject(&flags arena<bool>, source u64) bool {
+fn docInProject(&flags flagTable, source u64) bool {
     source < flags.len() && formatFlag(&flags, source)
 }
 
@@ -197,7 +197,7 @@ fn sortDocPackage(&value docPackage) void {
 
 fn collectDocTypes(
     &syntax program,
-    &flags arena<bool>,
+    &flags flagTable,
     &packages arena<docPackage>,
     &exportedTypes arena<String>,
     &contracts arena<String>
@@ -249,7 +249,7 @@ fn collectDocTypes(
 fn collectDocPackages(
     &syntax program,
     &sources arena<projectSource>,
-    &flags arena<bool>
+    &flags flagTable
 ) own arena<docPackage> {
     var packages = newArena<docPackage>()
     var index u64 = 0

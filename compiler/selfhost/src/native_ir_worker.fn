@@ -16,13 +16,13 @@ fn irReacts(&function firFunction) bool {
     false
 }
 
-fn irWorkCall(function u64, $arguments own arena<u64>, $parameters own arena<u64>) firCallExpression {
+fn irWorkCall(function u64, $arguments wordTable, $parameters wordTable) firCallExpression {
     firCallExpression {
         kind = .Function
         function = function
-        typeArguments = newArena<semanticType>()
+        typeArguments = emptyArena<semanticType>()
         arguments = arguments
-        argumentDrops = newArena<bool>()
+        argumentDrops = newFlagTable()
         contractID = 0
         method = 0
         local = 0
@@ -32,14 +32,14 @@ fn irWorkCall(function u64, $arguments own arena<u64>, $parameters own arena<u64
 }
 
 fn irBlockingCall(&work firBlockingCallExpression) firCallExpression {
-    var arguments = replace work.arguments with newArena<u64>()
-    var parameters = replace work.argumentParameters with newArena<u64>()
+    var arguments = replace work.arguments with newWordTable()
+    var parameters = replace work.argumentParameters with newWordTable()
     irWorkCall(work.function, $arguments, $parameters)
 }
 
 fn irCallbackCall(&work firCallbackCallExpression) firCallExpression {
-    var arguments = replace work.arguments with newArena<u64>()
-    var parameters = replace work.argumentParameters with newArena<u64>()
+    var arguments = replace work.arguments with newWordTable()
+    var parameters = replace work.argumentParameters with newWordTable()
     irWorkCall(work.function, $arguments, $parameters)
 }
 

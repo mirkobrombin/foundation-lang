@@ -432,11 +432,7 @@ fn setSemanticExpressionField(
     field u64
 ) void {
     var value Option<u64> = .Some(field)
-    setArenaValue<Option<u64>>(
-        &analyzer.model.expressionFields,
-        expression,
-        $value
-    )
+    analyzer.model.expressionFields.set(expression, value)
 }
 
 fn setSemanticStructTarget(
@@ -514,14 +510,14 @@ fn analyzeSemanticStruct(
         }
     }
     const fieldCount = semanticStructFieldCount(&analyzer, type)
-    var initialized = newArena<bool>()
+    var initialized = newFlagTable()
     var field u64 = 0
     while field < fieldCount {
         discard initialized.add(false)
         field += 1
     }
-    var targetFields = newArena<u64>()
-    var valueTypes = newArena<semanticType>()
+    var targetFields = newWordTable()
+    var valueTypes = emptyArena<semanticType>()
     var pending = collections.NewList<structFieldInitializer>()
     while !literal.fields.IsEmpty() {
         const initializer = match literal.fields.PopFront() {
@@ -552,7 +548,7 @@ fn analyzeSemanticStruct(
                 }
                 if !flexible && !duplicate {
                     setSemanticBool(&initialized, field, true)
-                    var knownArguments = newArena<semanticType>()
+                    var knownArguments = emptyArena<semanticType>()
                     var complete = true
                     parameterIndex = 0
                     while parameterIndex < inferred.len() {
@@ -590,7 +586,7 @@ fn analyzeSemanticStruct(
                         $expected,
                         .Consume
                     )
-                    var patternArguments = newArena<semanticType>()
+                    var patternArguments = emptyArena<semanticType>()
                     var pattern = semanticStructFieldType(
                         &analyzer, type, field, &patternArguments)
                     inferSemanticType(
@@ -1480,9 +1476,9 @@ fn analyzeSemanticMethod(
     signature.parameters.len() != 0 else 0
     var borrows = newArena<Option<semanticType>>()
     var conversions = newArena<Option<contractConversion>>()
-    var parameters = newArena<u64>()
+    var parameters = newWordTable()
     var expectedTypes = newArena<semanticExpected>()
-    var actualTypes = newArena<semanticType>()
+    var actualTypes = emptyArena<semanticType>()
     var index u64 = 0
     while index < arguments.len() {
         const mapped = semanticArgumentID(&parameterMap, index)

@@ -4,13 +4,13 @@ import std.text
 
 struct functionSignature {
     returnType semanticType
-    parameters own arena<semanticType>
+    parameters arena<semanticType>
 }
 
 struct genericCall {
     from u64
     to u64
-    arguments own arena<semanticType>
+    arguments arena<semanticType>
     span sourceSpan
 }
 
@@ -90,11 +90,11 @@ methods loanState {
 
 struct semanticAnalyzerState {
     structs own semanticSymbolTable
-    structTypeParameterCounts own arena<u64>
+    structTypeParameterCounts wordTable
     enums own semanticSymbolTable
-    enumTypeParameterCounts own arena<u64>
+    enumTypeParameterCounts wordTable
     contracts own semanticSymbolTable
-    contractTypeParameterCounts own arena<u64>
+    contractTypeParameterCounts wordTable
     attributes own semanticSymbolTable
     functions own semanticSymbolTable
     dropOwners own semanticSymbolTable
@@ -102,11 +102,11 @@ struct semanticAnalyzerState {
     typeParameters own arena<semanticSymbol>
     currentTypeParameterNames own arena<String>
     scopes own arena<semanticScope>
-    resultOutstanding own arena<bool>
-    resultExitReported own arena<bool>
+    resultOutstanding flagTable
+    resultExitReported flagTable
     localSpans own arena<sourceSpan>
-    moveStates own arena<moveState>
-    loanStates own arena<loanState>
+    moveStates moveTable
+    loanStates loanTable
     closureOuterNames own arena<String>
     currentPackageOverride String
     transientBorrowsAllowed bool
@@ -120,16 +120,16 @@ struct semanticAnalyzerState {
     blockingStorage u64
     callbackStorage u64
     iterationStorage u64
-    loopScopeBases own arena<u64>
+    loopScopeBases wordTable
     loopJumps u64
     unsafeDepth u64
-    unionWriteTargets own arena<u64>
+    unionWriteTargets wordTable
     currentFunction u64
     signatures own arena<functionSignature>
     genericCalls own arena<genericCall>
     deferRecordPointees bool
     recordLayoutsPending bool = false
-    pendingRecordPointees own arena<semanticType>
+    pendingRecordPointees arena<semanticType>
     pendingRecordPointeeSpans own arena<sourceSpan>
 }
 
@@ -152,11 +152,11 @@ fn newSemanticAnalyzerState(&source program) own semanticAnalyzerState {
     var channelElseRoot Option<u64> = .None
     own semanticAnalyzerState {
         structs = newSemanticSymbolTable()
-        structTypeParameterCounts = newArena<u64>()
+        structTypeParameterCounts = newWordTable()
         enums = newSemanticSymbolTable()
-        enumTypeParameterCounts = newArena<u64>()
+        enumTypeParameterCounts = newWordTable()
         contracts = newSemanticSymbolTable()
-        contractTypeParameterCounts = newArena<u64>()
+        contractTypeParameterCounts = newWordTable()
         attributes = newSemanticSymbolTable()
         functions = newSemanticSymbolTable()
         dropOwners = newSemanticSymbolTable()
@@ -164,11 +164,11 @@ fn newSemanticAnalyzerState(&source program) own semanticAnalyzerState {
         typeParameters = newArena<semanticSymbol>()
         currentTypeParameterNames = newArena<String>()
         scopes = newArena<semanticScope>()
-        resultOutstanding = newArena<bool>()
-        resultExitReported = newArena<bool>()
+        resultOutstanding = newFlagTable()
+        resultExitReported = newFlagTable()
         localSpans = newArena<sourceSpan>()
-        moveStates = newArena<moveState>()
-        loanStates = newArena<loanState>()
+        moveStates = newMoveTable()
+        loanStates = newLoanTable()
         closureOuterNames = newArena<String>()
         currentPackageOverride = ""
         transientBorrowsAllowed = false
@@ -181,15 +181,15 @@ fn newSemanticAnalyzerState(&source program) own semanticAnalyzerState {
         blockingStorage = 0
         callbackStorage = 0
         iterationStorage = 0
-        loopScopeBases = newArena<u64>()
+        loopScopeBases = newWordTable()
         loopJumps = 0
         unsafeDepth = 0
-        unionWriteTargets = newArena<u64>()
+        unionWriteTargets = newWordTable()
         currentFunction = 0
         signatures = newArena<functionSignature>()
         genericCalls = newArena<genericCall>()
         deferRecordPointees = false
-        pendingRecordPointees = newArena<semanticType>()
+        pendingRecordPointees = emptyArena<semanticType>()
         pendingRecordPointeeSpans = newArena<sourceSpan>()
     }
 }
@@ -395,14 +395,10 @@ fn semanticStringContains(&values arena<String>, value String) bool {
     false
 }
 
-fn semanticIDContains(&values arena<u64>, value u64) bool {
+fn semanticIDContains(&values wordTable, value u64) bool {
     var index u64 = 0
     while index < values.len() {
-        const current = match values.take(index) {
-            None: panic("semantic id slot is empty")
-            Some(current): current
-        }
-        values.restore(index, $current)
+        const current = values.at(index)
         if current == value return true
         index += 1
     }

@@ -564,21 +564,21 @@ fn armMoveOne(&machine nativeMachine, target u64, source u64, real bool) void {
     })
 }
 
-/// Save or restore the registers that a call destroys while they are live.
+/// Store what a call destroys and the frame lacks, or load what is read next.
 fn armAcross(
     &w armWriter,
     &machine nativeMachine,
     position u64,
     save bool
 ) void {
-    var id = irFirstSave(&w.allocation, position)
+    var id = irFirstSave(&w.allocation, position, save)
     while id != 0 {
-        const found = irReadSave(&w.allocation, id - 1)
-        const home = armHome(&w, found.register)
+        const register = irSavedRegister(&w.allocation, id)
+        const home = armHome(&w, register)
         const real = home > 32
         armTouch(&machine, armAccess(8, !save, false, real), 8,
-            if real { armVector(home) } else { home }, armSlot(&w, found.register))
-        id = irNextSave(&w.allocation, found.next, position)
+            if real { armVector(home) } else { home }, armSlot(&w, register))
+        id = irNextSave(&w.allocation, id)
     }
 }
 
@@ -1259,6 +1259,7 @@ fn armUnwind(
     if site.scope == 0 {
         w.unwound = false
         if unit.traced {
+            if unit.delayed { armPushFrame(&w, &machine, &function, input) }
             if unit.library {
                 armTouch(&machine, armWordAccess(true), 8, 16, armLinkedSlot(&w, &unit))
                 const at = machine.stream.len()
@@ -1696,6 +1697,7 @@ fn armWriteBody(
             at += 1
         }
     }
+    if named { irCloseTrail(&machine) }
     i = 0
     while i < w.jumps.len() {
         const jump = w.jumps.take(i) else { panic("register jump is missing") }
@@ -1786,30 +1788,14 @@ fn armPatchPage(
     const pages = irDisplace(target / 4096, irOpposite(at / 4096))
     x64PatchWord(&machine, at,
         0x90000010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5))
-    machine.stream.data.SetByte(at + 5, 2 | ((inside & 63) << 2)) else error {
-        discard error
-        machine.failed = true
-        return
-    }
-    machine.stream.data.SetByte(at + 6, above | (inside >> 6)) else error {
-        discard error
-        machine.failed = true
-        return
-    }
+    machine.stream.data.setLow(at + 5, 2 | ((inside & 63) << 2))
+    machine.stream.data.setLow(at + 6, above | (inside >> 6))
 }
 
 /// Turn the address of a function into a load from the global offset table.
 fn armUseTable(&machine nativeMachine, at u64) void {
-    machine.stream.data.SetByte(at + 6, 0x40) else error {
-        discard error
-        machine.failed = true
-        return
-    }
-    machine.stream.data.SetByte(at + 7, 0xf9) else error {
-        discard error
-        machine.failed = true
-        return
-    }
+    machine.stream.data.setLow(at + 6, 0x40)
+    machine.stream.data.setLow(at + 7, 0xf9)
 }
 
 /// Write a line into the two instructions that load it.

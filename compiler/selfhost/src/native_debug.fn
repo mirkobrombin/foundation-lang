@@ -13,7 +13,7 @@ struct nativeDebug {
     // Types by number: kind, declaration and argument, and their entries.
     types wordTable = newWordTable()
     typeEntries wordTable = newWordTable()
-    typeValues own arena<semanticType> = newArena<semanticType>()
+    typeValues arena<semanticType> = emptyArena<semanticType>()
     typeChains wordTable = zeroWords(1024)
     // Functions that some other one inlines, and their entries.
     inlined wordTable = newWordTable()
@@ -66,11 +66,7 @@ fn nativeDebugNumber(part nativeDebugPart) u64 {
 }
 
 fn nativeDebugBuffer() nativeBuffer {
-    const data = bytes.NewBuilder(nativeCodeLimit()) else error {
-        discard error
-        panic("cannot create a buffer for debug information")
-    }
-    nativeBuffer { data = data }
+    nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
 }
 
 fn nativeDebugAdd(&debug nativeDebug, name String, $data nativeBuffer, $links wordTable) void {
@@ -108,24 +104,19 @@ fn nativeSigned(&output nativeBuffer, value u64) void {
 
 fn nativeAppend(&output nativeBuffer, $data nativeBuffer) void {
     var source = data
-    const finished = source.data.Finish() else error {
-        output.reject(error)
+    const finished = source.data.bytes() else {
+        source.failed = true
         return
     }
-    output.data.Write(finished) else error {
-        output.reject(error)
-        return
-    }
+    output.append(finished)
+    if output.failed return
 }
 
 fn nativePatch(&output nativeBuffer, at u64, value u64) void {
     var rest = value
     var i u64 = 0
     while i < 4 {
-        output.data.SetByte(at + i, rest & 255) else error {
-            output.reject(error)
-            return
-        }
+        output.data.setLow(at + i, rest & 255)
         rest = rest >> 8
         i += 1
     }

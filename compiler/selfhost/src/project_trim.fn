@@ -1,0 +1,327 @@
+package foundation.compiler
+
+import std.bytes
+import std.path
+import std.text
+
+/// How much of the standard library a load brings in.
+enum projectExtent {
+    // Every file of the imported packages and of the prelude.
+    Whole
+    // Without the prelude files that no source names.
+    Named
+    // Also without the functions that no source names. What the rest means stays the same, but
+    // a program with an error has to be loaded again to report it.
+    Reached
+}
+
+fn projectExtentNamed(extent projectExtent) bool { match extent { Whole: false _: true } }
+
+fn projectExtentReached(extent projectExtent) bool { match extent { Reached: true _: false } }
+
+/// Library files whose bodies wait until every source is known: the place of a file among the
+/// parsed ones, and the place of its source.
+struct postponedFiles {
+    enabled bool = false
+    places wordTable = newWordTable()
+}
+
+/// The words of some texts by their hashes. Two words that share a hash only keep more code.
+struct wordSet {
+    cells wordTable
+    count u64 = 0
+
+    fn has(&self, word u64) bool {
+        const mask = self.cells.len() - 1
+        var at = word & mask
+        while self.cells.at(at) != 0 {
+            if self.cells.at(at) == word return true
+            at = (at + 1) & mask
+        }
+        false
+    }
+
+    fn put(&self, word u64) void {
+        const mask = self.cells.len() - 1
+        var at = word & mask
+        while self.cells.at(at) != 0 {
+            if self.cells.at(at) == word return
+            at = (at + 1) & mask
+        }
+        self.cells.set(at, word)
+        self.count += 1
+    }
+
+    fn add(&self, word u64) void {
+        if self.count * 2 >= self.cells.len() {
+            var wider = wordSet { cells = zeroWords(self.cells.len() * 2) }
+            var i u64 = 0
+            while i < self.cells.len() {
+                const known = self.cells.at(i)
+                if known != 0 { wider.put(known) }
+                i += 1
+            }
+            self.count = wider.count
+            self.cells = replace wider.cells with newWordTable()
+        }
+        self.put(word)
+    }
+
+    /// Add every word of a part of a text.
+    fn read(&self, &contents byteTable, start u64, end u64) void {
+        var at = start
+        while at < end {
+            const first = at
+            const word = hashWord(&contents, &at, end)
+            if at == first { at += 1 } else { self.add(word) }
+        }
+    }
+}
+
+fn newWordSet() wordSet { wordSet { cells = zeroWords(1024) } }
+
+/// Hash the word at a position and move behind it. The hash is never zero.
+fn hashWord(&contents byteTable, &at u64, end u64) u64 {
+    var hash u64 = 0
+    while at < end {
+        const byte = contents.at(at)
+        if !isIdentifierPart(byte) break
+        // Thirty-six bits, so that no product overflows.
+        hash = ((hash ^ byte) * 16777619) & 68719476735
+        at += 1
+    }
+    hash + 1
+}
+
+/// Functions of a library that a build can leave out, each as five words: its source, where its
+/// text starts and ends, its name, and whether it stays.
+struct libraryFunctions {
+    words wordTable = newWordTable()
+
+    fn count(&self) u64 { self.words.len() / 5 }
+
+    fn add(&self, source u64, start u64, end u64, name u64) void {
+        const first = self.words.extend(5)
+        self.words.set(first, source)
+        self.words.set(first + 1, start)
+        self.words.set(first + 2, end)
+        self.words.set(first + 3, name)
+    }
+}
+
+fn lineEnd(&contents byteTable, start u64, length u64) u64 {
+    var end = start
+    while end < length && contents.at(end) != 10 { end += 1 }
+    end
+}
+
+fn lineIndent(&contents byteTable, start u64, end u64) u64 {
+    var at = start
+    while at < end && contents.at(at) == 32 { at += 1 }
+    at - start
+}
+
+fn lineStarts(&contents byteTable, start u64, end u64, word String) bool {
+    const size = text.ByteLen(word)
+    if end - start < size return false
+    var i u64 = 0
+    while i < size {
+        if contents.at(start + i) != packageByteAt(word, i) return false
+        i += 1
+    }
+    true
+}
+
+/// Where the package and import lines at the start of a file end.
+fn librarySourceHeader(&contents byteTable) u64 {
+    const length = contents.length
+    var at u64 = 0
+    while at < length {
+        const end = lineEnd(&contents, at, length)
+        const plain = end == at || lineStarts(&contents, at, end, " ") ||
+            lineStarts(&contents, at, end, "}") || lineStarts(&contents, at, end, "//") ||
+            lineStarts(&contents, at, end, "package ") || lineStarts(&contents, at, end, "import ")
+        if !plain return at
+        at = end + 1
+    }
+    length
+}
+
+/// The end of the function whose first line is given, or zero when the lines do not have the
+/// usual form.
+fn libraryFunctionEnd(&contents byteTable, start u64, first u64, indent u64) u64 {
+    const length = contents.length
+    var opened = false
+    var at = start
+    while at < first {
+        if contents.at(at) == 123 { opened = true }
+        at += 1
+    }
+    if opened && contents.at(first - 1) == 125 return first
+    at = first + 1
+    while at < length {
+        const end = lineEnd(&contents, at, length)
+        const depth = lineIndent(&contents, at, end)
+        if at + depth < end && depth <= indent {
+            const mark = contents.at(at + depth)
+            if depth < indent || (mark != 125 && mark != 41) return 0
+            if mark == 125 { return if end == at + depth + 1 { end } else { 0 } }
+        }
+        at = end + 1
+    }
+    0
+}
+
+/// List the functions of a library source, and add the words of everything around them.
+fn listLibraryFunctions(
+    &contents byteTable,
+    source u64,
+    &functions libraryFunctions,
+    &words wordSet
+) void {
+    const length = contents.length
+    var at u64 = 0
+    var rest u64 = 0
+    var typed = false
+    var attributed = false
+    while at < length {
+        const end = lineEnd(&contents, at, length)
+        const indent = lineIndent(&contents, at, end)
+        const start = at + indent
+        const marked = attributed
+        attributed = lineStarts(&contents, start, end, "@")
+        if indent == 0 && end > at && !lineStarts(&contents, at, end, "//") {
+            typed = lineStarts(&contents, at, end, "struct ") ||
+                lineStarts(&contents, at, end, "methods ")
+        }
+        const plain = !marked && (indent == 0 || (indent == 4 && typed)) &&
+            lineStarts(&contents, start, end, "fn ")
+        if plain {
+            const last = libraryFunctionEnd(&contents, start, end, indent)
+            var name = start + 3
+            // The compiler itself looks for these two methods.
+            const fixed = lineStarts(&contents, name, end, "drop(") ||
+                lineStarts(&contents, name, end, "Next(")
+            if last != 0 && !fixed {
+                words.read(&contents, rest, start)
+                const word = hashWord(&contents, &name, end)
+                functions.add(source, start, last, word)
+                rest = last
+                at = last + 1
+                continue
+            }
+        }
+        at = end + 1
+    }
+    words.read(&contents, rest, length)
+}
+
+/// Whether a build can leave out functions of a file. Variables of a thread run code that no
+/// name shows.
+fn projectTrims(sdkRoot String, identity String, contents String) bool {
+    if text.IsEmpty(sdkRoot) return false
+    projectPathWithin(identity, projectSourceIdentity(path.Join(sdkRoot, "std"))) &&
+        !text.Contains(contents, "@threadlocal") && !text.Contains(contents, "@tasklocal")
+}
+
+fn sourceBytes(&sources arena<projectSource>, index u64) byteTable {
+    const source = sources.take(index) else { panic("project source slot is empty") }
+    const contents = byteTableOf(bytes.FromText(source.contents))
+    sources.restore(index, $source)
+    contents
+}
+
+/// Mark the functions that some text that stays names, and what those name in turn.
+fn markLibraryFunctions(
+    &functions libraryFunctions,
+    &texts arena<byteTable>,
+    &words wordSet
+) void {
+    var changed = true
+    while changed {
+        changed = false
+        var i u64 = 0
+        while i < functions.count() {
+            const first = i * 5
+            i += 1
+            const named = words.has(functions.words.at(first + 3))
+            if functions.words.at(first + 4) != 0 || !named continue
+            functions.words.set(first + 4, 1)
+            const source = functions.words.at(first)
+            const taken = texts.take(source) else { panic("library source is missing") }
+            var contents = taken
+            const start = functions.words.at(first + 1)
+            words.read(&contents, start, functions.words.at(first + 2))
+            texts.restore(source, $contents)
+            changed = true
+        }
+    }
+}
+
+/// Write spaces over the functions that nobody names, so that everything else keeps its place.
+fn trimLibrarySource(
+    &contents byteTable,
+    source u64,
+    &functions libraryFunctions,
+    &next u64
+) void {
+    while next < functions.count() && functions.words.at(next * 5) == source {
+        const first = next * 5
+        next += 1
+        if functions.words.at(first + 4) != 0 continue
+        var at = functions.words.at(first + 1)
+        const end = functions.words.at(first + 2)
+        while at < end {
+            if contents.at(at) != 10 { contents.set(at, 32) }
+            at += 1
+        }
+    }
+}
+
+/// Parse the postponed files without the functions that no source names.
+fn parsePostponedFiles(
+    &postponed postponedFiles,
+    &loaded loadedProject,
+    &files arena<own parsedProjectFile>,
+    target targetPlatform,
+    &diagnostics diagnostics
+) void {
+    if postponed.places.len() == 0 return
+    var words = newWordSet()
+    var functions = libraryFunctions {}
+    var texts = newArena<byteTable>()
+    var late u64 = 0
+    var source u64 = 0
+    while source < loaded.sources.len() {
+        var contents = sourceBytes(&loaded.sources, source)
+        if late < postponed.places.len() && postponed.places.at(late + 1) == source {
+            late += 2
+            listLibraryFunctions(&contents, source, &functions, &words)
+        } else {
+            const length = contents.length
+            words.read(&contents, 0, length)
+        }
+        discard texts.add($contents)
+        source += 1
+    }
+    markLibraryFunctions(&functions, &texts, &words)
+    var next u64 = 0
+    late = 0
+    while late < postponed.places.len() {
+        const place = postponed.places.at(late)
+        source = postponed.places.at(late + 1)
+        late += 2
+        const taken = texts.take(source) else { panic("library source is missing") }
+        var contents = taken
+        trimLibrarySource(&contents, source, &functions, &next)
+        const trimmed = contents.bytes() else { panic("library source is too large") }
+        const scannedTokens { tokens diagnostics as scanned } = scanTokens($trimmed, source)
+        var parsed = parse($tokens, $scanned, false, target)
+        const found = replace parsed.diagnostics with newDiagnostics()
+        mergeProjectDiagnostics($found, &diagnostics)
+        const waiting = files.take(place) else { panic("project file slot is empty") }
+        var file = waiting
+        discard replace file.program with replace parsed.program with newProgram()
+        files.restore(place, $file)
+    }
+}
